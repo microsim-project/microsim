@@ -1,0 +1,182 @@
+//! The MCU debug component, DBG, as on the STM32C0: RM0490 rev 6 section
+//! 30.10.
+//!
+//! DBG identifies the device and its revision, and sets what the chip does
+//! for a debugger in the low-power modes and while the core is halted.
+//! DBG_IDCODE reads the device's DEV_ID, 0x453 for the STM32C031 (table
+//! 178), and its die revision's REV_ID, from the errata sheet.
+//!
+//! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
+//! Standby and Shutdown, which the model refuses to enter, and the freeze
+//! bits in DBG_APB_FZ1 and DBG_APB_FZ2 stop counters while a debugger halts
+//! the core, which nothing in the model does. So they are kept, and change
+//! nothing. The three are reset at power-on only: "not affected by the
+//! system reset" (sections 30.10.2 to 30.10.4).
+//!
+//! Not modelled, and a fault: accesses narrower than a word, which sections
+//! 30.10.1 to 30.10.4 rule out ("Only 32-bit access supported"), accesses
+//! with the clock disabled in RCC, and reserved bits, among them those for
+//! TIM2 and TIM15, which the STM32C031 does not have.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+
+use crate::gate::Gate;
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+
+pub mod reg {
+    pub const IDCODE: u32 = 0x00;
+    pub const CR: u32 = 0x04;
+    pub const APB_FZ1: u32 = 0x08;
+    pub const APB_FZ2: u32 = 0x0C;
+}
+
+// DBG_CR, section 30.10.2.
+pub const DBG_STOP: u32 = 1 << 1;
+pub const DBG_STANDBY: u32 = 1 << 2;
+
+// DBG_APB_FZ1, section 30.10.3.
+pub const DBG_TIM2_STOP: u32 = 1 << 0;
+pub const DBG_TIM3_STOP: u32 = 1 << 1;
+pub const DBG_RTC_STOP: u32 = 1 << 10;
+pub const DBG_WWDG_STOP: u32 = 1 << 11;
+pub const DBG_IWDG_STOP: u32 = 1 << 12;
+pub const DBG_I2C1_SMBUS_TIMEOUT: u32 = 1 << 21;
+
+// DBG_APB_FZ2, section 30.10.4.
+pub const DBG_TIM1_STOP: u32 = 1 << 11;
+pub const DBG_TIM14_STOP: u32 = 1 << 15;
+pub const DBG_TIM15_STOP: u32 = 1 << 16;
+pub const DBG_TIM16_STOP: u32 = 1 << 17;
+pub const DBG_TIM17_STOP: u32 = 1 << 18;
+
+/// The registers of DBG. DBG_IDCODE's value is the device's, and the
+/// description has to agree with it.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "IDCODE", offset: reg::IDCODE, reset: None },
+    ModelledRegister { name: "CR", offset: reg::CR, reset: Some(0) },
+    ModelledRegister { name: "APB_FZ1", offset: reg::APB_FZ1, reset: Some(0) },
+    ModelledRegister { name: "APB_FZ2", offset: reg::APB_FZ2, reset: Some(0) },
+];
+
+/// Add DBG.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let has = |name: &str| chip.peripheral(name).is_some();
+    let timer = |name: &str, bit: u32| if has(name) { bit } else { 0 };
+    let fz1 = DBG_RTC_STOP | DBG_WWDG_STOP | DBG_IWDG_STOP | DBG_I2C1_SMBUS_TIMEOUT;
+    let fz1 = fz1 | timer("TIM2", DBG_TIM2_STOP) | timer("TIM3", DBG_TIM3_STOP);
+    let fz2 = timer("TIM1", DBG_TIM1_STOP)
+        | timer("TIM14", DBG_TIM14_STOP)
+        | timer("TIM15", DBG_TIM15_STOP)
+        | timer("TIM16", DBG_TIM16_STOP)
+        | timer("TIM17", DBG_TIM17_STOP);
+    let register = description.register("IDCODE").expect("DBG has DBG_IDCODE");
+    assert_eq!(register.reset.defined, u32::MAX, "DBG_IDCODE's value is not defined in full");
+    let dbg = Dbg {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        idcode: register.reset.value,
+        bits: [fz1, fz2],
+        cr: 0,
+        fz: [0; 2],
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, dbg);
+}
+
+/// DBG's registers.
+#[derive(Clone, Debug)]
+pub struct Dbg {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    idcode: u32,
+    /// The bits of DBG_APB_FZ1 and DBG_APB_FZ2 for the chip's peripherals.
+    bits: [u32; 2],
+    cr: u32,
+    fz: [u32; 2],
+}
+
+impl Dbg {
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+        if !self.gate.is_on(cx) {
+            return Err(Fault::Unmodelled { what: "DBG with its clock disabled in RCC_APBENR1" });
+        }
+        if size != Size::Word {
+            return Err(Fault::Unmodelled { what: "an access to DBG narrower than a word" });
+        }
+        Ok(())
+    }
+
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.check(size, cx)?;
+        Ok(match addr - self.base {
+            reg::IDCODE => self.idcode,
+            reg::CR => self.cr,
+            reg::APB_FZ1 => self.fz[0],
+            reg::APB_FZ2 => self.fz[1],
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
+        self.check(size, cx)?;
+        let reserved = |bits: u32, what: &'static str| {
+            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+        };
+        match addr - self.base {
+            // Read-only.
+            reg::IDCODE => {}
+            reg::CR => {
+                reserved(DBG_STOP | DBG_STANDBY, "a reserved bit of DBG_CR")?;
+                self.cr = value;
+            }
+            reg::APB_FZ1 => {
+                reserved(self.bits[0], "a reserved bit of DBG_APB_FZ1")?;
+                self.fz[0] = value;
+            }
+            reg::APB_FZ2 => {
+                reserved(self.bits[1], "a reserved bit of DBG_APB_FZ2")?;
+                self.fz[1] = value;
+            }
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Dbg {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    }
+}
+
+/// Nothing here changes over time.
+impl Peripheral for Dbg {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    /// Only a power-on reset clears the registers: sections 30.10.2 to
+    /// 30.10.4, "asynchronously reset by the POR, but not affected by the
+    /// system reset".
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        if cause == Reset::PowerOn {
+            self.cr = 0;
+            self.fz = [0; 2];
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

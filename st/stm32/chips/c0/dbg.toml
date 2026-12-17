@@ -1,8 +1,14 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From DBG. Nothing is checked.
+# DBG, the MCU debug component of the STM32C0 series. RM0490 rev 6 section
+# 30.10.
+
+# Sections 30.10.1 to 30.10.4: "Only 32-bit access supported."
+widths = [32]
 
 [register]
-IDCODE = { offset = 0x00, reset = 0x1000_0453 }
-CR = { offset = 0x04, reset = 0x0000_0000 }
-APB_FZ1 = { offset = 0x08, reset = 0x0000_0000 }
-APB_FZ2 = { offset = 0x0C, reset = 0x0000_0000 }
+# Section 30.10.1: the device's DEV_ID and its revision's REV_ID, which each
+# chip gives.
+IDCODE = { offset = 0x00, reset = "0xXXXX_XXXX", checked = true }
+# Sections 30.10.2 to 30.10.4, at power-on.
+CR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+APB_FZ1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+APB_FZ2 = { offset = 0x0C, reset = 0x0000_0000, checked = true }

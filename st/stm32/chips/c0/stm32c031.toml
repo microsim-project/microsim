@@ -633,11 +633,16 @@ size = 0x400
 gate = { register = "RCC.AHBENR", bit = 12 }
 checked = true
 
+# RM0490 rev 6 section 30.10.1: DEV_ID 0x453 (table 178), and bits 15:12
+# "return 0b0110". ES0568 rev 4 table 2: REV_ID 0x1001 for revision Z, whose
+# limitations table 3 lists the model has none of. Not settled: ST's SVD gives
+# 0x1000_0453, with REV_ID 0x1000, that of revision A, and bits 15:12 at 0.
 [peripheral.DBG]
 kind = "dbg"
 base = 0x4001_5800
 size = 0x400
 gate = { register = "RCC.APBENR1", bit = 27 }
+reset = { IDCODE = 0x1001_6453 }
 checked = true
 
 # DS13867 table 2: three channels, so vector 11 is the DMAMUX's alone.

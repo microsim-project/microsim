@@ -38,6 +38,7 @@ pub mod apb;
 pub mod c0;
 pub mod clocks;
 pub mod crc;
+pub mod dbg;
 pub mod dma;
 pub mod dmamux;
 pub mod exti;
@@ -556,9 +557,10 @@ pub struct ModelledRegister {
 pub fn model(family: Family, kind: &str) -> Option<Model> {
     use Direction::{Both, In, Out};
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
+        (Family::C0, "crc") => (crc::add, crc::REGISTERS, &[]),
+        (Family::C0, "dbg") => (dbg::add, dbg::REGISTERS, &[]),
         // The peripherals' DMA requests reach the DMA through the DMAMUX, and
         // no pin.
-        (Family::C0, "crc") => (crc::add, crc::REGISTERS, &[]),
         (Family::C0, "dma") => (dma::add, dma::REGISTERS, &[]),
         (Family::C0, "dmamux") => (dmamux::add, dmamux::REGISTERS, &[]),
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),

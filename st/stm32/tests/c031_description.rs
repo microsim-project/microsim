@@ -109,6 +109,9 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 /// Where the description and the SVD differ, and why the description is
 /// right.
 const DIFFERENCES: &[&str] = &[
+    // RM0490 rev 6 section 30.10.1: bits 15:12 "return 0b0110". ES0568 rev 4
+    // table 2: REV_ID 0x1001 for revision Z, 0x1000 for revision A.
+    "DBG.IDCODE: reset 0x10016453/0xFFFFFFFF, SVD 0x10000453/0xFFFFFFFF",
     // RM0490 rev 6 table 7: 1 KB.
     "DMAMUX: size Some(400), SVD Some(800)",
     // RM0490 rev 6 table 56: PVM is the VDDIO2 monitor, and the C031 has no
