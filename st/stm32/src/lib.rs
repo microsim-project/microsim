@@ -48,6 +48,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod iwdg;
 pub mod lsi;
+pub mod pwr;
 pub mod rcc;
 pub mod reset;
 pub mod spi;
@@ -569,6 +570,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         // SMBA is SMBus's, which the model refuses.
         (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
+        (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
         // The I2S signals are I2S mode's, which the model refuses, and NSS is
         // only an output: hardware NSS as an input is refused too.

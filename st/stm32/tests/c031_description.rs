@@ -140,6 +140,14 @@ const DIFFERENCES: &[&str] = &[
     "GPIOF.MODER: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0xEBFFFFFF/0xFFFFFFFF",
     "GPIOF.OSPEEDR: reset 0x00000000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
     "GPIOF.PUPDR: reset 0x00000000/0xFFFFFFFF, SVD 0x24000000/0xFFFFFFFF",
+    // RM0490 rev 6 section 5.4.6 gives the reset value 0, as the SVD does, but
+    // its FLASH_RDY set means "Flash memory ready to be accessed".
+    "PWR.SR2: reset 0x00000080/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0490 rev 6 section 5.4.18.
+    "PWR.BKP0R: not in the SVD",
+    "PWR.BKP1R: not in the SVD",
+    "PWR.BKP2R: not in the SVD",
+    "PWR.BKP3R: not in the SVD",
     // RM0490 rev 6 section 6.4.1: "Power-on reset value: 0x0000 1540".
     "RCC.CR: reset 0x00001540/0xFFFFFFFF, SVD 0x00000500/0xFFFFFFFF",
     // RM0490 rev 6 sections 6.4.16 to 6.4.18.

@@ -1,20 +1,31 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From PWR. Nothing is checked.
+# PWR, the power controller of the STM32C0 series. RM0490 rev 6 sections
+# 5.4.1 to 5.4.18.
+
+# Section 5.4: "accessed by half-words (16-bit) or words (32-bit)".
+widths = [16, 32]
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0208 }
-CR3 = { offset = 0x08, reset = 0x0000_8000 }
-CR4 = { offset = 0x0C, reset = 0x0000_0000 }
-SR1 = { offset = 0x10, reset = 0x0000_0000 }
-SR2 = { offset = 0x14, reset = 0x0000_0000 }
-SCR = { offset = 0x18, reset = 0x0000_0000 }
-PUCRA = { offset = 0x20, reset = 0x0000_0000 }
-PDCRA = { offset = 0x24, reset = 0x0000_0000 }
-PUCRB = { offset = 0x28, reset = 0x0000_0000 }
-PDCRB = { offset = 0x2C, reset = 0x0000_0000 }
-PUCRC = { offset = 0x30, reset = 0x0000_0000 }
-PDCRC = { offset = 0x34, reset = 0x0000_0000 }
-PUCRD = { offset = 0x38, reset = 0x0000_0000 }
-PDCRD = { offset = 0x3C, reset = 0x0000_0000 }
-PUCRF = { offset = 0x48, reset = 0x0000_0000 }
-PDCRF = { offset = 0x4C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0208, checked = true }
+# Section 5.4.2 gives PWR_CR2 to the STM32C071 only.
+CR3 = { offset = 0x08, reset = 0x0000_8000, checked = true }
+CR4 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+# Section 5.4.6 gives the reset value 0, but bit 7, FLASH_RDY, set means
+# "Flash memory ready to be accessed", which it is after reset.
+SR2 = { offset = 0x14, reset = 0x0000_0080, checked = true }
+SCR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+PUCRA = { offset = 0x20, reset = 0x0000_0000, checked = true }
+PDCRA = { offset = 0x24, reset = 0x0000_0000, checked = true }
+PUCRB = { offset = 0x28, reset = 0x0000_0000, checked = true }
+PDCRB = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+PUCRC = { offset = 0x30, reset = 0x0000_0000, checked = true }
+PDCRC = { offset = 0x34, reset = 0x0000_0000, checked = true }
+PUCRD = { offset = 0x38, reset = 0x0000_0000, checked = true }
+PDCRD = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+PUCRF = { offset = 0x48, reset = 0x0000_0000, checked = true }
+PDCRF = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+# Section 5.4.18.
+BKP0R = { offset = 0x70, reset = 0x0000_0000, checked = true }
+BKP1R = { offset = 0x74, reset = 0x0000_0000, checked = true }
+BKP2R = { offset = 0x78, reset = 0x0000_0000, checked = true }
+BKP3R = { offset = 0x7C, reset = 0x0000_0000, checked = true }
