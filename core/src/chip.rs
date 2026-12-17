@@ -197,6 +197,11 @@ impl Requests {
     }
 }
 
+/// Mark the peripheral `id` in `set`, a bit for each peripheral.
+fn mark(set: &mut [u64], id: PeripheralId) {
+    set[id.index() / 64] |= 1 << (id.index() % 64);
+}
+
 impl Io {
     /// Peripherals at the addresses `map` gives them. Each gets its waker.
     pub fn new(mut peripherals: Peripherals, map: AddressMap) -> Io {
@@ -261,8 +266,6 @@ impl Io {
     fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<NetId>, mem: &mut dyn Memory) {
         let all = also == Also::All || !std::mem::replace(&mut self.started, true);
         let mut due = std::mem::take(&mut self.due);
-        let mark =
-            |due: &mut [u64], id: PeripheralId| due[id.index() / 64] |= 1 << (id.index() % 64);
         due.fill(0);
         if let Also::One(id) = also {
             mark(&mut due, id);
@@ -491,8 +494,6 @@ impl Io {
     /// are. On the RP2040 the bus fabric's arbiters give each master its
     /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
     fn make_accesses(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
-        let mark =
-            |due: &mut [u64], id: PeripheralId| due[id.index() / 64] |= 1 << (id.index() % 64);
         for (asker, access, waker) in std::mem::take(&mut self.accesses) {
             let in_memory = match access {
                 IoAccess::Read(addr, size) => mem.master_read(addr, size),
