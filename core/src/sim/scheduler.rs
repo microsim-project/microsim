@@ -1,3 +1,5 @@
+//! The event queue: events in time order, ties in the order they were scheduled.
+
 use std::collections::BTreeMap;
 
 use super::Time;

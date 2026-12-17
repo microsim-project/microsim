@@ -135,15 +135,15 @@ impl<'a> BusCx<'a> {
         }
     }
 
-    /// Lend the peripherals what they share.
-    /// For an access that does not come from the core, such as a
-    /// debugger's: nothing waits for its answer, so it cannot be
-    /// deferred.
+    /// An access from outside the core, such as a debugger's.
+    ///
+    /// Nothing waits for its answer, so it cannot be deferred.
     pub fn from_outside(mut self) -> Self {
         self.outside = true;
         self
     }
 
+    /// Lend the peripherals what they share.
     pub fn with_shared(mut self, shared: &'a mut (dyn Any + Send)) -> Self {
         self.shared = Some(shared);
         self
