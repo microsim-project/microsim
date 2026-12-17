@@ -28,8 +28,11 @@
 //!
 //! Not modelled, and a fault when selected: CPU events (EXTI_EMR1), lines on a
 //! port the chip does not have, on a reserved port value, or on a pin that the
-//! option bytes make something else. The direct lines' masks in EXTI_IMR1
-//! are kept, but none of their sources is modelled.
+//! option bytes make something else. A SYSCFG remap that moves the GPIO of a
+//! line that can set its pending bit to another pin is a fault too (see
+//! [`crate::syscfg`]): neither document says whether the move is an edge. The
+//! direct lines' masks in EXTI_IMR1 are kept, but none of their sources is
+//! modelled.
 
 use std::iter;
 
@@ -42,6 +45,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
+    syscfg,
 };
 
 pub mod reg {
@@ -90,20 +94,23 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub type Exti = Async<Regs>;
 
 /// Add EXTI.
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[a, b, c] = description.interrupts.as_slice() else { panic!("EXTI has three interrupts") };
-    let regs = Regs::new(description, [a, b, c]);
+    let remaps = syscfg::remaps(chip).iter().map(|remap| cx.signal(&remap.signal())).collect();
+    let regs = Regs::new(description, [a, b, c], remaps);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
 /// Catch up, and again when a watched pin changes, when a pending bit's
-/// request becomes visible, and after a write.
+/// request becomes visible, after a write, and when SYSCFG remaps a pin.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let (watched, wake) = cx.access(|regs, bus| {
             regs.catch_up(bus);
-            (regs.watched(bus.shared::<Shared>()), regs.next_wake(bus.cycle))
+            let mut watched = regs.watched(bus.shared::<Shared>());
+            watched.extend(&regs.remaps);
+            (watched, regs.next_wake(bus.cycle))
         });
         let changes = watched.into_iter().map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle))).chain(changes))
@@ -130,10 +137,15 @@ pub struct Regs {
     arriving: Vec<(u64, usize, bool)>,
     /// The cycle at which each line last became pending.
     raised_at: [u64; 16],
+    /// The nets of SYSCFG's remaps.
+    remaps: Vec<NetId>,
+    /// For each line that can set its pending bit, its port value and the
+    /// net it was last caught up on.
+    watching: [Option<(u32, NetId)>; 16],
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, irqs: [u32; 3]) -> Self {
+    fn new(description: &PeripheralDescription, irqs: [u32; 3], remaps: Vec<NetId>) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
@@ -147,6 +159,8 @@ impl Regs {
             seen: Time::ZERO,
             arriving: Vec::new(),
             raised_at: [0; 16],
+            remaps,
+            watching: [None; 16],
         }
     }
 
@@ -185,12 +199,17 @@ impl Regs {
         let until = cx.clock.time_of_edge(cx.cycle);
         let active = self.active();
         let shared = cx.shared::<Shared>();
+        let mut remapped = false;
+        let watching = std::mem::take(&mut self.watching);
         for line in (0..16).filter(|line| active >> line & 1 != 0) {
             let Some(inputs) = self.source(line, shared) else { continue };
+            let net = inputs.nets[line];
+            let port = self.port_value(line);
+            remapped |= watching[line].is_some_and(|was| was.0 == port && was.1 != net);
+            self.watching[line] = Some((port, net));
             if inputs.analog >> line & 1 != 0 {
                 continue;
             }
-            let net = inputs.nets[line];
             let history = cx.nets.history(net);
             let start = history.partition_point(|&(time, _)| time <= self.seen);
             let mut high = history[start.saturating_sub(1)].1 == Level::High;
@@ -208,6 +227,11 @@ impl Regs {
         self.seen = until;
         for finding in findings {
             cx.report(finding);
+        }
+        if remapped {
+            cx.fault(self.names.name(Fault::Unmodelled {
+                what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
+            }));
         }
         self.sync(cx.cycle);
     }

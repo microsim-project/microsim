@@ -51,6 +51,7 @@ pub mod rcc;
 pub mod reset;
 pub mod spi;
 pub mod stm32c031;
+pub mod syscfg;
 pub mod timer;
 pub mod usart;
 pub mod wwdg;
@@ -94,7 +95,14 @@ impl Shared {
 /// The pins of a GPIO port as the port's inputs see them.
 #[derive(Clone, Copy, Debug)]
 pub struct PortInputs {
+    /// The net each GPIO is on: its pad's, unless SYSCFG remaps it (see
+    /// [`syscfg`]).
     pub nets: [NetId; 16],
+    /// The net of each GPIO's own pad.
+    pub pads: [NetId; 16],
+    /// For a GPIO that a remap can leave without a pin, the net it is on
+    /// then.
+    pub loose: [Option<NetId>; 16],
     /// The pins in analog mode, one bit each, whose input buffer is off:
     /// they read as 0 (RM0490 rev 6 section 8.3.12).
     pub analog: u16,
@@ -565,6 +573,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "spi") => {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
+        (Family::C0, "syscfg") => (syscfg::add, syscfg::REGISTERS, &[]),
         // TIM1's channels drive their pins for compare and read them for
         // capture, CH1N to CH3N are their complementary outputs, and BKIN and
         // BKIN2 the break inputs. The model refuses ETR's uses.

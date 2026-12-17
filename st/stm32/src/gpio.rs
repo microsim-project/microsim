@@ -23,6 +23,11 @@
 //! is a fault anyway, or it is not a peripheral signal (the debug port on
 //! PA13 and PA14).
 //!
+//! SYSCFG can put a GPIO on the pin of another (see [`crate::syscfg`]). The
+//! port then drives that pin from the GPIO and reads it into IDR, leaves the
+//! GPIO's own pad undriven, and gives the GPIO whose pin it took a net of its
+//! own. It follows [`PortInputs::nets`], which SYSCFG changes.
+//!
 //! Not modelled: output speed, and locking the configuration (LCKR, a
 //! fault).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
@@ -44,7 +49,7 @@ use microsim_core::{Fault, Finding};
 use crate::gate::Gate;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, PortInputs,
-    Route, Shared, input_signal,
+    Route, Shared, input_signal, syscfg,
 };
 
 mod reg {
@@ -115,7 +120,6 @@ pub struct Regs {
     gate: Gate,
     setup: Setup,
     ospeedr: u32,
-    nets: [NetId; 16],
     /// The pins that are not GPIO pins, as the option bytes make them
     /// something else, one bit each.
     reserved: u32,
@@ -124,18 +128,37 @@ pub struct Regs {
 /// A port's side of its pins and of the signals it can connect them to.
 #[derive(Clone)]
 struct Pins {
+    /// The net of each GPIO's own pad, with its driver.
     nets: [NetId; 16],
     drivers: [DriverId; 16],
-    /// What each pin's driver was last asked to do.
+    /// What each pad's driver was last asked to do.
     driven: [Drive; 16],
+    /// The nets that GPIOs a remap leaves without a pin are on then.
+    loose: Vec<Loose>,
+    /// The net each GPIO is on, as in [`PortInputs::nets`].
+    on: [NetId; 16],
+    /// The GPIO on each pad, if any.
+    pad_gpio: [Option<usize>; 16],
+    /// The nets of SYSCFG's remaps, which change [`Pins::on`].
+    remaps: Vec<NetId>,
     routes: Vec<PinRoute>,
+}
+
+/// The net of a GPIO that a remap leaves without a pin.
+#[derive(Clone)]
+struct Loose {
+    gpio: usize,
+    net: NetId,
+    driver: DriverId,
+    driven: Drive,
 }
 
 pub type Port = Async<Regs>;
 
 /// Add a port, with a net per pin named like `PA5`.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let (regs, pins) = parts(description, &chip.routes, &chip.pins, cx);
+    let remaps = syscfg::remaps(chip);
+    let (regs, pins) = parts(description, &chip.routes, &chip.pins, remaps, cx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, port(regs, pins));
 }
@@ -150,6 +173,7 @@ fn parts(
     description: &PeripheralDescription,
     routes: &[Route],
     pads: &[String],
+    remaps: &[syscfg::Remap],
     cx: &mut Context,
 ) -> (Regs, Pins) {
     let letter = description.name.chars().last().expect("a port name ends in its letter");
@@ -170,6 +194,20 @@ fn parts(
         net
     });
     let drivers = nets.map(|net| cx.sim.add_driver(net));
+    let remaps: Vec<_> = remaps.iter().filter(|remap| remap.port == letter).collect();
+    let loose: Vec<_> = remaps
+        .iter()
+        .map(|remap| {
+            let net = cx.sim.add_net(format!("P{letter}{} without its pin", remap.pin));
+            let driver = cx.sim.add_driver(net);
+            Loose { gpio: remap.pin, net, driver, driven: Drive::HighZ }
+        })
+        .collect();
+    let mut loose_nets = [None; 16];
+    for loose in &loose {
+        loose_nets[loose.gpio] = Some(loose.net);
+    }
+    let remaps = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
     let prefix = format!("P{letter}");
     let routes = routes
         .iter()
@@ -188,7 +226,9 @@ fn parts(
         })
         .collect();
     let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2] };
-    let mut pins = Pins { nets, drivers, driven: [Drive::HighZ; 16], routes };
+    let pad_gpio = std::array::from_fn(Some);
+    let driven = [Drive::HighZ; 16];
+    let mut pins = Pins { nets, drivers, driven, loose, on: nets, pad_gpio, remaps, routes };
     // The pulls are there from reset.
     for pin in 0..16 {
         let drive = pins.drive_of(pin, setup, cx.sim.nets());
@@ -201,7 +241,13 @@ fn parts(
     let reserved = (0..16)
         .filter(|pin| cx.reserved.contains(&format!("P{letter}{pin}")))
         .fold(0, |reserved, pin| reserved | 1 << pin);
-    let inputs = PortInputs { nets, analog: analog(moder), reserved: reserved as u16 };
+    let inputs = PortInputs {
+        nets,
+        pads: nets,
+        loose: loose_nets,
+        analog: analog(moder),
+        reserved: reserved as u16,
+    };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
         base: description.base,
@@ -210,10 +256,22 @@ fn parts(
         gate: cx.gate(&description.name),
         setup,
         ospeedr,
-        nets,
         reserved,
     };
     (regs, pins)
+}
+
+/// Put `remap`'s GPIO on the pin of the GPIO it remaps, or both back on
+/// their own, in a port's inputs.
+pub(crate) fn remap(inputs: &mut PortInputs, remap: &syscfg::Remap, on: bool) {
+    let (pin, gpio) = (remap.pin, remap.gpio);
+    if on {
+        inputs.nets[gpio] = inputs.pads[pin];
+        inputs.nets[pin] = inputs.loose[pin].expect("a GPIO that a remap moves has a loose net");
+    } else {
+        inputs.nets[gpio] = inputs.pads[gpio];
+        inputs.nets[pin] = inputs.pads[pin];
+    }
 }
 
 /// The pins that `moder` puts in analog mode, one bit each.
@@ -237,9 +295,10 @@ fn reset(description: &PeripheralDescription, name: &str) -> u32 {
 /// passes on.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
-        let setup = cx.regs(|regs| regs.setup);
+        let (setup, on) = cx.access(|regs, bus| (regs.setup, regs.inputs(bus).nets));
+        pins.rewire(on);
         pins.drive(setup, &cx);
-        let followed = pins.followed(setup).map(|net| cx.changed(net));
+        let followed = pins.followed(setup).chain(pins.remaps.clone()).map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(followed)).await;
     }
 }
@@ -272,6 +331,20 @@ impl Setup {
 }
 
 impl Pins {
+    /// Put each GPIO on the net `on` gives it.
+    fn rewire(&mut self, on: [NetId; 16]) {
+        if on == self.on {
+            return;
+        }
+        self.on = on;
+        self.pad_gpio = [None; 16];
+        for (gpio, net) in on.iter().enumerate() {
+            if let Some(pad) = self.nets.iter().position(|pad| pad == net) {
+                self.pad_gpio[pad] = Some(gpio);
+            }
+        }
+    }
+
     /// The route `pin` is connected through, if any.
     fn route(&self, pin: usize, setup: Setup) -> Option<&PinRoute> {
         self.routes.iter().find(|route| route.pin == pin && setup.selects(route))
@@ -315,20 +388,37 @@ impl Pins {
         }
     }
 
-    /// Ask for every pin, and every input signal, whose drive has changed
-    /// to be driven anew, at the cycle being processed.
+    /// Ask for every pad, loose net and input signal whose drive has
+    /// changed to be driven anew, at the cycle being processed. A pad
+    /// without a GPIO is left undriven.
     fn drive(&mut self, setup: Setup, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
-            for pin in 0..16 {
-                let drive = self.drive_of(pin, setup, nets);
-                if drive != self.driven[pin] {
-                    self.driven[pin] = drive;
-                    cx.drive(self.drivers[pin], drive);
+            for pad in 0..16 {
+                let drive = match self.pad_gpio[pad] {
+                    Some(gpio) => self.drive_of(gpio, setup, nets),
+                    None => Drive::HighZ,
+                };
+                if drive != self.driven[pad] {
+                    self.driven[pad] = drive;
+                    cx.drive(self.drivers[pad], drive);
+                }
+            }
+            for index in 0..self.loose.len() {
+                let Loose { gpio, net, .. } = self.loose[index];
+                let drive = if self.on[gpio] == net {
+                    self.drive_of(gpio, setup, nets)
+                } else {
+                    Drive::HighZ
+                };
+                let loose = &mut self.loose[index];
+                if drive != loose.driven {
+                    loose.driven = drive;
+                    cx.drive(loose.driver, drive);
                 }
             }
             for route in &mut self.routes {
                 let Some(driver) = route.input else { continue };
-                let drive = match nets.level(self.nets[route.pin]) {
+                let drive = match nets.level(self.on[route.pin]) {
                     Level::High if setup.selects(route) => Drive::High,
                     Level::Low if setup.selects(route) => Drive::Low,
                     _ => Drive::HighZ,
@@ -346,13 +436,19 @@ impl Pins {
     /// of each such input route.
     fn followed(&self, setup: Setup) -> impl Iterator<Item = NetId> {
         self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
-            let pin = route.input.map(|_| self.nets[route.pin]);
+            let pin = route.input.map(|_| self.on[route.pin]);
             route.output.into_iter().chain(pin)
         })
     }
 }
 
 impl Regs {
+    /// The port's inputs, in what the chip's peripherals share.
+    fn inputs<'a>(&self, cx: &'a BusCx) -> &'a PortInputs {
+        let inputs = cx.shared::<Shared>().inputs.get(&self.letter);
+        inputs.expect("the port is in the shared state")
+    }
+
     fn check_clock(&self, cx: &mut BusCx) -> Result<(), Fault> {
         if self.gate.is_on(cx) {
             Ok(())
@@ -369,9 +465,10 @@ impl Regs {
     /// reads as 0 and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
+        let nets = self.inputs(cx).nets;
         let mut value = 0;
         for pin in (0..16).filter(|&pin| Setup::field(self.setup.moder, pin) != ANALOG) {
-            let net = self.nets[pin];
+            let net = nets[pin];
             match cx.nets.level_at(net, time) {
                 Level::High => value |= 1 << pin,
                 Level::Floating if cx.nets.driver_count(net) > 1 => {
@@ -563,7 +660,7 @@ mod tests {
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
-        let (regs, pins) = parts(&description, &routes(), &device().pins, &mut cx);
+        let (regs, pins) = parts(&description, &routes(), &device().pins, &[], &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
         Bench {

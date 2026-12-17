@@ -1,0 +1,260 @@
+//! The system configuration controller, SYSCFG, as on the STM32C0: RM0490
+//! rev 6 chapter 9.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], and the function drives a net per pin remap, so
+//! that the GPIO port and EXTI see a change of SYSCFG_CFGR1's PA11_RMP and
+//! PA12_RMP.
+//!
+//! PA11_RMP puts GPIO PA9 on the pin of PA11, and PA12_RMP GPIO PA10 on that
+//! of PA12 (section 9.1.1, DS13867 rev 4 table 12 note 2). The pin of PA9 or
+//! PA10, on the packages that have one, is then "forced to analog mode": no
+//! GPIO drives it or reads it. GPIO PA11 or PA12 is left without a pin. The
+//! register write changes the port's inputs in [`Shared`] at once, and the
+//! port drives the pins anew when the net changes.
+// TODO: measure on hardware: what GPIO PA11 and PA12 read in GPIOA_IDR, and
+// whether their outputs go anywhere, while remapped away from their pins (the
+// model: they keep their own levels, as on a pin nothing is connected to).
+//!
+//! The Fm+ bits, I2Cx_FMP and I2C_Py_FMP, raise the drive of an I2C pin to
+//! 20 mA (section 9.1.1). The nets have levels, not currents, so the model
+//! keeps the bits and they change nothing. IR_MOD and IR_POL choose the
+//! envelope and polarity of IRTIM's IR_OUT, which is not modelled: they are
+//! kept, and matter only to IR_OUT. LOCKUP_LOCK connects the core's LOCKUP
+//! to the timers' break inputs (section 9.1.2). A lockup ends the run with a
+//! fault in the model, so the break never comes into play, and the bit is
+//! kept. Software sets it and only a reset clears it.
+//!
+//! MEM_MODE reads as the boot mode after reset, main flash (00) in the
+//! model, which boots from nothing else (see [`crate::Config`]).
+//!
+//! Not modelled, and a fault: accesses narrower than a word, which the APB
+//! bridge would widen (RM0490 section 2.1, "AHB-to-APB bridge"), system
+//! flash or SRAM at address 0 (MEM_MODE 01 and 11), the reserved IR_MOD
+//! value 11, reserved bits, among them I2C2_FMP on a chip without I2C2 and
+//! all of SYSCFG_CFGR3 on the STM32C031, and the interrupt line status
+//! registers SYSCFG_ITLINEx.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::net::{Drive, DriverId};
+
+use crate::gate::Gate;
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
+
+pub mod reg {
+    pub const CFGR1: u32 = 0x00;
+    pub const CFGR2: u32 = 0x18;
+    pub const CFGR3: u32 = 0x3C;
+}
+
+// SYSCFG_CFGR1, section 9.1.1.
+pub const MEM_MODE: u32 = 0b11;
+pub const PA11_RMP: u32 = 1 << 3;
+pub const PA12_RMP: u32 = 1 << 4;
+pub const IR_POL: u32 = 1 << 5;
+pub const IR_MOD: u32 = 0b11 << 6;
+/// I2C_PB6_FMP to I2C_PB9_FMP, I2C1_FMP, and I2C_PA9_FMP, I2C_PA10_FMP and
+/// I2C_PC14_FMP.
+pub const FMP: u32 = 0b1_1101_1111 << 16;
+pub const I2C2_FMP: u32 = 1 << 21;
+
+// SYSCFG_CFGR2, section 9.1.2.
+pub const LOCKUP_LOCK: u32 = 1 << 0;
+
+/// The registers of SYSCFG that the model implements, with the reset values
+/// of section 9.1. MEM_MODE's is the boot mode's, and the model boots from
+/// main flash.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+];
+
+/// A bit of SYSCFG_CFGR1 that puts a GPIO on the pin of another of the same
+/// port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remap {
+    /// The bit's name, such as `"PA11_RMP"`.
+    pub name: &'static str,
+    pub bit: u32,
+    pub port: char,
+    /// The GPIO that loses its pin, such as 11 for PA11.
+    pub pin: usize,
+    /// The GPIO that takes the pin over, such as 9 for PA9.
+    pub gpio: usize,
+}
+
+impl Remap {
+    /// The name of the net that is high while the remap is on, such as
+    /// `"SYSCFG_PA11_RMP"`.
+    pub fn signal(&self) -> String {
+        format!("SYSCFG_{}", self.name)
+    }
+}
+
+/// The remaps of section 9.1.1.
+pub const REMAPS: &[Remap] = &[
+    Remap { name: "PA11_RMP", bit: PA11_RMP, port: 'A', pin: 11, gpio: 9 },
+    Remap { name: "PA12_RMP", bit: PA12_RMP, port: 'A', pin: 12, gpio: 10 },
+];
+
+/// The remaps of `chip`, which are SYSCFG's if it has one.
+pub fn remaps(chip: &Description) -> &'static [Remap] {
+    let syscfg = chip.peripherals.iter().any(|peripheral| peripheral.kind == "syscfg");
+    if syscfg { REMAPS } else { &[] }
+}
+
+pub type Syscfg = Async<Regs>;
+
+/// Add SYSCFG, with a net for each remap.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let remaps = REMAPS
+        .iter()
+        .map(|remap| {
+            let net = cx.signal(&remap.signal());
+            let driver = cx.sim.add_driver(net);
+            let now = cx.sim.now();
+            cx.sim.nets_mut().drive(driver, Drive::Low, now);
+            (*remap, driver)
+        })
+        .collect();
+    let mut cfgr1_bits = MEM_MODE | PA11_RMP | PA12_RMP | IR_POL | IR_MOD | FMP;
+    if chip.peripheral("I2C2").is_some() {
+        cfgr1_bits |= I2C2_FMP;
+    }
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        cfgr1_bits,
+        remaps,
+        cfgr1: 0,
+        cfgr2: 0,
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Drive each remap's net as SYSCFG_CFGR1 says, again after each write.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        let (cfgr1, remaps) = cx.regs(|regs| (regs.cfgr1, regs.remaps.clone()));
+        for (remap, driver) in remaps {
+            cx.drive(driver, if cfgr1 & remap.bit != 0 { Drive::High } else { Drive::Low });
+        }
+        cx.written().await;
+    }
+}
+
+/// The registers.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    /// The bits of SYSCFG_CFGR1 that the chip has.
+    cfgr1_bits: u32,
+    /// Each remap, with the driver of its net.
+    remaps: Vec<(Remap, DriverId)>,
+    cfgr1: u32,
+    cfgr2: u32,
+}
+
+impl Regs {
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+        if !self.gate.is_on(cx) {
+            return Err(Fault::Unmodelled {
+                what: "SYSCFG with its clock disabled in RCC_APBENR2",
+            });
+        }
+        if size != Size::Word {
+            return Err(Fault::Unmodelled {
+                what: "an access to SYSCFG narrower than a word, which the APB bridge widens",
+            });
+        }
+        Ok(())
+    }
+
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.check(size, cx)?;
+        let offset = addr - self.base;
+        Ok(match offset {
+            reg::CFGR1 => self.cfgr1,
+            reg::CFGR2 => self.cfgr2,
+            reg::CFGR3 => 0,
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
+        self.check(size, cx)?;
+        let offset = addr - self.base;
+        match offset {
+            reg::CFGR1 => self.write_cfgr1(value, cx)?,
+            reg::CFGR2 => {
+                if value & !LOCKUP_LOCK != 0 {
+                    return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR2" });
+                }
+                // Section 9.1.2: LOCKUP_LOCK "is set by software and cleared
+                // by system reset".
+                self.cfgr2 |= value;
+            }
+            reg::CFGR3 => {
+                // Section 9.1.3: for products not listed in a bitfield's
+                // conditions, "consider the bitfield as reserved and keep it
+                // at its reset value". None lists the STM32C031.
+                if value != 0 {
+                    return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR3" });
+                }
+            }
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        if value & !self.cfgr1_bits != 0 {
+            return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
+        }
+        if value & IR_MOD == IR_MOD {
+            return Err(Fault::Unmodelled { what: "the reserved IR_MOD value 11 in SYSCFG_CFGR1" });
+        }
+        // Section 9.1.1: "x0: Main flash memory", "01: System flash memory",
+        // "11: Embedded SRAM".
+        if value & 1 != 0 {
+            return Err(Fault::Unmodelled {
+                what: "system flash or SRAM at address 0 (SYSCFG_CFGR1 MEM_MODE)",
+            });
+        }
+        let changed = self.cfgr1 ^ value;
+        self.cfgr1 = value;
+        let shared = cx.shared_mut::<Shared>();
+        for (remap, _) in self.remaps.iter().filter(|(remap, _)| changed & remap.bit != 0) {
+            if let Some(inputs) = shared.inputs.get_mut(&remap.port) {
+                gpio::remap(inputs, remap, value & remap.bit != 0);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    }
+}
+
+#[cfg(test)]
+mod tests;

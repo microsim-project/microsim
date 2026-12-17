@@ -392,8 +392,8 @@ checked = true
 
 # DS13867 table 12: the pad on each pin of each package. Supplies are left
 # out. The pins of PA11 and PA12 carry PA9 and PA10 instead when SYSCFG_CFGR1's
-# PA11_RMP and PA12_RMP are set, RM0490 section 9.1.1, which is not described
-# yet.
+# PA11_RMP and PA12_RMP are set, RM0490 section 9.1.1, which the SYSCFG model
+# does.
 [package.TSSOP20]
 checked = true
 

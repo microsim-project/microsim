@@ -167,8 +167,10 @@
 //! bursts (TIMx_DCR, TIMx_DMAR) and requests on the trigger and commutation
 //! events (TDE, COMDE), CCxNE on a channel that captures, the break input
 //! filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM), break 2 without
-//! OSSI and OSSR set (BK2E, B2G), the system break sources, which SYSCFG and
-//! RCC refuse, the commutation event and preloaded control (COMG, CCPC),
+//! OSSI and OSSR set (BK2E, B2G), the system break sources, none of which
+//! arises (a lockup ends the run, RCC refuses the clock security system, and
+//! the option bytes as shipped leave the SRAM parity check off), the
+//! commutation event and preloaded control (COMG, CCPC),
 //! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
 //! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
 //! level OISx or OISxN other than the inactive level CCxP or CCxNP, which the
