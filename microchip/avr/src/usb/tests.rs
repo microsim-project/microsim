@@ -20,8 +20,9 @@ fn bench() -> Bench {
     let mut nets = Nets::new();
     let pad = nets.add("VBUS");
     let vbus = nets.add_driver(pad);
-    let usb =
-        Usb::placed(Layout::as_on_the_atmega328p(), Vectors::as_on_the_atmega32u4(), Some(pad));
+    let layout = Layout::as_on_the_atmega328p();
+    let dpram = Dpram::as_on_the_atmega32u4();
+    let usb = Usb::placed(layout, Vectors::as_on_the_atmega32u4(), dpram, Some(pad));
     Bench { nets, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
 }
 
@@ -195,6 +196,10 @@ fn registers_that_need_the_clock_fault_while_it_is_stopped() {
         assert_eq!(bench.read(UDFNUML, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDFNUMH, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDMFN, 0), fault(STOPPED_UDMFN), "{usbcon:#x}");
+        for addr in UEINTX..=UEINT {
+            assert_eq!(bench.read(addr, 0), fault(STOPPED_ENDPOINTS), "{addr:#x}");
+            assert_eq!(bench.write(addr, 0, 0), Err(Fault::Undefined { what: STOPPED_ENDPOINTS }));
+        }
         for addr in [USBCON, USBSTA, USBINT, UDCON, UDINT, UDIEN] {
             assert!(bench.read(addr, 0).is_ok(), "{addr:#x}");
         }
@@ -287,8 +292,8 @@ fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
 }
 
 /// What the model does not have faults, naming its register: attaching to
-/// the bus (section 22.9), low speed (section 21.8), remote wake-up
-/// (section 22.10) and the endpoints (section 22.18.2).
+/// the bus (section 22.9), low speed (section 21.8) and remote wake-up
+/// (section 22.10).
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = Bench::enabled();
@@ -300,9 +305,6 @@ fn what_the_model_does_not_have_faults() {
     let wake_up = fault("USB remote wake-up (UDCON RMWKUP)");
     assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RMWKUP, 0), wake_up);
     assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
-    let endpoints = Fault::Unmodelled { what: "the USB controller's endpoints (UENUM to UEINT)" };
-    for addr in UEINTX..=UEINT {
-        assert_eq!(bench.read(addr, 0), Err(endpoints.clone()), "{addr:#x}");
-        assert_eq!(bench.write(addr, 0, 0), Err(endpoints.clone()), "{addr:#x}");
-    }
 }
+
+mod endpoints;

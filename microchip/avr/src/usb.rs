@@ -2,15 +2,16 @@
 //! chapters 21 and 22.
 //!
 //! Modelled: the general registers, UHWCON, USBCON, USBSTA and USBINT, with
-//! the VBUS pad and its transition interrupt (section 21.11), and the
-//! device's general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and
-//! UDMFN, as they are while the device is detached from the bus. Clearing
-//! USBE resets the device (section 21.6.2), and while USBE is clear or
-//! FRZCLK set only the registers of section 21.7.3 can be accessed.
+//! the VBUS pad and its transition interrupt (section 21.11), the device's
+//! general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and UDMFN, and
+//! the endpoints at their registers, UENUM to UEINT, as they are while the
+//! device is detached from the bus. [`endpoints`] has what of the endpoints
+//! is modelled. Clearing USBE resets the device (section 21.6.2), and while
+//! USBE is clear or FRZCLK set only the registers of section 21.7.3 can be
+//! accessed.
 //!
 //! Not modelled, and a fault when used: attaching to the bus (UDCON
-//! DETACH), low speed (LSM), remote wake-up (RMWKUP) and the endpoints,
-//! UENUM to UEINT.
+//! DETACH), low speed (LSM) and remote wake-up (RMWKUP).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -19,8 +20,11 @@
 //! The pad's level is that of its net: the 1.4 V of "Session_valid" is not
 //! modelled.
 
+pub mod endpoints;
+
 use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
+use endpoints::{Dpram, Endpoints};
 use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -92,8 +96,7 @@ const UDINT_FLAGS: u8 = 0b0111_1101;
 const UDADDR_ADDEN: u8 = 1 << 7;
 
 /// The registers the model implements, sections 21.13.1, 22.18.1 and
-/// 22.18.2. The endpoints' registers fault, but are claimed so that they
-/// fault as the endpoints rather than as registers without a model.
+/// 22.18.2.
 pub const REGISTERS: [ModelledRegister; 23] = [
     ModelledRegister { name: "UHWCON", bytes: &[UHWCON], reset: Some(0) },
     ModelledRegister { name: "USBCON", bytes: &[USBCON], reset: Some(USBCON_RESET as u32) },
@@ -144,6 +147,8 @@ const STOPPED_UDFNUM: &str =
     "UDFNUM while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
 const STOPPED_UDMFN: &str =
     "UDMFN while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
+const STOPPED_ENDPOINTS: &str =
+    "UENUM to UEINT while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
 
 // What writing a device register faults with while the device is in reset.
 const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
@@ -166,6 +171,7 @@ pub struct Usb {
     udint: u8,
     udien: u8,
     udaddr: u8,
+    endpoints: Endpoints,
     /// The net of the VBUS pad, where the package has it.
     pad: Option<NetId>,
     /// The pad's level when last read while enabled, so that an unclear
@@ -177,8 +183,8 @@ pub struct Usb {
 
 impl Usb {
     /// The controller as after reset, with its registers and vectors where a
-    /// device has them, and its VBUS pad on `pad`.
-    pub fn placed(layout: Layout, vectors: Vectors, pad: Option<NetId>) -> Self {
+    /// device has them, its endpoints' memory, and its VBUS pad on `pad`.
+    pub fn placed(layout: Layout, vectors: Vectors, dpram: Dpram, pad: Option<NetId>) -> Self {
         Usb {
             uhwcon: 0,
             usbcon: USBCON_RESET,
@@ -189,6 +195,7 @@ impl Usb {
             udint: 0,
             udien: 0,
             udaddr: 0,
+            endpoints: Endpoints::new(dpram),
             pad,
             level: None,
             layout,
@@ -246,14 +253,17 @@ impl Usb {
     /// Interrupt requests visible to the CPU at the instruction boundary at
     /// `cycle`, one bit per vector. VBUSTI requests the general interrupt
     /// with VBUSTE set, and the flags of UDINT with their enables in UDIEN
-    /// (figure 21-9). A flag raised at one clock edge is seen from the next
-    /// edge on, as the timers' flags are.
+    /// (figure 21-9). The endpoints request the endpoint interrupt (figure
+    /// 22-5). A flag raised at one clock edge is seen from the next edge on,
+    /// as the timers' flags are.
     pub fn interrupts(&self, cycle: u64) -> u64 {
         let vbus = self.usbint & USBINT_VBUSTI != 0
             && self.usbcon & USBCON_VBUSTE != 0
             && self.vbusti_at < cycle;
         let device = self.udint & self.udien != 0;
-        if vbus || device { 1 << self.vectors.general } else { 0 }
+        let general = if vbus || device { 1 << self.vectors.general } else { 0 };
+        let endpoint = if self.endpoints.interrupt(cycle) { 1 << self.vectors.endpoint } else { 0 };
+        general | endpoint
     }
 
     /// Read the register at `addr` during `cx.cycle`.
@@ -281,7 +291,11 @@ impl Usb {
                 self.needs_clock(STOPPED_UDMFN)?;
                 0
             }
-            addr => return Err(endpoints(addr)),
+            addr @ UEINTX..=UEINT => {
+                self.needs_clock(STOPPED_ENDPOINTS)?;
+                self.endpoints.read(addr)?
+            }
+            addr => unreachable!("not a USB register: {addr:#x}"),
         })
     }
 
@@ -336,7 +350,11 @@ impl Usb {
             // Section 22.18.1: UDFNUM and UDMFN are read-only.
             UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
             UDMFN => self.needs_clock(STOPPED_UDMFN)?,
-            addr => return Err(endpoints(addr)),
+            addr @ UEINTX..=UEINT => {
+                self.needs_clock(STOPPED_ENDPOINTS)?;
+                self.endpoints.write(addr, value, cx.cycle)?;
+            }
+            addr => unreachable!("not a USB register: {addr:#x}"),
         }
         Ok(())
     }
@@ -345,7 +363,8 @@ impl Usb {
     /// reset" of the controller, which section 22.2 has reset the device's
     /// registers, "Note that DETACH is set". RSTCPU too "is reset when the
     /// USB controller is disabled" (section 22.18.1), and ADDEN is cleared
-    /// "when the macro is disabled (USBE cleared)" (section 22.7).
+    /// "when the macro is disabled (USBE cleared)" (section 22.7). The
+    /// endpoints and their banks are reset too.
     ///
     /// The VBUS pad is not part of the reset: OTGPADE "can be set/cleared
     /// even if USBE=0. That allows the VBUS detection even if the USB macro
@@ -357,6 +376,7 @@ impl Usb {
             self.udint = 0;
             self.udien = 0;
             self.udaddr = 0;
+            self.endpoints.reset();
         }
     }
 
@@ -410,16 +430,10 @@ impl Usb {
     pub fn acknowledge(&mut self, _: u32) {}
 }
 
-/// The fault of an access to the endpoints' register at `addr`.
-fn endpoints(addr: u16) -> Fault {
-    debug_assert!((UEINTX..=UEINT).contains(&addr), "not a USB register: {addr:#x}");
-    Fault::Unmodelled { what: "the USB controller's endpoints (UENUM to UEINT)" }
-}
-
 /// The USB controller with its registers and vectors where a device has
-/// them, and its VBUS pad on `pad`.
-pub fn placed(layout: Layout, vectors: Vectors, pad: Option<NetId>) -> Async<Usb> {
-    Async::new(Usb::placed(layout, vectors, pad), behaviour)
+/// them, its endpoints' memory, and its VBUS pad on `pad`.
+pub fn placed(layout: Layout, vectors: Vectors, dpram: Dpram, pad: Option<NetId>) -> Async<Usb> {
+    Async::new(Usb::placed(layout, vectors, dpram, pad), behaviour)
 }
 
 /// Take up the VBUS pad's level whenever it changes, and after a write,

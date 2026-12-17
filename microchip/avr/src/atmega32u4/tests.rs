@@ -110,9 +110,12 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Table 9-1: USB General and USB Endpoint are vectors 11 and
             // 12, counted from 1. Section 2.2.13: VBUS is a pin of its own.
-            Model::Usb { vectors, vbus, .. } => {
+            // Section 21.1: 832 bytes of DPRAM.
+            Model::Usb { vectors, dpram, vbus, .. } => {
                 assert_eq!(*vectors, usb::Vectors::as_on_the_atmega32u4());
                 assert_eq!(*vectors, usb::Vectors { general: 10, endpoint: 11 });
+                assert_eq!(*dpram, usb::endpoints::Dpram::as_on_the_atmega32u4());
+                assert_eq!(dpram.size, 832);
                 assert!(vbus);
             }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
@@ -331,6 +334,50 @@ fn vbus_arriving_raises_the_usb_general_interrupt() {
     mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b11));
+}
+
+/// Sections 22.6 and 22.14: an IN endpoint activated by the flow of figure
+/// 22-2 has a free bank, which sets TXINI. With TXINE, that sets the
+/// endpoint's EPINTx and requests the USB Endpoint interrupt (figure 22-5),
+/// at the vector table 9-1 gives. The handler reads UEINT and clears TXINE.
+#[test]
+fn an_in_endpoint_with_a_free_bank_raises_the_usb_endpoint_interrupt() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org USB_COM_vect_num * 4, 0xff
+            jmp usb_com
+            .org _VECTORS_SIZE, 0xff
+        usb_com:
+            inc r20
+            lds r21, UEINT
+            ldi r16, 0
+            sts UEIENX, r16
+            reti
+        main:
+            ldi r16, (1 << USBE) | (1 << FRZCLK)
+            sts USBCON, r16
+            ldi r16, 1 << USBE
+            sts USBCON, r16
+            ldi r16, 1
+            sts UENUM, r16
+            ldi r16, 1 << EPEN
+            sts UECONX, r16
+            ldi r16, (1 << EPTYPE1) | (1 << EPDIR)
+            sts UECFG0X, r16
+            ldi r16, 1 << TXINE
+            sts UEIENX, r16
+            ldi r16, (1 << EPSIZE1) | (1 << EPSIZE0) | (1 << ALLOC)
+            sts UECFG1X, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(200), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b10));
 }
 
 /// Section 11.1.2: bits 7, 6 and 3 to 0 of EICRB are reserved and read as

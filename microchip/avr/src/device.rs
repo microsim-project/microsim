@@ -149,6 +149,7 @@ pub(crate) enum Model {
     Usb {
         layout: Layout,
         vectors: usb::Vectors,
+        dpram: usb::endpoints::Dpram,
         /// Whether the part's package has the VBUS pad.
         vbus: bool,
     },
@@ -441,7 +442,11 @@ fn plan_usb(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
         endpoint: planner.vector(peripheral, "COM")?,
     };
     let vbus = planner.dedicated_pad(peripheral, "VBUS")?;
-    planner.add(name, addresses, Model::Usb { layout, vectors, vbus });
+    // The descriptions do not give the endpoints' memory. The ATmega16U4
+    // and ATmega32U4, which share it, are the only chips described with the
+    // controller.
+    let dpram = usb::endpoints::Dpram::as_on_the_atmega32u4();
+    planner.add(name, addresses, Model::Usb { layout, vectors, dpram, vbus });
     Ok(())
 }
 
