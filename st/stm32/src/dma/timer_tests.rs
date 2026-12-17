@@ -330,3 +330,126 @@ fn events_after_the_last_item_are_no_overrun() {
     assert_eq!(b.at(304).halves(DESTINATION, 1), [(cnt + 2) % 10], "read at 302");
     assert_eq!(b.ndt(1), 0);
 }
+
+/// TIMx_DCR with DBA 0xE, TIM3_CCR2, and DBL 2, three transfers: each update
+/// event moves three items through TIM3_DMAR, to CCR2, CCR3 and CCR4, and
+/// the second update event the next three. That is the example of the
+/// manual, with six items.
+///
+/// RM0490 rev 6 section 18.3.20, and sections 18.4.20 and 18.4.21.
+#[test]
+fn each_update_event_moves_a_burst_of_dbl_plus_one_items() {
+    let mut b = bench();
+    b.fill(SOURCE, &[1, 2, 3, 4, 5, 6]);
+    b.set(TIM3 + timer::reg::ARR, 99).set(TIM3 + timer::reg::DIER, UDE);
+    b.set(TIM3 + timer::reg::DCR, 2 << 8 | 0xE);
+    b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 6, DIR | MINC | HALVES);
+    b.at(100).set(TIM3 + timer::reg::CR1, CEN);
+    let ccrs = |b: &mut Bench| [2, 3, 4].map(|n| b.read(TIM3 + timer::reg::ccr(n)));
+    let update = b.until(UIF);
+    assert_eq!(b.at(update + 50).ndt(1), 3, "one burst");
+    assert_eq!(ccrs(&mut b), [1, 2, 3]);
+    assert_eq!(b.read(TIM3 + timer::reg::CCR1), 0, "below DBA");
+    b.at(update + 150);
+    assert_eq!(b.ndt(1), 0, "the second burst");
+    assert_eq!(ccrs(&mut b), [4, 5, 6]);
+}
+
+/// A burst reads too: through TIM3_DMAR, the DMA reads CCR1 and CCR2 into
+/// memory at the update event.
+///
+/// RM0490 rev 6 section 18.3.20: the burst "can also be used to read several
+/// registers in a row".
+#[test]
+fn a_burst_reads_several_registers() {
+    let mut b = bench();
+    b.set(TIM3 + timer::reg::CCR1, 11).set(TIM3 + timer::reg::ccr(2), 22);
+    b.set(TIM3 + timer::reg::ARR, 99).set(TIM3 + timer::reg::DIER, UDE);
+    b.set(TIM3 + timer::reg::DCR, 1 << 8 | 0xD);
+    b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, DESTINATION, 2, MINC | HALVES);
+    b.at(100).set(TIM3 + timer::reg::CR1, CEN);
+    let update = b.until(UIF);
+    b.at(update + 50);
+    assert_eq!(b.ndt(1), 0);
+    assert_eq!(b.halves(DESTINATION, 2), [11, 22]);
+}
+
+/// A burst may write 0 to an offset without a register: TIM3 has none at
+/// 0x30, between TIM3_ARR and TIM3_CCR1.
+///
+/// RM0490 rev 6 section 18.3.20: "A null value can be written to the reserved
+/// registers." Section 18.4.24 gives TIM3's register map.
+#[test]
+fn a_burst_writes_0_to_a_reserved_offset() {
+    let mut b = bench();
+    b.fill(SOURCE, &[0, 7]);
+    b.set(TIM3 + timer::reg::ARR, 99).set(TIM3 + timer::reg::DIER, UDE);
+    b.set(TIM3 + timer::reg::DCR, 1 << 8 | 0xC);
+    b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 2, DIR | MINC | HALVES);
+    b.at(100).set(TIM3 + timer::reg::CR1, CEN);
+    let update = b.until(UIF);
+    b.at(update + 50);
+    assert_eq!(b.ndt(1), 0);
+    assert_eq!(b.read(TIM3 + timer::reg::CCR1), 7);
+}
+
+/// A burst that writes other than 0 to an offset without a register stops
+/// the run, as any write there does.
+#[test]
+fn a_burst_that_writes_a_value_to_a_reserved_offset_is_refused() {
+    let mut b = bench();
+    b.fill(SOURCE, &[5]);
+    b.set(TIM3 + timer::reg::ARR, 99).set(TIM3 + timer::reg::DIER, UDE);
+    b.set(TIM3 + timer::reg::DCR, 0xC);
+    b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 1, DIR | HALVES);
+    b.at(100).set(TIM3 + timer::reg::CR1, CEN);
+    let fault = Fault::NoModel { peripheral: "TIM3".into(), register: None, offset: 0x30 };
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Err(fault));
+}
+
+/// An update event while a burst is under way is an overrun finding, as for a
+/// single item, even between the DMA's acknowledge of an item and its access
+/// to TIM3_DMAR. Here UG makes one two cycles after the first item's
+/// acknowledge, before its write at four.
+///
+/// Not settled: RM0490 rev 6 section 18.3.20 says nothing of an event during
+/// a burst. The model: the event is lost, which the finding reports.
+#[test]
+fn an_event_during_a_burst_is_an_overrun() {
+    let mut b = bench();
+    b.set(TIM3 + timer::reg::ARR, 99).set(TIM3 + timer::reg::DIER, UDE);
+    b.set(TIM3 + timer::reg::DCR, 2 << 8 | 0xD);
+    b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 9, DIR | MINC | HALVES);
+    b.at(100).set(TIM3 + timer::reg::CR1, CEN);
+    let update = b.until(UIF);
+    b.at(update + 2).set(TIM3 + timer::reg::EGR, UG);
+    let result = b.mcu.run_to(b.mcu.time_of_cycle(update + 50));
+    let Err(Fault::Finding { kind, net, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!((kind, net.as_deref()), (FindingKind::Overrun, Some("TIM3_UP_DMA")));
+}
+
+/// Firmware that reads or writes TIM3_DMAR itself stops the run: the manual
+/// describes TIMx_DMAR for DMA bursts only.
+///
+/// RM0490 rev 6 section 18.4.21.
+#[test]
+fn the_core_may_not_use_dmar() {
+    let mut b = bench();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x4000044C @ TIM3_DMAR
+            ldr r1, [r0]
+            b main
+        "
+    );
+    b.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
+                only";
+    let fault = Fault::UnmodelledIn { peripheral: "TIM3".into(), what };
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(100)), Err(fault));
+}

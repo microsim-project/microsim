@@ -459,9 +459,8 @@ fn unmodelled_settings_and_misuse_are_faults() {
         b.write(reg::DIER, TDE),
         refused("timer DMA requests on the trigger and commutation events (TDE, COMDE)")
     );
-    assert_eq!(b.write(reg::DCR, 1), refused("timer DMA bursts (TIMx_DCR)"));
-    assert_eq!(b.write(reg::DMAR, 0), refused("timer DMA bursts (TIMx_DMAR)"));
-    assert_eq!(b.mcu.read(TIM3 + reg::DMAR, Size::Half), refused("timer DMA bursts (TIMx_DMAR)"));
+    assert_eq!(b.write(reg::DCR, 18 << 8), refused("a reserved DBL value in TIMx_DCR"));
+    assert_eq!(b.write(reg::DCR, 1 << 5), refused("a reserved bit of TIMx_DCR"));
     assert_eq!(b.write(reg::AF1, 1 << 14), refused("a reserved TIMx_AF1 value"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
     assert_eq!(b.write(reg::CCMR2, OC1CE), refused("timer OCREF clear (OCxCE)"));

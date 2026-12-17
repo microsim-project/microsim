@@ -122,6 +122,21 @@
 //! its request is still raised, and a DMA channel waits for it, as
 //! `<signal>_READY` says, is an [`Overrun`] finding, as one transfer is lost.
 //!
+//! A DMA burst moves DBL + 1 items for one event, through TIMx_DMAR (sections
+//! 17.3.28, 18.3.20 and 20.4.22). An access to TIMx_DMAR from outside the core
+//! is made to the register at (DBA + index) × 4 from TIMx_CR1, and moves the
+//! index on. Until the index has gone from 0 to DBL, each such access raises
+//! the request that the DMA acknowledged last again, so that the DMA serves
+//! the burst's next item. The DMA serves one item at a time, so that is the
+//! request of the burst. The burst then starts again at index 0. A write of 0
+//! to an offset without a register is let through, as "A null value can be
+//! written to the reserved registers". An event of the burst's request from
+//! the acknowledge of an item to the access of the burst's next is an
+//! overrun too: the burst raises the request for its next item anyway.
+// TODO: measure on hardware: whether a write of TIMx_DCR starts the burst
+// again at index 0 (the model: it does), and whether an event of another
+// request in the middle of a burst moves on the same index.
+//!
 //! [`Overrun`]: microsim_core::FindingKind::Overrun
 // TODO: measure on hardware: the phase of CK_PSC against HCLK when the APB
 // prescaler divides; how long after UG the counter steps; whether a counter
@@ -164,13 +179,14 @@
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
 //! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA
-//! bursts (TIMx_DCR, TIMx_DMAR) and requests on the trigger and commutation
-//! events (TDE, COMDE), CCxNE on a channel that captures, the break input
-//! filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM), break 2 without
-//! OSSI and OSSR set (BK2E, B2G), the system break sources, none of which
-//! arises (a lockup ends the run, RCC refuses the clock security system, and
-//! the option bytes as shipped leave the SRAM parity check off), the
-//! commutation event and preloaded control (COMG, CCPC),
+//! requests on the trigger and commutation events (TDE, COMDE), the core's
+//! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
+//! burst that reaches TIMx_DCR or TIMx_DMAR, CCxNE on a channel that captures,
+//! the break input filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM),
+//! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
+//! none of which arises (a lockup ends the run, RCC refuses the clock security
+//! system, and the option bytes as shipped leave the SRAM parity check off),
+//! the commutation event and preloaded control (COMG, CCPC),
 //! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
 //! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
 //! level OISx or OISxN other than the inactive level CCxP or CCxNP, which the
@@ -305,6 +321,10 @@ pub const fn ccie(n: usize) -> u32 {
 pub const fn ccde(n: usize) -> u32 {
     1 << (8 + n)
 }
+
+// TIMx_DCR, sections 17.4.21, 18.4.20 and 20.6.15.
+pub const DBA: u32 = 0b1_1111;
+pub const DBL: u32 = 0b1_1111 << 8;
 
 // TIMx_SR, sections 18.4.5, 19.4.3 and 20.6.4.
 pub const UIF: u32 = 1 << 0;
@@ -801,6 +821,12 @@ pub struct Regs {
     /// The DMA requests of a kind with DMA: the update's, and then those of
     /// the channels on pins.
     requests: Vec<Request>,
+    /// The request the DMA acknowledged last, by index, which a burst
+    /// raises again for its next item.
+    acknowledged: Option<usize>,
+    /// TIMx_DCR, and the index of the burst's next item.
+    dcr: u32,
+    burst: u32,
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
@@ -901,6 +927,9 @@ impl Regs {
             channels,
             inputs,
             requests,
+            acknowledged: None,
+            dcr: 0,
+            burst: 0,
             cr1: 0,
             cr2: 0,
             dier: 0,
@@ -1014,12 +1043,13 @@ impl Regs {
     /// 11.4.3).
     fn follow_acknowledges(&mut self, cx: &BusCx) {
         let now = cx.time();
-        for request in &mut self.requests {
+        for (index, request) in self.requests.iter_mut().enumerate() {
             let history = cx.nets.history(request.acknowledge);
             let seen = request.seen + history[request.seen..].partition_point(|&(t, _)| t <= now);
             if seen > request.seen {
                 request.seen = seen;
                 request.raised = false;
+                self.acknowledged = Some(index);
             }
         }
     }
@@ -1565,9 +1595,9 @@ impl Regs {
         Ok(match offset {
             reg::CR1 => self.cr1 | bit(self.down, DIR),
             reg::CR2 if dma => self.cr2,
-            // The model refuses all but the reset values of these.
+            // The model refuses all but the reset value of TIMx_SMCR.
             reg::SMCR if general => 0,
-            reg::DCR if dma => 0,
+            reg::DCR if dma => self.dcr,
             reg::AF1 if dma => self.af1,
             reg::AF2 if self.kind == Kind::Tim1 => self.af2,
             reg::RCR if breaks => self.rcr,
@@ -1584,9 +1614,6 @@ impl Regs {
             reg::ARR => self.arr,
             offset if self.channel_of(offset).is_some() => {
                 self.channels[self.channel_of(offset).unwrap()].ccr
-            }
-            reg::DMAR if dma => {
-                return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DMAR)" });
             }
             reg::TISEL => self.tisel,
             offset => return Err(self.names.no_model(offset)),
@@ -1653,13 +1680,14 @@ impl Regs {
             }
             reg::BDTR if breaks => self.write_bdtr(value, cx)?,
             reg::DCR if dma => {
-                reserved(value, 0b1_1111 << 8 | 0b1_1111, "a reserved bit of TIMx_DCR")?;
-                if value != 0 {
-                    return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DCR)" });
+                reserved(value, DBL | DBA, "a reserved bit of TIMx_DCR")?;
+                // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to
+                // "10001: 18 transfers".
+                if (value & DBL) >> 8 > 17 {
+                    return Err(Fault::Unmodelled { what: "a reserved DBL value in TIMx_DCR" });
                 }
-            }
-            reg::DMAR if dma => {
-                return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DMAR)" });
+                self.dcr = value;
+                self.burst = 0;
             }
             reg::AF1 if breaks => {
                 reserved(
@@ -2348,15 +2376,87 @@ impl Regs {
     }
 }
 
+impl Regs {
+    /// The address that an access to TIMx_DMAR at `addr` reaches, or None
+    /// for another register.
+    fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, Fault> {
+        let offset = addr - self.base;
+        if !self.kind.dma() || offset & !3 != reg::DMAR {
+            return Ok(None);
+        }
+        self.check_gate(cx)?;
+        if !cx.outside() {
+            return Err(Fault::Unmodelled {
+                what: "an access to TIMx_DMAR from the core, which the manual describes for DMA \
+                       bursts only",
+            });
+        }
+        // Sections 17.4.22, 18.4.21 and 20.6.16: "(TIMx_CR1 address) + (DBA +
+        // DMA index) x 4".
+        let target = ((self.dcr & DBA) + self.burst) * 4;
+        if target == reg::DCR || target == reg::DMAR {
+            return Err(Fault::Unmodelled {
+                what: "a timer DMA burst that reaches TIMx_DCR or TIMx_DMAR",
+            });
+        }
+        Ok(Some(self.base + target + (offset & 3)))
+    }
+
+    /// Move a burst on after an access to TIMx_DMAR: raise the request of
+    /// the burst again for its next item, or start again after the last.
+    fn burst_step(&mut self) {
+        if self.burst < (self.dcr & DBL) >> 8 {
+            self.burst += 1;
+            if let Some(index) = self.acknowledged {
+                // A request raised already has had an event since the DMA
+                // acknowledged the item, which the burst's next item takes.
+                let request = &mut self.requests[index];
+                if request.raised {
+                    request.overrun = true;
+                }
+                request.raised = true;
+            }
+        } else {
+            self.burst = 0;
+        }
+    }
+
+    /// Whether a burst's `value` for the register at `addr` is a null one
+    /// for an offset without a register, which sections 17.3.28, 18.3.20 and
+    /// 20.4.22 allow: "A null value can be written to the reserved
+    /// registers".
+    fn null_to_reserved(&self, addr: u32, value: u32) -> bool {
+        let unnamed = matches!(
+            self.register((addr - self.base) & !3),
+            Err(Fault::NoModel { register: None, .. })
+        );
+        value == 0 && unnamed
+    }
+}
+
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        let value = self.read_register(addr, size, cx);
+        let value = match self.burst_target(addr, cx) {
+            Ok(Some(target)) => self.read_register(target, size, cx).inspect(|_| self.burst_step()),
+            Ok(None) => self.read_register(addr, size, cx),
+            Err(fault) => Err(fault),
+        };
         self.drive_requests(cx);
         value.map_err(|fault| self.names.name(fault))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        let written = self.write_sized(addr, size, value, cx);
+        let written = match self.burst_target(addr, cx) {
+            Ok(Some(target)) if self.null_to_reserved(target, value) => {
+                self.burst_step();
+                Ok(())
+            }
+            Ok(Some(target)) => {
+                self.write_sized(target, size, value, cx).inspect(|()| self.burst_step())
+            }
+            Ok(None) => self.write_sized(addr, size, value, cx),
+            Err(fault) => Err(fault),
+        };
         self.drive_requests(cx);
         written.map_err(|fault| self.names.name(fault))
     }
