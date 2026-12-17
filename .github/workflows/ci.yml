@@ -27,12 +27,12 @@ jobs:
     name: format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       # The toolchain of rust-toolchain.toml, with rustfmt.
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.91.3
         with:
-          tool: taplo-cli
+          tool: taplo-cli@0.10.0
       - run: taplo fmt --check --diff $(git ls-files '*.toml')
       - run: taplo check $(git ls-files '*.toml')
       # rustfmt from the nightly that flake.nix pins, for the comment
@@ -44,9 +44,9 @@ jobs:
     name: clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       # In tests, benches and examples too. Only the microsim façade has
       # features: turning them all on lints every architecture through it.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
@@ -57,9 +57,9 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo doc --workspace --no-deps --all-features --locked
 
   test:
@@ -68,11 +68,11 @@ jobs:
     steps:
       # The ATDF pack tests and the Microchip reference core read the
       # device family packs in the resources submodule.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: true
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       # The differential tests against simavr and Unicorn are #[ignore]d.
       # They need the reference tracers built and do not run here.
       # Turning all features on also runs the façade's doctests.
@@ -83,18 +83,29 @@ jobs:
     name: rust-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       # Keep in step with rust-version in Cargo.toml.
       - run: rustup toolchain install 1.91 --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo +1.91 check --workspace --all-targets --all-features --locked
 
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       # Advisories, licenses, bans and sources.
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
         with:
           command: check all
+
+  lockfile:
+    name: actions lockfile
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Every action in .github/workflows/actions.lock, at the commit it
+      # records. After changing a `uses:`, run `gh actions-lock`.
+      - uses: github/gh-actions-lock@verify/v0.5.1
