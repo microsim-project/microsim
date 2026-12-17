@@ -1,6 +1,7 @@
 //! Tests build boards from small netlists of their own, written as KiCad
 //! exports them, with parts from the standard catalogue.
 
+use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_netlist::{Netlist, read_kicad};
@@ -191,6 +192,38 @@ fn a_placed_component_takes_its_own_part() {
     drive(&mut sim, board.net("/A").unwrap(), Drive::High);
     drive(&mut sim, board.net("/B").unwrap(), Drive::High);
     assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Low);
+}
+
+/// A finding names the component whose model made it, by its reference
+/// and value: of two 74HC74s clocked together, the one whose 1D floats.
+#[test]
+fn a_finding_names_its_component() {
+    let netlist = netlist(
+        &[("U1", "74HC74"), ("U2", "74HC74")],
+        &[
+            (
+                "VCC",
+                &[1, 4, 10, 13, 14]
+                    .iter()
+                    .flat_map(|&pin| [("U1", pin), ("U2", pin)])
+                    .collect::<Vec<_>>(),
+            ),
+            ("GND", &[("U1", 7), ("U1", 2), ("U1", 12), ("U2", 7), ("U2", 12)]),
+            ("/CLK", &[("U1", 3), ("U1", 11), ("U2", 3), ("U2", 11)]),
+        ],
+    );
+    let (mut sim, board) = build(&netlist).unwrap();
+    let clock = sim.add_driver(board.net("/CLK").unwrap());
+    sim.drive(clock, Drive::Low);
+    sim.schedule_drive(clock, Drive::High, SETTLE);
+    sim.allow(FindingKind::FloatingInput);
+    assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
+    let u2 = board.component("U2").unwrap();
+    let found: Vec<_> =
+        sim.findings().iter().map(|finding| (finding.kind, finding.component)).collect();
+    assert_eq!(found, [(FindingKind::FloatingInput, Some(u2))]);
+    assert_eq!(sim.component(u2).reference, "U2");
+    assert_eq!(sim.component(u2).value.as_deref(), Some("74HC74"));
 }
 
 #[test]

@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use crate::FindingKind;
 use crate::sim::Time;
+use crate::{Component, FindingKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -50,8 +50,15 @@ pub enum Fault {
     /// A write to memory that only reads, such as a board's ROM.
     ReadOnly { addr: u32 },
     /// A finding of a kind the simulation was not told to allow, with the
-    /// name of its net if it concerns one. See [`crate::finding`].
-    Finding { kind: FindingKind, net: Option<String>, time: Time, by: &'static str },
+    /// names of its net and its component, if it has them. See
+    /// [`crate::finding`].
+    Finding {
+        kind: FindingKind,
+        net: Option<String>,
+        time: Time,
+        by: &'static str,
+        component: Option<Component>,
+    },
 }
 
 impl fmt::Display for Fault {
@@ -95,7 +102,10 @@ impl fmt::Display for Fault {
                 write!(f, "short circuit on {net} at {time}: two drivers force opposite levels")
             }
             Fault::ReadOnly { addr } => write!(f, "write to read-only memory at {addr:#06x}"),
-            Fault::Finding { kind, ref net, time, by } => {
+            Fault::Finding { kind, ref net, time, by, ref component } => {
+                if let Some(component) = component {
+                    write!(f, "{component} ")?;
+                }
                 write!(f, "{by} {kind}")?;
                 if let Some(net) = net {
                     write!(f, " on {net}")?;
@@ -117,5 +127,34 @@ mod tests {
     fn an_unmodelled_fault_in_a_peripheral_names_it() {
         let fault = Fault::UnmodelledIn { peripheral: "USART2".into(), what: "USART parity (PCE)" };
         assert_eq!(fault.to_string(), "USART2: USART parity (PCE) is not modelled yet");
+    }
+
+    /// A component is named by its reference, then its value in brackets,
+    /// or by its reference alone if it has no value.
+    #[test]
+    fn a_component_is_named_by_its_reference_and_value() {
+        let named = |value: Option<&str>| {
+            Component { reference: "U1".into(), value: value.map(str::to_owned) }.to_string()
+        };
+        assert_eq!(named(Some("74HC74")), "U1 (74HC74)");
+        assert_eq!(named(None), "U1");
+    }
+
+    /// A finding names its component, then what in it noticed, then what
+    /// it noticed.
+    #[test]
+    fn a_finding_names_its_component_first() {
+        let fault = Fault::Finding {
+            kind: FindingKind::PulseDuration,
+            net: Some("/CLK".into()),
+            time: Time::from_ns(250),
+            by: "CP high",
+            component: Some(Component { reference: "IC7".into(), value: Some("74HCT574".into()) }),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "IC7 (74HCT574) CP high was shorter than its minimum pulse duration on /CLK at 250 ns \
+             (allow PulseDuration findings if intended)"
+        );
     }
 }

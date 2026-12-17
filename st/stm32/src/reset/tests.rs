@@ -437,6 +437,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
         net: Some("PF2".into()),
         time: rose,
         by: BY,
+        component: None,
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -476,6 +477,7 @@ fn nrst_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PF2".into()),
         time: us(20),
         by: BY,
+        component: None,
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }

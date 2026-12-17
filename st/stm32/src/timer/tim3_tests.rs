@@ -759,6 +759,7 @@ fn a_floating_input_is_a_finding() {
         net: Some("TIM3_CH1_IN".into()),
         time: b.mcu.time_of_cycle(b.mcu.cycles()),
         by: "a timer's input capture",
+        component: None,
     };
     assert_eq!(b.write(reg::CCER, CC1E), Err(finding.clone()));
 }

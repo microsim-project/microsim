@@ -82,7 +82,7 @@ fn last_change(sim: &Sim, pins: Pins, bit: usize) -> (Time, Level) {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

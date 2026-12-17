@@ -431,7 +431,8 @@ mod pin_tests {
                 kind: FindingKind::FloatingInput,
                 net: Some("WIRE".into()),
                 time: Time::ZERO,
-                by: "the SIO's GPIO_HI_IN"
+                by: "the SIO's GPIO_HI_IN",
+                component: None,
             })
         );
     }

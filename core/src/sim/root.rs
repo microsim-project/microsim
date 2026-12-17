@@ -52,7 +52,7 @@ use super::net::{Drive, DriverId, NetId, Nets};
 use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId, Woken};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
-use crate::finding::{Finding, FindingKind};
+use crate::finding::{Component, ComponentId, Finding, FindingKind};
 
 /// Rounds at one instant before the simulation is declared stuck.
 const MAX_DELTA_CYCLES: u32 = 10_000;
@@ -332,6 +332,10 @@ pub struct Sim {
     allowed_on: Vec<(FindingKind, NetId)>,
     /// A finding that was not allowed, to stop the run with.
     disallowed: Option<Finding>,
+    /// Each component, by its id.
+    components: Vec<Component>,
+    /// The component whose model is being built: see [`Sim::in_component`].
+    component: Option<ComponentId>,
 }
 
 impl Default for Sim {
@@ -373,6 +377,8 @@ impl Sim {
             allowed: Vec::new(),
             allowed_on: Vec::new(),
             disallowed: None,
+            components: Vec::new(),
+            component: None,
         }
     }
 
@@ -400,8 +406,8 @@ impl Sim {
     /// or a task asked for a fault or reported a finding that is not allowed.
     /// Contentions that batches left are recorded as findings first.
     fn check(&mut self) -> Result<(), Fault> {
-        while let Some((net, time, by)) = self.nets.take_contention() {
-            self.record(Finding::contention(net, time, by));
+        while let Some((net, time, (by, component))) = self.nets.take_contention() {
+            self.record(Finding { component, ..Finding::contention(net, time, by) });
         }
         if let Some((net, time)) = self.nets.take_short() {
             return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
@@ -409,14 +415,47 @@ impl Sim {
         if let Some(fault) = self.scope.fault.take() {
             return Err(fault);
         }
-        if let Some(Finding { kind, net, time, by }) = self.disallowed.take() {
+        if let Some(Finding { kind, net, time, by, component }) = self.disallowed.take() {
             let net = net.map(|net| self.nets.name(net).to_owned());
-            return Err(Fault::Finding { kind, net, time, by });
+            let component = component.map(|component| self.component(component).clone());
+            return Err(Fault::Finding { kind, net, time, by, component });
         }
         Ok(())
     }
 
     // ---- building ----
+
+    /// Add a component of a board for findings to name: its reference
+    /// designator, such as "IC7", and its value, such as "74HCT574", if it
+    /// has one. See [`Sim::in_component`].
+    pub fn add_component(
+        &mut self,
+        reference: impl Into<String>,
+        value: Option<&str>,
+    ) -> ComponentId {
+        let reference = reference.into();
+        self.components.push(Component { reference, value: value.map(str::to_owned) });
+        ComponentId(self.components.len() as u32 - 1)
+    }
+
+    /// A component of the simulation.
+    pub fn component(&self, component: ComponentId) -> &Component {
+        &self.components[component.0 as usize]
+    }
+
+    /// Build the model of `component` with `build`. The findings of what it
+    /// makes name the component: those its tasks and [`TaskCx`] handles
+    /// report, and the contentions of its push-pull outputs.
+    pub fn in_component<R>(
+        &mut self,
+        component: ComponentId,
+        build: impl FnOnce(&mut Sim) -> R,
+    ) -> R {
+        let outer = self.component.replace(component);
+        let built = build(self);
+        self.component = outer;
+        built
+    }
 
     /// Add a device. It is polled for the first time at the current
     /// instant, the next time the simulation runs.
@@ -453,7 +492,7 @@ impl Sim {
     /// [`Contention`](FindingKind::Contention) finding. See
     /// [`Nets::push_pull`](super::net::Nets::push_pull).
     pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
-        self.nets.push_pull(driver, by);
+        self.nets.push_pull(driver, (by, self.component));
     }
 
     /// Poll `device` whenever `net` changes.
@@ -531,8 +570,11 @@ impl Sim {
     }
 
     /// A handle to the simulation for code that runs inside tasks.
+    ///
+    /// Its findings name the component being built, if any: see
+    /// [`Sim::in_component`].
     pub fn cx(&self) -> TaskCx {
-        TaskCx { sim: self.scope.sim }
+        TaskCx { sim: self.scope.sim, component: self.component }
     }
 
     /// A new signal, for telling tasks that something happened.
@@ -1166,7 +1208,8 @@ mod tests {
                 kind: FindingKind::Contention,
                 net: Some("BUS".into()),
                 time: finding.time,
-                by: "a buffer"
+                by: "a buffer",
+                component: None
             })
         );
         assert_eq!(sim.findings(), [finding]);
@@ -1263,7 +1306,8 @@ mod tests {
                 kind: FindingKind::FloatingInput,
                 net: Some("BUTTON".into()),
                 time: Time::from_us(2),
-                by: "a probe"
+                by: "a probe",
+                component: None
             }
         );
         assert_eq!(
@@ -1323,6 +1367,76 @@ mod tests {
         let fault = sim.run_until(Time::from_us(10)).unwrap_err();
         assert_eq!(fault, Fault::Unmodelled { what: "the part's self-test" });
         assert_eq!(sim.now(), Time::from_us(2));
+    }
+
+    /// What a component's model builds names the component in its findings:
+    /// its tasks, the handles it keeps and its push-pull outputs. What is
+    /// built outside it names none.
+    #[test]
+    fn findings_name_the_component_whose_model_made_them() {
+        let mut sim = Sim::new();
+        let d = sim.add_net("D");
+        let bus = sim.add_net("BUS");
+        let other = sim.add_driver(bus);
+        let u1 = sim.add_component("U1", Some("74HC74"));
+        let (handle, output) = sim.in_component(u1, |sim| {
+            sim.spawn(move |cx| async move {
+                cx.delay(Time::from_us(1)).await;
+                cx.report(Finding::floating_input(d, cx.now(), "D"));
+            });
+            let output = sim.add_driver(bus);
+            sim.push_pull(output, "Q");
+            (sim.cx(), output)
+        });
+        let outside = sim.cx();
+        sim.drive(output, Drive::High);
+        sim.schedule_drive(other, Drive::High, Time::from_us(2));
+        sim.spawn(move |cx| async move {
+            cx.delay(Time::from_us(3)).await;
+            handle.report(Finding::hold_time(d, cx.now(), "D after CLK"));
+            outside.report(Finding::setup_time(d, cx.now(), "a probe"));
+        });
+        for kind in [
+            FindingKind::FloatingInput,
+            FindingKind::Contention,
+            FindingKind::HoldTime,
+            FindingKind::SetupTime,
+        ] {
+            sim.allow(kind);
+        }
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        let named: Vec<_> =
+            sim.findings().iter().map(|finding| (finding.by, finding.component)).collect();
+        assert_eq!(
+            named,
+            [("D", Some(u1)), ("Q", Some(u1)), ("D after CLK", Some(u1)), ("a probe", None)]
+        );
+        assert_eq!(sim.component(u1).reference, "U1");
+        assert_eq!(sim.component(u1).value.as_deref(), Some("74HC74"));
+    }
+
+    /// A finding that stops the run gives the name of its component.
+    #[test]
+    fn a_finding_that_stops_the_run_names_its_component() {
+        let mut sim = Sim::new();
+        let d = sim.add_net("D");
+        let u1 = sim.add_component("U1", None);
+        sim.in_component(u1, |sim| {
+            sim.spawn(move |cx| async move {
+                cx.delay(Time::from_us(2)).await;
+                cx.report(Finding::floating_input(d, cx.now(), "D"));
+            })
+        });
+        assert_eq!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::Finding {
+                kind: FindingKind::FloatingInput,
+                net: Some("D".into()),
+                time: Time::from_us(2),
+                by: "D",
+                component: Some(Component { reference: "U1".into(), value: None }),
+            })
+        );
     }
 
     /// Two devices that each drive their own net high at 10 us, and note

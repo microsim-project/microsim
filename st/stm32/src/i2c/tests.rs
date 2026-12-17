@@ -506,6 +506,7 @@ fn a_line_without_a_pull_up_is_a_finding() {
         // the low time that stands in for tBUF.
         time: b.mcu.time_of_cycle(at.max(SCLL)),
         by: "an I2C controller",
+        component: None,
     };
     assert_eq!(result, Err(fault("I2C1_SCL_IN")));
 }

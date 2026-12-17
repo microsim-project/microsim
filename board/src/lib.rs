@@ -7,6 +7,10 @@
 //! name, and adds each component's model on them. The [`Board`] it gives
 //! back finds the nets by name or by pin.
 //!
+//! Each placed component is a component of the simulation too, with its
+//! reference and value, such as IC7, a 74HCT574. The findings of its model
+//! name it: see [`Sim::in_component`].
+//!
 //! [`catalogue::standard`] has every part in `microsim-parts` that has a
 //! package. A component can also be placed with a part of its own, such as
 //! a memory with contents, or left out, such as an LED or a resistor that
@@ -54,6 +58,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
+use microsim_core::ComponentId;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_logic::package::Package;
@@ -242,7 +247,9 @@ impl<'a> Builder<'a> {
                 }
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
-            (part.add)(sim, &|pin| nets[usize::from(pin) - 1]);
+            let id = sim.add_component(reference, Some(&component.value));
+            board.components.insert(reference.clone(), id);
+            sim.in_component(id, |sim| (part.add)(sim, &|pin| nets[usize::from(pin) - 1]));
         }
         Ok(board)
     }
@@ -299,6 +306,7 @@ impl<'a> Builder<'a> {
 pub struct Board {
     nets: BTreeMap<String, NetId>,
     pins: BTreeMap<(String, String), NetId>,
+    components: BTreeMap<String, ComponentId>,
     left_out: Vec<(String, String)>,
 }
 
@@ -312,6 +320,12 @@ impl Board {
     /// placed component's unconnected pin is its own.
     pub fn pin(&self, reference: &str, pin: &str) -> Option<NetId> {
         self.pins.get(&(reference.to_owned(), pin.to_owned())).copied()
+    }
+
+    /// The component of the simulation that the placed component
+    /// `reference` is, which its findings name.
+    pub fn component(&self, reference: &str) -> Option<ComponentId> {
+        self.components.get(reference).copied()
     }
 
     /// The components left off the board and why, in the netlist's order.

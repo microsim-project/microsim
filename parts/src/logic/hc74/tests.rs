@@ -380,7 +380,7 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

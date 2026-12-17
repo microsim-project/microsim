@@ -1432,7 +1432,7 @@ impl<C: Core> Device for Machine<C> {
                 .map(|()| 0),
             Request::Report(kind, by) => {
                 let time = self.chip.clock.time_of_edge(cycle);
-                cx.report(Finding { kind, net: None, time, by });
+                cx.report(Finding { kind, net: None, time, by, component: None });
                 Ok(0)
             }
             Request::Reset(_) => unreachable!("a reset request is served above"),

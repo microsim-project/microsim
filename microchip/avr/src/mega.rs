@@ -840,7 +840,7 @@ fn timer_outputs<'a>(
                     net
                 });
                 let driver = nets.add_driver(net);
-                nets.push_pull(driver, "a timer's compare output");
+                nets.push_pull(driver, ("a timer's compare output", None));
                 Some(driver)
             })
             .collect();

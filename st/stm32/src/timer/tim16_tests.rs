@@ -604,6 +604,7 @@ fn a_floating_break_input_is_a_finding() {
         net: Some("TIM16_BKIN".into()),
         time: b.mcu.time_of_cycle(52),
         by: "a timer break",
+        component: None,
     };
     assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(finding));
 }

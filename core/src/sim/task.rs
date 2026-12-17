@@ -65,6 +65,7 @@ use super::loan::Loan;
 use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
 use crate::Fault;
+use crate::finding::ComponentId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskId(pub(super) u32);
@@ -337,6 +338,8 @@ impl Scope {
 #[derive(Clone, Copy, Debug)]
 pub struct TaskCx {
     pub(super) sim: SimId,
+    /// The component it was made in, which its findings name.
+    pub(super) component: Option<ComponentId>,
 }
 
 impl TaskCx {
@@ -366,7 +369,11 @@ impl TaskCx {
     }
 
     /// Report something probably wrong. See [`crate::finding`].
-    pub fn report(&self, finding: crate::Finding) {
+    ///
+    /// A finding that names no component takes the one this handle was
+    /// made in, if any: see [`Sim::in_component`](super::Sim::in_component).
+    pub fn report(&self, mut finding: crate::Finding) {
+        finding.component = finding.component.or(self.component);
         self.effect(Effect::Finding(finding));
     }
 

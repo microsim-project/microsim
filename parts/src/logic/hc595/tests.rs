@@ -282,7 +282,7 @@ fn shifting_in_a_floating_ser_is_a_finding() {
         cx.delay(HALF).await;
         pulse(cx, controls.srclk).await;
     });
-    let Err(Fault::Finding { kind, net, time, by }) = sim.run_until(Time::from_us(5)) else {
+    let Err(Fault::Finding { kind, net, time, by, .. }) = sim.run_until(Time::from_us(5)) else {
         panic!("no finding")
     };
     assert_eq!(
@@ -306,7 +306,7 @@ where
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

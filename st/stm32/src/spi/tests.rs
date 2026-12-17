@@ -529,6 +529,7 @@ fn a_floating_miso_is_a_finding() {
         net: Some("SPI1_MISO".into()),
         time: b.mcu.time_of_cycle(capture),
         by: "an SPI controller",
+        component: None,
     };
     assert_eq!(result, Err(finding));
 }

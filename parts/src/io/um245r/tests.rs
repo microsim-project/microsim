@@ -119,12 +119,12 @@ impl Bench {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by })
+    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: None })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

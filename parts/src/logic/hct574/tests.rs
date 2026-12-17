@@ -294,13 +294,14 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("Q4".into()),
             time: Time::from_us(1),
             by: "74HCT574 Q4",
+            component: None,
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

@@ -84,3 +84,7 @@ if at all, such as reading an input that nothing drives, or a setup time
 violated at a flip-flop. A finding stops the run as a fault does, unless the
 simulation was told to allow that kind of finding, everywhere or on the net it
 is about. Allowed findings are still recorded. `core/src/finding.rs` lists the kinds.
+
+A finding says what noticed it, such as the pin `CP`, and in which component.
+A model built with `Sim::in_component` names that component in its findings,
+as the board builder does with each part it places, such as "IC7 (74HCT574)".

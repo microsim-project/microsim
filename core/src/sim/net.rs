@@ -16,6 +16,11 @@
 use std::collections::VecDeque;
 
 use super::Time;
+use crate::finding::ComponentId;
+
+/// What names a push-pull driver in findings: a label, such as the pin
+/// "CP", and the component it belongs to, if any.
+pub type PushPull = (&'static str, Option<ComponentId>);
 
 /// What one driver contributes to a net.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,7 +97,7 @@ struct Net {
     drives: Vec<Drive>,
     /// For each driver, what names it if it is a push-pull output: one that
     /// must be the only driver forcing the net while it forces it.
-    push_pull: Vec<Option<&'static str>>,
+    push_pull: Vec<Option<PushPull>>,
     /// Whether any driver is push-pull: most nets have none to look for.
     has_push_pull: bool,
     /// Whether a push-pull driver forces the net while another driver forces
@@ -119,7 +124,7 @@ struct Net {
 impl Net {
     /// The push-pull driver that forces the net while another driver forces
     /// it too, if one does.
-    fn contender(&self) -> Option<&'static str> {
+    fn contender(&self) -> Option<PushPull> {
         let forcing: u32 = [Drive::Low, Drive::High, Drive::Unknown]
             .into_iter()
             .map(|drive| self.counts.0[drive as usize])
@@ -180,7 +185,7 @@ pub struct Nets {
     shorts: Vec<(NetId, Time)>,
     /// Nets that a batch left contended, when, and the push-pull driver
     /// that found it so, not collected yet.
-    contentions: Vec<(NetId, Time, &'static str)>,
+    contentions: Vec<(NetId, Time, PushPull)>,
 }
 
 impl Nets {
@@ -216,14 +221,14 @@ impl Nets {
         DriverId(self.drivers.len() as u32 - 1)
     }
 
-    /// Mark a driver as a push-pull output, named `by`: while it forces its
+    /// Mark a driver as a push-pull output, named by `by`: while it forces its
     /// net, low, high or to a level nobody knows, no other driver may force
     /// the net too. When a batch leaves it so, [`Nets::take_contention`]
     /// reports it.
     ///
     /// Open-drain outputs and pulls are not push-pull: several may drive a
     /// net low together, as on an I²C bus.
-    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
+    pub fn push_pull(&mut self, driver: DriverId, by: PushPull) {
         let (net, index) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net.0 as usize];
         net.push_pull[index] = Some(by);
@@ -321,7 +326,7 @@ impl Nets {
     /// push-pull driver that found it so, oldest first: see
     /// [`Nets::push_pull`]. Like a short, a contention that the batch itself
     /// resolves does not count.
-    pub fn take_contention(&mut self) -> Option<(NetId, Time, &'static str)> {
+    pub fn take_contention(&mut self) -> Option<(NetId, Time, PushPull)> {
         (!self.contentions.is_empty()).then(|| self.contentions.remove(0))
     }
 

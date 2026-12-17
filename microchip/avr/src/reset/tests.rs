@@ -189,6 +189,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
         net: Some("PC6".into()),
         time: finding.time,
         by: BY,
+        component: None,
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -246,6 +247,7 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PC6".into()),
         time: us(20),
         by: BY,
+        component: None,
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }

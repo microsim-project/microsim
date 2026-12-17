@@ -228,7 +228,7 @@ fn sampling_a_floating_input_is_a_finding() {
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     sim.schedule_drive(clk, Drive::High, ns(100));
-    let Err(Fault::Finding { kind, net, time, by }) = sim.run_until(ns(500)) else {
+    let Err(Fault::Finding { kind, net, time, by, .. }) = sim.run_until(ns(500)) else {
         panic!("no finding")
     };
     assert_eq!(

@@ -90,6 +90,32 @@ impl fmt::Display for FindingKind {
     }
 }
 
+/// A component of a board, such as IC7, a 74HCT574, that findings name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Component {
+    /// Its reference designator, such as "IC7".
+    pub reference: String,
+    /// Its value, such as "74HCT574", if it has one.
+    pub value: Option<String>,
+}
+
+impl fmt::Display for Component {
+    /// The reference, then the value in brackets: "IC7 (74HCT574)".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reference)?;
+        if let Some(value) = &self.value {
+            write!(f, " ({value})")?;
+        }
+        Ok(())
+    }
+}
+
+/// A [`Component`] of a simulation.
+///
+/// See [`Sim::add_component`](crate::sim::Sim::add_component).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ComponentId(pub(crate) u32);
+
 /// One finding: what, on which net if it concerns one, when, and who
 /// noticed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,65 +123,68 @@ pub struct Finding {
     pub kind: FindingKind,
     pub net: Option<NetId>,
     pub time: Time,
-    /// What noticed it, such as "a GPIO input register".
+    /// What noticed it, such as "a GPIO input register" or the pin "CP".
     pub by: &'static str,
+    /// The component whose model noticed it, if the model was built in
+    /// one. See [`Sim::in_component`](crate::sim::Sim::in_component).
+    pub component: Option<ComponentId>,
 }
 
 impl Finding {
     /// `by` read `net` at `time`, and it was floating.
     pub fn floating_input(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::FloatingInput, net: Some(net), time, by }
+        Finding { kind: FindingKind::FloatingInput, net: Some(net), time, by, component: None }
     }
 
     /// `by` read `net` at `time`, and nobody knows its level.
     pub fn unknown_input(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::UnknownInput, net: Some(net), time, by }
+        Finding { kind: FindingKind::UnknownInput, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a timing requirement on `net`, was not met by the change of
     /// `net` that came too soon before `time`.
     pub fn setup_time(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::SetupTime, net: Some(net), time, by }
+        Finding { kind: FindingKind::SetupTime, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a timing requirement on `net`, was not met by the change of
     /// `net` at `time`, too soon after the edge that sampled it.
     pub fn hold_time(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::HoldTime, net: Some(net), time, by }
+        Finding { kind: FindingKind::HoldTime, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a pulse on `net` that ended at `time`, was too short.
     pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by }
+        Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a clock on `net`, had an edge at `time` that came too soon
     /// after the one before it.
     pub fn clock_frequency(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::ClockFrequency, net: Some(net), time, by }
+        Finding { kind: FindingKind::ClockFrequency, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a push-pull output on `net`, drove it from `time` while
     /// another driver drove it too.
     pub fn contention(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::Contention, net: Some(net), time, by }
+        Finding { kind: FindingKind::Contention, net: Some(net), time, by, component: None }
     }
 
     /// `by` was given new work at `time` before it had finished the last.
     pub fn busy(time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::Busy, net: None, time, by }
+        Finding { kind: FindingKind::Busy, net: None, time, by, component: None }
     }
 
     /// `by` raised the request on `net` again at `time`, before the last was
     /// served.
     pub fn overrun(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::Overrun, net: Some(net), time, by }
+        Finding { kind: FindingKind::Overrun, net: Some(net), time, by, component: None }
     }
 
     /// `by`, a rule of a bus's protocol, was broken by what was sent on
     /// `net`, noticed at `time`.
     pub fn protocol(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::Protocol, net: Some(net), time, by }
+        Finding { kind: FindingKind::Protocol, net: Some(net), time, by, component: None }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

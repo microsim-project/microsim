@@ -155,7 +155,13 @@ fn a_change_of_dir_takes_the_disable_and_enable_times() {
 }
 
 fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Contention, net: Some(net.into()), time, by })
+    Err(Fault::Finding {
+        kind: FindingKind::Contention,
+        net: Some(net.into()),
+        time,
+        by,
+        component: None,
+    })
 }
 
 /// Another driver on a bus that a side drives is a contention, even if it
