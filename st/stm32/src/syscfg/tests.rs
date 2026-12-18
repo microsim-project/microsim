@@ -238,19 +238,6 @@ fn cfgr3_is_reserved_on_the_stm32c031() {
     assert_eq!(b.read(reg::CFGR3), Ok(0));
 }
 
-/// The interrupt line status registers are not modelled.
-///
-/// RM0490 rev 6 section 9.1.4.
-#[test]
-fn the_interrupt_line_status_registers_are_refused() {
-    let mut b = bench();
-    let fault = ComponentFault::Peripheral {
-        peripheral: "SYSCFG".into(),
-        fault: PeripheralFault::NoModel { register: Some("ITLINE0".into()), offset: 0x80 },
-    };
-    assert_eq!(b.read(0x80), Err(in_u1(fault)));
-}
-
 /// The APB bridge turns a narrower access into a word access, "the bridge
 /// duplicates the 16- or 8-bit data", which the model does not do.
 ///

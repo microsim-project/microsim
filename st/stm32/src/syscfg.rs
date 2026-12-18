@@ -36,6 +36,16 @@
 // clock disabled in RCC_APBENR2, and what TIMx_OC1 gives the IRTIM while
 // CC1E is clear (the model: it follows, and the level is unknown).
 //!
+//! SYSCFG_ITLINEx shows the sources that request interrupt line x (sections
+//! 9.1.4 to 9.1.30). A source's bit is set while it requests the line, that
+//! is while its flag and the flag's interrupt enable are both set. A source
+//! whose peripheral has no model, or refuses the enable, never does.
+// TODO: measure on hardware: whether an ITLINE bit needs the source's
+// interrupt enable, or follows its flag alone (the model: it needs the
+// enable). The manual says only "set by hardware when there is corresponding
+// interrupt request pending and cleared by resetting the interrupt source
+// flags in the peripheral registers".
+//!
 //! MEM_MODE reads as the boot mode after reset, main flash (00) in the
 //! model, which boots from nothing else (see [`crate::Config`]).
 //!
@@ -43,8 +53,9 @@
 //! bridge would widen (RM0490 section 2.1, "AHB-to-APB bridge"), system
 //! flash or SRAM at address 0 (MEM_MODE 01 and 11), the reserved IR_MOD
 //! value 11, reserved bits, among them I2C2_FMP on a chip without I2C2 and
-//! all of SYSCFG_CFGR3 on the STM32C031, and the interrupt line status
-//! registers SYSCFG_ITLINEx.
+//! all of SYSCFG_CFGR3 on the STM32C031, writes to the interrupt line
+//! status registers, which are read-only, and SYSCFG_ITLINE5 to 7, 10 and 13,
+//! whose bits tell several sources of a line apart.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -59,6 +70,39 @@ pub mod reg {
     pub const CFGR1: u32 = 0x00;
     pub const CFGR2: u32 = 0x18;
     pub const CFGR3: u32 = 0x3C;
+    /// SYSCFG_ITLINE0. That of line x is 4 × x after it.
+    pub const ITLINE0: u32 = 0x80;
+}
+
+/// The interrupt lines whose SYSCFG_ITLINEx shows one source, each with the
+/// source's bit, from sections 9.1.4 to 9.1.30: WWDG, RTC, FLASH_ITF, RCC,
+/// DMA1_CH1, DMAMUX, ADC, TIM1_CC, TIM3, TIM14, TIM16, TIM17, I2C1, SPI1,
+/// USART1 and USART2. The other bits of ITLINE4 and ITLINE11 are reserved on
+/// the STM32C031.
+const ONE_SOURCE: [(u32, u32); 16] = [
+    (0, 0),
+    (2, 1),
+    (3, 1),
+    (4, 0),
+    (9, 0),
+    (11, 0),
+    (12, 0),
+    (14, 0),
+    (16, 0),
+    (19, 0),
+    (21, 0),
+    (22, 0),
+    (23, 0),
+    (25, 0),
+    (27, 0),
+    (28, 0),
+];
+
+/// The line of the SYSCFG_ITLINEx at `offset`, and the bit of its one
+/// source, if it has one.
+fn one_source(offset: u32) -> Option<(u32, u32)> {
+    let after = offset.checked_sub(reg::ITLINE0).filter(|after| after % 4 == 0)?;
+    ONE_SOURCE.into_iter().find(|&(line, _)| line == after / 4)
 }
 
 // SYSCFG_CFGR1, section 9.1.1.
@@ -82,7 +126,28 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
     ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+    itline("ITLINE0", 0),
+    itline("ITLINE2", 2),
+    itline("ITLINE3", 3),
+    itline("ITLINE4", 4),
+    itline("ITLINE9", 9),
+    itline("ITLINE11", 11),
+    itline("ITLINE12", 12),
+    itline("ITLINE14", 14),
+    itline("ITLINE16", 16),
+    itline("ITLINE19", 19),
+    itline("ITLINE21", 21),
+    itline("ITLINE22", 22),
+    itline("ITLINE23", 23),
+    itline("ITLINE25", 25),
+    itline("ITLINE27", 27),
+    itline("ITLINE28", 28),
 ];
+
+/// SYSCFG_ITLINEx, `name`, of interrupt line `line`, which resets to 0.
+const fn itline(name: &'static str, line: u32) -> ModelledRegister {
+    ModelledRegister { name, offset: reg::ITLINE0 + 4 * line, reset: Some(0) }
+}
 
 /// A bit of SYSCFG_CFGR1 that puts a GPIO on the pin of another of the same
 /// port.
@@ -252,7 +317,13 @@ impl Regs {
             reg::CFGR1 => self.cfgr1,
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => 0,
-            offset => return Err(self.names.no_model(offset)),
+            offset => match one_source(offset) {
+                Some((line, bit)) => {
+                    let sources = cx.interrupt_sources(line).expect("SYSCFG reads the sources");
+                    u32::from(sources != 0) << bit
+                }
+                None => return Err(self.names.no_model(offset)),
+            },
         })
     }
 
@@ -286,6 +357,11 @@ impl Regs {
                         what: "a reserved bit of SYSCFG_CFGR3",
                     });
                 }
+            }
+            offset if one_source(offset).is_some() => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write to SYSCFG_ITLINEx, which is read-only",
+                });
             }
             offset => return Err(self.names.no_model(offset)),
         }
@@ -336,10 +412,17 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {}
+impl Registers for Regs {
+    fn reads_interrupt_sources(&self) -> bool {
+        true
+    }
+}
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod irtim_tests;
+
+#[cfg(test)]
+mod itline_tests;
