@@ -1456,3 +1456,35 @@ fn a_core_has_nothing_of_its_own_to_do_unless_it_says() {
 fn a_core_starts_only_from_its_reset_vector_unless_it_says() {
     Bare.start_from(0x100);
 }
+
+/// A peripheral that wakes itself whenever it is polled.
+#[derive(Default)]
+struct Restless(Option<Waker>);
+
+impl MemoryMapped for Restless {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Restless {
+    fn poll(&mut self, _: &mut BusCx) {
+        self.0.as_ref().expect("the chip gave a waker").wake_by_ref();
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.0 = Some(waker);
+    }
+}
+
+/// A model that wakes itself without end at one cycle is caught: on
+/// hardware, a cycle passes.
+#[test]
+#[should_panic(expected = "a peripheral keeps waking itself at cycle 0")]
+fn a_peripheral_that_keeps_waking_itself_is_caught() {
+    Bench::of(|_| (Restless::default(), Probe::default()));
+}

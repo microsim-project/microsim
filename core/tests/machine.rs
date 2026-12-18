@@ -8,9 +8,12 @@ mod toy;
 use microsim_core::chip::{Machine, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
+use microsim_core::peripheral::{
+    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size, WaitFor, WaitRequest,
+};
 use std::collections::BTreeMap;
 use std::pin::pin;
+use std::task::Waker;
 
 use futures_util::future::{Either, select};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -357,4 +360,54 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     run_out(&mut chip);
     let high = (Time::from_us(15), Level::High);
     assert_eq!(chip.nets().history(output), [(Time::ZERO, Level::Floating), high]);
+}
+
+/// A peripheral that changes the clock whenever the clock changes, each
+/// time from an edge later.
+#[derive(Default)]
+struct Restless {
+    changes: u64,
+    waker: Option<Waker>,
+}
+
+impl MemoryMapped for Restless {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Restless {
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.changes += 1;
+        let hz = if self.changes % 2 == 1 { 2_000_000 } else { 1_000_000 };
+        cx.set_frequency(cx.cycle + self.changes, hz);
+        let waker = self.waker.clone().expect("the chip gave a waker");
+        cx.wait(WaitRequest::Wait(0, WaitFor::Clock, waker));
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+}
+
+/// Models that change the clock at one cycle without end are caught: on
+/// hardware, a cycle passes.
+#[test]
+#[should_panic(expected = "peripherals keep changing the clock at cycle 0")]
+fn peripherals_that_keep_changing_the_clock_are_caught() {
+    let peripherals = Box::new(|_: &mut Builder| {
+        let mut peripherals = Peripherals::new();
+        let restless = peripherals.push("RESTLESS", Restless::default());
+        let mut map = AddressMap::new();
+        map.claim(DEV, DEV + 0xff, restless);
+        (peripherals, map)
+    });
+    let (shared, pins) = (SharedState::default(), BTreeMap::new());
+    let config = Config { hz: 1_000_000, ops: vec![Op::Read(DEV)], peripherals, shared, pins };
+    let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
+    let _ = chip.run_until(Time::from_us(1));
 }
