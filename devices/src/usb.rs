@@ -19,9 +19,9 @@
 //!
 //! Transactions are those of [`microsim_logic::usb::transaction`]: SETUP,
 //! OUT and IN, with their handshakes and data toggles. On top of them, the
-//! host runs control transfers, and the standard requests of section 9.4,
-//! whose descriptors [`descriptor`] reads. Attach and detach are not
-//! modelled: a disconnect faults.
+//! host runs control, bulk and interrupt transfers, the standard requests
+//! of section 9.4, whose descriptors [`descriptor`] reads, and
+//! enumeration. Attach and detach are not modelled: a disconnect faults.
 
 use std::collections::VecDeque;
 
@@ -35,10 +35,12 @@ mod enumerate;
 mod request;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 pub use control::{ControlError, Stage};
 pub use enumerate::Enumerated;
 pub use request::{Recipient, RequestError};
+pub use transfer::TransferError;
 
 /// TFRAME, the time from one start-of-frame packet to the next (section
 /// 7.1.12).
@@ -87,6 +89,8 @@ struct Shared {
     /// Answers that their requests have yet to take, each with the number
     /// of its request.
     answers: Vec<(u64, Answer)>,
+    /// When the next frame starts, once the first reset has started frames.
+    next_frame: Option<Time>,
 }
 
 enum Request {
@@ -177,6 +181,17 @@ impl Host {
         result
     }
 
+    /// Wait until `frames` frames after the start of the next frame, 0 for
+    /// the next one itself: until the host sends that frame's
+    /// start-of-frame packet. A transaction asked for then follows it.
+    ///
+    /// Panics before the first reset, which starts frames.
+    async fn frame(&mut self, frames: u64) {
+        let next = self.shared.get(|shared| shared.next_frame);
+        let next = next.expect("a USB host has frames once it has reset the bus");
+        self.cx.until(next + FRAME * frames).await;
+    }
+
     /// Queue a request for the host's task, and wait for its answer.
     async fn ask(&mut self, request: Request) -> Answer {
         let id = self.shared.with(|shared| {
@@ -227,6 +242,8 @@ async fn run(
             bus.sof(frame.number).await;
             frame.start += FRAME;
             frame.number = (frame.number + 1) % FRAME_NUMBERS;
+            let next = frame.start;
+            shared.with(|shared| shared.next_frame = Some(next));
             continue;
         }
         let next = shared
@@ -239,7 +256,9 @@ async fn run(
             (Some(None), _) => {
                 let (id, _) = pop(&mut shared);
                 bus.reset().await;
-                frame = Some(Frame { start: cx.now() + FRAME, number: 0 });
+                let next = cx.now() + FRAME;
+                frame = Some(Frame { start: next, number: 0 });
+                shared.with(|shared| shared.next_frame = Some(next));
                 recovered = cx.now() + RESET_RECOVERY;
                 answer(&mut shared, answered, id, Answer::Reset);
             }

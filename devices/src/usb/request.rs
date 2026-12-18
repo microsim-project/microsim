@@ -5,7 +5,8 @@
 //! section 9 is a finding.
 
 use microsim_core::sim::Time;
-use microsim_logic::usb::transaction::Endpoint;
+use microsim_logic::usb::packet::DataPid;
+use microsim_logic::usb::transaction::{Direction, Endpoint};
 
 use super::descriptor::{self, Configuration, Device, Malformed};
 use super::{ControlError, Host};
@@ -15,10 +16,14 @@ pub(crate) mod tests;
 
 /// The standard request codes (table 9-4).
 const GET_STATUS: u8 = 0;
+const CLEAR_FEATURE: u8 = 1;
 const SET_ADDRESS: u8 = 5;
 const GET_DESCRIPTOR: u8 = 6;
 const GET_CONFIGURATION: u8 = 8;
 const SET_CONFIGURATION: u8 = 9;
+
+/// The feature selector of an endpoint's halt (table 9-6).
+const ENDPOINT_HALT: u16 = 0;
 
 /// The time after the status stage of SET_ADDRESS that a device has to
 /// take its new address (section 9.2.6.3).
@@ -142,6 +147,26 @@ impl Host {
     ) -> Result<(), ControlError> {
         let request = request(0x00, SET_CONFIGURATION, u16::from(value), 0, 0);
         self.control_write(endpoint, request, &[]).await
+    }
+
+    /// CLEAR_FEATURE(ENDPOINT_HALT) on `control`: clear the halt of
+    /// `endpoint` in `direction`, as after it STALLed a bulk or interrupt
+    /// transfer (sections 5.7.5, 5.8.5 and 9.4.1). Its toggle starts again
+    /// at DATA0, on both sides (section 9.4.5).
+    pub async fn clear_halt(
+        &mut self,
+        control: &mut Endpoint,
+        endpoint: &mut Endpoint,
+        direction: Direction,
+    ) -> Result<(), ControlError> {
+        let address = match direction {
+            Direction::Out => endpoint.number,
+            Direction::In => endpoint.number | 0x80,
+        };
+        let request = request(0x02, CLEAR_FEATURE, ENDPOINT_HALT, u16::from(address), 0);
+        self.control_write(control, request, &[]).await?;
+        endpoint.toggle = DataPid::Data0;
+        Ok(())
     }
 
     /// GET_CONFIGURATION: the bConfigurationValue of the configuration
