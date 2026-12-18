@@ -10,8 +10,11 @@
 #[path = "support/circuit.rs"]
 mod circuit;
 
-use circuit::{END, Run, circuit, in_order, shuffled, time};
-use microsim_core::sim::Stop;
+use circuit::{END, Run, circuit, edgy, in_order, shuffled, time};
+use microsim_core::Fault;
+use microsim_core::finding::FindingKind;
+use microsim_core::sim::net::Level;
+use microsim_core::sim::{Stop, Time};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
@@ -129,5 +132,54 @@ proptest! {
         ordered.findings.sort();
         shuffled.findings.sort();
         prop_assert_eq!(ordered, shuffled);
+    }
+
+    /// A short is found if and only if a net is shorted for some time,
+    /// at the instant that starts. The nets' histories keep only what
+    /// lasts, as changes at one instant leave one entry.
+    #[test]
+    fn a_short_is_found_at_its_start_and_only_if_it_lasts(circuit in edgy()) {
+        let mut run = Run::new(&circuit, &in_order(&circuit));
+        run.until(END);
+        let outcome = run.outcome();
+        let shorts = outcome.nets.iter().flat_map(|(name, (history, _))| {
+            history.iter().filter(|&&(_, level)| level == Level::Conflict).map(move |&(time, _)| (time, name))
+        });
+        let first = shorts.min();
+        match &outcome.result {
+            Err(Fault::ShortCircuit { net, time, .. }) => {
+                prop_assert_eq!(first.map(|(time, _)| time), Some(*time));
+                let history = &outcome.nets[net].0;
+                prop_assert!(history.contains(&(*time, Level::Conflict)), "{net}: {history:?}");
+            }
+            Err(Fault::Oscillation { time, .. }) => {
+                prop_assert!(first.is_none_or(|(at, _)| at >= *time), "{first:?}");
+            }
+            result => prop_assert_eq!(first, None, "{:?}", result),
+        }
+    }
+
+    /// A contention is found if and only if it lasts beyond its instant, at
+    /// the instant it starts, and again only after it has ended.
+    #[test]
+    fn a_contention_is_found_at_its_start_and_only_if_it_lasts(circuit in edgy()) {
+        let mut run = Run::new(&circuit, &in_order(&circuit));
+        run.until(END);
+        let outcome = run.outcome();
+        // An instant settles unless the run stopped for going round in
+        // circles at it.
+        let settled = |at: Time| match &outcome.result {
+            Err(Fault::Oscillation { time, .. }) => at < *time,
+            _ => at <= outcome.now,
+        };
+        let expected = circuit.contentions(&outcome, settled);
+        let mut found: Vec<_> = outcome
+            .findings
+            .iter()
+            .filter(|finding| finding.0 == FindingKind::Contention)
+            .map(|finding| (finding.1.clone().expect("a contention names its net"), finding.2))
+            .collect();
+        found.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        prop_assert_eq!(found, expected);
     }
 }

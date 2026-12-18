@@ -1,12 +1,14 @@
 //! Random circuits for the property tests.
 //!
-//! A circuit is data: nets, each driven by at most one oscillator, gate or
-//! flip-flop, with pulls on some and stimuli from outside on others. So it can
-//! be built more than once, in any order, and run in one go or in parts.
+//! A circuit is data: nets, each driven by at most one oscillator, gate,
+//! flip-flop or buffer, with pulls on some and stimuli from outside on others.
+//! So it can be built more than once, in any order, and run in one go or in
+//! parts.
 //!
 //! Times fall on a grid of 10 ns, so that events often meet at one instant.
-//! Gates with no delay settle over several rounds of one instant, and are
-//! devices like the flip-flops, so that devices run in one round together.
+//! Gates and buffers with no delay settle over several rounds of one instant,
+//! and are devices like the flip-flops, so that devices run in one round
+//! together.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -47,6 +49,9 @@ pub enum Source {
     /// Drives `op` of nets `a` and `b` in the round after either changes, at
     /// the same instant. A device.
     Logic { op: Op, a: usize, b: usize },
+    /// Drives what net `a` is while net `en` is high, and lets go otherwise,
+    /// in the round after either changes. A device.
+    Buffer { en: usize, a: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +113,7 @@ pub fn circuit() -> impl Strategy<Value = Circuit> {
                 delay
             }),
             (op, 0..count, 0..count).prop_map(|(op, a, b)| Source::Logic { op, a, b }),
+            (0..count, 0..count).prop_map(|(en, a)| Source::Buffer { en, a }),
         ];
         let pull = prop::option::of(prop_oneof![Just(Drive::PullUp), Just(Drive::PullDown)]);
         let net = (prop::option::weighted(0.7, source), pull)
@@ -124,6 +130,100 @@ pub fn circuit() -> impl Strategy<Value = Circuit> {
             .prop_map(|(net, time, drive, force)| Stimulus { net, time, drive, force });
         (prop::collection::vec(net, count), prop::collection::vec(stimulus, 0..=8))
             .prop_map(|(nets, stimuli)| Circuit { nets, stimuli })
+    })
+}
+
+impl Circuit {
+    /// The contentions a run should find, as the net's name and the time
+    /// each starts, sorted. It takes what the run left, and only instants
+    /// for which `settled` holds count.
+    ///
+    /// Every source is a push-pull output. Once it has driven its net, it
+    /// forces it: from the start, a flip-flop from the first edge it passes
+    /// on, and a buffer while its enable is high. A probe is no push-pull
+    /// output, and forces a net with a source only with a stimulus that
+    /// forces. So such a net is contended at an instant when its source
+    /// forces it and the probe's last stimulus up to then forces.
+    pub fn contentions(
+        &self,
+        run: &Outcome,
+        settled: impl Fn(Time) -> bool,
+    ) -> Vec<(String, Time)> {
+        let forces = |drive| matches!(drive, Drive::Low | Drive::High | Drive::Unknown);
+        let level_at = |net: usize, time: Time| {
+            let (history, _) = &run.nets[&format!("N{net}")];
+            history.iter().rev().find(|&&(at, _)| at <= time).map(|&(_, level)| level)
+        };
+        let mut found = Vec::new();
+        for (i, net) in self.nets.iter().enumerate() {
+            let mut instants = vec![Time::ZERO];
+            let source_forces: Box<dyn Fn(Time) -> bool> = match net.source {
+                None => continue,
+                Some(Source::Flop { delay, .. }) => {
+                    let from = run.flops[&i].first().map(|&edge| edge + Time::from_ns(delay));
+                    instants.extend(from);
+                    Box::new(move |time| from.is_some_and(|from| time >= from))
+                }
+                Some(Source::Buffer { en, .. }) => {
+                    let (history, _) = &run.nets[&format!("N{en}")];
+                    instants.extend(history.iter().map(|&(time, _)| time));
+                    Box::new(move |time| level_at(en, time) == Some(Level::High))
+                }
+                Some(_) => Box::new(|_| true),
+            };
+            // The stimuli of one instant are applied in the order they were
+            // scheduled, so the last of them counts.
+            let mut probe = BTreeMap::new();
+            for stimulus in self.stimuli.iter().filter(|stimulus| stimulus.net == i) {
+                probe.insert(stimulus.time, stimulus.force && forces(stimulus.drive));
+            }
+            instants.extend(probe.keys());
+            instants.sort();
+            instants.dedup();
+            let mut was = false;
+            for time in instants.into_iter().filter(|&time| settled(time)) {
+                let probing = probe.range(..=time).next_back().is_some_and(|(_, &on)| on);
+                let is = source_forces(time) && probing;
+                if is && !was {
+                    found.push((format!("N{i}"), time));
+                }
+                was = is;
+            }
+        }
+        found.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        found
+    }
+}
+
+/// Circuits with more stimuli that force a net with a source, at the
+/// instants its oscillators change: there a stimulus meets what changes in
+/// the rounds after it.
+pub fn edgy() -> impl Strategy<Value = Circuit> {
+    circuit().prop_flat_map(|circuit| {
+        let mut edges = Vec::new();
+        for net in &circuit.nets {
+            if let Some(Source::Oscillator { half, phase }) = net.source {
+                edges.extend((phase..=END.as_ps() / 1000).step_by(half as usize));
+            }
+        }
+        let sourced: Vec<usize> =
+            (0..circuit.nets.len()).filter(|&i| circuit.nets[i].source.is_some()).collect();
+        let drive = prop_oneof![Just(Drive::HighZ), Just(Drive::Low), Just(Drive::High)];
+        let stimulus = (any::<prop::sample::Index>(), any::<prop::sample::Index>(), drive);
+        let count = if edges.is_empty() || sourced.is_empty() { 0..=0 } else { 1..=8 };
+        (Just(circuit), prop::collection::vec(stimulus, count)).prop_map(
+            move |(mut circuit, stimuli)| {
+                for (net, time, drive) in stimuli {
+                    circuit.stimuli.push(Stimulus {
+                        net: *net.get(&sourced),
+                        time: Time::from_ns(*time.get(&edges)),
+                        drive,
+                        force: true,
+                    });
+                }
+                circuit
+            },
+        )
     })
 }
 
@@ -200,6 +300,23 @@ impl Device for Logic {
             _ => None,
         };
         cx.drive(self.y, drive_of(y));
+    }
+}
+
+/// A tri-state buffer with no delay.
+pub struct Buffer {
+    en: NetId,
+    a: NetId,
+    y: DriverId,
+}
+
+impl Device for Buffer {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        let drive = match cx.nets.level(self.en) {
+            Level::High => drive_of(cx.nets.level(self.a).bit()),
+            _ => Drive::HighZ,
+        };
+        cx.drive(self.y, drive);
     }
 }
 
@@ -291,6 +408,14 @@ fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option
             sim.watch(ids[a], id.device());
             sim.watch(ids[b], id.device());
         }
+        Source::Buffer { en, a } => {
+            let mut u = sim.build_component(format!("U{i}"), Some("buffer"));
+            let y = u.add_driver(ids[i]);
+            u.push_pull(y, "Y");
+            let id = u.add(Buffer { en: ids[en], a: ids[a], y });
+            sim.watch(ids[en], id.device());
+            sim.watch(ids[a], id.device());
+        }
     }
     None
 }
@@ -327,6 +452,7 @@ impl Run {
         let mut sim = Sim::new();
         sim.allow(FindingKind::FloatingInput);
         sim.allow(FindingKind::UnknownInput);
+        sim.allow(FindingKind::Contention);
         let mut ids = vec![None; circuit.nets.len()];
         for &i in order {
             ids[i] = Some(sim.add_net(format!("N{i}")));
