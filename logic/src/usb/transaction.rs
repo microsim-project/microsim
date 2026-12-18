@@ -113,8 +113,14 @@ impl Host {
     /// The 10 ms of recovery that the host then gives the function before
     /// it sets its address (TRSTRCY), and the start-of-frame packets that
     /// keep it from suspending meanwhile, are the caller's.
+    ///
+    /// Like a packet, the reset waits two bit times after the end of the
+    /// last packet, whose J lasts a bit time beyond it (section 7.1.18.1).
     pub async fn reset(&mut self) {
         self.quiet().await;
+        if let Some(end) = self.transceiver.last_end() {
+            self.cx.until(end + bit_span(INTER_PACKET)).await;
+        }
         self.transceiver.send_reset(ROOT_RESET).await;
         self.quiet_until = self.cx.now() + bit_span(INTER_PACKET);
     }

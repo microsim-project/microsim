@@ -501,3 +501,32 @@ fn a_host_resets_the_bus_for_50_ms() {
     assert_eq!(fell.0, START);
     assert_eq!(rose.map(|&(at, _)| at - fell.0), Some(Time::from_ms(50)));
 }
+
+// USB 2.0 section 7.1.18.1: a reset waits the inter-packet delay after
+// the last packet, as the function drives its EOP's J for a bit time after
+// the end of its SE0.
+#[test]
+fn a_reset_right_after_a_transaction_waits_two_bit_times() {
+    let bench = bench(
+        |mut host, _| async move {
+            let result = host.out(&mut endpoint(), &[1]).await;
+            let end = host.transceiver().last_end().expect("a handshake");
+            host.reset().await;
+            (result, end)
+        },
+        |mut function| async move {
+            let (_, endpoint) = function.token().await.expect("no reset");
+            function.out(endpoint, OutReply::Accept).await;
+            function.token().await
+        },
+    );
+    let pins = bench.pins;
+    let mut sim = bench.sim;
+    assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
+    let (result, end) = sim.take_result(&bench.host).expect("the host is done");
+    assert_eq!(result, Ok(()));
+    assert_eq!(sim.take_result(&bench.function), Some(Err(Reset)));
+    let history = sim.nets().history(pins.dp);
+    let fell = history.iter().find(|&&(at, level)| at > end && level == Level::Low);
+    assert_eq!(fell.map(|&(at, _)| at), Some(end + bit(2)));
+}
