@@ -1,0 +1,47 @@
+name: Mutants
+
+# Nightly cargo-mutants run over core. A missed mutant or a timeout fails
+# the shard it fell in. Mutants that no test can catch are skipped in
+# .cargo/mutants.toml.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The test programs come from the cache in each crate's tests/asm.
+  MICROSIM_ASM: offline
+
+jobs:
+  mutants:
+    name: mutants ${{ matrix.shard }}/8
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: mutants
+          save-if: ${{ matrix.shard == 0 }}
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: cargo-mutants@27.1.0
+      # Each shard runs the tests unmutated first, which also sets the
+      # timeout. Every shard has to pick from the same order: no shuffle.
+      - run: >-
+          cargo mutants --package microsim-core --in-place --no-shuffle
+          --shard ${{ matrix.shard }}/8 --cargo-arg=--locked
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out
