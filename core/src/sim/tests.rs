@@ -304,6 +304,32 @@ fn the_same_finding_twice_in_a_row_is_recorded_once() {
     assert_eq!(sim.findings(), [of_bench(finding)]);
 }
 
+/// A finding reported again at one instant is recorded once even with
+/// another found in between, which only the order things ran in decides.
+#[test]
+fn the_same_finding_twice_at_one_instant_is_recorded_once() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUTTON");
+    let other = sim.add_net("ENABLE");
+    let finding = Finding::floating_input(net, Time::ZERO, "a probe");
+    let between = Finding::floating_input(other, Time::ZERO, "a probe");
+    let later = Finding::floating_input(net, Time::from_us(1), "a probe");
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time == Time::ZERO {
+            cx.report(finding);
+            cx.report(between);
+            cx.report(finding);
+            cx.wake_at(Time::from_us(1));
+        } else {
+            cx.report(later);
+        }
+    }));
+    sim.allow(FindingKind::FloatingInput);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(sim.findings(), [finding, between, later].map(of_bench));
+}
+
 #[test]
 fn a_finding_allowed_on_one_net_still_stops_the_run_on_another() {
     let mut sim = Sim::new();

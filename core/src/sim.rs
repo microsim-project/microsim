@@ -213,9 +213,12 @@ impl Sim {
 
     /// Record a finding, and stop the run with it unless it is allowed.
     fn record(&mut self, finding: Finding) {
-        // The same finding again at once is one finding, as from a
-        // peripheral that starts over after a reset it set off.
-        if self.findings.last() == Some(&finding) {
+        // The same finding again at one instant is one finding, as from a
+        // peripheral that starts over after a reset it set off. Whatever
+        // else was found in between, as that depends on the order things
+        // ran in.
+        let instant = self.findings.iter().rev().take_while(|found| found.time == finding.time);
+        if instant.into_iter().any(|found| *found == finding) {
             return;
         }
         self.findings.push(finding);
