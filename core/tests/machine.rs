@@ -2,9 +2,10 @@
 //! waits, timed in its clock's cycles.
 
 #[path = "support/toy.rs"]
+#[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::Standalone;
+use microsim_core::chip::{SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
@@ -150,7 +151,8 @@ fn chip_with(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -
         }
         (peripherals, map)
     });
-    let config = Config { hz: 1_000_000, ops: ops.to_vec(), peripherals };
+    let config =
+        Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared: SharedState::default() };
     Standalone::new(config).expect("the chip builds")
 }
 

@@ -1,7 +1,9 @@
 //! A CPU core for testing what a `Machine` does with any core: it follows a
 //! list of steps, and notes when it took each.
 
-use microsim_core::chip::{BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, Step};
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step,
+};
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
@@ -19,7 +21,13 @@ pub enum Op {
     Spin(u64),
     /// Sleep for this many cycles, until a timer of the core's own.
     Sleep(u64),
+    /// Ask the chip for a reset, as firmware can. Only the first time: once
+    /// the core starts again, it goes past this.
+    RequestReset,
 }
+
+/// What [`Op::RequestReset`] says the core was asked to do.
+pub const RESET_REQUEST: &str = "a test's reset request";
 
 /// What the core did, and at which cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +38,8 @@ pub enum Done {
     Spun(u64),
     /// The end of a [`Op::Sleep`].
     Woke,
+    /// The chip told the core to start from this address.
+    Started(u32),
 }
 
 /// What a chip with this core is built from.
@@ -38,6 +48,8 @@ pub struct Config {
     pub hz: u64,
     pub ops: Vec<Op>,
     pub peripherals: Build,
+    /// What the peripherals share.
+    pub shared: SharedState,
 }
 
 /// Returns the chip's peripherals and where they are on the bus.
@@ -51,6 +63,8 @@ pub struct Toy {
     cycle: u64,
     /// The cycle that a [`Op::Sleep`] sleeps until.
     until: Option<u64>,
+    /// The core has asked for a reset: a reset does not forget it.
+    requested: bool,
     /// What the core did, with the cycle at which it was over.
     pub done: Vec<(u64, Done)>,
 }
@@ -61,8 +75,15 @@ impl Core for Toy {
 
     fn build(sim: &mut Builder, config: Config) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);
-        let chip = Chip::new(Io::new(peripherals, map), config.hz);
-        let core = Toy { ops: config.ops, next: 0, cycle: 0, until: None, done: Vec::new() };
+        let chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
+        let core = Toy {
+            ops: config.ops,
+            next: 0,
+            cycle: 0,
+            until: None,
+            requested: false,
+            done: Vec::new(),
+        };
         Ok(Machine::new("toy", core, NoMemory, chip, Default::default()))
     }
 
@@ -86,6 +107,14 @@ impl Core for Toy {
             }
             Op::Read(addr) => {
                 Ok(Step::Waiting(self.cycle, Request::Access(IoAccess::Read(addr, Size::Word))))
+            }
+            Op::RequestReset if self.requested => {
+                self.next += 1;
+                Ok(Step::Running)
+            }
+            Op::RequestReset => {
+                self.requested = true;
+                Ok(Step::Waiting(self.cycle, Request::Reset(RESET_REQUEST)))
             }
             Op::Spin(_) if lines != 0 => {
                 self.done.push((self.cycle, Done::Spun(lines)));
@@ -123,6 +152,10 @@ impl Core for Toy {
         self.next += 1;
         self.cycle += 1;
         Ok(Step::Running)
+    }
+
+    fn start_from(&mut self, address: u32) {
+        self.done.push((self.cycle, Done::Started(address)));
     }
 
     fn has_work(&mut self, lines: u64) -> bool {
