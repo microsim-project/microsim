@@ -18,8 +18,10 @@
 //!   prediction of section 11.3, which it allows.
 //!
 //! Transactions are those of [`microsim_logic::usb::transaction`]: SETUP,
-//! OUT and IN, with their handshakes and data toggles. Attach and detach
-//! are not modelled: a disconnect faults.
+//! OUT and IN, with their handshakes and data toggles. On top of them, the
+//! host runs control transfers, and the standard requests of section 9.4,
+//! whose descriptors [`descriptor`] reads. Attach and detach are not
+//! modelled: a disconnect faults.
 
 use std::collections::VecDeque;
 
@@ -28,10 +30,13 @@ use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
 use microsim_logic::usb::{BIT_RATE, Pins};
 
 mod control;
+pub mod descriptor;
+mod request;
 #[cfg(test)]
 mod tests;
 
 pub use control::{ControlError, Stage};
+pub use request::{Recipient, RequestError};
 
 /// TFRAME, the time from one start-of-frame packet to the next (section
 /// 7.1.12).

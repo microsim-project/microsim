@@ -218,7 +218,7 @@ impl Host {
         standard_or_class.then(|| Deadline { at: self.cx.now() + span, by })
     }
 
-    fn report(&self, by: &'static str) {
+    pub(super) fn report(&self, by: &'static str) {
         self.cx.report(Finding::protocol(self.pins.dp, self.cx.now(), by));
     }
 }
