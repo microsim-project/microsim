@@ -986,6 +986,49 @@ mod tests {
         assert_eq!(poll(40, &nets), (None, vec![]));
     }
 
+    #[test]
+    fn the_waits_for_a_clock_change_of_a_peripheral_polled_by_hand_are_kept_track_of() {
+        let nets = Nets::new();
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            crate::sim::first([cx.clock_changed(), cx.until(3)]).await;
+            cx.until(10).await;
+            cx.clock_changed().await;
+            cx.until(20).await;
+        });
+        let (mut clock, mut waits) = (Clock::new(1_000_000), Waits::default());
+        let mut poll = |cycle: u64, clock: &Clock| {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, clock, &mut Vec::new()));
+            (waits.waits_for_clock(), waits.next_cycle())
+        };
+        assert_eq!(poll(0, &clock), (true, Some(3)));
+        assert_eq!(poll(3, &clock), (false, Some(10)), "the wait for the clock is given up");
+        assert_eq!(poll(10, &clock), (true, None));
+        clock.set_frequency(12, 2_000_000);
+        assert_eq!(poll(12, &clock), (false, Some(20)), "the clock has changed");
+    }
+
+    #[test]
+    fn the_waits_for_leaving_reset_of_a_peripheral_polled_by_hand_are_kept_track_of() {
+        let (nets, clock) = (Nets::new(), Clock::new(1_000_000));
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            crate::sim::first([cx.running(), cx.until(3)]).await;
+            cx.until(10).await;
+            cx.running().await;
+            cx.until(20).await;
+        });
+        let mut waits = Waits::default();
+        let mut poll = |cycle: u64, running_since: Option<u64>| {
+            let mut effects = Vec::new();
+            let cx = BusCx::new(cycle, &nets, &clock, &mut effects);
+            waits.poll(&mut peripheral, &mut cx.with_running_since(running_since));
+            (waits.waits_for_running(), waits.next_cycle())
+        };
+        assert_eq!(poll(0, None), (true, Some(3)));
+        assert_eq!(poll(3, None), (false, Some(10)), "the wait for leaving reset is given up");
+        assert_eq!(poll(10, None), (true, None));
+        assert_eq!(poll(12, Some(12)), (false, Some(20)), "the chip has left reset");
+    }
+
     /// Registers that refuse every write, and count how often their
     /// function saw one.
     #[derive(Clone, Default)]

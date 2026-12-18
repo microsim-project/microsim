@@ -492,6 +492,16 @@ impl Waits {
     pub fn nets(&self) -> Vec<NetId> {
         self.nets.iter().map(|&(_, net, _)| net).collect()
     }
+
+    /// Whether the peripheral waits for a change of the clock's frequency.
+    pub fn waits_for_clock(&self) -> bool {
+        !self.clock.is_empty()
+    }
+
+    /// Whether the peripheral waits for the chip to leave reset.
+    pub fn waits_for_running(&self) -> bool {
+        !self.running.is_empty()
+    }
 }
 
 /// The size of a bus access.
