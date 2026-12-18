@@ -113,6 +113,7 @@ impl Peripheral for Probe {
 
 /// A peripheral that requests interrupt line `.0` from cycle 1 on, with
 /// one source.
+#[derive(Clone)]
 struct Line(u32);
 
 impl MemoryMapped for Line {
@@ -133,16 +134,49 @@ impl Peripheral for Line {
     }
 }
 
-/// A peripheral whose register reads which sources request interrupt line
-/// `line`, or `u32::MAX` if it is not told.
-struct Reader {
-    line: u32,
-    reads: bool,
+impl Registers for Line {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(cycle >= 1) << self.0
+    }
 }
+
+/// Registers that request interrupt line `line` from cycle 1 on, with
+/// `sources`.
+#[derive(Clone)]
+struct Sources {
+    line: u32,
+    sources: u32,
+}
+
+impl MemoryMapped for Sources {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Registers for Sources {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(cycle >= 1) << self.line
+    }
+
+    fn interrupt_sources(&self, line: u32, _: u64) -> u32 {
+        assert_eq!(line, self.line);
+        self.sources
+    }
+}
+
+/// A peripheral whose register reads which sources request interrupt line
+/// `.0`, or `u32::MAX` if it is not told. It says it reads them.
+#[derive(Clone)]
+struct Reader(u32);
 
 impl MemoryMapped for Reader {
     fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(cx.interrupt_sources(self.line).unwrap_or(u32::MAX))
+        Ok(cx.interrupt_sources(self.0).unwrap_or(u32::MAX))
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -154,9 +188,35 @@ impl Peripheral for Reader {
     fn poll(&mut self, _: &mut BusCx) {}
 
     fn reads_interrupt_sources(&self) -> bool {
-        self.reads
+        true
     }
 }
+
+impl Registers for Reader {
+    fn reads_interrupt_sources(&self) -> bool {
+        true
+    }
+}
+
+/// A [`Reader`] that does not say it reads the sources.
+#[derive(Clone)]
+struct Untold(Reader);
+
+impl MemoryMapped for Untold {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.0.read(addr, size, cx)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Untold {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+impl Registers for Untold {}
 
 /// A peripheral whose registers have no model.
 struct Unmodelled;
@@ -538,7 +598,7 @@ fn a_peripheral_that_is_not_polled_keeps_its_interrupt_requests() {
 fn a_peripheral_that_reads_them_sees_which_sources_request_a_line() {
     let raises =
         Probe { wake: Some(5), raised: Some(5), line: 3, sources: 0b101, ..Probe::default() };
-    let mut bench = Bench::of(|_| (raises, Reader { line: 3, reads: true }));
+    let mut bench = Bench::of(|_| (raises, Reader(3)));
     bench.poll(5);
     let read = |bench: &mut Bench, cycle| {
         bench.at(cycle, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx))
@@ -554,7 +614,7 @@ fn a_peripheral_that_reads_them_sees_which_sources_request_a_line() {
 #[test]
 fn a_line_with_one_source_shows_it_as_bit_0() {
     for line in [0, 42, 63] {
-        let mut bench = Bench::of(|_| (Line(line), Reader { line, reads: true }));
+        let mut bench = Bench::of(|_| (Line(line), Reader(line)));
         let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
         assert_eq!(read, Ok(Some(1)), "line {line}");
     }
@@ -563,9 +623,35 @@ fn a_line_with_one_source_shows_it_as_bit_0() {
 /// Only a peripheral that says it reads them is told the sources.
 #[test]
 fn only_a_peripheral_that_reads_them_is_told_the_sources() {
-    let mut bench = Bench::of(|_| (Line(3), Reader { line: 3, reads: false }));
+    let mut bench = Bench::of(|_| (Line(3), Untold(Reader(3))));
     let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
     assert_eq!(read, Ok(Some(u32::MAX)));
+}
+
+/// An async peripheral reads the sources if its registers say so.
+#[test]
+fn an_async_peripheral_reads_the_sources_if_its_registers_say_so() {
+    let mut bench = Bench::of(|_| (Line(3), Async::new(Reader(3), |_| async {})));
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(1)));
+
+    let mut bench = Bench::of(|_| (Line(3), Async::new(Untold(Reader(3)), |_| async {})));
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(u32::MAX)));
+}
+
+/// An async peripheral's sources are those its registers say: bit 0 for a
+/// line with one source, unless they say more.
+#[test]
+fn an_async_peripheral_has_the_sources_its_registers_say() {
+    let mut bench = Bench::of(|_| (Async::new(Line(3), |_| async {}), Reader(3)));
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(1)));
+
+    let several = Sources { line: 3, sources: 0b110 };
+    let mut bench = Bench::of(|_| (Async::new(several, |_| async {}), Reader(3)));
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(0b110)));
 }
 
 /// Requests reach the core on lines past 31, for chips with more than 32
