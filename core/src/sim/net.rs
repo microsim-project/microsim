@@ -33,6 +33,7 @@ use crate::finding::ComponentId;
 mod voltage;
 
 use voltage::Potentials;
+pub use voltage::{Threshold, Thresholds};
 
 /// The two nets that a driver connects its net to: VCC when it drives
 /// high or pulls up, GND when it drives low or pulls down.

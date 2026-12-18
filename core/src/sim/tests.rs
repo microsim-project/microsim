@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use super::*;
-use crate::sim::net::Level;
+use crate::sim::net::{Level, Threshold, Thresholds};
 
 /// The bench, as faults name it.
 fn the_bench() -> Component {
@@ -142,6 +142,33 @@ fn a_component_is_put_on_rails_as_it_is_built() {
     let bench = sim.build_component("bench", None).on(rails);
     let component = bench.component();
     assert_eq!(sim.rails(component), Some(rails));
+}
+
+/// A task reads a net with thresholds against the rails of its own
+/// component, and one whose component has none cannot tell low from high.
+#[test]
+fn a_task_reads_a_net_against_its_components_rails() {
+    let cmos = Thresholds { low: Threshold::OfSupply(0.3), high: Threshold::OfSupply(0.7) };
+    let mut sim = Sim::new();
+    let (board, logic) = (sim.add_rails("5V", "GND"), sim.add_rails("3V3", "GND"));
+    sim.add_source(board.vcc, board.gnd, 5.0);
+    sim.add_source(logic.vcc, logic.gnd, 3.3);
+    sim.add_source(logic.gnd, board.gnd, 0.0);
+    let net = sim.add_net("NET");
+    let output = sim.build_component("U1", None).on(logic).add_driver(net);
+    sim.drive(output, Drive::High);
+    let floating = sim.add_net("FLOATING");
+    let read = |cx: TaskCx| async move { [cx.read(net, cmos), cx.read(floating, cmos)] };
+    let tasks = [
+        sim.build_component("U2", None).on(logic).spawn(read),
+        sim.build_component("U3", None).on(board).spawn(read),
+        sim.build_component("U4", None).spawn(read),
+    ];
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let [same, other, none] = tasks.map(|task| sim.take_result(&task).unwrap());
+    assert_eq!(same, [Level::High, Level::Floating]);
+    assert_eq!(other, [Level::Unknown, Level::Floating], "3.3 V is below 0.7 of 5 V");
+    assert_eq!(none, [Level::Unknown, Level::Floating]);
 }
 
 /// Nothing has rails unless it is given them, as on a board. A component

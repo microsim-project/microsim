@@ -6,13 +6,89 @@
 //! there a voltage between two nets. A net that nothing connects is a
 //! domain of its own.
 
-use super::{Drive, Net, NetId, Nets};
+use std::cmp::Ordering;
+
+use super::{Drive, Level, Net, NetId, Nets, Rails};
 
 /// Voltages that differ by less than this agree.
 ///
 /// Two ways around a loop add up different sources, and each sum is
 /// rounded.
 const AGREE: f64 = 1e-9;
+
+/// A voltage that an input compares its pin against.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threshold {
+    /// This many volts above the input's GND net.
+    Volts(f64),
+    /// This fraction of the voltage of the input's VCC net above its GND
+    /// net, such as 0.7.
+    OfSupply(f64),
+}
+
+/// The thresholds of a digital input, which its datasheet gives as VIL
+/// and VIH.
+///
+/// See [`Nets::read`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thresholds {
+    /// VIL, the highest voltage that is sure to read as low.
+    pub low: Threshold,
+    /// VIH, the lowest voltage that is sure to read as high.
+    pub high: Threshold,
+}
+
+impl Nets {
+    /// What an input on `rails` with `thresholds` reads `net` as.
+    ///
+    /// A net that is not driven low or high reads as its level: floating,
+    /// or unknown. One that is reads by its voltage against the input's
+    /// own rails, whoever drives it:
+    ///
+    /// - At or below the low threshold it is [`Level::Low`], and at or above
+    ///   the high threshold [`Level::High`].
+    /// - Between the two it is [`Level::Unknown`]: on hardware the input reads
+    ///   0 or 1, and nothing says which.
+    /// - With no voltage against the input's rails, because nothing connects
+    ///   them to what drives the net, it is [`Level::Floating`].
+    ///
+    /// Without a source between the rails, only a net at one of them
+    /// compares with a threshold: a net at GND is 0 V above it, and one at
+    /// VCC is the whole of the supply. Anything else is unknown, and so is
+    /// a net among sources and drivers that disagree.
+    pub fn read(&self, net: NetId, rails: Rails, thresholds: Thresholds) -> Level {
+        let level = self.level(net);
+        if !matches!(level, Level::Low | Level::High) {
+            return level;
+        }
+        let potentials = self.potentials.get_or_init(|| Potentials::of(self));
+        if potentials.apart(net, rails.gnd) && potentials.apart(net, rails.vcc) {
+            return Level::Floating;
+        }
+        let above_gnd = potentials.between(net, rails.gnd);
+        let below_vcc = potentials.between(rails.vcc, net);
+        let supply = potentials.between(rails.vcc, rails.gnd);
+        // How the net compares with `threshold`, if that is known.
+        let against = |threshold| match (threshold, above_gnd, supply) {
+            (Threshold::Volts(volts), Some(above), _) => above.partial_cmp(&volts),
+            (Threshold::OfSupply(part), Some(above), Some(supply)) => {
+                above.partial_cmp(&(part * supply))
+            }
+            (Threshold::OfSupply(part), Some(0.0), None) => 0.0_f64.partial_cmp(&part),
+            (Threshold::OfSupply(part), _, None) if below_vcc == Some(0.0) => {
+                1.0_f64.partial_cmp(&part)
+            }
+            _ => None,
+        };
+        if matches!(against(thresholds.low), Some(Ordering::Less | Ordering::Equal)) {
+            Level::Low
+        } else if matches!(against(thresholds.high), Some(Ordering::Greater | Ordering::Equal)) {
+            Level::High
+        } else {
+            Level::Unknown
+        }
+    }
+}
 
 impl Net {
     /// Call `tie` with each net this net is tied to: the nets it is at one
@@ -114,6 +190,12 @@ impl Potentials {
         let (against_base, against_volts) = self.above[against.0 as usize];
         (base == against_base && !self.shorted[base as usize]).then_some(volts - against_volts)
     }
+
+    /// Whether `net` and `other` are in two domains: nothing connects
+    /// them.
+    fn apart(&self, net: NetId, other: NetId) -> bool {
+        self.above[net.0 as usize].0 != self.above[other.0 as usize].0
+    }
 }
 
 /// The net that the domain of `net` is kept against so far, and the voltage
@@ -136,7 +218,7 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drive, NetId, Nets, Rails, Unpowered};
+    use super::super::{Drive, Level, NetId, Nets, Rails, Threshold, Thresholds, Unpowered};
     use crate::finding::ComponentId;
     use crate::sim::Time;
 
@@ -154,6 +236,110 @@ mod tests {
         let driver = nets.add_driver_on(net, BENCH, rails);
         nets.drive(driver, drive, Time::ZERO);
         net
+    }
+
+    /// TTL thresholds, in volts.
+    const TTL: Thresholds = Thresholds { low: Threshold::Volts(0.8), high: Threshold::Volts(2.0) };
+    /// CMOS thresholds, as parts of the supply.
+    const CMOS: Thresholds =
+        Thresholds { low: Threshold::OfSupply(0.3), high: Threshold::OfSupply(0.7) };
+
+    /// Rails held at 5 V, and a net that an output drives high from a
+    /// supply of `volts` that shares their GND.
+    fn output_at(nets: &mut Nets, volts: f64) -> (Rails, NetId) {
+        let board = rails(nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let other = Rails { vcc: nets.add("other VCC"), gnd: board.gnd };
+        nets.add_source(other.vcc, other.gnd, volts);
+        (board, driven(nets, other, Drive::High))
+    }
+
+    #[test]
+    fn an_input_reads_low_up_to_its_low_threshold_and_high_from_its_high_threshold() {
+        use Level::{High, Low, Unknown};
+        let rows = [
+            (0.0, Low, Low),
+            (0.8, Low, Low),
+            (1.0, Unknown, Low),
+            (1.5, Unknown, Low),
+            (1.75, Unknown, Unknown),
+            (2.0, High, Unknown),
+            (3.25, High, Unknown),
+            (3.5, High, High),
+            (5.0, High, High),
+        ];
+        for (volts, ttl, cmos) in rows {
+            let mut nets = Nets::new();
+            let (board, net) = output_at(&mut nets, volts);
+            assert_eq!(nets.read(net, board, TTL), ttl, "{volts} V at a TTL input");
+            assert_eq!(nets.read(net, board, CMOS), cmos, "{volts} V at a CMOS input");
+        }
+    }
+
+    /// A threshold that is a part of the supply follows the voltage of the
+    /// input's own rails.
+    #[test]
+    fn a_threshold_of_the_supply_follows_the_inputs_rails() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let supply = nets.add_source(board.vcc, board.gnd, 5.0);
+        let other = Rails { vcc: nets.add("3V3"), gnd: board.gnd };
+        nets.add_source(other.vcc, other.gnd, 3.3);
+        let net = driven(&mut nets, other, Drive::High);
+        assert_eq!(nets.read(net, board, CMOS), Level::Unknown, "3.3 V is below 0.7 of 5 V");
+        assert_eq!(nets.read(net, other, CMOS), Level::High);
+        nets.set_source(supply, 3.3);
+        assert_eq!(nets.read(net, board, CMOS), Level::High);
+    }
+
+    #[test]
+    fn a_net_driven_from_rails_that_nothing_connects_to_the_inputs_reads_as_floating() {
+        let mut nets = Nets::new();
+        let (board, other) = (rails(&mut nets, "board"), rails(&mut nets, "other"));
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.add_source(other.vcc, other.gnd, 5.0);
+        let net = driven(&mut nets, other, Drive::High);
+        assert_eq!(nets.level(net), Level::High);
+        assert_eq!(nets.read(net, other, TTL), Level::High);
+        assert_eq!(nets.read(net, board, TTL), Level::Floating);
+        assert_eq!(nets.read(net, board, CMOS), Level::Floating);
+    }
+
+    #[test]
+    fn a_net_that_is_not_driven_low_or_high_reads_as_its_level() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let floating = nets.add("FLOATING");
+        assert_eq!(nets.read(floating, board, TTL), Level::Floating);
+        let unknown = driven(&mut nets, board, Drive::Unknown);
+        assert_eq!(nets.read(unknown, board, TTL), Level::Unknown);
+        let pulled = driven(&mut nets, board, Drive::PullUp);
+        assert_eq!(nets.read(pulled, board, TTL), Level::High);
+    }
+
+    /// Without a source nothing says what the supply's voltage is. A net at
+    /// GND is still 0 V above it, and one at VCC the whole of the supply.
+    #[test]
+    fn without_a_source_only_a_net_at_a_rail_compares_with_a_threshold() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let (low, high) =
+            (driven(&mut nets, board, Drive::Low), driven(&mut nets, board, Drive::High));
+        assert_eq!(nets.read(low, board, CMOS), Level::Low);
+        assert_eq!(nets.read(high, board, CMOS), Level::High);
+        assert_eq!(nets.read(low, board, TTL), Level::Low);
+        assert_eq!(nets.read(high, board, TTL), Level::Unknown, "VCC may be below 2 V");
+    }
+
+    #[test]
+    fn a_net_among_sources_that_disagree_reads_as_unknown() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.add_source(board.vcc, board.gnd, 3.3);
+        let net = driven(&mut nets, board, Drive::High);
+        assert_eq!(nets.read(net, board, TTL), Level::Unknown);
     }
 
     #[test]

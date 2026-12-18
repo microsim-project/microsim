@@ -62,7 +62,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::loan::Loan;
-use super::net::{Drive, DriverId, Level, NetId, Nets};
+use super::net::{Drive, DriverId, Level, NetId, Nets, Thresholds};
 use super::{Effect, Time};
 use crate::ComponentFault;
 use crate::finding::{ComponentId, Finding};
@@ -364,6 +364,19 @@ impl TaskCx {
 
     pub fn level(&self, net: NetId) -> Level {
         self.nets(|nets| nets.level(net))
+    }
+
+    /// What an input of the task's component reads `net` as, with
+    /// `thresholds`, against the component's rails. See [`Nets::read`].
+    ///
+    /// A component without rails has nothing to compare the net with, so
+    /// a net that is driven low or high reads as [`Level::Unknown`].
+    pub fn read(&self, net: NetId, thresholds: Thresholds) -> Level {
+        self.nets(|nets| match (nets.rails(self.component), nets.level(net)) {
+            (Some(rails), _) => nets.read(net, rails, thresholds),
+            (None, Level::Low | Level::High) => Level::Unknown,
+            (None, level) => level,
+        })
     }
 
     /// Change a driver at this instant. Nothing sees the change before the

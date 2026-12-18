@@ -1,4 +1,4 @@
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Builder, Sim, Stop, Time, first};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
@@ -278,6 +278,37 @@ fn sampling_a_floating_input_is_a_finding() {
     sim.schedule_drive(clk, Drive::High, ns(100));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(sim.nets().level(q), Level::Low);
+}
+
+/// An input with thresholds reads a net by its voltage against its own
+/// part's rails. A high from a 3.3 V part is below a 5 V part's VIH of 0.7
+/// of its supply, so sampling it is a finding. Without thresholds the
+/// input reads the level.
+#[test]
+fn an_input_with_thresholds_reads_the_voltage_against_its_parts_rails() {
+    let cmos = Thresholds { low: Threshold::OfSupply(0.3), high: Threshold::OfSupply(0.7) };
+    let mut sim = Sim::new();
+    let gnd = sim.add_net("GND");
+    let board = Rails { vcc: sim.add_net("5V"), gnd };
+    let logic = Rails { vcc: sim.add_net("3V3"), gnd };
+    sim.add_source(board.vcc, gnd, 5.0);
+    sim.add_source(logic.vcc, gnd, 3.3);
+    let (a, stimulus) = source(&mut sim.build_component("U1", None).on(logic), "A");
+    sim.drive(stimulus, Drive::High);
+    let levels = |sim: &mut Sim, reference: &str, rails: Rails| {
+        let mut part = sim.build_component(reference, None).on(rails);
+        let plain = In::new(&part, a).named("A");
+        let input = plain.thresholds(cmos);
+        part.spawn(move |_| async move { (plain.level(), input.level(), input.sample()) })
+    };
+    let (u2, u3) = (levels(&mut sim, "U2", logic), levels(&mut sim, "U3", board));
+    let Err(Fault::Component { component, fault }) = sim.run_until(ns(1)) else {
+        panic!("no finding");
+    };
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("no finding") };
+    assert_eq!((&component.reference[..], kind, by), ("U3", FindingKind::UnknownInput, "A"));
+    assert_eq!(sim.take_result(&u2), Some((Level::High, Level::High, Some(true))));
+    assert_eq!(sim.take_result(&u3), Some((Level::High, Level::Unknown, None)));
 }
 
 /// Sampling an unknown level is a finding of its own, apart from a floating

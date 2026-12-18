@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Thresholds};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 
@@ -16,11 +16,19 @@ pub struct In {
     cx: TaskCx,
     net: NetId,
     by: &'static str,
+    thresholds: Option<Thresholds>,
 }
 
 impl In {
     pub fn new(sim: &Builder, net: NetId) -> In {
-        In { cx: sim.cx(), net, by: "a logic input" }
+        In { cx: sim.cx(), net, by: "a logic input", thresholds: None }
+    }
+
+    /// Read the net by its voltage against the part's rails, with the
+    /// input's VIL and VIH: see [`TaskCx::read`]. Without them the input
+    /// reads the net's level, whatever the voltages of who drives it.
+    pub fn thresholds(self, thresholds: Thresholds) -> In {
+        In { thresholds: Some(thresholds), ..self }
     }
 
     /// Name the input in findings by its pin, such as "SER".
@@ -35,8 +43,13 @@ impl In {
         self.net
     }
 
+    /// What the input reads: the net's level, or with
+    /// [thresholds](In::thresholds), what its voltage makes of it.
     pub fn level(self) -> Level {
-        self.cx.level(self.net)
+        match self.thresholds {
+            Some(thresholds) => self.cx.read(self.net, thresholds),
+            None => self.cx.level(self.net),
+        }
     }
 
     /// The level as a bit, if it is a plain 0 or 1.
