@@ -64,6 +64,7 @@ fn bench_of(name: &str) -> Bench {
     let mut mcu = Standalone::new(description).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b
@@ -74,6 +75,7 @@ fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b

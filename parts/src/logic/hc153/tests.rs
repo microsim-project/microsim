@@ -52,7 +52,9 @@ fn a_and_b_select_for_both_sections() {
     let chip = |sim: &mut Builder, [a, b, g1, g2, c2]: [NetId; 5], [y1, y2]: [NetId; 2]| {
         // In each section, C2 is high and the other data inputs are tied
         // low to the board's supply.
+        let rails = sim.rails(sim.component()).unwrap();
         let supply = sim.add_component("supply", None);
+        sim.set_rails(supply, rails);
         let mut net = |name: &str| {
             let net = sim.add_net(name);
             let mut supply = sim.build(supply);

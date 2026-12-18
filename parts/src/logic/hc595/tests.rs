@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC595 datasheet, SCLS041 rev J.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -32,7 +32,7 @@ struct Controls {
 
 /// One 74HC595 with typical timing, its inputs driven from a bench:
 /// SRCLR high, OE low and both clocks low from the start.
-fn bench(sim: &mut Sim, tied_clocks: bool) -> (Controls, Pins) {
+fn bench(sim: &mut Sim, tied_clocks: bool, rails: Rails) -> (Controls, Pins) {
     let mut net = |name: &str| sim.add_net(name);
     let (srclk, rclk) = match tied_clocks {
         true => {
@@ -51,8 +51,10 @@ fn bench(sim: &mut Sim, tied_clocks: bool) -> (Controls, Pins) {
         qh_serial: net("QH_SERIAL"),
     };
     let u1 = sim.add_component("U1", Some("74HC595"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, Timing::TYPICAL_4V5);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let srclk_driver = sim.build(bench).add_driver(pins.srclk);
     let controls = Controls {
         bench,
@@ -115,7 +117,8 @@ fn last_change(sim: &Sim, net: NetId) -> Time {
 #[test]
 fn a_byte_shifted_in_shows_after_the_storage_clock() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1010_0110).await;
         let stored = cx.now();
@@ -146,7 +149,8 @@ fn a_byte_shifted_in_shows_after_the_storage_clock() {
 #[test]
 fn the_serial_output_is_stage_h() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1000_0000).await; // H now holds the 1
         let first = cx.now() - HALF - HALF;
@@ -174,7 +178,8 @@ fn the_serial_output_is_stage_h() {
 #[test]
 fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, true);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, true, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1111_0000).await;
         cx.drive(controls.ser, Drive::High);
@@ -196,7 +201,8 @@ fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
 #[test]
 fn srclr_clears_the_shift_register_only() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0xff).await;
         pulse(cx, controls.rclk).await;
@@ -225,7 +231,8 @@ fn srclr_clears_the_shift_register_only() {
 #[test]
 fn oe_puts_the_outputs_in_the_high_impedance_state() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x5a).await;
         pulse(cx, controls.rclk).await;
@@ -255,7 +262,8 @@ fn oe_puts_the_outputs_in_the_high_impedance_state() {
 #[test]
 fn two_chips_cascade_into_sixteen_bits() {
     let mut sim = Sim::new();
-    let (controls, first) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, first) = bench(&mut sim, false, rails);
     let second = Pins {
         ser: first.qh_serial,
         q: ["QA2", "QB2", "QC2", "QD2", "QE2", "QF2", "QG2", "QH2"].map(|name| sim.add_net(name)),
@@ -263,6 +271,7 @@ fn two_chips_cascade_into_sixteen_bits() {
         ..first
     };
     let u2 = sim.add_component("U2", Some("74HC595"));
+    sim.set_rails(u2, rails);
     add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
     sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x12).await; // ends up in the second
@@ -283,7 +292,8 @@ fn two_chips_cascade_into_sixteen_bits() {
 #[test]
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, false, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls.srclk).await;
@@ -308,7 +318,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, false);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, false, rails);
     sim.drive(controls.ser, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(5))
@@ -464,7 +475,8 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 9] = std::array::from_fn(|output| {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, false);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, false, rails);
         let net = if output < 8 { pins.q[output] } else { pins.qh_serial };
         contender(sim, controls.bench, net)
     });

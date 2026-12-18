@@ -674,6 +674,7 @@ const T_WU_H: Time = Time::from_us(54);
 /// Drive PD3 low at [`EDGE`].
 fn fall_at_edge(mcu: &mut Standalone) {
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd3 = driver(mcu, bench, "PD3");
     mcu.schedule_drive(pd3, Drive::Low, EDGE);
 }

@@ -127,7 +127,9 @@ mod tests {
     /// and on TMS, TMS high.
     fn bench() -> (Sim, Tap, DriverId, DriverId) {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         let nets = sim.nets_mut();
         let [enabled, tck, tms] = ["JTAG_ENABLED", "PF4", "PF5"].map(|name| nets.add(name));
         let on = nets.add_driver(enabled, bench);

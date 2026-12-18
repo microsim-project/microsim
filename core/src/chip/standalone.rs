@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use super::{BuildError, Core, IoAccess, Machine, Memory};
 use crate::fault::Fault;
 use crate::peripheral::{Reset, Size};
-use crate::sim::net::{Drive, DriverId, Nets};
+use crate::sim::net::{Drive, DriverId, Nets, Rails};
 use crate::sim::{Id, Sim, Stop, Time};
 
 /// A simulation with a single chip in it and nothing connected to its pins
@@ -15,6 +15,9 @@ use crate::sim::{Id, Sim, Stop, Time};
 pub struct Standalone<C: Core> {
     pub sim: Sim,
     pub id: Id<Machine<C>>,
+    /// The nets that power the chip, called VCC and GND. No source holds a
+    /// voltage between them.
+    pub rails: Rails,
 }
 
 impl<C: Core> Standalone<C> {
@@ -22,8 +25,9 @@ impl<C: Core> Standalone<C> {
     /// component U1.
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
         let mut sim = Sim::new();
-        let id = Machine::builder("U1", config).build(&mut sim)?;
-        Ok(Standalone { sim, id })
+        let rails = sim.add_rails("VCC", "GND");
+        let id = Machine::builder("U1", config).rails(rails).build(&mut sim)?;
+        Ok(Standalone { sim, id, rails })
     }
 
     pub fn nets(&self) -> &Nets {

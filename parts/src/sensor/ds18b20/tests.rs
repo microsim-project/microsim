@@ -3,7 +3,7 @@
 //! They cite Maxim's DS18B20 data sheet, 19-7487 rev 6, by its section
 //! headings.
 
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault};
 
@@ -42,12 +42,14 @@ struct Bench {
 }
 
 /// One DS18B20 with `setup`, at 25 °C from the start.
-fn bench(sim: &mut Sim, setup: Setup) -> Bench {
+fn bench(sim: &mut Sim, setup: Setup, rails: Rails) -> Bench {
     let dq = sim.add_net("DQ");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), dq);
     let temperature = Quantity::new(sim, 25.0);
     let u1 = sim.add_component("U1", Some("DS18B20"));
+    sim.set_rails(u1, rails);
     let chip = add(&mut sim.build(u1), dq, Timing::LONGEST, setup, temperature.clone());
     Bench { bench, controller, dq, chip, temperature }
 }
@@ -116,7 +118,8 @@ const fn ms(ms: u64) -> Time {
 #[test]
 fn the_rom_code_has_family_code_28h_and_its_crc() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, chip, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, chip, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(READ_ROM).await;
@@ -141,7 +144,8 @@ fn the_rom_code_has_family_code_28h_and_its_crc() {
 #[test]
 fn the_scratchpad_powers_up_as_figure_9_gives_it() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |_| scratchpad(controller));
     let bytes = finish(&mut sim, &task, ms(10));
     assert_eq!(bytes[..8], [0x50, 0x05, 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10]);
@@ -157,7 +161,8 @@ fn the_temperature_register_holds_table_1s_codes() {
         [(125.0, 0x07D0), (25.0625, 0x0191), (-10.125, 0xFF5E), (-0.5, 0xFFF8), (-55.0, 0xFC90)];
     for (celsius, code) in cases {
         let mut sim = Sim::new();
-        let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP);
+        let rails = sim.add_rails("VCC", "GND");
+        let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP, rails);
         temperature.set(&mut sim, Time::from_ns(1), celsius);
         let task = sim.build(bench).spawn(move |_| async move {
             convert(controller, ms(800)).await;
@@ -178,7 +183,8 @@ fn the_temperature_register_holds_table_1s_codes() {
 #[test]
 fn convert_t_reads_0_until_tconv_is_over_then_1() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |cx| async move {
         command(controller, CONVERT_T).await;
         let started = cx.now();
@@ -198,8 +204,12 @@ fn convert_t_reads_0_until_tconv_is_over_then_1() {
 #[test]
 fn at_9_bits_conversion_takes_tconv_over_8_and_bits_2_to_0_are_unknown() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, temperature, .. } =
-        bench(&mut sim, Setup { eeprom: Memory { config: BITS_9, ..SETUP.eeprom }, ..SETUP });
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, temperature, .. } = bench(
+        &mut sim,
+        Setup { eeprom: Memory { config: BITS_9, ..SETUP.eeprom }, ..SETUP },
+        rails,
+    );
     temperature.set(&mut sim, Time::from_ns(1), 25.5);
     let task = sim.build(bench).spawn(move |cx| async move {
         command(controller, CONVERT_T).await;
@@ -223,7 +233,8 @@ fn at_9_bits_conversion_takes_tconv_over_8_and_bits_2_to_0_are_unknown() {
 #[test]
 fn a_temperature_between_steps_reads_with_the_differing_bits_unknown() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP, rails);
     temperature.set(&mut sim, Time::from_ns(1), 25.03);
     let task = sim.build(bench).spawn(move |_| async move {
         convert(controller, ms(800)).await;
@@ -240,7 +251,8 @@ fn a_temperature_between_steps_reads_with_the_differing_bits_unknown() {
 #[test]
 fn a_temperature_that_changes_during_a_conversion_reads_as_unknown_bits() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP, rails);
     temperature.set(&mut sim, ms(300), 26.0);
     let task = sim.build(bench).spawn(move |_| async move {
         convert(controller, ms(800)).await;
@@ -258,7 +270,8 @@ fn a_temperature_that_changes_during_a_conversion_reads_as_unknown_bits() {
 #[test]
 fn write_scratchpad_writes_th_tl_and_the_resolution_bits() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         command(controller, WRITE_SCRATCHPAD).await;
         for byte in [0x20, 0xF0, 0xC0] {
@@ -278,7 +291,8 @@ fn write_scratchpad_writes_th_tl_and_the_resolution_bits() {
 #[test]
 fn copy_scratchpad_writes_the_eeprom_after_twr() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, chip, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, chip, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |cx| async move {
         command(controller, WRITE_SCRATCHPAD).await;
         for byte in [0x20, 0xF0, BITS_9] {
@@ -301,7 +315,8 @@ fn copy_scratchpad_writes_the_eeprom_after_twr() {
 #[test]
 fn recall_e2_puts_the_eeprom_back_in_the_scratchpad() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         command(controller, WRITE_SCRATCHPAD).await;
         for byte in [0x20, 0xF0, BITS_9] {
@@ -320,7 +335,8 @@ fn recall_e2_puts_the_eeprom_back_in_the_scratchpad() {
 #[test]
 fn a_read_slot_after_recall_e2_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| async move {
         command(controller, RECALL_E2).await;
         controller.read_bit().await;
@@ -337,7 +353,8 @@ fn a_read_slot_after_recall_e2_is_undefined() {
 #[test]
 fn read_power_supply_sends_1_on_vdd() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         command(controller, READ_POWER_SUPPLY).await;
         controller.read_bit().await
@@ -354,8 +371,10 @@ fn read_power_supply_sends_1_on_vdd() {
 #[test]
 fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let dq = sim.add_net("DQ");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), dq);
     let chips: Vec<_> = [(1, 20.0), (2, 30.9), (3, 31.0), (4, 10.0), (5, 9.5)]
         .into_iter()
@@ -367,6 +386,7 @@ fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
             };
             let temperature = Quantity::new(&sim, celsius);
             let chip = sim.add_component(format!("U{serial}"), Some("DS18B20"));
+            sim.set_rails(chip, rails);
             add(&mut sim.build(chip), dq, Timing::LONGEST, setup, temperature).rom()
         })
         .collect();
@@ -385,7 +405,8 @@ fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
 #[test]
 fn alarm_search_before_a_conversion_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| search(controller, ALARM_SEARCH));
     let what = "the DS18B20's alarm flag, before a conversion has set it either way";
     assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
@@ -398,10 +419,12 @@ fn alarm_search_before_a_conversion_is_undefined() {
 #[test]
 fn chips_convert_together_and_match_rom_reads_one() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, dq, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, dq, .. } = bench(&mut sim, SETUP, rails);
     let other = Setup { serial: [9, 9, 9, 9, 9, 9], ..SETUP };
     let temperature = Quantity::new(&sim, -10.125);
     let u2 = sim.add_component("U2", Some("DS18B20"));
+    sim.set_rails(u2, rails);
     let rom = add(&mut sim.build(u2), dq, Timing::LONGEST, other, temperature).rom();
     let task = sim.build(bench).spawn(move |_| async move {
         convert(controller, ms(800)).await;
@@ -423,7 +446,8 @@ fn chips_convert_together_and_match_rom_reads_one() {
 #[test]
 fn a_reset_in_write_scratchpad_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| async move {
         command(controller, WRITE_SCRATCHPAD).await;
         controller.write(0x20).await;
@@ -441,7 +465,8 @@ fn a_reset_in_write_scratchpad_is_undefined() {
 #[test]
 fn a_slot_after_the_ninth_byte_of_read_scratchpad_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| async move {
         scratchpad(controller).await;
         controller.read_bit().await;
@@ -456,7 +481,8 @@ fn a_slot_after_the_ninth_byte_of_read_scratchpad_is_undefined() {
 #[test]
 fn convert_t_while_a_conversion_runs_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| async move {
         command(controller, CONVERT_T).await;
         command(controller, CONVERT_T).await;
@@ -471,7 +497,8 @@ fn convert_t_while_a_conversion_runs_is_undefined() {
 #[test]
 fn a_temperature_outside_the_operating_range_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, temperature, .. } = bench(&mut sim, SETUP, rails);
     temperature.set(&mut sim, Time::from_ns(1), 130.0);
     sim.build(bench).spawn(move |_| async move {
         convert(controller, ms(800)).await;
@@ -487,7 +514,8 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
 #[test]
 fn an_unknown_function_command_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let rails = sim.add_rails("VCC", "GND");
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     sim.build(bench).spawn(move |_| command(controller, 0xAA));
     let what = "a function command the DS18B20 does not have";
     assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
@@ -499,8 +527,9 @@ fn an_unknown_function_command_is_undefined() {
 #[test]
 fn bus_findings_name_the_ds18b20() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     sim.allow(microsim_core::FindingKind::PulseDuration);
-    let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
+    let Bench { bench, controller, .. } = bench(&mut sim, SETUP, rails);
     let hasty = Controller {
         slots: onewire::testing::Slots { reset_high: Time::from_us(400), ..controller.slots },
         ..controller

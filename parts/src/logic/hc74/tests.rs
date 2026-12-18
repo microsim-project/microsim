@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC74 datasheet, SCLS094 rev F.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -31,7 +31,7 @@ struct Controls {
 
 /// A 74HC74 with `timing`, the inputs of both flip-flops driven from a
 /// bench: CLK low and PRE and CLR high from the start. D floats.
-fn bench(sim: &mut Sim, timing: Timing) -> ([Controls; 2], [Pins; 2]) {
+fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> ([Controls; 2], [Pins; 2]) {
     let pins = [1, 2].map(|n| Pins {
         d: sim.add_net(format!("{n}D")),
         clk: sim.add_net(format!("{n}CLK")),
@@ -41,8 +41,10 @@ fn bench(sim: &mut Sim, timing: Timing) -> ([Controls; 2], [Pins; 2]) {
         q_bar: sim.add_net(format!("{n}Q_BAR")),
     });
     let u1 = sim.add_component("U1", Some("74HC74"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let controls = pins.map(|pins| Controls {
         bench,
         d: sim.build(bench).add_driver(pins.d),
@@ -87,7 +89,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, timing);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, timing, rails);
     sim.build(controls[0].bench).spawn(move |cx| script(cx, controls));
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
     (sim, pins)
@@ -315,6 +318,7 @@ fn the_two_flip_flops_are_independent() {
 #[test]
 fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let q_bar = sim.add_net("Q_BAR");
     let net = |sim: &mut Sim, name: &str| sim.add_net(name);
     let pins = Pins {
@@ -334,8 +338,9 @@ fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
         q_bar: net(&mut sim, "2Q_BAR"),
     };
     let u1 = sim.add_component("U1", Some("74HC74"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), [pins, unused], Timing::TYPICAL_4V5);
-    let mut bench = sim.build_component("bench", None);
+    let mut bench = sim.build_component("bench", None).on(rails);
     let (clk, clr) = (bench.add_driver(pins.clk), bench.add_driver(pins.clr));
     let pre = bench.add_driver(pins.pre);
     bench.drive(pre, Drive::High);
@@ -419,7 +424,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, timing);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, timing, rails);
     for controls in controls {
         sim.drive(controls.d, Drive::Low);
     }
@@ -434,7 +440,8 @@ where
 #[test]
 fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.build(controls[0].bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls[1].clk).await;
@@ -453,7 +460,8 @@ fn clocking_in_a_floating_d_is_a_finding() {
 #[test]
 fn a_floating_preset_is_a_finding_at_a_clock_edge() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls[0].d, Drive::Low);
     sim.drive(controls[0].clr, Drive::Low);
     sim.build(controls[0].bench).spawn(move |cx| async move {
@@ -621,7 +629,8 @@ fn another_driver_on_an_output_is_a_contention() {
     for flip_flop in 0..2 {
         for output in outputs {
             let mut sim = Sim::new();
-            let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+            let rails = sim.add_rails("VCC", "GND");
+            let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
             contenders.push(contender(sim, controls[0].bench, output(&pins[flip_flop])));
         }
     }

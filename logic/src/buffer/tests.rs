@@ -45,10 +45,12 @@ fn an_input_change_during_an_enable_waits_for_it() {
     // Enabled at 0, enable time 20 ns. The input changes 5 ns into it, and
     // would take 10 ns: the output follows at 20 ns.
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.add_net(name));
     let u1 = sim.add_component("U1", None);
+    sim.set_rails(u1, rails);
     chip(&mut sim.build(u1), [enable, input], [output]);
-    let mut bench = sim.build_component("bench", None);
+    let mut bench = sim.build_component("bench", None).on(rails);
     let [en, data] = [enable, input].map(|net| bench.add_driver(net));
     bench.drive(en, Drive::High);
     bench.drive(data, Drive::Low);

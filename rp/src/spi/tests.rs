@@ -2,7 +2,7 @@ use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::Config;
@@ -60,14 +60,14 @@ const HALF: u64 = 2;
 /// nets. `clk_peri` is the system clock, of 6.5 MHz. SPI0, SPI1 and the
 /// user bank's pads are out of reset, and GPIO0 to GPIO3 are SPI0's RX,
 /// CSn, SCK and TX.
-fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
+fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", Config::new(&rom));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
-    let id = chip.build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id };
+    let id = chip.rails(rails).build(&mut sim).unwrap();
+    let mut chip = Standalone { sim, id, rails };
     write(&mut chip, CLK_PERI_CTRL, 1 << 11);
     for name in ["SPI0", "SPI1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);
@@ -80,23 +80,27 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
 
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
-    chip_with(Sim::new(), &[])
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    chip_with(sim, &[], rails)
 }
 
 /// [`chip_with`] with RX wired to TX on the board.
 fn looped() -> Standalone {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("MOSI_MISO");
-    chip_with(sim, &[("GPIO0", wire), ("GPIO3", wire)])
+    chip_with(sim, &[("GPIO0", wire), ("GPIO3", wire)], rails)
 }
 
 /// [`chip_with`] with a host on the board that drives RX low.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("MISO");
-    let host = sim.build_component("bench", None).add_driver(wire);
+    let host = sim.build_component("bench", None).on(rails).add_driver(wire);
     sim.drive(host, Drive::Low);
-    (chip_with(sim, &[("GPIO0", wire)]), host)
+    (chip_with(sim, &[("GPIO0", wire)], rails), host)
 }
 
 /// Give GPIO `pin` the function `function` (table 286).
@@ -843,7 +847,9 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
 fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     use microsim_parts::logic::hc595::{self, Pins, Timing};
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
         let driver = sim.build(bench).add_driver(net);
@@ -856,9 +862,10 @@ fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name));
     let pins = Pins { ser, srclk, srclr, rclk, oe, q, qh_serial };
     let u2 = sim.add_component("U2", Some("74HC595"));
+    sim.set_rails(u2, rails);
     hc595::add(&mut sim.build(u2), pins, Timing::TYPICAL_4V5);
     let board = [("GPIO0", qh_serial), ("GPIO1", rclk), ("GPIO2", srclk), ("GPIO3", ser)];
-    (chip_with(sim, &board), clear, q)
+    (chip_with(sim, &board, rails), clear, q)
 }
 
 /// SPI0 shifts a byte into a 74HC595, MSB first, which latches it as CSn

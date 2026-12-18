@@ -2,7 +2,7 @@
 //! page, as it has no section numbers.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
@@ -31,7 +31,7 @@ struct Controls {
 
 /// A 74F189 with `timing`, its inputs driven from a bench: A0 to A3 and D0 to
 /// D3 low, and CS and WE high.
-fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
+fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins) {
     let pins = Pins {
         a: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
         cs: sim.add_net("CS"),
@@ -40,8 +40,10 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
         o: std::array::from_fn(|bit| sim.add_net(format!("Ō{bit}"))),
     };
     let u1 = sim.add_component("U1", Some("74F189"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
@@ -119,7 +121,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_a_word_until_it_is_written() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
@@ -140,7 +143,8 @@ fn nobody_knows_a_word_until_it_is_written() {
 #[test]
 fn a_read_shows_the_complement_of_the_word_written() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
         for address in 0..16 {
@@ -171,7 +175,8 @@ fn the_outputs_follow_the_address_after_the_access_time() {
         [(Timing::TYPICAL_5V, ps(18_500), ps(13_500)), (Timing::MAX_5V, ps(26_000), ps(19_000))]
     {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
             write(cx, controls, 0, 0b1111).await;
@@ -200,7 +205,8 @@ fn the_outputs_follow_the_address_after_the_access_time() {
 #[test]
 fn the_outputs_float_unless_reading() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(controls.cs, Drive::Low);
@@ -228,7 +234,8 @@ fn the_outputs_switch_after_the_delays_from_cs_and_we() {
     ];
     for (timing, by_cs, by_we) in cases {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
             // Ō0 shows high, Ō1 low.
@@ -284,7 +291,8 @@ fn the_outputs_switch_after_the_delays_from_cs_and_we() {
 #[test]
 fn an_unknown_data_input_writes_a_bit_nobody_knows() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
         set(cx, controls.d, 0b0011);
@@ -307,7 +315,8 @@ fn an_unknown_data_input_writes_a_bit_nobody_knows() {
 fn an_unclear_address_reads_as_levels_nobody_knows() {
     for drive in [Drive::HighZ, Drive::Unknown] {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
             write(cx, controls, 0, 0).await;
@@ -331,7 +340,8 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
 fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
     for (floats, net, at, by) in [(true, "A1", ns(20), "A1"), (false, "D2", ns(40), "D2")] {
         let mut sim = Sim::new();
-        let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.drive(if floats { controls.a[1] } else { controls.d[2] }, Drive::HighZ);
         sim.build(controls.bench).spawn(move |cx| async move {
@@ -352,7 +362,8 @@ fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
 #[test]
 fn a_floating_we_while_selected_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(controls.we, Drive::HighZ);
@@ -426,7 +437,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(1))
 }

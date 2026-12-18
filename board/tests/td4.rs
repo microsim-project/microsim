@@ -159,6 +159,7 @@ fn run(program: [u8; 16], port: u8, cycles: u64) -> Vec<Option<u8>> {
     let mut sim = Sim::new();
     let board = td4(&mut sim);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, board.rails().unwrap());
     rom(&mut sim, bench, &board, program);
     input(&mut sim, bench, &board, port);
     clock_and_reset(&mut sim, bench, &board);

@@ -256,6 +256,7 @@ fn a_low_level_on_the_reset_pin_resets_the_chip() {
     let reset = mcu.pin("RESET").unwrap();
     assert_eq!(mcu.nets().level(reset), Level::High);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(reset, bench);
     mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
     assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
@@ -297,6 +298,7 @@ fn a_rising_edge_on_int6_interrupts() {
     let mut mcu = load_elf_for(board(), program);
     let pe6 = mcu.pin("PE6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pe6, bench);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -336,6 +338,7 @@ fn vbus_arriving_raises_the_usb_general_interrupt() {
     let mut mcu = load_elf_for(board(), program);
     let vbus = mcu.pin("VBUS").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(vbus, bench);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -441,6 +444,7 @@ fn a_change_on_pb4_raises_the_pin_change_interrupt() {
     let mut mcu = load_elf_for(board(), program);
     let pb4 = mcu.pin("PB4").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pb4, bench);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -761,6 +765,7 @@ fn with_buttons(config: Config) -> (Standalone, DriverId, DriverId) {
     let mut mcu = load_elf_for(config, BOOTS);
     let (reset, hwb) = (mcu.pin("RESET").unwrap(), mcu.pin("PE2").unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let reset = mcu.nets_mut().add_driver(reset, bench);
     let hwb = mcu.nets_mut().add_driver(hwb, bench);
     mcu.drive(hwb, Drive::High);
@@ -888,6 +893,7 @@ fn jtag_pins(mcu: &Standalone) -> [Level; 4] {
 /// Drivers on `pins`, driving them high.
 fn drive_high(mcu: &mut Standalone, pins: &[&str]) -> Vec<DriverId> {
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let mut drivers = Vec::new();
     for name in pins {
         let net = mcu.pin(name).unwrap();
@@ -1038,6 +1044,7 @@ fn a_reset_clears_jtd_and_the_jtag_pull_ups_are_on_during_it() {
     let mut mcu = load_elf_for(with_jtag(), JTD_SET);
     let reset = mcu.pin("RESET").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let reset = mcu.nets_mut().add_driver(reset, bench);
     assert_eq!(mcu.run_to(us(5)), Ok(Stop::Deadline));
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
@@ -1055,6 +1062,7 @@ fn tck_with_tms_high_keeps_the_tap_controller_in_test_logic_reset() {
     let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
     let tck = mcu.pin("PF4").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let tck = mcu.nets_mut().add_driver(tck, bench);
     for edge in 0..10 {
         let drive = if edge % 2 == 0 { Drive::Low } else { Drive::High };
@@ -1070,6 +1078,7 @@ fn tck_rising_with_tms_low_faults() {
     let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
     let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pin(name).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let (tck, tms) = (mcu.nets_mut().add_driver(tck, bench), mcu.nets_mut().add_driver(tms, bench));
     mcu.drive(tck, Drive::Low);
     mcu.drive(tms, Drive::Low);
@@ -1096,6 +1105,7 @@ fn with_jtd_set_tck_and_tms_are_port_pins() {
     let mut mcu = load_elf_for(with_jtag(), program);
     let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pin(name).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let (tck, tms) = (mcu.nets_mut().add_driver(tck, bench), mcu.nets_mut().add_driver(tms, bench));
     mcu.drive(tck, Drive::Low);
     mcu.drive(tms, Drive::Low);
@@ -1176,6 +1186,7 @@ fn icp1_on_pd4_and_icp3_on_pc7_capture_into_their_own_timers() {
     let mut mcu = load_elf_for(board(), program);
     let [pd4, pc7] = ["PD4", "PC7"].map(|name| mcu.pin(name).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let (icp1, icp3) =
         (mcu.nets_mut().add_driver(pd4, bench), mcu.nets_mut().add_driver(pc7, bench));
     mcu.drive(icp1, Drive::Low);

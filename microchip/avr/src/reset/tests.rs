@@ -41,6 +41,7 @@ fn chip(config: Config) -> (Standalone, NetId, DriverId, Start) {
     let mut mcu = load_elf_for(config, PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench);
     assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb5);
@@ -105,6 +106,7 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     assert_eq!(mcu.nets().level(pc6), Level::Floating);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
@@ -275,6 +277,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     let mut mcu = load_elf_for(quick(), program);
     let pc6 = mcu.pin("PC6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 62_500);
@@ -424,6 +427,7 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let mut mcu = load_elf_for(config(), PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));

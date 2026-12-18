@@ -69,6 +69,7 @@ type Event = (Time, Pin, Drive);
 /// the chip's pull-ups. Then `events`, until 2 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         io: ["A", "B", "C", "D", "E", "F", "G", "H"].map(|name| net(&format!("{name}/Q{name}"))),
@@ -84,8 +85,10 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
         rco: net("RCO"),
     };
     let u1 = sim.add_component("U1", Some("74LS593"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);

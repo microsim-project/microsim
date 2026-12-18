@@ -76,8 +76,9 @@ fn echo(segments: &[Segment]) -> u64 {
     let mut mcu = chip(segments);
     let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
+    mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         cx.delay(Time::from_us(100)).await;

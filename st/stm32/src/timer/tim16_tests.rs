@@ -91,6 +91,7 @@ fn bench_of(base: u32) -> Bench {
     let complement = mcu.pin(&format!("PA{complement}")).unwrap();
     let brk = mcu.pin(brk).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pin, bench);
     let brk_driver = mcu.nets_mut().add_driver(brk, bench);
     Bench { mcu, base, pin, complement, driver, brk_driver }
@@ -893,6 +894,7 @@ fn firmware_takes_a_break_and_resumes_after_it() {
     mcu.load(&parse_elf(PWM_WITH_A_BREAK, EM_ARM).unwrap()).unwrap();
     let pb5 = mcu.pin("PB5").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let fault = mcu.nets_mut().add_driver(pb5, bench);
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(0));
     mcu.schedule_drive(fault, Drive::Low, mcu.time_of_cycle(6_000));

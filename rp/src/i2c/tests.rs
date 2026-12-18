@@ -3,7 +3,7 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_core::ComponentId;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
@@ -109,14 +109,14 @@ const LONG: u64 = 20_000;
 /// nets, at 6.5 MHz. I2C0 and the user bank's pads are out of reset, and
 /// GPIO0 and GPIO1 are I2C0's SDA and SCL, pulled up, and have been for
 /// longer than a bus free time.
-fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
+fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", Config::new(&rom));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
-    let id = chip.build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id };
+    let id = chip.rails(rails).build(&mut sim).unwrap();
+    let mut chip = Standalone { sim, id, rails };
     for name in ["I2C0", "I2C1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);
     }
@@ -133,13 +133,16 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
 
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
-    chip_with(Sim::new(), &[])
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    chip_with(sim, &[], rails)
 }
 
 /// [`chip_with`] with a PCF8574 on the bus, at 0x20, the nets of its P0 to
 /// P7, and the test bench, which ties its address pins and pulls INT up.
 fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (scl, sda) = (sim.add_net("SCL"), sim.add_net("SDA"));
     let mut net = |name: String| sim.add_net(name);
     let pins = pcf8574::Pins {
@@ -152,6 +155,7 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     for net in [pins.a0, pins.a1, pins.a2] {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, Drive::Low);
@@ -159,8 +163,9 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let int = sim.build(bench).add_driver(pins.int);
     sim.drive(int, Drive::PullUp);
     let u2 = sim.add_component("U2", Some("PCF8574"));
+    sim.set_rails(u2, rails);
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
-    (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)]), pins.p, bench)
+    (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)], rails), pins.p, bench)
 }
 
 /// Set I2C0 up as a master with `con` and the target `tar`, and enable
@@ -294,9 +299,10 @@ struct Bench {
 /// which this returns.
 fn chip_with_bench() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let sda = sim.add_net("SDA");
-    let driver = sim.build_component("bench", None).add_driver(sda);
-    (chip_with(sim, &[("GPIO0", sda)]), driver)
+    let driver = sim.build_component("bench", None).on(rails).add_driver(sda);
+    (chip_with(sim, &[("GPIO0", sda)], rails), driver)
 }
 
 impl Bench {
@@ -633,9 +639,10 @@ fn without_restart_en_a_change_of_direction_is_a_stop_and_a_start() {
 #[test]
 fn a_device_holding_scl_low_stretches_the_clock() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let scl = sim.add_net("SCL");
-    let holder = sim.build_component("bench", None).add_driver(scl);
-    let mut chip = chip_with(sim, &[("GPIO1", scl)]);
+    let holder = sim.build_component("bench", None).on(rails).add_driver(scl);
+    let mut chip = chip_with(sim, &[("GPIO1", scl)], rails);
     enable(&mut chip, MASTER, 0x30);
     let from = send(&mut chip, &[STOP]);
     // Into the low period of the first bit, and on for 500 cycles.

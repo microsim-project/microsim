@@ -93,6 +93,7 @@ fn bench_with(apb: u32) -> Bench {
     let tx = mcu.pin("PA2").unwrap();
     let pa3 = mcu.pin("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench);
     mcu.drive(sender, Drive::High);
     Bench { mcu, tx, sender, bit: BIT * u64::from(apb) }

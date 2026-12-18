@@ -32,6 +32,7 @@ type Event = (Time, Pin, Drive);
 /// `events`, until 1 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let pins = Pins {
         address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
         data: std::array::from_fn(|bit| sim.add_net(format!("Q{bit}"))),
@@ -39,8 +40,10 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
         g: sim.add_net("GVPP"),
     };
     let u1 = sim.add_component("U1", Some("M27C322"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing, (0..WORDS).map(word_at).collect());
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
@@ -219,6 +222,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[should_panic(expected = "an M27C322 holds 2097152 words")]
 fn the_contents_must_be_2097152_words() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let pins = Pins {
         address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
         data: std::array::from_fn(|bit| sim.add_net(format!("Q{bit}"))),
@@ -226,6 +230,7 @@ fn the_contents_must_be_2097152_words() {
         g: sim.add_net("GVPP"),
     };
     let u1 = sim.add_component("U1", Some("M27C322"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, Timing::M27C322_80, vec![0; 65536]);
 }
 

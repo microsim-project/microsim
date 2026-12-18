@@ -28,7 +28,7 @@
 //! - Two nets of one name, as the board finds nets by their names.
 //!
 //! The supply nets are driven high and low from the start, so an input tied
-//! to VCC reads high. They are the supply of every component placed: an
+//! to VCC reads high. They are the rails of every component placed: an
 //! output that drives high is at the voltage of VCC, and one that drives
 //! low at that of GND. The board does not say how far VCC is above GND. A
 //! source between the two does, see [`Sim::add_source`].
@@ -64,7 +64,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
-use microsim_core::sim::net::{Drive, NetId, Supply};
+use microsim_core::sim::net::{Drive, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
@@ -224,13 +224,13 @@ impl<'a> Builder<'a> {
         let supply_net = |name: &String| {
             board.nets.get(name).copied().ok_or_else(|| Error::NoSupply { name: name.clone() })
         };
-        let supply = Supply { vcc: supply_net(&self.vcc)?, gnd: supply_net(&self.gnd)? };
+        let rails = Rails { vcc: supply_net(&self.vcc)?, gnd: supply_net(&self.gnd)? };
+        board.rails = Some(rails);
         // The supply that drives VCC and GND is a component of its own.
         let bench = sim.add_component("supply", None);
-        sim.set_supply(bench, supply);
+        sim.set_rails(bench, rails);
         let mut bench = sim.build(bench);
-        for (net, drive, by) in [(supply.vcc, Drive::High, "VCC"), (supply.gnd, Drive::Low, "GND")]
-        {
+        for (net, drive, by) in [(rails.vcc, Drive::High, "VCC"), (rails.gnd, Drive::Low, "GND")] {
             let driver = bench.add_driver(net);
             bench.push_pull(driver, by);
             bench.drive(driver, drive);
@@ -262,7 +262,7 @@ impl<'a> Builder<'a> {
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
             let id = sim.add_component(reference, Some(&component.value));
-            sim.set_supply(id, supply);
+            sim.set_rails(id, rails);
             board.components.insert(reference.clone(), id);
             (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1]);
         }
@@ -323,9 +323,16 @@ pub struct Board {
     pins: BTreeMap<(String, String), NetId>,
     components: BTreeMap<String, ComponentId>,
     left_out: Vec<(String, String)>,
+    rails: Option<Rails>,
 }
 
 impl Board {
+    /// The board's supply nets, which are the rails of every component
+    /// placed. An empty board has none.
+    pub fn rails(&self) -> Option<Rails> {
+        self.rails
+    }
+
     /// The net of the netlist named `name`, such as `"/Clock/HLT"`.
     pub fn net(&self, name: &str) -> Option<NetId> {
         self.nets.get(name).copied()

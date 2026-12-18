@@ -69,6 +69,7 @@ impl Bench {
     /// start. Then `events`.
     fn with_wr(wr: Drive, events: Vec<Event>) -> Bench {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let pins = Pins {
             data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
             rd: sim.add_net("RD#"),
@@ -77,8 +78,10 @@ impl Bench {
             rxf: sim.add_net("RXF#"),
         };
         let u1 = sim.add_component("U1", Some("UM245R"));
+        sim.set_rails(u1, rails);
         let usb = add(&mut sim.build(u1), pins, Timing::UM245R);
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         let mut driver = |net, drive| {
             let driver = sim.build(bench).add_driver(net);
             sim.drive(driver, drive);
@@ -371,6 +374,7 @@ fn an_unclear_wr_that_could_write_is_a_finding() {
 #[test]
 fn the_inputs_are_pulled_up() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let pins = Pins {
         data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
         rd: sim.add_net("RD#"),
@@ -379,6 +383,7 @@ fn the_inputs_are_pulled_up() {
         rxf: sim.add_net("RXF#"),
     };
     let u1 = sim.add_component("U1", Some("UM245R"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, Timing::UM245R);
     assert_eq!(sim.run_until(ns(1000)), OK);
     for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {

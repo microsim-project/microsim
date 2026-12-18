@@ -269,18 +269,20 @@ mod tests {
         use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));
         let [clk, cs, di, r#do, wp, hold] = nets;
         let pins = Pins { cs, clk, di, r#do, wp, hold };
         let u2 = sim.add_component("U2", Some("W25Q16JV"));
+        sim.set_rails(u2, rails);
         w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
         sim.allow_on(FindingKind::FloatingInput, r#do);
         let mut chip = Mcu::builder("U1", crate::rp2040::Config::new(&rom_with(program)));
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
             chip = chip.connect(name, net);
         }
-        let id = chip.build(&mut sim).unwrap();
-        Standalone { sim, id }
+        let id = chip.rails(rails).build(&mut sim).unwrap();
+        Standalone { sim, id, rails }
     }
 
     /// Deassert the reset of the peripheral called `name`.

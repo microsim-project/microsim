@@ -22,6 +22,7 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
+    mcu.sim.set_rails(adapter, mcu.rails);
     let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
     (mcu, port)
 }
@@ -29,7 +30,7 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
 #[test]
 fn the_firmware_answers_in_upper_case() {
     let (mut mcu, mut port) = bench(38_400);
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         // Give the firmware time to set up its USART.
@@ -52,7 +53,7 @@ fn the_firmware_answers_in_upper_case() {
 #[test]
 fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
     let (mut mcu, mut port) = bench(38_400);
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         cx.delay(Time::from_ms(1)).await;
@@ -95,7 +96,7 @@ fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
 fn a_port_at_the_wrong_baud_rate_gets_no_proper_answer() {
     // 10 % slow: by the end of a frame the chip samples a whole bit early.
     let (mut mcu, mut port) = bench(34_560);
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         cx.delay(Time::from_ms(1)).await;
@@ -115,8 +116,11 @@ fn a_script_whose_answer_never_comes_does_not_finish() {
     // Nothing is sent, so the firmware has nothing to answer. The chip
     // goes to sleep and nothing is left that could ever happen, which the
     // run reports long before the deadline.
-    let script =
-        mcu.sim.build_component("bench", None).spawn(|_| async move { port.receive().await });
+    let script = mcu
+        .sim
+        .build_component("bench", None)
+        .on(mcu.rails)
+        .spawn(|_| async move { port.receive().await });
     assert_eq!(mcu.run_until(Time::from_secs(10)), Ok(Stop::Halted));
     assert!(mcu.sim.now() < Time::from_ms(1));
     assert!(!mcu.sim.is_finished(&script));

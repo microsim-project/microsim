@@ -110,8 +110,10 @@ fn board(hex: &str, pcf: bool) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB4").unwrap(), mcu.pin("PB5").unwrap());
+    let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
@@ -136,6 +138,7 @@ fn board(hex: &str, pcf: bool) -> Bench {
         let int = sim.build(bench).add_driver(pins.int);
         sim.drive(int, Drive::PullUp);
         let u2 = sim.add_component("U2", Some("PCF8574"));
+        sim.set_rails(u2, rails);
         pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
         pins.p
     });

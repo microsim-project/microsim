@@ -691,16 +691,18 @@ mod tests {
         let mut description = device().peripheral(name).unwrap().clone();
         description.base = BASE;
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
-        let mut chip = sim.build_component("U1", None);
+        let mut chip = sim.build_component("U1", None).on(rails);
         let mut cx = Context::new(&mut chip, &mut builder, &gates);
         let gate = cx.gate(name);
         let (regs, pins) = parts(&description, &routes(), &device().pins, &[], &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         Bench {
             sim,
             bench,

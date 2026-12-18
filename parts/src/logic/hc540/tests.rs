@@ -102,10 +102,13 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     use Drive::{High, HighZ, Low};
     for (oe, a, bus) in [([Low, Low], High, Low), ([Low, HighZ], Low, Low)] {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
         let chip = sim.add_component("U1", Some("74HC540"));
+        sim.set_rails(chip, rails);
         buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         for (net, drive) in [(oe1, oe[0]), (oe2, oe[1]), (a_net, a)] {
             let driver = sim.build(bench).add_driver(net);
             sim.drive(driver, drive);
@@ -125,10 +128,13 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     }
     // With OE2 high, the outputs keep off the bus, whatever OE1 does.
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
     let chip = sim.add_component("U1", Some("74HC540"));
+    sim.set_rails(chip, rails);
     buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     for (net, drive) in [(oe1, HighZ), (oe2, High), (a_net, Low)] {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);

@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC165 datasheet, SCLS116 rev H.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -63,11 +63,13 @@ fn controls(sim: &mut Sim, bench: ComponentId, pins: &Pins) -> Controls {
 }
 
 /// One 74HC165 with `timing`, its inputs driven from a bench.
-fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
+fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins) {
     let pins = pins(sim, "");
     let u1 = sim.add_component("U1", Some("74HC165"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     (controls(sim, bench, &pins), pins)
 }
 
@@ -116,7 +118,8 @@ fn history(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
 #[test]
 fn nobody_knows_what_the_register_holds_after_power_up() {
     let mut sim = Sim::new();
-    let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
     for net in [pins.qh, pins.qh_bar] {
         assert_eq!(history(&sim, net), [(Time::ZERO, Level::Unknown)]);
@@ -131,7 +134,8 @@ fn nobody_knows_what_the_register_holds_after_power_up() {
 #[test]
 fn a_loaded_byte_shifts_out_from_h_to_a() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0b1010_0110).await;
@@ -150,7 +154,8 @@ fn a_loaded_byte_shifts_out_from_h_to_a() {
 #[test]
 fn ser_shifts_into_stage_a() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0).await;
         for bit in [true, false, true, true, false, false, false, false] {
@@ -172,14 +177,18 @@ fn ser_shifts_into_stage_a() {
 #[test]
 fn two_chips_cascade_into_sixteen_bits() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (first, second) = (pins(&mut sim, "1"), pins(&mut sim, "2"));
     let second = Pins { sh_ld: first.sh_ld, clk: first.clk, clk_inh: first.clk_inh, ..second };
     let second = Pins { ser: first.qh, ..second };
     let u1 = sim.add_component("U1", Some("74HC165"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), first, Timing::TYPICAL_4V5);
     let u2 = sim.add_component("U2", Some("74HC165"));
+    sim.set_rails(u2, rails);
     add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let controls = controls(&mut sim, bench, &first);
     sim.drive(controls.ser, Drive::Low);
     let data = second.data.map(|net| sim.build(bench).add_driver(net));
@@ -204,7 +213,8 @@ fn two_chips_cascade_into_sixteen_bits() {
 #[test]
 fn while_sh_ld_is_low_the_register_follows_the_inputs() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     for driver in controls.data {
         sim.drive(driver, Drive::High);
     }
@@ -234,7 +244,8 @@ fn while_sh_ld_is_low_the_register_follows_the_inputs() {
 #[test]
 fn the_clock_does_nothing_while_sh_ld_is_low() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     for driver in controls.data {
         sim.drive(driver, Drive::High);
@@ -259,7 +270,8 @@ fn the_clock_does_nothing_while_sh_ld_is_low() {
 #[test]
 fn clk_inh_high_inhibits_the_clock() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         // H and G are high, F low: QH shows whether the register shifted
@@ -296,7 +308,8 @@ fn clk_inh_high_inhibits_the_clock() {
 #[test]
 fn a_rising_clk_inh_shifts_while_clk_is_low() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0b1100_0000).await;
@@ -327,7 +340,8 @@ fn outputs_follow_their_inputs_after_the_propagation_delay() {
         [(Timing::TYPICAL_4V5, ns(15), ns(20)), (Timing::MAX_SN74_4V5, ns(38), ns(38))]
     {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.ser, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 0b1000_0000).await;
@@ -346,7 +360,8 @@ fn outputs_follow_their_inputs_after_the_propagation_delay() {
     // H to QH, while SH/LD is low.
     for (timing, h) in [(Timing::TYPICAL_4V5, ns(15)), (Timing::MAX_SN74_4V5, ns(38))] {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.data[7], Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
             cx.delay(HALF).await;
@@ -365,7 +380,8 @@ fn outputs_follow_their_inputs_after_the_propagation_delay() {
 #[test]
 fn an_unknown_ser_shifts_in_an_unknown_bit() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Unknown);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0xff).await;
@@ -388,7 +404,8 @@ fn an_unknown_ser_shifts_in_an_unknown_bit() {
 #[test]
 fn a_floating_sh_ld_loses_the_register() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0xff).await;
@@ -432,7 +449,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls.clk).await;
@@ -448,7 +466,8 @@ fn shifting_in_a_floating_ser_is_a_finding() {
 #[test]
 fn loading_a_floating_input_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
     sim.drive(controls.ser, Drive::Low);
     for driver in &controls.data[..7] {
         sim.drive(*driver, Drive::Low);
@@ -473,7 +492,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, timing);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, timing, rails);
     for driver in controls.data.into_iter().chain([controls.ser]) {
         sim.drive(driver, Drive::Low);
     }
@@ -701,7 +721,8 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = [|p: &Pins| p.qh, |p: &Pins| p.qh_bar].map(|output| {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, rails);
         contender(sim, controls.bench, output(&pins))
     });
     assert_eq!(contenders, ["QH", "QH̄"]);

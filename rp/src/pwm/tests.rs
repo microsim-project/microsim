@@ -464,13 +464,15 @@ fn a_reset_drives_the_outputs_low() {
 /// slice 1, low to begin with.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("HOST");
-    let host = sim.build_component("bench", None).add_driver(wire);
+    let host = sim.build_component("bench", None).on(rails).add_driver(wire);
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = crate::rp2040::Config::new(&rom);
-    let id = Mcu::builder("U1", config).connect("GPIO3", wire).build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id };
+    let id =
+        Mcu::builder("U1", config).connect("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
+    let mut chip = Standalone { sim, id, rails };
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);
     }

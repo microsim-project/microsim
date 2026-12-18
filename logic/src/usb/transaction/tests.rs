@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, Rails};
 use microsim_core::sim::{Clock, Sim, Stop, TaskCx, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -28,9 +28,10 @@ const ADDRESS: u8 = 3;
 /// host's on D−. The host's pull-down on D+ is left out, as a net cannot
 /// yet resolve it against the stronger pull-up. The pulls are the bench's,
 /// which it returns too.
-fn bus(sim: &mut Sim) -> (Pins, ComponentId) {
+fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut builder = sim.build(bench);
     let pull_up = builder.add_driver(pins.dp);
     builder.drive(pull_up, Drive::PullUp);
@@ -65,8 +66,11 @@ where
     FF: Future<Output = F> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (pins, bench) = bus(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let (pins, bench) = bus(&mut sim, rails);
     let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
+    sim.set_rails(u1, rails);
+    sim.set_rails(u2, rails);
     let mut hosted = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
@@ -497,8 +501,11 @@ fn a_nak_from_the_host_is_a_finding() {
 #[test]
 fn a_function_answers_nothing_until_it_is_reset() {
     let mut sim = Sim::new();
-    let (pins, bench) = bus(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let (pins, bench) = bus(&mut sim, rails);
     let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
+    sim.set_rails(u1, rails);
+    sim.set_rails(u2, rails);
     let mut host = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;

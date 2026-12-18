@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use microsim_core::Fault;
 use microsim_core::finding::{Finding, FindingKind};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Device, DeviceCx, Id, Sim, Stop, TaskCx, Time, first};
 use microsim_core::vcd;
 use proptest::prelude::*;
@@ -348,10 +348,16 @@ fn input(cx: &TaskCx, net: NetId, by: &'static str) -> Option<bool> {
 
 /// Add the component that drives net `i` from `source`, and return it if
 /// it is a flip-flop.
-fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option<Id<Flop>> {
+fn add_source(
+    sim: &mut Sim,
+    i: usize,
+    source: &Source,
+    ids: &[NetId],
+    rails: Rails,
+) -> Option<Id<Flop>> {
     match *source {
         Source::Oscillator { half, phase } => {
-            let mut u = sim.build_component(format!("U{i}"), Some("oscillator"));
+            let mut u = sim.build_component(format!("U{i}"), Some("oscillator")).on(rails);
             let out = u.add_driver(ids[i]);
             u.push_pull(out, "OUT");
             u.spawn(move |cx| async move {
@@ -366,7 +372,7 @@ fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option
             });
         }
         Source::Gate { op, a, b, delay } => {
-            let mut u = sim.build_component(format!("U{i}"), Some("gate"));
+            let mut u = sim.build_component(format!("U{i}"), Some("gate")).on(rails);
             let out = u.add_driver(ids[i]);
             u.push_pull(out, "Y");
             let (a, b) = (ids[a], ids[b]);
@@ -384,7 +390,7 @@ fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option
             });
         }
         Source::Flop { clk, d, delay } => {
-            let mut u = sim.build_component(format!("U{i}"), Some("flip-flop"));
+            let mut u = sim.build_component(format!("U{i}"), Some("flip-flop")).on(rails);
             let q = u.add_driver(ids[i]);
             u.push_pull(q, "Q");
             let flop = Flop {
@@ -401,7 +407,7 @@ fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option
             return Some(id);
         }
         Source::Logic { op, a, b } => {
-            let mut u = sim.build_component(format!("U{i}"), Some("logic"));
+            let mut u = sim.build_component(format!("U{i}"), Some("logic")).on(rails);
             let y = u.add_driver(ids[i]);
             u.push_pull(y, "Y");
             let id = u.add(Logic { op, a: ids[a], b: ids[b], y });
@@ -409,7 +415,7 @@ fn add_source(sim: &mut Sim, i: usize, source: &Source, ids: &[NetId]) -> Option
             sim.watch(ids[b], id.device());
         }
         Source::Buffer { en, a } => {
-            let mut u = sim.build_component(format!("U{i}"), Some("buffer"));
+            let mut u = sim.build_component(format!("U{i}"), Some("buffer")).on(rails);
             let y = u.add_driver(ids[i]);
             u.push_pull(y, "Y");
             let id = u.add(Buffer { en: ids[en], a: ids[a], y });
@@ -450,6 +456,7 @@ impl Run {
     /// its stimuli come from "TP{i}", whatever the order.
     pub fn new(circuit: &Circuit, order: &[usize]) -> Run {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         sim.allow(FindingKind::FloatingInput);
         sim.allow(FindingKind::UnknownInput);
         sim.allow(FindingKind::Contention);
@@ -463,16 +470,22 @@ impl Run {
         for &i in order {
             let net = &circuit.nets[i];
             if let Some(source) = &net.source
-                && let Some(flop) = add_source(&mut sim, i, source, &ids)
+                && let Some(flop) = add_source(&mut sim, i, source, &ids, rails)
             {
                 flops.push((i, flop));
             }
             if let Some(pull) = net.pull {
-                let r = sim.build_component(format!("R{i}"), Some("resistor")).add_driver(ids[i]);
+                let r = sim
+                    .build_component(format!("R{i}"), Some("resistor"))
+                    .on(rails)
+                    .add_driver(ids[i]);
                 sim.drive(r, pull);
             }
             if circuit.stimuli.iter().any(|stimulus| stimulus.net == i) {
-                let tp = sim.build_component(format!("TP{i}"), Some("probe")).add_driver(ids[i]);
+                let tp = sim
+                    .build_component(format!("TP{i}"), Some("probe"))
+                    .on(rails)
+                    .add_driver(ids[i]);
                 probes.insert(i, tp);
             }
         }

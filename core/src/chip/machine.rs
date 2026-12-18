@@ -9,7 +9,7 @@ use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, St
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::peripheral::Reset;
-use crate::sim::net::NetId;
+use crate::sim::net::{NetId, Rails};
 use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
 
 /// An instruction that waits for a peripheral to answer its access.
@@ -27,6 +27,8 @@ pub struct Wiring {
     /// The nets of the board that pins are on, by pin name, such as
     /// `"PB5"`. A pin that is not named gets a net of its own.
     pub pins: BTreeMap<String, NetId>,
+    /// The nets the chip is powered from, which its drivers are between.
+    pub rails: Option<Rails>,
 }
 
 /// Builds a chip and adds it to a simulation: its configuration, and how
@@ -47,11 +49,23 @@ impl<C: Core> MachineBuilder<C> {
         self
     }
 
+    /// Power the chip from `rails`. Building the chip fails without them,
+    /// as nothing powers a chip unless the board does.
+    #[must_use]
+    pub fn rails(mut self, rails: Rails) -> Self {
+        self.wiring.rails = Some(rails);
+        self
+    }
+
     /// Build the chip and add it to `sim`. It starts at the simulation's
     /// time: its clock's edge 0 is then.
     pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
         let MachineBuilder { reference, config, wiring } = self;
+        let Some(rails) = wiring.rails else {
+            return Err(BuildError::NoRails { reference });
+        };
         let component = sim.add_component(reference, None);
+        sim.set_rails(component, rails);
         let mut b = sim.build(component);
         let mut machine = C::build(&mut b, config, wiring.clone())?;
         // A core that does not take its pins from the wiring must not

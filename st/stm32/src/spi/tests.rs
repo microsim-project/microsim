@@ -69,6 +69,7 @@ fn board(firmware: &[u8]) -> Bench {
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     Bench { mcu, bench, nss, sck, miso, mosi }
 }
 
@@ -618,6 +619,7 @@ fn a_word_access_reaches_the_register() {
 /// Board with a W25Q16JV on SPI1, with /CS on PA4 as a GPIO output.
 fn flash_board(firmware: &[u8]) -> Bench {
     let mut b = board(firmware);
+    let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
     let wp = sim.add_net("WP");
     let hold = sim.add_net("HOLD");
@@ -627,6 +629,7 @@ fn flash_board(firmware: &[u8]) -> Bench {
     }
     let pins = w25q16jv::Pins { cs: b.nss, clk: b.sck, di: b.mosi, r#do: b.miso, wp, hold };
     let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    sim.set_rails(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     let pull = sim.build(b.bench).add_driver(b.nss);
     sim.drive(pull, Drive::PullUp);

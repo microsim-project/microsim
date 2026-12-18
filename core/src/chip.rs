@@ -487,6 +487,9 @@ pub enum BuildError {
     /// The chip would not run as it is configured, such as with fuses that
     /// select a clock the board does not give.
     Config { chip: String, why: String },
+    /// The chip was given no rails to power it. `reference` names it on
+    /// the board, such as "U1".
+    NoRails { reference: String },
 }
 
 impl fmt::Display for BuildError {
@@ -494,6 +497,9 @@ impl fmt::Display for BuildError {
         match self {
             BuildError::NoSuchPin(error) => error.fmt(f),
             BuildError::Config { chip, why } => write!(f, "cannot build the {chip}: {why}"),
+            BuildError::NoRails { reference } => {
+                write!(f, "cannot build {reference}: it has no rails")
+            }
         }
     }
 }

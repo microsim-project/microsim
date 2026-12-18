@@ -291,7 +291,9 @@ mod tests {
     /// Port D on its nets, with TXD taking PD1 over.
     fn bench() -> (Sim, Port, [DriverId; 8], NetId) {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let u1 = sim.add_component("U1", None);
+        sim.set_rails(u1, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let txd = sim.nets_mut().add("TXD");
         let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF);
@@ -355,8 +357,11 @@ mod tests {
     #[test]
     fn a_port_value_override_sets_what_an_output_drives() {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let u1 = sim.add_component("U1", None);
+        sim.set_rails(u1, rails);
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let value = sim.nets_mut().add("OC0A");
         let timer = sim.build(bench).add_driver(value);

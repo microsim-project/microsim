@@ -18,7 +18,9 @@ struct Bench {
 
 fn bench() -> Bench {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", Some("ATmega32U4"));
+    sim.set_rails(u1, rails);
     let nets = sim.nets_mut();
     let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
     let drivers = outputs.map(|net| Some(nets.add_driver(net, u1)));

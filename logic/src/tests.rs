@@ -1,4 +1,4 @@
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Stop, Time, first};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
@@ -28,8 +28,10 @@ fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId 
 #[test]
 fn a_gate_follows_its_inputs_after_its_delay() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
+    sim.set_rails(u1, rails);
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
     let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.schedule_drive(stimulus, Drive::Low, ns(50));
     sim.schedule_drive(stimulus, Drive::High, ns(200));
@@ -53,9 +55,11 @@ fn a_gate_follows_its_inputs_after_its_delay() {
 #[test]
 fn an_output_rises_and_falls_after_delays_of_their_own() {
     let mut sim = Sim::new();
-    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
+    let rails = sim.add_rails("VCC", "GND");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
     let y = sim.add_net("Y");
     let u1 = sim.add_component("U1", None);
+    sim.set_rails(u1, rails);
     let mut chip = sim.build(u1);
     let (input, output) = (In::new(&chip, a), Out::delayed_by_edge(&mut chip, y, ns(15), ns(10)));
     gate(&mut chip, [input], output, |[a]| !a);
@@ -80,8 +84,10 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
 #[test]
 fn a_pulse_shorter_than_the_delay_is_swallowed() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
+    sim.set_rails(u1, rails);
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
     let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.drive(stimulus, Drive::Low);
     for (at, drive) in
@@ -106,10 +112,12 @@ fn a_pulse_shorter_than_the_delay_is_swallowed() {
 #[test]
 fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut sim = Sim::new();
-    let mut bench = sim.build_component("bench", None);
+    let rails = sim.add_rails("VCC", "GND");
+    let mut bench = sim.build_component("bench", None).on(rails);
     let ((a, drive_a), (b, drive_b)) = (source(&mut bench, "A"), source(&mut bench, "B"));
     let y = sim.add_net("Y");
     let u1 = sim.add_component("U1", None);
+    sim.set_rails(u1, rails);
     let mut chip = sim.build(u1);
     let (inputs, output) =
         ([In::new(&chip, a), In::new(&chip, b)], Out::delayed(&mut chip, y, ns(10)));
@@ -133,8 +141,10 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
+    sim.set_rails(u1, rails);
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
     let mut chip = sim.build(u1);
     let b = inverter(&mut chip, a, "B", ns(5));
     let c = inverter(&mut chip, b, "C", ns(7));
@@ -163,10 +173,12 @@ fn an_unknown_level_passes_through_a_chain_of_gates() {
 fn a_change_due_now_happens_whatever_runs_first() {
     for detour in [false, true] {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let u1 = sim.add_component("U1", None);
+        sim.set_rails(u1, rails);
         let y = sim.add_net("Y");
         let mut out = Out::delayed(&mut sim.build(u1), y, ns(10));
-        sim.build_component("bench", None).spawn(move |cx| async move {
+        sim.build_component("bench", None).on(rails).spawn(move |cx| async move {
             cx.until(ns(100)).await;
             out.set(true); // due at 110
             if detour {
@@ -188,12 +200,13 @@ fn a_change_due_now_happens_whatever_runs_first() {
 
 /// A D flip-flop with an active-low asynchronous reset, as in the crate's
 /// documentation. Returns its inputs' drivers and its output.
-fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
-    let mut bench = sim.build_component("bench", None);
+fn flip_flop(sim: &mut Sim, rails: Rails) -> ([DriverId; 3], NetId) {
+    let mut bench = sim.build_component("bench", None).on(rails);
     let [(d, drive_d), (clk, drive_clk), (rst_n, drive_rst)] =
         ["D", "CLK", "RST_N"].map(|name| source(&mut bench, name));
     let q = sim.add_net("Q");
     let u1 = sim.add_component("U1", None);
+    sim.set_rails(u1, rails);
     let mut chip = sim.build(u1);
     let d = In::new(&chip, d).named("a flip-flop's D");
     let (clk, rst_n) = (In::new(&chip, clk), In::new(&chip, rst_n));
@@ -214,7 +227,8 @@ fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
 #[test]
 fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
     let mut sim = Sim::new();
-    let ([d, clk, rst_n], q) = flip_flop(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let ([d, clk, rst_n], q) = flip_flop(&mut sim, rails);
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     for (at, driver, drive) in [
@@ -237,7 +251,8 @@ fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
 #[test]
 fn sampling_a_floating_input_is_a_finding() {
     let mut sim = Sim::new();
-    let ([_, clk, rst_n], q) = flip_flop(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let ([_, clk, rst_n], q) = flip_flop(&mut sim, rails);
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     sim.schedule_drive(clk, Drive::High, ns(100));
@@ -254,7 +269,8 @@ fn sampling_a_floating_input_is_a_finding() {
 
     // Allowed, it reads as low.
     let mut sim = Sim::new();
-    let ([_, clk, rst_n], q2) = flip_flop(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let ([_, clk, rst_n], q2) = flip_flop(&mut sim, rails);
     assert_eq!(q, q2);
     sim.allow(FindingKind::FloatingInput);
     sim.drive(rst_n, Drive::High);
@@ -272,9 +288,11 @@ fn sampling_a_floating_input_is_a_finding() {
 #[test]
 fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let mut sim = Sim::new();
-    let ([_, clk, rst_n], _) = flip_flop(&mut sim);
+    let rails = sim.add_rails("VCC", "GND");
+    let ([_, clk, rst_n], _) = flip_flop(&mut sim, rails);
     let (unconnected, d) = (sim.add_net("UNCONNECTED"), sim.nets().find("D").unwrap());
     let u2 = sim.add_component("U2", None);
+    sim.set_rails(u2, rails);
     let mut driver = sim.build(u2);
     let (input, output) = (In::new(&driver, unconnected), Out::delayed(&mut driver, d, ns(5)));
     gate(&mut driver, [input], output, |[a]| a);

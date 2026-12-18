@@ -20,8 +20,10 @@ fn board(timing: Timing) -> (Standalone, Pins) {
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pin(name).unwrap());
 
+    let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
         let driver = sim.build(bench).add_driver(net);
@@ -39,6 +41,7 @@ fn board(timing: Timing) -> (Standalone, Pins) {
         qh_serial: sim.add_net("QH_SERIAL"),
     };
     let u2 = sim.add_component("U2", Some("74HC595"));
+    sim.set_rails(u2, rails);
     hc595::add(&mut sim.build(u2), pins, timing);
     (mcu, pins)
 }

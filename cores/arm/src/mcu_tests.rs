@@ -357,6 +357,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("LED");
     let described = Described(move |sim: &mut sim::Builder| {
         let driver = sim.add_driver(net);
@@ -380,8 +381,8 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         builder.shared(0u32);
         builder
     });
-    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
-    let mut mcu = Standalone { sim, id };
+    let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id, rails };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pin("LED").unwrap();
     (mcu, net)
@@ -683,6 +684,7 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder.memory("flash", 0, 0x1000, false, 0xFF);
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("LED");
     let described = Described(move |sim: &mut sim::Builder| {
         let driver = sim.add_driver(net);
@@ -690,8 +692,8 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
         builder.claim(led, 0x5000_0000, 0x5000_0003);
         builder
     });
-    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
-    let mut mcu = Standalone { sim, id };
+    let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id, rails };
     mcu.write(0x5000_0000, Size::Word, 1).unwrap();
     assert_eq!(mcu.read(LED, Size::Word), Ok(1));
     assert_eq!(mcu.read(0x5000_0000, Size::Word), Ok(1));
@@ -990,8 +992,10 @@ impl Peripheral for OpenDrain {
 #[test]
 fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("wire");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let pull_up = sim.build(bench).add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
 
@@ -1024,7 +1028,10 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
             builder
         });
-        let id = Mcu::builder(format!("U{}", index + 1), described).build(&mut sim).unwrap();
+        let id = Mcu::builder(format!("U{}", index + 1), described)
+            .rails(rails)
+            .build(&mut sim)
+            .unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
@@ -1139,9 +1146,10 @@ fn chip_with_reset_pin(
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let led = sim.add_net("LED");
     let nrst = sim.add_net("NRST");
-    let mut bench = sim.build_component("bench", None);
+    let mut bench = sim.build_component("bench", None).on(rails);
     let board = bench.add_driver(nrst);
     bench.drive(board, Drive::High);
     let described = Described(move |sim: &mut sim::Builder| {
@@ -1156,8 +1164,8 @@ fn chip_with_reset_pin(
         add(&mut builder, sim);
         builder
     });
-    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
-    let mut mcu = Standalone { sim, id };
+    let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id, rails };
     mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
     (mcu, led, board)
 }

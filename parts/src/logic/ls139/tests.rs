@@ -142,6 +142,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
     let [a1, b1, g1, a2, b2, g2, y1 @ .., y2_0, y2_1, y2_2, y2_3] = nets;
     let decoders = [
@@ -149,8 +150,10 @@ fn the_outputs_settle_at_power_on() {
         Decoder { select: [a2, b2], g: g2, y: [y2_0, y2_1, y2_2, y2_3] },
     ];
     let u1 = sim.add_component("U1", Some("74LS139"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), decoders, Timing::TYPICAL_5V);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     for (net, level) in [(a1, H), (b1, L), (g1, L), (a2, L), (b2, L), (g2, L)] {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, level);

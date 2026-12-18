@@ -101,6 +101,7 @@ fn board_running(device: &'static Description, hex: &str) -> Bench {
     mcu.write(PC_CR1, Size::Byte, 0xE0).unwrap();
     let [sck, mosi, miso] = ["PC5", "PC6", "PC7"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     Bench { mcu, sck, mosi, miso, bench }
 }
 
@@ -745,16 +746,19 @@ const JEDEC_ID: &str = stm8_asm!(
 fn firmware_reads_the_flash_jedec_id() {
     let mut mcu = chip_of(stm8s105::device(), JEDEC_ID);
     let [cs, clk, di, r#do] = ["PA4", "PC5", "PC6", "PC7"].map(|pin| mcu.pin(pin).unwrap());
+    let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let wp = sim.add_net("WP");
     let hold = sim.add_net("HOLD");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     for net in [wp, hold] {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
     let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    sim.set_rails(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

@@ -77,7 +77,8 @@ fn the_first_two_bits_follow_the_function_table() {
                      [s1, s2, c4]: [NetId; 3]| {
         let [a3, a4, b3, b4, s3, s4] = ["A3", "A4", "B3", "B4", "Σ3", "Σ4"].map(|n| sim.add_net(n));
         // The board ties them to its supply.
-        let mut supply = sim.build_component("supply", None);
+        let rails = sim.rails(sim.component()).unwrap();
+        let mut supply = sim.build_component("supply", None).on(rails);
         for (net, drive) in [(a3, H), (a4, H), (b3, L), (b4, L)] {
             let driver = supply.add_driver(net);
             supply.drive(driver, drive);
@@ -251,12 +252,15 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
     let [c0, a1, a2, a3, a4, b1, b2, b3, b4, s1, s2, s3, s4, c4] = nets;
     let pins = Pins { a: [a1, a2, a3, a4], b: [b1, b2, b3, b4], c0, sum: [s1, s2, s3, s4], c4 };
     let u1 = sim.add_component("U1", Some("74LS283"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, Timing::TYPICAL_5V);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     // 1 + 0 + 0.
     for (net, high) in [c0, a1, a2, a3, a4, b1, b2, b3, b4].into_iter().zip(word(false, 1, 0)) {
         let driver = sim.build(bench).add_driver(net);

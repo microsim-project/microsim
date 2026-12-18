@@ -8,7 +8,7 @@
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
@@ -80,16 +80,19 @@ fn code(elf: &[u8]) -> Vec<u8> {
 /// does the same with the flash's DO, on SD1, through the SSI while the
 /// flash takes in an instruction. The board allows that.
 fn pico(image: &[u8]) -> Standalone {
-    pico_with(Sim::new(), image, &[])
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    pico_with(sim, image, &[], rails)
 }
 
 /// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired`
 /// names on its pins.
-fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone {
+fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) -> Standalone {
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
     let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    sim.set_rails(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
@@ -101,8 +104,8 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone 
     for &(name, net) in wired {
         chip = chip.connect(name, net);
     }
-    let id = chip.build(&mut sim).unwrap();
-    Standalone { sim, id }
+    let id = chip.rails(rails).build(&mut sim).unwrap();
+    Standalone { sim, id, rails }
 }
 
 /// What a flash holds that firmware in `elf` was written to, from its
@@ -160,12 +163,17 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let chip_select = sim.add_net("QSPI_SS");
-    let button = sim.build_component("bench", None).add_driver(chip_select);
+    let button = sim.build_component("bench", None).on(rails).add_driver(chip_select);
     sim.drive(button, Drive::Low);
     let config = Config::new(&boot_rom());
-    let id = Mcu::builder("U1", config).connect("QSPI_SS", chip_select).build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id };
+    let id = Mcu::builder("U1", config)
+        .connect("QSPI_SS", chip_select)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let mut chip = Standalone { sim, id, rails };
     let what = "an invalid FREQ_RANGE";
     assert_eq!(
         chip.run(1_000_000),
@@ -283,8 +291,9 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/echo.elf")));
     let (tx, rx) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
     let adapter = chip.sim.add_component("adapter", None);
+    chip.sim.set_rails(adapter, chip.rails);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
-    let mut bench = chip.sim.build_component("bench", None);
+    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         // The firmware needs 128 ms for the crystal oscillator alone.
@@ -314,10 +323,11 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("BUTTON");
-    let button = sim.build_component("bench", None).add_driver(wire);
+    let button = sim.build_component("bench", None).on(rails).add_driver(wire);
     let image = flash_image(include_bytes!("firmware/button.elf"));
-    let mut chip = pico_with(sim, &image, &[("GPIO15", wire)]);
+    let mut chip = pico_with(sim, &image, &[("GPIO15", wire)], rails);
     let led = chip.pin("GPIO25").unwrap();
     // The firmware needs 128 ms for the crystal oscillator alone.
     let presses = [150, 160, 170].map(Time::from_ms);

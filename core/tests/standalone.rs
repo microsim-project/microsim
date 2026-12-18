@@ -65,10 +65,22 @@ fn a_debugger_reads_what_it_wrote_to_a_peripheral() {
     assert_eq!(chip.read(LATCH, Size::Word), Ok(0x5A5A));
 }
 
+/// The chip is on rails called VCC and GND, for a test to put what it adds
+/// on too. No source holds a voltage between them.
+#[test]
+fn the_chip_is_on_rails_of_its_own() {
+    let chip = chip(&[]);
+    let rails = chip.rails;
+    assert_eq!((chip.nets().name(rails.vcc), chip.nets().name(rails.gnd)), ("VCC", "GND"));
+    assert_eq!(chip.sim.rails(chip.sim.component_of(chip.id.device())), Some(rails));
+    assert_eq!(chip.sim.voltage(rails.vcc, rails.gnd), None);
+}
+
 #[test]
 fn a_test_drives_a_net_of_the_chips_simulation() {
     let mut chip = chip(&[]);
     let bench = chip.sim.add_component("bench", None);
+    chip.sim.set_rails(bench, chip.rails);
     let net = chip.sim.add_net("N");
     let driver = chip.nets_mut().add_driver(net, bench);
     chip.drive(driver, Drive::High);

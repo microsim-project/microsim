@@ -29,6 +29,7 @@ struct Bench {
 /// channels.
 fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let mut net = |name: String| sim.add_net(name);
     let pins = Pins {
         dir: net("DIR".into()),
@@ -37,8 +38,10 @@ fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
         b: std::array::from_fn(|index| net(format!("B{}", index + 1))),
     };
     let u1 = sim.add_component("U1", Some("74HC245"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driver = |net: NetId, drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);

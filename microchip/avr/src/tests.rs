@@ -1485,6 +1485,7 @@ fn external_drivers_are_read_through_the_synchroniser() {
     ));
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pd2, bench);
     mcu.drive(button, Drive::Low);
 
@@ -1521,6 +1522,7 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     let pd3 = mcu.pin("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let switch2 = mcu.nets_mut().add_driver(pd2, bench);
     let switch3 = mcu.nets_mut().add_driver(pd3, bench);
     mcu.drive(switch2, Drive::Low);
@@ -1559,6 +1561,7 @@ fn reading_a_floating_button_is_a_finding() {
     let mut mcu = load_elf(program);
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(pd2, bench); // the open button
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(100)
@@ -1572,6 +1575,7 @@ fn reading_a_floating_button_is_a_finding() {
 
     let mut mcu = load_elf(program);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(pd2, bench);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1854,13 +1858,18 @@ fn a_chip_added_later_starts_then() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.nets_mut().add("wire");
-    let other = sim.build_component("bench", None).add_driver(wire);
+    let other = sim.build_component("bench", None).on(rails).add_driver(wire);
     sim.schedule_drive(other, Drive::High, Time::from_us(1));
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
     sim.run_to(Time::from_us(3)).unwrap();
 
-    let id = Mcu::builder("U1", crystal(16_000_000)).connect("PD5", wire).build(&mut sim).unwrap();
+    let id = Mcu::builder("U1", crystal(16_000_000))
+        .connect("PD5", wire)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
     let elf = avr_asm!(
         "
         sbi DDRD, DDD5
@@ -1886,11 +1895,18 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.nets_mut().add("wire");
-    let driver =
-        Mcu::builder("U1", crystal(16_000_000)).connect("PD5", wire).build(&mut sim).unwrap();
-    let reader =
-        Mcu::builder("U2", crystal(16_000_000)).connect("PC0", wire).build(&mut sim).unwrap();
+    let driver = Mcu::builder("U1", crystal(16_000_000))
+        .connect("PD5", wire)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let reader = Mcu::builder("U2", crystal(16_000_000))
+        .connect("PC0", wire)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
         sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
     };
@@ -1929,9 +1945,10 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
 #[test]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     let mut sim = microsim_core::sim::Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.nets_mut().add("wire");
     let Err(BuildError::NoSuchPin(error)) =
-        Mcu::builder("U1", crystal(16_000_000)).connect("PC7", wire).build(&mut sim)
+        Mcu::builder("U1", crystal(16_000_000)).connect("PC7", wire).rails(rails).build(&mut sim)
     else {
         panic!("the chip was built");
     };
@@ -2041,11 +2058,16 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("wire");
-    let pull_up = sim.build_component("bench", None).add_driver(wire);
+    let pull_up = sim.build_component("bench", None).on(rails).add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
-        let id = Mcu::builder(reference, crystal(hz)).connect("PD5", wire).build(&mut sim).unwrap();
+        let id = Mcu::builder(reference, crystal(hz))
+            .connect("PD5", wire)
+            .rails(rails)
+            .build(&mut sim)
+            .unwrap();
         sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));

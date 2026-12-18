@@ -63,6 +63,7 @@ fn nrst_changes(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
 fn button(mcu: &mut Standalone) -> DriverId {
     let nrst = mcu.pin("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(nrst, bench)
 }
 

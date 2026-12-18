@@ -94,6 +94,7 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
     for elf in programs {
         let mut mcu = load_elf(elf);
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         let start = step_to(&mut mcu, label(elf, "reads"));
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(start + 2));
@@ -191,6 +192,7 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
     for (mode, program, after_rise, after_fall) in modes {
         let mut mcu = load_elf(program);
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10));
         mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(35));
@@ -233,6 +235,7 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
         "
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let (pd2, pb0) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PB0"));
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10)); // not enabled
     mcu.schedule_drive(pb0, Drive::High, mcu.time_of_cycle(40));
@@ -271,6 +274,7 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
         "
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
     mcu.drive(pd2, Drive::High);
     mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(50));
@@ -308,6 +312,7 @@ fn sbi_clears_only_its_own_flag() {
         "
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let (pd2, pd3) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PD3"));
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(5));
     mcu.schedule_drive(pd3, Drive::High, mcu.time_of_cycle(5));
@@ -358,6 +363,7 @@ fn a_change_of_sense_mode_shows_an_earlier_edge() {
         "
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(3));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -399,6 +405,7 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     );
     let mut mcu = load_elf(elf);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd4 = driver(&mut mcu, bench, "PD4");
     mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
     let vector = step_to(&mut mcu, label(elf, "pcint2_vector"));
@@ -475,6 +482,7 @@ fn a_pulse_between_two_samples_is_missed() {
     for (from, to, seen) in [(100.0, 101.0, true), (100.0, 100.4, false), (100.4, 100.6, true)] {
         let mut mcu = load_elf(program);
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         let at = |cycle: f64| {
             let period = mcu.time_of_cycle(1).as_ps();
@@ -509,6 +517,7 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     ));
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pd2, bench);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
@@ -599,6 +608,7 @@ fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
     for (vector, program) in programs {
         let mut mcu = load_elf(program);
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(20));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));

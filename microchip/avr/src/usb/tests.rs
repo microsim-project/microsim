@@ -18,7 +18,9 @@ struct Bench {
 
 fn bench() -> Bench {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let pad = sim.nets_mut().add("VBUS");
     let vbus = sim.nets_mut().add_driver(pad, bench);
     let layout = Layout::as_on_the_atmega328p();

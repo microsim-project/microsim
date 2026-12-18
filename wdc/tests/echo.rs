@@ -24,6 +24,7 @@ fn bench() -> (Board, SerialPort) {
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("ACIA.RxD").unwrap(), mcu.pin("ACIA.TxD").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
+    mcu.sim.set_rails(adapter, mcu.rails);
     let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, BAUD);
     (mcu, port)
 }
@@ -33,7 +34,7 @@ fn bench() -> (Board, SerialPort) {
 #[test]
 fn the_firmware_greets_and_then_sleeps() {
     let (mut mcu, mut port) = bench();
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         let mut frames = Vec::new();
@@ -57,7 +58,7 @@ fn the_firmware_greets_and_then_sleeps() {
 #[test]
 fn the_firmware_sends_back_what_it_receives() {
     let (mut mcu, mut port) = bench();
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         port.receive_bytes(GREETING.len()).await;
@@ -82,7 +83,7 @@ fn the_firmware_sends_back_what_it_receives() {
 #[test]
 fn the_reply_starts_soon_after_the_middle_of_the_stop_bit() {
     let (mut mcu, mut port) = bench();
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         port.receive_bytes(GREETING.len()).await;

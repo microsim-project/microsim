@@ -81,13 +81,18 @@ const CLOCK: u32 = 5;
 /// so that it floats while PIO0 does not drive it.
 fn chip() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("HOST");
-    let host = sim.build_component("bench", None).add_driver(wire);
+    let host = sim.build_component("bench", None).on(rails).add_driver(wire);
     sim.drive(host, Drive::Low);
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let id = Mcu::builder("U1", Config::new(&rom)).connect("GPIO3", wire).build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id };
+    let id = Mcu::builder("U1", Config::new(&rom))
+        .connect("GPIO3", wire)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let mut chip = Standalone { sim, id, rails };
     for name in ["IO_BANK0", "PADS_BANK0", "PIO0", "PIO1"] {
         release(&mut chip, name);
     }

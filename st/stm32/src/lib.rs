@@ -1278,13 +1278,15 @@ TSSOP20 = { pins = {} }
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
-        let other = sim.build_component("bench", None).add_driver(wire);
+        let other = sim.build_component("bench", None).on(rails).add_driver(wire);
         let id = Mcu::builder("U1", Config::new(stm32c031::device()))
             .connect("PA0", wire)
+            .rails(rails)
             .build(&mut sim)
             .unwrap();
-        let mut mcu = Standalone { sim, id };
+        let mut mcu = Standalone { sim, id, rails };
         assert_eq!(mcu.pin("PA0"), Ok(wire));
         mcu.write(IOPENR, Size::Word, 1).unwrap();
 
@@ -1311,14 +1313,15 @@ TSSOP20 = { pins = {} }
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
-        let other = sim.build_component("bench", None).add_driver(wire);
+        let other = sim.build_component("bench", None).on(rails).add_driver(wire);
         sim.schedule_drive(other, Drive::High, Time::from_us(1));
         sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
         sim.run_to(Time::from_us(3)).unwrap();
 
         let config = Config::new(stm32c031::device());
-        Mcu::builder("U1", config).connect("PA14", wire).build(&mut sim).unwrap();
+        Mcu::builder("U1", config).connect("PA14", wire).rails(rails).build(&mut sim).unwrap();
         assert_eq!(
             sim.nets().history(wire),
             [
@@ -1334,9 +1337,10 @@ TSSOP20 = { pins = {} }
     #[test]
     fn a_board_cannot_wire_a_pin_the_package_lacks() {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
         let chip = Mcu::builder("U1", Config::new(stm32c031::device())).connect("PC0", wire);
-        let Err(BuildError::NoSuchPin(error)) = chip.build(&mut sim) else {
+        let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("STM32C031C6T", "PC0"));

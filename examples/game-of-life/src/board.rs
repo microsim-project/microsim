@@ -94,8 +94,10 @@ impl Board {
         // One copy of the program for all the cells.
         let image = Image::new(device(), &segments).expect("the cell firmware fits the ATmega328P");
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let grid = Grid::new(width, height);
         let controller = sim.add_component("controller", None);
+        sim.set_rails(controller, rails);
 
         let mut line = |name: &str, drive: Drive| {
             let net = sim.nets_mut().add(name);
@@ -120,7 +122,8 @@ impl Board {
                 .connect(pins::STEP, step_net)
                 .connect(pins::INIT, init_net)
                 .connect(pins::RESET, reset_net)
-                .connect(pins::BUSY, busy);
+                .connect(pins::BUSY, busy)
+                .rails(rails);
             for (pin, &offset) in pins::NEIGHBOURS.iter().zip(&NEIGHBOURS) {
                 let net = grid.neighbour(x, y, offset).map_or(dead, |at| live[index(at)]);
                 cell = cell.connect(*pin, net);

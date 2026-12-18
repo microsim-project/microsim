@@ -660,14 +660,18 @@ mod tests {
     /// and UART0 and the pads are out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("HOST");
-        let host = sim.build_component("bench", None).add_driver(wire);
+        let host = sim.build_component("bench", None).on(rails).add_driver(wire);
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id =
-            Mcu::builder("U1", Config::new(&rom)).connect("GPIO1", wire).build(&mut sim).unwrap();
-        let mut chip = Standalone { sim, id };
+        let id = Mcu::builder("U1", Config::new(&rom))
+            .connect("GPIO1", wire)
+            .rails(rails)
+            .build(&mut sim)
+            .unwrap();
+        let mut chip = Standalone { sim, id, rails };
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {
             release(&mut chip, name);

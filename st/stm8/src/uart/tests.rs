@@ -150,6 +150,7 @@ fn frame_of_0x55(div: u64) -> Vec<(u64, Level)> {
 fn line(mcu: &mut Standalone) -> DriverId {
     let pd6 = mcu.pin("PD6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pd6, bench);
     mcu.drive(driver, Drive::High);
     driver
@@ -1107,6 +1108,7 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     assert_eq!(changes(&mcu, "PA5", write_cycle), frame_of_0x55(DIV));
     let pa4 = mcu.pin("PA4").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pa4, bench);
     mcu.drive(driver, Drive::High);
     write(&mut mcu, CR2, TEN | REN);

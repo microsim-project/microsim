@@ -118,6 +118,7 @@ fn halt_sleeps_until_an_external_interrupt_wakes_the_chip() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, EDGE);
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 0));
@@ -139,6 +140,7 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_powered_down() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -159,6 +161,7 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_operating() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -182,6 +185,7 @@ fn a_waking_interrupt_pending_at_halt_wakes_the_chip_after_t_wu_h() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(4));
     let halted = marked(&mcu, "PD4").unwrap();
@@ -205,6 +209,7 @@ fn with_al_set_the_chip_halts_again_after_the_handler() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd3 = fall_at_edge(&mut mcu, bench);
     mcu.schedule_drive(pd3, Drive::HighZ, Time::from_ms(2));
     mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(3));
@@ -301,6 +306,7 @@ fn the_wwdg_counter_after_halt_mode_faults() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     let what = "the WWDG's counter after Halt mode, which stops it for a while the model does \
                 not count";
@@ -322,6 +328,7 @@ fn a_uart_receiving_in_halt_mode_faults() {
     );
     let mut mcu = chip(receiving);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
     fall_at_edge(&mut mcu, bench);
@@ -330,6 +337,7 @@ fn a_uart_receiving_in_halt_mode_faults() {
 
     let mut mcu = chip(receiving);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
     mcu.schedule_drive(rx, Drive::Low, EDGE);

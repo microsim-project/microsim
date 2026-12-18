@@ -74,6 +74,7 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0000, moder & !(0xFF << 8) | 0xAA << 8); // PA4 to PA7: AF0
     let (mosi, miso) = (mcu.pin("PA7").unwrap(), mcu.pin("PA6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let mut bench = mcu.sim.build(bench);
     let mosi = In::new(&bench, mosi);
     let output = Out::delayed(&mut bench, miso, Time::ZERO);

@@ -29,7 +29,9 @@ type Log<T> = Arc<Mutex<Vec<T>>>;
 #[test]
 fn a_device_is_polled_at_the_times_it_asks_for() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("OUT");
     let driver = sim.build(bench).add_driver(net);
     // Toggles every 5 us, three times, starting at 5 us.
@@ -67,7 +69,9 @@ fn a_device_is_polled_at_the_times_it_asks_for() {
 fn a_handover_in_one_round_does_not_wake_a_watcher() {
     for order in [[0, 1], [1, 0]] {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         let net = sim.add_net("BUS");
         let drivers = [sim.build(bench).add_driver(net), sim.build(bench).add_driver(net)];
         sim.drive(drivers[0], Drive::Low);
@@ -95,7 +99,10 @@ fn a_handover_in_one_round_does_not_wake_a_watcher() {
 #[test]
 fn a_short_circuit_stops_the_run_naming_the_components_of_its_drivers() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (u1, bench) = (sim.add_component("U1", Some("74HC74")), sim.add_component("bench", None));
+    sim.set_rails(u1, rails);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("PA5");
     let (low, high) = (sim.build(u1).add_driver(net), sim.build(bench).add_driver(net));
     sim.drive(low, Drive::Low);
@@ -108,25 +115,48 @@ fn a_short_circuit_stops_the_run_naming_the_components_of_its_drivers() {
     );
 }
 
-/// A component's drivers connect their nets to the nets of its supply:
-/// the default supply, or the one it was given before its model was built.
+/// A component's drivers connect their nets to the nets of the rails it
+/// was given before its model was built.
 #[test]
-fn a_components_drivers_are_on_the_supply_it_was_given() {
+fn a_components_drivers_are_on_the_rails_it_was_given() {
     let mut sim = Sim::new();
-    let supply = Supply { vcc: sim.add_net("3V3"), gnd: sim.default_supply().gnd };
-    sim.add_source(supply.vcc, supply.gnd, 3.3);
-    let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
-    assert_eq!(sim.supply(u1), sim.default_supply());
-    sim.set_supply(u1, supply);
-    assert_eq!(sim.supply(u1), supply);
-    let (on_supply, on_default) = (sim.add_net("PA5"), sim.add_net("PROBE"));
-    for (component, net) in [(u1, on_supply), (bench, on_default)] {
-        let driver = sim.build(component).add_driver(net);
-        sim.drive(driver, Drive::High);
-    }
-    assert_eq!(sim.voltage(on_supply, supply.gnd), Some(3.3));
-    assert_eq!(sim.voltage(on_default, sim.default_supply().vcc), Some(0.0));
-    assert_eq!(sim.voltage(on_default, supply.gnd), None);
+    let rails = sim.add_rails("3V3", "GND");
+    assert_eq!((sim.nets().name(rails.vcc), sim.nets().name(rails.gnd)), ("3V3", "GND"));
+    sim.add_source(rails.vcc, rails.gnd, 3.3);
+    let u1 = sim.add_component("U1", None);
+    assert_eq!(sim.rails(u1), None);
+    sim.set_rails(u1, rails);
+    assert_eq!(sim.rails(u1), Some(rails));
+    let net = sim.add_net("PA5");
+    let driver = sim.build(u1).add_driver(net);
+    sim.drive(driver, Drive::High);
+    assert_eq!(sim.voltage(net, rails.gnd), Some(3.3));
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+}
+
+/// A component can be put on its rails where its model is built.
+#[test]
+fn a_component_is_put_on_rails_as_it_is_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let bench = sim.build_component("bench", None).on(rails);
+    let component = bench.component();
+    assert_eq!(sim.rails(component), Some(rails));
+}
+
+/// Nothing has rails unless it is given them, as on a board. A component
+/// whose supply pins are left open cannot drive anything.
+#[test]
+fn a_component_without_rails_that_drives_a_net_stops_the_run() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", Some("74HC74"));
+    let net = sim.add_net("PA5");
+    let driver = sim.build(u1).add_driver(net);
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline), "not driving: no fault");
+    sim.schedule_drive(driver, Drive::High, Time::from_us(3));
+    let component = Component { reference: "U1".into(), value: Some("74HC74".into()) };
+    let fault = ComponentFault::NoRails { net: "PA5".into(), time: Time::from_us(3) };
+    assert_eq!(sim.run_until(Time::from_us(10)), Err(Fault::Component { component, fault }));
 }
 
 /// Opposing drivers within one round, resolved by the end of it, are no
@@ -134,7 +164,9 @@ fn a_components_drivers_are_on_the_supply_it_was_given() {
 #[test]
 fn a_conflict_that_a_round_resolves_is_no_short() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUS");
     let drivers = [sim.build(bench).add_driver(net), sim.build(bench).add_driver(net)];
     sim.drive(drivers[0], Drive::Low);
@@ -154,7 +186,9 @@ fn a_conflict_that_a_round_resolves_is_no_short() {
 #[test]
 fn a_short_is_one_only_if_it_outlasts_its_instant() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("CLK");
     let (clock, probe) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
     sim.build(bench).add(Probe(move |cx: &mut DeviceCx| match cx.time.as_ps() / 1_000_000 {
@@ -185,7 +219,9 @@ fn a_short_is_one_only_if_it_outlasts_its_instant() {
 #[test]
 fn a_short_that_a_wake_at_the_same_instant_resolves_is_no_short() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("CLK");
     let (clock, probe) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
     let mut polls = 0;
@@ -210,7 +246,9 @@ fn a_short_that_a_wake_at_the_same_instant_resolves_is_no_short() {
 #[test]
 fn a_contention_is_one_only_if_it_outlasts_its_instant() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUS");
     let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
     sim.build(bench).push_pull(output, "a buffer");
@@ -238,7 +276,10 @@ fn a_contention_is_one_only_if_it_outlasts_its_instant() {
 #[test]
 fn a_contention_names_the_component_of_the_push_pull_output() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+    sim.set_rails(u1, rails);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUS");
     let output = sim.build(u1).add_driver(net);
     sim.build(u1).push_pull(output, "Q");
@@ -257,7 +298,9 @@ fn a_contention_names_the_component_of_the_push_pull_output() {
 #[test]
 fn a_push_pull_output_driving_with_another_is_a_contention() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUS");
     let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
     sim.build(bench).push_pull(output, "a buffer");
@@ -285,7 +328,9 @@ fn a_push_pull_output_driving_with_another_is_a_contention() {
 fn a_contention_includes_unknown_levels() {
     for (mine, theirs) in [(Drive::Unknown, Drive::Low), (Drive::High, Drive::Unknown)] {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         let net = sim.add_net("BUS");
         let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
         sim.build(bench).push_pull(output, "a buffer");
@@ -305,7 +350,9 @@ fn a_contention_includes_unknown_levels() {
 #[test]
 fn pulls_handovers_and_open_drain_outputs_are_no_contention() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let bus = sim.add_net("BUS");
     let (output, other) = (sim.build(bench).add_driver(bus), sim.build(bench).add_driver(bus));
     let pull = sim.build(bench).add_driver(bus);
@@ -334,7 +381,9 @@ fn pulls_handovers_and_open_drain_outputs_are_no_contention() {
 #[test]
 fn a_contention_is_found_when_it_starts() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUS");
     let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
     sim.build(bench).push_pull(output, "a buffer");
@@ -398,7 +447,9 @@ fn a_finding_stops_the_run_unless_its_kind_is_allowed() {
 #[test]
 fn the_same_finding_twice_in_a_row_is_recorded_once() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUTTON");
     let finding = Finding::floating_input(net, Time::ZERO, "a probe");
     sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
@@ -415,7 +466,9 @@ fn the_same_finding_twice_in_a_row_is_recorded_once() {
 #[test]
 fn a_component_is_given_its_value_once_known() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", None);
+    sim.set_rails(u1, rails);
     sim.set_value(u1, "ATmega328P".into());
     assert_eq!(sim.component(u1).to_string(), "U1 (ATmega328P)");
 }
@@ -424,7 +477,9 @@ fn a_component_is_given_its_value_once_known() {
 #[test]
 fn a_builder_sees_its_simulation() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("CLK");
     assert_eq!(sim.build(bench).nets().find("CLK"), Some(net));
 }
@@ -433,7 +488,9 @@ fn a_builder_sees_its_simulation() {
 #[test]
 fn nets_can_be_driven_between_runs() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("EN");
     let driver = sim.build(bench).add_driver(net);
     sim.run_until(Time::from_us(1)).unwrap();
@@ -447,7 +504,9 @@ fn nets_can_be_driven_between_runs() {
 #[test]
 fn the_same_finding_twice_at_one_instant_is_recorded_once() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("BUTTON");
     let other = sim.add_net("ENABLE");
     let finding = Finding::floating_input(net, Time::ZERO, "a probe");
@@ -493,7 +552,9 @@ fn a_finding_allowed_on_one_net_still_stops_the_run_on_another() {
 #[test]
 fn a_task_that_faults_stops_the_run_with_its_fault() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     sim.build(bench).spawn(|cx| async move {
         cx.delay(Time::from_us(2)).await;
         cx.fault(ComponentFault::Unmodelled { what: "the part's self-test" });
@@ -510,8 +571,11 @@ fn a_task_that_faults_stops_the_run_with_its_fault() {
 #[test]
 fn findings_name_the_component_whose_builder_made_them() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", Some("74HC74"));
+    sim.set_rails(u1, rails);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut b = sim.build(u1);
     let d = b.add_net("D");
     let bus = b.add_net("BUS");
@@ -558,7 +622,9 @@ fn findings_name_the_component_whose_builder_made_them() {
 #[test]
 fn a_fault_names_the_component_whose_builder_made_its_task() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let ic3 = sim.add_component("IC3", Some("PCF8574"));
+    sim.set_rails(ic3, rails);
     sim.build(ic3).spawn(|cx| async move {
         cx.delay(Time::from_us(2)).await;
         cx.fault(ComponentFault::Unmodelled { what: "a 10-bit address" });
@@ -600,7 +666,9 @@ fn a_finding_that_stops_the_run_names_its_component() {
 /// the start. Returns (time, device, level seen), sorted.
 fn two_observers(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let nets = ["A", "B"].map(|name| sim.add_net(name));
     let drivers = nets.map(|net| sim.build(bench).add_driver(net));
     let log: Log<(Time, usize, Level)> = Log::default();
@@ -666,7 +734,9 @@ impl Cpu for Sleeper {
 #[test]
 fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let log = Log::default();
     let sleeper = |name, sim: &mut Sim| {
         let net = sim.add_net(format!("WAKE_{name}"));
@@ -693,7 +763,9 @@ fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
 #[test]
 fn a_cpu_that_a_step_leaves_blocked_sleeps_until_the_next_event() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let driver = sim.build(bench).add_driver(net);
     sim.schedule_drive(driver, Drive::High, Time::from_us(7));
@@ -745,7 +817,9 @@ impl Cpu for Ticker {
 #[test]
 fn a_task_ends_the_run_before_a_cpu_runs_on() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let log = Log::default();
     sim.build(bench).add_cpu(Ticker { time: Time::ZERO, log: log.clone() });
     sim.build(bench).spawn(|cx| async move {
@@ -806,7 +880,9 @@ impl Cpu for Accessor {
 #[test]
 fn accesses_of_several_cpus_happen_in_time_order() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let input = sim.add_net("IN");
     let driver = sim.build(bench).add_driver(input);
     sim.schedule_drive(driver, Drive::Low, Time::ZERO);
@@ -841,7 +917,9 @@ fn accesses_of_several_cpus_happen_in_time_order() {
 #[test]
 fn an_instruction_waiting_for_an_access_at_the_deadline_finishes() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let input = sim.add_net("IN");
     sim.build(bench).add_cpu(Ticker { time: Time::ZERO, log: Log::default() });
     let log = Log::default();
@@ -876,7 +954,9 @@ fn devices_polled_at_the_same_instant_do_not_see_each_others_changes() {
 #[test]
 fn changes_ripple_through_a_chain_of_devices_within_one_instant() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let nets = ["A", "B", "C", "D"].map(|name| sim.add_net(name));
     let source = sim.build(bench).add_driver(nets[0]);
     // Added back to front, so that no order of evaluation could do this
@@ -903,7 +983,9 @@ fn changes_ripple_through_a_chain_of_devices_within_one_instant() {
 #[test]
 fn a_loop_with_no_delay_in_it_is_a_fault() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("RING");
     let driver = sim.build(bench).add_driver(net);
     // An inverter with its output wired to its input, switched on at
@@ -930,7 +1012,9 @@ fn a_loop_with_no_delay_in_it_is_a_fault() {
 #[test]
 fn rounds_are_counted_per_instant() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("CLK");
     let mut builder = sim.build(bench);
     let out = builder.add_driver(net);
@@ -950,7 +1034,9 @@ fn rounds_are_counted_per_instant() {
 #[test]
 fn a_simulation_without_cpus_runs_its_events_up_to_the_deadline() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let driver = sim.build(bench).add_driver(net);
     sim.schedule_drive(driver, Drive::High, Time::from_us(3));
@@ -980,7 +1066,9 @@ impl Device for Keeper {
 #[test]
 fn a_device_whose_waker_is_woken_is_polled() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let (waker, polls) = (Arc::default(), Log::default());
     sim.build(bench).add(Keeper { waker: Arc::clone(&waker), polls: polls.clone() });
     assert_eq!(sim.run_until(Time::from_us(3)), Ok(Stop::Deadline));
@@ -994,7 +1082,9 @@ fn a_device_whose_waker_is_woken_is_polled() {
 #[test]
 fn a_task_waits_for_times_nets_and_signals() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let (input, output) = (sim.add_net("IN"), sim.add_net("OUT"));
     let (stimulus, driver) =
         (sim.build(bench).add_driver(input), sim.build(bench).add_driver(output));
@@ -1056,7 +1146,9 @@ fn a_task_waits_for_times_nets_and_signals() {
 /// The same as `two_observers`, written as tasks.
 fn two_observing_tasks(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let nets = ["A", "B"].map(|name| sim.add_net(name));
     let drivers = nets.map(|net| sim.build(bench).add_driver(net));
     let log: Log<(Time, usize, Level)> = Log::default();
@@ -1093,7 +1185,9 @@ fn tasks_that_run_at_the_same_instant_do_not_see_each_others_changes() {
 #[test]
 fn a_wait_can_be_given_up_after_some_time() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let stimulus = sim.build(bench).add_driver(net);
     sim.schedule_drive(stimulus, Drive::High, Time::from_us(30));
@@ -1116,7 +1210,9 @@ fn a_wait_can_be_given_up_after_some_time() {
 #[test]
 fn a_task_can_end_the_run() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let task = sim.build(bench).spawn(|cx| async move {
         cx.delay(Time::from_us(7)).await;
         cx.stop();
@@ -1137,7 +1233,9 @@ fn the_simulation_cannot_be_looked_at_from_outside_a_task() {
 #[test]
 fn a_panic_in_a_task_takes_the_view_back() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     sim.build(bench).spawn(|_| async { panic!("the task failed") });
     let cx = sim.build(bench).cx();
     let run =
@@ -1151,7 +1249,9 @@ fn a_panic_in_a_task_takes_the_view_back() {
 #[test]
 fn joined_futures_run_side_by_side() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let task = sim.build(bench).spawn(|cx| async move {
         let slow = async {
             cx.delay(Time::from_us(9)).await;
@@ -1171,7 +1271,9 @@ fn joined_futures_run_side_by_side() {
 #[test]
 fn the_first_wait_to_finish_wins() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let stimulus = sim.build(bench).add_driver(net);
     sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
@@ -1188,7 +1290,9 @@ fn the_first_wait_to_finish_wins() {
 #[test]
 fn stopping_is_not_carried_over_to_the_next_run() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let done = sim.state(false);
     let mut flag = done.clone();
     sim.build(bench).spawn(|cx| async move {
@@ -1205,7 +1309,9 @@ fn stopping_is_not_carried_over_to_the_next_run() {
 #[test]
 fn a_simulation_with_tasks_moves_to_another_thread() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("OUT");
     let driver = sim.build(bench).add_driver(net);
     let signal = sim.signal();
@@ -1230,7 +1336,9 @@ fn a_simulation_with_tasks_moves_to_another_thread() {
 #[test]
 fn tasks_share_state_and_wake_each_other() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let (queue, more) = (sim.state(Vec::new()), sim.signal());
     let mut producer = queue.clone();
     sim.build(bench).spawn(move |cx| async move {
@@ -1266,7 +1374,9 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end() {
     use futures_util::stream::FuturesUnordered;
 
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let stimulus = sim.build(bench).add_driver(net);
     sim.schedule_drive(stimulus, Drive::High, Time::from_us(2));
@@ -1306,7 +1416,9 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end() {
 #[test]
 fn a_wait_that_is_dropped_leaves_nothing_behind() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let stimulus = sim.build(bench).add_driver(net);
     sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
@@ -1332,7 +1444,9 @@ fn a_wait_that_is_dropped_leaves_nothing_behind() {
 #[test]
 fn giving_up_a_wait_leaves_others_for_the_same_time() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let net = sim.add_net("IN");
     let stimulus = sim.build(bench).add_driver(net);
     sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
@@ -1352,7 +1466,9 @@ fn giving_up_a_wait_leaves_others_for_the_same_time() {
 #[test]
 fn tasks_woken_for_the_same_instant_run_in_the_order_they_were_spawned() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let signals = [sim.signal(), sim.signal(), sim.signal()];
     let log: Log<usize> = Log::default();
     for (index, signal) in signals.into_iter().enumerate() {
@@ -1395,7 +1511,9 @@ fn a_waker_wakes_its_task_from_anywhere() {
     }
 
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let gate = Gate::default();
     let task = sim.build(bench).spawn({
         let gate = gate.clone();
@@ -1421,7 +1539,9 @@ fn a_waker_wakes_its_task_from_anywhere() {
 fn a_handle_from_another_simulation_is_refused() {
     let other = Sim::new().signal();
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     sim.build(bench).spawn(move |_| async move { other.raise() });
     let _ = sim.run_until(Time::from_us(1));
 }
@@ -1444,7 +1564,9 @@ fn a_state_from_another_simulation_is_refused() {
 #[should_panic(expected = "a state cannot be used while it is in use")]
 fn a_state_cannot_be_used_inside_its_own_use() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let state = sim.state(0);
     let (mut outer, inner) = (state.clone(), state);
     sim.build(bench).spawn(move |_| async move { outer.with(|_| inner.get(|value| *value)) });

@@ -379,6 +379,7 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench)
 }
 

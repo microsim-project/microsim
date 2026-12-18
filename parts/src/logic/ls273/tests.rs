@@ -2,7 +2,7 @@
 //! has no section numbers.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
@@ -30,7 +30,7 @@ struct Controls {
 
 /// A 74LS273 with `timing`, its inputs driven from a bench: CLR high and CLK
 /// low from the start, and every D as `d` gives, bit 0 on 1D.
-fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
+fn bench(sim: &mut Sim, timing: Timing, d: u8, rails: Rails) -> (Controls, Pins) {
     let mut net = |name: String| sim.add_net(name);
     let pins = Pins {
         clr: net("CLR".into()),
@@ -39,8 +39,10 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
         q: std::array::from_fn(|index| net(format!("{}Q", index + 1))),
     };
     let u1 = sim.add_component("U1", Some("74LS273"));
+    sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, timing);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let controls = Controls {
         bench,
         clr: sim.build(bench).add_driver(pins.clr),
@@ -108,7 +110,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_what_the_flip_flops_hold_until_clocked_or_cleared() {
     let mut sim = Sim::new();
-    let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0x5a);
+    let rails = sim.add_rails("VCC", "GND");
+    let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0x5a, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     for net in pins.q {
         assert_eq!(sim.nets().level_at(net, Time::from_us(1)), Level::Unknown);
@@ -125,7 +128,8 @@ fn nobody_knows_what_the_flip_flops_hold_until_clocked_or_cleared() {
 fn the_rising_clock_edge_takes_d() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [17, 18]), (Timing::MAX_5V, [27, 27])] {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing, 0);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xa5).await;
             clock_in(cx, controls, 0x5a).await;
@@ -148,7 +152,8 @@ fn the_rising_clock_edge_takes_d() {
 #[test]
 fn d_has_no_effect_between_rising_edges() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x0f).await;
         // CLK is low: change D, then raise CLK, change D while it is high, and
@@ -180,7 +185,8 @@ fn d_has_no_effect_between_rising_edges() {
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 18), (Timing::MAX_5V, 27)] {
         let mut sim = Sim::new();
-        let (controls, pins) = bench(&mut sim, timing, 0);
+        let rails = sim.add_rails("VCC", "GND");
+        let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xff).await;
             cx.delay(HALF).await;
@@ -208,7 +214,8 @@ fn clear_acts_at_once() {
 #[test]
 fn power_up_with_clr_low_clears() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0xff);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0xff, rails);
     sim.drive(controls.clr, Drive::Low);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     assert_eq!(shown(&sim, pins, Time::from_us(1)), Some(0));
@@ -218,7 +225,8 @@ fn power_up_with_clr_low_clears() {
 #[test]
 fn an_unknown_d_is_clocked_in_as_unknown() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.drive(controls.d[2], Drive::Unknown);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
@@ -238,7 +246,8 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
 #[test]
 fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.drive(controls.d[6], Drive::HighZ);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
@@ -256,7 +265,8 @@ fn clocking_in_a_floating_d_is_a_finding() {
 #[test]
 fn a_floating_clr_loses_the_flip_flops() {
     let mut sim = Sim::new();
-    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x81).await;
         cx.delay(HALF).await;
@@ -298,7 +308,8 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let (controls, _) = bench(&mut sim, timing, 0);
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, _) = bench(&mut sim, timing, 0, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
 }

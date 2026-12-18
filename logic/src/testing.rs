@@ -17,8 +17,11 @@ const SETTLE: Time = Time::from_us(1);
 /// bench that drives its inputs.
 fn board() -> (Sim, ComponentId, ComponentId) {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let chip = sim.add_component("U1", None);
+    sim.set_rails(chip, rails);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     (sim, chip, bench)
 }
 
@@ -336,10 +339,7 @@ pub fn package_nets(pins: u8) -> impl Fn(u8) -> NetId {
 
 /// The pin a net from [`package_nets`] is on.
 pub fn pin_number(net: NetId) -> u8 {
-    // A new simulation has the nets of its default supply, and the pins'
-    // nets follow them.
-    let before = Sim::new().nets().ids().count();
-    u8::try_from(net.index() + 1 - before).expect("a package has at most 255 pins")
+    u8::try_from(net.index() + 1).expect("a package has at most 255 pins")
 }
 
 /// Check that a pinout puts `nets`, from [`package_nets`], on every pin of

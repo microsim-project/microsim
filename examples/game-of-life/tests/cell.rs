@@ -42,6 +42,7 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     mcu.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
 
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let mut driver = |pin: &str, drive: Drive| {
         let net = mcu.pin(pin).unwrap();
         let driver = mcu.sim.build(bench).add_driver(net);

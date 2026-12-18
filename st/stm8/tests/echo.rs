@@ -47,8 +47,9 @@ fn echoes(device: &'static Description, firmware: &str) {
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let (pd5, pd6) = (mcu.pin("PD5").unwrap(), mcu.pin("PD6").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
+    mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pd6, pd5, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None);
+    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         // Give the firmware time to start, after tTEMP, and set up.

@@ -76,6 +76,7 @@ fn bench() -> Bench {
     let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pin(pin).unwrap());
     let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench));
     let breaks = ["PA6", "PB12"].map(|pin| {
         let net = mcu.pin(pin).unwrap();

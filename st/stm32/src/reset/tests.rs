@@ -211,6 +211,7 @@ fn held_until(mut mcu: Standalone, release: Time) {
 fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
     let nrst = mcu.pin("PF2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     (nrst, mcu.nets_mut().add_driver(nrst, bench))
 }
 

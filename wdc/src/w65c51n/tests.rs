@@ -65,6 +65,7 @@ fn after_crystal(cycle: u64, crystal: u64) -> u64 {
 fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
     let net = mcu.pin("ACIA.RxD").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench);
     let start = mcu.time_of_cycle(cycle).as_ps();
     let at = |bit: usize| {
@@ -362,6 +363,7 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
     );
     let net = mcu.pin("ACIA.CTSB").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench);
     mcu.drive(driver, Drive::High);
     assert!(matches!(
@@ -600,6 +602,7 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
     );
     let net = mcu.pin("ACIA.DCDB").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench);
     mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(100));
     mcu.schedule_drive(driver, Drive::HighZ, mcu.time_of_cycle(200));

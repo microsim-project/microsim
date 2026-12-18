@@ -1,7 +1,7 @@
 //! Tests build boards from small netlists of their own, written as KiCad
 //! exports them, with parts from the standard catalogue.
 
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_netlist::{Netlist, read_kicad};
@@ -85,6 +85,7 @@ fn parts_run_on_the_nets_of_the_netlist() {
     {
         let (mut sim, board) = build(&nand()).unwrap();
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, board.rails().unwrap());
         drive(&mut sim, bench, board.net("/A").unwrap(), a);
         drive(&mut sim, bench, board.net("/B").unwrap(), b);
         assert_eq!(settled(sim, board.net("/Y").unwrap()), y);
@@ -97,7 +98,10 @@ fn parts_run_on_the_nets_of_the_netlist() {
 fn a_placed_parts_outputs_are_at_the_voltages_of_the_boards_supply_nets() {
     let (mut sim, board) = build(&nand()).unwrap();
     let [vcc, gnd, y] = ["VCC", "GND", "/Y"].map(|name| board.net(name).unwrap());
+    assert_eq!(board.rails(), Some(Rails { vcc, gnd }));
+    assert_eq!(sim.rails(board.component("U1").unwrap()), board.rails());
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
     drive(&mut sim, bench, board.net("/B").unwrap(), Drive::Low);
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
@@ -207,6 +211,7 @@ fn a_placed_component_takes_its_own_part() {
     let board =
         Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", nand).build(&mut sim).unwrap();
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
     drive(&mut sim, bench, board.net("/B").unwrap(), Drive::High);
     assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Low);
@@ -231,7 +236,10 @@ fn a_finding_names_its_component() {
         ],
     );
     let (mut sim, board) = build(&netlist).unwrap();
-    let clock = sim.build_component("bench", None).add_driver(board.net("/CLK").unwrap());
+    let clock = sim
+        .build_component("bench", None)
+        .on(board.rails().unwrap())
+        .add_driver(board.net("/CLK").unwrap());
     sim.drive(clock, Drive::Low);
     sim.schedule_drive(clock, Drive::High, SETTLE);
     sim.allow(FindingKind::FloatingInput);
@@ -480,6 +488,7 @@ fn an_at28c16_is_placed_with_its_contents() {
     let board =
         Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", part).build(&mut sim).unwrap();
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, board.rails().unwrap());
     let drives =
         [("/A0", Drive::High), ("/CE", Drive::Low), ("/OE", Drive::Low), ("/WE", Drive::High)];
     for (name, level) in drives {

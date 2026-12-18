@@ -169,6 +169,7 @@ impl Pair {
     /// wait in a loop Microsim skips while stimuli are to come.
     fn with_stimuli(mut self, stimuli: &[Stimulus]) -> Pair {
         let bench = self.ours.sim.add_component("bench", None);
+        self.ours.sim.set_rails(bench, self.ours.rails);
         for stimulus in stimuli {
             for bit in 0..8 {
                 let driven =

@@ -9,10 +9,13 @@
 //!
 //! Nets have voltages too, each between two nets: see [`Nets::voltage`].
 //! A driver that drives high connects its net to the VCC net of its
-//! [`Supply`], and one that drives low to the GND net. A [source](SourceId)
+//! [`Rails`], and one that drives low to their GND net. A [source](SourceId)
 //! holds a voltage between two nets, as a battery does. No net is 0 V by
 //! itself, so two circuits that nothing connects have no voltage against
 //! each other.
+//!
+//! Nothing has rails unless it is given them, as on a board. A driver
+//! without them that drives is reported by [`Nets::take_unpowered`].
 //!
 //! Two levels stand for what is not a plain 0 or 1, and they are not the
 //! same. A floating net is one that nothing drives: on hardware it picks up
@@ -34,10 +37,10 @@ use voltage::Potentials;
 /// The two nets that a driver connects its net to: VCC when it drives
 /// high or pulls up, GND when it drives low or pulls down.
 ///
-/// Every simulation has a default supply, [`Nets::default_supply`], for
-/// drivers that are given none.
+/// They are any two nets. Nothing holds a voltage between them until a
+/// source does: see [`Nets::add_source`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Supply {
+pub struct Rails {
     pub vcc: NetId,
     pub gnd: NetId,
 }
@@ -65,6 +68,17 @@ pub struct Contention {
     /// What names the push-pull driver, such as the pin "CP".
     pub by: &'static str,
     /// The component the push-pull driver belongs to.
+    pub component: ComponentId,
+}
+
+/// A driver without rails that began to drive its net: see
+/// [`Nets::take_unpowered`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unpowered {
+    pub net: NetId,
+    /// When it began to drive.
+    pub time: Time,
+    /// The component the driver belongs to.
     pub component: ComponentId,
 }
 
@@ -143,8 +157,8 @@ struct Driver {
     drive: Drive,
     /// The component it belongs to.
     component: ComponentId,
-    /// The nets it connects its net to.
-    supply: Supply,
+    /// The nets it connects its net to, if it was given any.
+    rails: Option<Rails>,
     /// What names it if it is a push-pull output: one that must be the
     /// only driver forcing the net while it forces it.
     push_pull: Option<&'static str>,
@@ -233,6 +247,7 @@ fn resolve(counts: &Counts) -> Level {
 }
 
 /// All nets of one simulation.
+#[derive(Default)]
 pub struct Nets {
     nets: Vec<Net>,
     sources: Vec<Source>,
@@ -254,41 +269,15 @@ pub struct Nets {
     /// Nets that an instant ended contended, since when, and the push-pull
     /// driver that found it so, not collected yet.
     contentions: VecDeque<Contention>,
-}
-
-impl Default for Nets {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Drivers without rails that began to drive, not collected yet.
+    unpowered: VecDeque<Unpowered>,
+    /// The rails of each component that was given any, by its id.
+    rails: Vec<Option<Rails>>,
 }
 
 impl Nets {
-    /// The nets of a new simulation: those of its default supply, see
-    /// [`Nets::default_supply`].
     pub fn new() -> Self {
-        let mut nets = Nets {
-            nets: Vec::new(),
-            sources: Vec::new(),
-            potentials: OnceLock::new(),
-            drivers: Vec::new(),
-            changed: VecDeque::new(),
-            touched: Vec::new(),
-            unsettled: Vec::new(),
-            shorts: VecDeque::new(),
-            contentions: VecDeque::new(),
-        };
-        let supply = Supply { vcc: nets.add("default VCC"), gnd: nets.add("default GND") };
-        debug_assert_eq!(supply, nets.default_supply());
-        nets
-    }
-
-    /// The supply of every driver that is given none: the first two nets
-    /// of a simulation, named "default VCC" and "default GND".
-    ///
-    /// Nothing says how far its VCC is above its GND until a source is
-    /// added between them, with [`Nets::add_source`].
-    pub fn default_supply(&self) -> Supply {
-        Supply { vcc: NetId(0), gnd: NetId(1) }
+        Self::default()
     }
 
     /// Add a source that holds `positive` at `volts` above `negative`.
@@ -310,9 +299,10 @@ impl Nets {
     /// There is none between two nets that no chain of sources and drivers
     /// connects. A net that nothing drives is connected to nothing, and
     /// neither is one that only opposing pulls drive, or one with a driver
-    /// driving [`Drive::Unknown`]. There is none either among nets whose
-    /// sources and drivers disagree, such as a net driven high from one
-    /// supply and low from another that a source holds apart: a short.
+    /// driving [`Drive::Unknown`]. A driver without rails connects its
+    /// net to nothing. There is none either among nets whose sources and
+    /// drivers disagree, such as a net driven high and low from rails that
+    /// a source holds apart: a short.
     pub fn voltage(&self, net: NetId, against: NetId) -> Option<f64> {
         self.potentials.get_or_init(|| Potentials::of(self)).between(net, against)
     }
@@ -336,22 +326,40 @@ impl Nets {
         id
     }
 
-    /// Attach a new driver to a net, for `component`, on the default
-    /// supply. It starts out not driving.
+    /// The rails of the drivers that `component` adds, if
+    /// [`Nets::set_rails`] gave it any.
+    pub fn rails(&self, component: ComponentId) -> Option<Rails> {
+        self.rails.get(component.0 as usize).copied().flatten()
+    }
+
+    /// Put `component` on `rails`: the drivers it adds from now on connect
+    /// their nets to those two.
+    pub fn set_rails(&mut self, component: ComponentId, rails: Rails) {
+        let index = component.0 as usize;
+        if self.rails.len() <= index {
+            self.rails.resize(index + 1, None);
+        }
+        self.rails[index] = Some(rails);
+    }
+
+    /// Attach a new driver to a net, for `component`, on the component's
+    /// rails. It starts out not driving.
+    ///
+    /// The driver of a component without rails is reported by
+    /// [`Nets::take_unpowered`] when it drives.
     pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
-        self.add_driver_on(net, component, self.default_supply())
+        self.attach(net, component, self.rails(component))
     }
 
     /// Attach a new driver to a net, for `component`, that connects the net
-    /// to the nets of `supply`. It starts out not driving.
-    pub fn add_driver_on(
-        &mut self,
-        net: NetId,
-        component: ComponentId,
-        supply: Supply,
-    ) -> DriverId {
+    /// to the nets of `rails`. It starts out not driving.
+    pub fn add_driver_on(&mut self, net: NetId, component: ComponentId, rails: Rails) -> DriverId {
+        self.attach(net, component, Some(rails))
+    }
+
+    fn attach(&mut self, net: NetId, component: ComponentId, rails: Option<Rails>) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
-        state.drivers.push(Driver { drive: Drive::HighZ, component, supply, push_pull: None });
+        state.drivers.push(Driver { drive: Drive::HighZ, component, rails, push_pull: None });
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
@@ -434,6 +442,13 @@ impl Nets {
         if before != drive {
             self.potentials.take();
         }
+        if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
+            self.unpowered.push_back(Unpowered {
+                net: net_id,
+                time,
+                component: net.drivers[index].component,
+            });
+        }
         net.counts.remove(before);
         net.counts.add(drive);
         let level = resolve(&net.counts);
@@ -481,6 +496,14 @@ impl Nets {
     /// oldest first: see [`Nets::settle`].
     pub fn take_short(&mut self) -> Option<(NetId, Time)> {
         self.shorts.pop_front()
+    }
+
+    /// A driver without rails that began to drive, oldest first.
+    ///
+    /// A driver connects its net to one of its rails, and without them
+    /// there is nothing to connect it to: see [`Nets::add_driver_on`].
+    pub fn take_unpowered(&mut self) -> Option<Unpowered> {
+        self.unpowered.pop_front()
     }
 
     /// A net that an instant ended contended, oldest first: see

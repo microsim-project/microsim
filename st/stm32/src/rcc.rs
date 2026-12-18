@@ -715,8 +715,9 @@ mod tests {
 
     fn bench() -> Bench {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 12_000_000);
-        let mut chip = sim.build_component("U1", None);
+        let mut chip = sim.build_component("U1", None).on(rails);
         let cx = Context::new(&mut chip, &mut builder, &device().gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();

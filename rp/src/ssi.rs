@@ -1427,7 +1427,7 @@ mod tests {
         let received = |delay: u32, high_after: Option<Time>| {
             let mut chip = crate::tests::chip();
             let sd1 = chip.pin("QSPI_SD1").unwrap();
-            let driver = chip.sim.build_component("bench", None).add_driver(sd1);
+            let driver = chip.sim.build_component("bench", None).on(chip.rails).add_driver(sd1);
             chip.sim.drive(driver, Drive::Low);
             chip.write(RX_SAMPLE_DLY, Size::Word, delay).unwrap();
             set_up(&mut chip, BYTES, 6);

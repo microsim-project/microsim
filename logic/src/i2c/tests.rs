@@ -24,6 +24,9 @@ const LABELS: Labels = Labels {
 fn bus(sim: &mut Sim) -> (Controller, Target, ComponentId) {
     let pins = Pins { scl: sim.add_net("SCL"), sda: sim.add_net("SDA") };
     let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+    let rails = sim.add_rails("VCC", "GND");
+    sim.set_rails(u1, rails);
+    sim.set_rails(bench, rails);
     let target = Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS);
     (Controller::on(&mut sim.build(bench), pins), target, bench)
 }

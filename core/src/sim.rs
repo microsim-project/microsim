@@ -70,7 +70,7 @@ pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Time};
 
-use self::net::{Contention, Drive, DriverId, NetId, Nets, SourceId, Supply};
+use self::net::{Contention, Drive, DriverId, NetId, Nets, Rails, SourceId, Unpowered};
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
@@ -151,8 +151,6 @@ pub struct Sim {
     disallowed: Option<Finding>,
     /// Each component, by its id.
     components: Vec<Component>,
-    /// The supply of each component's drivers, by its id.
-    supplies: Vec<Supply>,
 }
 
 impl Default for Sim {
@@ -192,7 +190,6 @@ impl Sim {
             allowed_on: Vec::new(),
             disallowed: None,
             components: Vec::new(),
-            supplies: Vec::new(),
         }
     }
 
@@ -236,6 +233,10 @@ impl Sim {
     /// task asked for a fault or reported a finding that is not allowed.
     /// Contentions that instants ended with are recorded as findings first.
     fn check(&mut self) -> Result<(), Fault> {
+        if let Some(Unpowered { net, time, component }) = self.nets.take_unpowered() {
+            let net = self.nets.name(net).to_owned();
+            return Err(self.in_component(component, ComponentFault::NoRails { net, time }));
+        }
         while let Some(Contention { net, time, by, component }) = self.nets.take_contention() {
             self.record(Finding::contention(net, time, by).of(component));
         }
@@ -277,27 +278,31 @@ impl Sim {
     ) -> ComponentId {
         let reference = reference.into();
         self.components.push(Component { reference, value: value.map(str::to_owned) });
-        self.supplies.push(self.nets.default_supply());
         ComponentId(self.components.len() as u32 - 1)
     }
 
-    /// The supply of the drivers that `component` adds: the default supply,
-    /// unless [`Sim::set_supply`] gave it another.
-    pub fn supply(&self, component: ComponentId) -> Supply {
-        self.supplies[component.0 as usize]
+    /// The rails of the drivers that `component` adds, if
+    /// [`Sim::set_rails`] gave it any.
+    pub fn rails(&self, component: ComponentId) -> Option<Rails> {
+        self.nets.rails(component)
     }
 
-    /// Put `component` on `supply`: the drivers it adds from now on connect
-    /// their nets to its VCC and GND nets. Set it before the component's
-    /// model is built.
-    pub fn set_supply(&mut self, component: ComponentId, supply: Supply) {
-        self.supplies[component.0 as usize] = supply;
+    /// Put `component` on `rails`, as connecting its VCC and GND pins to
+    /// them does on a board: the drivers it adds from now on connect their
+    /// nets to those two. Set them before the component's model is built.
+    ///
+    /// Nothing has rails unless it is given them. A component without
+    /// them that drives a net stops the run with
+    /// [`ComponentFault::NoRails`].
+    pub fn set_rails(&mut self, component: ComponentId, rails: Rails) {
+        self.nets.set_rails(component, rails);
     }
 
-    /// The supply of every component that is given none. See
-    /// [`Nets::default_supply`].
-    pub fn default_supply(&self) -> Supply {
-        self.nets.default_supply()
+    /// Add two nets to be rails, named `vcc` and `gnd`. Nothing holds
+    /// a voltage between them until a source does: see
+    /// [`Sim::add_source`].
+    pub fn add_rails(&mut self, vcc: impl Into<String>, gnd: impl Into<String>) -> Rails {
+        Rails { vcc: self.nets.add(vcc), gnd: self.nets.add(gnd) }
     }
 
     /// Add a source that holds `positive` at `volts` above `negative`, as a

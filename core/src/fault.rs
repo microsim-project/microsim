@@ -82,6 +82,10 @@ pub enum ComponentFault {
     BadProgramAddress { word_addr: u32 },
     /// A write to memory that only reads, such as a board's ROM.
     ReadOnly { addr: u32 },
+    /// The component began to drive `net` without rails: nothing gave
+    /// it any, as for a part on a board whose supply pins are left open.
+    /// See [`Sim::set_rails`](crate::sim::Sim::set_rails).
+    NoRails { net: String, time: Time },
     /// A finding of a kind the simulation was not told to allow, with the
     /// name of its net, if it has one. See [`crate::finding`].
     Finding { kind: FindingKind, net: Option<String>, time: Time, by: &'static str },
@@ -116,6 +120,9 @@ impl fmt::Display for ComponentFault {
             }
             ComponentFault::ReadOnly { addr } => {
                 write!(f, "write to read-only memory at {addr:#06x}")
+            }
+            ComponentFault::NoRails { ref net, time } => {
+                write!(f, "drives {net} at {time} without rails")
             }
             ComponentFault::Finding { kind, ref net, time, by } => {
                 write!(f, "{by} {kind}")?;

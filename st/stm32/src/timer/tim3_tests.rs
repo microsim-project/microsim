@@ -65,6 +65,7 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
     let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench));
     Bench { mcu, pins, drivers }
 }
@@ -864,6 +865,7 @@ fn firmware_measures_a_period_by_input_capture() {
     mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
     let pa6 = mcu.pin("PA6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let wave = mcu.nets_mut().add_driver(pa6, bench);
     mcu.schedule_drive(wave, Drive::Low, Time::ZERO);
     for period in 0..20 {

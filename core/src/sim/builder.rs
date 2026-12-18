@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 
-use super::net::{DriverId, NetId};
+use super::net::{DriverId, NetId, Rails};
 use super::{ComponentId, Cpu, Device, DeviceId, Held, Id, Sim, Task, TaskCx};
 
 /// Builds the model of one component in a [`Sim`]: its devices, tasks and
@@ -46,11 +46,18 @@ impl Builder<'_> {
         self.sim.add_device(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
     }
 
-    /// Add a driver of `net`, on the component's supply. See
-    /// [`Sim::set_supply`].
+    /// Put the component on `rails`, as [`Sim::set_rails`] does, before
+    /// its model is built.
+    #[must_use]
+    pub fn on(self, rails: Rails) -> Self {
+        self.sim.set_rails(self.component, rails);
+        self
+    }
+
+    /// Add a driver of `net`, on the component's rails if it has any. See
+    /// [`Sim::set_rails`].
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
-        let supply = self.sim.supply(self.component);
-        self.sim.nets.add_driver_on(net, self.component, supply)
+        self.sim.nets.add_driver(net, self.component)
     }
 
     /// Mark a driver as a push-pull output, named `by`: while it drives its

@@ -71,6 +71,7 @@ struct Run {
 /// until 2 µs.
 fn run(events: Vec<Event>) -> Run {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let pins = Pins {
         address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
         data: std::array::from_fn(|bit| sim.add_net(format!("DQ{bit}"))),
@@ -79,8 +80,10 @@ fn run(events: Vec<Event>) -> Run {
         we: sim.add_net("WE#"),
     };
     let u1 = sim.add_component("U1", Some("AS6C62256"));
+    sim.set_rails(u1, rails);
     let ram = add(&mut sim.build(u1), pins, Timing::AS6C62256_55);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
         let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);

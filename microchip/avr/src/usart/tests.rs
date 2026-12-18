@@ -60,6 +60,7 @@ fn decode(mcu: &Standalone, net: NetId, bit: Time) -> Vec<(Time, u8)> {
 fn attach_sender(mcu: &mut Standalone) -> DriverId {
     let rxd = mcu.pin("PD0").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(rxd, bench);
     mcu.drive(sender, Drive::High);
     sender

@@ -73,6 +73,7 @@ fn a_reset_on_nrst_keeps_the_flags() {
     let mut mcu = after_illegal_opcode();
     let nrst = mcu.pin("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(nrst, bench);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(driver, Drive::Low, pressed);

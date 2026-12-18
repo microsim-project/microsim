@@ -100,10 +100,13 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         [(Drive::Low, Drive::High, Drive::High), (Drive::HighZ, Drive::Low, Drive::Low)]
     {
         let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
         let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
         let chip = sim.add_component("U1", Some("74HC244"));
+        sim.set_rails(chip, rails);
         buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
         let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
         for (net, drive) in [(oe_net, oe), (a_net, a)] {
             let driver = sim.build(bench).add_driver(net);
             sim.drive(driver, drive);
@@ -123,10 +126,13 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     }
     // With OE high, the bank keeps off the bus.
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
     let chip = sim.add_component("U1", Some("74HC244"));
+    sim.set_rails(chip, rails);
     buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let oe = sim.build(bench).add_driver(oe_net);
     sim.drive(oe, Drive::High);
     let other = sim.build(bench).add_driver(y);

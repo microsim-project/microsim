@@ -274,9 +274,13 @@ fn a_bus_access_given_up_leaves_the_others() {
 #[test]
 fn a_chip_added_later_starts_at_the_time_it_is_added() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
     let config = config(&[Op::Run(2), Op::Read(DEV + VALUE)], &[(DEV, None)], None);
-    let id = Machine::<Toy>::builder("U1", config).build(&mut sim).expect("the chip builds");
+    let id = Machine::<Toy>::builder("U1", config)
+        .rails(rails)
+        .build(&mut sim)
+        .expect("the chip builds");
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     let machine = sim.get(id);
     assert_eq!(machine.cpu.done, [(2, Done::Read(VALUE_READ))]);
@@ -288,10 +292,14 @@ fn a_chip_added_later_starts_at_the_time_it_is_added() {
 #[test]
 fn a_chip_tells_its_name_and_its_pins() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (pb0, pb1) = (sim.add_net("PB0"), sim.add_net("PB1"));
     let mut config = config(&[], &[], None);
     config.pins = BTreeMap::from([("PB0".into(), pb0), ("PB1".into(), pb1)]);
-    let id = Machine::<Toy>::builder("U1", config).build(&mut sim).expect("the chip builds");
+    let id = Machine::<Toy>::builder("U1", config)
+        .rails(rails)
+        .build(&mut sim)
+        .expect("the chip builds");
     let chip = sim.get(id);
     assert_eq!(chip.name(), "toy");
     assert_eq!(chip.pins().collect::<Vec<_>>(), [("PB0", pb0), ("PB1", pb1)]);
@@ -306,11 +314,12 @@ fn a_chip_tells_its_name_and_its_pins() {
 #[test]
 fn a_chip_is_built_only_with_every_connection_made() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let (pb0, other) = (sim.add_net("PB0"), sim.add_net("OTHER"));
     let toy = || {
         let mut config = config(&[], &[], None);
         config.pins = BTreeMap::from([("PB0".into(), pb0)]);
-        Machine::<Toy>::builder("U1", config)
+        Machine::<Toy>::builder("U1", config).rails(rails)
     };
     let id = toy().connect("PB0", pb0).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.get(id).pin("PB0"), Ok(pb0));
@@ -325,12 +334,30 @@ fn a_chip_is_built_only_with_every_connection_made() {
 #[test]
 fn a_connection_to_a_pin_the_chip_lacks_is_refused() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("NET");
     let toy = Machine::<Toy>::builder("U1", config(&[], &[], None)).connect("PB9", net);
-    let Err(BuildError::NoSuchPin(error)) = toy.build(&mut sim) else {
+    let Err(BuildError::NoSuchPin(error)) = toy.rails(rails).build(&mut sim) else {
         panic!("the chip was built");
     };
     assert_eq!((&error.chip[..], &error.pin[..]), ("toy", "PB9"));
+}
+
+/// Nothing powers a chip unless the board does: a chip is built on the
+/// rails its builder was given, and not without any.
+#[test]
+fn a_chip_is_built_only_with_rails() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let toy = || Machine::<Toy>::builder("U1", config(&[], &[], None));
+    let Err(error) = toy().build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!(error, BuildError::NoRails { reference: "U1".into() });
+    assert_eq!(error.to_string(), "cannot build U1: it has no rails");
+
+    let id = toy().rails(rails).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
 }
 
 /// A run with nothing left to do ends where the core stopped.
@@ -398,6 +425,7 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
     let bench = chip.sim.add_component("bench", None);
+    chip.sim.set_rails(bench, chip.rails);
     let probe = chip.nets_mut().add_driver(input, bench);
     chip.schedule_drive(probe, Drive::High, Time::from_us(10));
     run_out(&mut chip);

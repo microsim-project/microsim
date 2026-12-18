@@ -23,8 +23,11 @@ fn bench() -> Bench {
 /// A bench whose timer has `channels` compare units.
 fn bench_with(channels: usize) -> Bench {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", Some("ATmega328P"));
+    sim.set_rails(u1, rails);
     let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
     let nets = sim.nets_mut();
     let net = nets.add("PB0");
     let icp = nets.add_driver(net, bench);
@@ -911,6 +914,7 @@ mod at_the_pins {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
@@ -946,6 +950,7 @@ mod at_the_pins {
         let mut mcu = load_elf_for(crystal(16_000_000), program);
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let pull_down = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(pull_down, Drive::PullDown);
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -961,6 +966,7 @@ mod at_the_pins {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));

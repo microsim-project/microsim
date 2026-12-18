@@ -164,6 +164,7 @@ fn plain(nrst: NetId) -> Rst {
 fn drive_nrst(chip: &mut Standalone<Toy>, drives: &[(u64, Drive)]) {
     let nrst = chip.nets().find("NRST").expect("the chip has NRST");
     let bench = chip.sim.add_component("bench", None);
+    chip.sim.set_rails(bench, chip.rails);
     let driver = chip.sim.build(bench).add_driver(nrst);
     for &(us, drive) in drives {
         chip.schedule_drive(driver, drive, Time::from_us(us));

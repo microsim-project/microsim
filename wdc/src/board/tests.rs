@@ -33,6 +33,7 @@ fn build_error(old: &str, new: &str) -> BuildError {
 fn drive_at(mcu: &mut Standalone<Processor>, pin: &str, drive: Drive, cycle: u64) {
     let net = mcu.pin(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench);
     let time = mcu.time_of_cycle(cycle);
     mcu.schedule_drive(driver, drive, time);
@@ -129,9 +130,10 @@ fn a_debugger_reads_and_writes_memory() {
 #[test]
 fn a_pin_the_board_lacks_is_refused() {
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let net = sim.nets_mut().add("PA0");
     let board = Board::builder("U1", Config::new(sbc::sbc().unwrap(), HZ)).connect("PA0", net);
-    let Err(BuildError::NoSuchPin(error)) = board.build(&mut sim) else {
+    let Err(BuildError::NoSuchPin(error)) = board.rails(rails).build(&mut sim) else {
         panic!("the board was built")
     };
     assert_eq!(error.pin, "PA0");

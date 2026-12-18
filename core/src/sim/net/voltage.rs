@@ -18,7 +18,8 @@ impl Net {
     /// Call `tie` with each net this net is tied to: the nets it is at one
     /// voltage with, because its drivers connect it to them.
     ///
-    /// A driver that forces the net ties it to a net of its supply. Pulls
+    /// A driver that forces the net ties it to one of its rails, if it
+    /// has one. Pulls
     /// tie it only where nothing forces it and all pull to one net: no
     /// current flows then, so the net is at that net's voltage whatever
     /// their resistance. Opposing pulls form a divider, which needs their
@@ -31,9 +32,9 @@ impl Net {
         }
         if has(Drive::Low) || has(Drive::High) {
             for driver in &self.drivers {
-                match driver.drive {
-                    Drive::Low => tie(driver.supply.gnd),
-                    Drive::High => tie(driver.supply.vcc),
+                match (driver.drive, driver.rails) {
+                    (Drive::Low, Some(rails)) => tie(rails.gnd),
+                    (Drive::High, Some(rails)) => tie(rails.vcc),
                     _ => {}
                 }
             }
@@ -44,9 +45,9 @@ impl Net {
         }
         let mut pulled_to = None;
         for driver in &self.drivers {
-            let to = match driver.drive {
-                Drive::PullDown => driver.supply.gnd,
-                Drive::PullUp => driver.supply.vcc,
+            let to = match (driver.drive, driver.rails) {
+                (Drive::PullDown, Some(rails)) => rails.gnd,
+                (Drive::PullUp, Some(rails)) => rails.vcc,
                 _ => continue,
             };
             if pulled_to.is_some_and(|first| first != to) {
@@ -135,22 +136,22 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drive, NetId, Nets, Supply};
+    use super::super::{Drive, NetId, Nets, Rails, Unpowered};
     use crate::finding::ComponentId;
     use crate::sim::Time;
 
     /// The component every driver of these tests belongs to.
     const BENCH: ComponentId = ComponentId(0);
 
-    /// A supply of its own, with nothing between its nets yet.
-    fn supply(nets: &mut Nets, name: &str) -> Supply {
-        Supply { vcc: nets.add(format!("{name} VCC")), gnd: nets.add(format!("{name} GND")) }
+    /// Rails of their own, with nothing between them yet.
+    fn rails(nets: &mut Nets, name: &str) -> Rails {
+        Rails { vcc: nets.add(format!("{name} VCC")), gnd: nets.add(format!("{name} GND")) }
     }
 
-    /// A net with a driver on `supply` that drives `drive`.
-    fn driven(nets: &mut Nets, supply: Supply, drive: Drive) -> NetId {
+    /// A net with a driver on `rails` that drives `drive`.
+    fn driven(nets: &mut Nets, rails: Rails, drive: Drive) -> NetId {
         let net = nets.add("NET");
-        let driver = nets.add_driver_on(net, BENCH, supply);
+        let driver = nets.add_driver_on(net, BENCH, rails);
         nets.drive(driver, drive, Time::ZERO);
         net
     }
@@ -158,7 +159,7 @@ mod tests {
     #[test]
     fn a_source_holds_its_positive_net_above_its_negative_net() {
         let mut nets = Nets::new();
-        let Supply { vcc, gnd } = supply(&mut nets, "board");
+        let Rails { vcc, gnd } = rails(&mut nets, "board");
         nets.add_source(vcc, gnd, 5.0);
         assert_eq!(nets.voltage(vcc, gnd), Some(5.0));
         assert_eq!(nets.voltage(gnd, vcc), Some(-5.0));
@@ -176,9 +177,9 @@ mod tests {
     }
 
     #[test]
-    fn a_net_driven_high_is_at_its_supplys_vcc_and_one_driven_low_at_its_gnd() {
+    fn a_net_driven_high_is_at_its_drivers_vcc_rail_and_one_driven_low_at_its_gnd_rail() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 3.3);
         let high = driven(&mut nets, board, Drive::High);
         let low = driven(&mut nets, board, Drive::Low);
@@ -188,33 +189,73 @@ mod tests {
         assert_eq!(nets.voltage(high, low), Some(3.3));
     }
 
+    /// A driver connects its net to one of its rails. Without rails
+    /// there is nothing to connect it to, as for a part on a board whose
+    /// supply pins are left open.
     #[test]
-    fn a_driver_that_is_given_no_supply_is_on_the_default_supply() {
+    fn a_driver_without_rails_that_drives_is_reported_and_gives_no_voltage() {
         let mut nets = Nets::new();
-        let Supply { vcc, gnd } = nets.default_supply();
-        assert_eq!((nets.name(vcc), nets.name(gnd)), ("default VCC", "default GND"));
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
         let net = nets.add("NET");
         let driver = nets.add_driver(net, BENCH);
-        nets.drive(driver, Drive::High, Time::ZERO);
-        assert_eq!(nets.voltage(net, vcc), Some(0.0));
+        assert_eq!(nets.take_unpowered(), None, "not driving yet");
+        nets.drive(driver, Drive::High, Time::from_ns(5));
+        let unpowered = Unpowered { net, time: Time::from_ns(5), component: BENCH };
+        assert_eq!(nets.take_unpowered(), Some(unpowered));
+        assert_eq!(nets.take_unpowered(), None);
+        assert_eq!(nets.voltage(net, board.gnd), None);
+        nets.drive(driver, Drive::Low, Time::from_ns(6));
+        assert_eq!(nets.take_unpowered(), None, "still driving: reported once");
     }
 
-    /// Nothing says what the default supply's voltage is: a simulation
-    /// that needs it gives it one.
     #[test]
-    fn the_default_supply_has_no_voltage_until_a_source_gives_it_one() {
+    fn a_driver_with_rails_that_drives_is_not_reported() {
         let mut nets = Nets::new();
-        let Supply { vcc, gnd } = nets.default_supply();
-        let high = driven(&mut nets, Supply { vcc, gnd }, Drive::High);
-        assert_eq!(nets.voltage(high, gnd), None);
-        nets.add_source(vcc, gnd, 5.0);
-        assert_eq!(nets.voltage(high, gnd), Some(5.0));
+        let board = rails(&mut nets, "board");
+        driven(&mut nets, board, Drive::High);
+        driven(&mut nets, board, Drive::PullUp);
+        assert_eq!(nets.take_unpowered(), None);
+    }
+
+    /// A component's drivers are on the rails it has when they are added,
+    /// unless they are given others.
+    #[test]
+    fn a_driver_is_on_the_rails_of_its_component() {
+        let mut nets = Nets::new();
+        let (board, other) = (rails(&mut nets, "board"), rails(&mut nets, "other"));
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.add_source(other.vcc, other.gnd, 3.3);
+        assert_eq!(nets.rails(BENCH), None);
+        nets.set_rails(BENCH, board);
+        assert_eq!(nets.rails(BENCH), Some(board));
+        let [own, given] = ["own", "given"].map(|name| nets.add(name));
+        let drivers = [nets.add_driver(own, BENCH), nets.add_driver_on(given, BENCH, other)];
+        for driver in drivers {
+            nets.drive(driver, Drive::High, Time::ZERO);
+        }
+        assert_eq!(nets.take_unpowered(), None);
+        assert_eq!(nets.voltage(own, board.gnd), Some(5.0));
+        assert_eq!(nets.voltage(given, other.gnd), Some(3.3));
+    }
+
+    /// Rails are two nets. Nothing says how far one is above the other
+    /// until a source does.
+    #[test]
+    fn rails_have_no_voltage_between_them_until_a_source_holds_one() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let high = driven(&mut nets, board, Drive::High);
+        assert_eq!(nets.voltage(high, board.vcc), Some(0.0));
+        assert_eq!(nets.voltage(high, board.gnd), None);
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        assert_eq!(nets.voltage(high, board.gnd), Some(5.0));
     }
 
     #[test]
     fn a_net_that_nothing_drives_has_no_voltage() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let floating = driven(&mut nets, board, Drive::HighZ);
         assert_eq!(nets.voltage(floating, board.gnd), None);
@@ -226,7 +267,7 @@ mod tests {
     #[test]
     fn nets_of_circuits_that_nothing_connects_have_no_voltage_against_each_other() {
         let mut nets = Nets::new();
-        let (mains, battery) = (supply(&mut nets, "mains"), supply(&mut nets, "battery"));
+        let (mains, battery) = (rails(&mut nets, "mains"), rails(&mut nets, "battery"));
         nets.add_source(mains.vcc, mains.gnd, 5.0);
         nets.add_source(battery.vcc, battery.gnd, 3.0);
         let net = driven(&mut nets, battery, Drive::High);
@@ -240,7 +281,7 @@ mod tests {
     #[test]
     fn a_net_driven_from_two_circuits_that_nothing_else_connects_joins_them() {
         let mut nets = Nets::new();
-        let (mains, battery) = (supply(&mut nets, "mains"), supply(&mut nets, "battery"));
+        let (mains, battery) = (rails(&mut nets, "mains"), rails(&mut nets, "battery"));
         nets.add_source(mains.vcc, mains.gnd, 5.0);
         nets.add_source(battery.vcc, battery.gnd, 3.0);
         let net = driven(&mut nets, mains, Drive::High);
@@ -251,9 +292,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_puts_its_net_at_its_supplys_voltage_until_a_driver_forces_the_net() {
+    fn a_pull_puts_its_net_at_its_rails_voltage_until_a_driver_forces_the_net() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::PullUp);
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
@@ -269,7 +310,7 @@ mod tests {
     #[test]
     fn a_net_with_opposing_pulls_has_no_voltage() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::PullUp);
         let second = nets.add_driver_on(net, BENCH, board);
@@ -282,7 +323,7 @@ mod tests {
     #[test]
     fn a_net_with_a_driver_driving_unknown_has_no_voltage() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::High);
         let driver = nets.add_driver_on(net, BENCH, board);
@@ -290,13 +331,13 @@ mod tests {
         assert_eq!(nets.voltage(net, board.gnd), None);
     }
 
-    /// A net driven high and low from one supply closes a loop around the
-    /// supply's source that does not add up: a short. Nothing in it has a
+    /// A net driven high and low from one pair of rails closes a loop around
+    /// their source that does not add up: a short. Nothing in it has a
     /// voltage any more.
     #[test]
     fn nets_whose_sources_and_drivers_disagree_have_no_voltage() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::High);
         let driver = nets.add_driver_on(net, BENCH, board);
@@ -310,11 +351,11 @@ mod tests {
     #[test]
     fn a_net_driven_high_from_two_supplies_at_different_voltages_has_no_voltage() {
         let mut nets = Nets::new();
-        let (five, three) = (supply(&mut nets, "5 V"), supply(&mut nets, "3.3 V"));
+        let (five, three) = (rails(&mut nets, "5 V"), rails(&mut nets, "3.3 V"));
         let gnd = five.gnd;
         nets.add_source(five.vcc, gnd, 5.0);
         nets.add_source(three.vcc, gnd, 3.3);
-        let three = Supply { gnd, ..three };
+        let three = Rails { gnd, ..three };
         let net = driven(&mut nets, five, Drive::High);
         let driver = nets.add_driver_on(net, BENCH, three);
         assert_eq!(nets.voltage(net, gnd), Some(5.0));
@@ -337,7 +378,7 @@ mod tests {
     #[test]
     fn a_source_that_is_changed_changes_the_voltages_it_holds() {
         let mut nets = Nets::new();
-        let board = supply(&mut nets, "board");
+        let board = rails(&mut nets, "board");
         let source = nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::High);
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));

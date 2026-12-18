@@ -191,6 +191,7 @@ fn spi1_shows_in_itline25() {
 fn i2c1_shows_in_itline23() {
     let mut b = bench();
     let bench = b.mcu.sim.add_component("bench", None);
+    b.mcu.sim.set_rails(bench, b.mcu.rails);
     for pin in ["PB6", "PB7"] {
         let net = b.mcu.pin(pin).unwrap();
         let driver = b.mcu.nets_mut().add_driver(net, bench);

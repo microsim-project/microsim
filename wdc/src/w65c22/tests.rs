@@ -48,6 +48,7 @@ fn board(hex: &str) -> Board {
     let mut mcu = Standalone::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     Board { mcu, bench }
 }
 
@@ -1887,7 +1888,9 @@ fn a_description_with_the_registers_elsewhere_is_refused() {
     let ifr = description.registers.iter_mut().find(|r| r.name == "IFR").unwrap();
     ifr.address = 0x600E;
     let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", Some("W65C22"));
+    sim.set_rails(u1, rails);
     let mut net = |name: &str| sim.add_net(name);
     let pins = crate::w65c22::Pins {
         pa: std::array::from_fn(|_| net("PA")),

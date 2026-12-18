@@ -174,6 +174,7 @@ fn the_chip_wakes_from_active_halt_after_t_wu_ah() {
         let settings = Settings { ickr, flash_cr1, apr: 0x3E, tbr: 0x0F, ..SIX_MS };
         let mut mcu = chip(settings);
         let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
         fall_at_edge(&mut mcu, bench);
         run(&mut mcu, Time::from_ms(2));
         assert_eq!(read(&mut mcu, 0x0001), 1);
@@ -211,6 +212,7 @@ fn with_al_set_the_awu_wakes_the_chip_again_and_again() {
 fn another_interrupt_wakes_the_chip_and_the_awu_stops() {
     let mut mcu = chip(ONE_MS);
     let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
     let pd3 = driver(&mut mcu, bench, "PD3");
     mcu.schedule_drive(pd3, Drive::Low, Time::from_us(500));
     run(&mut mcu, Time::from_ms(3));
