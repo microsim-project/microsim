@@ -1384,4 +1384,166 @@ mod tests {
         ];
         assert_eq!(effects, restored);
     }
+
+    /// Registers that say nothing else ask for nothing: no interrupt, no
+    /// change on a handler entry or on sleep, no reset.
+    #[test]
+    fn registers_ask_for_nothing_by_default() {
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
+        let mut regs = 0u8;
+        assert_eq!(Registers::interrupts(&regs, 5), 0);
+        assert!(!Registers::acknowledge(&mut regs, 1, &mut cx));
+        assert_eq!(Registers::sleep(&mut regs, Some(0), &mut cx), Ok(false));
+        assert!(!Registers::reset_requested(&mut regs, &mut cx));
+        let mut peripheral = Async::new(0u8, |_: Cx<u8>| async {});
+        assert_eq!(peripheral.interrupts(5), 0);
+        assert!(!peripheral.reset_requested(&mut cx));
+    }
+
+    /// Registers that request an interrupt from cycle 3, can tell a read
+    /// ahead, and take a reset request.
+    #[derive(Clone)]
+    struct Talkative;
+
+    impl MemoryMapped for Talkative {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(42)
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            Ok(())
+        }
+
+        fn peek(&self, _: u32, _: Size, _: &PeekCx) -> Option<u32> {
+            Some(42)
+        }
+    }
+
+    impl Registers for Talkative {
+        fn interrupts(&self, cycle: u64) -> u64 {
+            if cycle >= 3 { 0b100 } else { 0 }
+        }
+
+        fn reset_requested(&mut self, _: &mut BusCx) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn an_async_peripheral_passes_on_what_its_registers_say() {
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut peripheral = Async::new(Talkative, |_: Cx<Talkative>| async {});
+        assert_eq!(peripheral.interrupts(2), 0);
+        assert_eq!(peripheral.interrupts(3), 0b100);
+        let shared = ();
+        assert_eq!(peripheral.peek(0, Size::Word, &PeekCx::new(5, &shared)), Some(42));
+        assert!(peripheral.reset_requested(&mut BusCx::new(5, &nets, &clock, &mut effects)));
+    }
+
+    /// What the function was told about resets.
+    #[derive(Clone, Default)]
+    struct Seen {
+        last_reset: Option<(Reset, u64)>,
+        running_since: Option<u64>,
+    }
+
+    impl MemoryMapped for Seen {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(0)
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            Ok(())
+        }
+    }
+
+    impl Registers for Seen {}
+
+    /// The function learns from its context what the chip tells the
+    /// registers, and reports findings through it.
+    #[test]
+    fn the_function_sees_the_resets_and_reports_findings() {
+        let (mut nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let net = nets.add("IN");
+        let finding = Finding::floating_input(net, Time::from_us(7), "a pin");
+        let mut peripheral = Async::new(Seen::default(), move |cx: Cx<Seen>| async move {
+            let (last_reset, running_since) = (cx.last_reset(), cx.running_since());
+            cx.regs(|seen| *seen = Seen { last_reset, running_since });
+            cx.report(finding);
+        });
+        let mut cx = BusCx::new(7, &nets, &clock, &mut effects)
+            .with_last_reset(Some((Reset::Software, 4)))
+            .with_running_since(Some(4));
+        Waits::default().poll(&mut peripheral, &mut cx);
+        let seen = peripheral.regs(Seen::clone);
+        assert_eq!(seen.last_reset, Some((Reset::Software, 4)));
+        assert_eq!(seen.running_since, Some(4));
+        assert_eq!(effects, [Effect::Finding(finding)]);
+    }
+
+    /// Giving up one wait for writes leaves the others, even one that was
+    /// left first.
+    #[test]
+    fn giving_up_a_wait_for_writes_leaves_the_others() {
+        let (nets, clock) = (Nets::new(), Clock::new(1_000_000));
+        let woke = Arc::new(Mutex::new(Vec::new()));
+        let log = woke.clone();
+        let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| {
+            let log = log.clone();
+            async move {
+                let waits = async {
+                    cx.written().await;
+                    log.lock().unwrap().push(cx.now());
+                };
+                let gives_up = async {
+                    crate::sim::first([cx.written(), cx.clocks(3)]).await;
+                };
+                crate::sim::join(waits, gives_up).await;
+            }
+        });
+        let mut waits = Waits::default();
+        for cycle in [0, 3] {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, &clock, &mut Vec::new()));
+        }
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(8, &nets, &clock, &mut effects);
+        peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
+        waits.poll(&mut peripheral, &mut cx);
+        assert_eq!(*woke.lock().unwrap(), [8]);
+    }
+
+    #[test]
+    fn a_wait_for_writes_that_is_given_up_leaves_nothing_behind() {
+        let (nets, clock) = (Nets::new(), Clock::new(1_000_000));
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            crate::sim::first([cx.written(), cx.clocks(3)]).await;
+        });
+        let mut waits = Waits::default();
+        for cycle in [0, 3] {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, &clock, &mut Vec::new()));
+        }
+        assert!(peripheral.shared.written.is_empty());
+    }
+
+    /// Giving up a wait for a cycle takes back that wait and no other.
+    #[test]
+    fn giving_up_a_wait_for_a_cycle_leaves_the_others() {
+        let (nets, clock) = (Nets::new(), Clock::new(1_000_000));
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            let waits = cx.until(10);
+            let gives_up = async {
+                crate::sim::first([cx.until(20), cx.written()]).await;
+            };
+            crate::sim::join(waits, gives_up).await;
+        });
+        let mut waits = Waits::default();
+        waits.poll(&mut peripheral, &mut BusCx::new(0, &nets, &clock, &mut Vec::new()));
+        assert_eq!(waits.next_cycle(), Some(10));
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
+        peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
+        waits.poll(&mut peripheral, &mut cx);
+        assert_eq!(waits.next_cycle(), Some(10), "the wait for cycle 20 is given up");
+    }
 }

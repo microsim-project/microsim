@@ -839,4 +839,134 @@ mod tests {
         map.claim(0x10, 0x1F, PeripheralId(0));
         map.claim(0x1F, 0x20, PeripheralId(1));
     }
+
+    #[test]
+    #[should_panic(expected = "already taken")]
+    fn a_claim_that_ends_where_another_starts_is_refused() {
+        let mut map = AddressMap::new();
+        map.claim(0x20, 0x2F, PeripheralId(0));
+        map.claim(0x10, 0x20, PeripheralId(1));
+    }
+
+    /// A peripheral with one byte register, at every address, that does
+    /// nothing else.
+    struct Byte(u8);
+
+    impl MemoryMapped for Byte {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(u32::from(self.0))
+        }
+
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
+            self.0 = value as u8;
+            Ok(())
+        }
+    }
+
+    impl Peripheral for Byte {
+        fn poll(&mut self, _: &mut BusCx) {}
+    }
+
+    /// What a test's bus context is made from.
+    fn bench() -> (Nets, Clock, Vec<Effect>) {
+        (Nets::new(), Clock::new(1_000_000), Vec::new())
+    }
+
+    #[test]
+    fn a_bit_write_changes_that_bit_alone() {
+        let (nets, clock, mut effects) = bench();
+        let cx = &mut BusCx::new(0, &nets, &clock, &mut effects);
+        let mut byte = Byte(0b1010_0101);
+        for (bit, value, after) in [
+            (1, true, 0b1010_0111),
+            (0, true, 0b1010_0111),
+            (5, false, 0b1000_0111),
+            (6, false, 0b1000_0111),
+        ] {
+            byte.write_bit(0, bit, value, cx).unwrap();
+            assert_eq!(byte.0, after, "bit {bit} to {value}");
+        }
+    }
+
+    /// A peripheral requests nothing and answers nothing ahead that it was
+    /// not made to.
+    #[test]
+    fn a_peripheral_asks_for_nothing_by_default() {
+        let (nets, clock, mut effects) = bench();
+        let cx = &mut BusCx::new(0, &nets, &clock, &mut effects);
+        let mut byte = Byte(0);
+        assert_eq!(byte.interrupts(5), 0);
+        assert!(!byte.reset_requested(cx));
+        let shared = ();
+        assert_eq!(byte.peek(0, Size::Byte, &PeekCx::new(5, &shared)), None);
+    }
+
+    #[test]
+    fn peripherals_are_found_by_name() {
+        let mut peripherals = Peripherals::new();
+        assert!(peripherals.is_empty());
+        peripherals.push("PORTA", Byte(0));
+        let portb = peripherals.push("PORTB", Byte(0));
+        assert!(!peripherals.is_empty());
+        assert_eq!(peripherals.find("PORTB"), Some(portb));
+        assert_eq!(peripherals.find("PORTC"), None);
+    }
+
+    #[test]
+    fn a_bus_context_tells_the_time_of_its_cycle() {
+        let (nets, clock, mut effects) = bench();
+        let cx = BusCx::new(5, &nets, &clock, &mut effects);
+        assert_eq!(cx.time(), Time::from_us(5));
+    }
+
+    #[test]
+    fn a_bus_context_tells_the_last_reset_and_who_accesses() {
+        let (nets, clock, mut effects) = bench();
+        let cx = BusCx::new(5, &nets, &clock, &mut effects);
+        assert_eq!(cx.last_reset(), None);
+        assert!(!cx.outside());
+        let cx = cx.with_last_reset(Some((Reset::Watchdog, 3))).from_outside();
+        assert_eq!(cx.last_reset(), Some((Reset::Watchdog, 3)));
+        assert!(cx.outside());
+    }
+
+    #[test]
+    fn a_deferred_access_cannot_come_from_outside_the_core() {
+        let (nets, clock, mut effects) = bench();
+        let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
+        assert!(!cx.deferred());
+        cx.defer().unwrap();
+        assert!(cx.deferred());
+        let mut outside = BusCx::new(5, &nets, &clock, &mut effects).from_outside();
+        assert!(outside.defer().is_err());
+        assert!(!outside.deferred());
+    }
+
+    #[test]
+    fn a_reset_asked_for_on_the_bus_is_taken_once() {
+        let (nets, clock, mut effects) = bench();
+        let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
+        cx.hold_in_reset(Reset::External);
+        assert_eq!(cx.take_reset(), Some(ResetRequest::Hold(Reset::External)));
+        assert_eq!(cx.take_reset(), None);
+        cx.release_reset();
+        assert_eq!(cx.take_reset(), Some(ResetRequest::Release));
+        cx.release_reset_from(0x7E00);
+        assert_eq!(cx.take_reset(), Some(ResetRequest::ReleaseFrom(0x7E00)));
+    }
+
+    #[test]
+    fn a_finding_reported_on_the_bus_is_passed_on() {
+        let (mut nets, clock, mut effects) = bench();
+        let net = nets.add("RX");
+        let finding = Finding::floating_input(net, Time::from_us(5), "a pin");
+        BusCx::new(5, &nets, &clock, &mut effects).report(finding);
+        assert_eq!(effects, [Effect::Finding(finding)]);
+    }
 }

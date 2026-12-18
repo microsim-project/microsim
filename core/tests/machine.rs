@@ -8,35 +8,48 @@ use microsim_core::chip::Standalone;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
+use std::pin::pin;
+
+use futures_util::future::{Either, select};
 use microsim_core::sim::{Builder, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
 
-/// Where the peripheral is on the bus.
+/// Where the peripherals are on the bus.
 const DEV: u32 = 0x4000_0000;
-/// Reads as [`VALUE_READ`].
-const VALUE: u32 = DEV;
-/// A read of it is answered [`SLOW_DELAY`] cycles later, as [`SLOW_READ`].
-const SLOW: u32 = DEV + 0x4;
-/// A read of it halts the core for [`HALT_CYCLES`] after the instruction.
-const HALT: u32 = DEV + 0x8;
+const DEV2: u32 = 0x4000_1000;
+const DMA: u32 = 0x4000_2000;
+
+/// A register of a [`Dev`] that reads as [`VALUE_READ`].
+const VALUE: u32 = 0x0;
+/// A register of a [`Dev`] whose read is answered [`SLOW_DELAY`] cycles
+/// later, as [`SLOW_READ`].
+const SLOW: u32 = 0x4;
+/// A register of a [`Dev`] whose read halts the core for [`HALT_CYCLES`]
+/// after the instruction.
+const HALT: u32 = 0x8;
+/// A register of a [`Dev`] that reads as [`OTHER_READ`].
+const OTHER: u32 = 0xC;
 
 const VALUE_READ: u32 = 0x1234;
+const OTHER_READ: u32 = 0x9ABC;
 const SLOW_READ: u32 = 0x5678;
 const SLOW_DELAY: u64 = 5;
 const HALT_CYCLES: u64 = 4;
 
 /// A peripheral that answers reads in the ways a core has to wait for, and
-/// requests interrupt 0 from a cycle on.
+/// requests interrupts from a cycle on.
 #[derive(Clone)]
 struct Dev {
-    /// The cycle from which it requests the interrupt.
-    irq_at: Option<u64>,
+    base: u32,
+    /// The cycle from which it requests interrupts, and their lines.
+    irq: Option<(u64, u64)>,
 }
 
 impl MemoryMapped for Dev {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        match addr {
+        match addr - self.base {
             VALUE => Ok(VALUE_READ),
+            OTHER => Ok(OTHER_READ),
             SLOW => {
                 cx.defer()?;
                 Ok(0)
@@ -45,22 +58,22 @@ impl MemoryMapped for Dev {
                 cx.halt_core(HALT_CYCLES);
                 Ok(0)
             }
-            _ => Err(PeripheralFault::NoModel { register: None, offset: addr - DEV }),
+            offset => Err(PeripheralFault::NoModel { register: None, offset }),
         }
     }
 
     fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        Err(PeripheralFault::NoModel { register: None, offset: addr - DEV })
+        Err(PeripheralFault::NoModel { register: None, offset: addr - self.base })
     }
 }
 
 impl Registers for Dev {
     fn interrupts(&self, cycle: u64) -> u64 {
-        u64::from(self.irq_at.is_some_and(|at| cycle >= at))
+        self.irq.filter(|&(at, _)| cycle >= at).map_or(0, |(_, lines)| lines)
     }
 }
 
-/// Answer slow reads, and be polled when the interrupt starts, so that the
+/// Answer slow reads, and be polled when the interrupts start, so that the
 /// chip looks at its requests then.
 async fn run(cx: Cx<Dev>) {
     let answer = async {
@@ -71,24 +84,79 @@ async fn run(cx: Cx<Dev>) {
         }
     };
     let irq = async {
-        if let Some(at) = cx.regs(|dev| dev.irq_at) {
+        if let Some((at, _)) = cx.regs(|dev| dev.irq) {
             cx.until(at).await;
         }
     };
     join(answer, irq).await;
 }
 
-/// A chip at 1 MHz, so that cycle n starts at n µs, running `ops`.
-fn chip(ops: &[Op], irq_at: Option<u64>) -> Standalone<Toy> {
+/// A peripheral that reads two registers of DEV at once over the bus, as a
+/// DMA does, at cycle 2, and keeps what it read in two registers.
+#[derive(Clone, Default)]
+struct Dma {
+    read: [u32; 2],
+    /// Whether it gives up the first read as soon as it asks for it.
+    gives_up: bool,
+}
+
+impl MemoryMapped for Dma {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(self.read[((addr - DMA) / 4) as usize])
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: None, offset: addr - DMA })
+    }
+}
+
+impl Registers for Dma {}
+
+async fn copy(cx: Cx<Dma>) {
+    cx.until(2).await;
+    let first = async {
+        let read = pin!(cx.bus_read(DEV + VALUE, Size::Word));
+        if !cx.regs(|dma| dma.gives_up) {
+            return read.await;
+        }
+        // The read asks first, then the wait for a cycle that has come
+        // wins.
+        match select(read, pin!(cx.until(2))).await {
+            Either::Left((read, _)) => read,
+            Either::Right(_) => Ok(0),
+        }
+    };
+    // The other read asks first, so that the first is given up after it.
+    let (other, value) = join(cx.bus_read(DEV + OTHER, Size::Word), first).await;
+    let read = [value, other].map(|read| read.expect("DEV has the register"));
+    cx.regs(|dma| dma.read = read);
+}
+
+/// A chip at 1 MHz, so that cycle n starts at n µs, running `ops`, with a
+/// DEV at each of `devs`: its address, and when it requests which
+/// interrupts.
+fn chip_with(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> Standalone<Toy> {
+    let devs = devs.to_vec();
     let peripherals = Box::new(move |_: &mut Builder| {
         let mut peripherals = Peripherals::new();
-        let dev = peripherals.push("DEV", Async::new(Dev { irq_at }, run));
         let mut map = AddressMap::new();
-        map.claim(DEV, DEV + 0xff, dev);
+        for (index, (base, irq)) in devs.into_iter().enumerate() {
+            let dev = peripherals.push(format!("DEV{index}"), Async::new(Dev { base, irq }, run));
+            map.claim(base, base + 0xff, dev);
+        }
+        if let Some(dma) = dma {
+            let dma = peripherals.push("DMA", Async::new(dma, copy));
+            map.claim(DMA, DMA + 0xff, dma);
+        }
         (peripherals, map)
     });
     let config = Config { hz: 1_000_000, ops: ops.to_vec(), peripherals };
     Standalone::new(config).expect("the chip builds")
+}
+
+/// A chip with one DEV, requesting interrupt 0 from `irq_at`.
+fn chip(ops: &[Op], irq_at: Option<u64>) -> Standalone<Toy> {
+    chip_with(ops, &[(DEV, irq_at.map(|at| (at, 1)))], None)
 }
 
 /// Run until the core has done everything and sleeps for good.
@@ -98,7 +166,7 @@ fn run_out(chip: &mut Standalone<Toy>) {
 
 #[test]
 fn a_read_reads_what_the_peripheral_answers() {
-    let mut chip = chip(&[Op::Run(2), Op::Read(VALUE)], None);
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + VALUE)], None);
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(2, Done::Read(VALUE_READ))]);
     assert_eq!(chip.cycles(), 3);
@@ -110,14 +178,14 @@ fn an_access_that_faults_stops_the_run() {
     let fault = chip.run_until(Time::from_ms(1)).expect_err("the read faults");
     assert_eq!(
         fault.to_string(),
-        "U1 (toy): DEV: offset 0x40, where it has no register, is not modelled yet"
+        "U1 (toy): DEV0: offset 0x40, where it has no register, is not modelled yet"
     );
 }
 
 /// A core asleep until a timer of its own wakes at that timer's cycle.
 #[test]
 fn a_core_wakes_at_its_own_next_event() {
-    let mut chip = chip(&[Op::Run(2), Op::Sleep(5), Op::Read(VALUE)], None);
+    let mut chip = chip(&[Op::Run(2), Op::Sleep(5), Op::Read(DEV + VALUE)], None);
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(7, Done::Woke), (7, Done::Read(VALUE_READ))]);
 }
@@ -144,7 +212,7 @@ fn an_interrupt_during_a_turn_of_an_idle_loop_ends_it() {
 /// the core carries on from there.
 #[test]
 fn an_answer_given_later_makes_the_instruction_longer() {
-    let mut chip = chip(&[Op::Run(2), Op::Read(SLOW), Op::Read(VALUE)], None);
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + SLOW), Op::Read(DEV + VALUE)], None);
     run_out(&mut chip);
     let answered = 2 + SLOW_DELAY;
     assert_eq!(
@@ -156,7 +224,36 @@ fn an_answer_given_later_makes_the_instruction_longer() {
 /// A halt that an access asks for starts once its instruction is over.
 #[test]
 fn a_halt_starts_once_the_instruction_is_over() {
-    let mut chip = chip(&[Op::Run(2), Op::Read(HALT), Op::Read(VALUE)], None);
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + HALT), Op::Read(DEV + VALUE)], None);
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(2, Done::Read(0)), (3 + HALT_CYCLES, Done::Read(VALUE_READ))]);
+}
+
+/// A line is requested if any peripheral requests it.
+#[test]
+fn the_interrupt_requests_of_peripherals_combine() {
+    let devs = [(DEV, Some((4, 0b01))), (DEV2, Some((4, 0b11)))];
+    let mut chip = chip_with(&[Op::Spin(3)], &devs, None);
+    run_out(&mut chip);
+    assert_eq!(chip.cpu.done, [(6, Done::Spun(0b11))]);
+}
+
+/// A peripheral reads over the bus, as a DMA does, two registers at once,
+/// and each read gets its own answer.
+#[test]
+fn a_peripheral_reads_the_bus_as_a_bus_master() {
+    let ops = [Op::Run(5), Op::Read(DMA), Op::Read(DMA + 4)];
+    let mut chip = chip_with(&ops, &[(DEV, None)], Some(Dma::default()));
+    run_out(&mut chip);
+    assert_eq!(chip.cpu.done, [(5, Done::Read(VALUE_READ)), (6, Done::Read(OTHER_READ))]);
+}
+
+/// A bus access that is given up takes back its own answer, and no other.
+#[test]
+fn a_bus_access_given_up_leaves_the_others() {
+    let ops = [Op::Run(5), Op::Read(DMA), Op::Read(DMA + 4)];
+    let dma = Dma { gives_up: true, ..Dma::default() };
+    let mut chip = chip_with(&ops, &[(DEV, None)], Some(dma));
+    run_out(&mut chip);
+    assert_eq!(chip.cpu.done, [(5, Done::Read(0)), (6, Done::Read(OTHER_READ))]);
 }
