@@ -177,7 +177,7 @@ impl Host {
     }
 
     /// Pass on what was read, or report how it is malformed.
-    fn checked<T>(&self, read: Result<T, Malformed>) -> Result<T, RequestError> {
+    pub(super) fn checked<T>(&self, read: Result<T, Malformed>) -> Result<T, RequestError> {
         read.map_err(|malformed| {
             self.report(malformed.0);
             RequestError::Malformed(malformed)

@@ -44,10 +44,12 @@ impl Descriptors {
     }
 }
 
-/// What the device saw: each request, when its SETUP ended, and its
-/// address and configuration after each request's status stage.
+/// What the device saw: when each reset started, each request and when
+/// its SETUP ended, and its address and configuration after each
+/// request's status stage.
 #[derive(Default)]
 pub(crate) struct Seen {
+    pub(crate) resets: Vec<Time>,
     pub(crate) requests: Vec<(Time, [u8; 8])>,
     pub(crate) addresses: Vec<(Time, u8)>,
     pub(crate) configuration: u8,
@@ -79,7 +81,8 @@ pub(crate) fn device(
             let (pid, endpoint) = match function.token().await {
                 Ok(token) => token,
                 Err(Reset) => {
-                    function.set_address(0);
+                    let now = cx.now();
+                    record.with(|seen| seen.resets.push(now));
                     continue;
                 }
             };

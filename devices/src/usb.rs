@@ -31,11 +31,13 @@ use microsim_logic::usb::{BIT_RATE, Pins};
 
 mod control;
 pub mod descriptor;
+mod enumerate;
 mod request;
 #[cfg(test)]
 mod tests;
 
 pub use control::{ControlError, Stage};
+pub use enumerate::Enumerated;
 pub use request::{Recipient, RequestError};
 
 /// TFRAME, the time from one start-of-frame packet to the next (section
