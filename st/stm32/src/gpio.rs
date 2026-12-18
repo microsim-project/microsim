@@ -17,11 +17,12 @@
 //! such as I²C's SDA, does both: the peripheral's signal drives the pin, and
 //! a second signal (see [`crate::input_signal`]) follows it, as the output
 //! buffer and the alternate function input of figure 19 do (section
-//! 8.3.11). A function that is not in
-//! the routes leaves only the pull. Either its peripheral has no model, or
-//! the model does not use the signal, so setting up the peripheral to use it
-//! is a fault anyway, or it is not a peripheral signal (the debug port on
-//! PA13 and PA14).
+//! 8.3.11). A signal at a level nobody knows drives the pin to one. So
+//! does a function that drives the pin but has no model, such as IR_OUT (see
+//! [`Direction::Unmodelled`]). Any other function that is not in the routes
+//! leaves only the pull. Either its peripheral has no model, or the model
+//! does not use the signal, so setting up the peripheral to use it is a
+//! fault anyway, or it is the debug port on PA13 and PA14.
 //!
 //! SYSCFG can put a GPIO on the pin of another (see [`crate::syscfg`]). The
 //! port then drives that pin from the GPIO and reads it into IDR, leaves the
@@ -94,6 +95,9 @@ struct PinRoute {
     af: u32,
     /// The signal that drives the pin, for an output.
     output: Option<NetId>,
+    /// The pin is driven to an unknown level, as what drives it has no
+    /// model (see [`Direction::Unmodelled`]).
+    unknown: bool,
     /// For an input, the port's driver on the signal that follows the pin.
     input: Option<DriverId>,
     /// What that driver was last asked to do.
@@ -208,23 +212,7 @@ fn parts(
         loose_nets[loose.gpio] = Some(loose.net);
     }
     let remaps = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
-    let prefix = format!("P{letter}");
-    let routes = routes
-        .iter()
-        .filter_map(|route| {
-            let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
-            assert!(pin < 16 && route.af < 16, "bad route {route:?}");
-            let (output, input) = match route.direction {
-                Direction::Out => (Some(cx.signal(&route.signal)), None),
-                Direction::In => (None, Some(cx.signal(&route.signal))),
-                Direction::Both => {
-                    (Some(cx.signal(&route.signal)), Some(cx.signal(&input_signal(&route.signal))))
-                }
-            };
-            let input = input.map(|signal| cx.sim.add_driver(signal));
-            Some(PinRoute { pin, af: u32::from(route.af), output, input, driven: Drive::HighZ })
-        })
-        .collect();
+    let routes = pin_routes(routes, letter, cx);
     let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2] };
     let pad_gpio = std::array::from_fn(Some);
     let driven = [Drive::HighZ; 16];
@@ -259,6 +247,31 @@ fn parts(
         reserved,
     };
     (regs, pins)
+}
+
+/// The routes of the port with letter `letter`, with their signals' nets
+/// and the port's drivers on the input signals.
+fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute> {
+    let prefix = format!("P{letter}");
+    routes
+        .iter()
+        .filter_map(|route| {
+            let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
+            assert!(pin < 16 && route.af < 16, "bad route {route:?}");
+            let (output, input) = match route.direction {
+                Direction::Out => (Some(cx.signal(&route.signal)), None),
+                Direction::In => (None, Some(cx.signal(&route.signal))),
+                Direction::Both => {
+                    (Some(cx.signal(&route.signal)), Some(cx.signal(&input_signal(&route.signal))))
+                }
+                Direction::Unmodelled => (None, None),
+            };
+            let input = input.map(|signal| cx.sim.add_driver(signal));
+            let unknown = route.direction == Direction::Unmodelled;
+            let af = u32::from(route.af);
+            Some(PinRoute { pin, af, output, unknown, input, driven: Drive::HighZ })
+        })
+        .collect()
 }
 
 /// Put `remap`'s GPIO on the pin of the GPIO it remaps, or both back on
@@ -374,9 +387,11 @@ impl Pins {
             OUTPUT if !high => Drive::Low,
             ANALOG => Drive::HighZ,
             ALTERNATE => match self.route(pin, setup) {
+                Some(PinRoute { unknown: true, .. }) => Drive::Unknown,
                 Some(PinRoute { output: Some(signal), .. }) => match nets.level(*signal) {
                     Level::High if !open_drain => Drive::High,
                     Level::Low => Drive::Low,
+                    Level::Unknown => Drive::Unknown,
                     // Released, open-drain high, or nothing to pass on.
                     _ => pull,
                 },
@@ -633,7 +648,7 @@ mod tests {
 
     const BASE: u32 = 0x5000_0000;
 
-    /// Three made-up routes on port B, all on AF5, and one on port A.
+    /// Four made-up routes on port B, all on AF5, and one on port A.
     fn routes() -> Vec<Route> {
         let route = |pin: &str, signal: &str, direction| Route {
             pin: pin.into(),
@@ -645,6 +660,7 @@ mod tests {
             route("PB1", "TEST_OUT", Direction::Out),
             route("PB2", "TEST_IN", Direction::In),
             route("PB3", "TEST_BUS", Direction::Both),
+            route("PB4", "TEST_UNMODELLED", Direction::Unmodelled),
             route("PA1", "OTHER_PORT", Direction::Out),
         ]
     }
@@ -908,7 +924,8 @@ mod tests {
 
     /// An output signal drives its pin in alternate-function mode, push-pull or
     /// open-drain, and the pull takes over while it is undriven or another
-    /// function is selected.
+    /// function is selected. A signal at a level nobody knows drives the pin
+    /// to one.
     ///
     /// RM0490 rev 6 section 8.3.11: the output buffer "is driven by the signals
     /// coming from the peripheral", and the pulls follow PUPDR.
@@ -930,6 +947,8 @@ mod tests {
         assert_eq!(b.level(1), Level::High);
         set(&mut b, Drive::HighZ);
         assert_eq!(b.driven(1), Drive::PullUp, "released: the pull");
+        set(&mut b, Drive::Unknown);
+        assert_eq!(b.driven(1), Drive::Unknown);
         set(&mut b, Drive::High);
         b.write(reg::OTYPER, Size::Word, 1 << 1).unwrap();
         assert_eq!(b.driven(1), Drive::PullUp, "open-drain high: the pull");
@@ -937,6 +956,23 @@ mod tests {
         assert_eq!(b.driven(1), Drive::Low);
         b.alternate(1, 4);
         assert_eq!(b.driven(1), Drive::PullUp, "another function: only the pull");
+    }
+
+    /// A function that drives the pin but has no model, such as IR_OUT, drives
+    /// it to a level nobody knows while it is selected, and leaves the pull
+    /// otherwise.
+    ///
+    /// RM0490 rev 6 section 8.3.2: the multiplexer selects "one of up to 16
+    /// alternate functions at a time".
+    #[test]
+    fn a_function_without_a_model_drives_its_pin_to_an_unknown_level() {
+        let mut b = bench('B');
+        b.write(reg::PUPDR, Size::Word, 2 << 8).unwrap(); // PB4 pulled down
+        b.alternate(4, 5);
+        assert_eq!(b.driven(4), Drive::Unknown);
+        assert_eq!(b.level(4), Level::Unknown);
+        b.alternate(4, 6);
+        assert_eq!(b.driven(4), Drive::PullDown, "another function: only the pull");
     }
 
     /// An input signal follows its pin while the pin is in alternate-function
@@ -1058,7 +1094,7 @@ mod tests {
     #[test]
     fn a_port_only_takes_its_own_routes() {
         let b = bench('B');
-        assert_eq!(b.routes, 3);
+        assert_eq!(b.routes, 4);
     }
 
     /// A port whose clock is off in RCC_IOPENR refuses accesses.

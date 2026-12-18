@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use microsim_chipdesc::{Chip, Reset};
-use microsim_stm32::Family;
 use microsim_stm32::stm32c031::device;
+use microsim_stm32::{Direction, Family};
 
 /// The C031's description, as the crate's files give it.
 fn description() -> Chip {
@@ -225,6 +225,7 @@ fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
         .routes
         .iter()
+        .filter(|route| route.direction != Direction::Unmodelled)
         .map(|route| format!("{} AF{} {} {:?}", route.pin, route.af, route.signal, route.direction))
         .collect();
     routes.sort();
@@ -357,6 +358,53 @@ fn the_chip_routes_the_signals_that_models_use() {
     ];
     expected.sort();
     assert_eq!(routes, expected);
+}
+
+/// The pads route the outputs of no peripheral that have no model, as such:
+/// IR_OUT, OSC32_EN and EVENTOUT, which DS13867 rev 4 tables 13 to 20 give
+/// these pads. The debug port's SWDIO and SWCLK are not routed.
+#[test]
+fn the_chip_routes_the_outputs_without_a_model() {
+    let chip = device();
+    let routes = |signal: &str| -> Vec<_> {
+        let routes = chip.routes.iter().filter(|route| route.signal == signal);
+        let routes = routes.inspect(|route| assert_eq!(route.direction, Direction::Unmodelled));
+        routes.map(|route| format!("{} AF{}", route.pin, route.af)).collect()
+    };
+    assert_eq!(routes("IR_OUT"), ["PA13 AF1", "PB9 AF0", "PC14 AF8"]);
+    assert_eq!(routes("OSC32_EN"), ["PC15 AF0"]);
+    let mut eventout = routes("EVENTOUT");
+    eventout.sort();
+    let mut expected = [
+        "PA1 AF7",
+        "PA3 AF7",
+        "PA4 AF7",
+        "PA5 AF7",
+        "PA8 AF7",
+        "PA9 AF7",
+        "PA10 AF7",
+        "PA13 AF7",
+        "PA14 AF7",
+        "PA15 AF7",
+        "PB1 AF7",
+        "PB2 AF7",
+        "PB3 AF7",
+        "PB4 AF7",
+        "PB7 AF7",
+        "PB8 AF7",
+        "PB9 AF7",
+        "PB12 AF7",
+        "PB13 AF7",
+        "PB14 AF7",
+        "PB15 AF7",
+        "PC14 AF15",
+        "PD0 AF0",
+        "PD1 AF0",
+    ];
+    expected.sort_unstable();
+    assert_eq!(eventout, expected);
+    assert_eq!(routes("SWDIO"), [] as [String; 0]);
+    assert_eq!(routes("SWCLK"), [] as [String; 0]);
 }
 
 /// DS13867 rev 4 tables 13 to 20 give 45 pads: PA0 to PA15, PB0 to PB15, PC6,

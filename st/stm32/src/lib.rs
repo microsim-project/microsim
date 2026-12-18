@@ -187,7 +187,18 @@ pub enum Direction {
     /// peripheral drives its signal, and reads the pin back through a
     /// signal of its own, named by [`input_signal`].
     Both,
+    /// From something on the chip without a model, such as the IRTIM's
+    /// IR_OUT, to the pin: the port drives the pin to a level nobody knows.
+    Unmodelled,
 }
+
+/// The signals of no peripheral with registers that drive a pin, but have
+/// no model: the core's EVENTOUT, the IRTIM's IR_OUT and the LSE's
+/// OSC32_EN. A pin that selects one is driven to an unknown level, so that
+/// what reads it learns as much, rather than a fault: firmware that sets
+/// MODER before AFRL/AFRH selects such a function on its way to another,
+/// as AF0 is IR_OUT on PB9, OSC32_EN on PC15 and EVENTOUT on PD0.
+const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "OSC32_EN"];
 
 /// The name of the signal through which a peripheral reads back a pin it
 /// drives through `signal`, a signal that goes [`Direction::Both`] ways.
@@ -442,6 +453,14 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
     let mut routes = Vec::new();
     for pad in &chip.pads {
         for function in &pad.functions {
+            if let (Some(af), None) = (function.af, &function.peripheral)
+                && UNMODELLED_OUTPUTS.contains(&function.signal.as_str())
+            {
+                let signal = function.signal.clone();
+                let direction = Direction::Unmodelled;
+                routes.push(Route { pin: pad.name.clone(), af, signal, direction });
+                continue;
+            }
             let (Some(af), Some(name)) = (function.af, &function.peripheral) else { continue };
             let peripheral = chip.peripherals.iter().find(|peripheral| &peripheral.name == name);
             let model = peripheral.and_then(|peripheral| model(family, &peripheral.kind));
@@ -461,6 +480,7 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
                     Direction::In => "an input",
                     Direction::Out => "an output",
                     Direction::Both => "both ways",
+                    Direction::Unmodelled => "an output without a model",
                 };
                 return error(format!(
                     "{name}.{} is {} in the description and {} in its model",
@@ -1167,16 +1187,20 @@ TSSOP20 = { pins = {} }
         assert!(chip.is_ok(), "{chip:?}");
     }
 
+    /// Only the signals that models use are routed, and the outputs of no
+    /// peripheral that have no model.
     #[test]
     fn only_the_signals_that_models_use_are_routed() {
         let chip = sample(unchanged).unwrap();
-        let route = Route {
+        let route = |af, signal: &str, direction| Route {
             pin: "PA2".into(),
-            af: 1,
-            signal: "USART1_TX".into(),
-            direction: Direction::Out,
+            af,
+            signal: signal.into(),
+            direction,
         };
-        assert_eq!(chip.routes, [route]);
+        let routes =
+            [route(1, "USART1_TX", Direction::Out), route(7, "EVENTOUT", Direction::Unmodelled)];
+        assert_eq!(chip.routes, routes);
     }
 
     /// A signal that the description gives both ways is routed the way its

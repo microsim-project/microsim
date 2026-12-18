@@ -19,8 +19,9 @@
 //! The Fm+ bits, I2Cx_FMP and I2C_Py_FMP, raise the drive of an I2C pin to
 //! 20 mA (section 9.1.1). The nets have levels, not currents, so the model
 //! keeps the bits and they change nothing. IR_MOD and IR_POL choose the
-//! envelope and polarity of IRTIM's IR_OUT, which is not modelled: they are
-//! kept, and matter only to IR_OUT. LOCKUP_LOCK connects the core's LOCKUP
+//! envelope and polarity of IRTIM's IR_OUT, which is not modelled and drives
+//! a pin that selects it to an unknown level (see [`crate::Direction`]): they
+//! are kept, and matter only to IR_OUT. LOCKUP_LOCK connects the core's LOCKUP
 //! to the timers' break inputs (section 9.1.2). A lockup ends the run with a
 //! fault in the model, so the break never comes into play, and the bit is
 //! kept. Software sets it and only a reset clears it.
