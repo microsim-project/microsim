@@ -1,0 +1,213 @@
+//! Devices: what acts on its own in a simulation, polled or, as a CPU,
+//! running on a timeline of its own.
+
+use std::any::Any;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::task::{Wake, Waker};
+
+use super::net::{Drive, DriverId, NetId, Nets};
+use super::{ComponentFault, ComponentId, EventId, Finding, Time, Woken};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceId(pub(super) u32);
+
+/// A typed reference to a device in the simulation.
+pub struct Id<T> {
+    pub(super) device: DeviceId,
+    pub(super) marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Id<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Id<T> {}
+
+impl<T> Id<T> {
+    pub fn device(self) -> DeviceId {
+        self.device
+    }
+}
+
+/// A change to shared state that a task or device asks the simulation to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Drive {
+        driver: DriverId,
+        drive: Drive,
+        time: Time,
+    },
+    /// Something probably wrong was noticed. See [`crate::finding`]. The
+    /// simulation names the component of whoever asked.
+    Finding(Finding<()>),
+}
+
+/// What a device may look at when it is polled, and where it puts what it
+/// wants.
+pub struct DeviceCx<'a> {
+    /// The instant being processed.
+    pub time: Time,
+    pub nets: &'a Nets,
+    pub effects: &'a mut Vec<Effect>,
+    pub(super) wake: Option<Time>,
+    pub(super) watch: &'a mut Vec<NetId>,
+    pub(super) waker: &'a Waker,
+}
+
+impl DeviceCx<'_> {
+    /// The device's waker: waking it has the simulation poll the device at
+    /// the instant it is processing, the next time it looks for work. For a
+    /// device that runs futures of its own, as a chip does for its
+    /// peripherals. It may be kept, and used from anywhere.
+    pub fn waker(&self) -> &Waker {
+        self.waker
+    }
+
+    /// Change a driver at this instant.
+    pub fn drive(&mut self, driver: DriverId, drive: Drive) {
+        self.effects.push(Effect::Drive { driver, drive, time: self.time });
+    }
+
+    /// Report something probably wrong. The simulation names the
+    /// component the device was built in.
+    pub fn report(&mut self, finding: Finding<()>) {
+        self.effects.push(Effect::Finding(finding));
+    }
+
+    /// Ask to be polled again at `time`. Each poll starts afresh: without
+    /// this, the device is next polled when a net it watches changes.
+    pub fn wake_at(&mut self, time: Time) {
+        self.wake = Some(self.wake.map_or(time, |earlier| earlier.min(time)));
+    }
+
+    /// Ask to be polled whenever `net` changes, from now on.
+    pub fn watch(&mut self, net: NetId) {
+        self.watch.push(net);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Running,
+    /// Nothing to execute until an event arrives: asleep, in a loop that
+    /// jumps to itself, or in an instruction that waits for a peripheral
+    /// to answer. Poll the device at `wake`, if it is given, or when a net
+    /// it watches changes.
+    Blocked {
+        wake: Option<Time>,
+    },
+    /// The instruction being executed waits for an access to a peripheral,
+    /// due at this time. Once everything up to then has happened,
+    /// [`Cpu::resume`] performs it and carries on.
+    Waiting(Time),
+}
+
+/// Something in the simulation that acts on its own: a chip, or a model of
+/// something on the board.
+///
+/// A device is `Send`, so that a chip, and the state it was in, can move
+/// to another thread: to run simulations side by side, or to start many
+/// from one snapshot.
+pub trait Device: Any + Send {
+    /// Something the device waits for may have happened: the time it asked
+    /// for has come, or a net it watches has changed. Being polled without
+    /// either is harmless.
+    fn poll(&mut self, cx: &mut DeviceCx);
+}
+
+/// An active device, such as a CPU: it runs on a timeline of its own,
+/// which the simulation keeps in step with everything else. Added with
+/// [`Builder::add_cpu`](super::Builder::add_cpu).
+pub trait Cpu: Device {
+    /// Where it is on the timeline.
+    fn local_time(&self) -> Time;
+
+    /// Execute one step: an instruction or an interrupt entry.
+    fn step(&mut self) -> Result<Activity, ComponentFault>;
+
+    /// Execute until `limit`, or until blocked, or until it waits for
+    /// something outside it.
+    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault>;
+
+    /// Perform the access it waits for, at `cx.time`, and carry on with the
+    /// instruction that waits for it. Like a poll, it puts what it changes
+    /// into `cx`. Called only after it reported [`Activity::Waiting`].
+    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault>;
+
+    /// Let time pass while blocked, to at least `until`. Called before it
+    /// executes again after it reported being blocked.
+    fn idle_until(&mut self, until: Time);
+}
+
+/// A device as the simulation holds it, which says whether it is a CPU.
+pub(super) enum Held {
+    Passive(Box<dyn Device>),
+    Cpu(Box<dyn Cpu>),
+}
+
+impl Held {
+    pub(super) fn device(&self) -> &dyn Device {
+        match self {
+            Held::Passive(device) => &**device,
+            Held::Cpu(cpu) => &**cpu,
+        }
+    }
+
+    pub(super) fn device_mut(&mut self) -> &mut dyn Device {
+        match self {
+            Held::Passive(device) => &mut **device,
+            Held::Cpu(cpu) => &mut **cpu,
+        }
+    }
+
+    pub(super) fn cpu(&self) -> Option<&dyn Cpu> {
+        match self {
+            Held::Passive(_) => None,
+            Held::Cpu(cpu) => Some(&**cpu),
+        }
+    }
+
+    pub(super) fn cpu_mut(&mut self) -> Option<&mut dyn Cpu> {
+        match self {
+            Held::Passive(_) => None,
+            Held::Cpu(cpu) => Some(&mut **cpu),
+        }
+    }
+}
+
+/// What the simulation keeps of one device.
+pub(super) struct DeviceSlot {
+    /// `None` while the device is being built.
+    pub(super) device: Option<Held>,
+    /// The time it asked to be polled at and the event that will do it.
+    pub(super) wake: Option<(Time, EventId)>,
+    /// What it is polled with.
+    pub(super) waker: Waker,
+    /// The component it was built in, which its findings name.
+    pub(super) component: ComponentId,
+    /// Whether it is a CPU that reported being blocked during the current
+    /// run. It stays blocked until it is polled: only then can it have
+    /// something new to do.
+    pub(super) blocked: bool,
+    /// Whether it is a CPU whose instruction waits for an access. A run
+    /// does not end while one does.
+    pub(super) waiting: bool,
+}
+
+/// A device's waker. See [`DeviceCx::waker`].
+pub(super) struct DeviceWaker {
+    pub(super) device: DeviceId,
+    pub(super) woken: Arc<Woken<DeviceId>>,
+}
+
+impl Wake for DeviceWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.add(self.device);
+    }
+}

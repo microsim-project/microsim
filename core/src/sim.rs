@@ -45,11 +45,12 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::future::Future;
 use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Wake, Waker};
+use std::task::Waker;
 
+mod builder;
+mod device;
 mod loan;
 pub mod net;
 mod quantity;
@@ -58,8 +59,11 @@ mod scheduler;
 pub mod task;
 mod time;
 
+use device::{DeviceSlot, DeviceWaker, Held};
 use run::Batch;
 
+pub use builder::Builder;
+pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
 pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
 pub use scheduler::{EventId, Scheduler};
@@ -70,138 +74,6 @@ use self::net::{Contention, Drive, DriverId, NetId, Nets};
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DeviceId(u32);
-
-/// A typed reference to a device in the simulation.
-pub struct Id<T> {
-    device: DeviceId,
-    marker: PhantomData<fn() -> T>,
-}
-
-impl<T> Clone for Id<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl<T> Copy for Id<T> {}
-
-impl<T> Id<T> {
-    pub fn device(self) -> DeviceId {
-        self.device
-    }
-}
-
-/// A change to shared state that a task or device asks the root to make.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    Drive {
-        driver: DriverId,
-        drive: Drive,
-        time: Time,
-    },
-    /// Something probably wrong was noticed. See [`crate::finding`]. The
-    /// simulation names the component of whoever asked.
-    Finding(Finding<()>),
-}
-
-/// What a device may look at when it is polled, and where it puts what it
-/// wants.
-pub struct DeviceCx<'a> {
-    /// The instant being processed.
-    pub time: Time,
-    pub nets: &'a Nets,
-    pub effects: &'a mut Vec<Effect>,
-    wake: Option<Time>,
-    watch: &'a mut Vec<NetId>,
-    waker: &'a Waker,
-}
-
-impl DeviceCx<'_> {
-    /// The device's waker: waking it has the simulation poll the device at
-    /// the instant it is processing, the next time it looks for work. For a
-    /// device that runs futures of its own, as a chip does for its
-    /// peripherals. It may be kept, and used from anywhere.
-    pub fn waker(&self) -> &Waker {
-        self.waker
-    }
-
-    /// Change a driver at this instant.
-    pub fn drive(&mut self, driver: DriverId, drive: Drive) {
-        self.effects.push(Effect::Drive { driver, drive, time: self.time });
-    }
-
-    /// Report something probably wrong. The simulation names the
-    /// component the device was built in.
-    pub fn report(&mut self, finding: Finding<()>) {
-        self.effects.push(Effect::Finding(finding));
-    }
-
-    /// Ask to be polled again at `time`. Each poll starts afresh: without
-    /// this, the device is next polled when a net it watches changes.
-    pub fn wake_at(&mut self, time: Time) {
-        self.wake = Some(self.wake.map_or(time, |earlier| earlier.min(time)));
-    }
-
-    /// Ask to be polled whenever `net` changes, from now on.
-    pub fn watch(&mut self, net: NetId) {
-        self.watch.push(net);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Activity {
-    Running,
-    /// Nothing to execute until an event arrives: asleep, in a loop that
-    /// jumps to itself, or in an instruction that waits for a peripheral
-    /// to answer. Poll the device at `wake`, if it is given, or when a net
-    /// it watches changes.
-    Blocked {
-        wake: Option<Time>,
-    },
-    /// The instruction being executed waits for an access to a peripheral,
-    /// due at this time. Once everything up to then has happened,
-    /// [`Cpu::resume`] performs it and carries on.
-    Waiting(Time),
-}
-
-/// Something in the simulation that acts on its own: a chip, or a model of
-/// something on the board.
-///
-/// A device is `Send`, so that a chip, and the state it was in, can move
-/// to another thread: to run simulations side by side, or to start many
-/// from one snapshot.
-pub trait Device: Any + Send {
-    /// Something the device waits for may have happened: the time it asked
-    /// for has come, or a net it watches has changed. Being polled without
-    /// either is harmless.
-    fn poll(&mut self, cx: &mut DeviceCx);
-}
-
-/// An active device, such as a CPU: it runs on a timeline of its own,
-/// which the simulation keeps in step with everything else. Added with
-/// [`Builder::add_cpu`].
-pub trait Cpu: Device {
-    /// Where it is on the timeline.
-    fn local_time(&self) -> Time;
-
-    /// Execute one step: an instruction or an interrupt entry.
-    fn step(&mut self) -> Result<Activity, ComponentFault>;
-
-    /// Execute until `limit`, or until blocked, or until it waits for
-    /// something outside it.
-    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault>;
-
-    /// Perform the access it waits for, at `cx.time`, and carry on with the
-    /// instruction that waits for it. Like a poll, it puts what it changes
-    /// into `cx`. Called only after it reported [`Activity::Waiting`].
-    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault>;
-
-    /// Let time pass while blocked, to at least `until`. Called before it
-    /// executes again after it reported being blocked.
-    fn idle_until(&mut self, until: Time);
-}
 
 /// Why a run returned without a fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,61 +98,6 @@ enum Event {
     },
 }
 
-/// A device as the simulation holds it, which says whether it is a CPU.
-enum Held {
-    Passive(Box<dyn Device>),
-    Cpu(Box<dyn Cpu>),
-}
-
-impl Held {
-    fn device(&self) -> &dyn Device {
-        match self {
-            Held::Passive(device) => &**device,
-            Held::Cpu(cpu) => &**cpu,
-        }
-    }
-
-    fn device_mut(&mut self) -> &mut dyn Device {
-        match self {
-            Held::Passive(device) => &mut **device,
-            Held::Cpu(cpu) => &mut **cpu,
-        }
-    }
-
-    fn cpu(&self) -> Option<&dyn Cpu> {
-        match self {
-            Held::Passive(_) => None,
-            Held::Cpu(cpu) => Some(&**cpu),
-        }
-    }
-
-    fn cpu_mut(&mut self) -> Option<&mut dyn Cpu> {
-        match self {
-            Held::Passive(_) => None,
-            Held::Cpu(cpu) => Some(&mut **cpu),
-        }
-    }
-}
-
-/// What the simulation keeps of one device.
-struct DeviceSlot {
-    /// `None` while the device is being built.
-    device: Option<Held>,
-    /// The time it asked to be polled at and the event that will do it.
-    wake: Option<(Time, EventId)>,
-    /// What it is polled with.
-    waker: Waker,
-    /// The component it was built in, which its findings name.
-    component: ComponentId,
-    /// Whether it is a CPU that reported being blocked during the current
-    /// run. It stays blocked until it is polled: only then can it have
-    /// something new to do.
-    blocked: bool,
-    /// Whether it is a CPU whose instruction waits for an access. A run
-    /// does not end while one does.
-    waiting: bool,
-}
-
 type TaskFuture = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
 
 struct TaskSlot {
@@ -292,22 +109,6 @@ struct TaskSlot {
     waker: Waker,
     /// The component it was built in.
     component: ComponentId,
-}
-
-/// A device's waker. See [`DeviceCx::waker`].
-struct DeviceWaker {
-    device: DeviceId,
-    woken: Arc<Woken<DeviceId>>,
-}
-
-impl Wake for DeviceWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.woken.add(self.device);
-    }
 }
 
 pub struct Sim {
@@ -350,90 +151,6 @@ pub struct Sim {
     disallowed: Option<Finding>,
     /// Each component, by its id.
     components: Vec<Component>,
-}
-
-/// Builds the model of one component in a [`Sim`]: its devices, tasks and
-/// outputs.
-///
-/// Everything it makes belongs to the component, and the findings of
-/// everything it makes name it. Made with [`Sim::build`]. What does not
-/// build, such as adding a net or reading the time, goes through to the
-/// [`Sim`].
-pub struct Builder<'a> {
-    sim: &'a mut Sim,
-    component: ComponentId,
-}
-
-impl Builder<'_> {
-    /// The component it builds.
-    pub fn component(&self) -> ComponentId {
-        self.component
-    }
-
-    /// Add a device. It is polled for the first time at the current
-    /// instant, the next time the simulation runs.
-    pub fn add<T: Device>(&mut self, device: T) -> Id<T> {
-        self.add_with(|_, _| device)
-    }
-
-    /// Add a device that needs the builder, or its own id, to be built.
-    pub fn add_with<T: Device>(
-        &mut self,
-        build: impl FnOnce(&mut Builder, DeviceId) -> T,
-    ) -> Id<T> {
-        let component = self.component;
-        let build = |sim: &mut Sim, id| build(&mut Builder { sim, component }, id);
-        self.sim.add_device(component, build, |device| Held::Passive(Box::new(device)))
-    }
-
-    /// Add a CPU: a device that runs on a timeline of its own. It is polled
-    /// as any device is, and runs when the simulation does.
-    pub fn add_cpu<T: Cpu>(&mut self, cpu: T) -> Id<T> {
-        self.sim.add_device(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
-    }
-
-    /// Add a driver of `net`.
-    pub fn add_driver(&mut self, net: NetId) -> DriverId {
-        self.sim.nets.add_driver(net, self.component)
-    }
-
-    /// Mark a driver as a push-pull output, named `by`: while it drives its
-    /// net, another driver that drives the net too is a
-    /// [`Contention`](FindingKind::Contention) finding. See
-    /// [`Nets::push_pull`](net::Nets::push_pull).
-    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
-        self.sim.nets.push_pull(driver, by);
-    }
-
-    /// Start a task. It first runs at the current instant, the next time
-    /// the simulation runs.
-    pub fn spawn<T, F>(&mut self, task: impl FnOnce(TaskCx) -> F) -> Task<T>
-    where
-        T: Send + 'static,
-        F: Future<Output = T> + Send + 'static,
-    {
-        self.sim.spawn_in(self.component, task)
-    }
-
-    /// A handle to the simulation for code that runs inside tasks. Its
-    /// findings and faults name the component.
-    pub fn cx(&self) -> TaskCx {
-        TaskCx { sim: self.sim.scope.sim, component: self.component }
-    }
-}
-
-impl Deref for Builder<'_> {
-    type Target = Sim;
-
-    fn deref(&self) -> &Sim {
-        self.sim
-    }
-}
-
-impl DerefMut for Builder<'_> {
-    fn deref_mut(&mut self) -> &mut Sim {
-        self.sim
-    }
 }
 
 impl Default for Sim {
