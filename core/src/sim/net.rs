@@ -4,7 +4,15 @@
 //! net. The net resolves its drivers into one level and remembers every
 //! change with its timestamp, which is what waveform output is made from.
 //!
-//! Version 1 is digital: a level and a drive strength, no voltages.
+//! A net resolves to a level: low, high, or one of the three that are
+//! neither.
+//!
+//! Nets have voltages too, each between two nets: see [`Nets::voltage`].
+//! A driver that drives high connects its net to the VCC net of its
+//! [`Supply`], and one that drives low to the GND net. A [source](SourceId)
+//! holds a voltage between two nets, as a battery does. No net is 0 V by
+//! itself, so two circuits that nothing connects have no voltage against
+//! each other.
 //!
 //! Two levels stand for what is not a plain 0 or 1, and they are not the
 //! same. A floating net is one that nothing drives: on hardware it picks up
@@ -14,9 +22,38 @@
 //! and X.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use super::Time;
 use crate::finding::ComponentId;
+
+mod voltage;
+
+use voltage::Potentials;
+
+/// The two nets that a driver connects its net to: VCC when it drives
+/// high or pulls up, GND when it drives low or pulls down.
+///
+/// Every simulation has a default supply, [`Nets::default_supply`], for
+/// drivers that are given none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Supply {
+    pub vcc: NetId,
+    pub gnd: NetId,
+}
+
+/// A source: it holds a voltage between two nets, as a battery does.
+///
+/// See [`Nets::add_source`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceId(u32);
+
+struct Source {
+    positive: NetId,
+    negative: NetId,
+    /// How far `positive` is above `negative`.
+    volts: f64,
+}
 
 /// A push-pull driver that forced its net while another driver forced it
 /// too: see [`Nets::push_pull`].
@@ -106,6 +143,8 @@ struct Driver {
     drive: Drive,
     /// The component it belongs to.
     component: ComponentId,
+    /// The nets it connects its net to.
+    supply: Supply,
     /// What names it if it is a push-pull output: one that must be the
     /// only driver forcing the net while it forces it.
     push_pull: Option<&'static str>,
@@ -194,9 +233,12 @@ fn resolve(counts: &Counts) -> Level {
 }
 
 /// All nets of one simulation.
-#[derive(Default)]
 pub struct Nets {
     nets: Vec<Net>,
+    sources: Vec<Source>,
+    /// The voltages that the sources and drivers give, worked out when
+    /// first asked for after one of them changed.
+    potentials: OnceLock<Potentials>,
     /// For each driver: its net, and its index among that net's drivers.
     drivers: Vec<(NetId, usize)>,
     /// Watched nets that changed and have not been collected yet.
@@ -214,9 +256,65 @@ pub struct Nets {
     contentions: VecDeque<Contention>,
 }
 
+impl Default for Nets {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Nets {
+    /// The nets of a new simulation: those of its default supply, see
+    /// [`Nets::default_supply`].
     pub fn new() -> Self {
-        Self::default()
+        let mut nets = Nets {
+            nets: Vec::new(),
+            sources: Vec::new(),
+            potentials: OnceLock::new(),
+            drivers: Vec::new(),
+            changed: VecDeque::new(),
+            touched: Vec::new(),
+            unsettled: Vec::new(),
+            shorts: VecDeque::new(),
+            contentions: VecDeque::new(),
+        };
+        let supply = Supply { vcc: nets.add("default VCC"), gnd: nets.add("default GND") };
+        debug_assert_eq!(supply, nets.default_supply());
+        nets
+    }
+
+    /// The supply of every driver that is given none: the first two nets
+    /// of a simulation, named "default VCC" and "default GND".
+    ///
+    /// Nothing says how far its VCC is above its GND until a source is
+    /// added between them, with [`Nets::add_source`].
+    pub fn default_supply(&self) -> Supply {
+        Supply { vcc: NetId(0), gnd: NetId(1) }
+    }
+
+    /// Add a source that holds `positive` at `volts` above `negative`.
+    pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
+        self.sources.push(Source { positive, negative, volts });
+        self.potentials.take();
+        SourceId(self.sources.len() as u32 - 1)
+    }
+
+    /// Change the voltage that a source holds, from now on.
+    pub fn set_source(&mut self, source: SourceId, volts: f64) {
+        self.sources[source.0 as usize].volts = volts;
+        self.potentials.take();
+    }
+
+    /// The voltage of `net` above `against` now, in volts, if there is one
+    /// that is known.
+    ///
+    /// There is none between two nets that no chain of sources and drivers
+    /// connects. A net that nothing drives is connected to nothing, and
+    /// neither is one that only opposing pulls drive, or one with a driver
+    /// driving [`Drive::Unknown`]. There is none either among nets whose
+    /// sources and drivers disagree, such as a net driven high from one
+    /// supply and low from another that a source holds apart: a short.
+    pub fn voltage(&self, net: NetId, against: NetId) -> Option<f64> {
+        self.potentials.get_or_init(|| Potentials::of(self)).between(net, against)
     }
 
     /// Add a net. It floats until something drives it.
@@ -238,11 +336,22 @@ impl Nets {
         id
     }
 
-    /// Attach a new driver to a net, for `component`. It starts out not
-    /// driving.
+    /// Attach a new driver to a net, for `component`, on the default
+    /// supply. It starts out not driving.
     pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
+        self.add_driver_on(net, component, self.default_supply())
+    }
+
+    /// Attach a new driver to a net, for `component`, that connects the net
+    /// to the nets of `supply`. It starts out not driving.
+    pub fn add_driver_on(
+        &mut self,
+        net: NetId,
+        component: ComponentId,
+        supply: Supply,
+    ) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
-        state.drivers.push(Driver { drive: Drive::HighZ, component, push_pull: None });
+        state.drivers.push(Driver { drive: Drive::HighZ, component, supply, push_pull: None });
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
@@ -321,7 +430,11 @@ impl Nets {
         if !std::mem::replace(&mut net.touched, true) {
             self.touched.push((net_id, last_level, time));
         }
-        net.counts.remove(std::mem::replace(&mut net.drivers[index].drive, drive));
+        let before = std::mem::replace(&mut net.drivers[index].drive, drive);
+        if before != drive {
+            self.potentials.take();
+        }
+        net.counts.remove(before);
         net.counts.add(drive);
         let level = resolve(&net.counts);
         if level == last_level {

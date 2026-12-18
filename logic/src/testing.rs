@@ -336,7 +336,10 @@ pub fn package_nets(pins: u8) -> impl Fn(u8) -> NetId {
 
 /// The pin a net from [`package_nets`] is on.
 pub fn pin_number(net: NetId) -> u8 {
-    u8::try_from(net.index() + 1).expect("a package has at most 255 pins")
+    // A new simulation has the nets of its default supply, and the pins'
+    // nets follow them.
+    let before = Sim::new().nets().ids().count();
+    u8::try_from(net.index() + 1 - before).expect("a package has at most 255 pins")
 }
 
 /// Check that a pinout puts `nets`, from [`package_nets`], on every pin of

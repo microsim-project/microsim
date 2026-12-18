@@ -46,9 +46,11 @@ impl Builder<'_> {
         self.sim.add_device(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
     }
 
-    /// Add a driver of `net`.
+    /// Add a driver of `net`, on the component's supply. See
+    /// [`Sim::set_supply`].
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
-        self.sim.nets.add_driver(net, self.component)
+        let supply = self.sim.supply(self.component);
+        self.sim.nets.add_driver_on(net, self.component, supply)
     }
 
     /// Mark a driver as a push-pull output, named `by`: while it drives its

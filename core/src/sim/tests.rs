@@ -108,6 +108,27 @@ fn a_short_circuit_stops_the_run_naming_the_components_of_its_drivers() {
     );
 }
 
+/// A component's drivers connect their nets to the nets of its supply:
+/// the default supply, or the one it was given before its model was built.
+#[test]
+fn a_components_drivers_are_on_the_supply_it_was_given() {
+    let mut sim = Sim::new();
+    let supply = Supply { vcc: sim.add_net("3V3"), gnd: sim.default_supply().gnd };
+    sim.add_source(supply.vcc, supply.gnd, 3.3);
+    let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+    assert_eq!(sim.supply(u1), sim.default_supply());
+    sim.set_supply(u1, supply);
+    assert_eq!(sim.supply(u1), supply);
+    let (on_supply, on_default) = (sim.add_net("PA5"), sim.add_net("PROBE"));
+    for (component, net) in [(u1, on_supply), (bench, on_default)] {
+        let driver = sim.build(component).add_driver(net);
+        sim.drive(driver, Drive::High);
+    }
+    assert_eq!(sim.voltage(on_supply, supply.gnd), Some(3.3));
+    assert_eq!(sim.voltage(on_default, sim.default_supply().vcc), Some(0.0));
+    assert_eq!(sim.voltage(on_default, supply.gnd), None);
+}
+
 /// Opposing drivers within one round, resolved by the end of it, are no
 /// short: the order the effects are applied in is not the circuit.
 #[test]

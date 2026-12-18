@@ -28,8 +28,13 @@
 //! - Two nets of one name, as the board finds nets by their names.
 //!
 //! The supply nets are driven high and low from the start, so an input tied
-//! to VCC reads high. A pin the netlist leaves unconnected is on a net of
-//! its own that nothing drives, so it floats, and the part's model reports
+//! to VCC reads high. They are the supply of every component placed: an
+//! output that drives high is at the voltage of VCC, and one that drives
+//! low at that of GND. The board does not say how far VCC is above GND. A
+//! source between the two does, see [`Sim::add_source`].
+//!
+//! A pin the netlist leaves unconnected is on a net of its own that nothing
+//! drives, so it floats, and the part's model reports
 //! it where its datasheet needs a level.
 //!
 //! ```
@@ -59,7 +64,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, NetId, Supply};
 use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
@@ -216,15 +221,19 @@ impl<'a> Builder<'a> {
                 board.pins.insert((node.reference.clone(), node.pin.clone()), id);
             }
         }
+        let supply_net = |name: &String| {
+            board.nets.get(name).copied().ok_or_else(|| Error::NoSupply { name: name.clone() })
+        };
+        let supply = Supply { vcc: supply_net(&self.vcc)?, gnd: supply_net(&self.gnd)? };
         // The supply that drives VCC and GND is a component of its own.
-        let mut supply = sim.build_component("supply", None);
-        for (name, drive, by) in [(&self.vcc, Drive::High, "VCC"), (&self.gnd, Drive::Low, "GND")] {
-            let Some(&net) = board.nets.get(name) else {
-                return Err(Error::NoSupply { name: name.clone() });
-            };
-            let driver = supply.add_driver(net);
-            supply.push_pull(driver, by);
-            supply.drive(driver, drive);
+        let bench = sim.add_component("supply", None);
+        sim.set_supply(bench, supply);
+        let mut bench = sim.build(bench);
+        for (net, drive, by) in [(supply.vcc, Drive::High, "VCC"), (supply.gnd, Drive::Low, "GND")]
+        {
+            let driver = bench.add_driver(net);
+            bench.push_pull(driver, by);
+            bench.drive(driver, drive);
         }
 
         for component in &netlist.components {
@@ -253,6 +262,7 @@ impl<'a> Builder<'a> {
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
             let id = sim.add_component(reference, Some(&component.value));
+            sim.set_supply(id, supply);
             board.components.insert(reference.clone(), id);
             (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1]);
         }

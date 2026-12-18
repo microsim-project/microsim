@@ -91,6 +91,22 @@ fn parts_run_on_the_nets_of_the_netlist() {
     }
 }
 
+/// A placed part's outputs connect their nets to the board's supply
+/// nets, so their voltages follow from a source between those.
+#[test]
+fn a_placed_parts_outputs_are_at_the_voltages_of_the_boards_supply_nets() {
+    let (mut sim, board) = build(&nand()).unwrap();
+    let [vcc, gnd, y] = ["VCC", "GND", "/Y"].map(|name| board.net(name).unwrap());
+    let bench = sim.add_component("bench", None);
+    drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
+    drive(&mut sim, bench, board.net("/B").unwrap(), Drive::Low);
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    assert_eq!(sim.voltage(y, vcc), Some(0.0));
+    assert_eq!(sim.voltage(y, gnd), None, "nothing says what the supply's voltage is");
+    sim.add_source(vcc, gnd, 5.0);
+    assert_eq!(sim.voltage(y, gnd), Some(5.0));
+}
+
 #[test]
 fn nets_keep_the_netlists_names() {
     let netlist = netlist(

@@ -55,9 +55,13 @@ pub fn write(out: &mut impl Write, nets: &Nets, selected: &[NetId], end: Time) -
     Ok(())
 }
 
-/// Write the history of every net.
+/// Write the history of every net, but for the default supply's.
+///
+/// The nets of the default supply have voltages, and no levels to show.
 pub fn write_all(out: &mut impl Write, nets: &Nets, end: Time) -> fmt::Result {
-    let all: Vec<NetId> = nets.ids().collect();
+    let supply = nets.default_supply();
+    let all: Vec<NetId> =
+        nets.ids().filter(|&net| net != supply.vcc && net != supply.gnd).collect();
     write(out, nets, &all, end)
 }
 
@@ -118,5 +122,13 @@ mod tests {
         let codes: std::collections::BTreeSet<String> = (0..10_000).map(identifier).collect();
         assert_eq!(codes.len(), 10_000);
         assert!(codes.iter().all(|code| code.bytes().all(|b| (b'!'..=b'~').contains(&b))));
+    }
+
+    #[test]
+    fn the_default_supplys_nets_are_left_out_of_every_net() {
+        let nets = Nets::new();
+        let mut text = String::new();
+        write_all(&mut text, &nets, Time::ZERO).unwrap();
+        assert!(!text.contains("$var"), "{text}");
     }
 }

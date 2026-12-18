@@ -70,7 +70,7 @@ pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Time};
 
-use self::net::{Contention, Drive, DriverId, NetId, Nets};
+use self::net::{Contention, Drive, DriverId, NetId, Nets, SourceId, Supply};
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
@@ -151,6 +151,8 @@ pub struct Sim {
     disallowed: Option<Finding>,
     /// Each component, by its id.
     components: Vec<Component>,
+    /// The supply of each component's drivers, by its id.
+    supplies: Vec<Supply>,
 }
 
 impl Default for Sim {
@@ -190,6 +192,7 @@ impl Sim {
             allowed_on: Vec::new(),
             disallowed: None,
             components: Vec::new(),
+            supplies: Vec::new(),
         }
     }
 
@@ -274,7 +277,44 @@ impl Sim {
     ) -> ComponentId {
         let reference = reference.into();
         self.components.push(Component { reference, value: value.map(str::to_owned) });
+        self.supplies.push(self.nets.default_supply());
         ComponentId(self.components.len() as u32 - 1)
+    }
+
+    /// The supply of the drivers that `component` adds: the default supply,
+    /// unless [`Sim::set_supply`] gave it another.
+    pub fn supply(&self, component: ComponentId) -> Supply {
+        self.supplies[component.0 as usize]
+    }
+
+    /// Put `component` on `supply`: the drivers it adds from now on connect
+    /// their nets to its VCC and GND nets. Set it before the component's
+    /// model is built.
+    pub fn set_supply(&mut self, component: ComponentId, supply: Supply) {
+        self.supplies[component.0 as usize] = supply;
+    }
+
+    /// The supply of every component that is given none. See
+    /// [`Nets::default_supply`].
+    pub fn default_supply(&self) -> Supply {
+        self.nets.default_supply()
+    }
+
+    /// Add a source that holds `positive` at `volts` above `negative`, as a
+    /// battery does.
+    pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
+        self.nets.add_source(positive, negative, volts)
+    }
+
+    /// Change the voltage that a source holds, from now on.
+    pub fn set_source(&mut self, source: SourceId, volts: f64) {
+        self.nets.set_source(source, volts);
+    }
+
+    /// The voltage of `net` above `against` now, in volts, if there is one
+    /// that is known. See [`Nets::voltage`].
+    pub fn voltage(&self, net: NetId, against: NetId) -> Option<f64> {
+        self.nets.voltage(net, against)
     }
 
     /// A component of the simulation.
