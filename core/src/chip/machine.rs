@@ -1,0 +1,339 @@
+//! A chip and its core, as a device in a simulation: the core runs ahead,
+//! and waits for the simulation when it reaches outside itself.
+
+use std::collections::BTreeMap;
+
+use microsim_loader::{LoadError, Segment};
+
+use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
+use crate::fault::{ComponentFault, Fault};
+use crate::finding::Finding;
+use crate::peripheral::Reset;
+use crate::sim::net::NetId;
+use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
+
+/// An instruction that waits for a peripheral to answer its access.
+#[derive(Clone, Copy)]
+struct Parked {
+    /// The cycle of the access.
+    asked: u64,
+    /// The cycle the wait has reached, as the simulation let time pass.
+    reached: u64,
+}
+
+/// A microcontroller: a device in a [`Sim`].
+pub struct Machine<C: Core> {
+    /// The chip's name, such as `"ATmega328P"`.
+    name: String,
+    pub cpu: C,
+    pub mem: C::Memory,
+    pub chip: Chip,
+    /// While blocked: the core is in a loop of this many cycles that
+    /// changes nothing, so it may only skip time in multiples of it.
+    idle_period: u64,
+    /// What the instruction being executed waits for, and its cycle.
+    waiting: Option<(u64, Request)>,
+    /// The instruction in progress waits for a peripheral to answer its
+    /// access. See [`BusCx::defer`].
+    parked: Option<Parked>,
+    pins: BTreeMap<String, NetId>,
+}
+
+impl<C: Core> Machine<C> {
+    /// Put the parts together. `name` is the chip's, such as
+    /// `"ATmega328P"`, and `pins` names the nets of its pins.
+    pub fn new(
+        name: impl Into<String>,
+        cpu: C,
+        mem: C::Memory,
+        chip: Chip,
+        pins: BTreeMap<String, NetId>,
+    ) -> Self {
+        Machine {
+            name: name.into(),
+            cpu,
+            mem,
+            chip,
+            idle_period: 1,
+            waiting: None,
+            parked: None,
+            pins,
+        }
+    }
+
+    /// Build a chip and add it to a simulation. It starts at the
+    /// simulation's time: its clock's edge 0 is then.
+    ///
+    /// The chip is a component of the simulation, named by `reference`,
+    /// such as "U1", with the chip's name as its value: its findings name
+    /// it.
+    pub fn add_to(
+        sim: &mut Sim,
+        reference: &str,
+        config: impl Into<C::Config>,
+    ) -> Result<Id<Self>, BuildError> {
+        let component = sim.add_component(reference, None);
+        let mut b = sim.build(component);
+        let mut machine = C::build(&mut b, config.into())?;
+        machine.chip.start_at(b.now());
+        let name = machine.name.clone();
+        let id = b.add_cpu(machine);
+        sim.set_value(component, name);
+        Ok(id)
+    }
+
+    /// The chip's name, such as `"ATmega328P"`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Load a firmware image and reset the core, as at power-on. The
+    /// peripherals stay as they are: load into a chip that has not run, or
+    /// reset it with [`Machine::reset_in`] after.
+    pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
+        self.mem.load(segments, &mut self.chip.io)?;
+        self.reset_core();
+        Ok(())
+    }
+
+    /// Reset the core alone. The peripherals stay as they are.
+    pub fn reset_core(&mut self) {
+        self.cpu.reset(&mut self.mem);
+    }
+
+    /// Reset the chip `id` in `sim` after `cause`, at the cycle its core
+    /// has reached, between runs: the core and every peripheral. Memory
+    /// keeps what it holds. Faults if a peripheral cannot reset.
+    pub fn reset_in(sim: &mut Sim, id: Id<Self>, cause: Reset) -> Result<(), Fault> {
+        let machine = sim.get(id);
+        let cycle = machine.cycles();
+        let time = machine.chip.clock.time_of_edge(cycle);
+        sim.settle(time)?;
+        sim.round_of(id, time, |machine, cx| {
+            // The core starts again, and may have been blocked: polling it
+            // lets it run.
+            cx.wake_at(time);
+            machine.reset(cx, cycle, cause)
+        })
+        .map_err(|fault| sim.of_device(id.device(), fault))?;
+        // Pins the reset changed may be ones a peripheral watches.
+        sim.settle(time)
+    }
+
+    fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), ComponentFault> {
+        let reset = self.chip.reset(cx, &mut self.mem, cycle, cause);
+        self.follow_chip_reset();
+        reset
+    }
+
+    /// Reset the core if the chip was reset since the machine last looked.
+    /// An instruction that waited for the chip is abandoned. Whether it was.
+    fn follow_chip_reset(&mut self) -> bool {
+        if !std::mem::take(&mut self.chip.core_reset) {
+            return false;
+        }
+        self.waiting = None;
+        // The core's clock catches up with the wait that the reset ends.
+        if let Some(parked) = self.parked.take() {
+            self.cpu.skip_until(parked.reached);
+        }
+        self.idle_period = 1;
+        self.cpu.reset(&mut self.mem);
+        true
+    }
+
+    /// The net of a pin, by name, such as `"PB5"`.
+    pub fn pin(&self, name: &str) -> Result<NetId, NoSuchPin> {
+        self.pins.get(name).copied().ok_or_else(|| NoSuchPin {
+            chip: self.name.clone(),
+            pin: name.to_owned(),
+            pins: self.pins.keys().cloned().collect(),
+        })
+    }
+
+    /// The chip's pins and their nets, by name.
+    pub fn pins(&self) -> impl Iterator<Item = (&str, NetId)> {
+        self.pins.iter().map(|(name, &net)| (&name[..], net))
+    }
+
+    /// Core clock cycles since power-on.
+    pub fn cycles(&self) -> u64 {
+        self.parked.map_or(self.cpu.now(), |parked| parked.reached)
+    }
+
+    /// The next cycle at which something wakes the chip: a peripheral, or
+    /// the core itself.
+    fn wake_time(&self) -> Option<Time> {
+        let cycle = [self.chip.io.wake(), self.cpu.next_event()].into_iter().flatten().min()?;
+        Some(self.chip.clock.time_of_edge(cycle))
+    }
+
+    /// Do the next thing. Everything due at the current cycle has happened.
+    /// A chip held in reset does nothing until it is let go.
+    fn advance(&mut self) -> Result<Activity, ComponentFault> {
+        if let Some(fault) = self.chip.fault.take() {
+            return Err(fault);
+        }
+        self.follow_chip_reset();
+        if self.chip.held {
+            return Ok(Activity::Blocked { wake: self.wake_time() });
+        }
+        if let Some(address) = self.chip.start_from.take() {
+            self.cpu.start_from(address);
+        }
+        if self.parked.is_some() {
+            return self.carry_on_parked();
+        }
+        let lines = self.chip.io.interrupts(self.cpu.now());
+        let step = self.cpu.advance(lines, &mut self.mem, &self.chip)?;
+        Ok(self.activity(step))
+    }
+
+    /// The instruction in progress waits for a peripheral's answer to its
+    /// access: carry on with the answer if it has come. Until then the
+    /// core is blocked, and a poll of the chip may bring the answer.
+    fn carry_on_parked(&mut self) -> Result<Activity, ComponentFault> {
+        let Some((cycle, answer)) = self.chip.answer.take() else {
+            // Only a peripheral ends the wait. The core's own events,
+            // such as its timer's, wait with the instruction.
+            let wake = self.chip.io.wake().map(|cycle| self.chip.clock.time_of_edge(cycle));
+            return Ok(Activity::Blocked { wake });
+        };
+        // The access took that much longer, and so does the instruction.
+        // The core carries on where the simulation has let the wait get
+        // to, if that is later than the answer.
+        let Parked { asked, reached } = self.parked.take().expect("the instruction waits");
+        self.cpu.skip_until(self.cpu.now() + (cycle.max(reached) - asked));
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
+        Ok(self.activity(step))
+    }
+
+    /// What the core's step comes to for the simulation.
+    fn activity(&mut self, step: Step) -> Activity {
+        if let Step::Waiting(cycle, request) = step {
+            self.waiting = Some((cycle, request));
+            return Activity::Waiting(self.chip.clock.time_of_edge(cycle));
+        }
+        // The instruction is over: a halt it asked for starts now.
+        let halt = std::mem::take(&mut self.chip.halt);
+        if halt > 0 {
+            self.cpu.skip_until(self.cpu.now() + halt);
+        }
+        match step {
+            Step::Idle(period) => self.blocked(period),
+            _ => Activity::Running,
+        }
+    }
+
+    /// The core is idle. It is blocked unless an interrupt ends that now.
+    fn blocked(&mut self, period: u64) -> Activity {
+        if self.cpu.has_work(self.chip.io.interrupts(self.cpu.now())) {
+            return Activity::Running;
+        }
+        self.idle_period = period;
+        Activity::Blocked { wake: self.wake_time() }
+    }
+
+    /// Perform an access to the peripherals at `cycle`, in a round of the
+    /// simulation's. An address no peripheral has is up to the memory.
+    pub(super) fn access(
+        &mut self,
+        cx: &mut DeviceCx,
+        cycle: u64,
+        access: IoAccess,
+    ) -> Result<u32, ComponentFault> {
+        match self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.access(access, bus))? {
+            Some(value) => Ok(value),
+            None => self.mem.unclaimed(access),
+        }
+    }
+}
+
+impl<C: Core> Device for Machine<C> {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        self.chip.poll(cx, &mut self.mem);
+        self.follow_chip_reset();
+        // Polling a blocked core unblocks it, so what is due now needs no
+        // wake: the core sees it when it runs.
+        if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
+            cx.wake_at(time);
+        }
+    }
+}
+
+impl<C: Core> Cpu for Machine<C> {
+    fn local_time(&self) -> Time {
+        self.chip.clock.time_of_edge(self.cycles())
+    }
+
+    fn step(&mut self) -> Result<Activity, ComponentFault> {
+        self.advance()
+    }
+
+    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
+        // Until the core waits for the chip, nothing outside it can change,
+        // so neither can the limit, in cycles.
+        let limit = self.chip.clock.edge_at_or_after(limit);
+        loop {
+            let activity = self.advance()?;
+            if activity != Activity::Running || self.cpu.now() >= limit {
+                return Ok(activity);
+            }
+        }
+    }
+
+    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
+        if let Request::Reset(what) = request {
+            let mem = &mut self.mem;
+            if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {
+                return Err(ComponentFault::Unmodelled { what });
+            }
+            self.follow_chip_reset();
+            return self.advance();
+        }
+        let answer = match request {
+            Request::Access(access) => self.access(cx, cycle, access),
+            Request::Acknowledge(vector) => {
+                self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.acknowledge(vector, bus));
+                Ok(0)
+            }
+            Request::Sleep(mode) => self
+                .chip
+                .perform(cx, &mut self.mem, cycle, |io, bus| io.sleep(mode, bus))
+                .map(|()| 0),
+            Request::Report(kind, by) => {
+                let time = self.chip.clock.time_of_edge(cycle);
+                cx.report(Finding { kind, net: None, time, by, component: () });
+                Ok(0)
+            }
+            Request::Reset(_) => unreachable!("a reset request is served above"),
+        };
+        // A reset that the access set off ends the instruction.
+        if self.follow_chip_reset() {
+            return self.advance();
+        }
+        // The peripheral answers later: the instruction waits for that.
+        if answer.is_ok() && (self.chip.deferred || self.chip.answer.is_some()) {
+            self.parked = Some(Parked { asked: cycle, reached: cycle });
+            return self.carry_on_parked();
+        }
+        self.chip.deferred = false;
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
+        Ok(self.activity(step))
+    }
+
+    fn idle_until(&mut self, until: Time) {
+        let target = self.chip.clock.edge_at_or_after(until);
+        // The core's own clock stays where its instruction began, until
+        // the answer says how long the instruction took.
+        if let Some(parked) = &mut self.parked {
+            parked.reached = parked.reached.max(target);
+            return;
+        }
+        let now = self.cpu.now();
+        if target > now {
+            self.cpu.skip_until(now + (target - now).div_ceil(self.idle_period) * self.idle_period);
+        }
+    }
+}
