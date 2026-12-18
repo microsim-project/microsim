@@ -1,0 +1,1150 @@
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use super::*;
+use crate::sim::net::Level;
+
+/// The bench, as faults name it.
+fn the_bench() -> Component {
+    Component { reference: "bench".into(), value: None }
+}
+
+/// `finding`, made by the bench: the first component of each test.
+fn of_bench(finding: Finding<()>) -> Finding {
+    finding.of(ComponentId(0))
+}
+
+/// A device made from a closure that is called on every poll.
+struct Probe<F>(F);
+
+impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        (self.0)(cx);
+    }
+}
+
+/// A log that devices and tasks write to: they are `Send`.
+type Log<T> = Arc<Mutex<Vec<T>>>;
+
+#[test]
+fn a_device_is_polled_at_the_times_it_asks_for() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("OUT");
+    let driver = sim.build(bench).add_driver(net);
+    // Toggles every 5 us, three times, starting at 5 us.
+    let mut toggles = 0;
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time > Time::ZERO {
+            toggles += 1;
+            cx.drive(driver, if toggles % 2 == 1 { Drive::High } else { Drive::Low });
+        }
+        if toggles < 3 {
+            cx.wake_at(cx.time + Time::from_us(5));
+            cx.wake_at(cx.time + Time::from_us(50)); // the earlier one counts
+        }
+    }));
+
+    assert_eq!(sim.run_until(Time::from_us(12)), Ok(Stop::Deadline));
+    assert_eq!(sim.now(), Time::from_us(12));
+    assert_eq!(sim.nets().level(net), Level::Low);
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(net),
+        [
+            (Time::ZERO, Level::Floating),
+            (Time::from_us(5), Level::High),
+            (Time::from_us(10), Level::Low),
+            (Time::from_us(15), Level::High),
+        ]
+    );
+}
+
+/// Two devices hand a net over in one round, polled in either order:
+/// one lets go as the other takes over. The net never changes, so the
+/// device watching it is not woken.
+#[test]
+fn a_handover_in_one_round_does_not_wake_a_watcher() {
+    for order in [[0, 1], [1, 0]] {
+        let mut sim = Sim::new();
+        let bench = sim.add_component("bench", None);
+        let net = sim.add_net("BUS");
+        let drivers = [sim.build(bench).add_driver(net), sim.build(bench).add_driver(net)];
+        sim.drive(drivers[0], Drive::Low);
+        for me in order {
+            let driver = drivers[me];
+            sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+                if cx.time == Time::ZERO {
+                    cx.wake_at(Time::from_us(10));
+                } else {
+                    cx.drive(driver, if me == 0 { Drive::HighZ } else { Drive::Low });
+                }
+            }));
+        }
+        let polls: Log<Time> = Log::default();
+        let log = polls.clone();
+        let watcher =
+            sim.build(bench).add(Probe(move |cx: &mut DeviceCx| log.lock().unwrap().push(cx.time)));
+        sim.watch(net, watcher.device());
+        sim.run_until(Time::from_us(20)).unwrap();
+        assert_eq!(*polls.lock().unwrap(), [Time::ZERO], "order {order:?}");
+        assert_eq!(sim.nets().history(net), [(Time::ZERO, Level::Low)]);
+    }
+}
+
+#[test]
+fn a_short_circuit_stops_the_run_naming_the_components_of_its_drivers() {
+    let mut sim = Sim::new();
+    let (u1, bench) = (sim.add_component("U1", Some("74HC74")), sim.add_component("bench", None));
+    let net = sim.add_net("PA5");
+    let (low, high) = (sim.build(u1).add_driver(net), sim.build(bench).add_driver(net));
+    sim.drive(low, Drive::Low);
+    sim.schedule_drive(high, Drive::High, Time::from_us(3));
+    let components =
+        vec![Component { reference: "U1".into(), value: Some("74HC74".into()) }, the_bench()];
+    assert_eq!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::ShortCircuit { net: "PA5".into(), time: Time::from_us(3), components })
+    );
+}
+
+/// Opposing drivers within one round, resolved by the end of it, are no
+/// short: the order the effects are applied in is not the circuit.
+#[test]
+fn a_conflict_that_a_round_resolves_is_no_short() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUS");
+    let drivers = [sim.build(bench).add_driver(net), sim.build(bench).add_driver(net)];
+    sim.drive(drivers[0], Drive::Low);
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        // Take over driving high while the other lets go.
+        cx.drive(drivers[1], Drive::High);
+        cx.drive(drivers[0], Drive::HighZ);
+    }));
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(net), Level::High);
+}
+
+/// A contention names the component of the push-pull output, not that
+/// of the other driver, and each driver belongs to the component whose
+/// builder made it.
+#[test]
+fn a_contention_names_the_component_of_the_push_pull_output() {
+    let mut sim = Sim::new();
+    let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+    let net = sim.add_net("BUS");
+    let output = sim.build(u1).add_driver(net);
+    sim.build(u1).push_pull(output, "Q");
+    let other = sim.build(bench).add_driver(net);
+    assert_eq!((sim.nets().component_of(output), sim.nets().component_of(other)), (u1, bench));
+    sim.drive(output, Drive::High);
+    sim.schedule_drive(other, Drive::High, Time::from_us(3));
+    sim.allow(FindingKind::Contention);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(sim.findings(), [Finding::contention(net, Time::from_us(3), "Q").of(u1)]);
+}
+
+/// A push-pull output and another driver driving one net at once is a
+/// contention, even when they agree: as soon as they do not, it is a
+/// short.
+#[test]
+fn a_push_pull_output_driving_with_another_is_a_contention() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUS");
+    let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+    sim.build(bench).push_pull(output, "a buffer");
+    sim.drive(output, Drive::High);
+    sim.schedule_drive(other, Drive::High, Time::from_us(3));
+    let finding = Finding::contention(net, Time::from_us(3), "a buffer");
+    assert_eq!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::Component {
+            component: the_bench(),
+            fault: ComponentFault::Finding {
+                kind: FindingKind::Contention,
+                net: Some("BUS".into()),
+                time: finding.time,
+                by: "a buffer",
+            },
+        })
+    );
+    assert_eq!(sim.findings(), [of_bench(finding)]);
+}
+
+/// Driving to a level nobody knows is driving: it is a contention too,
+/// as is another driver that does.
+#[test]
+fn a_contention_includes_unknown_levels() {
+    for (mine, theirs) in [(Drive::Unknown, Drive::Low), (Drive::High, Drive::Unknown)] {
+        let mut sim = Sim::new();
+        let bench = sim.add_component("bench", None);
+        let net = sim.add_net("BUS");
+        let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+        sim.build(bench).push_pull(output, "a buffer");
+        sim.drive(output, mine);
+        sim.schedule_drive(other, theirs, Time::from_us(3));
+        sim.allow(FindingKind::Contention);
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        let finding = Finding::contention(net, Time::from_us(3), "a buffer");
+        assert_eq!(sim.findings(), [of_bench(finding)]);
+    }
+}
+
+/// Pulls, and outputs that let go, are not driving. Nor is a contention
+/// that a round resolves, such as one output taking over as the other
+/// lets go. Open-drain outputs, which are not push-pull, may drive low
+/// together.
+#[test]
+fn pulls_handovers_and_open_drain_outputs_are_no_contention() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let bus = sim.add_net("BUS");
+    let (output, other) = (sim.build(bench).add_driver(bus), sim.build(bench).add_driver(bus));
+    let pull = sim.build(bench).add_driver(bus);
+    sim.build(bench).push_pull(output, "a buffer");
+    sim.drive(output, Drive::Low);
+    sim.drive(pull, Drive::PullUp);
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time == Time::ZERO {
+            cx.wake_at(Time::from_us(2));
+        } else {
+            cx.drive(other, Drive::High);
+            cx.drive(output, Drive::HighZ);
+        }
+    }));
+    let sda = sim.add_net("SDA");
+    let open_drain = [sim.build(bench).add_driver(sda), sim.build(bench).add_driver(sda)];
+    for driver in open_drain {
+        sim.drive(driver, Drive::Low);
+    }
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.findings(), []);
+}
+
+/// A contention is found once, when it starts, and again only after it
+/// has ended.
+#[test]
+fn a_contention_is_found_when_it_starts() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUS");
+    let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+    sim.build(bench).push_pull(output, "a buffer");
+    sim.allow(FindingKind::Contention);
+    sim.drive(output, Drive::Low);
+    for (us, drive) in [(1, Drive::Low), (2, Drive::Unknown), (3, Drive::HighZ), (4, Drive::Low)] {
+        sim.schedule_drive(other, drive, Time::from_us(us));
+    }
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    let found = |us| of_bench(Finding::contention(net, Time::from_us(us), "a buffer"));
+    assert_eq!(sim.findings(), [found(1), found(4)]);
+}
+
+/// A device of the bench's that reports reading a floating input at
+/// 2 us.
+fn reads_floating_input(sim: &mut Sim) -> NetId {
+    let net = sim.add_net("BUTTON");
+    sim.build_component("bench", None).add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time == Time::ZERO {
+            cx.wake_at(Time::from_us(2));
+        } else {
+            cx.report(Finding::floating_input(net, cx.time, "a probe"));
+        }
+    }));
+    net
+}
+
+#[test]
+fn a_finding_stops_the_run_unless_its_kind_is_allowed() {
+    let mut sim = Sim::new();
+    reads_floating_input(&mut sim);
+    let fault = sim.run_until(Time::from_us(10)).unwrap_err();
+    assert_eq!(
+        fault,
+        Fault::Component {
+            component: the_bench(),
+            fault: ComponentFault::Finding {
+                kind: FindingKind::FloatingInput,
+                net: Some("BUTTON".into()),
+                time: Time::from_us(2),
+                by: "a probe",
+            },
+        }
+    );
+    assert_eq!(
+        fault.to_string(),
+        "bench: a probe read a floating input on BUTTON at 2 µs \
+         (allow FloatingInput findings if intended)"
+    );
+
+    let mut sim = Sim::new();
+    let net = reads_floating_input(&mut sim);
+    sim.allow(FindingKind::FloatingInput);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    let finding = Finding::floating_input(net, Time::from_us(2), "a probe");
+    assert_eq!(sim.findings(), [of_bench(finding)]);
+}
+
+/// A finding reported twice in a row, as by a peripheral that starts
+/// over and looks again, is recorded once.
+#[test]
+fn the_same_finding_twice_in_a_row_is_recorded_once() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUTTON");
+    let finding = Finding::floating_input(net, Time::ZERO, "a probe");
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        cx.report(finding);
+        cx.report(finding);
+    }));
+    sim.allow(FindingKind::FloatingInput);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(sim.findings(), [of_bench(finding)]);
+}
+
+#[test]
+fn a_finding_allowed_on_one_net_still_stops_the_run_on_another() {
+    let mut sim = Sim::new();
+    let net = reads_floating_input(&mut sim);
+    sim.allow_on(FindingKind::FloatingInput, net);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    let finding = Finding::floating_input(net, Time::from_us(2), "a probe");
+    assert_eq!(sim.findings(), [of_bench(finding)]);
+
+    let mut sim = Sim::new();
+    reads_floating_input(&mut sim);
+    let other = sim.add_net("OTHER");
+    sim.allow_on(FindingKind::FloatingInput, other);
+    assert!(matches!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::FloatingInput, .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_task_that_faults_stops_the_run_with_its_fault() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    sim.build(bench).spawn(|cx| async move {
+        cx.delay(Time::from_us(2)).await;
+        cx.fault(ComponentFault::Unmodelled { what: "the part's self-test" });
+    });
+    let fault = sim.run_until(Time::from_us(10)).unwrap_err();
+    let fault_in_bench = |fault| Fault::Component { component: the_bench(), fault };
+    assert_eq!(fault, fault_in_bench(ComponentFault::Unmodelled { what: "the part's self-test" }));
+    assert_eq!(sim.now(), Time::from_us(2));
+}
+
+/// What a builder makes names its component in its findings: its tasks,
+/// the handles it gives, its push-pull outputs and its devices. What
+/// does not build, such as adding a net, goes through to the simulation.
+#[test]
+fn findings_name_the_component_whose_builder_made_them() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", Some("74HC74"));
+    let bench = sim.add_component("bench", None);
+    let mut b = sim.build(u1);
+    let d = b.add_net("D");
+    let bus = b.add_net("BUS");
+    b.spawn(move |cx| async move {
+        cx.delay(Time::from_us(1)).await;
+        cx.report(Finding::floating_input(d, cx.now(), "D"));
+    });
+    let output = b.add_driver(bus);
+    b.push_pull(output, "Q");
+    let handle = b.cx();
+    let probe = b.add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time < Time::from_us(4) {
+            cx.wake_at(Time::from_us(4));
+        } else {
+            cx.report(Finding::busy(cx.time, "a probe"));
+        }
+    }));
+    let mut b = sim.build(bench);
+    let other = b.add_driver(bus);
+    b.spawn(move |cx| async move {
+        cx.delay(Time::from_us(3)).await;
+        handle.report(Finding::hold_time(d, cx.now(), "D after CLK"));
+    });
+    sim.drive(output, Drive::High);
+    sim.schedule_drive(other, Drive::High, Time::from_us(2));
+    for kind in [
+        FindingKind::FloatingInput,
+        FindingKind::Contention,
+        FindingKind::HoldTime,
+        FindingKind::Busy,
+    ] {
+        sim.allow(kind);
+    }
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    let named: Vec<_> =
+        sim.findings().iter().map(|finding| (finding.by, finding.component)).collect();
+    assert_eq!(named, [("D", u1), ("Q", u1), ("D after CLK", u1), ("a probe", u1)]);
+    assert_eq!(sim.nets().name(d), "D");
+    assert_eq!(sim.component_of(probe.device()), u1);
+}
+
+/// A fault that a task of a builder stops the run with names the
+/// builder's component.
+#[test]
+fn a_fault_names_the_component_whose_builder_made_its_task() {
+    let mut sim = Sim::new();
+    let ic3 = sim.add_component("IC3", Some("PCF8574"));
+    sim.build(ic3).spawn(|cx| async move {
+        cx.delay(Time::from_us(2)).await;
+        cx.fault(ComponentFault::Unmodelled { what: "a 10-bit address" });
+    });
+    assert_eq!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::Component {
+            component: Component { reference: "IC3".into(), value: Some("PCF8574".into()) },
+            fault: ComponentFault::Unmodelled { what: "a 10-bit address" },
+        })
+    );
+}
+
+/// A finding that stops the run gives the name of its component.
+#[test]
+fn a_finding_that_stops_the_run_names_its_component() {
+    let mut sim = Sim::new();
+    let d = sim.add_net("D");
+    sim.build_component("U1", None).spawn(move |cx| async move {
+        cx.delay(Time::from_us(2)).await;
+        cx.report(Finding::floating_input(d, cx.now(), "D"));
+    });
+    assert_eq!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::Component {
+            component: Component { reference: "U1".into(), value: None },
+            fault: ComponentFault::Finding {
+                kind: FindingKind::FloatingInput,
+                net: Some("D".into()),
+                time: Time::from_us(2),
+                by: "D",
+            },
+        })
+    );
+}
+
+/// Two devices that each drive their own net high at 10 us, and note
+/// what they see on the other's net whenever they are polled after
+/// the start. Returns (time, device, level seen), sorted.
+fn two_observers(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let nets = ["A", "B"].map(|name| sim.add_net(name));
+    let drivers = nets.map(|net| sim.build(bench).add_driver(net));
+    let log: Log<(Time, usize, Level)> = Log::default();
+    for me in order {
+        let (theirs, log) = (nets[1 - me], log.clone());
+        let mut driven = false;
+        let id = sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time == Time::ZERO {
+                cx.wake_at(Time::from_us(10));
+                return;
+            }
+            log.lock().unwrap().push((cx.time, me, cx.nets.level(theirs)));
+            if !driven {
+                driven = true;
+                cx.drive(drivers[me], Drive::High);
+            }
+        }));
+        sim.watch(theirs, id.device());
+    }
+    sim.run_until(Time::from_us(20)).unwrap();
+    let mut log = log.lock().unwrap().clone();
+    log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
+    log
+}
+
+/// A CPU that does one thing each time it runs, then sleeps.
+struct Sleeper {
+    name: char,
+    time: Time,
+    log: Log<(char, Time)>,
+}
+
+impl Device for Sleeper {
+    fn poll(&mut self, _: &mut DeviceCx) {}
+}
+
+impl Cpu for Sleeper {
+    fn local_time(&self) -> Time {
+        self.time
+    }
+
+    fn step(&mut self) -> Result<Activity, ComponentFault> {
+        unreachable!("the tests only run a sleeper")
+    }
+
+    fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
+        self.log.lock().unwrap().push((self.name, self.time));
+        self.time += Time::from_us(1);
+        Ok(Activity::Blocked { wake: None })
+    }
+
+    fn resume(&mut self, _: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        unreachable!("a sleeper does not wait for an access")
+    }
+
+    fn idle_until(&mut self, until: Time) {
+        self.time = self.time.max(until);
+    }
+}
+
+/// Something happening elsewhere gives a blocked CPU nothing to do, so
+/// it is not run again. Polling it is what wakes it.
+#[test]
+fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let log = Log::default();
+    let sleeper = |name, sim: &mut Sim| {
+        let net = sim.add_net(format!("WAKE_{name}"));
+        let id = sim.build(bench).add_cpu(Sleeper { name, time: Time::ZERO, log: log.clone() });
+        sim.watch(net, id.device());
+        (id, sim.build(bench).add_driver(net))
+    };
+    let (a, wake_a) = sleeper('A', &mut sim);
+    let (b, _) = sleeper('B', &mut sim);
+    sim.schedule_drive(wake_a, Drive::High, Time::from_us(10));
+
+    assert_eq!(sim.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(
+        *log.lock().unwrap(),
+        [('A', Time::ZERO), ('B', Time::ZERO), ('A', Time::from_us(10))]
+    );
+    // Both slept until the end of the run.
+    assert_eq!(sim.get(a).time, Time::from_us(20));
+    assert_eq!(sim.get(b).time, Time::from_us(20));
+}
+
+/// A CPU each of whose instructions reaches outside it, at the given
+/// times. It logs the level of `IN` that each access sees.
+struct Accessor {
+    name: char,
+    time: Time,
+    accesses: Vec<Time>,
+    input: NetId,
+    log: Log<(char, Time, Level)>,
+}
+
+impl Device for Accessor {
+    fn poll(&mut self, _: &mut DeviceCx) {}
+}
+
+impl Cpu for Accessor {
+    fn local_time(&self) -> Time {
+        self.time
+    }
+
+    fn step(&mut self) -> Result<Activity, ComponentFault> {
+        unreachable!("the tests only run an accessor")
+    }
+
+    fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
+        Ok(match self.accesses.first() {
+            Some(&at) => Activity::Waiting(at),
+            None => Activity::Blocked { wake: None },
+        })
+    }
+
+    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        let at = self.accesses.remove(0);
+        assert_eq!(cx.time, at, "an access is resumed at its time");
+        self.log.lock().unwrap().push((self.name, at, cx.nets.level(self.input)));
+        self.time = at;
+        Ok(Activity::Running)
+    }
+
+    /// Blocked only once it has made its accesses: its time no longer
+    /// matters.
+    fn idle_until(&mut self, _: Time) {}
+}
+
+/// A CPU that waits for an access lets the CPUs behind it run first,
+/// and the access sees everything due by its time.
+#[test]
+fn accesses_of_several_cpus_happen_in_time_order() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let input = sim.add_net("IN");
+    let driver = sim.build(bench).add_driver(input);
+    sim.schedule_drive(driver, Drive::Low, Time::ZERO);
+    sim.schedule_drive(driver, Drive::High, Time::from_us(25));
+    let log = Log::default();
+    let us = |times: &[u64]| times.iter().map(|&us| Time::from_us(us)).collect();
+    for (name, accesses) in [('A', us(&[30])), ('B', us(&[10, 20, 40]))] {
+        sim.build(bench).add_cpu(Accessor {
+            name,
+            time: Time::ZERO,
+            accesses,
+            input,
+            log: log.clone(),
+        });
+    }
+
+    assert_eq!(sim.run_until(Time::from_us(50)), Ok(Stop::Halted));
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            ('B', Time::from_us(10), Level::Low),
+            ('B', Time::from_us(20), Level::Low),
+            ('A', Time::from_us(30), Level::High),
+            ('B', Time::from_us(40), Level::High),
+        ]
+    );
+}
+
+#[test]
+fn devices_polled_at_the_same_instant_do_not_see_each_others_changes() {
+    let at = Time::from_us(10);
+    // Whichever runs first, both see the other's net floating. Each is
+    // then polled again for the other's change, at the same instant,
+    // and sees it high.
+    let expected = [
+        (at, 0, Level::Floating),
+        (at, 1, Level::Floating),
+        (at, 0, Level::High),
+        (at, 1, Level::High),
+    ];
+    assert_eq!(two_observers([0, 1]), expected);
+    assert_eq!(two_observers([1, 0]), expected);
+}
+
+#[test]
+fn changes_ripple_through_a_chain_of_devices_within_one_instant() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let nets = ["A", "B", "C", "D"].map(|name| sim.add_net(name));
+    let source = sim.build(bench).add_driver(nets[0]);
+    // Added back to front, so that no order of evaluation could do this
+    // in a single pass. Each asks to watch its input when first polled.
+    for stage in (0..3).rev() {
+        let (input, output) = (nets[stage], sim.build(bench).add_driver(nets[stage + 1]));
+        sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+            cx.watch(input);
+            cx.drive(
+                output,
+                if cx.nets.level(input) == Level::High { Drive::High } else { Drive::Low },
+            );
+        }));
+    }
+    sim.schedule_drive(source, Drive::High, Time::from_ns(700));
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(nets[3]),
+        [(Time::ZERO, Level::Low), (Time::from_ns(700), Level::High)],
+        "low from the start, when every stage copied its floating input as low"
+    );
+}
+
+#[test]
+fn a_loop_with_no_delay_in_it_is_a_fault() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("RING");
+    let driver = sim.build(bench).add_driver(net);
+    // An inverter with its output wired to its input, switched on at
+    // 3 us.
+    let id = sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        if cx.time == Time::ZERO {
+            cx.wake_at(Time::from_us(3));
+        } else {
+            cx.drive(
+                driver,
+                if cx.nets.level(net) == Level::High { Drive::Low } else { Drive::High },
+            );
+        }
+    }));
+    sim.watch(net, id.device());
+    assert_eq!(
+        sim.run_until(Time::from_ms(1)),
+        Err(Fault::Oscillation { time: Time::from_us(3), components: vec![the_bench()] })
+    );
+}
+
+#[test]
+fn a_simulation_without_cpus_runs_its_events_up_to_the_deadline() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let driver = sim.build(bench).add_driver(net);
+    sim.schedule_drive(driver, Drive::High, Time::from_us(3));
+    sim.schedule_drive(driver, Drive::Low, Time::from_us(8));
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!((sim.now(), sim.nets().level(net)), (Time::from_us(5), Level::High));
+    assert_eq!(sim.run_until(Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!((sim.now(), sim.nets().level(net)), (Time::from_us(50), Level::Low));
+}
+
+/// A device that keeps its waker and notes when it is polled.
+struct Keeper {
+    waker: Arc<Mutex<Option<Waker>>>,
+    polls: Log<Time>,
+}
+
+impl Device for Keeper {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        *self.waker.lock().unwrap() = Some(cx.waker().clone());
+        self.polls.lock().unwrap().push(cx.time);
+    }
+}
+
+/// A device that runs futures of its own, as a chip does, hands out
+/// its waker. Waking it, from anywhere, has the simulation poll the
+/// device at the instant it is at.
+#[test]
+fn a_device_whose_waker_is_woken_is_polled() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let (waker, polls) = (Arc::default(), Log::default());
+    sim.build(bench).add(Keeper { waker: Arc::clone(&waker), polls: polls.clone() });
+    assert_eq!(sim.run_until(Time::from_us(3)), Ok(Stop::Deadline));
+    assert_eq!(*polls.lock().unwrap(), [Time::ZERO]);
+    let waker: Waker = waker.lock().unwrap().take().expect("the device was polled");
+    std::thread::spawn(move || waker.wake()).join().unwrap();
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(*polls.lock().unwrap(), [Time::ZERO, Time::from_us(3)]);
+}
+
+#[test]
+fn a_task_waits_for_times_nets_and_signals() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let (input, output) = (sim.add_net("IN"), sim.add_net("OUT"));
+    let (stimulus, driver) =
+        (sim.build(bench).add_driver(input), sim.build(bench).add_driver(output));
+    let signal = sim.signal();
+    let log: Log<(&str, Time)> = Log::default();
+
+    let task = sim.build(bench).spawn({
+        let log = log.clone();
+        move |cx| async move {
+            let note = |what| log.lock().unwrap().push((what, cx.now()));
+            note("start");
+            cx.delay(Time::from_ns(2500)).await;
+            note("delay");
+            cx.until(Time::from_us(10)).await;
+            note("until");
+            cx.delay(Time::from_us(5)).await;
+            note("5 more");
+            cx.drive(driver, Drive::High);
+            assert_eq!(
+                cx.level(output),
+                Level::Floating,
+                "a task does not see what it has just driven"
+            );
+            cx.changed(input).await;
+            note("net");
+            assert_eq!((cx.level(input), cx.level(output)), (Level::Low, Level::High));
+            cx.until(Time::from_us(1)).await; // long past: no wait
+            signal.wait().await;
+            note("signal");
+            42
+        }
+    });
+    sim.schedule_drive(stimulus, Drive::Low, Time::from_us(20));
+
+    // Raised before the task waits for it: not remembered.
+    sim.raise(signal);
+    assert_eq!(sim.run_until(Time::from_us(30)), Ok(Stop::Deadline));
+    assert!(!sim.is_finished(&task));
+    sim.raise(signal);
+    assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task), Some(42));
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            ("start", Time::ZERO),
+            ("delay", Time::from_ns(2500)),
+            ("until", Time::from_us(10)),
+            ("5 more", Time::from_us(15)),
+            ("net", Time::from_us(20)),
+            ("signal", Time::from_us(30)),
+        ]
+    );
+    assert_eq!(
+        sim.nets().history(output),
+        [(Time::ZERO, Level::Floating), (Time::from_us(15), Level::High)]
+    );
+}
+
+/// The same as `two_observers`, written as tasks.
+fn two_observing_tasks(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let nets = ["A", "B"].map(|name| sim.add_net(name));
+    let drivers = nets.map(|net| sim.build(bench).add_driver(net));
+    let log: Log<(Time, usize, Level)> = Log::default();
+    for me in order {
+        let (theirs, log) = (nets[1 - me], log.clone());
+        sim.build(bench).spawn(move |cx| async move {
+            cx.until(Time::from_us(10)).await;
+            log.lock().unwrap().push((cx.now(), me, cx.level(theirs)));
+            let changed = cx.changed(theirs);
+            cx.drive(drivers[me], Drive::High);
+            changed.await;
+            log.lock().unwrap().push((cx.now(), me, cx.level(theirs)));
+        });
+    }
+    assert_eq!(sim.run_until(Time::from_us(20)), Ok(Stop::Deadline));
+    let mut log = log.lock().unwrap().clone();
+    log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
+    log
+}
+
+#[test]
+fn tasks_that_run_at_the_same_instant_do_not_see_each_others_changes() {
+    let at = Time::from_us(10);
+    let expected = [
+        (at, 0, Level::Floating),
+        (at, 1, Level::Floating),
+        (at, 0, Level::High),
+        (at, 1, Level::High),
+    ];
+    assert_eq!(two_observing_tasks([0, 1]), expected);
+    assert_eq!(two_observing_tasks([1, 0]), expected);
+}
+
+#[test]
+fn a_wait_can_be_given_up_after_some_time() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let stimulus = sim.build(bench).add_driver(net);
+    sim.schedule_drive(stimulus, Drive::High, Time::from_us(30));
+    let task = sim.build(bench).spawn(move |cx| async move {
+        let first = cx.within(Time::from_us(10), cx.changed(net)).await;
+        let gave_up_at = cx.now();
+        let second = cx.within(Time::from_us(50), async {
+            cx.changed(net).await;
+            cx.level(net)
+        });
+        (first, gave_up_at, second.await, cx.now())
+    });
+    sim.run_until(Time::from_ms(1)).unwrap();
+    assert_eq!(
+        sim.take_result(&task),
+        Some((None, Time::from_us(10), Some(Level::High), Time::from_us(30)))
+    );
+}
+
+#[test]
+fn a_task_can_end_the_run() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let task = sim.build(bench).spawn(|cx| async move {
+        cx.delay(Time::from_us(7)).await;
+        cx.stop();
+        cx.delay(Time::from_us(7)).await;
+    });
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Requested));
+    assert_eq!(sim.now(), Time::from_us(7));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert!(sim.is_finished(&task));
+}
+
+#[test]
+#[should_panic(expected = "only be looked at from inside a running task")]
+fn the_simulation_cannot_be_looked_at_from_outside_a_task() {
+    Sim::new().build_component("bench", None).cx().now();
+}
+
+#[test]
+fn a_panic_in_a_task_takes_the_view_back() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    sim.build(bench).spawn(|_| async { panic!("the task failed") });
+    let cx = sim.build(bench).cx();
+    let run =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sim.run_until(Time::from_us(1))));
+    assert!(run.is_err());
+    // The view lent to the task is gone again, not left dangling.
+    let look = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cx.now()));
+    assert!(look.is_err());
+}
+
+#[test]
+fn joined_futures_run_side_by_side() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let task = sim.build(bench).spawn(|cx| async move {
+        let slow = async {
+            cx.delay(Time::from_us(9)).await;
+            ("slow", cx.now())
+        };
+        let fast = async {
+            cx.delay(Time::from_us(4)).await;
+            ("fast", cx.now())
+        };
+        (join(slow, fast).await, cx.now())
+    });
+    sim.run_until(Time::from_ms(1)).unwrap();
+    let at = Time::from_us;
+    assert_eq!(sim.take_result(&task), Some(((("slow", at(9)), ("fast", at(4))), at(9))));
+}
+
+#[test]
+fn the_first_wait_to_finish_wins() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let stimulus = sim.build(bench).add_driver(net);
+    sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
+    let task = sim.build(bench).spawn(move |cx| async move {
+        let by_net = first([cx.changed(net), cx.delay(Time::from_us(9))]).await;
+        let at = cx.now();
+        let by_time = first([cx.changed(net), cx.delay(Time::from_us(9))]).await;
+        (by_net.0, at, by_time.0, cx.now())
+    });
+    sim.run_until(Time::from_ms(1)).unwrap();
+    assert_eq!(sim.take_result(&task), Some((0, Time::from_us(5), 1, Time::from_us(14))));
+}
+
+#[test]
+fn stopping_is_not_carried_over_to_the_next_run() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let done = sim.state(false);
+    let mut flag = done.clone();
+    sim.build(bench).spawn(|cx| async move {
+        cx.stop();
+        cx.delay(Time::from_us(1)).await;
+        flag.with(|done| *done = true);
+    });
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Requested));
+    assert!(!sim.with_state(&done, |done| *done));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert!(sim.with_state(&done, |done| *done));
+}
+
+#[test]
+fn a_simulation_with_tasks_moves_to_another_thread() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("OUT");
+    let driver = sim.build(bench).add_driver(net);
+    let signal = sim.signal();
+    let task = sim.build(bench).spawn(move |cx| async move {
+        signal.wait().await;
+        cx.drive(driver, Drive::High);
+        cx.now()
+    });
+    sim.run_until(Time::from_us(1)).unwrap();
+    sim.raise(signal);
+    let (mut sim, ran) = std::thread::spawn(move || {
+        let ran = sim.run_until(Time::from_us(2));
+        (sim, ran)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(ran, Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task), Some(Time::from_us(1)));
+    assert_eq!(sim.nets().level(net), Level::High);
+}
+
+#[test]
+fn tasks_share_state_and_wake_each_other() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let (queue, more) = (sim.state(Vec::new()), sim.signal());
+    let mut producer = queue.clone();
+    sim.build(bench).spawn(move |cx| async move {
+        for value in 1..=3 {
+            cx.delay(Time::from_us(1)).await;
+            producer.with(|queue| queue.push(value));
+            more.raise();
+        }
+    });
+    let mut consumer = queue.clone();
+    let task = sim.build(bench).spawn(move |cx| async move {
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            match consumer.with(Vec::pop) {
+                Some(value) => seen.push((value, cx.now())),
+                None => more.wait().await,
+            }
+        }
+        seen
+    });
+    sim.run_until(Time::from_us(10)).unwrap();
+    let at = Time::from_us;
+    assert_eq!(sim.take_result(&task), Some(vec![(1, at(1)), (2, at(2)), (3, at(3))]));
+    assert_eq!(sim.with_state(&queue, |queue| queue.len()), 0);
+}
+
+/// `FuturesUnordered` polls only those of its futures whose own waker
+/// was woken. So each wait has to wake the waker it was polled with:
+/// polling the task as a whole would leave them all pending for ever.
+#[test]
+fn a_future_that_polls_only_what_was_woken_runs_to_its_end() {
+    use futures_util::StreamExt;
+    use futures_util::stream::FuturesUnordered;
+
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let stimulus = sim.build(bench).add_driver(net);
+    sim.schedule_drive(stimulus, Drive::High, Time::from_us(2));
+    let signal = sim.signal();
+    let task = sim.build(bench).spawn(move |cx| async move {
+        let mut waits = FuturesUnordered::new();
+        let wait = |name, wait: task::Wait| async move {
+            wait.await;
+            (name, cx.now())
+        };
+        waits.push(wait("3 us", cx.delay(Time::from_us(3))));
+        waits.push(wait("net", cx.changed(net)));
+        waits.push(wait("signal", signal.wait()));
+        waits.push(wait("1 us", cx.delay(Time::from_us(1))));
+        let mut order = Vec::new();
+        while let Some(done) = waits.next().await {
+            order.push(done);
+        }
+        order
+    });
+    sim.build(bench).spawn(move |cx| async move {
+        cx.delay(Time::from_us(4)).await;
+        signal.raise();
+    });
+    sim.run_until(Time::from_ms(1)).unwrap();
+    let at = Time::from_us;
+    assert_eq!(
+        sim.take_result(&task),
+        Some(vec![("1 us", at(1)), ("net", at(2)), ("3 us", at(3)), ("signal", at(4))])
+    );
+}
+
+/// A wait that loses, in `first` or to the time limit of `within`,
+/// takes its timer and its place among a net's watchers with it. A
+/// timer left behind would keep the simulation from seeing that
+/// nothing is pending.
+#[test]
+fn a_wait_that_is_dropped_leaves_nothing_behind() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let stimulus = sim.build(bench).add_driver(net);
+    sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
+    let signal = sim.signal();
+    let task = sim.build(bench).spawn(move |cx| async move {
+        // The net wins: the timer goes.
+        first([cx.changed(net), cx.delay(Time::from_ms(1))]).await;
+        // The time limit wins: the waits for the net and the signal go.
+        cx.within(Time::from_us(1), first([cx.changed(net), signal.wait()])).await;
+        cx.now()
+    });
+    sim.run_until(Time::from_us(100)).unwrap();
+    assert_eq!(sim.take_result(&task), Some(Time::from_us(6)));
+    assert_eq!(sim.queue.next_time(), None);
+    assert!(sim.net_waits.iter().all(Vec::is_empty));
+    // Nobody waits for the signal, so raising it runs nothing.
+    sim.raise(signal);
+    assert!(!sim.has_work_now());
+}
+
+/// The order of the wakes does not decide the order of the run.
+#[test]
+fn tasks_woken_for_the_same_instant_run_in_the_order_they_were_spawned() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let signals = [sim.signal(), sim.signal(), sim.signal()];
+    let log: Log<usize> = Log::default();
+    for (index, signal) in signals.into_iter().enumerate() {
+        let log = log.clone();
+        sim.build(bench).spawn(move |_| async move {
+            signal.wait().await;
+            log.lock().unwrap().push(index);
+        });
+    }
+    sim.run_until(Time::from_us(1)).unwrap();
+    for index in [2, 0, 1] {
+        sim.raise(signals[index]);
+    }
+    sim.run_until(Time::from_us(2)).unwrap();
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+}
+
+/// A future of somebody else's keeps the waker and wakes it when it
+/// likes, here from another thread. The task runs at the instant the
+/// simulation is at when it next looks for work.
+#[test]
+fn a_waker_wakes_its_task_from_anywhere() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::Waker;
+
+    #[derive(Clone, Default)]
+    struct Gate {
+        open: Arc<AtomicBool>,
+        waker: Arc<Mutex<Option<Waker>>>,
+    }
+
+    impl Future for Gate {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+            *self.waker.lock().unwrap() = Some(context.waker().clone());
+            if self.open.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+        }
+    }
+
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let gate = Gate::default();
+    let task = sim.build(bench).spawn({
+        let gate = gate.clone();
+        move |cx| async move {
+            gate.await;
+            cx.now()
+        }
+    });
+    assert_eq!(sim.run_until(Time::from_us(3)), Ok(Stop::Deadline));
+    assert!(!sim.is_finished(&task));
+    std::thread::spawn(move || {
+        gate.open.store(true, Ordering::SeqCst);
+        gate.waker.lock().unwrap().take().expect("the task was polled").wake();
+    })
+    .join()
+    .unwrap();
+    sim.run_until(Time::from_us(5)).unwrap();
+    assert_eq!(sim.take_result(&task), Some(Time::from_us(3)));
+}
+
+#[test]
+#[should_panic(expected = "a handle can only be used in the simulation it came from")]
+fn a_handle_from_another_simulation_is_refused() {
+    let other = Sim::new().signal();
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    sim.build(bench).spawn(move |_| async move { other.raise() });
+    let _ = sim.run_until(Time::from_us(1));
+}
+
+#[test]
+#[should_panic(expected = "a state cannot be used while it is in use")]
+fn a_state_cannot_be_used_inside_its_own_use() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let state = sim.state(0);
+    let (mut outer, inner) = (state.clone(), state);
+    sim.build(bench).spawn(move |_| async move { outer.with(|_| inner.get(|value| *value)) });
+    let _ = sim.run_until(Time::from_us(1));
+}
+
+/// Checked at compile time.
+#[expect(dead_code, reason = "the check is made by compiling it, not by calling it")]
+fn the_simulation_and_its_handles_are_send() {
+    fn send<T: Send>() {}
+    send::<Sim>();
+    send::<TaskCx>();
+    send::<Signal>();
+    send::<State<std::rc::Rc<()>>>();
+    send::<Task<std::rc::Rc<()>>>();
+}
