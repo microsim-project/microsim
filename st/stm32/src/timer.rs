@@ -2327,15 +2327,30 @@ impl Regs {
     /// The interrupt lines requested at `cycle`. TIM1 requests CC for the
     /// capture/compare flags and BRK_UP_TRG_COM for the others.
     pub fn interrupts(&self, cycle: u64) -> u64 {
-        let pending = self.pending();
-        let requested = |flags: u32| {
-            (0..9).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
-        };
-        let line = |irq: u32, flags: u32| if requested(flags) { 1 << irq } else { 0 };
+        let line = |irq: u32, flags: u32| if self.requested(flags, cycle) { 1 << irq } else { 0 };
         match self.irqs[..] {
             [irq] => line(irq, u32::MAX),
             [other, cc] => line(other, !CC_FLAGS) | line(cc, CC_FLAGS),
             _ => unreachable!("a timer has one or two interrupt lines"),
+        }
+    }
+
+    /// Whether any of `flags` requests its interrupt at `cycle`.
+    fn requested(&self, flags: u32, cycle: u64) -> bool {
+        let pending = self.pending();
+        (0..9).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
+    }
+
+    /// The sources that request interrupt `line` at `cycle`. TIM1's
+    /// BRK_UP_TRG_COM has four, which SYSCFG_ITLINE13 shows as TIM1_BRK,
+    /// TIM1_UPD, TIM1_TRG and TIM1_CCU at bits 3 to 0 (RM0490 rev 6 section
+    /// 9.1.17). Break 2 is a break. The other lines have one source each.
+    pub fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        match self.irqs[..] {
+            [other, _] if line == other => [BIF | B2IF, UIF, TIF, COMIF]
+                .into_iter()
+                .fold(0, |bits, flags| bits << 1 | u32::from(self.requested(flags, cycle))),
+            _ => 1,
         }
     }
 }
@@ -2503,6 +2518,10 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        Regs::interrupt_sources(self, line, cycle)
     }
 }
 

@@ -780,6 +780,19 @@ impl Regs {
         };
         line(&self.channels[..1], one) | line(&self.channels[1..], two_three)
     }
+
+    /// The channels that request interrupt `line` at `cycle`, one bit each
+    /// from the line's first: channel 1 on its own line, and channels 2 and
+    /// 3, which SYSCFG_ITLINE10 shows as DMA1_CH2 and DMA1_CH3 at bits 0 and
+    /// 1 (RM0490 rev 6 section 9.1.14).
+    pub fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        let channels = if line == self.irqs[0] { &self.channels[..1] } else { &self.channels[1..] };
+        channels
+            .iter()
+            .enumerate()
+            .filter(|(_, channel)| channel.interrupt(cycle))
+            .fold(0, |bits, (index, _)| bits | 1 << index)
+    }
 }
 
 impl MemoryMapped for Regs {
@@ -813,6 +826,10 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        Regs::interrupt_sources(self, line, cycle)
     }
 }
 

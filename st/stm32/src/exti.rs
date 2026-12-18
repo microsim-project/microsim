@@ -397,15 +397,28 @@ impl Regs {
     // ---- interrupts ----
 
     pub fn interrupts(&self, cycle: u64) -> u64 {
-        let pending = self.rpr | self.fpr;
-        let visible = (0..16)
-            .filter(|&line| pending >> line & 1 != 0 && self.raised_at[line] < cycle)
-            .fold(0, |lines, line| lines | 1 << line);
+        let requesting = self.requesting(cycle);
         GROUPS
             .iter()
             .zip(self.irqs)
-            .filter(|&(&group, _)| visible & group != 0)
+            .filter(|&(&group, _)| requesting & group != 0)
             .fold(0, |requests, (_, irq)| requests | 1 << irq)
+    }
+
+    /// The lines whose pending bits request their interrupts at `cycle`.
+    fn requesting(&self, cycle: u64) -> u32 {
+        let pending = self.rpr | self.fpr;
+        (0..16)
+            .filter(|&line| pending >> line & 1 != 0 && self.raised_at[line] < cycle)
+            .fold(0, |lines, line| lines | 1 << line)
+    }
+
+    /// The lines that request interrupt `line` at `cycle`, one bit each from
+    /// the first of its group, as SYSCFG_ITLINE5 to 7 show them: EXTI0 and 1,
+    /// EXTI2 and 3, and EXTI4 to 15 (RM0490 rev 6 sections 9.1.9 to 9.1.11).
+    pub fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        let group = GROUPS.iter().zip(self.irqs).find(|&(_, irq)| irq == line);
+        group.map_or(0, |(&group, _)| (self.requesting(cycle) & group) >> group.trailing_zeros())
     }
 }
 
@@ -467,6 +480,10 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        Regs::interrupt_sources(self, line, cycle)
     }
 }
 

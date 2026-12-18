@@ -19,7 +19,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
 use crate::testing::in_u1;
-use crate::{dma, i2c, rtc, spi, timer, usart, wwdg};
+use crate::{dma, exti, i2c, rtc, spi, timer, usart, wwdg};
 
 const SYSCFG: u32 = 0x4001_0000;
 const RCC_IOPENR: u32 = 0x4002_1034;
@@ -42,6 +42,7 @@ const I2C1: u32 = 0x4000_5400;
 const DMA1: u32 = 0x4002_0000;
 const WWDG: u32 = 0x4000_2C00;
 const RTC: u32 = 0x4000_2800;
+const EXTI: u32 = 0x4002_1800;
 
 /// Sleeps in a WFI loop.
 const SLEEP: &[u8] = thumb_asm!(
@@ -294,20 +295,60 @@ fn a_write_to_an_itline_is_refused() {
     assert_eq!(b.mcu.write(SYSCFG + reg::ITLINE0, Size::Word, 0), Err(in_u1(fault)));
 }
 
-/// The lines with several sources, ITLINE5 to 7, 10 and 13, are not modelled.
+/// Each pending EXTI line shows in the ITLINE of its group: EXTI0 and 1 at
+/// bits 0 and 1 of ITLINE5, EXTI2 and 3 at bits 0 and 1 of ITLINE6, and
+/// EXTI4 to 15 at bits 0 to 11 of ITLINE7. Here lines 1, 3, 4 and 15 are made
+/// pending by EXTI_SWIER1, with EXTI_IMR1 unmasking them.
 ///
-/// RM0490 rev 6 sections 9.1.9 to 9.1.11, 9.1.14 and 9.1.17.
+/// RM0490 rev 6 sections 9.1.9 to 9.1.11, and 14.5.3.
 #[test]
-fn the_lines_with_several_sources_are_refused() {
+fn each_pending_exti_line_shows_in_the_itline_of_its_group() {
     let mut b = bench();
-    for line in [5, 6, 7, 10, 13] {
-        let fault = ComponentFault::Peripheral {
-            peripheral: "SYSCFG".into(),
-            fault: PeripheralFault::NoModel {
-                register: Some(format!("ITLINE{line}")),
-                offset: reg::ITLINE0 + 4 * line,
-            },
-        };
-        assert_eq!(b.itline(line), Err(in_u1(fault)), "line {line}");
+    let lines = 1 << 1 | 1 << 3 | 1 << 4 | 1 << 15;
+    b.set(EXTI + exti::reg::IMR1, lines);
+    for line in [5, 6, 7] {
+        assert_eq!(b.itline(line), Ok(0), "line {line}");
     }
+    b.write(EXTI + exti::reg::SWIER1, lines).run(10);
+    assert_eq!(b.itline(5), Ok(0b10), "EXTI1");
+    assert_eq!(b.itline(6), Ok(0b10), "EXTI3");
+    assert_eq!(b.itline(7), Ok(1 | 1 << 11), "EXTI4 and EXTI15");
+    b.write(EXTI + exti::reg::RPR1, 1 << 4).run(10);
+    assert_eq!(b.itline(7), Ok(1 << 11), "EXTI4 cleared");
+}
+
+/// DMA1 channels 2 and 3 show at bits 0 and 1 of ITLINE10, each while its
+/// transfer complete flag requests the line: here memory-to-memory
+/// transfers of a byte.
+///
+/// RM0490 rev 6 section 9.1.14.
+#[test]
+fn dma1_channels_2_and_3_show_at_bits_0_and_1_of_itline10() {
+    let mut b = bench();
+    for (channel, bits) in [(3, 0b10), (2, 0b11)] {
+        let at = DMA1 + dma::reg::STRIDE * (channel - 1);
+        b.write(at + dma::reg::CPAR, 0x2000_0100).write(at + dma::reg::CMAR, 0x2000_0200);
+        b.write(at + dma::reg::CNDTR, 1);
+        b.write(at + dma::reg::CCR, dma::MEM2MEM | dma::TCIE | dma::EN).run(10);
+        assert_eq!(b.itline(10), Ok(bits), "channel {channel}");
+    }
+}
+
+/// TIM1's break, update and trigger flags show at bits 3, 2 and 1 of
+/// ITLINE13, each while it requests the line: here set with BG, UG and TG.
+/// The commutation, at bit 0, is refused by the timer model, so its bit
+/// never rises.
+///
+/// RM0490 rev 6 section 9.1.17.
+#[test]
+fn tim1_break_update_and_trigger_show_at_bits_3_to_1_of_itline13() {
+    let mut b = bench();
+    b.write(TIM1 + timer::reg::DIER, timer::UIE | timer::TIE | timer::BIE);
+    assert_eq!(b.itline(13), Ok(0));
+    b.write(TIM1 + timer::reg::EGR, timer::UG).run(10);
+    assert_eq!(b.itline(13), Ok(0b0100), "TIM1_UPD");
+    b.write(TIM1 + timer::reg::EGR, timer::TG).run(10);
+    assert_eq!(b.itline(13), Ok(0b0110), "TIM1_TRG");
+    b.write(TIM1 + timer::reg::EGR, timer::BG).run(10);
+    assert_eq!(b.itline(13), Ok(0b1110), "TIM1_BRK");
 }
