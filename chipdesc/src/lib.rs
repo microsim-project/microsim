@@ -6,7 +6,7 @@ use std::fmt;
 mod file;
 
 /// A chip, resolved from its family, kind and chip files.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Chip {
     /// Such as `"STM32C031"`.
     pub name: String,
@@ -24,6 +24,36 @@ pub struct Chip {
     /// The lock bit bytes, in the order of their addresses. They are
     /// described as fuses are.
     pub locks: Vec<Fuse>,
+    /// The input thresholds of the pads that are ports' bits, by supply, in
+    /// the order of their supplies.
+    pub thresholds: Vec<Thresholds>,
+}
+
+/// An input's thresholds, VIL and VIH, from a supply voltage up to the next
+/// one's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thresholds {
+    /// The lowest VCC, in volts, that they apply at.
+    pub vcc: f64,
+    /// VIL, the highest voltage that is sure to read as low.
+    pub low: Threshold,
+    /// VIH, the lowest voltage that is sure to read as high.
+    pub high: Threshold,
+    pub checked: bool,
+}
+
+/// A voltage above GND: `of_vcc` times VCC, and `volts` more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Threshold {
+    pub of_vcc: f64,
+    pub volts: f64,
+}
+
+impl Threshold {
+    /// The voltage above GND at a VCC of `vcc` volts.
+    pub fn at(self, vcc: f64) -> f64 {
+        self.of_vcc * vcc + self.volts
+    }
 }
 
 /// The processor of a chip.
@@ -405,6 +435,9 @@ impl Chip {
         for lock in self.locks.iter().filter(|lock| !lock.checked) {
             unchecked.push(format!("lock {}", lock.name));
         }
+        for thresholds in self.thresholds.iter().filter(|thresholds| !thresholds.checked) {
+            unchecked.push(format!("thresholds from {} V", thresholds.vcc));
+        }
         unchecked
     }
 }
@@ -732,6 +765,7 @@ impl Loader<'_> {
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
         let parts = self.parts(chip, &memories, &fuses, &locks)?;
+        let thresholds = thresholds(&chip.thresholds)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -743,6 +777,7 @@ impl Loader<'_> {
             packages,
             fuses,
             locks,
+            thresholds,
         };
         check_overlaps(&chip)?;
         check_gates(&chip)?;
@@ -1257,6 +1292,33 @@ impl Loader<'_> {
 }
 
 /// Refuse gates in registers the chip does not have.
+/// The input thresholds, which must be in the order of their supplies and
+/// lie between the rails, the low below the high, at the lowest supply each
+/// is given for.
+fn thresholds(file: &[file::Thresholds]) -> Result<Vec<Thresholds>, Error> {
+    let mut thresholds: Vec<Thresholds> = Vec::new();
+    for given in file {
+        let threshold = |t: &file::Threshold| Threshold { of_vcc: t.of_vcc, volts: t.volts };
+        let (low, high) = (threshold(&given.low), threshold(&given.high));
+        let vcc = given.vcc;
+        // Written so that a supply or threshold that is not a number fails.
+        let after = vcc > thresholds.last().map_or(0.0, |last| last.vcc);
+        if !after {
+            return invalid(CHIP, format!("thresholds from {vcc} V are not after the last"));
+        }
+        let (low_at, high_at) = (low.at(vcc), high.at(vcc));
+        let between = 0.0 <= low_at && low_at < high_at && high_at <= vcc;
+        if !between {
+            return invalid(
+                CHIP,
+                format!("thresholds from {vcc} V do not lie between the rails, low below high"),
+            );
+        }
+        thresholds.push(Thresholds { vcc, low, high, checked: given.checked });
+    }
+    Ok(thresholds)
+}
+
 fn check_gates(chip: &Chip) -> Result<(), Error> {
     for peripheral in &chip.peripherals {
         let Some(gate) = &peripheral.gate else { continue };

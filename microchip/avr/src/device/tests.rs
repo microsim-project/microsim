@@ -593,3 +593,20 @@ fn the_atmega32u4s_jtag_interface_is_on_pf4_to_pf7() {
     let expected = JtagPins { tck: pin(4), tms: pin(5), tdo: pin(6), tdi: pin(7) };
     assert_eq!(crate::atmega32u4::device().jtag, Some(expected));
 }
+
+/// The ports read their pins with the thresholds of the chip file, by
+/// supply. A chip with ports must give them, and checked.
+#[test]
+fn the_ports_take_the_input_thresholds_of_the_chip_file() {
+    let thresholds: Vec<_> = atmega328p::device()
+        .thresholds
+        .iter()
+        .map(|(vcc, t)| (*vcc, t.low.of_supply, t.high.of_supply))
+        .collect();
+    assert_eq!(thresholds, [(1.8, 0.2, 0.7), (2.4, 0.3, 0.6)]);
+    let start = ATMEGA328P.find("[[thresholds]]").unwrap();
+    let text = &ATMEGA328P[..start];
+    assert_eq!(unsupported(text, PART), "ATmega328P has ports, but gives no input thresholds");
+    let text = altered("of_vcc = 0.6 }\nchecked = true", "of_vcc = 0.6 }");
+    assert_eq!(unsupported(&text, PART), "ATmega328P's thresholds from 2.4 V are not checked");
+}

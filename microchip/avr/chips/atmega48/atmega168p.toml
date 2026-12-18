@@ -363,3 +363,18 @@ at = 0
 shipped = 0xFF
 fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
+
+# Section 29.2: VIL and VIH of the I/O pins but XTAL1 and RESET, and of RESET
+# as I/O (VIL3, VIH3), which are the same. Notes 1 and 2: the pin is sure to
+# read low up to VIL and high from VIH.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[thresholds]]
+vcc = 2.4
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.6 }
+checked = true

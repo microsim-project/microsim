@@ -32,8 +32,8 @@ use crate::finding::ComponentId;
 
 mod voltage;
 
-use voltage::Potentials;
-pub use voltage::{Threshold, Thresholds};
+use voltage::{Input, Potentials, Ties};
+pub use voltage::{InputId, Threshold, Thresholds};
 
 /// The two nets that a driver connects its net to: VCC when it drives
 /// high or pulls up, GND when it drives low or pulls down.
@@ -194,6 +194,13 @@ struct Net {
     /// several rounds of one instant are, although they leave no trace in
     /// the history.
     changes: u64,
+    /// How many drivers have the net as a rail, and how many sources are
+    /// on it. While none are, the net is a leaf: see [`Nets::set`].
+    joined: u32,
+    /// The inputs on the net, by index.
+    inputs: Vec<u32>,
+    /// The nets its drivers connect it to.
+    tied: Ties,
 }
 
 impl Net {
@@ -274,6 +281,20 @@ pub struct Nets {
     unpowered: VecDeque<Unpowered>,
     /// The rails of each component that was given any, by its id.
     rails: Vec<Option<Rails>>,
+    /// The inputs that [`Nets::add_input`] registered, by id.
+    inputs: Vec<Input>,
+    /// The inputs that must read again after the batch being applied.
+    reread: Reread,
+}
+
+/// Which inputs must read again.
+#[derive(Default)]
+enum Reread {
+    #[default]
+    None,
+    /// Those on these nets.
+    On(Vec<NetId>),
+    All,
 }
 
 impl Nets {
@@ -284,14 +305,18 @@ impl Nets {
     /// Add a source that holds `positive` at `volts` above `negative`.
     pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
         self.sources.push(Source { positive, negative, volts });
+        self.nets[positive.0 as usize].joined += 1;
+        self.nets[negative.0 as usize].joined += 1;
         self.potentials.take();
         SourceId(self.sources.len() as u32 - 1)
     }
 
-    /// Change the voltage that a source holds, from now on.
-    pub fn set_source(&mut self, source: SourceId, volts: f64) {
+    /// Change the voltage that a source holds, from `time` on.
+    pub fn set_source(&mut self, source: SourceId, volts: f64, time: Time) {
         self.sources[source.0 as usize].volts = volts;
         self.potentials.take();
+        self.reread = Reread::All;
+        self.reread(time);
     }
 
     /// The voltage of `net` above `against` now, in volts, if there is one
@@ -323,7 +348,11 @@ impl Nets {
             watched: false,
             history: vec![(Time::ZERO, Level::Floating)],
             changes: 0,
+            joined: 0,
+            inputs: Vec::new(),
+            tied: Ties::default(),
         });
+        self.potentials.take();
         id
     }
 
@@ -359,6 +388,10 @@ impl Nets {
     }
 
     fn attach(&mut self, net: NetId, component: ComponentId, rails: Option<Rails>) -> DriverId {
+        if let Some(Rails { vcc, gnd }) = rails {
+            self.nets[vcc.0 as usize].joined += 1;
+            self.nets[gnd.0 as usize].joined += 1;
+        }
         let state = &mut self.nets[net.0 as usize];
         state.drivers.push(Driver { drive: Drive::HighZ, component, rails, push_pull: None });
         state.counts.add(Drive::HighZ);
@@ -397,13 +430,17 @@ impl Nets {
     pub fn drive_together(&mut self, changes: impl IntoIterator<Item = (DriverId, Drive, Time)>) {
         let mut batch_time = None;
         for (driver, drive, time) in changes {
-            if batch_time.is_some_and(|batch_time| batch_time != time) {
+            if let Some(batch_time) = batch_time.filter(|&batch_time| batch_time != time) {
                 self.commit();
+                self.reread(batch_time);
             }
             batch_time = Some(time);
             self.set(driver, drive, time);
         }
         self.commit();
+        if let Some(time) = batch_time {
+            self.reread(time);
+        }
     }
 
     /// Count and report the nets whose level differs from before the
@@ -427,6 +464,17 @@ impl Nets {
     }
 
     /// Change a driver and the history, without counting the change yet.
+    ///
+    /// A change on a leaf net, which no driver has as a rail and no source
+    /// is on, that ties it to one net or none before and after, changes
+    /// the voltage of that net only. The voltages of the others stay, and
+    /// only its own inputs read again. Anything else may join or part other
+    /// nets, and everything is worked out again.
+    ///
+    /// This keeps a change of a pin's level from costing as much as the
+    /// whole board. Working everything out again on every change made the
+    /// game of life's board of 64 chips step three times slower, and that
+    /// of 256 five times (`cargo bench -p microsim-life --bench board`).
     fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
         let (net_id, index) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net_id.0 as usize];
@@ -439,10 +487,9 @@ impl Nets {
         if !std::mem::replace(&mut net.touched, true) {
             self.touched.push((net_id, last_level, time));
         }
+        let leaf = net.joined == 0;
+        let tied_before = if leaf { net.tie() } else { None };
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
-        if before != drive {
-            self.potentials.take();
-        }
         if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
             self.unpowered.push_back(Unpowered {
                 net: net_id,
@@ -452,18 +499,48 @@ impl Nets {
         }
         net.counts.remove(before);
         net.counts.add(drive);
-        let level = resolve(&net.counts);
-        if level == last_level {
-            return;
+        if before != drive {
+            let rails = net.drivers[index].rails;
+            net.tied.count(before, rails, true);
+            net.tied.count(drive, rails, false);
         }
-        if time == last_time {
-            // Several drivers changing at the same instant leave one entry.
-            net.history.pop();
-            if net.history.last().is_some_and(|&(_, before)| before == level) {
-                return;
+        let level = resolve(&net.counts);
+        let tied_after = if leaf { net.tie() } else { None };
+        let has_inputs = !net.inputs.is_empty();
+        if level != last_level {
+            if time == last_time {
+                // Several drivers changing at the same instant leave one entry.
+                net.history.pop();
+                if net.history.last().is_none_or(|&(_, before)| before != level) {
+                    net.history.push((time, level));
+                }
+            } else {
+                net.history.push((time, level));
             }
         }
-        net.history.push((time, level));
+        if before == drive {
+            return;
+        }
+        match (tied_before, tied_after) {
+            (Some(_), Some(to)) => {
+                if let Some(potentials) = self.potentials.get_mut() {
+                    potentials.place(net_id, to);
+                }
+                if has_inputs {
+                    match &mut self.reread {
+                        Reread::None => self.reread = Reread::On(vec![net_id]),
+                        Reread::On(nets) => nets.push(net_id),
+                        Reread::All => {}
+                    }
+                }
+            }
+            _ => {
+                self.potentials.take();
+                if !self.inputs.is_empty() {
+                    self.reread = Reread::All;
+                }
+            }
+        }
     }
 
     /// End an instant: what the nets are now lasts until the next one.

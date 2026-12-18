@@ -17,6 +17,7 @@ use std::fmt;
 
 use microsim_chipdesc as chipdesc;
 use microsim_chipdesc::Chip;
+use microsim_core::sim::net::{Threshold, Thresholds};
 
 use crate::clock_switch::ClockSwitch;
 use crate::eeprom::Eeprom;
@@ -67,6 +68,9 @@ pub struct Device {
     /// fuses.
     pub boot_words: Vec<u32>,
     pub(crate) ports: Vec<PlannedPort>,
+    /// The thresholds of the ports' inputs, by supply, as
+    /// [`Nets::read`](microsim_core::sim::net::Nets::read) takes them.
+    pub(crate) thresholds: Vec<(f64, Thresholds)>,
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
     pub(crate) reset_pin: Option<ResetPin>,
@@ -606,6 +610,28 @@ fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>,
 
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
 /// each in the flash.
+/// The thresholds of the ports' inputs, which a chip with ports must give,
+/// checked.
+fn thresholds(chip: &Chip, has_ports: bool) -> Result<Vec<(f64, Thresholds)>, Error> {
+    let name = &chip.name;
+    if has_ports && chip.thresholds.is_empty() {
+        return unsupported(format!("{name} has ports, but gives no input thresholds"));
+    }
+    let mut thresholds = Vec::new();
+    for given in &chip.thresholds {
+        if !given.checked {
+            return unsupported(format!(
+                "{name}'s thresholds from {} V are not checked",
+                given.vcc
+            ));
+        }
+        let threshold = |t: chipdesc::Threshold| Threshold { of_supply: t.of_vcc, volts: t.volts };
+        let (low, high) = (threshold(given.low), threshold(given.high));
+        thresholds.push((given.vcc, Thresholds { low, high }));
+    }
+    Ok(thresholds)
+}
+
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
     let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
@@ -1029,6 +1055,7 @@ impl<'a> Planner<'a> {
             None if jtagen => return unsupported("there is a fuse JTAGEN, but no JTAG interface"),
             _ => {}
         }
+        let thresholds = thresholds(self.chip, !self.ports.is_empty())?;
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -1041,6 +1068,7 @@ impl<'a> Planner<'a> {
             signature: self.signature,
             boot_words: self.boot_words,
             ports: self.ports,
+            thresholds,
             models: self.models,
             reset_pin,
             hwb,

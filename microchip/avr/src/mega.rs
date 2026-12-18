@@ -750,7 +750,7 @@ fn chip_pins(
             Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
             _ => 0,
         };
-        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !reset));
+        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !reset, &device.thresholds));
     }
     let reset = match reset_pin {
         Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),

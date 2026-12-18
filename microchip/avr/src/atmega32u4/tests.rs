@@ -4,7 +4,7 @@ use super::*;
 use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{in_peripheral, in_u1, load_elf_for};
+use crate::testing::{in_peripheral, in_u1, load_elf_for, read_pd2};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
@@ -1231,4 +1231,32 @@ fn oc1c_drives_pb7_and_oc3a_drives_pc6() {
         let ten = mcu.time_of_cycle(10) - mcu.time_of_cycle(0);
         assert!(times[2..].windows(2).all(|pair| pair[1] - pair[0] == ten), "{pin}: {times:?}");
     }
+}
+
+/// A pin reads low up to VIL, 0.2 VCC − 0.1 V, and high from VIH,
+/// 0.2 VCC + 0.9 V, and a level between the two is a finding.
+///
+/// Atmel-7766J table 29-1, VIL and VIH, and notes 1 and 2: "Max" and "Min"
+/// are the highest and lowest values where the pin is guaranteed to be
+/// read as low and high.
+#[test]
+fn a_pin_reads_low_up_to_0v2_of_vcc_less_0v1_and_high_from_0v2_of_vcc_and_0v9() {
+    let unknown = vec![FindingKind::UnknownInput];
+    let read = |supply, pin| read_pd2(board(), supply, pin);
+    assert_eq!(read(5.0, 0.9), (false, vec![]));
+    assert_eq!(read(5.0, 1.0), (false, unknown.clone()));
+    assert_eq!(read(5.0, 1.8), (false, unknown.clone()));
+    assert_eq!(read(5.0, 1.9), (true, vec![]));
+    assert_eq!(read(3.3, 0.56), (false, vec![]));
+    assert_eq!(read(3.3, 1.56), (true, vec![]));
+}
+
+/// Below 2.7 V, the lowest operating voltage, a driven pin reads as a
+/// level nobody knows.
+///
+/// Atmel-7766J table 29-1 gives VIL and VIH for VCC = 2.7 V to 5.5 V.
+#[test]
+fn below_2v7_a_driven_pin_is_a_finding() {
+    let read = read_pd2(board(), 2.5, 2.5);
+    assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
 }

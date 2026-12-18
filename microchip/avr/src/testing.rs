@@ -1,7 +1,8 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_core::sim::net::{Drive, Rails};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
 use crate::asm::Asm;
@@ -38,6 +39,29 @@ pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
         .fuse("CKSEL", 0b0111)
         .unprogram("CKDIV8")
         .start_up(StartUp::Skip)
+}
+
+/// What a chip of `config` on a supply of `supply` volts reads PD2 as in
+/// PIND, where a part on a supply of `pin` volts drives it high: the bit,
+/// and the findings of the read. The supplies share their GND.
+pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
+    // PIND is at I/O address 0x09 on every chip here: DS40002061B section
+    // 14.4.10, Atmel-7766J section 10.4.12.
+    let mut mcu = build_for(config, |a| {
+        a.input(20, 0x09).halt();
+    });
+    let rails = mcu.rails;
+    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
+    let part = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
+    mcu.sim.add_source(part.vcc, part.gnd, pin);
+    let pd2 = mcu.pin("PD2").unwrap();
+    let output = mcu.sim.build_component("U2", None).on(part).add_driver(pd2);
+    mcu.drive(output, Drive::High);
+    mcu.sim.allow(FindingKind::UnknownInput);
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let findings = mcu.sim.findings().iter().map(|finding| finding.kind).collect();
+    (mcu.cpu.r[20] & 1 << 2 != 0, findings)
 }
 
 /// An ATmega328P on a crystal of `hz`, as [`crystal_for`] sets it up.

@@ -9,7 +9,7 @@ use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::testing::{
     build, build_for, crystal, elf_flash, in_atmega328p, in_peripheral, label, load_elf,
-    load_elf_for, mcu_with, run_to_halt, step_to,
+    load_elf_for, mcu_with, read_pd2, run_to_halt, step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
@@ -1465,6 +1465,63 @@ fn pin_reads_lag_writes_by_one_instruction() {
     assert_eq!(mcu.cpu.r[17], 0x00);
     assert_eq!(mcu.cpu.r[18], 0xA5);
     assert_eq!(mcu.cpu.r[19], 0xA5);
+}
+
+/// A pin reads low up to VIL and high from VIH, as parts of VCC, and a
+/// level between the two is a finding. From 2.4 V to 5.5 V, VIL is 0.3 VCC
+/// and VIH 0.6 VCC.
+///
+/// DS40002061B table 30-1, VIL and VIH, and notes 1 and 2: "Max" and
+/// "Min" are the highest and lowest values where the pin is ensured to be
+/// read as low and high.
+#[test]
+fn from_2v4_a_pin_reads_low_up_to_0v3_of_vcc_and_high_from_0v6_of_vcc() {
+    let unknown = vec![FindingKind::UnknownInput];
+    let read = |supply, pin| read_pd2(crystal(16_000_000), supply, pin);
+    assert_eq!(read(5.0, 1.5), (false, vec![]));
+    assert_eq!(read(5.0, 2.0), (false, unknown.clone()));
+    assert_eq!(read(5.0, 2.9), (false, unknown.clone()));
+    assert_eq!(read(5.0, 3.0), (true, vec![]));
+    assert_eq!(read(2.4, 0.72), (false, vec![]));
+    assert_eq!(read(2.4, 1.44), (true, vec![]));
+}
+
+/// From 1.8 V to 2.4 V, VIL is 0.2 VCC and VIH 0.7 VCC.
+///
+/// DS40002061B table 30-1, VIL and VIH.
+#[test]
+fn below_2v4_a_pin_reads_low_up_to_0v2_of_vcc_and_high_from_0v7_of_vcc() {
+    let unknown = vec![FindingKind::UnknownInput];
+    let read = |supply, pin| read_pd2(crystal(16_000_000), supply, pin);
+    assert_eq!(read(2.0, 0.4), (false, vec![]));
+    assert_eq!(read(2.0, 0.5), (false, unknown.clone()));
+    assert_eq!(read(2.0, 1.3), (false, unknown.clone()));
+    assert_eq!(read(2.0, 1.4), (true, vec![]));
+}
+
+/// Below the lowest supply the datasheet gives VIL and VIH for, nothing
+/// says how a pin reads, so a driven pin reads as a level nobody knows.
+#[test]
+fn below_1v8_a_driven_pin_is_a_finding() {
+    let read = read_pd2(crystal(16_000_000), 1.5, 1.5);
+    assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
+}
+
+/// A part on a supply that nothing connects to the chip's drives a pin the
+/// chip cannot read: it floats.
+#[test]
+fn a_pin_driven_from_rails_that_nothing_connects_to_the_chips_floats() {
+    let mut mcu = build(|a| {
+        a.input(20, 0x09).halt();
+    });
+    let part = mcu.sim.add_rails("PART VCC", "PART GND");
+    let pd2 = mcu.pin("PD2").unwrap();
+    let output = mcu.sim.build_component("U2", None).on(part).add_driver(pd2);
+    mcu.drive(output, Drive::High);
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let kinds: Vec<_> = mcu.sim.findings().iter().map(|finding| finding.kind).collect();
+    assert_eq!((mcu.cpu.r[20], kinds), (0, vec![FindingKind::FloatingInput]));
 }
 
 /// A level driven from outside reaches PINx through the synchroniser.

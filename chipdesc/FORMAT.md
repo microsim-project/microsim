@@ -246,4 +246,20 @@ at = 0
 shipped = 0xFF
 fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
+
+# The input thresholds of the pads that are ports' bits, VIL and VIH, by
+# supply: each applies from its vcc up to the next one's. A threshold is a
+# voltage above GND, of_vcc times VCC and volts more. Either may be left out.
+# At its vcc, each pair must lie between the rails with low below high.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.2, volts = -0.1 }
+high = { of_vcc = 0.2, volts = 0.9 }
+checked = true
 ```

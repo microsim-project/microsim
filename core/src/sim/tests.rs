@@ -148,7 +148,7 @@ fn a_component_is_put_on_rails_as_it_is_built() {
 /// component, and one whose component has none cannot tell low from high.
 #[test]
 fn a_task_reads_a_net_against_its_components_rails() {
-    let cmos = Thresholds { low: Threshold::OfSupply(0.3), high: Threshold::OfSupply(0.7) };
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
     let mut sim = Sim::new();
     let (board, logic) = (sim.add_rails("5V", "GND"), sim.add_rails("3V3", "GND"));
     sim.add_source(board.vcc, board.gnd, 5.0);

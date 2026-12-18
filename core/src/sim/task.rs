@@ -373,7 +373,7 @@ impl TaskCx {
     /// a net that is driven low or high reads as [`Level::Unknown`].
     pub fn read(&self, net: NetId, thresholds: Thresholds) -> Level {
         self.nets(|nets| match (nets.rails(self.component), nets.level(net)) {
-            (Some(rails), _) => nets.read(net, rails, thresholds),
+            (Some(rails), _) => nets.read(net, rails, &thresholds.always()),
             (None, Level::Low | Level::High) => Level::Unknown,
             (None, level) => level,
         })

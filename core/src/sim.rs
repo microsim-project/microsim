@@ -313,7 +313,8 @@ impl Sim {
 
     /// Change the voltage that a source holds, from now on.
     pub fn set_source(&mut self, source: SourceId, volts: f64) {
-        self.nets.set_source(source, volts);
+        let now = self.now();
+        self.nets.set_source(source, volts, now);
     }
 
     /// The voltage of `net` above `against` now, in volts, if there is one

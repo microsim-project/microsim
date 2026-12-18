@@ -286,7 +286,7 @@ fn sampling_a_floating_input_is_a_finding() {
 /// input reads the level.
 #[test]
 fn an_input_with_thresholds_reads_the_voltage_against_its_parts_rails() {
-    let cmos = Thresholds { low: Threshold::OfSupply(0.3), high: Threshold::OfSupply(0.7) };
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
     let mut sim = Sim::new();
     let gnd = sim.add_net("GND");
     let board = Rails { vcc: sim.add_net("5V"), gnd };

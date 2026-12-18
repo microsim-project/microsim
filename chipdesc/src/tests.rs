@@ -242,6 +242,18 @@ at = 0
 shipped = 0xFF
 fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
+
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.2, volts = -0.1 }
+high = { of_vcc = 0.2, volts = 0.9 }
+checked = true
 "#;
 
 fn arm_kinds() -> Vec<(&'static str, &'static str)> {
@@ -1079,4 +1091,32 @@ fn a_part_ships_only_bytes_the_chip_has_and_within_their_size() {
     assert_eq!(message, "part SAMPLE8RC-AU ships lock LOW, which the chip lacks");
     let message = avr_error("fuses = { LOW = 0x52 }", "fuses = { LOW = 0x152 }");
     assert_eq!(message, "part SAMPLE8RC-AU ships fuse LOW as more than 8 bits");
+}
+
+#[test]
+fn input_thresholds_are_parts_of_vcc_and_volts_by_supply() {
+    let chip = avr();
+    let given: Vec<_> = chip
+        .thresholds
+        .iter()
+        .map(|t| (t.vcc, t.low.of_vcc, t.low.volts, t.high.of_vcc, t.high.volts, t.checked))
+        .collect();
+    assert_eq!(given, [(1.8, 0.2, 0.0, 0.7, 0.0, true), (2.7, 0.2, -0.1, 0.2, 0.9, true)]);
+    assert_eq!(chip.thresholds[1].high.at(5.0), 1.9);
+    assert!(arm().thresholds.is_empty());
+    let unchecked = with(AVR_CHIP, "volts = 0.9 }\nchecked = true", "volts = 0.9 }");
+    let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();
+    assert_eq!(chip.unchecked().last().map(String::as_str), Some("thresholds from 2.7 V"));
+}
+
+#[test]
+fn input_thresholds_come_in_the_order_of_their_supplies_and_lie_between_the_rails() {
+    let message = avr_error("vcc = 2.7", "vcc = 1.8");
+    assert_eq!(message, "thresholds from 1.8 V are not after the last");
+    let message = avr_error("high = { of_vcc = 0.7 }", "high = { of_vcc = 0.1 }");
+    assert_eq!(message, "thresholds from 1.8 V do not lie between the rails, low below high");
+    let message = avr_error("high = { of_vcc = 0.7 }", "high = { of_vcc = 1.1 }");
+    assert_eq!(message, "thresholds from 1.8 V do not lie between the rails, low below high");
+    let message = avr_error("low = { of_vcc = 0.2 }", "low = { volts = -0.1 }");
+    assert_eq!(message, "thresholds from 1.8 V do not lie between the rails, low below high");
 }

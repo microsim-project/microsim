@@ -92,6 +92,27 @@ pub struct Chip {
     pub fuse: BTreeMap<String, Fuse>,
     #[serde(default)]
     pub lock: BTreeMap<String, Fuse>,
+    #[serde(default)]
+    pub thresholds: Vec<Thresholds>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thresholds {
+    pub vcc: f64,
+    pub low: Threshold,
+    pub high: Threshold,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Threshold {
+    #[serde(default)]
+    pub of_vcc: f64,
+    #[serde(default)]
+    pub volts: f64,
 }
 
 #[derive(Deserialize)]

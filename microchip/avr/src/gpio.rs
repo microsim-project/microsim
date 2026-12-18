@@ -1,7 +1,9 @@
 //! A general-purpose I/O port of the ATmega328P: PINx, DDRx and PORTx.
 //!
 //! Each pin holds a driver on a net. An output drives it strongly, an input
-//! with its PORT bit set pulls it up, and a plain input leaves it alone.
+//! with its PORT bit set pulls it up, and a plain input leaves it alone. PINx
+//! reads each pin by its voltage, with the input thresholds of the chip's
+//! description.
 //!
 //! A peripheral can take a pin over, as the USART does with its TXD and RXD
 //! pins, a timer with its compare outputs and the JTAG interface with its
@@ -23,7 +25,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
@@ -68,6 +70,8 @@ pub struct Regs {
     ddr: u8,
     port: u8,
     nets: [NetId; 8],
+    /// Each pin's input, which reads its net against the chip's rails.
+    inputs: [Option<InputId>; 8],
     /// For each pin the JTAG interface can take, the net that is high while
     /// it does.
     jtag: [Option<NetId>; 8],
@@ -79,6 +83,7 @@ pub struct Pins {
     /// Which bits have a pin behind them.
     mask: u8,
     nets: [NetId; 8],
+    inputs: [Option<InputId>; 8],
     drivers: [DriverId; 8],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 8],
@@ -94,7 +99,8 @@ pub fn port(pins: Pins, base: u16) -> Port {
         Some(Takeover::Jtag { enabled, .. }) => Some(enabled),
         _ => None,
     });
-    let regs = Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets, jtag };
+    let regs =
+        Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets, inputs: pins.inputs, jtag };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
@@ -121,13 +127,30 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
 }
 
 impl Pins {
-    /// The pins of a port on `nets`, with a driver on each.
+    /// The pins of a port on `nets`, with a driver on each, and an input
+    /// with `thresholds` that reads it against the chip's rails.
     ///
     /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
-    pub fn new(sim: &mut Builder, nets: [NetId; 8], mask: u8) -> Pins {
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no rails, which a chip is not built without.
+    pub fn new(
+        sim: &mut Builder,
+        nets: [NetId; 8],
+        mask: u8,
+        thresholds: &[(f64, Thresholds)],
+    ) -> Pins {
+        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let drivers = nets.map(|net| sim.add_driver(net));
-        Pins { mask, nets, drivers, driven: [Drive::HighZ; 8], takeovers: [None; 8] }
+        let now = sim.now();
+        let inputs = std::array::from_fn(|bit| {
+            let net = nets[bit];
+            (mask & 1 << bit != 0)
+                .then(|| sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now))
+        });
+        Pins { mask, nets, inputs, drivers, driven: [Drive::HighZ; 8], takeovers: [None; 8] }
     }
 
     /// Let a peripheral take over a pin. Only one can.
@@ -191,6 +214,13 @@ impl Regs {
     /// Read a register. The pins are as the input synchroniser captured
     /// them for a read in `cx.cycle`.
     ///
+    /// A pin reads by its voltage against the chip's rails, with the
+    /// thresholds its description gives: see
+    /// [`Nets::read`](microsim_core::sim::net::Nets::read). A pin driven
+    /// between VIL and VIH, as by a part on a lower supply, reads as a
+    /// level nobody knows. One driven from rails that nothing connects to
+    /// the chip's floats.
+    ///
     /// A floating pin reads as 0, but on hardware it would be noise: if
     /// something on the board is connected to it, that is a finding. A pin
     /// nothing is connected to is usually one the firmware does not look
@@ -208,7 +238,8 @@ impl Regs {
                         continue;
                     }
                     let net = self.nets[bit];
-                    match cx.nets.level_at(net, sample) {
+                    let input = self.inputs[bit].expect("a pin has an input");
+                    match cx.nets.reading_at(input, sample) {
                         Level::High => value |= 1 << bit,
                         Level::Floating if cx.nets.driver_count(net) > 1 => {
                             cx.report(Finding::floating_input(net, sample, "a PINx register"));
@@ -283,10 +314,14 @@ impl Registers for Regs {}
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{MemoryMapped, Peripheral, Waits};
-    use microsim_core::sim::net::Nets;
+    use microsim_core::sim::net::{Nets, Threshold};
     use microsim_core::sim::{Effect, Sim};
 
     use super::*;
+
+    /// Thresholds as parts of the supply.
+    const CMOS: [(f64, Thresholds); 1] =
+        Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) }.always();
 
     /// Port D on its nets, with TXD taking PD1 over.
     fn bench() -> (Sim, Port, [DriverId; 8], NetId) {
@@ -296,7 +331,7 @@ mod tests {
         sim.set_rails(u1, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let txd = sim.nets_mut().add("TXD");
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF);
+        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS);
         pins.take_over(1, Takeover::Output(txd));
         let drivers = pins.drivers;
         (sim, port(pins, 0x29), drivers, txd)
@@ -365,7 +400,7 @@ mod tests {
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let value = sim.nets_mut().add("OC0A");
         let timer = sim.build(bench).add_driver(value);
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF);
+        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS);
         pins.take_over(6, Takeover::PortValue(value));
         let pd6 = pins.drivers[6];
         let mut port = port(pins, 0x29);
