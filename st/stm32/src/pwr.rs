@@ -28,8 +28,10 @@
 //! 28 aborts Standby on a wake-up flag already set, so the flags can rise
 //! while the chip runs, and the model does not raise them. So is APC with a
 //! pull set, as sections 5.4.8 to 5.4.17 do not say whether the pulls act
-//! outside Standby and Shutdown. The extra APB cycles that sections 5.4.3 to
-//! 5.4.18 give accesses to most registers are not modelled, as the core's
+//! outside Standby and Shutdown.
+//!
+//! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
+//! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
 //! accesses to peripherals take no bus time (see `docs/peripherals.md`).
 
 use microsim_core::PeripheralFault;
@@ -83,6 +85,21 @@ pub const CSBF: u32 = 1 << 8;
 
 /// The bits of PWR_BKPxR, section 5.4.18.
 pub const BKP: u32 = 0xFFFF;
+
+/// The APB clock cycles that an access to the register at `offset`, a
+/// write if `write`, takes beyond a standard APB access.
+///
+/// Sections 5.4.1 to 5.4.18: none for PWR_CR1 and PWR_SR2, two for PWR_SR1,
+/// three for PWR_SCR, and "three (writing) or two (reading)" for the others.
+pub fn extra_apb_cycles(offset: u32, write: bool) -> u64 {
+    match offset & !3 {
+        reg::CR1 | reg::SR2 => 0,
+        reg::SR1 => 2,
+        reg::SCR => 3,
+        _ if write => 3,
+        _ => 2,
+    }
+}
 
 /// The wake-up pins of the STM32C031, by bit of EWUPx, WPx, WUFx and CWUFx:
 /// WKUP1 to WKUP4 and WKUP6. Sections 5.4.3 to 5.4.7 give WKUP5 to the

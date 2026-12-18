@@ -867,3 +867,60 @@ fn a_narrow_item_goes_to_every_lane_of_a_peripheral_register() {
     b.at(3 * E);
     assert_eq!(b.mcu.read(USART2_BRR, Size::Word), Ok(0xABCD), "the upper half in the lower");
 }
+
+/// PWR's registers, at its base in RM0490 rev 6 table 7.
+const PWR: u32 = 0x4000_7000;
+
+/// The bench at cycle `E`, with PWR clocked (RCC_APBENR1's PWREN, RM0490 rev 6
+/// section 6.4.14) and channel 1 copying `count` words `word` from `from` to
+/// `to`, the same register each time if `to` is PWR's.
+fn copying(from: u32, to: u32, count: u32, word: u32) -> Bench {
+    let mut b = bench();
+    let apbenr1 = b.mcu.read(0x4002_103C, Size::Word).unwrap();
+    b.mcu.write(0x4002_103C, Size::Word, apbenr1 | 1 << 28).unwrap();
+    let word = word.to_le_bytes();
+    b.fill(SOURCE, &[word, word].concat());
+    let ccr = if to >= PWR { WORDS & !MINC } else { WORDS };
+    b.at(E).copy(1, from, to, count, ccr);
+    b
+}
+
+/// A write to most of PWR's registers takes three APB cycles more than
+/// another peripheral's, and to PWR_CR1 none, which delays the next item: of
+/// two, the second is written at E + 10 with none, and at E + 13 with three.
+///
+/// RM0490 rev 6 sections 5.4.1, 5.4.7 and 5.4.18: PWR_SCR "Requires three
+/// extra APB clock cycles", and PWR_BKPxR "three (writing) or two (reading)".
+/// AN2548 rev 9 section 5.1.2: two APB cycles otherwise.
+#[test]
+fn a_dma_write_to_pwr_takes_its_extra_apb_cycles() {
+    use pwr::reg;
+    // PWR_CR1's reset value leaves it as it is, and 0 clears nothing in
+    // PWR_SCR.
+    let cr1 = pwr::CR1_RESET;
+    for (register, word, extra) in [(reg::CR1, cr1, 0), (reg::SCR, 0, 3), (reg::BKP0R, 1, 3)] {
+        let mut b = copying(SOURCE, PWR + register, 2, word);
+        b.at(E + 9 + extra);
+        assert_eq!(b.ndt(1), 1, "{register:#x}");
+        b.at(E + 10 + extra);
+        assert_eq!(b.ndt(1), 0, "{register:#x}");
+    }
+}
+
+/// A read of most of PWR's registers takes two APB cycles more than another
+/// peripheral's, and of PWR_SR2 none: the item is written to memory at E + 4
+/// with none, and at E + 6 with two.
+///
+/// RM0490 rev 6 sections 5.4.5, 5.4.6 and 5.4.18: PWR_SR1 "Requires two extra
+/// APB clock cycles", and PWR_BKPxR "three (writing) or two (reading)".
+#[test]
+fn a_dma_read_from_pwr_takes_its_extra_apb_cycles() {
+    use pwr::reg;
+    for (register, extra) in [(reg::SR2, 0), (reg::SR1, 2), (reg::BKP0R, 2)] {
+        let mut b = copying(PWR + register, DESTINATION, 1, 0);
+        b.at(E + 3 + extra);
+        assert_eq!(b.ndt(1), 1, "{register:#x}");
+        b.at(E + 4 + extra);
+        assert_eq!(b.ndt(1), 0, "{register:#x}");
+    }
+}

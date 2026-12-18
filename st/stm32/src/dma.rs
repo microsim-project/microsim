@@ -52,7 +52,8 @@
 //! CPU would make, with the item's size, and the bridge makes a narrow one a
 //! word where the peripheral takes words (section 11.4.6 and [`crate::apb`]).
 //! It takes two PCLK cycles and one more HCLK cycle if PCLK is slower
-//! (AN2548 rev 9 section 5.1.2).
+//! (AN2548 rev 9 section 5.1.2), and the extra PCLK cycles that PWR's
+//! registers take (see [`crate::pwr::extra_apb_cycles`]).
 // TODO: measure on hardware: whether a write to the APB takes as long as a
 // read, as the model has it, and the cycle at which a peripheral's request
 // reaches the arbiter.
@@ -75,7 +76,9 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
+};
 
 pub mod reg {
     pub const ISR: u32 = 0x00;
@@ -236,7 +239,7 @@ async fn item(
     value: Option<u32>,
 ) -> Option<(Result<u32, BusError>, u64)> {
     let bus = cx.access(|regs, bus| {
-        let found = regs.bus(addr);
+        let found = regs.bus(addr, value.is_some());
         if let Err(what) = found {
             bus.fault(PeripheralFault::Unmodelled { what });
         }
@@ -255,7 +258,7 @@ async fn item(
         // AN2548 rev 9 section 5.1.2: "two APB clock cycles as the base
         // minimum, one extra AHB cycle for bridge synchronization if the APB
         // frequency is lower than AHB".
-        (Bus::Apb, _) => 2 * divider + u64::from(divider > 1),
+        (Bus::Apb(extra), _) => (2 + extra) * divider + u64::from(divider > 1),
     };
     Some((answer, cycles))
 }
@@ -265,8 +268,21 @@ async fn item(
 enum Bus {
     /// Memory, or nothing.
     Memory,
-    /// A peripheral on the APB.
-    Apb,
+    /// A peripheral on the APB, with the APB clock cycles the access takes
+    /// beyond a standard one.
+    Apb(u64),
+}
+
+/// A peripheral's registers as the DMA reaches them.
+#[derive(Clone, Copy, Debug)]
+struct Target {
+    first: u32,
+    last: u32,
+    /// Whether the peripheral is on the APB.
+    apb: bool,
+    /// The APB clock cycles an access to a register takes beyond a standard
+    /// one, for its offset and whether it is a write.
+    extra: fn(u32, bool) -> u64,
 }
 
 /// One channel's registers, and where its transfer is.
@@ -407,9 +423,8 @@ pub struct Regs {
     /// The channel whose item is under way, from its arbitration to its
     /// last cycle.
     serving: Option<usize>,
-    /// The address ranges of the chip's peripherals, first and last, and
-    /// whether each is on the APB.
-    peripherals: Vec<(u32, u32, bool)>,
+    /// The chip's peripherals as the DMA reaches them.
+    peripherals: Vec<Target>,
     /// The request lines that the chip's peripherals drive.
     lines: Vec<Line>,
 }
@@ -440,8 +455,12 @@ impl Regs {
         irqs: [u32; 2],
         lines: Vec<Line>,
     ) -> Self {
-        let peripherals = chip.peripherals.iter();
-        let peripherals = peripherals.map(|p| (p.base, p.base + (p.size - 1), on_apb(chip, p)));
+        let peripherals = chip.peripherals.iter().map(|p| Target {
+            first: p.base,
+            last: p.base + (p.size - 1),
+            apb: on_apb(chip, p),
+            extra: if p.kind == "pwr" { pwr::extra_apb_cycles } else { |_, _| 0 },
+        });
         Regs {
             base: description.base,
             names: Names::new(description),
@@ -475,12 +494,12 @@ impl Regs {
     }
 
     /// The bus that `addr` is on. A peripheral elsewhere is refused.
-    fn bus(&self, addr: u32) -> Result<Bus, &'static str> {
+    fn bus(&self, addr: u32, write: bool) -> Result<Bus, &'static str> {
         let found =
-            self.peripherals.iter().find(|&&(first, last, _)| (first..=last).contains(&addr));
+            self.peripherals.iter().find(|target| (target.first..=target.last).contains(&addr));
         match found {
             None => Ok(Bus::Memory),
-            Some(&(.., true)) => Ok(Bus::Apb),
+            Some(target) if target.apb => Ok(Bus::Apb((target.extra)(addr - target.first, write))),
             Some(_) => Err("a DMA transfer to or from the registers of a peripheral off the APB"),
         }
     }
