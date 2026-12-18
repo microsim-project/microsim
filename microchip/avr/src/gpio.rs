@@ -164,6 +164,16 @@ impl Pins {
         self.nets[usize::from(bit)]
     }
 
+    /// The input that reads a pin against the chip's rails, which the
+    /// peripherals that read the pin share with PINx.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no pin for `bit`.
+    pub fn input(&self, bit: u8) -> InputId {
+        self.inputs[usize::from(bit)].expect("a peripheral reads a pin the chip has")
+    }
+
     /// Whether the chip has a pin for `bit`.
     pub fn has_pin(&self, bit: u8) -> bool {
         self.mask & (1 << bit) != 0

@@ -63,7 +63,7 @@ impl Thresholds {
 
 /// An input that [`Nets::add_input`] registered, whose readings the nets
 /// keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputId(u32);
 
 /// A registered input: what it reads, and what it has read since it was
@@ -162,6 +162,17 @@ impl Nets {
         self.inputs[input.0 as usize].history.last().expect("never empty").1
     }
 
+    /// Every reading of `input`, with the time it began, oldest first,
+    /// from when it was registered on.
+    pub fn readings(&self, input: InputId) -> &[(Time, Level)] {
+        &self.inputs[input.0 as usize].history
+    }
+
+    /// The net `input` reads.
+    pub fn input_net(&self, input: InputId) -> NetId {
+        self.inputs[input.0 as usize].net
+    }
+
     /// What `input` read at `time`. Before it was registered it read
     /// nothing: [`Level::Floating`].
     pub fn reading_at(&self, input: InputId, time: Time) -> Level {
@@ -176,7 +187,8 @@ impl Nets {
 
     /// Read the inputs that [`Nets::reread`](Reread) names again, at `time`,
     /// after the drivers or the sources changed. Only those whose reading
-    /// changed keep a new one.
+    /// changed keep a new one, which counts as a change of their net: see
+    /// [`Nets::changes`].
     pub(super) fn reread(&mut self, time: Time) {
         let which: Vec<usize> = match std::mem::take(&mut self.reread) {
             Reread::None => return,
@@ -209,10 +221,16 @@ impl Nets {
             if since == time {
                 input.history.pop();
                 if input.history.last().is_some_and(|&(_, earlier)| earlier == reading) {
+                    self.nets[input.net.0 as usize].changes += 1;
                     continue;
                 }
             }
             input.history.push((time, reading));
+            let net = &mut self.nets[input.net.0 as usize];
+            net.changes += 1;
+            if net.watched {
+                self.changed.push_back(input.net);
+            }
         }
         self.inputs = inputs;
     }
@@ -348,6 +366,14 @@ impl Potentials {
             potentials.place(net, to);
         }
         potentials
+    }
+
+    /// Make room for a net just added, which nothing connects to anything
+    /// yet: it is in a domain of its own.
+    pub(super) fn push(&mut self) {
+        let net = self.above.len() as u32;
+        self.above.push((net, 0.0));
+        self.shorted.push(false);
     }
 
     /// Put the leaf `net` where its one tie, if any, puts it: at the
@@ -579,9 +605,37 @@ mod tests {
         assert_eq!(nets.reading(input), Low);
     }
 
+    /// A change of what an input reads is a change of its net, which wakes
+    /// its watchers, even where the net's level stays.
+    #[test]
+    fn a_change_of_what_an_input_reads_is_a_change_of_its_net() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let other = Rails { vcc: nets.add("other VCC"), gnd: board.gnd };
+        let source = nets.add_source(other.vcc, other.gnd, 5.0);
+        let net = nets.add("NET");
+        nets.watch(net);
+        let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let driver = nets.add_driver_on(net, BENCH, other);
+        nets.drive(driver, Drive::High, Time::from_ns(10));
+        while nets.take_change().is_some() {}
+        let (changes, level) = (nets.changes(net), nets.level(net));
+
+        nets.set_source(source, 3.3, Time::from_ns(20));
+        assert_eq!((nets.level(net), nets.reading(input)), (level, Level::Unknown));
+        assert_eq!(nets.changes(net), changes + 1);
+        assert_eq!(nets.take_change(), Some(net));
+
+        nets.set_source(source, 3.4, Time::from_ns(30));
+        assert_eq!(nets.changes(net), changes + 1, "the reading stays unknown");
+        assert_eq!(nets.readings(input).len(), 3);
+        assert_eq!(nets.input_net(input), net);
+    }
+
     /// What a change of a leaf's drive updates in place is what working
     /// everything out again gives, over random drives of nets of which some
-    /// are rails and some are on sources.
+    /// are rails and some are on sources, and nets added on the way.
     #[test]
     fn voltages_updated_in_place_are_those_worked_out_again() {
         let mut nets = Nets::new();
@@ -603,8 +657,12 @@ mod tests {
         drivers.push(nets.add_driver_on(pins[3], BENCH, Rails { vcc: pins[4], gnd: board.gnd }));
         let drives = [Drive::HighZ, Drive::Low, Drive::High, Drive::PullUp, Drive::Unknown];
         let mut seed = 12345_u64;
-        let all: Vec<NetId> = nets.ids().collect();
+        let mut all: Vec<NetId> = nets.ids().collect();
         for step in 0..2000 {
+            if step % 97 == 0 {
+                // A net added keeps the voltages worked out.
+                all.push(nets.add(format!("NEW{step}")));
+            }
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let driver = drivers[(seed >> 33) as usize % drivers.len()];
             let drive = drives[(seed >> 13) as usize % drives.len()];
@@ -623,12 +681,18 @@ mod tests {
         }
     }
 
+    /// A net added after voltages were worked out has voltages too, and
+    /// those worked out stay: each chip of a board adds nets as it is built.
     #[test]
     fn a_net_added_after_a_voltage_was_asked_for_has_voltages_too() {
         let mut nets = Nets::new();
         let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         assert_eq!(nets.voltage(board.vcc, board.gnd), Some(5.0));
+        let alone = nets.add("ALONE");
+        assert!(nets.potentials.get().is_some(), "the voltages worked out stay");
+        assert_eq!(nets.voltage(alone, board.gnd), None);
+        assert_eq!(nets.voltage(alone, alone), Some(0.0));
         let net = driven(&mut nets, board, Drive::High);
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
     }

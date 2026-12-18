@@ -378,3 +378,12 @@ vcc = 2.4
 low = { of_vcc = 0.3 }
 high = { of_vcc = 0.6 }
 checked = true
+
+# Section 29.2: VIL2 and VIH2 of RESET. Table 29-3 gives VRST, the threshold
+# at which RESET rises, as 0.2 to 0.9 VCC, which would have it sure to read
+# low up to 0.2 VCC. The input's own VIL2 is used, which is the safer.
+[[signal_thresholds.RESET]]
+vcc = 1.8
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.9 }
+checked = true

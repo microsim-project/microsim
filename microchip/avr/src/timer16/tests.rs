@@ -1,7 +1,7 @@
 //! Timer/Counter1 at its registers and its ICP1 pin, from DS40002061B
 //! chapter 16.
 
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Effect, Sim, Time};
 
 use super::*;
@@ -32,6 +32,8 @@ fn bench_with(channels: usize) -> Bench {
     let net = nets.add("PB0");
     let icp = nets.add_driver(net, bench);
     nets.drive(icp, Drive::Low, Time::ZERO);
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
+    let input = nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
     let layout = Layout::as_on_the_atmega328p();
     let mut vectors = Vectors::as_on_the_atmega328p();
     if channels == 3 {
@@ -42,7 +44,7 @@ fn bench_with(channels: usize) -> Bench {
     for (x, &output) in outputs.iter().enumerate() {
         drivers[x] = Some(nets.add_driver(output, u1));
     }
-    let timer = Timer16::placed(layout, vectors, channels, net, drivers);
+    let timer = Timer16::placed(layout, vectors, channels, input, drivers);
     Bench { sim, clock: Clock::new(16_000_000), timer, icp, outputs }
 }
 
@@ -878,7 +880,7 @@ mod at_the_pins {
 
     use super::*;
     use crate::mega::Stop;
-    use crate::testing::{crystal, load_elf_for};
+    use crate::testing::{crystal, load_elf_for, part_on};
 
     /// Counts capture interrupts in r20, with ICR1 in r22:r21, and Timer/
     /// Counter1 at clk/1 capturing rising edges.
@@ -977,6 +979,33 @@ mod at_the_pins {
         };
         let finding = (kind, net.as_deref(), by);
         assert_eq!(finding, (FindingKind::FloatingInput, Some("PB0"), "an input capture"));
+    }
+
+    /// ICP1 reads by its voltage against the thresholds of the port pins: a
+    /// part on 3.3 V raises it on a chip on 5 V, but one on 2.5 V leaves it
+    /// neither low nor high, which is a finding while the capture interrupt
+    /// is enabled.
+    ///
+    /// DS40002061B table 30-1: from a VCC of 2.4 V, VIH is 0.6 VCC, 3 V at
+    /// 5 V.
+    #[test]
+    fn icp1_reads_high_from_0v6_of_vcc() {
+        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let (button, _) = part_on(&mut mcu, 5.0, 3.3, "PB0");
+        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
+        assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+        assert_eq!(mcu.cpu.r[20], 1);
+
+        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let (button, _) = part_on(&mut mcu, 5.0, 2.5, "PB0");
+        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
+        let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+            mcu.run(1000)
+        else {
+            panic!("no finding")
+        };
+        let finding = (kind, net.as_deref(), by);
+        assert_eq!(finding, (FindingKind::UnknownInput, Some("PB0"), "an input capture"));
     }
 
     /// The changes of a pin from `from` on, in cycles.

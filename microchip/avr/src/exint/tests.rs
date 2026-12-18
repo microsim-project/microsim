@@ -5,11 +5,11 @@
 
 use super::*;
 use crate::mega::{Standalone, Stop};
-use crate::testing::{label, load_elf, step_to};
+use crate::testing::{label, load_elf, part_on, step_to};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
-use microsim_core::sim::Clock;
-use microsim_core::sim::net::{Drive, DriverId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Nets, Rails, Threshold, Thresholds};
+use microsim_core::sim::{Clock, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 // The programs start with a jump over the vector table, as firmware does,
@@ -486,7 +486,7 @@ fn a_pulse_between_two_samples_is_missed() {
         let pd2 = driver(&mut mcu, bench, "PD2");
         let at = |cycle: f64| {
             let period = mcu.time_of_cycle(1).as_ps();
-            microsim_core::sim::Time::from_ps((cycle * period as f64) as u64)
+            Time::from_ps((cycle * period as f64) as u64)
         };
         let (rise, fall) = (at(from), at(to));
         mcu.schedule_drive(pd2, Drive::High, rise);
@@ -530,6 +530,69 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("PD2"), "an external interrupt")
     );
+}
+
+/// The program that enables INT0 at a low level and then waits.
+const INT0_LOW_LEVEL: &[u8] = avr_asm!(
+    "
+        jmp main
+        .org _VECTORS_SIZE, 0xff
+    main:
+        ldi r16, 1 << INT0
+        out EIMSK, r16          ; INT0, low level
+    done:
+        rjmp done
+    "
+);
+
+/// The finding of a run that ends in one, and its time.
+fn finding(run: Result<Stop, Fault>) -> ((FindingKind, Option<String>, &'static str), Time) {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, time }, .. }) = run
+    else {
+        panic!("no finding: {run:?}")
+    };
+    ((kind, net, by), time)
+}
+
+/// INT0 reads its pin by its voltage against the thresholds of the port
+/// pins: high from a part on 3.3 V on a chip on 5 V, but neither low nor
+/// high from one on 2.5 V, which is a finding while the interrupt is
+/// enabled.
+///
+/// DS40002061B table 30-1: from a VCC of 2.4 V, VIH is 0.6 VCC, 3 V at 5 V.
+#[test]
+fn int0_reads_high_from_0v6_of_vcc() {
+    for (part, unknown) in [(3.3, false), (2.5, true)] {
+        let mut mcu = load_elf(INT0_LOW_LEVEL);
+        let (button, _) = part_on(&mut mcu, 5.0, part, "PD2");
+        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(10));
+        let run = mcu.run(1000);
+        if unknown {
+            let expected = (FindingKind::UnknownInput, Some("PD2".into()), "an external interrupt");
+            assert_eq!(finding(run).0, expected, "{part} V");
+        } else {
+            assert_eq!(run, Ok(Stop::Halted), "{part} V");
+        }
+    }
+}
+
+/// A supply that falls below what VIH needs wakes INT0 with no change of
+/// the pin's drive, and its pin is a finding from then on.
+///
+/// DS40002061B table 30-1: from a VCC of 2.4 V, VIH is 0.6 VCC, 3 V at 5 V.
+#[test]
+fn a_falling_supply_of_what_drives_int0_is_a_finding_at_once() {
+    let mut mcu = load_elf(INT0_LOW_LEVEL);
+    let (button, supply) = part_on(&mut mcu, 5.0, 5.0, "PD2");
+    mcu.drive(button, Drive::High);
+    let fell = mcu.time_of_cycle(100);
+    assert_eq!(mcu.run_to(fell), Ok(Stop::Deadline));
+    mcu.sim.set_source(supply, 2.5);
+    let (found, at) = finding(mcu.run(1000));
+    let expected = (FindingKind::UnknownInput, Some("PD2".into()), "an external interrupt");
+    assert_eq!(found, expected);
+    // The synchroniser's next sample sees it.
+    assert!(at >= fell && at <= fell + mcu.time_of_cycle(1), "{at} after {fell}");
 }
 
 /// An edge from before its interrupt is enabled is served once it is.
@@ -624,13 +687,19 @@ fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
 #[test]
 fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut nets = Nets::new();
-    let mut net = |name: &str| nets.add(name);
+    let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
+    let mut net = |name: &str| {
+        let net = nets.add(name);
+        (net, nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO))
+    };
     let (pd2, pd3, pb0, pb1) = (net("PD2"), net("PD3"), net("PB0"), net("PB1"));
     let mut pcint = [[None; 8]; GROUPS];
-    (pcint[0][0], pcint[0][1]) = (Some(pb0), Some(pb1));
-    (pcint[2][2], pcint[2][3]) = (Some(pd2), Some(pd3));
+    (pcint[0][0], pcint[0][1]) = (Some(pb0.1), Some(pb1.1));
+    (pcint[2][2], pcint[2][3]) = (Some(pd2.1), Some(pd3.1));
     let mut int = [None; INTS];
-    (int[0], int[1]) = (Some(pd2), Some(pd3));
+    (int[0], int[1]) = (Some(pd2.1), Some(pd3.1));
+    let (pd3, pb0, pb1) = (pd3.0, pb0.0, pb1.0);
     let pins = Pins { int, pcint };
     let mut exint = placed(pins, Layout::as_on_the_atmega328p(), Vectors::default());
     let clock = Clock::new(16_000_000);

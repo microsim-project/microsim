@@ -44,7 +44,7 @@ use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, Nets};
 use microsim_core::sim::{Clock, Time, join};
 
 #[cfg(test)]
@@ -126,8 +126,8 @@ pub type Usart0 = Async<Regs>;
 /// It sends with `txd`, a driver on a net that the port passes on to the TXD
 /// pin while the USART drives it. It drives `rxen` high while the receiver
 /// is on, which makes the port turn the RXD pin into an input, and it
-/// receives from `rxd`, the pin.
-pub fn usart0(txd: DriverId, rxen: DriverId, rxd: NetId) -> Usart0 {
+/// receives from `rxd`, the input that reads the pin.
+pub fn usart0(txd: DriverId, rxen: DriverId, rxd: InputId) -> Usart0 {
     placed(txd, rxen, rxd, Layout::as_on_the_atmega328p(), Vectors::default())
 }
 
@@ -135,7 +135,7 @@ pub fn usart0(txd: DriverId, rxen: DriverId, rxd: NetId) -> Usart0 {
 pub fn placed(
     txd: DriverId,
     rxen: DriverId,
-    rxd: NetId,
+    rxd: InputId,
     layout: Layout,
     vectors: Vectors,
 ) -> Usart0 {
@@ -176,10 +176,12 @@ async fn transmit(cx: &Cx<Regs>) {
 
 async fn receive(cx: &Cx<Regs>) {
     let rxd = cx.regs(|regs| regs.rxd);
+    let net = cx.nets(|nets, _| nets.input_net(rxd));
     loop {
         // Wait for a falling edge while enabled.
-        cx.changed(rxd).await;
-        if !cx.regs(|regs| regs.rx_enabled()) || cx.level(rxd) != Level::Low {
+        cx.changed(net).await;
+        let low = cx.nets(|nets, _| nets.reading(rxd)) == Level::Low;
+        if !cx.regs(|regs| regs.rx_enabled()) || !low {
             continue;
         }
         let first_sample = cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock)));
@@ -191,7 +193,7 @@ async fn receive(cx: &Cx<Regs>) {
                 .nets(|nets, clock| cx.regs(|regs| regs.unclear(first_sample, bits, nets, clock)));
             if let Some((time, level)) = unclear {
                 cx.report(
-                    Finding::unclear_input(level, rxd, time, "a USART receiver")
+                    Finding::unclear_input(level, net, time, "a USART receiver")
                         .expect("not a plain bit"),
                 );
             }
@@ -218,7 +220,7 @@ async fn receive(cx: &Cx<Regs>) {
 pub struct Regs {
     txd: DriverId,
     rxen: DriverId,
-    rxd: NetId,
+    rxd: InputId,
     ucsr0b: u8,
     double_speed: bool,
     ubrr: u16,
@@ -242,7 +244,7 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(txd: DriverId, rxen: DriverId, rxd: NetId, layout: Layout, vectors: Vectors) -> Self {
+    fn new(txd: DriverId, rxen: DriverId, rxd: InputId, layout: Layout, vectors: Vectors) -> Self {
         Regs {
             txd,
             rxen,
@@ -441,10 +443,10 @@ impl Regs {
 
     // ---- receiver sampling ----
 
-    /// The first receiver sample at or after the last change of the RXD net:
-    /// "sample 1" of a possible start bit.
+    /// The first receiver sample at or after the last change of what RXD
+    /// reads: "sample 1" of a possible start bit.
     fn first_sample(&self, nets: &Nets, clock: &Clock) -> u64 {
-        let &(changed, _) = nets.history(self.rxd).last().expect("history is never empty");
+        let &(changed, _) = nets.readings(self.rxd).last().expect("never empty");
         let cycle = clock.edge_at_or_after(changed).max(self.baud_origin);
         let period = self.sample_cycles();
         self.baud_origin + (cycle - self.baud_origin).div_ceil(period) * period
@@ -469,7 +471,7 @@ impl Regs {
         let samples = self.voting_samples(first_sample, bit);
         let highs = samples
             .iter()
-            .filter(|&&cycle| nets.level_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
+            .filter(|&&cycle| nets.reading_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
         highs.count() >= 2
     }
 
@@ -484,11 +486,11 @@ impl Regs {
     ) -> Option<(Time, Level)> {
         bits.flat_map(|bit| self.voting_samples(first_sample, bit))
             .map(|cycle| clock.time_of_edge(cycle))
-            .map(|time| (time, nets.level_at(self.rxd, time)))
+            .map(|time| (time, nets.reading_at(self.rxd, time)))
             .find(|&(_, level)| level.bit().is_none())
     }
 
-    /// Read a whole frame from the net's history: the byte, and whether the
+    /// Read a whole frame from what RXD read: the byte, and whether the
     /// stop bit was missing.
     fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock) -> (u8, bool) {
         let mut byte = 0;

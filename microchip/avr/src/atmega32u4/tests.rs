@@ -4,7 +4,7 @@ use super::*;
 use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{in_peripheral, in_u1, load_elf_for, read_pd2};
+use crate::testing::{in_peripheral, in_u1, load_elf_for, part_between, read_pd2};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
@@ -865,6 +865,75 @@ fn a_floating_hwb_as_an_external_reset_ends_is_a_finding() {
         panic!("no finding");
     };
     assert_eq!((kind, net), (FindingKind::FloatingInput, Some("PE2".into())));
+}
+
+/// A chip on 5 V of `config` running [`BOOTS`], with a part whose low is
+/// `low` volts and high `high` volts above GND on `pin`, and a bench on the
+/// chip's rails with drivers on the other of RESET and HWB, holding it high.
+/// Returns it, the part's driver and the bench's.
+fn with_part_on(
+    config: Config,
+    pin: &str,
+    low: f64,
+    high: f64,
+) -> (Standalone, DriverId, DriverId) {
+    let mut mcu = load_elf_for(config, BOOTS);
+    let part = part_between(&mut mcu, 5.0, low, high, pin);
+    let other = mcu.pin(if pin == "RESET" { "PE2" } else { "RESET" }).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.nets_mut().add_driver(other, bench);
+    mcu.drive(bench, Drive::High);
+    (mcu, part, bench)
+}
+
+/// The kind of the finding a run ends with, and what noticed it.
+fn finding(run: &Result<Stop, Fault>) -> (FindingKind, &'static str) {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = *run else {
+        panic!("no finding: {run:?}")
+    };
+    (kind, by)
+}
+
+/// RESET reads low up to VIL2 and high from VIH2, and neither between
+/// them, which is a finding.
+///
+/// Table 29-1: VIL2 is 0.1 VCC and VIH2 0.9 VCC, 0.5 V and 4.5 V at 5 V.
+/// Table 29-3 gives VRST, the threshold at which RESET rises, as 0.2 to
+/// 0.85 VCC. The chip file takes the input's own VIL2 and VIH2, which are
+/// the safer.
+#[test]
+fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
+    let pulse = |low, high| {
+        let (mut mcu, reset, _) = with_part_on(hwbe(), "RESET", low, high);
+        mcu.schedule_drive(reset, Drive::Low, us(10));
+        mcu.schedule_drive(reset, Drive::High, us(20));
+        let run = mcu.run_to(us(40));
+        (run, mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8 & MCUSR_EXTRF)
+    };
+    assert_eq!(pulse(0.5, 4.5), (Ok(Stop::Deadline), MCUSR_EXTRF));
+    let unknown = (FindingKind::UnknownInput, "the RESET pin");
+    assert_eq!(finding(&pulse(0.6, 4.5).0), unknown, "low at 0.6 V");
+    assert_eq!(finding(&pulse(0.5, 4.4).0), unknown, "high at 4.4 V");
+}
+
+/// HWB reads as the port pins do: low up to VIL, 0.2 VCC − 0.1 V, and
+/// neither low nor high above it up to VIH, which is a finding as RESET
+/// rises.
+///
+/// Table 29-1: VIL of the I/O pins but XTAL1 and RESET is 0.2 VCC − 0.1 V,
+/// 0.9 V at 5 V. Section 27.5.3: a low HWB as RESET rises starts the boot
+/// loader.
+#[test]
+fn hwb_reads_low_up_to_0v2_of_vcc_less_0v1() {
+    let start = |low| {
+        let (mut mcu, hwb, reset) = with_part_on(hwbe(), "PE2", low, 5.0);
+        mcu.schedule_drive(hwb, Drive::Low, us(7));
+        let run = reset_pulse(&mut mcu, reset);
+        (run, mcu.cpu.r[20])
+    };
+    assert_eq!(start(0.9), (Ok(Stop::Deadline), 2), "the boot loader starts");
+    assert_eq!(finding(&start(1.0).0), (FindingKind::UnknownInput, "the HWB pin"));
 }
 
 /// Sections 27.5.3 and 10.3.4 do not say whether a power-on reset, with

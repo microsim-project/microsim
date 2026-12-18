@@ -94,6 +94,8 @@ pub struct Chip {
     pub lock: BTreeMap<String, Fuse>,
     #[serde(default)]
     pub thresholds: Vec<Thresholds>,
+    #[serde(default)]
+    pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
 }
 
 #[derive(Deserialize)]

@@ -38,7 +38,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Level, NetId, Nets};
+use microsim_core::sim::net::{InputId, Level, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
 use crate::fuses::Delay;
@@ -56,12 +56,12 @@ const BY: &str = "the RESET pin";
 /// What a finding of the HWB pin names as having noticed it.
 const BY_HWB: &str = "the HWB pin";
 
-/// The chip's reset logic: its RESET pin, if it has one, how long the chip
-/// stays in reset after a reset, whether it does so after power-on, and the
-/// HWB pin if it chooses where the chip starts.
+/// The chip's reset logic: the input of its RESET pin, if it has one, how
+/// long the chip stays in reset after a reset, whether it does so after
+/// power-on, and the HWB pin if it chooses where the chip starts.
 #[derive(Clone)]
 pub(crate) struct Logic {
-    pin: Option<NetId>,
+    pin: Option<InputId>,
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
@@ -70,18 +70,19 @@ pub(crate) struct Logic {
 /// The HWB pin, while the HWBE fuse is programmed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hwb {
-    pub net: NetId,
+    /// The input that reads the pin.
+    pub input: InputId,
     /// The word address of the boot loader reset, where a low HWB starts
     /// the chip.
     pub boot: u32,
 }
 
-/// The reset logic, which holds the chip in reset while the RESET pin on
-/// `pin` is low and for `delay` after it rises, and for `delay` after
-/// power-on if `power_on`. With `hwb`, that pin chooses where the chip
+/// The reset logic, which holds the chip in reset while `pin`, the input
+/// of the RESET pin, reads low and for `delay` after it rises, and for `delay`
+/// after power-on if `power_on`. With `hwb`, that pin chooses where the chip
 /// starts after a reset on the RESET pin.
 pub(crate) fn logic(
-    pin: Option<NetId>,
+    pin: Option<InputId>,
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
@@ -117,9 +118,9 @@ enum State {
 }
 
 /// What is to be done at cycle `now` of `clock`, with `start_up` after each
-/// reset, after power-on if `power_on`, and `pin` the history of the RESET
-/// pin's net if the chip has one. Also a level of RESET that nobody knows,
-/// with its time.
+/// reset, after power-on if `power_on`, and `pin` what the RESET pin has
+/// read if the chip has one. Also a level of RESET that nobody knows, with
+/// its time.
 fn state(
     pin: Option<&[(Time, Level)]>,
     clock: &Clock,
@@ -136,7 +137,7 @@ fn state(
     let mut since = power_on.then_some((powered, Reset::PowerOn, None, None));
     let mut unclear = None;
     if let Some(history) = pin {
-        let &(at, level) = history.last().expect("a net's history is never empty");
+        let &(at, level) = history.last().expect("an input's readings are never empty");
         match level {
             Level::Low => return (State::Low(cause(at)), None),
             Level::High => {
@@ -177,9 +178,9 @@ enum Start {
     BootLoader,
 }
 
-/// Where the chip starts as it comes out of reset at `released`, by the HWB
-/// pin on `net`, with what to report of it. `rose` is when RESET rose, if
-/// the reset ended with it.
+/// Where the chip starts as it comes out of reset at `released`, by what
+/// `input` reads of the HWB pin, with what to report of it. `rose` is when
+/// RESET rose, if the reset ended with it.
 ///
 /// Atmel-7766J section 27.5.3 says HWB is "sampled during reset rising
 /// edge". Neither it nor section 10.3.4, which has HWB "tied to ground
@@ -187,12 +188,13 @@ enum Start {
 /// not hold does with a low HWB. That is a fault, as it is not modelled.
 fn boot(
     nets: &Nets,
-    net: NetId,
+    input: InputId,
     rose: Option<Time>,
     released: Time,
 ) -> (Result<Start, PeripheralFault>, Option<Finding<()>>) {
+    let net = nets.input_net(input);
     let Some(rose) = rose else {
-        let level = nets.level_at(net, released);
+        let level = nets.reading_at(input, released);
         if level == Level::Low {
             let what = "a low HWB as a power-on reset ends";
             return (Err(PeripheralFault::Unmodelled { what }), None);
@@ -200,7 +202,7 @@ fn boot(
         let finding = Finding::unclear_input(level, net, released, BY_HWB);
         return (Ok(Start::Application), finding);
     };
-    let level = nets.level_at(net, rose);
+    let level = nets.reading_at(input, rose);
     if let Some(finding) = Finding::unclear_input(level, net, rose, BY_HWB) {
         return (Ok(Start::Application), Some(finding));
     }
@@ -208,7 +210,7 @@ fn boot(
     // (tHHRH). A low that comes late misses the set-up time, and a high
     // that comes early the hold time.
     let changed = nets
-        .history(net)
+        .readings(input)
         .iter()
         .find(|&&(at, changed)| at > rose && at <= released && changed != level);
     if level == Level::Low {
@@ -223,13 +225,14 @@ fn boot(
 async fn behaviour(cx: Cx<Logic>) {
     let (pin, start_up, power_on, hwb) =
         cx.regs(|logic| (logic.pin, logic.delay.time(), logic.power_on, logic.hwb));
+    let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));
     loop {
-        let changed = pin.map(|net| cx.changed(net));
+        let changed = net.map(|net| cx.changed(net));
         let now = cx.now();
         let (state, unclear) = cx.nets(|nets, clock| {
-            state(pin.map(|net| nets.history(net)), clock, start_up, power_on, now)
+            state(pin.map(|input| nets.readings(input)), clock, start_up, power_on, now)
         });
-        if let (Some(net), Some((level, at))) = (pin, unclear)
+        if let (Some(net), Some((level, at))) = (net, unclear)
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {
             cx.report(finding);
@@ -243,7 +246,7 @@ async fn behaviour(cx: Cx<Logic>) {
                 changed.expect("RESET is low, so there is a RESET pin").await;
             }
             State::Starting { cause, pulse, rose, release } => {
-                if let (Some(net), Some((fell, rose))) = (pin, pulse)
+                if let (Some(net), Some((fell, rose))) = (net, pulse)
                     && rose - fell < MIN_PULSE
                 {
                     cx.report(Finding::pulse_duration(net, rose, BY));
@@ -263,8 +266,9 @@ async fn behaviour(cx: Cx<Logic>) {
                         cx.access(|_, bus| bus.release_reset());
                         continue;
                     };
-                    let (start, finding) = cx
-                        .nets(|nets, clock| boot(nets, hwb.net, rose, clock.time_of_edge(release)));
+                    let (start, finding) = cx.nets(|nets, clock| {
+                        boot(nets, hwb.input, rose, clock.time_of_edge(release))
+                    });
                     if let Some(finding) = finding {
                         cx.report(finding);
                     }

@@ -4,10 +4,10 @@
 use super::*;
 use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{crystal, in_atmega328p, load_elf_for};
+use crate::testing::{crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
-use microsim_core::sim::net::{Drive, DriverId};
-use microsim_core::{ComponentFault, FindingKind};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(
@@ -95,6 +95,41 @@ fn pc6_is_the_reset_pin_with_its_pull_up_and_reads_as_0_in_port_c() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x3F; 3]);
     assert_eq!(mcu.nets().level(mcu.pin("PC6").unwrap()), Level::High);
+}
+
+/// RESET, driven by a part whose low is `low` volts and high `high` volts
+/// above GND, on a chip on 5 V, low from 20 to 40 µs: how the run to
+/// 100 µs ends, and MCUSR then.
+fn reset_between(low: f64, high: f64) -> (Result<Stop, Fault>, u8) {
+    let mut mcu = load_elf_for(quick(), PB5_ON);
+    let button = part_between(&mut mcu, 5.0, low, high, "PC6");
+    mcu.schedule_drive(button, Drive::Low, us(20));
+    mcu.schedule_drive(button, Drive::High, us(40));
+    let run = mcu.run_to(us(100));
+    (run, mcusr(&mut mcu))
+}
+
+/// The kind of the finding a run ends with, and what noticed it.
+fn finding(run: &Result<Stop, Fault>) -> (FindingKind, &'static str) {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = *run else {
+        panic!("no finding: {run:?}")
+    };
+    (kind, by)
+}
+
+/// RESET reads low up to VIL2 and high from VIH2, and neither between
+/// them, which is a finding.
+///
+/// DS40002061B table 30-1: VIL2 is 0.1 VCC and VIH2 0.9 VCC, 0.5 V and
+/// 4.5 V at 5 V. Table 29-11 gives VRST, the threshold at which RESET rises,
+/// as 0.2 to 0.9 VCC. The chip file takes the input's own VIL2, which is the
+/// safer.
+#[test]
+fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
+    assert_eq!(reset_between(0.5, 4.5), (Ok(Stop::Deadline), MCUSR_PORF | MCUSR_EXTRF));
+    let unknown = (FindingKind::UnknownInput, "the RESET pin");
+    assert_eq!(finding(&reset_between(0.6, 4.5).0), unknown, "low at 0.6 V");
+    assert_eq!(finding(&reset_between(0.5, 4.4).0), unknown, "high at 4.4 V");
 }
 
 /// DS40002061B section 14.3.2: "When the RSTDISBL Fuse is programmed, this

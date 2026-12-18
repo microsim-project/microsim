@@ -44,7 +44,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level};
 
 // Data-space addresses, of Timer/Counter1 on the ATmega328P. OCR1C is where
 // the ATmega32U4 has it.
@@ -405,8 +405,8 @@ pub struct Timer16 {
     /// What the counter did that the datasheet does not cover, for the next
     /// catch-up to fault with.
     undefined: Option<PeripheralFault>,
-    /// The input capture pin.
-    icp: NetId,
+    /// The input that reads the input capture pin.
+    icp: InputId,
     /// ICPn's level as the edge detector last saw it, at edge `detected`.
     icp_high: bool,
     /// The edge up to which the edge detector has run.
@@ -419,13 +419,13 @@ pub struct Timer16 {
 
 impl Timer16 {
     /// A timer with `channels` compare units, its registers and vectors
-    /// where a device has them, its input capture on `icp`, and its compare
-    /// outputs driven by `outputs`.
+    /// where a device has them, its input capture read by `icp`, and its
+    /// compare outputs driven by `outputs`.
     pub fn placed(
         layout: Layout,
         vectors: Vectors,
         channels: usize,
-        icp: NetId,
+        icp: InputId,
         outputs: [Option<DriverId>; 3],
     ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
@@ -518,7 +518,7 @@ impl Timer16 {
         self.counter.mode.top != Top::Icr
     }
 
-    /// The first edge at which the synchroniser has the level a net took at
+    /// The first edge at which the synchroniser has what an input read at
     /// `time`.
     fn edge_seeing(cx: &BusCx, time: microsim_core::sim::Time) -> u64 {
         let edge = cx.clock.edge_at_or_after(time);
@@ -531,7 +531,7 @@ impl Timer16 {
     /// The edge detector runs only while the chip does: it starts from the
     /// level ICPn has as the chip comes out of reset.
     fn detect(&mut self, to: u64, cx: &mut BusCx) {
-        let level_at = |edge| cx.nets.level_at(self.icp, sample_time(cx.clock, edge));
+        let level_at = |edge| cx.nets.reading_at(self.icp, sample_time(cx.clock, edge));
         let running = cx.running_since().filter(|&running| running <= to);
         let Some(running) = running else {
             self.detected = self.detected.max(to);
@@ -547,7 +547,7 @@ impl Timer16 {
             return;
         }
         let since = sample_time(cx.clock, self.detected);
-        let history = cx.nets.history(self.icp);
+        let history = cx.nets.readings(self.icp);
         let changes = history.iter().rev().take_while(|&&(time, _)| time > since);
         let mut edges: Vec<u64> = changes.map(|&(time, _)| Self::edge_seeing(cx, time)).collect();
         edges.sort_unstable();
@@ -555,10 +555,11 @@ impl Timer16 {
         let detected = self.detected;
         for edge in edges.into_iter().filter(|&edge| edge > detected && edge <= to) {
             let time = sample_time(cx.clock, edge);
-            let level = cx.nets.level_at(self.icp, time);
+            let level = cx.nets.reading_at(self.icp, time);
             if self.timsk & ICF != 0 {
-                let matters = level != Level::Floating || cx.nets.driver_count(self.icp) > 1;
-                if let Some(finding) = Finding::unclear_input(level, self.icp, time, BY_ICP)
+                let net = cx.nets.input_net(self.icp);
+                let matters = level != Level::Floating || cx.nets.driver_count(net) > 1;
+                if let Some(finding) = Finding::unclear_input(level, net, time, BY_ICP)
                     && matters
                 {
                     cx.report(finding);
@@ -705,7 +706,7 @@ impl Timer16 {
         if enabled & ICF != 0 {
             wakes.extend(self.captures.iter().map(|&at| at + 1));
             let sampled = sample_time(cx.clock, cycle);
-            let history = cx.nets.history(self.icp);
+            let history = cx.nets.readings(self.icp);
             if history.last().is_some_and(|&(time, _)| time > sampled) {
                 wakes.push(cycle + 1);
             }
@@ -917,13 +918,13 @@ fn compare_output(mode: Mode, tccra: u8, x: usize, oc: u8, events: u16) -> u8 {
 const BY_ICP: &str = "an input capture";
 
 /// A 16-bit timer with `channels` compare units, its registers and vectors
-/// where a device has them, its input capture on `icp`, and its compare
+/// where a device has them, its input capture read by `icp`, and its compare
 /// outputs driven by `outputs`.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
     channels: usize,
-    icp: NetId,
+    icp: InputId,
     outputs: [Option<DriverId>; 3],
 ) -> Async<Timer16> {
     Async::new(Timer16::placed(layout, vectors, channels, icp, outputs), behaviour)
@@ -944,7 +945,7 @@ async fn behaviour(cx: Cx<Timer16>) {
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            let icp = (timer.timsk & ICF != 0).then_some(timer.icp);
+            let icp = (timer.timsk & ICF != 0).then(|| bus.nets.input_net(timer.icp));
             (timer.next_wake(cycle, bus), icp)
         });
         let waits = iter::once(cx.written())

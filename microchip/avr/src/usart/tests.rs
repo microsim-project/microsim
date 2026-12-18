@@ -7,7 +7,7 @@
 use super::{DOR, FE, RXC, TXC, UDRE};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_atmega328p, in_peripheral, label, load_elf};
+use crate::testing::{in_atmega328p, in_peripheral, label, load_elf, part_on};
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
@@ -349,6 +349,35 @@ fn a_line_released_mid_frame_is_a_finding() {
     assert_eq!(
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("PD0"), "a USART receiver")
+    );
+}
+
+/// RXD reads by its voltage against the thresholds of the port pins: a
+/// sender on 3.3 V reaches VIH on a chip on 5 V, and one on 2.5 V does not,
+/// which is a finding.
+///
+/// DS40002061B table 30-1: from a VCC of 2.4 V, VIH is 0.6 VCC, 3 V at 5 V.
+#[test]
+fn rxd_reads_high_from_0v6_of_vcc() {
+    let mut mcu = receive_one();
+    let (sender, _) = part_on(&mut mcu, 5.0, 3.3, "PD0");
+    mcu.drive(sender, Drive::High);
+    send(&mut mcu, sender, START, BIT, 0xA7, true);
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0xA7);
+
+    let mut mcu = receive_one();
+    let (sender, _) = part_on(&mut mcu, 5.0, 2.5, "PD0");
+    mcu.drive(sender, Drive::High);
+    send(&mut mcu, sender, START, BIT, 0xA7, true);
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+        mcu.run(100_000)
+    else {
+        panic!("no finding")
+    };
+    assert_eq!(
+        (kind, net.as_deref(), by),
+        (FindingKind::UnknownInput, Some("PD0"), "a USART receiver")
     );
 }
 

@@ -1,7 +1,7 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::sim::net::{Drive, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Rails, SourceId};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
@@ -50,18 +50,43 @@ pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind
     let mut mcu = build_for(config, |a| {
         a.input(20, 0x09).halt();
     });
-    let rails = mcu.rails;
-    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
-    let part = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
-    mcu.sim.add_source(part.vcc, part.gnd, pin);
-    let pd2 = mcu.pin("PD2").unwrap();
-    let output = mcu.sim.build_component("U2", None).on(part).add_driver(pd2);
+    let (output, _) = part_on(&mut mcu, supply, pin, "PD2");
     mcu.drive(output, Drive::High);
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let findings = mcu.sim.findings().iter().map(|finding| finding.kind).collect();
     (mcu.cpu.r[20] & 1 << 2 != 0, findings)
+}
+
+/// Put `mcu` on a supply of `supply` volts, and a part on a supply of
+/// `part` volts, which shares its GND, with a driver on the chip's pin
+/// `pin` that drives it low: the driver, and the source of the part's
+/// supply.
+pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (DriverId, SourceId) {
+    let rails = mcu.rails;
+    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
+    let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
+    let source = mcu.sim.add_source(on.vcc, on.gnd, part);
+    let net = mcu.pin(pin).unwrap();
+    let output = mcu.sim.build_component("U2", None).on(on).add_driver(net);
+    mcu.drive(output, Drive::Low);
+    (output, source)
+}
+
+/// Put `mcu` on a supply of `supply` volts, and a part on rails `low` and
+/// `high` volts above the chip's GND, with a driver on the chip's pin `pin`
+/// that drives it high: the driver.
+pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin: &str) -> DriverId {
+    let rails = mcu.rails;
+    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
+    let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: mcu.sim.add_net("PART GND") };
+    mcu.sim.add_source(on.gnd, rails.gnd, low);
+    mcu.sim.add_source(on.vcc, rails.gnd, high);
+    let net = mcu.pin(pin).unwrap();
+    let output = mcu.sim.build_component("U2", None).on(on).add_driver(net);
+    mcu.drive(output, Drive::High);
+    output
 }
 
 /// An ATmega328P on a crystal of `hz`, as [`crystal_for`] sets it up.

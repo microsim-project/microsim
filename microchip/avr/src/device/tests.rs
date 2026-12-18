@@ -610,3 +610,22 @@ fn the_ports_take_the_input_thresholds_of_the_chip_file() {
     let text = altered("of_vcc = 0.6 }\nchecked = true", "of_vcc = 0.6 }");
     assert_eq!(unsupported(&text, PART), "ATmega328P's thresholds from 2.4 V are not checked");
 }
+
+/// The RESET pin reads with the thresholds the chip file gives for RESET. A
+/// chip with a RESET pin must give them, and checked.
+#[test]
+fn the_reset_pin_takes_the_thresholds_of_reset_in_the_chip_file() {
+    let thresholds: Vec<_> = atmega328p::device()
+        .reset_thresholds
+        .iter()
+        .map(|(vcc, t)| (*vcc, t.low.of_supply, t.high.of_supply))
+        .collect();
+    assert_eq!(thresholds, [(1.8, 0.1, 0.9)]);
+    let start = ATMEGA328P.find("[[signal_thresholds.RESET]]").unwrap();
+    let text = &ATMEGA328P[..start];
+    let message = "ATmega328P has a RESET pin, but gives no thresholds for it";
+    assert_eq!(unsupported(text, PART), message);
+    let text = altered("of_vcc = 0.9 }\nchecked = true", "of_vcc = 0.9 }");
+    let message = "ATmega328P's thresholds of RESET from 1.8 V are not checked";
+    assert_eq!(unsupported(&text, PART), message);
+}

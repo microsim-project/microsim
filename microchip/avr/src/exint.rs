@@ -50,7 +50,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{InputId, Level};
 
 // Data-space addresses on the ATmega328P.
 pub const PCIFR: u16 = 0x3B;
@@ -115,8 +115,8 @@ impl Default for Vectors {
 /// them.
 #[derive(Clone, Copy, Debug)]
 pub struct Pins {
-    pub int: [Option<NetId>; INTS],
-    pub pcint: [[Option<NetId>; 8]; GROUPS],
+    pub int: [Option<InputId>; INTS],
+    pub pcint: [[Option<InputId>; 8]; GROUPS],
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -142,9 +142,9 @@ struct Raised {
 #[derive(Clone)]
 pub struct Exint {
     pins: Pins,
-    /// The nets of the pins, each once: on the ATmega328P, INT0 and INT1 are
-    /// also PCINT18 and PCINT19.
-    nets: Vec<NetId>,
+    /// The inputs of the pins, each once: on the ATmega328P, INT0 and INT1
+    /// are also PCINT18 and PCINT19.
+    inputs: Vec<InputId>,
     /// The INTn the device has, by n.
     ints: Vec<usize>,
     /// The groups the device has.
@@ -214,10 +214,10 @@ impl Exint {
         for &n in &ints {
             assert!(pins.int[n].is_some(), "INT{n} has a vector, but no pin");
         }
-        let mut nets: Vec<NetId> = ints.iter().filter_map(|&n| pins.int[n]).collect();
-        nets.extend(groups.iter().flat_map(|&group| pins.pcint[group]).flatten());
-        nets.sort_unstable();
-        nets.dedup();
+        let mut inputs: Vec<InputId> = ints.iter().filter_map(|&n| pins.int[n]).collect();
+        inputs.extend(groups.iter().flat_map(|&group| pins.pcint[group]).flatten());
+        inputs.sort_unstable();
+        inputs.dedup();
         let eimsk_mask = ints.iter().fold(0, |mask, &n| mask | 1 << n);
         let eicr_mask = ints.iter().fold(0, |mask, &n| mask | 3 << (2 * n));
         let pcicr_mask = groups.iter().fold(0, |mask, &group| mask | 1 << group);
@@ -227,7 +227,7 @@ impl Exint {
         });
         Exint {
             pins,
-            nets,
+            inputs,
             ints,
             groups,
             eimsk_mask,
@@ -277,7 +277,7 @@ impl Exint {
         set.fold(0, |eifr, int| eifr | 1 << int)
     }
 
-    /// The first edge at which the synchroniser has the level a net took at
+    /// The first edge at which the synchroniser has what an input read at
     /// `time`.
     fn edge_seeing(cx: &BusCx, time: microsim_core::sim::Time) -> u64 {
         let edge = cx.clock.edge_at_or_after(time);
@@ -294,9 +294,9 @@ impl Exint {
             let since = sample_time(cx.clock, self.done);
             let mut edges = std::mem::take(&mut self.edges);
             edges.push(self.done + 1);
-            for &net in &self.nets {
+            for &input in &self.inputs {
                 let changes =
-                    cx.nets.history(net).iter().rev().take_while(|&&(time, _)| time > since);
+                    cx.nets.readings(input).iter().rev().take_while(|&&(time, _)| time > since);
                 edges.extend(changes.map(|&(time, _)| Self::edge_seeing(cx, time)));
             }
             edges.sort_unstable();
@@ -315,22 +315,25 @@ impl Exint {
     /// The logic at one edge.
     fn run(&mut self, edge: u64, cx: &mut BusCx) {
         let time = sample_time(cx.clock, edge);
-        let mut high = |net: NetId, matters: bool| match cx.nets.level_at(net, time) {
-            Level::High => true,
-            Level::Floating if matters && cx.nets.driver_count(net) > 1 => {
-                cx.report(Finding::floating_input(net, time, "an external interrupt"));
-                false
+        let mut high = |input: InputId, matters: bool| {
+            let net = cx.nets.input_net(input);
+            match cx.nets.reading_at(input, time) {
+                Level::High => true,
+                Level::Floating if matters && cx.nets.driver_count(net) > 1 => {
+                    cx.report(Finding::floating_input(net, time, "an external interrupt"));
+                    false
+                }
+                Level::Unknown | Level::Conflict if matters => {
+                    cx.report(Finding::unknown_input(net, time, "an external interrupt"));
+                    false
+                }
+                _ => false,
             }
-            Level::Unknown | Level::Conflict if matters => {
-                cx.report(Finding::unknown_input(net, time, "an external interrupt"));
-                false
-            }
-            _ => false,
         };
 
         for &int in &self.ints {
-            let net = self.pins.int[int].expect("an INTn with a vector has a pin");
-            let level = high(net, self.eimsk & 1 << int != 0);
+            let input = self.pins.int[int].expect("an INTn with a vector has a pin");
+            let level = high(input, self.eimsk & 1 << int != 0);
             if level != self.int_level[int] {
                 self.int_level[int] = level;
                 self.int_changed_at[int] = edge;
@@ -340,10 +343,10 @@ impl Exint {
 
         for &group in &self.groups {
             let mut level = 0;
-            for (bit, net) in self.pins.pcint[group].into_iter().enumerate() {
-                let Some(net) = net else { continue };
+            for (bit, input) in self.pins.pcint[group].into_iter().enumerate() {
+                let Some(input) = input else { continue };
                 let matters = self.pcicr & 1 << group != 0 && self.pcmsk[group] & 1 << bit != 0;
-                if high(net, matters) {
+                if high(input, matters) {
                     level |= 1 << bit;
                 }
             }
@@ -496,13 +499,14 @@ impl Exint {
     /// The pins that can change an interrupt request as the registers are:
     /// INTn while EIMSK enables it, and a pin of a group that PCICR enables
     /// while its bit in PCMSKx is set.
-    fn enabled(&self) -> impl Iterator<Item = NetId> {
+    fn enabled(&self) -> impl Iterator<Item = InputId> {
         let ints = self.ints.iter().filter(|&&int| self.eimsk & 1 << int != 0);
         let ints = ints.filter_map(|&int| self.pins.int[int]);
         let pcints = self.groups.iter().filter(|&&group| self.pcicr & 1 << group != 0).flat_map(
             move |&group| {
                 let pins = self.pins.pcint[group].into_iter().enumerate();
-                pins.filter_map(move |(bit, net)| net.filter(|_| self.pcmsk[group] & 1 << bit != 0))
+                let enabled = move |bit: usize| self.pcmsk[group] & 1 << bit != 0;
+                pins.filter_map(move |(bit, input)| input.filter(|_| enabled(bit)))
             },
         );
         ints.chain(pcints)
@@ -519,9 +523,9 @@ impl Exint {
         // the level low, such as a pin left floating.
         let sampled = sample_time(cx.clock, cycle);
         let behind = self
-            .nets
+            .inputs
             .iter()
-            .any(|&net| cx.nets.history(net).last().is_some_and(|&(time, _)| time > sampled));
+            .any(|&input| cx.nets.readings(input).last().is_some_and(|&(time, _)| time > sampled));
         let next = behind.then_some(cycle + 1);
         [raise, shown, next].into_iter().flatten().min()
     }
@@ -551,6 +555,8 @@ async fn behaviour(cx: Cx<Exint>) {
         // which saves 3% of the Game of Life benchmark's instructions
         // over waiting for everything anew each time.
         let enabled = cx.regs(|exint| exint.enabled().collect::<Vec<_>>());
+        let enabled: Vec<_> =
+            cx.nets(|nets, _| enabled.iter().map(|&input| nets.input_net(input)).collect());
         let mut written = cx.written();
         let mut pins: Vec<_> = enabled.iter().map(|&net| cx.changed(net)).collect();
         loop {

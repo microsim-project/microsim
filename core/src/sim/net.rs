@@ -193,6 +193,9 @@ struct Net {
     /// another takes over, are not counted. Changes that cancel out over
     /// several rounds of one instant are, although they leave no trace in
     /// the history.
+    ///
+    /// A change of what an input on the net reads counts too, as it may
+    /// come without one of the level, when a supply changes.
     changes: u64,
     /// How many drivers have the net as a rail, and how many sources are
     /// on it. While none are, the net is a leaf: see [`Nets::set`].
@@ -352,7 +355,9 @@ impl Nets {
             inputs: Vec::new(),
             tied: Ties::default(),
         });
-        self.potentials.take();
+        if let Some(potentials) = self.potentials.get_mut() {
+            potentials.push();
+        }
         id
     }
 
@@ -590,7 +595,8 @@ impl Nets {
         self.contentions.pop_front()
     }
 
-    /// Ask for changes of this net to be reported by [`Nets::take_change`].
+    /// Ask for changes of this net to be reported by [`Nets::take_change`]:
+    /// of its level, and of what an input on it reads.
     pub fn watch(&mut self, net: NetId) {
         self.nets[net.0 as usize].watched = true;
     }
@@ -605,8 +611,9 @@ impl Nets {
         self.changed.pop_front()
     }
 
-    /// How often the net's level has changed. Comparing two values tells
-    /// whether anything happened on the net in between.
+    /// How often the net's level, or what an input on it reads, has
+    /// changed. Comparing two values tells whether anything happened on the
+    /// net in between.
     pub fn changes(&self, net: NetId) -> u64 {
         self.nets[net.0 as usize].changes
     }

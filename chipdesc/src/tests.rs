@@ -161,6 +161,7 @@ PCICR = { offset = 0, reset = 0x00, checked = true }
 
 const AVR_CHIP: &str = r#"
 name = "SAMPLE8"
+signals = ["RESET"]
 
 [core.avr]
 instruction_set = "AVRe+"
@@ -253,6 +254,12 @@ checked = true
 vcc = 2.7
 low = { of_vcc = 0.2, volts = -0.1 }
 high = { of_vcc = 0.2, volts = 0.9 }
+checked = true
+
+[[signal_thresholds.RESET]]
+vcc = 1.8
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.9 }
 checked = true
 "#;
 
@@ -1107,6 +1114,29 @@ fn input_thresholds_are_parts_of_vcc_and_volts_by_supply() {
     let unchecked = with(AVR_CHIP, "volts = 0.9 }\nchecked = true", "volts = 0.9 }");
     let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();
     assert_eq!(chip.unchecked().last().map(String::as_str), Some("thresholds from 2.7 V"));
+}
+
+#[test]
+fn a_signal_of_the_chip_has_input_thresholds_of_its_own() {
+    let chip = avr();
+    let reset = &chip.signal_thresholds["RESET"];
+    let given: Vec<_> = reset.iter().map(|t| (t.vcc, t.low.at(5.0), t.high.at(5.0))).collect();
+    assert_eq!(given, [(1.8, 0.5, 4.5)]);
+    let unchecked = with(AVR_CHIP, "of_vcc = 0.9 }\nchecked = true", "of_vcc = 0.9 }");
+    let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();
+    let unchecked = chip.unchecked();
+    assert_eq!(unchecked.last().map(String::as_str), Some("thresholds of RESET from 1.8 V"));
+}
+
+#[test]
+fn signal_thresholds_are_of_a_signal_and_checked_as_the_ports_are() {
+    let message = avr_error("[[signal_thresholds.RESET]]", "[[signal_thresholds.HWB]]");
+    assert_eq!(message, "thresholds of HWB, which is not a signal");
+    let message = avr_error("high = { of_vcc = 0.9 }", "high = { of_vcc = 0.05 }");
+    assert_eq!(
+        message,
+        "thresholds of RESET from 1.8 V do not lie between the rails, low below high"
+    );
 }
 
 #[test]

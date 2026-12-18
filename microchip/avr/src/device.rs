@@ -71,6 +71,9 @@ pub struct Device {
     /// The thresholds of the ports' inputs, by supply, as
     /// [`Nets::read`](microsim_core::sim::net::Nets::read) takes them.
     pub(crate) thresholds: Vec<(f64, Thresholds)>,
+    /// The thresholds of the RESET pin's input while it is RESET, as
+    /// `thresholds` are given.
+    pub(crate) reset_thresholds: Vec<(f64, Thresholds)>,
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
     pub(crate) reset_pin: Option<ResetPin>,
@@ -608,8 +611,6 @@ fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>,
     Ok(bytes)
 }
 
-/// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
-/// each in the flash.
 /// The thresholds of the ports' inputs, which a chip with ports must give,
 /// checked.
 fn thresholds(chip: &Chip, has_ports: bool) -> Result<Vec<(f64, Thresholds)>, Error> {
@@ -617,13 +618,32 @@ fn thresholds(chip: &Chip, has_ports: bool) -> Result<Vec<(f64, Thresholds)>, Er
     if has_ports && chip.thresholds.is_empty() {
         return unsupported(format!("{name} has ports, but gives no input thresholds"));
     }
+    checked(name, "thresholds", &chip.thresholds)
+}
+
+/// The thresholds of the RESET pin's input, which a chip with a RESET pin
+/// must give, checked. Where RSTDISBL makes the pin a port's, it reads as
+/// the port's other pins do.
+fn reset_thresholds(chip: &Chip, has_pin: bool) -> Result<Vec<(f64, Thresholds)>, Error> {
+    let name = &chip.name;
+    let given = chip.signal_thresholds.get("RESET").map_or(&[][..], Vec::as_slice);
+    if has_pin && given.is_empty() {
+        return unsupported(format!("{name} has a RESET pin, but gives no thresholds for it"));
+    }
+    checked(name, "thresholds of RESET", given)
+}
+
+/// Thresholds as the nets take them, which errors name as `what`, if they
+/// are all checked.
+fn checked(
+    name: &str,
+    what: &str,
+    given: &[chipdesc::Thresholds],
+) -> Result<Vec<(f64, Thresholds)>, Error> {
     let mut thresholds = Vec::new();
-    for given in &chip.thresholds {
+    for given in given {
         if !given.checked {
-            return unsupported(format!(
-                "{name}'s thresholds from {} V are not checked",
-                given.vcc
-            ));
+            return unsupported(format!("{name}'s {what} from {} V are not checked", given.vcc));
         }
         let threshold = |t: chipdesc::Threshold| Threshold { of_supply: t.of_vcc, volts: t.volts };
         let (low, high) = (threshold(given.low), threshold(given.high));
@@ -632,6 +652,8 @@ fn thresholds(chip: &Chip, has_ports: bool) -> Result<Vec<(f64, Thresholds)>, Er
     Ok(thresholds)
 }
 
+/// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
+/// each in the flash.
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
     let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
@@ -1056,6 +1078,7 @@ impl<'a> Planner<'a> {
             _ => {}
         }
         let thresholds = thresholds(self.chip, !self.ports.is_empty())?;
+        let reset_thresholds = reset_thresholds(self.chip, reset_pin.is_some())?;
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -1069,6 +1092,7 @@ impl<'a> Planner<'a> {
             boot_words: self.boot_words,
             ports: self.ports,
             thresholds,
+            reset_thresholds,
             models: self.models,
             reset_pin,
             hwb,

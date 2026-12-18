@@ -27,6 +27,9 @@ pub struct Chip {
     /// The input thresholds of the pads that are ports' bits, by supply, in
     /// the order of their supplies.
     pub thresholds: Vec<Thresholds>,
+    /// The input thresholds of the chip's own signals, such as RESET, by
+    /// signal and supply, where they differ from those of the ports.
+    pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
 }
 
 /// An input's thresholds, VIL and VIH, from a supply voltage up to the next
@@ -438,6 +441,11 @@ impl Chip {
         for thresholds in self.thresholds.iter().filter(|thresholds| !thresholds.checked) {
             unchecked.push(format!("thresholds from {} V", thresholds.vcc));
         }
+        for (signal, thresholds) in &self.signal_thresholds {
+            for thresholds in thresholds.iter().filter(|thresholds| !thresholds.checked) {
+                unchecked.push(format!("thresholds of {signal} from {} V", thresholds.vcc));
+            }
+        }
         unchecked
     }
 }
@@ -765,7 +773,15 @@ impl Loader<'_> {
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
         let parts = self.parts(chip, &memories, &fuses, &locks)?;
-        let thresholds = thresholds(&chip.thresholds)?;
+        let mut signal_thresholds = BTreeMap::new();
+        for (signal, given) in &chip.signal_thresholds {
+            if !chip.signals.contains(signal) {
+                return invalid(CHIP, format!("thresholds of {signal}, which is not a signal"));
+            }
+            let given = thresholds(&format!("thresholds of {signal}"), given)?;
+            signal_thresholds.insert(signal.clone(), given);
+        }
+        let thresholds = thresholds("thresholds", &chip.thresholds)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -778,6 +794,7 @@ impl Loader<'_> {
             fuses,
             locks,
             thresholds,
+            signal_thresholds,
         };
         check_overlaps(&chip)?;
         check_gates(&chip)?;
@@ -1292,10 +1309,10 @@ impl Loader<'_> {
 }
 
 /// Refuse gates in registers the chip does not have.
-/// The input thresholds, which must be in the order of their supplies and
-/// lie between the rails, the low below the high, at the lowest supply each
-/// is given for.
-fn thresholds(file: &[file::Thresholds]) -> Result<Vec<Thresholds>, Error> {
+/// The input thresholds that errors name as `what`, which must be in the
+/// order of their supplies and lie between the rails, the low below the
+/// high, at the lowest supply each is given for.
+fn thresholds(what: &str, file: &[file::Thresholds]) -> Result<Vec<Thresholds>, Error> {
     let mut thresholds: Vec<Thresholds> = Vec::new();
     for given in file {
         let threshold = |t: &file::Threshold| Threshold { of_vcc: t.of_vcc, volts: t.volts };
@@ -1304,14 +1321,14 @@ fn thresholds(file: &[file::Thresholds]) -> Result<Vec<Thresholds>, Error> {
         // Written so that a supply or threshold that is not a number fails.
         let after = vcc > thresholds.last().map_or(0.0, |last| last.vcc);
         if !after {
-            return invalid(CHIP, format!("thresholds from {vcc} V are not after the last"));
+            return invalid(CHIP, format!("{what} from {vcc} V are not after the last"));
         }
         let (low_at, high_at) = (low.at(vcc), high.at(vcc));
         let between = 0.0 <= low_at && low_at < high_at && high_at <= vcc;
         if !between {
             return invalid(
                 CHIP,
-                format!("thresholds from {vcc} V do not lie between the rails, low below high"),
+                format!("{what} from {vcc} V do not lie between the rails, low below high"),
             );
         }
         thresholds.push(Thresholds { vcc, low, high, checked: given.checked });
