@@ -229,9 +229,9 @@ impl Sim {
         }
     }
 
-    /// The fault to stop with, if a batch of effects left a net shorted,
-    /// or a task asked for a fault or reported a finding that is not allowed.
-    /// Contentions that batches left are recorded as findings first.
+    /// The fault to stop with, if an instant ended with a net shorted, or a
+    /// task asked for a fault or reported a finding that is not allowed.
+    /// Contentions that instants ended with are recorded as findings first.
     fn check(&mut self) -> Result<(), Fault> {
         while let Some(Contention { net, time, by, component }) = self.nets.take_contention() {
             self.record(Finding::contention(net, time, by).of(component));

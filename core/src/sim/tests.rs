@@ -126,6 +126,91 @@ fn a_conflict_that_a_round_resolves_is_no_short() {
     assert_eq!(sim.nets().level(net), Level::High);
 }
 
+/// A stimulus on the edge of a device's change is applied first, so for
+/// a round the two drive against each other. The device's round resolves
+/// that at the same instant: it lasts no time, so it is no short. A short
+/// that lasts is reported at the instant it started.
+#[test]
+fn a_short_is_one_only_if_it_outlasts_its_instant() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("CLK");
+    let (clock, probe) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| match cx.time.as_ps() / 1_000_000 {
+        0 => {
+            cx.drive(clock, Drive::High);
+            cx.wake_at(Time::from_us(2));
+        }
+        2 => {
+            cx.drive(clock, Drive::Low);
+            cx.wake_at(Time::from_us(3));
+        }
+        _ => cx.drive(clock, Drive::High),
+    }));
+    sim.schedule_drive(probe, Drive::Low, Time::from_us(2));
+    assert_eq!(
+        sim.run_until(Time::from_us(10)),
+        Err(Fault::ShortCircuit {
+            net: "CLK".into(),
+            time: Time::from_us(3),
+            components: vec![the_bench()],
+        })
+    );
+}
+
+/// An instant ends only when nothing is left to do at it, events on the
+/// queue for it included: a device that asks to be polled again at the
+/// same instant can still resolve a short.
+#[test]
+fn a_short_that_a_wake_at_the_same_instant_resolves_is_no_short() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("CLK");
+    let (clock, probe) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+    let mut polls = 0;
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| {
+        polls += 1;
+        match polls {
+            1 => {
+                cx.drive(clock, Drive::High);
+                cx.wake_at(Time::from_us(2));
+            }
+            2 => cx.wake_at(cx.time),
+            _ => cx.drive(clock, Drive::Low),
+        }
+    }));
+    sim.schedule_drive(probe, Drive::Low, Time::from_us(2));
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(net), Level::Low);
+}
+
+/// Like a short, a contention that the rounds of its instant resolve is
+/// none, and one that lasts is found at the instant it started.
+#[test]
+fn a_contention_is_one_only_if_it_outlasts_its_instant() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("BUS");
+    let (output, other) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+    sim.build(bench).push_pull(output, "a buffer");
+    sim.build(bench).add(Probe(move |cx: &mut DeviceCx| match cx.time.as_ps() / 1_000_000 {
+        0 => {
+            cx.drive(output, Drive::Low);
+            cx.wake_at(Time::from_us(2));
+        }
+        2 => {
+            cx.drive(output, Drive::HighZ);
+            cx.wake_at(Time::from_us(3));
+        }
+        _ => cx.drive(output, Drive::Low),
+    }));
+    sim.schedule_drive(other, Drive::Low, Time::from_us(2));
+    sim.allow(FindingKind::Contention);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    let found = of_bench(Finding::contention(net, Time::from_us(3), "a buffer"));
+    assert_eq!(sim.findings(), [found]);
+}
+
 /// A contention names the component of the push-pull output, not that
 /// of the other driver, and each driver belongs to the component whose
 /// builder made it.

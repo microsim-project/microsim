@@ -23,7 +23,7 @@ use crate::finding::ComponentId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contention {
     pub net: NetId,
-    /// When the batch of drives that left it so was applied.
+    /// When it started: the instant it was left so.
     pub time: Time,
     /// What names the push-pull driver, such as the pin "CP".
     pub by: &'static str,
@@ -62,8 +62,8 @@ pub enum Level {
     /// driving 0 or 1, because nobody knows whether they oppose.
     Unknown,
     /// Two drivers force opposite levels: a short circuit. A simulation
-    /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when a round leaves a
-    /// net like this.
+    /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when an instant ends
+    /// with a net like this.
     Conflict,
 }
 
@@ -116,9 +116,14 @@ struct Net {
     drivers: Vec<Driver>,
     /// Whether any driver is push-pull: most nets have none to look for.
     has_push_pull: bool,
-    /// Whether a push-pull driver forces the net while another driver forces
-    /// it too, as of the last batch.
-    contended: bool,
+    /// Since when a push-pull driver forces the net while another driver
+    /// forces it too, as of the last batch.
+    contended: Option<Time>,
+    /// The level, and whether it was contended, when an instant last ended:
+    /// see [`Nets::settle`].
+    settled: (Level, bool),
+    /// Driven since an instant last ended: it is in [`Nets::unsettled`].
+    unsettled: bool,
     /// How many drivers drive each [`Drive`], by its index: a net may have
     /// thousands of drivers, and is resolved on every change of one.
     counts: Counts,
@@ -199,10 +204,13 @@ pub struct Nets {
     /// Nets driven since the last commit, with their level before and the
     /// time of the batch.
     touched: Vec<(NetId, Level, Time)>,
-    /// Nets that a batch left shorted, and when, not collected yet.
+    /// Nets driven since an instant last ended.
+    unsettled: Vec<NetId>,
+    /// Nets that an instant ended shorted, and since when, not collected
+    /// yet.
     shorts: VecDeque<(NetId, Time)>,
-    /// Nets that a batch left contended, when, and the push-pull driver
-    /// that found it so, not collected yet.
+    /// Nets that an instant ended contended, since when, and the push-pull
+    /// driver that found it so, not collected yet.
     contentions: VecDeque<Contention>,
 }
 
@@ -218,7 +226,9 @@ impl Nets {
             name: name.into(),
             drivers: Vec::new(),
             has_push_pull: false,
-            contended: false,
+            contended: None,
+            settled: (Level::Floating, false),
+            unsettled: false,
             counts: Counts::default(),
             touched: false,
             watched: false,
@@ -240,7 +250,7 @@ impl Nets {
 
     /// Mark a driver as a push-pull output, named by `by`: while it forces its
     /// net, low, high or to a level nobody knows, no other driver may force
-    /// the net too. When a batch leaves it so, [`Nets::take_contention`]
+    /// the net too. When an instant ends with it so, [`Nets::take_contention`]
     /// reports it.
     ///
     /// Open-drain outputs and pulls are not push-pull: several may drive a
@@ -284,17 +294,12 @@ impl Nets {
         for (net_id, before, batch) in self.touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
             net.touched = false;
-            let contender = net.contender();
-            if contender.is_some() != std::mem::replace(&mut net.contended, contender.is_some())
-                && let Some((by, component)) = contender
-            {
-                self.contentions.push_back(Contention { net: net_id, time: batch, by, component });
+            net.contended = net.contender().map(|_| net.contended.unwrap_or(batch));
+            if !std::mem::replace(&mut net.unsettled, true) {
+                self.unsettled.push(net_id);
             }
-            let &(time, level) = net.history.last().unwrap();
+            let &(_, level) = net.history.last().unwrap();
             if level != before {
-                if level == Level::Conflict {
-                    self.shorts.push_back((net_id, time));
-                }
                 net.changes += 1;
                 if net.watched {
                     self.changed.push_back(net_id);
@@ -332,16 +337,41 @@ impl Nets {
         net.history.push((time, level));
     }
 
-    /// A net that a batch of drives left shorted, with the time, oldest
-    /// first. A short within a batch that the batch itself resolves, such
-    /// as one driver taking over as another lets go, does not count.
+    /// End an instant: what the nets are now lasts until the next one.
+    /// Every net that is now shorted, or contended, and was not when an
+    /// instant last ended, is reported by [`Nets::take_short`] or
+    /// [`Nets::take_contention`].
+    ///
+    /// A short or a contention that does not last until the end of its
+    /// instant lasts no time at all, so it does not count. One driver taking
+    /// over as another lets go is none, whether in one batch or over several
+    /// rounds of one instant.
+    pub fn settle(&mut self) {
+        for net_id in self.unsettled.drain(..) {
+            let net = &mut self.nets[net_id.0 as usize];
+            net.unsettled = false;
+            let &(since, level) = net.history.last().unwrap();
+            let settled = (level, net.contended.is_some());
+            let (was, was_contended) = std::mem::replace(&mut net.settled, settled);
+            if level == Level::Conflict && was != Level::Conflict {
+                self.shorts.push_back((net_id, since));
+            }
+            if let (Some(time), Some((by, component)), false) =
+                (net.contended, net.contender(), was_contended)
+            {
+                self.contentions.push_back(Contention { net: net_id, time, by, component });
+            }
+        }
+    }
+
+    /// A net that an instant ended shorted, with the time it started,
+    /// oldest first: see [`Nets::settle`].
     pub fn take_short(&mut self) -> Option<(NetId, Time)> {
         self.shorts.pop_front()
     }
 
-    /// A net that a batch of drives left contended, oldest first: see
-    /// [`Nets::push_pull`]. Like a short, a contention that the batch itself
-    /// resolves does not count.
+    /// A net that an instant ended contended, oldest first: see
+    /// [`Nets::push_pull`] and [`Nets::settle`].
     pub fn take_contention(&mut self) -> Option<Contention> {
         self.contentions.pop_front()
     }
@@ -584,6 +614,31 @@ mod tests {
             assert_eq!(nets.take_change(), None, "order {handover:?}");
             assert_eq!(nets.history(net), [(Time::ZERO, Level::Low)]);
         }
+    }
+
+    /// A short is reported when an instant ends with it, at the time it
+    /// started. One that a later batch of its instant resolves lasts no
+    /// time, and one that lasts is not reported again for ending and
+    /// starting again within an instant.
+    #[test]
+    fn a_short_is_reported_when_an_instant_ends_with_it() {
+        let mut nets = Nets::new();
+        let net = nets.add("N");
+        let (a, b) = (nets.add_driver(net, BENCH), nets.add_driver(net, BENCH));
+        nets.drive(a, Drive::Low, Time::ZERO);
+        nets.drive(b, Drive::High, Time::from_ns(5));
+        assert_eq!(nets.take_short(), None, "not before the instant ends");
+        nets.drive(b, Drive::Low, Time::from_ns(5));
+        nets.settle();
+        assert_eq!(nets.take_short(), None);
+
+        nets.drive(b, Drive::High, Time::from_ns(10));
+        nets.settle();
+        assert_eq!(nets.take_short(), Some((net, Time::from_ns(10))));
+        nets.drive(b, Drive::Low, Time::from_ns(15));
+        nets.drive(b, Drive::High, Time::from_ns(15));
+        nets.settle();
+        assert_eq!(nets.take_short(), None);
     }
 
     /// The same two drives as separate batches are two rounds: whoever

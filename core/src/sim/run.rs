@@ -99,6 +99,11 @@ impl Sim {
         let mut round_time = self.now;
         let mut batch = std::mem::take(&mut self.batch);
         loop {
+            // Only what lasts until time moves on is a short or a
+            // contention.
+            if !self.has_work_now() && self.queue.next_time().is_none_or(|at| at > self.now) {
+                self.nets.settle();
+            }
             self.check()?;
             batch.clear();
             let round_at;

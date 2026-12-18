@@ -90,10 +90,10 @@ fn main() {
     vcd::write_all(&mut waves, sim.nets(), sim.now()).expect("a string takes it");
     println!("\n{waves}");
 
-    // TP1: a probe that pulls CLK low at 12.25 ms, against the oscillator,
-    // which drives it high again at 12.5 ms.
+    // TP1: a probe that pulls CLK low at 12 ms, with the oscillator, which
+    // drives it high against the probe at 12.5 ms.
     let probe = sim.build_component("TP1", Some("probe")).add_driver(clk);
-    sim.schedule_drive(probe, Drive::Low, Time::from_us(12_250));
+    sim.schedule_drive(probe, Drive::Low, Time::from_ms(12));
     let fault = sim.run_until(Time::from_ms(20)).expect_err("the probe shorts CLK");
     println!("the run stopped with a fault: {fault}");
 }
