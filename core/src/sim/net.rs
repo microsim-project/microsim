@@ -473,6 +473,48 @@ mod tests {
     }
 
     #[test]
+    fn only_a_low_or_high_level_is_a_bit() {
+        assert_eq!(Level::Low.bit(), Some(false));
+        assert_eq!(Level::High.bit(), Some(true));
+        for level in [Level::Floating, Level::Unknown, Level::Conflict] {
+            assert_eq!(level.bit(), None, "{level:?}");
+        }
+    }
+
+    /// The components that force a net are those of drivers driving it low
+    /// or high, each once: they are what a short names.
+    #[test]
+    fn the_components_forcing_a_net_drive_it_low_or_high() {
+        let mut nets = Nets::new();
+        let net = nets.add("BUS");
+        let [a, b, c, d] = [0, 1, 2, 3].map(ComponentId);
+        for (component, drive) in [
+            (a, Drive::High),
+            (a, Drive::High),
+            (b, Drive::Low),
+            (c, Drive::PullUp),
+            (d, Drive::HighZ),
+        ] {
+            let driver = nets.add_driver(net, component);
+            nets.drive(driver, drive, Time::ZERO);
+        }
+        assert_eq!(nets.forcing(net), [a, b]);
+    }
+
+    #[test]
+    fn every_driver_counts_whether_it_drives_or_not() {
+        let mut nets = Nets::new();
+        let net = nets.add("BUS");
+        let other = nets.add("OTHER");
+        assert_eq!(nets.driver_count(net), 0);
+        nets.add_driver(net, BENCH);
+        let pulling = nets.add_driver(net, BENCH);
+        nets.drive(pulling, Drive::PullUp, Time::ZERO);
+        nets.add_driver(other, BENCH);
+        assert_eq!(nets.driver_count(net), 2);
+    }
+
+    #[test]
     fn history_records_only_real_changes() {
         let mut nets = Nets::new();
         let net = nets.add("SDA");

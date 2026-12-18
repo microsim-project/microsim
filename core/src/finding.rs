@@ -207,3 +207,22 @@ impl Finding<()> {
         Finding { kind, net, time, by, component }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::net::Nets;
+
+    #[test]
+    fn reading_a_level_is_a_finding_unless_it_is_low_or_high() {
+        let net = Nets::new().add("IN");
+        let at = Time::from_us(1);
+        let read = |level| Finding::unclear_input(level, net, at, "a pin");
+        assert_eq!(read(Level::Low), None);
+        assert_eq!(read(Level::High), None);
+        assert_eq!(read(Level::Floating), Some(Finding::floating_input(net, at, "a pin")));
+        for level in [Level::Unknown, Level::Conflict] {
+            assert_eq!(read(level), Some(Finding::unknown_input(net, at, "a pin")), "{level:?}");
+        }
+    }
+}

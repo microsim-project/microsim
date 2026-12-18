@@ -304,6 +304,38 @@ fn the_same_finding_twice_in_a_row_is_recorded_once() {
     assert_eq!(sim.findings(), [of_bench(finding)]);
 }
 
+/// A component's value can be given once its model knows it, as a chip's
+/// name is.
+#[test]
+fn a_component_is_given_its_value_once_known() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    sim.set_value(u1, "ATmega328P".into());
+    assert_eq!(sim.component(u1).to_string(), "U1 (ATmega328P)");
+}
+
+/// A builder reads the simulation it builds into.
+#[test]
+fn a_builder_sees_its_simulation() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("CLK");
+    assert_eq!(sim.build(bench).nets().find("CLK"), Some(net));
+}
+
+/// Between runs, nets can be driven directly.
+#[test]
+fn nets_can_be_driven_between_runs() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("EN");
+    let driver = sim.build(bench).add_driver(net);
+    sim.run_until(Time::from_us(1)).unwrap();
+    let now = sim.now();
+    sim.nets_mut().drive(driver, Drive::High, now);
+    assert_eq!(sim.nets().level(net), Level::High);
+}
+
 /// A finding reported again at one instant is recorded once even with
 /// another found in between, which only the order things ran in decides.
 #[test]
@@ -505,7 +537,7 @@ impl Cpu for Sleeper {
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {
-        unreachable!("the tests only run a sleeper")
+        self.execute(self.time)
     }
 
     fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
@@ -548,6 +580,76 @@ fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
     // Both slept until the end of the run.
     assert_eq!(sim.get(a).time, Time::from_us(20));
     assert_eq!(sim.get(b).time, Time::from_us(20));
+}
+
+/// Stepping a CPU runs one instruction. One that leaves it blocked lets it
+/// sleep until the next event.
+#[test]
+fn a_cpu_that_a_step_leaves_blocked_sleeps_until_the_next_event() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let driver = sim.build(bench).add_driver(net);
+    sim.schedule_drive(driver, Drive::High, Time::from_us(7));
+    let log = Log::default();
+    let a = sim.build(bench).add_cpu(Sleeper { name: 'A', time: Time::ZERO, log: log.clone() });
+
+    assert_eq!(sim.step(a.device()), Ok(()));
+    assert_eq!(*log.lock().unwrap(), [('A', Time::ZERO)]);
+    assert_eq!(sim.get(a).time, Time::from_us(7));
+    assert_eq!(sim.nets().level(net), Level::High);
+}
+
+/// A CPU that runs on, one instruction of 1 µs at a time, and notes when
+/// each starts.
+struct Ticker {
+    time: Time,
+    log: Log<Time>,
+}
+
+impl Device for Ticker {
+    fn poll(&mut self, _: &mut DeviceCx) {}
+}
+
+impl Cpu for Ticker {
+    fn local_time(&self) -> Time {
+        self.time
+    }
+
+    fn step(&mut self) -> Result<Activity, ComponentFault> {
+        unreachable!("the tests only run a ticker")
+    }
+
+    fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
+        self.log.lock().unwrap().push(self.time);
+        self.time += Time::from_us(1);
+        Ok(Activity::Running)
+    }
+
+    fn resume(&mut self, _: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        unreachable!("a ticker does not wait for an access")
+    }
+
+    fn idle_until(&mut self, until: Time) {
+        self.time = self.time.max(until);
+    }
+}
+
+/// A task that ends the run ends it before a CPU runs another instruction.
+#[test]
+fn a_task_ends_the_run_before_a_cpu_runs_on() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let log = Log::default();
+    sim.build(bench).add_cpu(Ticker { time: Time::ZERO, log: log.clone() });
+    sim.build(bench).spawn(|cx| async move {
+        cx.delay(Time::from_us(3)).await;
+        cx.stop();
+    });
+
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Requested));
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2].map(Time::from_us));
+    assert_eq!(sim.now(), Time::from_us(3));
 }
 
 /// A CPU each of whose instructions reaches outside it, at the given
@@ -627,6 +729,28 @@ fn accesses_of_several_cpus_happen_in_time_order() {
     );
 }
 
+/// An instruction that waits for an access when another CPU reaches the
+/// deadline still makes it, past the deadline, so that no run ends in the
+/// middle of an instruction.
+#[test]
+fn an_instruction_waiting_for_an_access_at_the_deadline_finishes() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let input = sim.add_net("IN");
+    sim.build(bench).add_cpu(Ticker { time: Time::ZERO, log: Log::default() });
+    let log = Log::default();
+    sim.build(bench).add_cpu(Accessor {
+        name: 'A',
+        time: Time::ZERO,
+        accesses: vec![Time::from_us(12)],
+        input,
+        log: log.clone(),
+    });
+
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(*log.lock().unwrap(), [('A', Time::from_us(12), Level::Floating)]);
+}
+
 #[test]
 fn devices_polled_at_the_same_instant_do_not_see_each_others_changes() {
     let at = Time::from_us(10);
@@ -693,6 +817,28 @@ fn a_loop_with_no_delay_in_it_is_a_fault() {
         sim.run_until(Time::from_ms(1)),
         Err(Fault::Oscillation { time: Time::from_us(3), components: vec![the_bench()] })
     );
+}
+
+/// The limit on rounds is per instant: settling over more instants than
+/// one instant may have rounds is no oscillation.
+#[test]
+fn rounds_are_counted_per_instant() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("CLK");
+    let mut builder = sim.build(bench);
+    let out = builder.add_driver(net);
+    builder.spawn(move |cx| async move {
+        loop {
+            cx.drive(out, Drive::High);
+            cx.delay(Time::from_ns(1)).await;
+            cx.drive(out, Drive::Low);
+            cx.delay(Time::from_ns(1)).await;
+        }
+    });
+    // 20,000 instants, against a limit of 10,000 rounds.
+    assert_eq!(sim.settle(Time::from_us(20)), Ok(()));
+    assert_eq!(sim.nets().changes(net), 20_001);
 }
 
 #[test]
@@ -1075,6 +1221,27 @@ fn a_wait_that_is_dropped_leaves_nothing_behind() {
     assert!(!sim.has_work_now());
 }
 
+/// Giving up a wait takes back that wait and no other, even one for the
+/// same time.
+#[test]
+fn giving_up_a_wait_leaves_others_for_the_same_time() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let net = sim.add_net("IN");
+    let stimulus = sim.build(bench).add_driver(net);
+    sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
+    let sleeper = sim.build(bench).spawn(|cx| async move {
+        cx.until(Time::from_us(10)).await;
+        cx.now()
+    });
+    // The net wins at 5 µs, and the wait for 10 µs is given up.
+    sim.build(bench).spawn(move |cx| async move {
+        first([cx.changed(net), cx.until(Time::from_us(10))]).await;
+    });
+    sim.run_until(Time::from_us(20)).unwrap();
+    assert_eq!(sim.take_result(&sleeper), Some(Time::from_us(10)));
+}
+
 /// The order of the wakes does not decide the order of the run.
 #[test]
 fn tasks_woken_for_the_same_instant_run_in_the_order_they_were_spawned() {
@@ -1151,6 +1318,20 @@ fn a_handle_from_another_simulation_is_refused() {
     let bench = sim.add_component("bench", None);
     sim.build(bench).spawn(move |_| async move { other.raise() });
     let _ = sim.run_until(Time::from_us(1));
+}
+
+#[test]
+#[should_panic(expected = "a handle can only be used in the simulation it came from")]
+fn a_signal_from_another_simulation_cannot_be_raised_from_outside() {
+    let other = Sim::new().signal();
+    Sim::new().raise(other);
+}
+
+#[test]
+#[should_panic(expected = "a handle can only be used in the simulation it came from")]
+fn a_state_from_another_simulation_is_refused() {
+    let other = Sim::new().state(0);
+    Sim::new().with_state(&other, |_| ());
 }
 
 #[test]

@@ -311,6 +311,19 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "clock frequency out of range")]
+    fn a_clock_of_zero_hz_is_refused() {
+        let _ = Clock::new(0);
+    }
+
+    /// Time counts in picoseconds, so a clock has at most one edge in each.
+    #[test]
+    #[should_panic(expected = "clock frequency out of range")]
+    fn a_clock_faster_than_an_edge_a_picosecond_is_refused() {
+        let _ = Clock::new(1_000_000_000_001);
+    }
+
+    #[test]
     fn a_time_shows_exactly_in_the_largest_unit_it_has_one_of() {
         assert_eq!(Time::ZERO.to_string(), "0 s");
         assert_eq!(Time::from_ps(7).to_string(), "7 ps");
