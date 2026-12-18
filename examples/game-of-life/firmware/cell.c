@@ -17,6 +17,14 @@
 // pulls BUSY low until it has dealt with it. With a pull-up on the shared
 // net, BUSY goes high again once every cell is done.
 //
+// The interrupt handlers pull BUSY low first thing, and only the main loop
+// releases it, with interrupts off, straight before it sleeps. A cell that
+// has released BUSY is asleep, so it answers the next edge as soon as
+// every other cell does. Were BUSY released in a handler, a cell still
+// returning from it when the next edge came would pull BUSY low late,
+// after quicker cells had released it, and BUSY would rise for a moment
+// before every cell had dealt with the edge.
+//
 // The cell's position comes from EEPROM: x at address 0, y at address 1.
 // The n-th INIT pulse makes the cell's state seeded(n, x, y), as in the
 // Rust reference (src/lib.rs).
@@ -79,7 +87,6 @@ ISR(INT0_vect) {
     } else {
         show(next);
     }
-    done();
 }
 
 ISR(INT1_vect) {
@@ -88,7 +95,6 @@ ISR(INT1_vect) {
         seed++;
         show(seeded(seed, x, y));
     }
-    done();
 }
 
 ISR(PCINT2_vect) {
@@ -98,7 +104,6 @@ ISR(PCINT2_vect) {
         next = false;
         show(false);
     }
-    done();
 }
 
 int main(void) {
@@ -117,9 +122,14 @@ int main(void) {
     PCICR = 1 << PCIE2;
 
     set_sleep_mode(SLEEP_MODE_IDLE);
-    done();
-    sei();
     for (;;) {
-        sleep_mode();
+        // The instruction after SEI runs before any interrupt, so no edge
+        // is taken between releasing BUSY and sleeping.
+        cli();
+        sleep_enable();
+        done();
+        sei();
+        sleep_cpu();
+        sleep_disable();
     }
 }

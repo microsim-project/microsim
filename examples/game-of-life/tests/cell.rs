@@ -222,3 +222,36 @@ fn reset_between_the_edges_of_step_leaves_the_cell_dead() {
         assert!(!lines.alive(&cx));
     });
 }
+
+/// A cell releases BUSY only once it is idle, so it answers an edge that
+/// comes the instant BUSY rises as soon as one that comes long after. A
+/// cell still finishing the last edge when the next comes would otherwise
+/// pull BUSY low late: on a board, after the other cells had released it,
+/// so that BUSY would rise for a moment before every cell had dealt with
+/// the edge.
+#[test]
+fn a_cell_answers_an_edge_at_busy_rising_as_soon_as_when_idle() {
+    run(1, 1, |cx, lines| async move {
+        // Every neighbour alive: the longest count.
+        for &driver in &lines.neighbours {
+            cx.drive(driver, Drive::High);
+        }
+        // How long the cell takes to pull BUSY low after STEP falls, then
+        // waits for it to be released.
+        let answer = async || {
+            cx.drive(lines.step, Drive::Low);
+            let edge = cx.now();
+            cx.changed(lines.busy).await;
+            assert_eq!(cx.level(lines.busy), Level::Low, "BUSY after STEP falling");
+            let answer = cx.now() - edge;
+            cx.changed(lines.busy).await;
+            answer
+        };
+        lines.edge(&cx, lines.step, Drive::High, "STEP rising").await;
+        let at_once = answer().await;
+        lines.edge(&cx, lines.step, Drive::High, "STEP rising").await;
+        cx.delay(DEALT_WITH).await;
+        let when_idle = answer().await;
+        assert_eq!(at_once, when_idle, "how long the cell takes to pull BUSY low");
+    });
+}
