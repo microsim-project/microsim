@@ -5,14 +5,14 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::{SharedState, Standalone};
+use microsim_core::chip::{Machine, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
 use std::pin::pin;
 
 use futures_util::future::{Either, select};
-use microsim_core::sim::{Builder, Stop, Time, join};
+use microsim_core::sim::{Builder, Sim, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
@@ -137,6 +137,11 @@ async fn copy(cx: Cx<Dma>) {
 /// DEV at each of `devs`: its address, and when it requests which
 /// interrupts.
 fn chip_with(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> Standalone<Toy> {
+    Standalone::new(config(ops, devs, dma)).expect("the chip builds")
+}
+
+/// What [`chip_with`] builds a chip from.
+fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> Config {
     let devs = devs.to_vec();
     let peripherals = Box::new(move |_: &mut Builder| {
         let mut peripherals = Peripherals::new();
@@ -151,9 +156,7 @@ fn chip_with(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -
         }
         (peripherals, map)
     });
-    let config =
-        Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared: SharedState::default() };
-    Standalone::new(config).expect("the chip builds")
+    Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared: SharedState::default() }
 }
 
 /// A chip with one DEV, requesting interrupt 0 from `irq_at`.
@@ -258,4 +261,18 @@ fn a_bus_access_given_up_leaves_the_others() {
     let mut chip = chip_with(&ops, &[(DEV, None)], Some(dma));
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(5, Done::Read(0)), (6, Done::Read(OTHER_READ))]);
+}
+
+/// A chip added to a simulation that has run already starts then: its
+/// cycle 0 is the simulation's time.
+#[test]
+fn a_chip_added_later_starts_at_the_time_it_is_added() {
+    let mut sim = Sim::new();
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    let config = config(&[Op::Run(2), Op::Read(DEV + VALUE)], &[(DEV, None)], None);
+    let id = Machine::<Toy>::add_to(&mut sim, "U1", config).expect("the chip builds");
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    let machine = sim.get(id);
+    assert_eq!(machine.cpu.done, [(2, Done::Read(VALUE_READ))]);
+    assert_eq!(machine.chip.clock().time_of_edge(0), Time::from_us(5));
 }

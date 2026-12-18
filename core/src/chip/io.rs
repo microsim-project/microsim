@@ -51,9 +51,9 @@ pub struct Io {
     /// The nets that waits are for.
     pub(super) watched: Vec<Watched>,
     /// The waits for a change of the clock, each with the waker it left.
-    clock_waits: Vec<(WaitKey, Waker)>,
+    pub(super) clock_waits: Vec<(WaitKey, Waker)>,
     /// The waits for the chip to leave reset, each with the waker it left.
-    running_waits: Vec<(WaitKey, Waker)>,
+    pub(super) running_waits: Vec<(WaitKey, Waker)>,
     /// The clock's change count at the last poll.
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.

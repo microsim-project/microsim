@@ -175,11 +175,11 @@ impl Peripheral for Unmodelled {
     fn poll(&mut self, _: &mut BusCx) {}
 }
 
-/// 16 bytes of memory at [`RAM`], which bus masters reach if
-/// `masters`.
+/// 16 bytes of memory at [`RAM`], which bus masters reach as the core
+/// does.
+#[derive(Default)]
 struct Ram {
     bytes: [u8; 16],
-    masters: bool,
 }
 
 const RAM: u32 = 0x100;
@@ -216,9 +216,6 @@ impl Memory for Ram {
     }
 
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
-        if !self.masters {
-            return Some(Err(ComponentFault::Unmodelled { what: MASTER }));
-        }
         self.debug_read(addr, size).map(Ok)
     }
 
@@ -228,10 +225,30 @@ impl Memory for Ram {
         size: Size,
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
-        if !self.masters {
-            return Some(Err(ComponentFault::Unmodelled { what: MASTER }));
-        }
         self.debug_write(addr, size, value)
+    }
+}
+
+/// [`Ram`] that does not say what a bus master's access does.
+#[derive(Default)]
+struct Unsaid(Ram);
+
+impl Memory for Unsaid {
+    fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError> {
+        self.0.load(segments, io)
+    }
+
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        self.0.debug_read(addr, size)
+    }
+
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        self.0.debug_write(addr, size, value)
     }
 }
 
@@ -239,7 +256,7 @@ impl Memory for Ram {
 /// [`Ram`].
 struct Bench {
     io: Io,
-    mem: Ram,
+    mem: Box<dyn Memory>,
     nets: Nets,
     clock: Clock,
     shared: u32,
@@ -277,7 +294,7 @@ impl Bench {
         map.claim(0x20, 0x23, ids[1]);
         let io = Io::new(peripherals, map);
         let clock = Clock::new(1_000_000);
-        let mem = Ram { bytes: [0; 16], masters: true };
+        let mem = Box::new(Ram::default());
         let watched = Vec::new();
         let running_since = Some(0);
         let shared = 0;
@@ -303,7 +320,7 @@ impl Bench {
         let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
             .with_shared(&mut self.shared)
             .with_running_since(self.running_since);
-        self.io.perform(&mut cx, &mut self.watched, &mut self.mem, act)
+        self.io.perform(&mut cx, &mut self.watched, &mut *self.mem, act)
     }
 
     /// Poll at `cycle`, as the chip does when the simulation polls it.
@@ -759,6 +776,24 @@ fn a_wait_that_is_dropped_leaves_nothing_with_the_chip() {
     assert!(bench.io.watched.iter().all(|watched| watched.waits.is_empty()));
 }
 
+/// Neither does a wait for the clock to change, or for the chip to run.
+#[test]
+fn a_wait_for_the_clock_or_for_running_that_is_dropped_leaves_nothing_with_the_chip() {
+    let mut bench = Bench::with_function(|cx, net| async move {
+        first([cx.clock_changed(), cx.changed(net)]).await;
+        first([cx.running(), cx.changed(net)]).await;
+        cx.regs(|notes| notes.done.push(("both", cx.now())));
+    });
+    bench.running_since = None;
+    assert_eq!(bench.io.clock_waits.len(), 1);
+    bench.change(5, Drive::High);
+    assert!(bench.io.clock_waits.is_empty(), "the net won: the wait for the clock is gone");
+    assert_eq!(bench.io.running_waits.len(), 1);
+    bench.change(8, Drive::Low);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("both", 8)]);
+    assert!(bench.io.running_waits.is_empty(), "the net won: the wait for running is gone");
+}
+
 /// A future of somebody else's keeps the waker and wakes it when it
 /// likes, while the chip is not at work. The wake goes on to the
 /// chip's waker in the simulation, and the chip polls the peripheral
@@ -872,7 +907,7 @@ fn a_function_that_faults_stops_the_machine_by_its_name() {
     let mut cx =
         BusCx::new(5, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
     let performed =
-        bench.io.perform(&mut cx, &mut bench.watched, &mut bench.mem, |_, _| ((), Also::Nothing));
+        bench.io.perform(&mut cx, &mut bench.watched, &mut *bench.mem, |_, _| ((), Also::Nothing));
     let fault = ComponentFault::Peripheral {
         peripheral: "FIRST".into(),
         fault: PeripheralFault::Unmodelled { what: "a second controller" },
@@ -982,7 +1017,7 @@ fn a_bus_master_reads_and_writes_memory_at_the_cycle_it_asks() {
         note(&cx, cx.bus_read(RAM + 5, Size::Byte).await);
     });
     bench.write(5, 0x10, 0);
-    assert_eq!(bench.mem.bytes[4..6], [0x34, 0x12]);
+    assert_eq!(bench.mem.debug_read(RAM + 4, Size::Half), Some(0x1234));
     assert_eq!(bench.answers(), [(Ok(0), 5), (Ok(0x1234), 5)]);
     assert_eq!(bench.io.wake(), Some(8));
     bench.poll(8);
@@ -1050,9 +1085,22 @@ fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults() {
     let mut bench = Bench::with_master(|cx| async move {
         note(&cx, cx.bus_read(RAM, Size::Word).await);
     });
-    bench.mem.masters = false;
+    bench.mem = Box::new(Unsaid::default());
     assert_eq!(bench.start_master(5), Some(ComponentFault::Unmodelled { what: MASTER }));
     assert_eq!(bench.answers(), []);
+}
+
+/// Where a memory has nothing, a bus master's access goes to the
+/// peripherals, whether or not the memory says what one does.
+#[test]
+fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults_only_where_it_has_memory() {
+    let mut mem = Unsaid::default();
+    let fault = ComponentFault::Unmodelled { what: MASTER };
+    assert_eq!(mem.master_read(RAM, Size::Word), Some(Err(fault.clone())));
+    assert_eq!(mem.master_write(RAM, Size::Word, 1), Some(Err(fault)));
+    assert_eq!(mem.master_read(0x10, Size::Word), None);
+    assert_eq!(mem.master_write(0x10, Size::Word, 1), None);
+    assert_eq!(mem.debug_read(RAM, Size::Word), Some(0), "and the write did nothing");
 }
 
 /// Only the core can wait for a peripheral to answer later.
@@ -1167,7 +1215,7 @@ impl Peripheral for Late {
 #[test]
 fn an_answer_waits_for_the_wait_that_asked_for_it() {
     let mut bench = Bench::of(|_| (Late::default(), Probe::default()));
-    bench.mem.bytes[0] = 0x5A;
+    assert_eq!(bench.mem.debug_write(RAM, Size::Byte, 0x5A), Some(Ok(())));
     bench.write(2, 0x10, 0);
     let late = bench.io.peripherals.typed::<Late>(bench.ids[0]);
     assert_eq!((late.polls, late.answer), (3, None), "woken at cycle 2 for its answer");
@@ -1218,4 +1266,107 @@ fn a_peripheral_polled_by_hand_has_no_bus() {
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
     let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
     crate::peripheral::Waits::default().poll(&mut master, &mut cx);
+}
+
+/// A peripheral whose reads can be told ahead: the address, plus the
+/// cycle, plus what the peripherals share.
+struct Peeked;
+
+impl MemoryMapped for Peeked {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        unreachable!("the chip peeks")
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        unreachable!("the chip peeks")
+    }
+
+    fn peek(&self, addr: u32, _: Size, cx: &PeekCx) -> Option<u32> {
+        Some(addr + cx.cycle as u32 + cx.shared::<u32>())
+    }
+}
+
+impl Peripheral for Peeked {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+/// A chip asks the peripheral at the address what a read will read, at
+/// the cycle given, with what the peripherals share. Where there is
+/// none, nobody can tell.
+#[test]
+fn a_peek_asks_the_peripheral_at_the_address() {
+    let mut peripherals = Peripherals::new();
+    let id = peripherals.push("PEEKED", Peeked);
+    let mut map = AddressMap::new();
+    map.claim(0x10, 0x13, id);
+    let chip =
+        Chip::new(Io::new(peripherals, map), 1_000_000).with_shared(SharedState::new(100_u32));
+    assert_eq!(chip.peek(0x10, Size::Word, 7), Some(0x10 + 7 + 100));
+    assert_eq!(chip.peek(0x20, Size::Word, 7), None);
+}
+
+#[test]
+fn a_pin_a_chip_does_not_have_names_those_it_has() {
+    let error = NoSuchPin {
+        chip: "ATmega328P".into(),
+        pin: "PB9".into(),
+        pins: vec!["PB0".into(), "PB1".into()],
+    };
+    let message = "the ATmega328P has no pin PB9. Its pins are PB0, PB1";
+    assert_eq!(error.to_string(), message);
+    assert_eq!(BuildError::from(error).to_string(), message);
+}
+
+#[test]
+fn a_chip_configured_so_it_cannot_run_says_why() {
+    let error = BuildError::Config { chip: "ATtiny85".into(), why: "no clock on CLKI".into() };
+    assert_eq!(error.to_string(), "cannot build the ATtiny85: no clock on CLKI");
+}
+
+/// A core that says only what every core must.
+struct Bare;
+
+impl Core for Bare {
+    type Memory = Ram;
+    type Config = ();
+
+    fn build(_: &mut Builder, (): ()) -> Result<Machine<Self>, BuildError> {
+        unreachable!("these tests only ask the core")
+    }
+
+    fn now(&self) -> u64 {
+        0
+    }
+
+    fn reset(&mut self, _: &mut Ram) {}
+
+    fn advance(&mut self, _: u64, _: &mut Ram, _: &Chip) -> Result<Step, ComponentFault> {
+        unreachable!("these tests only ask the core")
+    }
+
+    fn resume(
+        &mut self,
+        _: Result<u32, ComponentFault>,
+        _: &mut Ram,
+        _: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        unreachable!("these tests only ask the core")
+    }
+
+    fn has_work(&mut self, _: u64) -> bool {
+        false
+    }
+
+    fn skip_until(&mut self, _: u64) {}
+}
+
+#[test]
+fn a_core_has_nothing_of_its_own_to_do_unless_it_says() {
+    assert_eq!(Bare.next_event(), None);
+}
+
+#[test]
+#[should_panic(expected = "the core cannot start from 0x100: it starts from its reset vector")]
+fn a_core_starts_only_from_its_reset_vector_unless_it_says() {
+    Bare.start_from(0x100);
 }
