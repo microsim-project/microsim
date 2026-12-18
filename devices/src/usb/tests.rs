@@ -6,7 +6,7 @@ use std::future::Future;
 use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_logic::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
 use microsim_logic::usb::{Event, Pins, Role, Transceiver};
@@ -347,7 +347,9 @@ fn a_raw_packet_with_an_error_is_a_finding() {
         host.exchange(&[Exchange::Send(corrupted_in_token()), Exchange::Receive]).await
     });
     function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Data(vec![7]));
-    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(70)) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        sim.run_until(Time::from_ms(70))
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::Protocol, PacketError::Crc.describe()));

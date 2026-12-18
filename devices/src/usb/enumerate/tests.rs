@@ -3,7 +3,7 @@
 //! 2000.
 
 use microsim_core::sim::Time;
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_logic::usb::transaction::Endpoint;
 
 use super::Enumerated;
@@ -36,7 +36,10 @@ fn found_by(descriptors: Descriptors) -> &'static str {
         bench(|mut host, _| async move { host.enumerate(ADDRESS).await });
     device(&mut sim, bench, pins, descriptors);
     match sim.run_until(END) {
-        Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => by,
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::Protocol, by, .. },
+            ..
+        }) => by,
         other => panic!("no finding but {other:?}"),
     }
 }

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use microsim_core::ComponentId;
 use microsim_core::sim::{Sim, State, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_logic::usb::Pins;
 use microsim_logic::usb::packet::{DataPid, TokenPid};
 use microsim_logic::usb::transaction::{
@@ -293,7 +293,10 @@ fn a_packet_longer_than_the_maximum_packet_size_is_a_finding() {
     });
     function(&mut sim, bench, pins, packets(&[16]));
     match sim.run_until(END) {
-        Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => {
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::Protocol, by, .. },
+            ..
+        }) => {
             assert_eq!(by, "USB, a data packet longer than the endpoint's maximum packet size");
         }
         other => panic!("no finding but {other:?}"),
