@@ -1,23 +1,27 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From RTC. Nothing is checked.
+# RTC, the real-time clock of the STM32C0 series. RM0490 rev 6 sections
+# 24.6.1 to 24.6.17. The reset values are those after power-on: a system
+# reset leaves the RTC domain alone.
 
 interrupts = ["global"]
 
+# Section 24.6: "The peripheral registers can be accessed by words (32-bit)."
+widths = [32]
+
 [register]
-TR = { offset = 0x00, reset = 0x0000_0000 }
-DR = { offset = 0x04, reset = 0x0000_2101 }
-SSR = { offset = 0x08, reset = 0x0000_0000 }
-ICSR = { offset = 0x0C, reset = 0x0000_0007 }
-PRER = { offset = 0x10, reset = 0x007F_00FF }
-CR = { offset = 0x18, reset = 0x0000_0000 }
-WPR = { offset = 0x24, reset = 0x0000_0000 }
-CALR = { offset = 0x28, reset = 0x0000_0000 }
-SHIFTR = { offset = 0x2C, reset = 0x0000_0000 }
-TSTR = { offset = 0x30, reset = 0x0000_0000 }
-TSDR = { offset = 0x34, reset = 0x0000_0000 }
-TSSSR = { offset = 0x38, reset = 0x0000_0000 }
-ALRMAR = { offset = 0x40, reset = 0x0000_0000 }
-ALRMASSR = { offset = 0x44, reset = 0x0000_0000 }
-SR = { offset = 0x50, reset = 0x0000_0000 }
-MISR = { offset = 0x54, reset = 0x0000_0000 }
-SCR = { offset = 0x5C, reset = 0x0000_0000 }
+TR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+DR = { offset = 0x04, reset = 0x0000_2101, checked = true }
+SSR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+ICSR = { offset = 0x0C, reset = 0x0000_0007, checked = true }
+PRER = { offset = 0x10, reset = 0x007F_00FF, checked = true }
+CR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+WPR = { offset = 0x24, reset = 0x0000_0000, checked = true }
+CALR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+SHIFTR = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+TSTR = { offset = 0x30, reset = 0x0000_0000, checked = true }
+TSDR = { offset = 0x34, reset = 0x0000_0000, checked = true }
+TSSSR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+ALRMAR = { offset = 0x40, reset = 0x0000_0000, checked = true }
+ALRMASSR = { offset = 0x44, reset = 0x0000_0000, checked = true }
+SR = { offset = 0x50, reset = 0x0000_0000, checked = true }
+MISR = { offset = 0x54, reset = 0x0000_0000, checked = true }
+SCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }

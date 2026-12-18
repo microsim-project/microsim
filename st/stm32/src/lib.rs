@@ -51,6 +51,7 @@ pub mod lsi;
 pub mod pwr;
 pub mod rcc;
 pub mod reset;
+pub mod rtc;
 pub mod spi;
 pub mod stm32c031;
 pub mod syscfg;
@@ -83,6 +84,9 @@ pub struct Shared {
     pub lsi: lsi::Oscillator,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
+    /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
+    /// RCC refuses to change RTCCLK then (see [`rtc`]).
+    pub rtc_needs_clock: bool,
 }
 
 impl Shared {
@@ -96,6 +100,7 @@ impl Shared {
             lsi: lsi::Oscillator::new(lsi::Lsi::TYPICAL),
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
+            rtc_needs_clock: false,
         }
     }
 }
@@ -582,6 +587,8 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
+        // The timestamp, the reference clock and the outputs are refused.
+        (Family::C0, "rtc") => (rtc::add, rtc::REGISTERS, &[]),
         // The I2S signals are I2S mode's, which the model refuses, and NSS is
         // only an output: hardware NSS as an input is refused too.
         (Family::C0, "spi") => {

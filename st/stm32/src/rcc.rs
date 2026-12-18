@@ -464,7 +464,23 @@ impl Rcc {
                 _ => {}
             }
         }
+        let old = self.csr1;
         self.csr1 = value;
+        let shared = cx.shared::<Shared>();
+        let clock = |domain: RtcDomain| (domain.source, domain.enabled);
+        if value & RTCRST == 0
+            && shared.rtc_needs_clock
+            && clock(shared.rtc) != clock(self.rtc_domain())
+        {
+            self.csr1 = old;
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
+            });
+        }
+        if value & RTCRST != 0 {
+            // The domain's reset stops the RTC.
+            cx.shared_mut::<Shared>().rtc_needs_clock = false;
+        }
         self.publish_rtc(cx);
         Ok(())
     }
