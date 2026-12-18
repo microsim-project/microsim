@@ -1,5 +1,6 @@
-//! The STM8S's UART1, UART2 and UART3, in asynchronous mode with 8 data
-//! bits, no parity, and one or two stop bits. RM0016 rev 14, chapter 22.
+//! The STM8S's UART1, UART2 and UART3, in asynchronous mode with 8 or 9
+//! data bits, with or without parity, and one or two stop bits. RM0016 rev
+//! 14, chapter 22.
 //!
 //! The three differ in their registers and in what else they can do
 //! (section 22.1, table 52), and each is a [`Kind`]. UART2 adds CR6, for LIN
@@ -15,6 +16,26 @@
 //! [`crate::gpio`]). The receiver reads the pin that carries UART*n*_RX,
 //! whatever its port does with it (section 11.7.1).
 //!
+//! # Frames
+//!
+//! A frame is a start bit, the data bits with the lowest first, and the stop
+//! bits. M in CR1 selects 8 or 9 data bits, the ninth sent from T8 and
+//! received into R8 (sections 22.3.2 and 22.3.3). With PCEN set, the last
+//! data bit is the parity bit, which makes the number of ones in the data
+//! bits even, or odd with PS set (section 22.3.6, table 57). The parity bit
+//! is sent in place of DR's bit 7, or of T8, and received into DR's bit 7, or
+//! into R8: "the parity bit remains in the MSB" (note of section 22.3.7).
+//! A frame received with the wrong parity sets PE with RXNE. M cannot change
+//! while the UART is enabled ("The M bit must not be modified during a data
+//! transfer", section 22.7.5). PCEN and PS take effect "after the current
+//! byte": the transmitter takes them, and T8, when a byte moves to the shift
+//! register, and the receiver at a start bit.
+// TODO: measure on hardware: whether T8 is taken when the byte moves to the
+// shift register or when the ninth bit goes out; whether PE rises with RXNE
+// or at the parity bit; whether a received parity bit stays in DR's bit 7
+// with M clear; what a write of R8 does; and how many stop bits 9-bit words
+// have with STOP = 10.
+//!
 //! # Timing model
 //!
 //! A bit lasts UART_DIV cycles of fMASTER, the chip's clock (section
@@ -24,8 +45,8 @@
 //! Transmitter (section 22.3.2): setting TEN drives TX high, waits a bit
 //! time ("When TEN is set there is a 1 bit-time delay before the
 //! transmission starts", note 2 of section 22.7.6) and sends an idle frame,
-//! which "will include the stop bits": 10 bits of high with one stop bit,
-//! 11 with two. A byte written to DR while nothing is being sent goes
+//! which "will include the stop bits": a frame's length of high. A byte
+//! written to DR while nothing is being sent goes
 //! straight into the shift register: its start bit begins at the edge of
 //! the write, and TXE is set at once. A byte written while a frame, or the
 //! idle frame, is going out waits in the TDR, with TXE clear, until that
@@ -43,10 +64,10 @@
 //! bit voting low sets FE. The byte moves to the RDR, and RXNE is set, at
 //! sample 10 of the stop bit with one stop bit, and at the end of the first
 //! stop bit with two. If RXNE is still set then, the byte is lost and OR is
-//! set, without NF or FE (note 4 of section 22.7.1).
+//! set, without NF, FE or PE (note 4 of section 22.7.1).
 //!
-//! An idle line is "an entire frame of '1's" (section 22.3.1): 10 bits of
-//! high with one stop bit, 11 with two. It counts from the end of the last
+//! An idle line is "an entire frame of '1's" (section 22.3.1). It counts
+//! from the end of the last
 //! frame received, or from RX's last rising edge if that is later, and is
 //! decided as a frame is: IDLE is set where RXNE would be for a frame that
 //! started there. It does not set RXNE, which is set when data reaches DR
@@ -54,13 +75,13 @@
 //! set" (note 1 of section 22.7.1), so it needs a byte received since the
 //! last idle line, and the receiver enabled since that byte.
 //!
-//! OR, NF, FE and IDLE are cleared by a read of SR that sees them followed
+//! OR, NF, FE, PE and IDLE are cleared by a read of SR that sees them followed
 //! by a read of DR, and TC by a read of SR that sees it followed by a write
 //! of DR, or by writing 0 to it. A read of DR clears RXNE.
 //!
 //! A flag raised at one cycle requests its interrupt from the next cycle
 //! on. The transmitter's interrupt is TXE & TIEN or TC & TCIEN, the
-//! receiver's (RXNE or OR) & RIEN or IDLE & ILIEN.
+//! receiver's (RXNE or OR) & RIEN, IDLE & ILIEN or PE & PIEN.
 // TODO: measure on hardware: whether the bit time after TEN comes before
 // the idle frame, or is the start of it; the phase of the transmitter's
 // bit clock against a write of DR; whether RXNE rises at sample 10 or at
@@ -74,12 +95,12 @@
 //! the gate stays open while the transmitter or the receiver is enabled: see
 //! [`crate::gate`].
 //!
-//! Not modelled, and a fault when selected: 9-bit words, parity, the
-//! UARTD low-power stop, mute mode, break characters, LIN, smartcard, IrDA,
-//! half-duplex and synchronous modes, 1.5 stop bits, BRR1 = 0, which stops
-//! the UART's clock, changing the baud rate or the stop bits while the UART
-//! is enabled, disabling the transmitter while it sends, reserved bits, and
-//! the bits that a kind does not have.
+//! Not modelled, and a fault when selected: the UARTD low-power stop, mute
+//! mode, break characters, LIN, smartcard, IrDA, half-duplex and synchronous
+//! modes, 1.5 stop bits, 9-bit words with two stop bits, BRR1 = 0, which
+//! stops the UART's clock, changing the baud rate, the word length or the
+//! stop bits while the UART is enabled, disabling the transmitter while it
+//! sends, writing R8, reserved bits, and the bits that a kind does not have.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -227,15 +248,16 @@ const IDLE: u8 = 1 << 4;
 const OR: u8 = 1 << 3;
 const NF: u8 = 1 << 2;
 const FE: u8 = 1 << 1;
+const PE: u8 = 1 << 0;
 
-/// UART_CR1's bits that the model does not have, with what they select.
-/// Section 22.7.5. R8, T8, WAKE, PS and PIEN do nothing without 9-bit
-/// words, mute mode or parity.
-const CR1_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 5, "the low-power stop (CR1.UARTD)"),
-    (1 << 4, "9-bit words (CR1.M)"),
-    (1 << 2, "parity (CR1.PCEN)"),
-];
+// UART_CR1's bits. Section 22.7.5. WAKE does nothing without mute mode.
+const R8: u8 = 1 << 7;
+const T8: u8 = 1 << 6;
+const M: u8 = 1 << 4;
+const PCEN: u8 = 1 << 2;
+const PS: u8 = 1 << 1;
+const PIEN: u8 = 1 << 0;
+const CR1_UNMODELLED: &[(u8, &str)] = &[(1 << 5, "the low-power stop (CR1.UARTD)")];
 
 // UART_CR2's bits. Section 22.7.6.
 const TIEN: u8 = 1 << 7;
@@ -308,6 +330,51 @@ enum Flag {
     Rxne,
     Or,
     Idle,
+    Pe,
+}
+
+/// A frame's data bits: 8 or 9, the last of them a parity bit if `parity`.
+/// RM0016 rev 14 section 22.3.6, table 57.
+#[derive(Clone, Copy, Debug)]
+struct Format {
+    data_bits: u64,
+    parity: Parity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parity {
+    None,
+    Even,
+    Odd,
+}
+
+impl Format {
+    /// The parity bit's mask, the frame's last data bit.
+    fn msb(self) -> u16 {
+        1 << (self.data_bits - 1)
+    }
+
+    /// The data bits that go out for `word`, the byte in DR with T8 above
+    /// it, with the parity bit in place of the last of them.
+    fn send(self, word: u16) -> u16 {
+        let word = word & ((self.msb() << 1) - 1);
+        let rest = word & !self.msb();
+        let even = rest.count_ones().is_multiple_of(2);
+        match self.parity {
+            Parity::None => word,
+            Parity::Even => rest | if even { 0 } else { self.msb() },
+            Parity::Odd => rest | if even { self.msb() } else { 0 },
+        }
+    }
+
+    /// Whether the data bits received, `word`, have the right parity.
+    fn parity_holds(self, word: u16) -> bool {
+        match self.parity {
+            Parity::None => true,
+            Parity::Even => word.count_ones().is_multiple_of(2),
+            Parity::Odd => !word.count_ones().is_multiple_of(2),
+        }
+    }
 }
 
 /// A UART's registers and flags.
@@ -340,7 +407,10 @@ pub struct Regs {
     or: bool,
     nf: bool,
     fe: bool,
+    pe: bool,
     idle: bool,
+    /// The ninth bit of the last word received with 9-bit words, CR1.R8.
+    r8: bool,
     /// A byte reached DR since the last idle line, so that the next one
     /// sets IDLE.
     idle_armed: bool,
@@ -366,7 +436,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 5],
+    raised_at: [u64; 6],
 }
 
 pub type Uart = Async<Regs>;
@@ -401,7 +471,9 @@ pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: 
         or: false,
         nf: false,
         fe: false,
+        pe: false,
         idle: false,
+        r8: false,
         idle_armed: false,
         frame_end: 0,
         seen: 0,
@@ -412,7 +484,7 @@ pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: 
         rx_epoch: 0,
         halted: false,
         search_from: 0,
-        raised_at: [0; 5],
+        raised_at: [0; 6],
     };
     Async::new(regs, behaviour)
 }
@@ -428,21 +500,22 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.written().await;
         }
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
-            let (bit, stop_bits) = cx.regs(|regs| (regs.bit_cycles(), regs.stop_bits()));
+            let (bit, frame_bits) = cx.regs(|regs| (regs.bit_cycles(), regs.frame_bits()));
             // The bit time after TEN, then the idle frame.
-            cx.clocks((1 + 9 + stop_bits) * bit).await;
+            cx.clocks((1 + frame_bits) * bit).await;
         }
         let mut sent = false;
         loop {
             let now = cx.now();
-            let Some((byte, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now)) else {
+            let Some((word, data_bits, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now))
+            else {
                 break;
             };
             sent = true;
             cx.drive(tx, Drive::Low);
             cx.clocks(bit).await;
-            for index in 0..8 {
-                cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
+            for index in 0..data_bits {
+                cx.drive(tx, if word >> index & 1 != 0 { Drive::High } else { Drive::Low });
                 cx.clocks(bit).await;
             }
             cx.drive(tx, Drive::High);
@@ -474,7 +547,8 @@ async fn receive(cx: &Cx<Regs>) {
                 None => cx.changed(rx).await,
             }
         };
-        let (epoch, div) = cx.regs(|regs| (regs.rx_epoch, regs.bit_cycles()));
+        let (epoch, div, format) =
+            cx.regs(|regs| (regs.rx_epoch, regs.bit_cycles(), regs.format()));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16;
         // A floating line reads as low, but on hardware it would be noise.
         // A line nobody knows the level of reads as low too.
@@ -502,11 +576,11 @@ async fn receive(cx: &Cx<Regs>) {
         }
         let mut noise = early < 3 || late < 3;
 
-        // Data bits 1 to 8, then the stop bit.
-        let mut byte = 0u8;
+        // The data bits, then the stop bit.
+        let mut word = 0u16;
         let mut stop = true;
         let mut aborted = false;
-        for bit in 1..=9 {
+        for bit in 1..=format.data_bits + 1 {
             until_awake(cx, sample(bit, 10)).await;
             if !still_on() {
                 aborted = true;
@@ -515,8 +589,8 @@ async fn receive(cx: &Cx<Regs>) {
             let highs = [8, 9, 10].iter().filter(|&&k| level_at(sample(bit, k))).count();
             noise |= highs == 1 || highs == 2;
             let high = highs >= 2;
-            if bit <= 8 {
-                byte |= u8::from(high) << (bit - 1);
+            if bit <= format.data_bits {
+                word |= u16::from(high) << (bit - 1);
             } else {
                 stop = high;
             }
@@ -524,10 +598,10 @@ async fn receive(cx: &Cx<Regs>) {
         if aborted {
             continue;
         }
-        let decided = sample(9, 10);
+        let decided = sample(format.data_bits + 1, 10);
         if cx.regs(|regs| regs.stop_bits()) == 2 {
             // The end of the first stop bit.
-            until_awake(cx, first + 10 * div).await;
+            until_awake(cx, first + (format.data_bits + 2) * div).await;
             if !still_on() {
                 continue;
             }
@@ -535,8 +609,8 @@ async fn receive(cx: &Cx<Regs>) {
         let now = cx.now();
         cx.regs(|regs| {
             regs.search_from = decided;
-            regs.frame_end = first + (9 + regs.stop_bits()) * div;
-            regs.receive(byte, noise, !stop, now);
+            regs.frame_end = first + regs.frame_bits() * div;
+            regs.receive(word, format, noise, !stop, now);
         });
     }
 }
@@ -584,6 +658,25 @@ impl Regs {
         if self.cr3 & STOP == STOP_2 { 2 } else { 1 }
     }
 
+    fn data_bits(&self) -> u64 {
+        if self.cr1 & M != 0 { 9 } else { 8 }
+    }
+
+    /// The bits of a frame: the start bit, the data bits and the stop bits.
+    fn frame_bits(&self) -> u64 {
+        1 + self.data_bits() + self.stop_bits()
+    }
+
+    /// The format of a frame that starts now.
+    fn format(&self) -> Format {
+        let parity = match (self.cr1 & PCEN != 0, self.cr1 & PS != 0) {
+            (false, _) => Parity::None,
+            (true, false) => Parity::Even,
+            (true, true) => Parity::Odd,
+        };
+        Format { data_bits: self.data_bits(), parity }
+    }
+
     /// Cycles of fMASTER per bit. Section 22.3.4.
     fn bit_cycles(&self) -> u64 {
         u64::from(self.div)
@@ -593,20 +686,23 @@ impl Regs {
     /// decides it: sample 10 of the stop bit with one stop bit, and the end
     /// of the first stop bit with two.
     fn decided_after(&self) -> u64 {
-        let div = self.bit_cycles();
-        if self.stop_bits() == 2 { 10 * div } else { (16 * 9 + 9) * div / 16 }
+        let (div, stop_bit) = (self.bit_cycles(), 1 + self.data_bits());
+        if self.stop_bits() == 2 { (stop_bit + 1) * div } else { (16 * stop_bit + 9) * div / 16 }
     }
 
     // ---- what the transmitter and receiver do ----
 
-    /// Move the byte in the TDR to the shift register, which sets TXE.
-    /// Returns it with the frame's timing.
-    fn load_shifter(&mut self, cycle: u64) -> Option<(u8, u64, u64)> {
+    /// Move the byte in the TDR, with T8 above it, to the shift register,
+    /// which sets TXE. Returns the data bits to send, how many there are,
+    /// and the frame's timing.
+    fn load_shifter(&mut self, cycle: u64) -> Option<(u16, u64, u64, u64)> {
         let byte = self.tdr.take()?;
         self.txe = true;
         self.raise(Flag::Txe, cycle);
         self.tx_busy = true;
-        Some((byte, self.bit_cycles(), self.stop_bits()))
+        let format = self.format();
+        let word = u16::from(self.cr1 & T8 != 0) << 8 | u16::from(byte);
+        Some((format.send(word), format.data_bits, self.bit_cycles(), self.stop_bits()))
     }
 
     /// The transmitter has nothing more to send.
@@ -651,18 +747,27 @@ impl Regs {
         self.raise(Flag::Idle, cycle);
     }
 
-    fn receive(&mut self, byte: u8, noise: bool, frame_error: bool, cycle: u64) {
+    /// The receiver decided a frame whose data bits, in `format`, are
+    /// `word`.
+    fn receive(&mut self, word: u16, format: Format, noise: bool, frame_error: bool, cycle: u64) {
         if self.rxne {
             self.or = true;
             self.raise(Flag::Or, cycle);
             return;
         }
-        self.rdr = Some(byte);
+        self.rdr = Some(word as u8);
+        if format.data_bits == 9 {
+            self.r8 = word & 1 << 8 != 0;
+        }
         self.rxne = true;
         self.idle_armed = true;
         self.raise(Flag::Rxne, cycle);
         self.nf |= noise;
         self.fe |= frame_error;
+        if !format.parity_holds(word) {
+            self.pe = true;
+            self.raise(Flag::Pe, cycle);
+        }
     }
 
     // ---- registers ----
@@ -676,6 +781,7 @@ impl Regs {
             | bit(self.or, OR)
             | bit(self.nf, NF)
             | bit(self.fe, FE)
+            | bit(self.pe, PE)
     }
 
     fn write_sr(&mut self, value: u8) -> Result<(), PeripheralFault> {
@@ -705,6 +811,7 @@ impl Regs {
         self.or &= seen & OR == 0;
         self.nf &= seen & NF == 0;
         self.fe &= seen & FE == 0;
+        self.pe &= seen & PE == 0;
         self.idle &= seen & IDLE == 0;
         Ok(value)
     }
@@ -759,6 +866,12 @@ impl Regs {
         let (sending, receiving) = (value & TEN != 0, value & REN != 0);
         if (sending || receiving) && !(was_sending || was_receiving) {
             self.check_baud_rate()?;
+            if self.cr1 & M != 0 && self.stop_bits() == 2 {
+                return Err(PeripheralFault::Undefined {
+                    what: "9-bit words with two stop bits, which RM0016 rev 14 section 22.7.5 \
+                           says have one stop bit, and section 22.3.2 the configured stop bits",
+                });
+            }
         }
         if was_sending && !sending && (self.tx_busy || self.tdr.is_some()) {
             // Note 1 of section 22.3.2: this corrupts the frame being sent.
@@ -785,6 +898,20 @@ impl Regs {
             self.search_from = cx.cycle;
         }
         self.gate.hold(cx, sending || receiving);
+        Ok(())
+    }
+
+    fn write_cr1(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        refuse(value, CR1_UNMODELLED)?;
+        if (value & R8 != 0) != self.r8 {
+            return Err(PeripheralFault::Undefined {
+                what: "writing CR1.R8, which the receiver sets, and which RM0016 rev 14 \
+                       section 22.7.5 marks rw without saying what a write does",
+            });
+        }
+        let what = "changing the word length while the UART is enabled";
+        self.while_disabled(self.cr1 & M, value & M, what)?;
+        self.cr1 = value & !R8;
         Ok(())
     }
 
@@ -825,10 +952,7 @@ impl Regs {
                 self.brr2 = value;
                 self.brr2_after_brr1 = true;
             }
-            Register::Cr1 => {
-                refuse(value, CR1_UNMODELLED)?;
-                self.cr1 = value;
-            }
+            Register::Cr1 => self.write_cr1(value)?,
             Register::Cr2 => self.write_cr2(value, cx)?,
             Register::Cr3 => {
                 let unmodelled = match self.kind {
@@ -894,13 +1018,13 @@ impl Regs {
         let value = match register {
             Register::Sr => {
                 let sr = self.sr();
-                self.seen = sr & (TC | IDLE | OR | NF | FE);
+                self.seen = sr & (TC | IDLE | OR | NF | FE | PE);
                 sr
             }
             Register::Dr => self.read_dr()?,
             Register::Brr1 => self.brr1,
             Register::Brr2 => self.brr2,
-            Register::Cr1 => self.cr1,
+            Register::Cr1 => self.cr1 | if self.r8 { R8 } else { 0 },
             Register::Cr2 => self.cr2,
             Register::Cr3 => self.cr3,
             Register::Cr4 => self.cr4,
@@ -939,9 +1063,12 @@ impl Registers for Regs {
         };
         let [tx, rx] = self.irqs;
         let transmitter = on(self.txe, TIEN, Flag::Txe) || on(self.tc, TCIEN, Flag::Tc);
+        let parity_error =
+            self.pe && self.cr1 & PIEN != 0 && self.raised_at[Flag::Pe as usize] < cycle;
         let receiver = on(self.rxne, RIEN, Flag::Rxne)
             || on(self.or, RIEN, Flag::Or)
-            || on(self.idle, ILIEN, Flag::Idle);
+            || on(self.idle, ILIEN, Flag::Idle)
+            || parity_error;
         u64::from(transmitter) << tx | u64::from(receiver) << rx
     }
 

@@ -41,6 +41,14 @@ const IDLE: u32 = 1 << 4;
 const OR: u32 = 1 << 3;
 const NF: u32 = 1 << 2;
 const FE: u32 = 1 << 1;
+const PE: u32 = 1 << 0;
+
+// UART1_CR1's bits. Section 22.7.5.
+const R8: u32 = 1 << 7;
+const T8: u32 = 1 << 6;
+const M: u32 = 1 << 4;
+const PCEN: u32 = 1 << 2;
+const PS: u32 = 1 << 1;
 
 // UART1_CR2's bits. Section 22.7.6.
 const TEN: u32 = 1 << 3;
@@ -699,6 +707,365 @@ fn tien_requests_the_transmit_interrupt_while_txe_is_set() {
     assert_eq!(read(&mut mcu, CR2), TEN);
 }
 
+// ---- word length and parity ----
+
+/// A chip with UART1 at bits of [`DIV`] cycles, PD5 push-pull, `cr1` in
+/// UART1_CR1 and then `cr2` in UART1_CR2. Gives the cycle of the write to
+/// CR2.
+fn uart_with(cr1: u32, cr2: u32) -> (Standalone, u64) {
+    let mut mcu = idle();
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, CR1, cr1);
+    write(&mut mcu, BRR1, 0x02);
+    let cycle = mcu.cycles();
+    write(&mut mcu, CR2, cr2);
+    (mcu, cycle)
+}
+
+/// The levels of a frame of `data_bits` data bits, `word`, with one stop
+/// bit, `stop` its level.
+fn frame_of(word: u16, data_bits: u32, stop: bool) -> Vec<bool> {
+    let data = (0..data_bits).map(|bit| word >> bit & 1 != 0);
+    [false].into_iter().chain(data).chain([stop]).collect()
+}
+
+/// The changes of a line idle high that carries `levels`, one bit of `div`
+/// cycles each, as the cycles from the first bit on.
+fn changes_of(levels: &[bool], div: u64) -> Vec<(u64, Level)> {
+    let mut changes = Vec::new();
+    let mut previous = true;
+    for (bit, &high) in (0..).zip(levels) {
+        if high != previous {
+            changes.push((bit * div, if high { Level::High } else { Level::Low }));
+            previous = high;
+        }
+    }
+    changes
+}
+
+/// What UART1 sends on PD5 for `byte` written to DR with `cr1` in CR1, after
+/// the idle frame, as the changes from the write on.
+fn sent(cr1: u32, byte: u32) -> Vec<(u64, Level)> {
+    let (mut mcu, ten) = uart_with(cr1, TEN);
+    let frame_bits = if cr1 & M != 0 { 11 } else { 10 };
+    run_to(&mut mcu, ten, (1 + frame_bits) * DIV);
+    let write_cycle = mcu.cycles();
+    write(&mut mcu, DR, byte);
+    run_to(&mut mcu, write_cycle, frame_bits * DIV + 1);
+    changes(&mcu, "PD5", write_cycle)
+}
+
+/// RM0016 rev 14 section 22.3.6 and table 57: with PCEN set and M clear, a
+/// frame has 7 bits of data and the parity bit, which "is calculated to
+/// obtain an even number of '1s' inside the frame made of the 7 or 8 LSB
+/// bits [...] and the parity bit", or an odd number with PS set: "the MSB
+/// bit of the data written in the data register is not transmitted but is
+/// changed by the parity bit". The section's example is 00110101.
+#[test]
+fn with_pcen_bit_7_carries_the_parity_of_the_7_bits_below_it() {
+    for (cr1, byte, word) in
+        [(PCEN, 0x35, 0x35), (PCEN | PS, 0x35, 0xB5), (PCEN, 0x07, 0x87), (PCEN | PS, 0x87, 0x07)]
+    {
+        let expected = changes_of(&frame_of(word, 8, true), DIV);
+        assert_eq!(sent(cr1, byte), expected, "{cr1:#x} {byte:#x}");
+    }
+}
+
+/// RM0016 rev 14 section 22.3.2: "When the M bit is set, word length is 9
+/// bits and the 9th bit (the MSB) has to be stored in the T8 bit in the
+/// UART_CR1 register". Section 22.7.5: M = 1 gives "1 Start bit, 9 Data
+/// bits, 1 Stop bit".
+#[test]
+fn with_m_the_ninth_bit_comes_from_t8() {
+    for (cr1, byte, word) in [(M | T8, 0x55, 0x155), (M, 0xAA, 0x0AA), (M | T8, 0x00, 0x100)] {
+        let expected = changes_of(&frame_of(word, 9, true), DIV);
+        assert_eq!(sent(cr1, byte), expected, "{cr1:#x} {byte:#x}");
+    }
+}
+
+/// RM0016 rev 14 section 22.3.6 and table 57: with M and PCEN set, a frame
+/// has 8 bits of data and the parity bit, which takes the place of T8, "9th
+/// bit if M=1" (section 22.7.5).
+#[test]
+fn with_m_and_pcen_the_ninth_bit_is_the_parity_of_the_byte() {
+    for (cr1, byte, word) in [
+        (M | PCEN | T8, 0x03, 0x003),
+        (M | PCEN, 0x07, 0x107),
+        (M | PCEN | PS | T8, 0x07, 0x007),
+        (M | PCEN | PS, 0x03, 0x103),
+    ] {
+        let expected = changes_of(&frame_of(word, 9, true), DIV);
+        assert_eq!(sent(cr1, byte), expected, "{cr1:#x} {byte:#x}");
+    }
+}
+
+/// RM0016 rev 14 section 22.3.1: an idle character takes "the number of
+/// data bits", so with M set the idle frame after TEN (section 22.3.2 note
+/// 2) is 11 bits of high, after the bit time of section 22.7.6 note 2.
+#[test]
+fn with_m_the_idle_frame_is_11_bits() {
+    let (mut mcu, ten) = uart_with(M, TEN);
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, ten, 12 * DIV + 1);
+    assert_eq!(changes(&mcu, "PD5", ten), [(0, Level::High), (12 * DIV, Level::Low)]);
+}
+
+/// RM0016 rev 14 section 22.7.5: PCEN "is active after the current byte
+/// (in reception and in transmission)", and with PS "The parity will be
+/// selected after the current byte". A byte that waits in the TDR while
+/// PCEN is set goes out with parity.
+#[test]
+fn the_transmitter_takes_pcen_from_the_next_byte() {
+    let (mut mcu, ten) = uart(TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    let start = mcu.cycles();
+    write(&mut mcu, DR, 0x07);
+    write(&mut mcu, CR1, PCEN);
+    write(&mut mcu, DR, 0x07);
+    run_to(&mut mcu, start, 20 * DIV + 1);
+    let mut levels = frame_of(0x07, 8, true);
+    levels.extend(frame_of(0x87, 8, true));
+    assert_eq!(changes(&mcu, "PD5", start), changes_of(&levels, DIV));
+}
+
+/// The cycles from a 9-bit frame's start to sample 10 of its stop bit, at
+/// which the receiver decides it: (16 × 10 + 9) / 16 bits.
+const DECIDED_9: u64 = (16 * 10 + 9) * DIV / 16;
+
+/// RM0016 rev 14 section 22.3.3: "When the M bit is set, word length is 9
+/// bits and the MSB is stored in the R8 bit in the UART_CR1 register".
+/// RXNE rises at sample 10 of the stop bit, the frame's eleventh.
+#[test]
+fn a_9_bit_frame_puts_its_ninth_bit_in_r8() {
+    let (mut mcu, ren) = uart_with(M, REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x1A5, 9, true));
+    run_to(&mut mcu, start + 1, DECIDED_9 - 1);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    run_to(&mut mcu, start + 1, DECIDED_9);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, CR1), M | R8);
+    assert_eq!(read(&mut mcu, DR), 0xA5);
+    let second = start + 12 * DIV;
+    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x05A, 9, true));
+    run_to(&mut mcu, second + 1, DECIDED_9);
+    assert_eq!(read(&mut mcu, CR1), M);
+    assert_eq!(read(&mut mcu, DR), 0x5A);
+}
+
+/// RM0016 rev 14 section 22.3.6: "If the parity check fails, the PE flag is
+/// set in the UART_SR register", and section 22.7.1: PE "is cleared by a
+/// software sequence (a read to the status register followed by a read to
+/// the UART_DR data register)". The parity bit stays in DR's bit 7: "the
+/// parity bit remains in the MSB" (note of section 22.3.7). The model sets PE
+/// with RXNE, as it does NF and FE.
+#[test]
+fn a_frame_with_the_wrong_parity_sets_pe_with_rxne() {
+    let (mut mcu, ren) = uart_with(PCEN, REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
+    run_to(&mut mcu, start + 1, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, DR), 0x87);
+    let second = start + 11 * DIV;
+    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    run_to(&mut mcu, second + 1, DECIDED - 1);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    run_to(&mut mcu, second + 1, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | PE);
+    assert_eq!(read(&mut mcu, DR), 0x07);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.3.6: odd parity checks for "an odd number of
+/// '1s' inside the frame made of the [...] 8 LSB bits [...] and the parity
+/// bit", which with M set is the ninth bit, in R8.
+#[test]
+fn with_m_and_odd_parity_the_parity_bit_lands_in_r8() {
+    let (mut mcu, ren) = uart_with(M | PCEN | PS, REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x103, 9, true));
+    run_to(&mut mcu, start + 1, DECIDED_9);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, CR1), M | PCEN | PS | R8);
+    assert_eq!(read(&mut mcu, DR), 0x03);
+    let second = start + 12 * DIV;
+    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x003, 9, true));
+    run_to(&mut mcu, second + 1, DECIDED_9);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | PE);
+    assert_eq!(read(&mut mcu, CR1), M | PCEN | PS);
+}
+
+/// RM0016 rev 14 section 22.7.1 note 4: a frame that overruns "will be
+/// transferred and only the OR bit will be set", so a wrong parity bit in it
+/// sets no PE.
+#[test]
+fn a_frame_that_overruns_sets_or_but_not_pe() {
+    let (mut mcu, ren) = uart_with(PCEN, REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, DIV, &frame_of(0x87, 8, true));
+    send_bits(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame_of(0x07, 8, true));
+    run_to(&mut mcu, ren, 21 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | OR);
+    assert_eq!(read(&mut mcu, DR), 0x87);
+}
+
+/// RM0016 rev 14 section 22.7.5: PCEN "is active after the current byte
+/// (in reception and in transmission)", so the frame being received when it
+/// is set goes unchecked, and the next is checked.
+#[test]
+fn the_receiver_takes_pcen_from_the_next_frame() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x07, 8, true));
+    run_to(&mut mcu, start, 4 * DIV);
+    write(&mut mcu, CR1, PCEN);
+    run_to(&mut mcu, start + 1, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, DR), 0x07);
+    let second = start + 11 * DIV;
+    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    run_to(&mut mcu, second + 1, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | PE);
+}
+
+/// RM0016 rev 14 section 22.7.5: PIEN generates an interrupt "whenever
+/// PE=1", and section 22.6 note 1 puts the parity error on the receiver's
+/// vector, IRQ 18 (DS6120 rev 15 table 10). With RIEN clear, a byte with the
+/// right parity requests nothing.
+#[test]
+fn pien_requests_the_receive_interrupt_on_a_parity_error() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int rx\n\
+         start: mov 0x0000, #0\n mov 0x5234, #0x05\n mov 0x5232, #0x02\n\
+         mov 0x5235, #0x04\n rim\n\
+         wait: wfi\n jra wait\n\
+         rx: ld a, 0x5230\n ld a, 0x5231\n inc 0x0000\n iret"
+    ));
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    let driver = line(&mut mcu);
+    let start = mcu.cycles() + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
+    run_to(&mut mcu, start, 11 * DIV);
+    assert_eq!(mcu.mem.peek(0x0000), Some(0));
+    assert_eq!(read(&mut mcu, DR), 0x87);
+    let second = start + 11 * DIV;
+    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    run_to(&mut mcu, second + 1, DECIDED);
+    assert_eq!(mcu.mem.peek(0x0000), Some(0));
+    after(&mut mcu, DIV);
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// What firmware whose receive interrupt echoes each word, plus one, sends
+/// back for `word` of `data_bits` bits sent to PD6, as the changes in bits from
+/// its start bit on.
+fn echo(mut mcu: Standalone, word: u16, data_bits: u32) -> Vec<(u64, Level)> {
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    let driver = line(&mut mcu);
+    let start = mcu.cycles() + 20 * DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame_of(word, data_bits, true));
+    run_to(&mut mcu, start, 30 * DIV);
+    let echoed = changes(&mcu, "PD5", start + u64::from(data_bits + 1) * DIV);
+    let (begun, level) = echoed[0];
+    assert_eq!(level, Level::Low, "{echoed:?}");
+    echoed.iter().map(|&(cycle, level)| ((cycle - begun) / DIV, level)).collect()
+}
+
+/// RM0016 rev 14 sections 22.3.2 and 22.3.3: firmware sends and receives
+/// 9-bit words, with no parity and one stop bit, the ninth bit in T8 and
+/// R8. The handler copies R8 to T8 and sends DR plus one.
+#[test]
+fn firmware_echoes_9n1_words() {
+    let mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int rx\n\
+         start: mov 0x5012, #0x22\n mov 0x5234, #0x10\n mov 0x5232, #0x02\n\
+         mov 0x5235, #0x2C\n rim\n\
+         wait: wfi\n jra wait\n\
+         rx: btjf 0x5234, #7, low\n bset 0x5234, #6\n jra send\n\
+         low: bres 0x5234, #6\n\
+         send: ld a, 0x5231\n inc a\n ld 0x5231, a\n iret"
+    ));
+    assert_eq!(echo(mcu, 0x141, 9), changes_of(&frame_of(0x142, 9, true), 1));
+}
+
+/// RM0016 rev 14 section 22.3.6 and table 57: firmware sends and receives
+/// 8E1, 8 bits of data and an even parity bit. The parity bit of 0x40 is
+/// 1, and of 0x41, which goes back, 0.
+#[test]
+fn firmware_echoes_8e1_bytes() {
+    let mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int rx\n\
+         start: mov 0x5012, #0x22\n mov 0x5234, #0x14\n mov 0x5232, #0x02\n\
+         mov 0x5235, #0x2C\n rim\n\
+         wait: wfi\n jra wait\n\
+         rx: ld a, 0x5231\n inc a\n ld 0x5231, a\n iret"
+    ));
+    assert_eq!(echo(mcu, 0x140, 9), changes_of(&frame_of(0x041, 9, true), 1));
+}
+
+/// RM0016 rev 14 section 22.7.5 says M = 1 gives "1 Start bit, 9 Data bits,
+/// 1 Stop bit", but section 22.3.2 has a break with M = 1 followed by "the
+/// configured number of stop bits".
+#[test]
+fn enabling_uart1_with_9_bit_words_and_two_stop_bits_is_undefined() {
+    let mut mcu = idle();
+    write(&mut mcu, CR1, M);
+    write(&mut mcu, CR3, 0b10 << 4);
+    write(&mut mcu, BRR1, 0x02);
+    assert!(matches!(
+        mcu.write(CR2, Size::Byte, TEN).map_err(of_u1),
+        Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } })
+            if peripheral == "UART1"
+    ));
+    assert_eq!(read(&mut mcu, CR2), 0);
+}
+
+/// RM0016 rev 14 section 22.7.5: "The M bit must not be modified during a
+/// data transfer", while PCEN and PS may change at any time.
+#[test]
+fn changing_the_word_length_while_the_uart_is_enabled_faults() {
+    let (mut mcu, _) = uart(REN);
+    assert_eq!(
+        mcu.write(CR1, Size::Byte, M),
+        Err(in_u1(unmodelled("changing the word length while the UART is enabled")))
+    );
+    write(&mut mcu, CR1, PCEN | PS);
+    assert_eq!(read(&mut mcu, CR1), PCEN | PS);
+}
+
+/// RM0016 rev 14 section 22.7.5 marks R8 rw, but says only that it is "used
+/// to store the 9th bit of the received word". A write that keeps it as it
+/// is, such as BSET's, is fine.
+#[test]
+fn writing_r8_is_undefined() {
+    let (mut mcu, ren) = uart_with(M, REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, DIV, &frame_of(0x100, 9, true));
+    run_to(&mut mcu, ren, 12 * DIV);
+    assert!(matches!(
+        mcu.write(CR1, Size::Byte, M).map_err(of_u1),
+        Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } })
+            if peripheral == "UART1"
+    ));
+    write(&mut mcu, CR1, M | R8 | T8);
+    assert_eq!(read(&mut mcu, CR1), M | R8 | T8);
+}
+
 // ---- clock gate ----
 
 /// RM0016 rev 14 section 9.5: CLK_PCKENR1 bit 3 gates UART1's fMASTER,
@@ -777,8 +1144,6 @@ fn what_is_not_modelled_faults() {
     let mut mcu = idle();
     for (addr, value, what) in [
         (CR1, 1 << 5, "the low-power stop (CR1.UARTD)"),
-        (CR1, 1 << 4, "9-bit words (CR1.M)"),
-        (CR1, 1 << 2, "parity (CR1.PCEN)"),
         (CR2, 1 << 1, "mute mode (CR2.RWU)"),
         (CR2, 1 << 0, "break characters (CR2.SBK)"),
         (CR3, 1 << 7, "setting a reserved bit of CR3"),
