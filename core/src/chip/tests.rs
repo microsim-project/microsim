@@ -30,6 +30,10 @@ struct Probe {
     /// The sleep modes it heard of, `None` for a wakeup.
     slept: Vec<Option<u32>>,
     waker: Option<Waker>,
+    /// The sources it says request its line.
+    sources: u32,
+    /// The lines and cycles the chip asked for its sources for.
+    asked: Mutex<Vec<(u32, u64)>>,
 }
 
 const SHARE: u32 = 1;
@@ -89,6 +93,11 @@ impl Peripheral for Probe {
         u64::from(self.raised.is_some_and(|raised| cycle > raised)) << self.line
     }
 
+    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        self.asked.lock().unwrap().push((line, cycle));
+        self.sources
+    }
+
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
         self.acknowledged.push(vector);
     }
@@ -99,6 +108,53 @@ impl Peripheral for Probe {
             Some(0) => Err(PeripheralFault::Unmodelled { what: "mode 0" }),
             _ => Ok(()),
         }
+    }
+}
+
+/// A peripheral that requests interrupt line `.0` from cycle 1 on, with
+/// one source.
+struct Line(u32);
+
+impl MemoryMapped for Line {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Line {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(cycle >= 1) << self.0
+    }
+}
+
+/// A peripheral whose register reads which sources request interrupt line
+/// `line`, or `u32::MAX` if it is not told.
+struct Reader {
+    line: u32,
+    reads: bool,
+}
+
+impl MemoryMapped for Reader {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(cx.interrupt_sources(self.line).unwrap_or(u32::MAX))
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Reader {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reads_interrupt_sources(&self) -> bool {
+        self.reads
     }
 }
 
@@ -456,6 +512,43 @@ fn a_peripheral_that_is_not_polled_keeps_its_interrupt_requests() {
     bench.write(9, 0x20, 0);
     assert_eq!(bench.polls(), [&[0, 5][..], &[0, 9]]);
     assert_eq!((bench.io.interrupts(9), bench.io.interrupts(10)), (1, 1));
+}
+
+/// A peripheral that reads them sees which sources of another request a
+/// line, as the other says at the cycle the chip last asked its requests
+/// for: here the cycle after its poll at 5, for a read at 6 and at 9.
+#[test]
+fn a_peripheral_that_reads_them_sees_which_sources_request_a_line() {
+    let raises =
+        Probe { wake: Some(5), raised: Some(5), line: 3, sources: 0b101, ..Probe::default() };
+    let mut bench = Bench::of(|_| (raises, Reader { line: 3, reads: true }));
+    bench.poll(5);
+    let read = |bench: &mut Bench, cycle| {
+        bench.at(cycle, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx))
+    };
+    assert_eq!(read(&mut bench, 5), Ok(Some(0)), "not yet requested");
+    assert_eq!(read(&mut bench, 6), Ok(Some(0b101)));
+    assert_eq!(read(&mut bench, 9), Ok(Some(0b101)));
+    let probe = bench.io.peripherals.typed::<Probe>(bench.ids[0]);
+    assert_eq!(*probe.asked.lock().unwrap(), [(3, 6), (3, 6)]);
+}
+
+/// A line with one source shows it as bit 0, on any line up to 63.
+#[test]
+fn a_line_with_one_source_shows_it_as_bit_0() {
+    for line in [0, 42, 63] {
+        let mut bench = Bench::of(|_| (Line(line), Reader { line, reads: true }));
+        let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+        assert_eq!(read, Ok(Some(1)), "line {line}");
+    }
+}
+
+/// Only a peripheral that says it reads them is told the sources.
+#[test]
+fn only_a_peripheral_that_reads_them_is_told_the_sources() {
+    let mut bench = Bench::of(|_| (Line(3), Reader { line: 3, reads: false }));
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(u32::MAX)));
 }
 
 /// Requests reach the core on lines past 31, for chips with more than 32

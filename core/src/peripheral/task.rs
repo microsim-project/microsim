@@ -64,6 +64,18 @@ pub trait Registers: MemoryMapped + Send + 'static {
         0
     }
 
+    /// Which of the peripheral's sources request the interrupt `line` at
+    /// the clock edge `cycle`. See [`Peripheral::interrupt_sources`].
+    fn interrupt_sources(&self, _line: u32, _cycle: u64) -> u32 {
+        1
+    }
+
+    /// Whether the registers read which sources request each interrupt
+    /// line. See [`Peripheral::reads_interrupt_sources`].
+    fn reads_interrupt_sources(&self) -> bool {
+        false
+    }
+
     /// The CPU has entered the handler for `vector`, at `cx.cycle`.
     /// Returns whether that changed a register, such as a flag that the
     /// handler clears. Like a write, such a change wakes the function's
@@ -662,6 +674,14 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
 
     fn interrupts(&self, cycle: u64) -> u64 {
         self.shared.regs.interrupts(cycle)
+    }
+
+    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
+        self.shared.regs.interrupt_sources(line, cycle)
+    }
+
+    fn reads_interrupt_sources(&self) -> bool {
+        self.shared.regs.reads_interrupt_sources()
     }
 
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {

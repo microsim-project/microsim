@@ -53,6 +53,8 @@ pub struct BusCx<'a> {
     /// The answers to the bus accesses of the peripheral being polled,
     /// by the number of the wait that asked. See [`BusCx::bus_answer`].
     bus_answers: Vec<(u64, Result<u32, BusError>)>,
+    /// See [`BusCx::interrupt_sources`].
+    sources: Option<Box<[u32; 64]>>,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -133,7 +135,22 @@ impl<'a> BusCx<'a> {
             last_reset: None,
             running_since: Some(0),
             bus_answers: Vec::new(),
+            sources: None,
         }
+    }
+
+    /// Which sources of the other peripherals request the interrupt `line`
+    /// at this cycle, as [`Peripheral::interrupt_sources`] numbers them.
+    ///
+    /// Only in an access to a peripheral that reads them, as
+    /// [`Peripheral::reads_interrupt_sources`] says, and `None` otherwise.
+    pub fn interrupt_sources(&self, line: u32) -> Option<u32> {
+        self.sources.as_ref().map(|sources| sources[line as usize])
+    }
+
+    /// Set what [`BusCx::interrupt_sources`] gives, for one access.
+    pub(crate) fn set_interrupt_sources(&mut self, sources: Option<Box<[u32; 64]>>) {
+        self.sources = sources;
     }
 
     /// An access from outside the core, such as a debugger's.
@@ -602,6 +619,25 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// at that cycle, which a wait for the cycle brings.
     fn interrupts(&self, _cycle: u64) -> u64 {
         0
+    }
+
+    /// Which of the peripheral's sources request the interrupt `line` at
+    /// the clock edge `cycle`, one bit each.
+    ///
+    /// The bits are numbered as the chip's register that shows the sources
+    /// numbers them, such as an STM32's SYSCFG_ITLINEx. The chip asks only
+    /// for a line that [`Peripheral::interrupts`] gave when it last polled
+    /// the peripheral, and only for a cycle it asked that for. The default,
+    /// bit 0, is for a line with one source.
+    fn interrupt_sources(&self, _line: u32, _cycle: u64) -> u32 {
+        1
+    }
+
+    /// Whether the peripheral reads which sources request each interrupt
+    /// line, through [`BusCx::interrupt_sources`]. The chip asks once, when
+    /// it is built.
+    fn reads_interrupt_sources(&self) -> bool {
+        false
     }
 
     /// The CPU has entered the handler for `vector`, at `cx.cycle`. A

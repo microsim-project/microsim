@@ -64,6 +64,9 @@ pub struct Io {
     started: bool,
     /// For each peripheral, its interrupt requests as of its last poll.
     requests: Vec<Requests>,
+    /// For each peripheral, whether it reads which sources request each
+    /// interrupt line.
+    reads_sources: Vec<bool>,
     /// The cycle of the last poll, and the interrupt requests at that cycle
     /// and from the next one on. A flag raised at one edge requests its
     /// interrupt from the next.
@@ -167,6 +170,11 @@ impl Requests {
     fn at(self, cycle: u64) -> u64 {
         if cycle <= self.polled { self.now } else { self.next }
     }
+
+    /// The cycle the requests at `cycle` were asked for.
+    fn asked(self, cycle: u64) -> u64 {
+        if cycle <= self.polled { self.polled } else { self.polled + 1 }
+    }
 }
 
 /// Mark the peripheral `id` in `set`, a bit for each peripheral.
@@ -192,6 +200,10 @@ impl Io {
             watched: Vec::new(),
             started: false,
             requests: vec![Requests::default(); peripherals.len()],
+            reads_sources: peripherals
+                .ids()
+                .map(|id| peripherals.get(id).reads_interrupt_sources())
+                .collect(),
             peripherals,
             map,
             lines: (0, 0, 0),
@@ -604,6 +616,8 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<Option<u32>, ComponentFault>, Also) {
         let Some(id) = self.map.find(access.addr()) else { return (Ok(None), Also::Nothing) };
+        let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
+        cx.set_interrupt_sources(sources);
         let peripheral = self.peripherals.get_mut(id);
         let result = match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx).map(Some),
@@ -614,7 +628,24 @@ impl Io {
                 peripheral.write_bit(addr, bit, value, cx).map(|()| Some(0))
             }
         };
+        cx.set_interrupt_sources(None);
         (result.map_err(|fault| self.named(id, fault)), Also::One(id))
+    }
+
+    /// Which sources of each peripheral but `reader` request each line at
+    /// `cycle`, as the chip has its requests from its last poll.
+    fn sources(&self, reader: PeripheralId, cycle: u64) -> Box<[u32; 64]> {
+        let mut sources = Box::new([0; 64]);
+        for id in self.peripherals.ids().filter(|&id| id != reader) {
+            let requests = self.requests[id.index()];
+            let (mut lines, asked) = (requests.at(cycle), requests.asked(cycle));
+            while lines != 0 {
+                let line = lines.trailing_zeros();
+                sources[line as usize] |= self.peripherals.get(id).interrupt_sources(line, asked);
+                lines &= lines - 1;
+            }
+        }
+        sources
     }
 
     /// Offer every peripheral the core's request for a reset, until one
