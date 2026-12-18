@@ -5,3 +5,4 @@
 /tools/hazard3-trace/obj
 /result
 /result-*
+mutants.*
