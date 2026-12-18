@@ -10,6 +10,7 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Builder, Time};
+use std::collections::BTreeMap;
 use toy::{Config, Op, Toy};
 
 /// Where [`Latch`] is on the bus.
@@ -43,8 +44,9 @@ fn chip(ops: &[Op]) -> Standalone<Toy> {
         map.claim(LATCH, LATCH + 3, latch);
         (peripherals, map)
     });
+    let shared = SharedState::default();
     let config =
-        Config { hz: 2_000_000, ops: ops.to_vec(), peripherals, shared: SharedState::default() };
+        Config { hz: 2_000_000, ops: ops.to_vec(), peripherals, shared, pins: BTreeMap::new() };
     Standalone::new(config).expect("the chip builds")
 }
 

@@ -9,9 +9,11 @@ use microsim_core::chip::{Machine, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
+use std::collections::BTreeMap;
 use std::pin::pin;
 
 use futures_util::future::{Either, select};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
 
@@ -156,7 +158,8 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
         }
         (peripherals, map)
     });
-    Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared: SharedState::default() }
+    let shared = SharedState::default();
+    Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared, pins: BTreeMap::new() }
 }
 
 /// A chip with one DEV, requesting interrupt 0 from `irq_at`.
@@ -275,4 +278,83 @@ fn a_chip_added_later_starts_at_the_time_it_is_added() {
     let machine = sim.get(id);
     assert_eq!(machine.cpu.done, [(2, Done::Read(VALUE_READ))]);
     assert_eq!(machine.chip.clock().time_of_edge(0), Time::from_us(5));
+}
+
+/// A chip names itself and its pins, and those it has when asked for one
+/// it does not have.
+#[test]
+fn a_chip_tells_its_name_and_its_pins() {
+    let mut sim = Sim::new();
+    let (pb0, pb1) = (sim.add_net("PB0"), sim.add_net("PB1"));
+    let mut config = config(&[], &[], None);
+    config.pins = BTreeMap::from([("PB0".into(), pb0), ("PB1".into(), pb1)]);
+    let id = Machine::<Toy>::add_to(&mut sim, "U1", config).expect("the chip builds");
+    let chip = sim.get(id);
+    assert_eq!(chip.name(), "toy");
+    assert_eq!(chip.pins().collect::<Vec<_>>(), [("PB0", pb0), ("PB1", pb1)]);
+    assert_eq!(chip.pin("PB1"), Ok(pb1));
+    assert_eq!(chip.pin("PB9").expect_err("the chip has no PB9").pins, ["PB0", "PB1"]);
+}
+
+/// A run with nothing left to do ends where the core stopped.
+#[test]
+fn a_run_with_nothing_left_to_do_ends_where_the_core_stopped() {
+    let mut chip = chip(&[Op::Run(5)], None);
+    run_out(&mut chip);
+    assert_eq!(chip.sim.now(), Time::from_us(5));
+}
+
+/// A peripheral that drives `output` high 5 cycles after `input` first
+/// changes. Its register reads as 0.
+#[derive(Clone)]
+struct Echo {
+    input: NetId,
+    output: DriverId,
+}
+
+impl MemoryMapped for Echo {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: None, offset: addr - DEV })
+    }
+}
+
+impl Registers for Echo {}
+
+async fn echo(cx: Cx<Echo>) {
+    let (input, output) = cx.regs(|echo| (echo.input, echo.output));
+    cx.changed(input).await;
+    cx.clocks(5).await;
+    cx.drive(output, Drive::High);
+}
+
+/// A core runs ahead of the simulation only up to its next event. A
+/// peripheral that a change of a net sets going while the core runs ahead
+/// adds one, so it acts on time, not when the core next reaches the chip.
+#[test]
+fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
+    let peripherals = Box::new(|b: &mut Builder| {
+        let (input, output) = (b.add_net("IN"), b.add_net("OUT"));
+        let output = b.add_driver(output);
+        let mut peripherals = Peripherals::new();
+        let echo = peripherals.push("ECHO", Async::new(Echo { input, output }, echo));
+        let mut map = AddressMap::new();
+        map.claim(DEV, DEV + 0xff, echo);
+        (peripherals, map)
+    });
+    let (shared, pins) = (SharedState::default(), BTreeMap::new());
+    let mut ops = vec![Op::Run(1); 20];
+    ops.push(Op::Read(DEV));
+    let config = Config { hz: 1_000_000, ops, peripherals, shared, pins };
+    let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
+    let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
+    let bench = chip.sim.add_component("bench", None);
+    let probe = chip.nets_mut().add_driver(input, bench);
+    chip.schedule_drive(probe, Drive::High, Time::from_us(10));
+    run_out(&mut chip);
+    let high = (Time::from_us(15), Level::High);
+    assert_eq!(chip.nets().history(output), [(Time::ZERO, Level::Floating), high]);
 }

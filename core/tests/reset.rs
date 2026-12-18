@@ -14,6 +14,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Stop, Time};
+use std::collections::BTreeMap;
 use toy::{Config, Done, Op, RESET_REQUEST, Toy};
 
 /// Where the counter is on the bus.
@@ -149,7 +150,8 @@ fn build(ops: &[Op], rst: Option<MakeRst>) -> Standalone<Toy> {
         map.claim(CNT, CNT + 0xff, counter);
         (peripherals, map)
     });
-    let config = Config { hz: HZ, ops: ops.to_vec(), peripherals, shared: SharedState::new(0u32) };
+    let shared = SharedState::new(0u32);
+    let config = Config { hz: HZ, ops: ops.to_vec(), peripherals, shared, pins: BTreeMap::new() };
     Standalone::new(config).expect("the chip builds")
 }
 

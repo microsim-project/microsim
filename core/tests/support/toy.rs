@@ -7,7 +7,9 @@ use microsim_core::chip::{
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
+use microsim_core::sim::net::NetId;
 use microsim_loader::{LoadError, Segment};
+use std::collections::BTreeMap;
 
 /// One step of the core.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +52,8 @@ pub struct Config {
     pub peripherals: Build,
     /// What the peripherals share.
     pub shared: SharedState,
+    /// The nets of the chip's pins, by name.
+    pub pins: BTreeMap<String, NetId>,
 }
 
 /// Returns the chip's peripherals and where they are on the bus.
@@ -84,7 +88,7 @@ impl Core for Toy {
             requested: false,
             done: Vec::new(),
         };
-        Ok(Machine::new("toy", core, NoMemory, chip, Default::default()))
+        Ok(Machine::new("toy", core, NoMemory, chip, config.pins))
     }
 
     fn now(&self) -> u64 {
