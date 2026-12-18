@@ -89,16 +89,18 @@
 //! IWDG_HW and WWDG_HW of OPT3 themselves, see [`crate::iwdg`] and
 //! [`crate::wwdg`]. OPT3's other bits select what faults whatever they are:
 //! LSI_EN lets the LSI be the master clock, and switching the master clock
-//! faults (see [`crate::clk`]); HSITRIM gives CLK_HSITRIMR 3 or 4 bits, and
-//! trimming the HSI faults; and WWDG_HALT has the WWDG reset the chip for
-//! HALT while it runs, and Halt mode while it runs faults (see
-//! [`crate::wwdg`]). DS6120 rev 15 table 12, DS7147
-//! rev 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
+//! to the LSI faults (see [`crate::clk`]); HSITRIM gives CLK_HSITRIMR 3 or 4
+//! bits, and trimming the HSI faults; and WWDG_HALT has the WWDG reset the chip
+//! for HALT while it runs, and Halt mode while it runs faults (see
+//! [`crate::wwdg`]). OPT5's HSECNT goes to what the peripherals share, for
+//! the HSE's stabilisation time, and a value the datasheet does not give is
+//! undefined, and a fault. DS6120 rev 15 table 12, DS7147 rev 10 table 13,
+//! DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
 //!
 //! Not modelled, and a fault, at reset: an option byte and its complement
 //! not complementary, which section 8.3.6 says causes an EMC reset; a value
 //! of UBC that the datasheet reserves; AFR bits that [`crate::remap`] does
-//! not cover; and any option byte from OPT4 on, or its complement, other
+//! not cover; and OPT4, OPT6, OPT7 and OPTBL, or their complements, other
 //! than as shipped. Option bits that the datasheet reserves, or forbids
 //! setting together, are undefined, and a fault. Not modelled, and a fault,
 //! from the program: writing an option byte without OPT, other than a byte
@@ -120,6 +122,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Time, first};
 
+use crate::clk;
 use crate::description::{ModelledRegister, OptionByte};
 use crate::remap::Remap;
 use crate::shared::Shared;
@@ -461,6 +464,7 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     let options = cx.regs(|regs| regs.memories.options.clone());
     let (mut ubc, mut nubc, mut afr, mut nafr) = (0x00, 0xFF, 0x00, 0xFF);
     let (mut opt3, mut nopt3) = (0x00, 0xFF);
+    let (mut hsecnt, mut nhsecnt) = (0x00, 0xFF);
     for option in options {
         let value = cx.bus_read(option.addr, Size::Byte).await;
         let value = value.expect("the FLASH reads the option bytes") as u8;
@@ -482,6 +486,8 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
             }
             "OPT3" => opt3 = value,
             "NOPT3" => nopt3 = value,
+            "OPT5" => hsecnt = value,
+            "NOPT5" => nhsecnt = value,
             name if value != option.shipped => return Err(unshipped(name)),
             _ => {}
         }
@@ -489,9 +495,16 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     complementary(ubc, nubc)?;
     complementary(afr, nafr)?;
     complementary(opt3, nopt3)?;
+    complementary(hsecnt, nhsecnt)?;
+    if clk::stabilisation_halves(hsecnt).is_none() {
+        return Err(PeripheralFault::Undefined {
+            what: "a value of HSECNT that the datasheet reserves",
+        });
+    }
     cx.regs(|regs| regs.remap.check(afr))?;
     cx.access(|regs, bus| {
-        bus.shared_mut::<Shared>().afr = afr;
+        let shared = bus.shared_mut::<Shared>();
+        (shared.afr, shared.hsecnt) = (afr, hsecnt);
         regs.load(ubc, nubc)
     })
 }
@@ -513,7 +526,6 @@ fn complementary(value: u8, complement: u8) -> Result<(), PeripheralFault> {
 fn unshipped(name: &str) -> PeripheralFault {
     let what = match name.strip_prefix('N').unwrap_or(name) {
         "OPT4" => "OPT4 or NOPT4 other than as shipped",
-        "OPT5" => "OPT5 or NOPT5 other than as shipped",
         "OPT6" => "OPT6 or NOPT6 other than as shipped",
         "OPT7" => "OPT7 or NOPT7 other than as shipped",
         "OPTBL" => "the bootloader, which OPTBL and NOPTBL other than as shipped can enable",

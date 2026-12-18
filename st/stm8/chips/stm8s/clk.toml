@@ -4,6 +4,11 @@
 # table 16. CCO is the configurable clock output, section 9.8, and OSCIN and
 # OSCOUT are the crystal's pins, section 9.2.
 
+# The variants are the fastest HSE crystal: "hse_16_mhz" as DS6120 rev 15
+# table 33, DS7147 rev 10 table 33 and DS5855 rev 16 table 32 have it, and
+# "hse_24_mhz" as DS5839 rev 13 table 32 does.
+variants = ["hse_16_mhz", "hse_24_mhz"]
+
 interrupts = ["global"]
 signals = { CCO = "out", OSCIN = "in", OSCOUT = "out" }
 

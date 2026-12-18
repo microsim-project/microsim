@@ -935,17 +935,12 @@ fn the_hsi_is_on_and_ready_and_stays_on() {
     assert_eq!(mcu.read(0x50C0, Size::Byte), Ok(0x27));
 }
 
-/// RM0016 rev 14 sections 9.9.1 and 9.9.2: LSIEN is CLK_ICKR bit 3 and
-/// HSEEN CLK_ECKR bit 0.
+/// RM0016 rev 14 section 9.9.1: LSIEN is CLK_ICKR bit 3.
 #[test]
-fn turning_on_the_lsi_or_the_hse_faults() {
+fn turning_on_the_lsi_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50C0, #0x09\n jra .")),
         named("CLK", PeripheralFault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" })
-    );
-    assert_eq!(
-        fault(stm8_asm!("mov 0x50C1, #0x01\n jra .")),
-        named("CLK", PeripheralFault::Unmodelled { what: "the HSE oscillator (CLK_ECKR.HSEEN)" })
     );
 }
 
@@ -957,15 +952,6 @@ fn the_master_clock_is_the_hsi() {
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     assert_eq!(mcu.read(0x50C3, Size::Byte), Ok(0xE1));
     assert_eq!(mcu.read(0x50C4, Size::Byte), Ok(0xE1));
-}
-
-/// RM0016 rev 14 section 9.9.4: 0xB4 in CLK_SWR selects the HSE.
-#[test]
-fn switching_the_master_clock_faults() {
-    assert_eq!(
-        fault(stm8_asm!("mov 0x50C4, #0xB4\n jra .")),
-        named("CLK", PeripheralFault::Unmodelled { what: "switching the master clock (CLK_SWR)" })
-    );
 }
 
 /// RM0016 rev 14 section 9.9.5: CLK_SWCR resets to 0xXX.
@@ -983,15 +969,6 @@ fn clk_swcr_is_undefined_until_written() {
     let mut mcu = chip(stm8_asm!("clr 0x50C5\n ld a, 0x50C5\n ld 0x0000, a\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x0000), Some(0x00));
-}
-
-/// RM0016 rev 14 section 9.9.5: SWEN, CLK_SWCR bit 1, starts a switch.
-#[test]
-fn starting_a_clock_switch_faults() {
-    assert_eq!(
-        fault(stm8_asm!("mov 0x50C5, #0x02\n jra .")),
-        named("CLK", PeripheralFault::Unmodelled { what: "the clock switch (CLK_SWCR)" })
-    );
 }
 
 /// RM0016 rev 14 section 9.5: "After a device reset, all peripheral clocks

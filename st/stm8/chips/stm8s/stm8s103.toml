@@ -92,6 +92,7 @@ checked = true
 
 [peripheral.CLK]
 kind = "clk"
+variant = "hse_16_mhz"
 base = 0x50C0
 interrupts = { global = 2 }
 checked = true

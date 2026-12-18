@@ -42,7 +42,8 @@
 //!
 //! The chip starts at 2 MHz: the HSI RC oscillator of 16 MHz, divided by 8.
 //! RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147 rev 10, table
-//! 34. The clock controller changes the divider, see [`crate::clk`]. The
+//! 34. The clock controller changes the divider, and switches to the HSE
+//! crystal, if the board has one, see [`crate::clk`]. The
 //! chip stays in reset for tTEMP after power-on, and while NRST is low, see
 //! [`crate::reset`].
 //!
@@ -69,7 +70,7 @@ use microsim_core::sim::net::NetId;
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
-use crate::clk::Clk;
+use crate::clk::{Clk, Crystal};
 use crate::description::{Description, MemoryKind, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
@@ -79,8 +80,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, beep, exti, flash, gpio, halt,
-    i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, beep, clk, exti, flash, gpio,
+    halt, i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
 use halt::{Halted, Mode};
 
@@ -98,20 +99,29 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What an STM8 chip is built from: the part, as its description gives
-/// it, how long it stays in reset after power-on, and its LSI.
+/// it, how long it stays in reset after power-on, its LSI, and the HSE
+/// crystal on the board, if there is one.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
     start_up: StartUp,
     lsi: Lsi,
+    crystal: Option<Crystal>,
 }
 
 impl Config {
     /// The part `device`, staying in reset for the longest tTEMP after
     /// power-on, as the datasheet gives no typical value, with a typical
-    /// LSI.
+    /// LSI, on a board without an HSE crystal.
     pub fn new(device: &'static Description) -> Config {
-        Config { device, start_up: StartUp::Maximum, lsi: Lsi::TYPICAL }
+        Config { device, start_up: StartUp::Maximum, lsi: Lsi::TYPICAL, crystal: None }
+    }
+
+    /// The HSE crystal on OSCIN and OSCOUT. Building the chip fails if its
+    /// datasheet does not allow its frequency. See [`crate::clk`].
+    pub fn crystal(mut self, crystal: Crystal) -> Config {
+        self.crystal = Some(crystal);
+        self
     }
 
     /// The LSI's frequency and start-up time. See [`crate::lsi`].
@@ -522,7 +532,8 @@ impl Processor {
             Mode::Halt => now + halt::wakeup_time(flash(flash::Regs::operating_in_halt)),
             Mode::ActiveHalt => {
                 let clk = self.clk.map(|id| peripherals.typed::<Clk>(id));
-                let regulator_off = clk.is_some_and(Clk::regulator_off_in_active_halt);
+                let regulator_off =
+                    clk.is_some_and(|clk| clk.regs(clk::Regs::regulator_off_in_active_halt));
                 let operating = flash(flash::Regs::operating_in_active_halt);
                 let typical = now + halt::active_wakeup_time(regulator_off, operating);
                 let lsi = &chip.shared::<Shared>().lsi;
@@ -776,6 +787,22 @@ fn new_i2c(
     Ok(i2c)
 }
 
+/// The clock controller, of the kind its variant names, requesting its
+/// interrupt, with `crystal` on the board, if the kind allows it.
+fn new_clk(peripheral: &PeripheralDescription, crystal: Option<Crystal>) -> Result<Clk, String> {
+    let name = &peripheral.name;
+    let Some(kind) = clk::Kind::of(peripheral.variant.as_deref()) else {
+        return Err(format!("{name} names no kind of CLK"));
+    };
+    let Some(irq) = peripheral.interrupt("global") else {
+        return Err(format!("{name} needs an interrupt"));
+    };
+    if let Some(crystal) = crystal {
+        crystal.check(kind)?;
+    }
+    Ok(clk::new(peripheral.base, irq, crystal))
+}
+
 /// The AWU, behind its gate, requesting its interrupt.
 fn new_awu(peripheral: &PeripheralDescription) -> Result<awu::Awu, String> {
     let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global")) else {
@@ -861,7 +888,7 @@ impl Core for Processor {
     /// `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Builder, config: Config) -> Result<Mcu, BuildError> {
-        let Config { device, start_up, lsi } = config;
+        let Config { device, start_up, lsi, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;
         lsi.check().map_err(refuse)?;
@@ -919,7 +946,10 @@ impl Core for Processor {
                     let i2c = new_i2c(peripheral, sim, &outputs, &route).map_err(refuse)?;
                     peripherals.push(name, i2c)
                 }
-                ("clk", _) => *clk.insert(peripherals.push(name, Clk::new(peripheral.base))),
+                ("clk", _) => {
+                    let new = new_clk(peripheral, crystal).map_err(refuse)?;
+                    *clk.insert(peripherals.push(name, new))
+                }
                 ("beep", _) => {
                     let function = format!("{name}.BEEP");
                     let driver = sim.add_driver(outputs[&function]);
@@ -969,6 +999,9 @@ impl Core for Processor {
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };
+        if crystal.is_some() && clk.is_none() {
+            return Err(refuse("it has a crystal and no CLK to run it".to_owned()));
+        }
 
         let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
             .with_shared(SharedState::new(Shared::new(lsi)));

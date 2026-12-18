@@ -208,7 +208,7 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
         "cfg" => Some(cfg::REGISTERS),
         "gpio" => Some(gpio::REGISTERS),
         "i2c" => i2c::variant(variant).map(|_| i2c::REGISTERS),
-        "clk" => Some(clk::REGISTERS),
+        "clk" => clk::Kind::of(variant).map(|_| clk::REGISTERS),
         "exti" => Some(exti::REGISTERS),
         "flash" => flash::Density::of(variant).map(|_| flash::REGISTERS),
         "itc" => Some(itc::REGISTERS),

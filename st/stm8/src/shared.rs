@@ -18,14 +18,30 @@ pub struct Shared {
     /// The AFR bits of OPT2, which the FLASH loads at reset: see
     /// [`crate::remap`].
     pub afr: u8,
+    /// HSECNT, OPT5, which the FLASH loads at reset: see [`crate::clk`].
+    pub hsecnt: u8,
+    /// The HSE oscillator is on, and has OSCIN and OSCOUT: see
+    /// [`crate::clk`].
+    pub hse_on: bool,
+    /// A port drives OSCIN or OSCOUT as an output: see [`crate::gpio`].
+    pub oscillator_pins_driven: bool,
 }
 
 impl Shared {
     /// As after reset, with the LSI `lsi`: SWIM has its pin, every gate is
-    /// open, the LSI is off, and no AFR bit is set until the FLASH loads
-    /// them. RM0016 rev 14, sections 1.3.3, 9.5 and 9.9.1.
+    /// open, the LSI and the HSE are off, no port drives a pin, and no AFR
+    /// bit is set and HSECNT is 0x00 until the FLASH loads them. RM0016 rev
+    /// 14, sections 1.3.3, 9.5, 9.9.1 and 9.9.2.
     pub fn new(lsi: Lsi) -> Shared {
-        let lsi = Oscillator::new(lsi);
-        Shared { swim_disabled: false, gates: [0xFF; 2], held: [0; 2], lsi, afr: 0 }
+        Shared {
+            swim_disabled: false,
+            gates: [0xFF; 2],
+            held: [0; 2],
+            lsi: Oscillator::new(lsi),
+            afr: 0,
+            hsecnt: 0,
+            hse_on: false,
+            oscillator_pins_driven: false,
+        }
     }
 }

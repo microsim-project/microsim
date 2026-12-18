@@ -12,7 +12,10 @@
 //! written to no effect, and IDR reads them as 0 (section 11.5).
 //!
 //! The SWIM pin is the port's only once CFG_GCR.SWD is set: until then
-//! SWIM has it, and making it an output faults (section 1.3.3).
+//! SWIM has it, and making it an output faults (section 1.3.3). OSCIN
+//! and OSCOUT, the HSE crystal's pins, are the port's while the HSE is off,
+//! and making one an output while it runs faults, as does starting the HSE
+//! with one an output (see [`crate::clk`]).
 //!
 //! A peripheral's output, such as UART1's TX, reaches its pin over a net
 //! of its own, named like `UART1.TX`. While the peripheral drives that
@@ -75,6 +78,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The pad that SWIM uses, as its description names its function.
 const SWIM: &str = "SWIM.SWIM";
 
+/// The pads of the HSE crystal, as their descriptions name their
+/// functions.
+const OSCILLATOR: [&str; 2] = ["CLK.OSCIN", "CLK.OSCOUT"];
+
 /// The pads whose external interrupt the datasheets except from waking the
 /// chip from Halt or Active-halt mode, by the footnote "Except PA1" to port
 /// A's interrupt. DS6120 rev 15 and DS5855 rev 16 table 10 give it for both
@@ -100,6 +107,8 @@ pub struct Regs {
     no_wakeup: u8,
     /// The SWIM pad, one bit, if the port has it.
     swim: u8,
+    /// The HSE crystal's pads, one bit each, if the port has them.
+    oscillator: u8,
 }
 
 /// A port's drivers on its pins, and on its line to EXTI.
@@ -151,6 +160,7 @@ pub fn new(
         interrupts: 0,
         no_wakeup: 0,
         swim: 0,
+        oscillator: 0,
     };
     let mut drivers = [None; 8];
     let mut routes: [Vec<(When, NetId)>; 8] = Default::default();
@@ -177,6 +187,9 @@ pub fn new(
         }
         if pad.functions.iter().any(|function| function == SWIM) {
             regs.swim |= bit;
+        }
+        if pad.functions.iter().any(|function| OSCILLATOR.contains(&&function[..])) {
+            regs.oscillator |= bit;
         }
     }
     // The pull-ups are there from reset.
@@ -338,6 +351,11 @@ impl Regs {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)",
             });
         }
+        if self.ddr & self.oscillator != 0 && cx.shared::<Shared>().hse_on {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an output on OSCIN or OSCOUT while the HSE runs",
+            });
+        }
         Ok(())
     }
 }
@@ -386,6 +404,11 @@ impl MemoryMapped for Regs {
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         new.check(cx)?;
+        // Tell the HSE whether its pins are outputs, if the port has them.
+        let driven = new.ddr & new.oscillator != 0;
+        if self.oscillator != 0 && cx.shared::<Shared>().oscillator_pins_driven != driven {
+            cx.shared_mut::<Shared>().oscillator_pins_driven = driven;
+        }
         *self = new;
         Ok(())
     }

@@ -1,0 +1,426 @@
+//! The HSE and switching the master clock, on an STM8S103F3 with an 8 MHz
+//! crystal of the typical start-up time, 1 ms, unless a test says
+//! otherwise. The programs run from 0x8000, where reset goes, and those
+//! that mark a moment do it on PD4, a push-pull output.
+
+use microsim_asm::stm8_asm;
+use microsim_core::PeripheralFault;
+use microsim_core::chip::StartUp;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
+use microsim_loader::parse_ihex;
+
+use super::*;
+use crate::Description;
+use crate::chip::{Config, Standalone};
+use crate::halt::tests::{fault_by, marked, named, read, run, unmodelled_in};
+use crate::{stm8s103, stm8s207};
+
+const ECKR_ADDR: u32 = 0x50C1;
+const CMSR_ADDR: u32 = 0x50C3;
+const SWR_ADDR: u32 = 0x50C4;
+const SWCR_ADDR: u32 = 0x50C5;
+
+/// The crystal of the tests.
+const CRYSTAL: Crystal = Crystal { hz: 8_000_000, start_up: Crystal::TYPICAL_START_UP };
+
+/// 2048 cycles of [`CRYSTAL`], HSECNT as shipped.
+const STABILISATION: Time = Time::from_us(256);
+
+/// A chip built from `config`, running `hex`, starting at once.
+fn chip_with(config: Config, hex: &str) -> Standalone {
+    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu
+}
+
+/// A chip of `device` with [`CRYSTAL`], running `hex`.
+fn chip_of(device: &'static Description, hex: &str) -> Standalone {
+    chip_with(Config::new(device).crystal(CRYSTAL), hex)
+}
+
+/// An STM8S103F3 with [`CRYSTAL`], running `hex`.
+fn chip(hex: &str) -> Standalone {
+    chip_of(stm8s103::device(), hex)
+}
+
+/// The time 16 cycles take, from the core's cycle on.
+fn sixteen_cycles(mcu: &Standalone) -> Time {
+    let cycle = mcu.cycles();
+    mcu.time_of_cycle(cycle + 16) - mcu.time_of_cycle(cycle)
+}
+
+/// Write the option byte at `addr` and its complement after it, as a
+/// programmer does.
+fn program_option(mcu: &mut Standalone, addr: u32, value: u8) {
+    mcu.write(addr, Size::Byte, value.into()).unwrap();
+    mcu.write(addr + 1, Size::Byte, (!value).into()).unwrap();
+}
+
+/// OPT5, HSECNT. DS6120 rev 15 table 11.
+const OPT5: u32 = 0x4809;
+
+// ---- the HSE ----
+
+/// RM0016 rev 14 section 9.1.1: "by default a delay of 2048 osc cycles is
+/// inserted before the clock signal is released", and HSERDY says when it
+/// is. DS6120 rev 15 table 33: tSU(HSE), 1 ms typical, is "measured from
+/// the moment it is enabled (by software) to a stabilized [...]
+/// oscillation", and the model counts the 2048 cycles after it. Section
+/// 9.9.2: HSEEN is CLK_ECKR bit 0 and HSERDY bit 1.
+#[test]
+fn hseen_starts_the_hse_which_is_ready_after_its_start_up_time_and_2048_cycles() {
+    let mut mcu = chip(stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra ."));
+    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    run(&mut mcu, ready);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01);
+    run(&mut mcu, ready + Time::from_us(5));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+}
+
+/// DS6120 rev 15 table 12: HSECNT, OPT5, gives the HSE's stabilisation
+/// time, 2048, 128, 8 or 0.5 HSE cycles, here of a 1 MHz crystal.
+#[test]
+fn hsecnt_sets_the_stabilisation_time() {
+    let crystal = Crystal { hz: 1_000_000, ..CRYSTAL };
+    for (hsecnt, stabilisation) in [
+        (0x00, Time::from_us(2048)),
+        (0xB4, Time::from_us(128)),
+        (0xD2, Time::from_us(8)),
+        (0xE1, Time::from_ns(500)),
+    ] {
+        let config = Config::new(stm8s103::device()).crystal(crystal);
+        let mut mcu = chip_with(config, stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra ."));
+        program_option(&mut mcu, OPT5, hsecnt);
+        let ready = Crystal::TYPICAL_START_UP + stabilisation;
+        run(&mut mcu, ready);
+        assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01, "HSECNT {hsecnt:#04x}");
+        run(&mut mcu, ready + Time::from_us(5));
+        assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03, "HSECNT {hsecnt:#04x}");
+    }
+}
+
+/// DS6120 rev 15 table 12 gives HSECNT four values, so the others are
+/// undefined.
+#[test]
+fn a_value_of_hsecnt_that_the_datasheet_does_not_give_is_undefined() {
+    let mut mcu = chip(stm8_asm!("jra ."));
+    program_option(&mut mcu, OPT5, 0x01);
+    let what = "a value of HSECNT that the datasheet reserves";
+    assert_eq!(
+        fault_by(&mut mcu, Time::from_ms(1)),
+        named("FLASH", PeripheralFault::Undefined { what })
+    );
+}
+
+/// RM0016 rev 14 section 9.9.2: HSEEN is "set and cleared by software",
+/// and clearing it switches the oscillator off.
+#[test]
+fn clearing_hseen_stops_the_hse() {
+    let mut mcu = chip(stm8_asm!(
+        "mov 0x50C1, #0x01\n ld a, #0xFF\n wait: dec a\n jrne wait\n\
+         mov 0x50C1, #0x00\n jra ."
+    ));
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x00);
+}
+
+/// DS6120 rev 15 table 33: the crystal is of 1 to 16 MHz on the STM8S103,
+/// and DS5839 rev 13 table 32 of 1 to 24 MHz on the STM8S207.
+#[test]
+fn a_crystal_outside_what_the_datasheet_allows_is_refused() {
+    let crystal = Crystal { hz: 20_000_000, ..CRYSTAL };
+    let config = Config::new(stm8s103::device()).crystal(crystal);
+    let error = Standalone::new(config).err().unwrap();
+    assert!(error.to_string().contains("outside the 1000000 to 16000000 Hz"), "{error}");
+    let config = Config::new(stm8s103::device()).crystal(Crystal { hz: 999_999, ..CRYSTAL });
+    assert!(Standalone::new(config).is_err());
+    assert!(Standalone::new(Config::new(stm8s207::device()).crystal(crystal)).is_ok());
+}
+
+/// Without a crystal on the board there is nothing for the HSE to run.
+#[test]
+fn the_hse_on_a_board_without_a_crystal_faults() {
+    let what = "the HSE on a board without a crystal (CLK_ECKR.HSEEN)";
+    for hex in [stm8_asm!("mov 0x50C1, #0x01\n jra ."), stm8_asm!("mov 0x50C4, #0xB4\n jra .")] {
+        let mut mcu = chip_with(Config::new(stm8s103::device()), hex);
+        assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+    }
+}
+
+/// DS6120 rev 15 table 6: OSCIN is PA1 and OSCOUT PA2, the crystal's
+/// pins, so a port output there fights it.
+#[test]
+fn an_output_on_oscin_or_oscout_while_the_hse_runs_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C1, #0x01\n mov 0x5002, #0x02\n jra ."));
+    let what = "an output on OSCIN or OSCOUT while the HSE runs";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("PA", what));
+
+    let mut mcu = chip(stm8_asm!("mov 0x5002, #0x04\n mov 0x50C1, #0x01\n jra ."));
+    let what = "the HSE while a port drives OSCIN or OSCOUT as an output";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+
+    // PA3 is no pin of the crystal's.
+    let mut mcu = chip(stm8_asm!("mov 0x5002, #0x08\n mov 0x50C1, #0x01\n jra ."));
+    run(&mut mcu, Time::from_ms(2));
+}
+
+// ---- switching ----
+
+/// Automatic switching to the HSE: SWEN, then the HSE in CLK_SWR, and wait
+/// for SWBSY to clear. Marks PD4 then.
+const AUTOMATIC: &str = stm8_asm!(
+    "mov 0x5011, #0x10\n mov 0x5012, #0x10\n\
+     mov 0x50C5, #0x02\n mov 0x50C4, #0xB4\n\
+     wait: btjt 0x50C5, #0, wait\n bset 0x500F, #4\n jra ."
+);
+
+/// RM0016 rev 14 section 9.2.2 and figure 22: with SWEN set, a write to
+/// CLK_SWR sets SWBSY and starts the target. "As soon as the target clock
+/// source is ready (stabilized), the content of the CLK_SWR register is
+/// copied to the Clock master status register (CLK_CMSR)", and "The SWBSY
+/// bit is cleared and the new clock source replaces the old one. The SWIF
+/// flag in the CLK_SWCR is set".
+#[test]
+fn automatic_switching_switches_once_the_hse_is_ready() {
+    let mut mcu = chip(AUTOMATIC);
+    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    run(&mut mcu, Time::from_ms(1));
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, SWR_ADDR), 0xB4);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x03);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xB4);
+    assert_eq!(read(&mut mcu, SWR_ADDR), 0xB4);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x0A);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(2));
+    let switched = marked(&mcu, "PD4").unwrap();
+    assert!(switched >= ready && switched <= ready + Time::from_us(10), "{switched}");
+}
+
+/// RM0016 rev 14 section 9.2.2 and figure 23: with SWEN clear, SWIF is set
+/// once the target is ready, and the old clock goes on until the firmware
+/// sets SWEN.
+#[test]
+fn manual_switching_sets_swif_once_the_hse_is_ready_and_waits_for_swen() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C5, #0x00\n mov 0x50C4, #0xB4\n jra ."));
+    run(&mut mcu, Time::from_ms(1));
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x01);
+    run(&mut mcu, Time::from_ms(3));
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x09);
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, SWR_ADDR), 0xB4);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+}
+
+/// RM0016 rev 14 figure 23: the firmware clears SWIF and sets SWEN "to
+/// execute the switch", which updates CLK_CMSR and clears SWBSY, and sets
+/// no SWIF.
+#[test]
+fn setting_swen_after_swif_switches_at_once_without_setting_swif_again() {
+    let hex = stm8_asm!(
+        "mov 0x5011, #0x10\n mov 0x5012, #0x10\n\
+         mov 0x50C5, #0x00\n mov 0x50C4, #0xB4\n wait: btjf 0x50C5, #3, wait\n\
+         bres 0x50C5, #3\n bset 0x500F, #4\n bset 0x50C5, #1\n jra ."
+    );
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(3));
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xB4);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x02);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(2));
+}
+
+/// RM0016 rev 14 section 9.8, table 16: SWIF with SWIEN requests the
+/// interrupt, IRQ 2 (DS6120 rev 15 table 10). Its handler clears SWIF,
+/// counts at 0x0000, and marks PD4.
+#[test]
+fn swif_with_swien_requests_the_clk_interrupt() {
+    let hex = stm8_asm!(
+        "int start\n int start\n int start\n int start\n int clk\n\
+         start: mov 0x0000, #0\n mov 0x5011, #0x10\n mov 0x5012, #0x10\n rim\n\
+         mov 0x50C5, #0x06\n mov 0x50C4, #0xB4\n jra .\n\
+         clk: bres 0x50C5, #3\n bset 0x500F, #4\n inc 0x0000\n iret"
+    );
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(3));
+    assert_eq!(read(&mut mcu, 0x0000), 1);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x06);
+    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    let handled = marked(&mcu, "PD4").unwrap();
+    assert!(handled >= ready && handled <= ready + Time::from_us(10), "{handled}");
+}
+
+/// RM0016 rev 14 section 9.2.2: "software can reset the current switch
+/// operation by clearing the SWBSY flag. This will restore the CLK_SWR
+/// register to its previous content (old master clock)." The HSE, which the
+/// switch started, goes on.
+#[test]
+fn clearing_swbsy_ends_the_switch() {
+    let mut mcu = chip(stm8_asm!(
+        "mov 0x50C5, #0x00\n mov 0x50C4, #0xB4\n bres 0x50C5, #0\n bset 0x50C5, #1\n jra ."
+    ));
+    run(&mut mcu, Time::from_ms(3));
+    assert_eq!(read(&mut mcu, SWR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x02);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+}
+
+/// RM0016 rev 14 section 9.9.4: CLK_SWR's "contents are write protected
+/// while a clock switch is ongoing".
+#[test]
+fn clk_swr_is_write_protected_during_a_switch() {
+    let mut mcu =
+        chip(stm8_asm!("mov 0x50C5, #0x00\n mov 0x50C4, #0xB4\n mov 0x50C4, #0xE1\n jra ."));
+    run(&mut mcu, Time::from_ms(1));
+    assert_eq!(read(&mut mcu, SWR_ADDR), 0xB4);
+}
+
+/// RM0016 rev 14 section 9.2.2: a switch back to the HSI, which runs, is
+/// done at once, here at HSI/8 as HSIDIV has it.
+#[test]
+fn switching_back_to_the_hsi() {
+    let hex = stm8_asm!(
+        "mov 0x50C5, #0x02\n mov 0x50C4, #0xB4\n wait: btjt 0x50C5, #0, wait\n\
+         mov 0x50C5, #0x02\n mov 0x50C4, #0xE1\n jra ."
+    );
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, SWCR_ADDR), 0x0A);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+}
+
+/// RM0016 rev 14 section 9.9.2: HSEEN "cannot be cleared when HSE is
+/// selected as clock master", and section 9.9.6: HSIDIV divides the HSI,
+/// which is not the master clock.
+#[test]
+fn hseen_stays_set_and_hsidiv_does_nothing_while_the_hse_is_the_master_clock() {
+    let hex = stm8_asm!(
+        "mov 0x50C5, #0x02\n mov 0x50C4, #0xB4\n wait: btjt 0x50C5, #0, wait\n\
+         mov 0x50C1, #0x00\n mov 0x50C6, #0x00\n jra ."
+    );
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(2));
+}
+
+/// RM0016 rev 14 section 9.2.1: "after a reset the clock controller
+/// configures the master clock source as HSI RC clock output divided by 8",
+/// and section 9.9.2: CLK_ECKR resets to 0x00, the HSE off.
+#[test]
+fn a_reset_brings_back_the_hsi_and_stops_the_hse() {
+    let mut mcu = chip(AUTOMATIC);
+    run(&mut mcu, Time::from_ms(2));
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x00);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+}
+
+/// The done criterion: RM0016 rev 14 section 22.3.4, the UART's bits last
+/// UART_DIV cycles of fMASTER, the crystal's once the firmware switches to
+/// it. UART_DIV 833, 0x0341, in BRR1 0x34 and BRR2 0x01, is 9600 baud at 8
+/// MHz (section 22.7.4), with bits of 104.125 µs. The firmware switches,
+/// enables the transmitter, waits for its idle frame and sends 0x55, which
+/// alternates every bit.
+#[test]
+fn a_uart_keeps_the_baud_rate_of_the_crystal_after_a_switch() {
+    let hex = stm8_asm!(
+        "mov 0x50C5, #0x02\n mov 0x50C4, #0xB4\n wait: btjt 0x50C5, #0, wait\n\
+         mov 0x5012, #0x22\n mov 0x5233, #0x01\n mov 0x5232, #0x34\n mov 0x5235, #0x08\n\
+         ld a, #0xFF\n idle: dec a\n jrne idle\n mov 0x5231, #0x55\n jra ."
+    );
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(5));
+    let pd5 = mcu.pin("PD5").unwrap();
+    let history = mcu.nets().history(pd5);
+    let start = history.iter().position(|&(_, level)| level == Level::Low).unwrap();
+    let edges: Vec<Time> = history[start..].iter().map(|&(time, _)| time).collect();
+    let bit = Time::from_ps(104_125_000);
+    assert_eq!(edges.len(), 10, "{history:?}");
+    for pair in edges.windows(2) {
+        assert_eq!(pair[1] - pair[0], bit, "{history:?}");
+    }
+}
+
+// ---- what is not modelled ----
+
+/// RM0016 rev 14 section 9.9.4: 0xD2 in CLK_SWR selects the LSI.
+#[test]
+fn switching_to_the_lsi_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C4, #0xD2\n jra ."));
+    let what = "switching the master clock to the LSI (CLK_SWR)";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+}
+
+/// RM0016 rev 14 section 9.9.4 gives CLK_SWR three values.
+#[test]
+fn a_value_of_clk_swr_that_selects_no_clock_is_undefined() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C4, #0x42\n jra ."));
+    let what = "a value of CLK_SWR that selects no clock";
+    assert_eq!(
+        fault_by(&mut mcu, Time::from_ms(1)),
+        named("CLK", PeripheralFault::Undefined { what })
+    );
+}
+
+/// DS5839 rev 13 table 13: "1 wait state is required if fCPU > 16 MHz",
+/// which OPT7 sets, and which the FLASH refuses.
+#[test]
+fn switching_to_a_crystal_above_16_mhz_faults() {
+    let config = Config::new(stm8s207::device()).crystal(Crystal { hz: 24_000_000, ..CRYSTAL });
+    let mut mcu = chip_with(config, AUTOMATIC);
+    let what = "a master clock above 16 MHz, which needs the flash wait state of OPT7";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("CLK", what));
+}
+
+/// RM0016 rev 14 section 10.2.2: Halt mode stops the HSE, which then takes
+/// its start-up time again as the chip wakes.
+#[test]
+fn halt_with_the_hse_on_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C1, #0x01\n halt"));
+    let what = "Halt or Active-halt mode with the HSE on";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+}
+
+/// RM0016 rev 14 section 9.9.1: HSIEN "cannot be cleared when HSI is
+/// selected as clock master", so the HSI goes off only once it is not.
+#[test]
+fn switching_the_hsi_off_faults() {
+    let hex = stm8_asm!(
+        "mov 0x50C5, #0x02\n mov 0x50C4, #0xB4\n wait: btjt 0x50C5, #0, wait\n\
+         mov 0x50C0, #0x00\n jra ."
+    );
+    let mut mcu = chip(hex);
+    let what = "switching the HSI off (CLK_ICKR.HSIEN)";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("CLK", what));
+}
+
+/// RM0016 rev 14 does not say what clearing HSEEN does while a switch to
+/// the HSE waits for it.
+#[test]
+fn clearing_hseen_during_a_switch_to_the_hse_faults() {
+    let mut mcu =
+        chip(stm8_asm!("mov 0x50C5, #0x00\n mov 0x50C4, #0xB4\n bres 0x50C1, #0\n jra ."));
+    let what = "clearing CLK_ECKR.HSEEN during a switch to the HSE";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+}
+
+/// A switch to the HSI, the master clock, with SWEN clear waits for SWEN,
+/// and Halt mode stops the clocks under it, which RM0016 rev 14 does not
+/// describe.
+#[test]
+fn halt_during_a_clock_switch_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C5, #0x00\n mov 0x50C4, #0xE1\n halt"));
+    let what = "Halt or Active-halt mode during a clock switch";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+}
