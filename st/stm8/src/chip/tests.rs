@@ -898,22 +898,6 @@ fn hsidiv_divides_the_master_clock() {
     }
 }
 
-/// RM0016 rev 14 section 9.4: CPUDIV, CLK_CKDIVR bits 2:0, divides fMASTER
-/// for the CPU alone. The core and the peripherals share one clock in the
-/// model.
-#[test]
-fn a_cpu_clock_slower_than_the_master_clock_faults() {
-    assert_eq!(
-        fault(stm8_asm!("mov 0x50C6, #0x19\n jra .")),
-        named(
-            "CLK",
-            PeripheralFault::Unmodelled {
-                what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)"
-            }
-        )
-    );
-}
-
 /// RM0016 rev 14 section 9.10, table 19: CLK_CKDIVR resets to 0x18, so a
 /// reset brings back HSI/8.
 #[test]

@@ -561,6 +561,86 @@ fn a_switch_to_the_hsi_starts_it_and_waits_for_tsu_hsi() {
     assert_eq!(read(&mut mcu, 0x0003), 0x03, "HSIEN and HSIRDY");
 }
 
+// ---- fCPU ----
+
+/// fCPU's edges fall every `divider` cycles from the cycle a divider holds
+/// from, and those before it keep their cycles.
+#[test]
+fn fcpu_counts_its_edges_across_a_change_of_divider() {
+    let mut cpu = CpuClock::new();
+    assert_eq!((cpu.edges_before(10), cpu.cycle_of(9)), (10, 9));
+    cpu.set_divider(10, 4);
+    assert_eq!((cpu.divider_at(9), cpu.divider_at(10)), (1, 4));
+    assert_eq!(cpu.cycle_of(9), 9);
+    for (edge, cycle) in [(10, 10), (11, 14), (12, 18)] {
+        assert_eq!(cpu.cycle_of(edge), cycle);
+        assert_eq!(cpu.edges_before(cycle), edge);
+        assert_eq!(cpu.edges_before(cycle + 1), edge + 1);
+    }
+}
+
+/// The time between two toggles of PD2 by a loop, with `hex` setting
+/// CLK_CKDIVR before it, and the time of sixteen cycles of the chip's clock
+/// then.
+fn toggles(hex: &str) -> (Time, Time) {
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(10));
+    let pin = mcu.pin("PD2").unwrap();
+    let history = mcu.nets().history(pin);
+    let times: Vec<Time> = history.iter().map(|&(time, _)| time).collect();
+    let n = times.len();
+    assert!(n > 4, "{n} toggles");
+    assert_eq!(times[n - 1] - times[n - 2], times[n - 2] - times[n - 3]);
+    (times[n - 1] - times[n - 2], sixteen_cycles(&mcu))
+}
+
+/// RM0016 rev 14 sections 9.4 and 9.9.6: CPUDIV divides fMASTER for the
+/// CPU, by 2 for 1 and 128 for 7. Section 10.1.1: "The other peripherals
+/// (clocked by fMASTER) are not affected", so the chip's clock stays
+/// 2 MHz, HSI/8.
+#[test]
+fn cpudiv_divides_the_cpu_clock_and_not_the_peripherals() {
+    let (full, fmaster) = toggles(stm8_asm!(
+        "mov 0x5011, #0x04\n mov 0x5012, #0x04\n mov 0x50C6, #0x18\n\
+         loop: bcpl 0x500F, #2\n jra loop"
+    ));
+    assert_eq!(fmaster, Time::from_us(8));
+    for (hex, divider) in [
+        (
+            stm8_asm!(
+                "mov 0x5011, #0x04\n mov 0x5012, #0x04\n mov 0x50C6, #0x19\n\
+                 loop: bcpl 0x500F, #2\n jra loop"
+            ),
+            2,
+        ),
+        (
+            stm8_asm!(
+                "mov 0x5011, #0x04\n mov 0x5012, #0x04\n mov 0x50C6, #0x1F\n\
+                 loop: bcpl 0x500F, #2\n jra loop"
+            ),
+            128,
+        ),
+    ] {
+        let (period, fmaster) = toggles(hex);
+        assert_eq!(period, Time::from_ps(full.as_ps() * divider));
+        assert_eq!(fmaster, Time::from_us(8));
+    }
+}
+
+/// RM0016 rev 14 section 9.9.6: CLK_CKDIVR resets to 0x18, CPUDIV 0, so a
+/// reset gives the CPU fMASTER again.
+#[test]
+fn a_reset_puts_fcpu_back_to_fmaster() {
+    let hex = stm8_asm!("mov 0x50C6, #0x1F\n jra .");
+    let mut mcu = chip(hex);
+    run(&mut mcu, Time::from_ms(1));
+    let shared = mcu.chip.shared::<Shared>();
+    assert_eq!(shared.cpu_clock.divider_at(mcu.cycles()), 128);
+    mcu.reset(Reset::External).unwrap();
+    let shared = mcu.chip.shared::<Shared>();
+    assert_eq!(shared.cpu_clock.divider_at(mcu.cycles()), 1);
+}
+
 // ---- Halt mode ----
 
 /// Programs that switch to the HSE or the LSI, set FHWU and halt, with

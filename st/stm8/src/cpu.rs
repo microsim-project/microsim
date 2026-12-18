@@ -12,6 +12,11 @@
 //! Section 5 gives examples of them but not their rules, so the core does
 //! not count them.
 //!
+//! Those are cycles of fCPU, the CPU's clock, which is the chip's clock
+//! divided by CLK_CKDIVR's CPUDIV, RM0016 rev 14 section 9.4. The chip
+//! gives the core the divider with [`Cpu::set_divider`], and the core
+//! counts its time, [`Cpu::now`], in the chip's cycles.
+//!
 //! # Waiting for the bus mid-instruction
 //!
 //! A [`Bus`] can leave a data access to whoever runs the core, as for the
@@ -214,7 +219,7 @@ pub enum Access {
 /// What a step of the core came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// An instruction took this many cycles.
+    /// An instruction took this many cycles of the core's.
     Ran(u32),
     /// The instruction at `pc` has an illegal opcode: the opcode with its
     /// prefix, if any, in the byte above it. On hardware the MCU resets.
@@ -223,8 +228,8 @@ pub enum Step {
     /// The step waits for `access`, at `cycle`. [`Cpu::resume`] carries on
     /// with its result.
     Waiting { cycle: u64, access: Access },
-    /// The core took the interrupt of `irq`, in this many cycles, and is at
-    /// its vector.
+    /// The core took the interrupt of `irq`, in this many cycles of the
+    /// core's, and is at its vector.
     Entered { irq: u32, cycles: u32 },
     /// The core sleeps, and there is no interrupt to wake it.
     Asleep,
@@ -280,8 +285,10 @@ pub struct Cpu {
     /// The state as the instruction in progress started.
     start: State,
     config: Config,
-    /// Cycles since power-on. Reset keeps counting.
+    /// The chip's cycles since power-on. Reset keeps counting.
     now: u64,
+    /// The chip's cycles in a cycle of the core's: fCPU's divider.
+    divider: u64,
     /// The cycles of the instruction in progress, as far as it is known.
     pub(crate) cycles: u32,
     /// What each data access of the instruction in progress came to: the
@@ -321,6 +328,7 @@ impl Cpu {
             start: st,
             config,
             now: 0,
+            divider: 1,
             cycles: 0,
             journal: Vec::new(),
             access: 0,
@@ -335,7 +343,7 @@ impl Cpu {
     /// none and 0, which the chip has to give again as its registers are.
     pub fn reset(&mut self) {
         assert!(!self.waiting, "a reset in the middle of a step");
-        *self = Cpu { now: self.now, ..Cpu::new(self.config) };
+        *self = Cpu { now: self.now, divider: self.divider, ..Cpu::new(self.config) };
     }
 
     /// The registers. Undefined ones read as whatever they hold.
@@ -414,9 +422,22 @@ impl Cpu {
         if irq == 0 { TOP_LEVEL } else { self.requests.priority(irq) }
     }
 
-    /// Cycles since power-on.
+    /// The chip's cycles since power-on.
     pub fn now(&self) -> u64 {
         self.now
+    }
+
+    /// Run each cycle of the core in `divider` cycles of the chip, from the
+    /// next step on.
+    pub fn set_divider(&mut self, divider: u64) {
+        assert!(!self.waiting, "a change of fCPU in the middle of a step");
+        assert!(divider > 0, "fCPU's divider is at least 1");
+        self.divider = divider;
+    }
+
+    /// The chip's cycles in a cycle of the core's.
+    pub fn divider(&self) -> u64 {
+        self.divider
     }
 
     /// Let time pass to `cycle` while the core does nothing.
@@ -463,7 +484,7 @@ impl Cpu {
         let pc = self.st.pc;
         match self.execute(bus) {
             Ok(()) => {
-                self.now += u64::from(self.cycles);
+                self.now += u64::from(self.cycles) * self.divider;
                 Ok(match self.entering.take() {
                     Some(irq) => Step::Entered { irq, cycles: self.cycles },
                     None => Step::Ran(self.cycles),
@@ -478,7 +499,8 @@ impl Cpu {
                 };
                 self.st = self.start;
                 self.waiting = true;
-                Ok(Step::Waiting { cycle: self.now + u64::from(offset), access })
+                let cycle = self.now + u64::from(offset) * self.divider;
+                Ok(Step::Waiting { cycle, access })
             }
             Err(Stop::Illegal(opcode)) => {
                 self.st = self.start;

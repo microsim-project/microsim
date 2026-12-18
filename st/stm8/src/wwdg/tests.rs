@@ -170,6 +170,52 @@ fn the_timeout_follows_fcpu() {
     }
 }
 
+/// RM0016 rev 14 sections 9.4 and 15.9.1: fCPU clocks the WWDG, and the
+/// counter steps every 12288 of its cycles. CPUDIV = 1 halves fCPU (section
+/// 9.9.6), so the step after the write takes twice as long, less what the
+/// prescaler counted before it.
+#[test]
+fn the_counter_counts_fcpu_which_cpudiv_divides() {
+    let mut mcu = chip();
+    let written = write(&mut mcu, CLK_CKDIVR, 0x19);
+    let step = Time::from_ps(STEP.as_ps() * 2) - written;
+    run_to(&mut mcu, step - Time::from_us(2));
+    assert_eq!(read(&mut mcu, CR), 0x7F);
+    run_to(&mut mcu, step + Time::from_us(2));
+    assert_eq!(read(&mut mcu, CR), 0x7E);
+}
+
+/// RM0016 rev 14 section 15.4: "tWWDG = TCPU x 12288 x (T[5:0] + 1)": with
+/// CPUDIV = 7, fCPU is fMASTER/128 (section 9.9.6), 15.625 kHz at 2 MHz,
+/// and a step 786.432 ms.
+#[test]
+fn the_timeout_follows_cpudiv() {
+    let mut mcu = chip();
+    write(&mut mcu, CLK_CKDIVR, 0x1F);
+    run_to(&mut mcu, Time::from_ms(1));
+    let started = write(&mut mcu, CR, 0xC0);
+    run_to(&mut mcu, started + Time::from_ms(800));
+    assert_reset_after(&mut mcu, started, 1, Time::from_ps(STEP.as_ps() * 128));
+}
+
+/// The model works out when the watchdog runs out as it starts or is
+/// written, so a change of fCPU after that faults.
+#[test]
+fn changing_cpudiv_while_the_watchdog_runs_faults() {
+    let mut mcu = chip();
+    write(&mut mcu, CR, 0xFF);
+    assert_eq!(
+        mcu.write(CLK_CKDIVR, Size::Byte, 0x19),
+        Err(in_u1(named(
+            "CLK",
+            PeripheralFault::Unmodelled {
+                what: "changing CLK_CKDIVR.CPUDIV while the WWDG runs on fCPU"
+            }
+        )))
+    );
+    write(&mut mcu, CLK_CKDIVR, 0x18);
+}
+
 /// RM0016 rev 14 section 8.3.3: "The application software can trigger
 /// reset by clearing bit T6 in the WWDG_CR register", which section 15.3
 /// calls "an immediate reset". It sets WWDGF.

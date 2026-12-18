@@ -647,7 +647,7 @@ impl Processor {
         let after = self.cpu.registers();
         match step {
             Step::Ran(cycles) if after.pc == before.pc && after.sp == before.sp => {
-                Ok(CoreStep::Idle(cycles.into()))
+                Ok(CoreStep::Idle(u64::from(cycles) * self.cpu.divider()))
             }
             _ => self.step(step, mem),
         }
@@ -1049,6 +1049,8 @@ impl Core for Processor {
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
         self.take_inputs(lines, chip)?;
+        let divider = chip.shared::<Shared>().cpu_clock.divider_at(self.cpu.now());
+        self.cpu.set_divider(divider);
         let before = self.cpu.registers();
         self.from_ram = mem.is_ram(before.pc);
         let (busy, from_ram) = (self.busy(chip), self.from_ram);

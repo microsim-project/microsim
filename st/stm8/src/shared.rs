@@ -1,5 +1,6 @@
 //! What the peripherals of an STM8 chip share, which a reset puts back.
 
+use crate::clk::CpuClock;
 use crate::lsi::{Lsi, Oscillator};
 
 /// What one peripheral sets and others act on.
@@ -25,13 +26,18 @@ pub struct Shared {
     pub hse_on: bool,
     /// A port drives OSCIN or OSCOUT as an output: see [`crate::gpio`].
     pub oscillator_pins_driven: bool,
+    /// fCPU, which CLK_CKDIVR's CPUDIV divides: see [`crate::clk`].
+    pub cpu_clock: CpuClock,
+    /// The WWDG runs, which only a reset stops: see [`crate::wwdg`].
+    pub wwdg_running: bool,
 }
 
 impl Shared {
     /// As after reset, with the LSI `lsi`: SWIM has its pin, every gate is
-    /// open, the LSI and the HSE are off, no port drives a pin, and no AFR
-    /// bit is set and HSECNT is 0x00 until the FLASH loads them. RM0016 rev
-    /// 14, sections 1.3.3, 9.5, 9.9.1 and 9.9.2.
+    /// open, the LSI and the HSE are off, no port drives a pin, fCPU is
+    /// fMASTER, the WWDG is stopped, and no AFR bit is set and HSECNT is
+    /// 0x00 until the FLASH loads them. RM0016 rev 14, sections 1.3.3, 9.5,
+    /// 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
     pub fn new(lsi: Lsi) -> Shared {
         Shared {
             swim_disabled: false,
@@ -42,6 +48,8 @@ impl Shared {
             hsecnt: 0,
             hse_on: false,
             oscillator_pins_driven: false,
+            cpu_clock: CpuClock::new(),
+            wwdg_running: false,
         }
     }
 }

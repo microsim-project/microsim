@@ -12,7 +12,8 @@
 //! through its 7 bits. The prescaler counts from the cycle the chip leaves
 //! reset, and a write of WWDG_CR does not restart it, so a timeout "varies
 //! between a minimum and a maximum value due to the unknown status of the
-//! prescaler". fCPU is fMASTER, as the model faults on CLK_CKDIVR.CPUDIV.
+//! prescaler". The prescaler counts the edges of fCPU, which CLK_CKDIVR's
+//! CPUDIV divides fMASTER for (see [`crate::clk`]).
 //!
 //! Setting WDGA starts the watchdog, which only a reset stops. Then the chip
 //! is reset when the counter "rolls over from 0x40 to 0x3F (T6 becomes
@@ -34,7 +35,9 @@
 // watchdog is stopped; and whether a write that sets WDGA resets the chip
 // if the counter is above the window then.
 //!
-//! Not modelled, and a fault: a write that sets WDGA while the counter is
+//! Not modelled, and a fault: changing CPUDIV while the watchdog runs, as
+//! the model works out the cycle it runs out at as the watchdog starts or
+//! is written. A write that sets WDGA while the counter is
 //! above the window, WWDG_WR's reserved bit, accesses wider than a byte, and
 //! accesses while the chip is held in reset. Halt mode stops the counter,
 //! which the model cannot do: Halt mode while the watchdog runs faults, and
@@ -48,7 +51,9 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 use std::iter;
 
+use crate::clk::CpuClock;
 use crate::description::{ModelledRegister, OptionBit};
+use crate::shared::Shared;
 
 const CR: u32 = 0x00;
 const WR: u32 = 0x01;
@@ -110,7 +115,7 @@ async fn behaviour(cx: Cx<Regs>) {
     if let Some(bit) = cx.regs(|regs| regs.hardware) {
         let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
         if opt3.expect("the WWDG reads the option bytes") as u8 & bit.mask != 0 {
-            cx.regs(|regs| regs.active = true);
+            cx.access(Regs::start);
         }
     }
     loop {
@@ -136,22 +141,28 @@ impl Regs {
         })
     }
 
-    /// The prescaler's steps from `since` to `cycle`.
-    fn steps(since: u64, cycle: u64) -> u64 {
-        cycle.saturating_sub(since) / PRESCALER
+    /// Start the watchdog, which runs until a reset.
+    fn start(&mut self, cx: &mut BusCx) {
+        self.active = true;
+        cx.shared_mut::<Shared>().wwdg_running = true;
+    }
+
+    /// The prescaler's steps from `since` to `cycle`, of fCPU `cpu`.
+    fn steps(cpu: &CpuClock, since: u64, cycle: u64) -> u64 {
+        cpu.edges_before(cycle).saturating_sub(cpu.edges_before(since)) / PRESCALER
     }
 
     /// Where the counter was loaded: its value and the prescaler's steps by
     /// then.
-    fn origin(&self, since: u64) -> (u64, u8) {
+    fn origin(&self, cpu: &CpuClock, since: u64) -> (u64, u8) {
         let (cycle, count) = self.loaded.unwrap_or((since, START));
-        (Regs::steps(since, cycle), count)
+        (Regs::steps(cpu, since, cycle), count)
     }
 
     /// The counter at `cycle`, which wraps through its 7 bits.
-    fn count_at(&self, since: u64, cycle: u64) -> u8 {
-        let (from, count) = self.origin(since);
-        let steps = (Regs::steps(since, cycle) - from) % (u64::from(COUNTER) + 1);
+    fn count_at(&self, cpu: &CpuClock, since: u64, cycle: u64) -> u8 {
+        let (from, count) = self.origin(cpu, since);
+        let steps = (Regs::steps(cpu, since, cycle) - from) % (u64::from(COUNTER) + 1);
         count.wrapping_sub(steps as u8) & COUNTER
     }
 
@@ -162,12 +173,13 @@ impl Regs {
             return None;
         }
         let since = cx.running_since()?;
-        let (from, count) = self.origin(since);
+        let cpu = &cx.shared::<Shared>().cpu_clock;
+        let (from, count) = self.origin(cpu, since);
         if count & T6 == 0 {
             return self.loaded.map(|(cycle, _)| cycle);
         }
         let step = from + u64::from(count - (T6 - 1));
-        Some(since + step * PRESCALER)
+        Some(cpu.cycle_of(cpu.edges_before(since) + step * PRESCALER))
     }
 
     fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -175,7 +187,7 @@ impl Regs {
             return Err(AFTER_HALT);
         }
         let since = Regs::since(cx)?;
-        let count = self.count_at(since, cx.cycle);
+        let count = self.count_at(&cx.shared::<Shared>().cpu_clock, since, cx.cycle);
         if self.active && count > self.wr {
             cx.hold_in_reset(Reset::WindowWatchdog);
             return Ok(());
@@ -186,7 +198,9 @@ impl Regs {
             });
         }
         self.wdga |= value & WDGA != 0;
-        self.active |= self.wdga;
+        if self.wdga && !self.active {
+            self.start(cx);
+        }
         self.loaded = Some((cx.cycle, value & COUNTER));
         if self.active && value & T6 == 0 {
             cx.hold_in_reset(Reset::WindowWatchdog);
@@ -206,7 +220,8 @@ impl MemoryMapped for Regs {
             CR if self.halted => return Err(AFTER_HALT),
             CR => {
                 let wdga = if self.wdga { WDGA } else { 0 };
-                wdga | self.count_at(Regs::since(cx)?, cx.cycle)
+                let since = Regs::since(cx)?;
+                wdga | self.count_at(&cx.shared::<Shared>().cpu_clock, since, cx.cycle)
             }
             WR => self.wr,
             _ => return Err(PeripheralFault::BadDataAddress { addr }),

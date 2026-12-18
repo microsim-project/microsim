@@ -7,6 +7,20 @@
 //! clock is fMASTER: a write to HSIDIV changes its frequency from the cycle
 //! of the write, if the HSI is the master clock.
 //!
+//! # fCPU
+//!
+//! fCPU, fMASTER divided by CLK_CKDIVR's CPUDIV, "is the clock for both
+//! the CPU and the window watchdog" (section 9.4), and the other
+//! peripherals keep fMASTER (section 10.1.1). It is [`CpuClock`], in what
+//! the peripherals share: the core takes its divider before each
+//! instruction (see [`crate::cpu`]), and the WWDG counts its edges (see
+//! [`crate::wwdg`]). A new CPUDIV holds from the end of the instruction
+//! that writes it.
+//!
+//! TODO: measure on hardware where fCPU's edges fall after a change of
+//! CPUDIV. The model starts them at the end of the instruction that
+//! writes it.
+//!
 //! # The HSI and the LSI
 //!
 //! HSIEN in CLK_ICKR starts the HSI, and so does a switch to it. HSIRDY is
@@ -75,8 +89,8 @@
 //! peripherals share (section 9.5, see [`crate::gate`]). Closing the gate of
 //! a peripheral that is running faults, as the model would go on running.
 //!
-//! What is not modelled faults: a CPU clock slower than fMASTER, a master
-//! clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
+//! What is not modelled faults: changing CPUDIV while the WWDG runs, a
+//! master clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
 //! rev 13 table 13), which the FLASH refuses, Halt and Active-halt mode
 //! during a switch or with FHWU clear and the HSE or the LSI the master
 //! clock, the HSE on a board without a crystal, switching it off during a
@@ -256,6 +270,75 @@ pub fn stabilisation_halves(hsecnt: u8) -> Option<u64> {
         0xD2 => Some(2 * 8),
         0xE1 => Some(1),
         _ => None,
+    }
+}
+
+/// fCPU, the clock of the CPU and the WWDG: fMASTER divided by CPUDIV
+/// (section 9.4), as the cycles of the chip's clock that its edges fall on.
+///
+/// Each divider holds from a cycle on, and fCPU's edges fall on that cycle
+/// and every `divider` cycles after it. The edges of a divider that no
+/// longer holds keep their cycles.
+#[derive(Clone, Debug)]
+pub struct CpuClock {
+    /// Never empty. Later segments start at later cycles.
+    segments: Vec<CpuSegment>,
+}
+
+/// A stretch of fCPU at one divider.
+#[derive(Clone, Copy, Debug)]
+struct CpuSegment {
+    /// The cycle the divider holds from, and fCPU's edges before it.
+    cycle: u64,
+    edges: u64,
+    divider: u64,
+}
+
+impl CpuClock {
+    /// fCPU as after reset, fMASTER itself: CPUDIV is 0 (section 9.9.6).
+    pub fn new() -> CpuClock {
+        CpuClock { segments: vec![CpuSegment { cycle: 0, edges: 0, divider: 1 }] }
+    }
+
+    /// The segment that holds at `cycle`.
+    fn at(&self, cycle: u64) -> CpuSegment {
+        let segment = self.segments.iter().rev().find(|segment| segment.cycle <= cycle);
+        *segment.expect("the first segment starts at cycle 0")
+    }
+
+    /// The cycles of the chip's clock that an fCPU cycle at `cycle` takes.
+    pub fn divider_at(&self, cycle: u64) -> u64 {
+        self.at(cycle).divider
+    }
+
+    /// The edges of fCPU before cycle `cycle` of the chip's clock.
+    pub fn edges_before(&self, cycle: u64) -> u64 {
+        let segment = self.at(cycle);
+        segment.edges + (cycle - segment.cycle).div_ceil(segment.divider)
+    }
+
+    /// The cycle of the chip's clock that fCPU's edge `edge` falls on.
+    pub fn cycle_of(&self, edge: u64) -> u64 {
+        let segment = self.segments.iter().rev().find(|segment| segment.edges <= edge);
+        let segment = segment.expect("the first segment starts at edge 0");
+        segment.cycle + (edge - segment.edges) * segment.divider
+    }
+
+    /// Divide fMASTER by `divider` from `cycle` on.
+    pub fn set_divider(&mut self, cycle: u64, divider: u64) {
+        let last = self.segments[self.segments.len() - 1];
+        assert!(cycle >= last.cycle, "fCPU's past cannot be changed");
+        let edges = self.edges_before(cycle);
+        if cycle == last.cycle {
+            self.segments.pop();
+        }
+        self.segments.push(CpuSegment { cycle, edges, divider });
+    }
+}
+
+impl Default for CpuClock {
+    fn default() -> CpuClock {
+        CpuClock::new()
     }
 }
 
@@ -570,6 +653,32 @@ impl Regs {
         })
     }
 
+    /// CLK_CKDIVR: HSIDIV divides the HSI, and CPUDIV fMASTER for fCPU
+    /// (section 9.9.6).
+    ///
+    /// The core writes in the last fCPU cycle of an instruction, so the new
+    /// CPUDIV holds from the cycle after it, for the instructions after.
+    fn write_ckdivr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let divider = 1 << (value & CPUDIV);
+        let shared = cx.shared::<Shared>();
+        let old = shared.cpu_clock.divider_at(cx.cycle);
+        if divider != old {
+            if shared.wwdg_running {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "changing CLK_CKDIVR.CPUDIV while the WWDG runs on fCPU",
+                });
+            }
+            let from = cx.cycle + old;
+            cx.shared_mut::<Shared>().cpu_clock.set_divider(from, divider);
+        }
+        self.ckdivr = value;
+        let hz = self.hz(self.master, cx.shared::<Shared>());
+        if self.master == Source::Hsi && hz != cx.clock.hz() {
+            cx.set_frequency(cx.cycle, hz);
+        }
+        Ok(())
+    }
+
     /// Start a switch to the source `value` selects, unless one is under
     /// way, as CLK_SWR is then write-protected (section 9.9.4).
     fn write_swr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -709,16 +818,7 @@ impl Regs {
             }
             CKDIVR => {
                 reserved(HSIDIV | CPUDIV)?;
-                if value & CPUDIV != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)",
-                    });
-                }
-                self.ckdivr = value;
-                let hz = self.hz(self.master, cx.shared::<Shared>());
-                if self.master == Source::Hsi && hz != cx.clock.hz() {
-                    cx.set_frequency(cx.cycle, hz);
-                }
+                self.write_ckdivr(value, cx)?;
             }
             PCKENR1 => set_gates(cx, 0, value)?,
             PCKENR2 => set_gates(cx, 1, value)?,
