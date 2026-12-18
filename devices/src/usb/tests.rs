@@ -13,6 +13,8 @@ use microsim_logic::usb::{Event, Pins, Role, Transceiver};
 
 use super::{Exchange, Host, MAX_PACKET, bit_span};
 
+mod suspend;
+
 /// When the test starts the host, with the bus long settled as idle.
 pub(super) const START: Time = Time::from_us(1);
 

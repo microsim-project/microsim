@@ -336,7 +336,8 @@ impl Transceiver {
     }
 
     /// Drive SE0 for `span`, as a host resets the device on the bus
-    /// (section 7.1.7.5). Returns at its end, with the bus let go.
+    /// (section 7.1.7.5). Returns at its end, with the bus let go and no
+    /// longer suspended.
     pub async fn send_reset(&mut self, span: Time) {
         self.dp_out.set(false);
         self.dm_out.set(false);
@@ -344,6 +345,7 @@ impl Transceiver {
         self.dp_out.release();
         self.dm_out.release();
         self.last_end = None;
+        self.suspended = false;
     }
 
     /// Drive resume signalling, K, for `span`, to end a suspend (section

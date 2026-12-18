@@ -24,13 +24,22 @@
 //! host runs control, bulk and interrupt transfers, the standard requests
 //! of section 9.4, whose descriptors [`descriptor`] reads, and
 //! enumeration. Attach and detach are not modelled: a disconnect faults.
+//!
+//! A test can suspend the bus, which stops the frames, and resume it
+//! (section 7.1.7.7). While the bus is suspended, the host takes over a
+//! device's remote wakeup as soon as it hears it, well within the 1 ms
+//! that TURSM allows, and resumes the bus. After a resume, frames start
+//! again within 1 ms, with their numbers going on from where they stopped,
+//! which the specification leaves to the host. Transactions wait for the
+//! 10 ms of resume recovery, TRSMRCY.
 
 use std::collections::VecDeque;
+use std::pin::Pin;
 
-use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time, first};
 use microsim_logic::usb::packet::{Packet, PacketError};
 use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
-use microsim_logic::usb::{BIT_RATE, Pins};
+use microsim_logic::usb::{BIT_RATE, Event, Pins};
 
 mod control;
 pub mod descriptor;
@@ -55,6 +64,10 @@ const FRAME_NUMBERS: u16 = 0x800;
 /// TRSTRCY, the time after a reset in which the host leaves the function
 /// to recover (section 7.1.7.5).
 const RESET_RECOVERY: Time = Time::from_ms(10);
+
+/// TRSMRCY, the time after a resume in which the host leaves the function
+/// to recover (section 7.1.7.7).
+const RESUME_RECOVERY: Time = Time::from_ms(10);
 
 /// The bit times of a frame.
 const FRAME_BITS: u64 = BIT_RATE / 1000;
@@ -95,8 +108,11 @@ struct Shared {
     /// Answers that their requests have yet to take, each with the number
     /// of its request.
     answers: Vec<(u64, Answer)>,
-    /// When the next frame starts, once the first reset has started frames.
+    /// When the next frame starts, while there are frames: from the first
+    /// reset, and not while the bus is suspended.
     next_frame: Option<Time>,
+    /// Whether the bus is suspended.
+    suspended: bool,
 }
 
 /// A step of an exchange of raw packets, which [`Host::exchange`] makes.
@@ -121,28 +137,43 @@ impl Exchange {
 
 enum Request {
     Reset,
+    Suspend,
+    Resume,
     Setup(Endpoint, [u8; 8]),
     Out(Endpoint, Vec<u8>),
     In(Endpoint),
     Exchange(Vec<Exchange>),
 }
 
+/// What a request is, as the host's task tells requests apart.
+#[derive(Clone, Copy)]
+enum Kind {
+    Reset,
+    Suspend,
+    Resume,
+    /// A transaction, or an exchange, that takes at most this many bit
+    /// times on the bus.
+    Transaction(u64),
+}
+
 impl Request {
-    /// The most bit times that the request takes on the bus, if it is a
-    /// transaction.
-    fn transaction_bits(&self) -> Option<u64> {
+    fn kind(&self) -> Kind {
         match self {
-            Request::Reset => None,
-            Request::Setup(_, request) => Some(transaction_bits(request.len())),
-            Request::Out(_, data) => Some(transaction_bits(data.len())),
-            Request::In(endpoint) => Some(transaction_bits(endpoint.max_packet)),
-            Request::Exchange(steps) => Some(steps.iter().map(Exchange::bits).sum()),
+            Request::Reset => Kind::Reset,
+            Request::Suspend => Kind::Suspend,
+            Request::Resume => Kind::Resume,
+            Request::Setup(_, request) => Kind::Transaction(transaction_bits(request.len())),
+            Request::Out(_, data) => Kind::Transaction(transaction_bits(data.len())),
+            Request::In(endpoint) => Kind::Transaction(transaction_bits(endpoint.max_packet)),
+            Request::Exchange(steps) => Kind::Transaction(steps.iter().map(Exchange::bits).sum()),
         }
     }
 }
 
 enum Answer {
     Reset,
+    Suspended,
+    Resumed,
     Sent(Endpoint, Result<(), Failure>),
     Received(Endpoint, Result<Vec<u8>, Failure>),
     Exchanged(Vec<Option<Result<Packet, PacketError>>>),
@@ -170,6 +201,39 @@ impl Host {
         let Answer::Reset = self.ask(Request::Reset).await else {
             unreachable!("a reset is answered as one");
         };
+    }
+
+    /// Suspend the bus: stop sending start-of-frame packets, so that the
+    /// function on it suspends once the bus has been idle for 3 ms
+    /// (sections 7.1.7.6 and 7.1.7.6.1). Returns once the host has stopped,
+    /// after the requests asked for before.
+    ///
+    /// Panics before the first reset, or if the bus is suspended.
+    pub async fn suspend(&mut self) {
+        let Answer::Suspended = self.ask(Request::Suspend).await else {
+            unreachable!("a suspend is answered as suspended");
+        };
+    }
+
+    /// Resume the suspended bus: drive K for 20 ms and end it with a
+    /// low-speed EOP (section 7.1.7.7). Returns at the end of the EOP.
+    /// Frames start again 1 ms later, and transactions wait for the 10 ms
+    /// of resume recovery.
+    ///
+    /// Panics if the bus is not suspended, as when a device has woken it.
+    pub async fn resume(&mut self) {
+        let Answer::Resumed = self.ask(Request::Resume).await else {
+            unreachable!("a resume is answered as resumed");
+        };
+    }
+
+    /// Wait until the bus is no longer suspended: until the end of the
+    /// host's resume signalling, whether a test or a device's remote
+    /// wakeup started it. Returns at once if the bus is not suspended.
+    pub async fn resumed(&mut self) {
+        while self.shared.get(|shared| shared.suspended) {
+            self.answered.wait().await;
+        }
     }
 
     /// Send a SETUP transaction with `request` to `endpoint`, as
@@ -238,10 +302,12 @@ impl Host {
     /// the next one itself: until the host sends that frame's
     /// start-of-frame packet. A transaction asked for then follows it.
     ///
-    /// Panics before the first reset, which starts frames.
+    /// Panics if there are no frames: before the first reset, or while the
+    /// bus is suspended.
     async fn frame(&mut self, frames: u64) {
         let next = self.shared.get(|shared| shared.next_frame);
-        let next = next.expect("a USB host has frames once it has reset the bus");
+        let next =
+            next.expect("a USB host has frames once it has reset the bus, until it suspends it");
         self.cx.until(next + FRAME * frames).await;
     }
 
@@ -285,11 +351,13 @@ async fn run(
 ) {
     // Frames start with the first reset, which enables the port.
     let mut frame: Option<Frame> = None;
-    // When the function has recovered from the last reset.
+    let mut suspended = false;
+    // When the function has recovered from the last reset or resume.
     let mut recovered = Time::ZERO;
     loop {
         let now = cx.now();
-        if let Some(frame) = &mut frame
+        if !suspended
+            && let Some(frame) = &mut frame
             && now >= frame.start
         {
             bus.sof(frame.number).await;
@@ -299,26 +367,52 @@ async fn run(
             shared.with(|shared| shared.next_frame = Some(next));
             continue;
         }
-        let next = shared
-            .get(|shared| shared.queue.front().map(|(_, request)| request.transaction_bits()));
+        let next = shared.get(|shared| shared.queue.front().map(|(_, request)| request.kind()));
         match (next, &frame) {
+            (None, _) if suspended => {
+                if remote_wakeup(&mut bus, requested).await {
+                    recovered = resume(&cx, &mut bus, &mut frame, &mut shared).await;
+                    suspended = false;
+                    answered.raise();
+                }
+            }
             (None, None) => requested.wait().await,
             (None, Some(frame)) => {
                 cx.within(frame.start - now, requested.wait()).await;
             }
-            (Some(None), _) => {
+            (Some(Kind::Reset), _) => {
                 let (id, _) = pop(&mut shared);
-                bus.reset().await;
-                let next = cx.now() + FRAME;
-                frame = Some(Frame { start: next, number: 0 });
-                shared.with(|shared| shared.next_frame = Some(next));
-                recovered = cx.now() + RESET_RECOVERY;
+                let (started, recovery) = reset(&cx, &mut bus, &mut shared).await;
+                (frame, recovered, suspended) = (Some(started), recovery, false);
                 answer(&mut shared, answered, id, Answer::Reset);
             }
-            (Some(Some(_)), None) => {
+            (Some(Kind::Suspend), _) => {
+                assert!(
+                    frame.is_some() && !suspended,
+                    "a USB host suspends only a bus that it has reset and not suspended"
+                );
+                let (id, _) = pop(&mut shared);
+                suspended = true;
+                shared.with(|shared| {
+                    shared.next_frame = None;
+                    shared.suspended = true;
+                });
+                answer(&mut shared, answered, id, Answer::Suspended);
+            }
+            (Some(Kind::Resume), _) => {
+                assert!(suspended, "a USB host resumes only a suspended bus");
+                let (id, _) = pop(&mut shared);
+                recovered = resume(&cx, &mut bus, &mut frame, &mut shared).await;
+                suspended = false;
+                answer(&mut shared, answered, id, Answer::Resumed);
+            }
+            (Some(Kind::Transaction(_)), _) if suspended => {
+                panic!("a USB host sends no transaction while the bus is suspended")
+            }
+            (Some(Kind::Transaction(_)), None) => {
                 panic!("a USB host sends no transaction until it resets the bus")
             }
-            (Some(Some(bits)), Some(frame)) => {
+            (Some(Kind::Transaction(bits)), Some(frame)) => {
                 let latest = frame.start - bit_span(END_OF_FRAME + bits);
                 if now < recovered {
                     cx.until(recovered.min(frame.start)).await;
@@ -332,6 +426,52 @@ async fn run(
             }
         }
     }
+}
+
+/// Wait on the suspended bus for a request or for a device's remote
+/// wakeup, and return whether it was a wakeup.
+async fn remote_wakeup(bus: &mut transaction::Host, requested: Signal) -> bool {
+    type Waiting<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    let request: Waiting = Box::pin(async move {
+        requested.wait().await;
+        false
+    });
+    let wakeup: Waiting = Box::pin(async { bus.transceiver().next_event().await == Event::Resume });
+    first([request, wakeup]).await.1
+}
+
+/// Reset the bus, and start frames 1 ms after, from frame 0. Returns the
+/// first frame and when the function has recovered.
+async fn reset(
+    cx: &TaskCx,
+    bus: &mut transaction::Host,
+    shared: &mut State<Shared>,
+) -> (Frame, Time) {
+    bus.reset().await;
+    let next = cx.now() + FRAME;
+    shared.with(|shared| {
+        shared.next_frame = Some(next);
+        shared.suspended = false;
+    });
+    (Frame { start: next, number: 0 }, cx.now() + RESET_RECOVERY)
+}
+
+/// Resume the suspended bus, and start frames again 1 ms after. Returns
+/// when the function has recovered.
+async fn resume(
+    cx: &TaskCx,
+    bus: &mut transaction::Host,
+    frame: &mut Option<Frame>,
+    shared: &mut State<Shared>,
+) -> Time {
+    bus.resume().await;
+    let next = cx.now() + FRAME;
+    frame.as_mut().expect("a suspended bus has been reset").start = next;
+    shared.with(|shared| {
+        shared.next_frame = Some(next);
+        shared.suspended = false;
+    });
+    cx.now() + RESUME_RECOVERY
 }
 
 /// Take the oldest request off the queue.
@@ -348,7 +488,9 @@ fn answer(shared: &mut State<Shared>, answered: Signal, id: u64, answer: Answer)
 /// Run a transaction on the bus.
 async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
     match request {
-        Request::Reset => unreachable!("a reset is no transaction"),
+        Request::Reset | Request::Suspend | Request::Resume => {
+            unreachable!("only transactions are transacted")
+        }
         Request::Setup(mut endpoint, request) => {
             let result = bus.setup(&mut endpoint, request).await;
             Answer::Sent(endpoint, result)

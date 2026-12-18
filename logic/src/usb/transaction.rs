@@ -41,6 +41,10 @@ const FALSE_EOP: u64 = 16;
 /// ports for (section 7.1.7.5, table 7-13).
 const ROOT_RESET: Time = Time::from_ms(50);
 
+/// TDRSMDN, the least time that a host drives resume signalling for
+/// (section 7.1.7.7, table 7-13).
+const ROOT_RESUME: Time = Time::from_ms(20);
+
 /// The most data that a packet carries outside isochronous transfers at
 /// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
 pub const MAX_PACKET: usize = 64;
@@ -123,6 +127,19 @@ impl Host {
         }
         self.transceiver.send_reset(ROOT_RESET).await;
         self.quiet_until = self.cx.now() + bit_span(INTER_PACKET);
+    }
+
+    /// Resume the suspended bus: drive K for 20 ms (TDRSMDN) and end it
+    /// with a low-speed EOP (section 7.1.7.7). Returns at the end of the
+    /// EOP. A host does so too once a device has started remote wakeup,
+    /// taking it over.
+    ///
+    /// The start-of-frame packets that must follow within 3 ms, and the
+    /// 10 ms of recovery that the host then gives the function (TRSMRCY),
+    /// are the caller's.
+    pub async fn resume(&mut self) {
+        self.quiet().await;
+        self.transceiver.send_resume(ROOT_RESUME).await;
     }
 
     /// Send a start-of-frame packet.
