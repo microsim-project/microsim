@@ -1,11 +1,12 @@
 [package]
 name = "microsim-rp"
-description = "Raspberry Pi microcontrollers for Microsim"
+description = "Raspberry Pi microcontrollers for Microsim: the RP2040"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 microsim-arm.workspace = true

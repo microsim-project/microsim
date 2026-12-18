@@ -1,11 +1,12 @@
 [package]
 name = "microsim-stm32"
-description = "STM32 microcontrollers for Microsim"
+description = "STM32 microcontrollers for Microsim: the STM32C031"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 microsim-chipdesc.workspace = true

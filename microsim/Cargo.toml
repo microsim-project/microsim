@@ -4,8 +4,9 @@ description = "Microsim, a simulator that runs unmodified microcontroller firmwa
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["devices", "logic", "parts", "board"]

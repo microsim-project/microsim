@@ -4,8 +4,9 @@ description = "ARM Cortex-M0+ (ARMv6-M) CPU core for Microsim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 microsim-core.workspace = true

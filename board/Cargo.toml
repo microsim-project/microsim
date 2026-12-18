@@ -1,11 +1,12 @@
 [package]
 name = "microsim-board"
-description = "Boards built from their netlists, with parts from a catalogue"
+description = "Boards for Microsim, built from their netlists with parts from a catalogue"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 microsim-core.workspace = true
