@@ -57,6 +57,7 @@ microsim-board = { path = "board" }
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
 ] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
