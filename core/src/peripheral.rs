@@ -16,7 +16,7 @@ use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Clock, Effect, Time};
+use crate::sim::{Clock, ClockChange, Effect, Time};
 
 pub mod task;
 
@@ -37,7 +37,7 @@ pub struct BusCx<'a> {
     /// See [`BusCx::wake`].
     wake: bool,
     waits: Vec<WaitRequest>,
-    frequency: Option<(u64, u64)>,
+    frequency: Option<ClockChange>,
     halt: u64,
     deferred: bool,
     answer: Option<Result<u32, PeripheralFault>>,
@@ -237,12 +237,20 @@ impl<'a> BusCx<'a> {
     /// switches the clock once an oscillator is ready, from that cycle on.
     /// The last request wins.
     pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
-        self.frequency = Some((from_edge, hz));
+        self.frequency = Some(ClockChange { from_edge, hz, phase: None });
     }
 
-    /// The edge from which, and the frequency to which, a register write
-    /// asked the chip's clock to change.
-    pub fn take_frequency(&mut self) -> Option<(u64, u64)> {
+    /// Switch the chip's clock to a running oscillator of `hz` whose edges
+    /// fall at `phase` and whole periods from it, as a glitch-free switch
+    /// does: edge `from_edge` moves to the first of them at or after its
+    /// time, and those after it follow. Asked for as [`Self::set_frequency`]
+    /// is.
+    pub fn switch_clock(&mut self, from_edge: u64, hz: u64, phase: Time) {
+        self.frequency = Some(ClockChange { from_edge, hz, phase: Some(phase) });
+    }
+
+    /// The change of the chip's clock that was asked for.
+    pub fn take_frequency(&mut self) -> Option<ClockChange> {
         self.frequency.take()
     }
 

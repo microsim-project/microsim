@@ -185,10 +185,10 @@ impl Chip {
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
         let (mut frequency, mut changes) = (frequency, 0);
-        while let Some((from_edge, hz)) = frequency.take() {
+        while let Some(change) = frequency.take() {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clock at cycle {cycle}");
-            self.clock.set_frequency(from_edge, hz);
+            self.clock.change(change);
             // The peripherals were polled with the clock as it was. Poll
             // those that wait for it to change, so that one that counts
             // another clock sees at which cycles that clock's edges now fall.

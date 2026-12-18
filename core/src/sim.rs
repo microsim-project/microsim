@@ -68,7 +68,7 @@ pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
 pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
-pub use time::{Clock, ParseTimeError, Time};
+pub use time::{Clock, ClockChange, ParseTimeError, Time};
 
 use self::net::{Contention, Drive, DriverId, NetId, Nets};
 use self::task::{Request, Scope, WaitId};

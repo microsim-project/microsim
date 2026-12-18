@@ -740,7 +740,7 @@ mod tests {
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             let result = self.rcc.write(self.rcc.base + offset, size, value, &mut cx);
-            self.switched = cx.take_frequency().map(|(_, hz)| hz);
+            self.switched = cx.take_frequency().map(|change| change.hz);
             result
         }
 

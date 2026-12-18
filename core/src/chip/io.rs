@@ -12,6 +12,7 @@ use crate::peripheral::{
     AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitFor,
     WaitRequest,
 };
+use crate::sim::ClockChange;
 use crate::sim::net::NetId;
 
 /// One access by the core, or a debugger, to a peripheral's registers.
@@ -58,7 +59,7 @@ pub struct Io {
     /// A fault a peripheral stopped the machine with from a poll.
     fault: Option<ComponentFault>,
     /// The change of the clock a peripheral asked for as it was polled.
-    frequency: Option<(u64, u64)>,
+    frequency: Option<ClockChange>,
     /// A peripheral's answer to a deferred access, from its poll, with
     /// its fault named.
     answer: Option<Result<u32, ComponentFault>>,
@@ -400,9 +401,10 @@ impl Io {
         }
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
-        if let Some((from_edge, hz)) = cx.take_frequency() {
-            assert!(from_edge >= cx.cycle, "a peripheral changes the clock from an edge gone by");
-            self.frequency = Some((from_edge, hz));
+        if let Some(change) = cx.take_frequency() {
+            let gone_by = change.from_edge < cx.cycle;
+            assert!(!gone_by, "a peripheral changes the clock from an edge gone by");
+            self.frequency = Some(change);
         }
         if answered {
             let left = cx.set_bus_answers(Vec::new());
@@ -723,7 +725,7 @@ impl Io {
 /// What doing something to the peripherals came to. See [`Io::perform`].
 pub(super) struct Performed<R> {
     pub(super) result: R,
-    pub(super) frequency: Option<(u64, u64)>,
+    pub(super) frequency: Option<ClockChange>,
     pub(super) halt: u64,
     pub(super) deferred: bool,
     pub(super) answer: Option<Result<u32, ComponentFault>>,

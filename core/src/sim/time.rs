@@ -229,6 +229,19 @@ pub struct Clock {
     segments: Vec<Segment>,
 }
 
+/// A change of a clock's frequency, from an edge on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockChange {
+    pub from_edge: u64,
+    pub hz: u64,
+    /// The phase of the clock switched to, if it has its own: its edges
+    /// fall at this time and whole periods from it, and edge `from_edge` at
+    /// the first of them at or after the time it had, as a glitch-free
+    /// switch to a running oscillator stretches the last cycle of the old
+    /// clock. Without one, edge `from_edge` keeps its time.
+    pub phase: Option<Time>,
+}
+
 /// A stretch of edges at one frequency.
 #[derive(Clone, Copy, Debug)]
 struct Segment {
@@ -236,15 +249,34 @@ struct Segment {
     /// The edge and time at which this frequency took effect.
     base_edge: u64,
     base_time: Time,
+    /// The time from which the segment's periods count, and the periods
+    /// from it to the base edge: edge `base_edge + n` falls at `phase`
+    /// plus `periods + n` periods.
+    phase: Time,
+    periods: u64,
 }
 
 impl Segment {
+    /// A segment from `edge` at `time`, whose periods count from there.
+    fn new(hz: u64, edge: u64, time: Time) -> Segment {
+        Segment { hz, base_edge: edge, base_time: time, phase: time, periods: 0 }
+    }
+
     fn time_of_edge(&self, edge: u64) -> Time {
-        let since = u128::from(edge - self.base_edge);
-        let ps = u64::try_from(since * PS_PER_SECOND / u128::from(self.hz)).ok();
-        Time(
-            ps.and_then(|ps| self.base_time.0.checked_add(ps)).expect("simulation time overflowed"),
-        )
+        Segment::time_of_period(self.phase, self.hz, self.periods + (edge - self.base_edge))
+    }
+
+    /// The time of period `periods` of a clock of `hz` from `phase`.
+    fn time_of_period(phase: Time, hz: u64, periods: u64) -> Time {
+        let ps = u64::try_from(u128::from(periods) * PS_PER_SECOND / u128::from(hz)).ok();
+        Time(ps.and_then(|ps| phase.0.checked_add(ps)).expect("simulation time overflowed"))
+    }
+
+    /// The first period at or after `time`, of a clock of `hz` from
+    /// `phase`, which `time` is not before.
+    fn period_at_or_after(phase: Time, hz: u64, time: Time) -> u64 {
+        let ps = u128::from(time.0 - phase.0);
+        u64::try_from((ps * u128::from(hz)).div_ceil(PS_PER_SECOND)).unwrap_or(u64::MAX)
     }
 }
 
@@ -258,7 +290,7 @@ impl Clock {
     /// a simulation that has already run.
     pub fn starting(hz: u64, time: Time) -> Clock {
         Self::check(hz);
-        Clock { segments: vec![Segment { hz, base_edge: 0, base_time: time }] }
+        Clock { segments: vec![Segment::new(hz, 0, time)] }
     }
 
     fn check(hz: u64) {
@@ -287,18 +319,33 @@ impl Clock {
     pub fn edge_at_or_after(&self, time: Time) -> u64 {
         let segment = self.segments.iter().rev().find(|segment| segment.base_time <= time);
         let Some(segment) = segment else { return 0 };
-        let ps = u128::from(time.0 - segment.base_time.0);
-        let edges = (ps * u128::from(segment.hz)).div_ceil(PS_PER_SECOND);
-        segment.base_edge.saturating_add(u64::try_from(edges).unwrap_or(u64::MAX))
+        let period = Segment::period_at_or_after(segment.phase, segment.hz, time);
+        segment.base_edge.saturating_add(period - segment.periods)
     }
 
     /// Change the frequency from the given edge onwards. Edges before it
     /// keep their times.
     pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
+        self.change(ClockChange { from_edge, hz, phase: None });
+    }
+
+    /// Change the frequency as `change` says. Edges before its edge keep
+    /// their times.
+    pub fn change(&mut self, change: ClockChange) {
+        let ClockChange { from_edge, hz, phase } = change;
         Self::check(hz);
         let last = self.segments[self.segments.len() - 1];
         assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
-        let segment = Segment { hz, base_edge: from_edge, base_time: last.time_of_edge(from_edge) };
+        let time = last.time_of_edge(from_edge);
+        let segment = match phase {
+            None => Segment::new(hz, from_edge, time),
+            Some(phase) => {
+                let periods =
+                    if time < phase { 0 } else { Segment::period_at_or_after(phase, hz, time) };
+                let base_time = Segment::time_of_period(phase, hz, periods);
+                Segment { hz, base_edge: from_edge, base_time, phase, periods }
+            }
+        };
         if from_edge == last.base_edge {
             self.segments.pop();
         }
@@ -460,6 +507,34 @@ mod tests {
         clock.set_frequency(1010, 4_000_000);
         assert_eq!(clock.changes(), 2);
         assert_eq!(clock.time_of_edge(1011), Time::from_ps(72_750_000));
+    }
+
+    /// A switch to a clock with a phase of its own stretches the last
+    /// cycle of the old clock to the first edge of the new one, and the
+    /// edges after it fall where that clock's do, here those of 120 kHz
+    /// from 3 µs, whose period is no whole number of picoseconds.
+    #[test]
+    fn a_change_with_a_phase_falls_on_the_edges_of_that_clock() {
+        let mut clock = Clock::new(2_000_000);
+        let phase = Time::from_us(3);
+        let edge_of = |k: u64| Segment::time_of_period(phase, 120_000, k);
+        clock.change(ClockChange { from_edge: 100, hz: 120_000, phase: Some(phase) });
+        // Edge 100 was at 50 µs, and the next edge of 120 kHz is its 6th,
+        // at 53 µs.
+        assert_eq!(clock.time_of_edge(99), Time::from_us(49) + Time::from_ns(500));
+        assert_eq!(clock.time_of_edge(100), edge_of(6));
+        assert_eq!(clock.time_of_edge(100), Time::from_us(53));
+        for n in [1, 2, 7, 1000, 123_457] {
+            let time = clock.time_of_edge(100 + n);
+            assert_eq!(time, edge_of(6 + n));
+            assert_eq!(clock.edge_at_or_after(time), 100 + n);
+            assert_eq!(clock.edge_at_or_after(time + Time::from_ps(1)), 101 + n);
+        }
+        assert_eq!(clock.edge_at_or_after(Time::from_us(50)), 100);
+        // A phase still to come puts the edge at it.
+        let mut clock = Clock::new(2_000_000);
+        clock.change(ClockChange { from_edge: 4, hz: 120_000, phase: Some(Time::from_us(5)) });
+        assert_eq!(clock.time_of_edge(4), Time::from_us(5));
     }
 
     // These panic in release builds too, where plain u64 arithmetic would
