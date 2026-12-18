@@ -187,17 +187,26 @@ pub enum Direction {
     /// peripheral drives its signal, and reads the pin back through a
     /// signal of its own, named by [`input_signal`].
     Both,
-    /// From something on the chip without a model, such as the IRTIM's
-    /// IR_OUT, to the pin: the port drives the pin to a level nobody knows.
+    /// From something on the chip without a model, such as the core's
+    /// EVENTOUT, to the pin: the port drives the pin to a level nobody knows.
     Unmodelled,
 }
 
+/// The signals of no peripheral with registers that drive a pin, each with
+/// the kind of peripheral whose model drives it.
+///
+/// The IRTIM's IR_OUT is SYSCFG's, which holds its settings (see
+/// [`syscfg`]).
+const MODELLED_OUTPUTS: &[(&str, &str)] = &[("IR_OUT", "syscfg")];
+
 /// The signals of no peripheral with registers that drive a pin, but have
-/// no model: the core's EVENTOUT, the IRTIM's IR_OUT and the LSE's
-/// OSC32_EN. A pin that selects one is driven to an unknown level, so that
-/// what reads it learns as much, rather than a fault: firmware that sets
-/// MODER before AFRL/AFRH selects such a function on its way to another,
-/// as AF0 is IR_OUT on PB9, OSC32_EN on PC15 and EVENTOUT on PD0.
+/// no model: the core's EVENTOUT and the LSE's OSC32_EN, and the IRTIM's
+/// IR_OUT on a chip without the model that drives it.
+///
+/// A pin that selects one is driven to an unknown level, so that what
+/// reads it learns as much, rather than a fault: firmware that sets MODER
+/// before AFRL/AFRH selects such a function on its way to another, as AF0
+/// is OSC32_EN on PC15 and EVENTOUT on PD0.
 const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "OSC32_EN"];
 
 /// The name of the signal through which a peripheral reads back a pin it
@@ -453,12 +462,11 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
     let mut routes = Vec::new();
     for pad in &chip.pads {
         for function in &pad.functions {
-            if let (Some(af), None) = (function.af, &function.peripheral)
-                && UNMODELLED_OUTPUTS.contains(&function.signal.as_str())
-            {
-                let signal = function.signal.clone();
-                let direction = Direction::Unmodelled;
-                routes.push(Route { pin: pad.name.clone(), af, signal, direction });
+            if let (Some(af), None) = (function.af, &function.peripheral) {
+                if let Some(direction) = chip_output(family, chip, &function.signal) {
+                    let signal = function.signal.clone();
+                    routes.push(Route { pin: pad.name.clone(), af, signal, direction });
+                }
                 continue;
             }
             let (Some(af), Some(name)) = (function.af, &function.peripheral) else { continue };
@@ -494,6 +502,22 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
         }
     }
     Ok(routes)
+}
+
+/// How a pin carries `signal`, of no peripheral with registers, if it does:
+/// out, if a model of `chip` drives it, else as an output without a model.
+fn chip_output(family: Family, chip: &Chip, signal: &str) -> Option<Direction> {
+    let modelled = |kind: &str| {
+        let present = chip.peripherals.iter().any(|peripheral| peripheral.kind == kind);
+        present && model(family, kind).is_some()
+    };
+    if MODELLED_OUTPUTS.iter().any(|&(output, kind)| output == signal && modelled(kind)) {
+        Some(Direction::Out)
+    } else if UNMODELLED_OUTPUTS.contains(&signal) {
+        Some(Direction::Unmodelled)
+    } else {
+        None
+    }
 }
 
 /// What a model's constructor gets: the simulation, for nets, the chip
@@ -1201,6 +1225,22 @@ TSSOP20 = { pins = {} }
         let routes =
             [route(1, "USART1_TX", Direction::Out), route(7, "EVENTOUT", Direction::Unmodelled)];
         assert_eq!(chip.routes, routes);
+    }
+
+    /// IR_OUT is routed as an output without a model on a chip without
+    /// SYSCFG, whose model drives it.
+    #[test]
+    fn ir_out_without_syscfg_is_an_output_without_a_model() {
+        let chip = sample(|text| {
+            text.replace(r#"signals = ["EVENTOUT"]"#, r#"signals = ["EVENTOUT", "IR_OUT"]"#)
+                .replace(r#"7 = "EVENTOUT" }"#, r#"7 = "EVENTOUT", 8 = "IR_OUT" }"#)
+        })
+        .unwrap();
+        let routes: Vec<_> = chip.routes.iter().map(|route| (route.af, route.direction)).collect();
+        assert_eq!(
+            routes,
+            [(1, Direction::Out), (7, Direction::Unmodelled), (8, Direction::Unmodelled)]
+        );
     }
 
     /// A signal that the description gives both ways is routed the way its

@@ -216,9 +216,9 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 
 /// The pads route only the signals that models use: USART TX and RX, TIM1 and
 /// TIM3 CH1 to CH4, TIM1 CH1N to CH3N, TIM14 CH1, TIM16 and TIM17 CH1 and
-/// CH1N, the break inputs of TIM1, TIM16 and TIM17, I2C1 SCL and SDA, and
-/// SPI1 SCK, MOSI, MISO and NSS, which DS13867 rev 4 tables 13 to 20 give
-/// these pads.
+/// CH1N, the break inputs of TIM1, TIM16 and TIM17, I2C1 SCL and SDA, SPI1
+/// SCK, MOSI, MISO and NSS, and the IRTIM's IR_OUT, which DS13867 rev 4
+/// tables 13 to 20 give these pads.
 #[test]
 #[expect(clippy::too_many_lines, reason = "a table of every expected route")]
 fn the_chip_routes_the_signals_that_models_use() {
@@ -355,14 +355,17 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA14 AF8 SPI1_NSS Out",
         "PA15 AF0 SPI1_NSS Out",
         "PB0 AF0 SPI1_NSS Out",
+        "PA13 AF1 IR_OUT Out",
+        "PB9 AF0 IR_OUT Out",
+        "PC14 AF8 IR_OUT Out",
     ];
     expected.sort();
     assert_eq!(routes, expected);
 }
 
 /// The pads route the outputs of no peripheral that have no model, as such:
-/// IR_OUT, OSC32_EN and EVENTOUT, which DS13867 rev 4 tables 13 to 20 give
-/// these pads. The debug port's SWDIO and SWCLK are not routed.
+/// OSC32_EN and EVENTOUT, which DS13867 rev 4 tables 13 to 20 give these
+/// pads. The debug port's SWDIO and SWCLK are not routed.
 #[test]
 fn the_chip_routes_the_outputs_without_a_model() {
     let chip = device();
@@ -371,7 +374,6 @@ fn the_chip_routes_the_outputs_without_a_model() {
         let routes = routes.inspect(|route| assert_eq!(route.direction, Direction::Unmodelled));
         routes.map(|route| format!("{} AF{}", route.pin, route.af)).collect()
     };
-    assert_eq!(routes("IR_OUT"), ["PA13 AF1", "PB9 AF0", "PC14 AF8"]);
     assert_eq!(routes("OSC32_EN"), ["PC15 AF0"]);
     let mut eventout = routes("EVENTOUT");
     eventout.sort();

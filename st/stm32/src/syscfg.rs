@@ -4,7 +4,7 @@
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function drives a net per pin remap, so
 //! that the GPIO port and EXTI see a change of SYSCFG_CFGR1's PA11_RMP and
-//! PA12_RMP.
+//! PA12_RMP, and the IRTIM's IR_OUT.
 //!
 //! PA11_RMP puts GPIO PA9 on the pin of PA11, and PA12_RMP GPIO PA10 on that
 //! of PA12 (section 9.1.1, DS13867 rev 4 table 12 note 2). The pin of PA9 or
@@ -18,13 +18,23 @@
 //!
 //! The Fm+ bits, I2Cx_FMP and I2C_Py_FMP, raise the drive of an I2C pin to
 //! 20 mA (section 9.1.1). The nets have levels, not currents, so the model
-//! keeps the bits and they change nothing. IR_MOD and IR_POL choose the
-//! envelope and polarity of IRTIM's IR_OUT, which is not modelled and drives
-//! a pin that selects it to an unknown level (see [`crate::Direction`]): they
-//! are kept, and matter only to IR_OUT. LOCKUP_LOCK connects the core's LOCKUP
-//! to the timers' break inputs (section 9.1.2). A lockup ends the run with a
-//! fault in the model, so the break never comes into play, and the bit is
-//! kept. Software sets it and only a reset clears it.
+//! keeps the bits and they change nothing. LOCKUP_LOCK connects the core's
+//! LOCKUP to the timers' break inputs (section 9.1.2). A lockup ends the run
+//! with a fault in the model, so the break never comes into play, and the
+//! bit is kept. Software sets it and only a reset clears it.
+//!
+//! The infrared interface IRTIM (chapter 21) is part of the model, as
+//! SYSCFG_CFGR1 holds its settings. Its output IR_OUT is TIM17's CH1, the
+//! carrier, NANDed with the envelope that IR_MOD selects, TIM16's CH1,
+//! USART1's TX or USART2's TX, and inverted while IR_POL is set (figure 217).
+//! The inputs are the signals that the timers and USARTs give their pins. An
+//! input that is neither high nor low, such as a channel whose output is
+//! disabled, leaves IR_OUT at a level nobody knows, unless the other input is
+//! low. IR_OUT follows its inputs at the cycle they change, whether or not
+//! SYSCFG is clocked.
+// TODO: measure on hardware: whether IR_OUT follows its inputs with SYSCFG's
+// clock disabled in RCC_APBENR2, and what TIMx_OC1 gives the IRTIM while
+// CC1E is clear (the model: it follows, and the level is unknown).
 //!
 //! MEM_MODE reads as the boot mode after reset, main flash (00) in the
 //! model, which boots from nothing else (see [`crate::Config`]).
@@ -39,7 +49,8 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
@@ -107,9 +118,38 @@ pub fn remaps(chip: &Description) -> &'static [Remap] {
     if syscfg { REMAPS } else { &[] }
 }
 
+/// The IRTIM's output, as routes name it.
+pub const IR_OUT: &str = "IR_OUT";
+/// The IRTIM's carrier, chapter 21.
+const CARRIER: &str = "TIM17_CH1";
+/// The IRTIM's envelopes, in the order of IR_MOD's values, section 9.1.1.
+const ENVELOPES: [&str; 3] = ["TIM16_CH1", "USART1_TX", "USART2_TX"];
+
+/// The nets of the IRTIM.
+#[derive(Clone, Copy)]
+struct Irtim {
+    /// SYSCFG's driver of IR_OUT.
+    output: DriverId,
+    carrier: NetId,
+    envelopes: [NetId; 3],
+}
+
+/// IR_OUT for the levels of the carrier and the envelope, with IR_POL
+/// `inverted`, as in RM0490 rev 6 figure 217: a NAND gate, then an XOR with
+/// IR_POL.
+fn ir_out(carrier: Level, envelope: Level, inverted: bool) -> Drive {
+    let nand = match (carrier.bit(), envelope.bit()) {
+        (Some(false), _) | (_, Some(false)) => true,
+        (Some(true), Some(true)) => false,
+        _ => return Drive::Unknown,
+    };
+    if nand == inverted { Drive::Low } else { Drive::High }
+}
+
 pub type Syscfg = Async<Regs>;
 
-/// Add SYSCFG, with a net for each remap.
+/// Add SYSCFG, with a net for each remap, and the IRTIM if a pin can carry
+/// IR_OUT.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let remaps = REMAPS
         .iter()
@@ -121,6 +161,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             (*remap, driver)
         })
         .collect();
+    let irtim = if chip.routes.iter().any(|route| route.signal == IR_OUT) {
+        let output = cx.signal(IR_OUT);
+        let output = cx.sim.add_driver(output);
+        let carrier = cx.signal(CARRIER);
+        let envelopes = ENVELOPES.map(|signal| cx.signal(signal));
+        Some(Irtim { output, carrier, envelopes })
+    } else {
+        None
+    };
     let mut cfgr1_bits = MEM_MODE | PA11_RMP | PA12_RMP | IR_POL | IR_MOD | FMP;
     if chip.peripheral("I2C2").is_some() {
         cfgr1_bits |= I2C2_FMP;
@@ -131,6 +180,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         cfgr1_bits,
         remaps,
+        irtim,
         cfgr1: 0,
         cfgr2: 0,
     };
@@ -138,14 +188,24 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Drive each remap's net as SYSCFG_CFGR1 says, again after each write.
+/// Drive each remap's net as SYSCFG_CFGR1 says, and IR_OUT as that and the
+/// IRTIM's inputs say, again after each write and each change of an input in
+/// use.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let (cfgr1, remaps) = cx.regs(|regs| (regs.cfgr1, regs.remaps.clone()));
+        let (cfgr1, remaps, irtim) = cx.regs(|regs| (regs.cfgr1, regs.remaps.clone(), regs.irtim));
         for (remap, driver) in remaps {
             cx.drive(driver, if cfgr1 & remap.bit != 0 { Drive::High } else { Drive::Low });
         }
-        cx.written().await;
+        let mut waits = vec![cx.written()];
+        if let Some(irtim) = irtim {
+            // The reserved value 11 is refused.
+            let envelope = irtim.envelopes[((cfgr1 & IR_MOD) >> IR_MOD.trailing_zeros()) as usize];
+            let level = ir_out(cx.level(irtim.carrier), cx.level(envelope), cfgr1 & IR_POL != 0);
+            cx.drive(irtim.output, level);
+            waits.extend([cx.changed(irtim.carrier), cx.changed(envelope)]);
+        }
+        first(waits).await;
     }
 }
 
@@ -159,6 +219,8 @@ pub struct Regs {
     cfgr1_bits: u32,
     /// Each remap, with the driver of its net.
     remaps: Vec<(Remap, DriverId)>,
+    /// The IRTIM, if a pin can carry IR_OUT.
+    irtim: Option<Irtim>,
     cfgr1: u32,
     cfgr2: u32,
 }
@@ -278,3 +340,6 @@ impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod irtim_tests;
