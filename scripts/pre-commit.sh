@@ -7,8 +7,8 @@ set -euxo pipefail
 export MICROSIM_ASM=offline
 
 # check toml file formatting and syntax
-taplo fmt --check $(git ls-files '*.toml')
-taplo check $(git ls-files '*.toml')
+RUST_LOG=error taplo fmt --check $(git ls-files '*.toml')
+RUST_LOG=error taplo check $(git ls-files '*.toml')
 
 # check rust code formatting, with the nightly rustfmt that nix develop
 # names in RUSTFMT, or else rustup's nightly: the comment wrapping in
@@ -21,19 +21,19 @@ if ! "${RUSTFMT:-rustfmt}" --version | grep -q nightly; then
   echo "rustfmt is not a nightly: run in nix develop, or set RUSTFMT" >&2
   exit 1
 fi
-cargo +nightly fmt --all --check
+cargo fmt --all --check
 
 # check clippy warnings, in tests, benches and examples too. Only the
 # microsim façade has features: turning them all on lints everything
 # through it.
-cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+cargo clippy --quiet --workspace --all-targets --all-features --locked -- -Dwarnings
 
 # check that the docs build without warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --quiet --workspace --no-deps --all-features --locked
 
 # run the tests, and build the façade with no features
-cargo test --workspace --locked --no-fail-fast --all-features
-cargo check -p microsim --locked --no-default-features
+cargo test --quiet --workspace --locked --no-fail-fast --all-features
+cargo check --quiet -p microsim --locked --no-default-features
 
 # check dependencies: advisories, licenses, bans and sources. Last, as
 # the advisories need the network.
