@@ -1,7 +1,7 @@
 name: Mutants
 
-# Nightly cargo-mutants run over core. A missed mutant or a timeout fails
-# the shard it fell in. Mutants that no test can catch are skipped in
+# Nightly cargo-mutants run over core. A missed mutant fails the shard it
+# fell in. Mutants that no test can catch are skipped in
 # .cargo/mutants.toml.
 
 on:
@@ -37,9 +37,17 @@ jobs:
           tool: cargo-mutants@27.1.0
       # Each shard runs the tests unmutated first, which also sets the
       # timeout. Every shard has to pick from the same order: no shuffle.
-      - run: >-
-          cargo mutants --package microsim-core --in-place --no-shuffle
-          --shard ${{ matrix.shard }}/8 --cargo-arg=--locked
+      #
+      # A timeout is a mutant caught by a test that hangs, so exit status 3
+      # passes. That status also wins over missed mutants, so the list of
+      # those decides.
+      - run: |
+          cargo mutants --package microsim-core --in-place --no-shuffle \
+            --shard ${{ matrix.shard }}/8 --cargo-arg=--locked || [ $? -eq 3 ]
+          if [ -s mutants.out/missed.txt ]; then
+            cat mutants.out/missed.txt
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
