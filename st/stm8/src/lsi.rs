@@ -1,6 +1,6 @@
 //! The LSI, the low-speed internal RC oscillator of 128 kHz. RM0016 rev 14,
 //! section 9.1.3. It clocks the independent watchdog, the auto-wakeup unit
-//! and the beeper.
+//! and the beeper, and can be the master clock.
 //!
 //! Its frequency differs from chip to chip and with voltage and
 //! temperature, so a test chooses it, within what the datasheets allow.
@@ -10,12 +10,12 @@
 //! independent watchdog is started, which forces it on (RM0016 rev 14 table
 //! 20 note 2: "If activated, BEEP or IWDG stay switched on. In this case,
 //! the LSI clock is forced to run."), once the beeper is enabled, and in
-//! Active-halt mode, in which
-//! "Only the LSI RC or HSE oscillators are running to drive the AWU
-//! counters" (section 10.2.3). It is ready after its start-up time, and its
-//! edges count from then. It stops once no user needs it, and a reset stops
-//! it, as it stops the watchdog. Switching it on with CLK_ICKR.LSIEN is not
-//! modelled, see [`crate::clk`].
+//! Active-halt mode, in which "Only the LSI RC or HSE oscillators are
+//! running to drive the AWU counters" (section 10.2.3), and while the clock
+//! controller needs it: for CLK_ICKR.LSIEN, or as the master clock, see
+//! [`crate::clk`]. It is ready after its start-up time, and its edges count
+//! from then. It stops once no user needs it, and a reset stops it, as it
+//! stops the watchdog.
 
 use microsim_core::sim::Time;
 
@@ -82,6 +82,9 @@ pub enum User {
     Awu,
     /// The beeper, while BEEPEN is set.
     Beep,
+    /// The clock controller, while CLK_ICKR.LSIEN is set, or while the LSI
+    /// is the master clock or the target of a switch.
+    Clk,
 }
 
 impl User {
@@ -90,6 +93,7 @@ impl User {
             User::Iwdg => 1 << 0,
             User::Awu => 1 << 1,
             User::Beep => 1 << 2,
+            User::Clk => 1 << 3,
         }
     }
 }
@@ -123,6 +127,11 @@ impl Oscillator {
         if self.users == 0 {
             self.started = None;
         }
+    }
+
+    /// Its frequency.
+    pub fn hz(&self) -> u64 {
+        self.lsi.hz
     }
 
     /// When the oscillator is ready, while it runs.

@@ -71,7 +71,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::{Clk, Crystal};
-use crate::description::{Description, MemoryKind, PeripheralDescription, VECTORS};
+use crate::description::{Description, MemoryKind, OptionBit, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
 use crate::lsi::Lsi;
@@ -788,8 +788,13 @@ fn new_i2c(
 }
 
 /// The clock controller, of the kind its variant names, requesting its
-/// interrupt, with `crystal` on the board, if the kind allows it.
-fn new_clk(peripheral: &PeripheralDescription, crystal: Option<Crystal>) -> Result<Clk, String> {
+/// interrupt, with `crystal` on the board, if the kind allows it, and
+/// `lsi_en`, the option bit that lets the LSI be the master clock.
+fn new_clk(
+    peripheral: &PeripheralDescription,
+    crystal: Option<Crystal>,
+    lsi_en: Option<OptionBit>,
+) -> Result<Clk, String> {
     let name = &peripheral.name;
     let Some(kind) = clk::Kind::of(peripheral.variant.as_deref()) else {
         return Err(format!("{name} names no kind of CLK"));
@@ -800,7 +805,7 @@ fn new_clk(peripheral: &PeripheralDescription, crystal: Option<Crystal>) -> Resu
     if let Some(crystal) = crystal {
         crystal.check(kind)?;
     }
-    Ok(clk::new(peripheral.base, irq, crystal))
+    Ok(clk::new(peripheral.base, irq, crystal, lsi_en))
 }
 
 /// The AWU, behind its gate, requesting its interrupt.
@@ -947,7 +952,8 @@ impl Core for Processor {
                     peripherals.push(name, i2c)
                 }
                 ("clk", _) => {
-                    let new = new_clk(peripheral, crystal).map_err(refuse)?;
+                    let lsi_en = device.option_bit("LSI_EN");
+                    let new = new_clk(peripheral, crystal, lsi_en).map_err(refuse)?;
                     *clk.insert(peripherals.push(name, new))
                 }
                 ("beep", _) => {

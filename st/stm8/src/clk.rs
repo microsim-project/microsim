@@ -1,11 +1,29 @@
 //! The clock controller, CLK. RM0016 rev 14, chapter 9.
 //!
 //! The master clock, fMASTER, is the HSI RC oscillator of 16 MHz divided
-//! by CLK_CKDIVR's HSIDIV, 8 after reset (sections 9.1.2 and 9.2.1), or the
-//! HSE crystal oscillator. It clocks the peripherals, and the CPU through
-//! CPUDIV (section 9.4). The chip's clock is fMASTER: a write to HSIDIV
-//! changes its frequency from the cycle of the write, if the HSI is the
-//! master clock.
+//! by CLK_CKDIVR's HSIDIV, 8 after reset (sections 9.1.2 and 9.2.1), the
+//! HSE crystal oscillator, or the LSI RC oscillator of 128 kHz. It clocks
+//! the peripherals, and the CPU through CPUDIV (section 9.4). The chip's
+//! clock is fMASTER: a write to HSIDIV changes its frequency from the cycle
+//! of the write, if the HSI is the master clock.
+//!
+//! # The HSI and the LSI
+//!
+//! HSIEN in CLK_ICKR starts the HSI, and so does a switch to it. HSIRDY is
+//! set after tsu(HSI). Clearing HSIEN switches the HSI off, unless it is
+//! the master clock or the target of a switch, which section 9.9.1 says it
+//! cannot be cleared for.
+//!
+//! The LSI is [`crate::lsi`]'s, which the clock controller is a user of.
+//! LSIEN starts it, and is set by a switch to it. LSIRDY is set once it is
+//! stable. LSIEN reads set too while another user, such as the beeper,
+//! needs the LSI, as hardware sets it "whenever the LSI oscillator is
+//! required" (section 9.9.1). The LSI can be the master clock only with
+//! OPT3's LSI_EN set, which the clock controller reads as it starts, and
+//! the chip's edges are then the LSI's.
+//!
+//! The old master clock is not switched off by a switch (section 9.2.2):
+//! the firmware does that with HSIEN, LSIEN or HSEEN.
 //!
 //! # The HSE
 //!
@@ -39,27 +57,41 @@
 //! is ready. The model switches at the first edge of the old clock at or
 //! after it.
 //!
+//! # Halt and Active-halt mode
+//!
+//! The HSE stops in both modes, and the LSI in Halt mode, unless another
+//! user needs it (section 10.2). The datasheets give the wakeup time only
+//! with the HSI as the clock after wakeup, so the model needs FHWU in
+//! CLK_ICKR if the master clock is not the HSI: the chip then wakes on the
+//! HSI (section 9.1.2), and the HSE and the LSI start again if HSEEN or
+//! LSIEN is set.
+//!
+//! TODO: test on hardware whether LSIEN alone keeps the LSI running in Halt
+//! mode, and whether the HSE starts again on wakeup with HSEEN set.
+//!
 //! # Not modelled
 //!
 //! The peripheral clock gates, CLK_PCKENR1 and CLK_PCKENR2, are in what the
 //! peripherals share (section 9.5, see [`crate::gate`]). Closing the gate of
 //! a peripheral that is running faults, as the model would go on running.
 //!
-//! What is not modelled faults: a CPU clock slower than fMASTER, the LSI
-//! oscillator and switching to it, switching the HSI off, a master clock
-//! above 16 MHz, which needs the flash wait state of OPT7 (DS5839 rev 13
-//! table 13), which the FLASH refuses, Halt and Active-halt mode with the
-//! HSE on or a switch under way, the HSE on a board without a crystal,
-//! switching it off during a switch to it, the clock security system, the
-//! clock output, trimming the HSI and the SWIM clock. A write to a bit that
-//! RM0016 marks reserved faults too.
+//! What is not modelled faults: a CPU clock slower than fMASTER, a master
+//! clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
+//! rev 13 table 13), which the FLASH refuses, Halt and Active-halt mode
+//! during a switch or with FHWU clear and the HSE or the LSI the master
+//! clock, the HSE on a board without a crystal, switching it off during a
+//! switch to it, the clock security system, the clock output, trimming the
+//! HSI and the SWIM clock. A write to a bit that RM0016 marks reserved
+//! faults too, and switching to the LSI with LSI_EN clear is undefined.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::{Time, first};
 
-use crate::description::ModelledRegister;
+use crate::description::{ModelledRegister, OptionBit};
+use crate::halt;
+use crate::lsi::User;
 use crate::shared::Shared;
 
 /// The registers the model implements. RM0016 rev 14, table 19. CLK_SWCR
@@ -109,12 +141,13 @@ const HSE: u8 = 0xB4;
 
 // CLK_ICKR's bits. RM0016 rev 14, section 9.9.1.
 const REGAH: u8 = 1 << 5;
+const LSIRDY: u8 = 1 << 4;
 const LSIEN: u8 = 1 << 3;
 const FHWU: u8 = 1 << 2;
 const HSIRDY: u8 = 1 << 1;
 const HSIEN: u8 = 1 << 0;
 /// CLK_ICKR's bits that are not reserved.
-const ICKR_BITS: u8 = REGAH | 1 << 4 | LSIEN | FHWU | HSIRDY | HSIEN;
+const ICKR_BITS: u8 = REGAH | LSIRDY | LSIEN | FHWU | HSIRDY | HSIEN;
 
 /// CLK_ECKR's HSERDY and HSEEN, the bits that are not reserved. Section
 /// 9.9.2.
@@ -226,10 +259,16 @@ pub fn stabilisation_halves(hsecnt: u8) -> Option<u64> {
     }
 }
 
+/// tsu(HSI), the HSI's wakeup time, 1 µs at most in DS6120 rev 15 table
+/// 34, DS7147 rev 10 table 34, DS5855 rev 16 table 33 and DS5839 rev 13
+/// table 33, which give no typical value.
+const HSI_START_UP: Time = Time::from_us(1);
+
 /// A source of the master clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Hsi,
+    Lsi,
     Hse,
 }
 
@@ -238,6 +277,7 @@ impl Source {
     fn code(self) -> u8 {
         match self {
             Source::Hsi => HSI,
+            Source::Lsi => LSI,
             Source::Hse => HSE,
         }
     }
@@ -249,10 +289,24 @@ pub struct Regs {
     base: u32,
     irq: u32,
     crystal: Option<Crystal>,
+    /// OPT3's LSI_EN, which lets the LSI be the master clock, if the chip
+    /// has it.
+    lsi_en: Option<OptionBit>,
+    /// LSI_EN is set, as the task reads it as the chip leaves reset.
+    lsi_allowed: bool,
     /// CLK_ICKR's REGAH and FHWU, which matter only in Halt and Active-halt
     /// mode.
     ickr: u8,
-    /// When the HSE is ready, while it is on.
+    /// When the HSI is ready, while it is on.
+    hsi: Option<Time>,
+    /// CLK_ICKR's LSIEN, as the firmware wrote it or as a switch to the LSI
+    /// set it.
+    lsien: bool,
+    /// The clock controller holds the LSI on, for LSIEN.
+    lsi_held: bool,
+    /// CLK_ECKR's HSEEN.
+    hseen: bool,
+    /// When the HSE is ready, while it runs, which it does not in Halt mode.
     hse: Option<Time>,
     /// The master clock, CLK_CMSR.
     master: Source,
@@ -275,13 +329,20 @@ pub struct Regs {
 pub type Clk = Async<Regs>;
 
 /// The clock controller at `base`, requesting IRQ `irq`, with `crystal` on
-/// the board, as after reset.
-pub fn new(base: u32, irq: u32, crystal: Option<Crystal>) -> Clk {
+/// the board and `lsi_en` the option bit that lets the LSI be the master
+/// clock, as after reset.
+pub fn new(base: u32, irq: u32, crystal: Option<Crystal>, lsi_en: Option<OptionBit>) -> Clk {
     let regs = Regs {
         base,
         irq,
         crystal,
+        lsi_en,
+        lsi_allowed: false,
         ickr: 0,
+        hsi: Some(Time::ZERO),
+        lsien: false,
+        lsi_held: false,
+        hseen: false,
         hse: None,
         master: Source::Hsi,
         target: None,
@@ -297,10 +358,16 @@ pub fn new(base: u32, irq: u32, crystal: Option<Crystal>) -> Clk {
     Async::new(regs, behaviour)
 }
 
-/// Carry a switch on as its target becomes ready. Wake for that, after
-/// each write, and when the chip's clock changes, which moves the cycle at
-/// which the target is ready.
+/// Read LSI_EN as the chip leaves reset, and carry a switch on as its
+/// target becomes ready. Wake for that, after each write, and when the
+/// chip's clock changes, which moves the cycle at which the target is
+/// ready.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Some(bit) = cx.regs(|regs| regs.lsi_en) {
+        let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
+        let allowed = opt3.expect("the CLK reads the option bytes") as u8 & bit.mask != 0;
+        cx.regs(|regs| regs.lsi_allowed = allowed);
+    }
     loop {
         let wake = match cx.access(Regs::switch) {
             Ok(wake) => wake,
@@ -330,21 +397,29 @@ impl Regs {
     }
 
     /// The frequency of `source`.
-    fn hz(&self, source: Source) -> u64 {
+    fn hz(&self, source: Source, shared: &Shared) -> u64 {
         match source {
             Source::Hsi => HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3),
+            Source::Lsi => shared.lsi.hz(),
             Source::Hse => self.crystal.expect("the HSE runs only with a crystal").hz,
         }
+    }
+
+    /// When `source` is ready: it runs, as a switch to it starts it.
+    fn ready_at(&self, source: Source, shared: &Shared) -> Time {
+        let ready = match source {
+            Source::Hsi => self.hsi,
+            Source::Lsi => shared.lsi.ready_at(),
+            Source::Hse => self.hse,
+        };
+        ready.expect("a switch starts its target")
     }
 
     /// Switch if the target is ready by the cycle being processed and SWEN
     /// is set, or say that it is ready, or give the cycle at which it is.
     fn switch(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
         let Some(target) = self.target else { return Ok(None) };
-        let ready = match target {
-            Source::Hsi => Time::ZERO,
-            Source::Hse => self.hse.expect("a switch to the HSE starts it"),
-        };
+        let ready = self.ready_at(target, cx.shared::<Shared>());
         if ready > cx.clock.time_of_edge(cx.cycle) {
             return Ok(Some(cx.clock.edge_at_or_after(ready)));
         }
@@ -352,7 +427,7 @@ impl Regs {
             self.swif |= !std::mem::replace(&mut self.ready, true);
             return Ok(None);
         }
-        let hz = self.hz(target);
+        let hz = self.hz(target, cx.shared::<Shared>());
         if hz > NO_WAIT_STATE_HZ {
             return Err(PeripheralFault::Unmodelled {
                 what: "a master clock above 16 MHz, which needs the flash wait state of OPT7",
@@ -362,10 +437,39 @@ impl Regs {
         // target was ready (figures 22 and 23).
         self.swif |= !self.ready;
         (self.master, self.target, self.ready) = (target, None, false);
-        if hz != cx.clock.hz() {
-            cx.set_frequency(cx.cycle, hz);
+        match target {
+            // The chip's edges become the LSI's, which the IWDG, the AWU
+            // and the beeper count: the cycle under way stretches to the
+            // LSI's next edge.
+            Source::Lsi => cx.switch_clock(cx.cycle + 1, hz, ready),
+            _ if hz != cx.clock.hz() => cx.set_frequency(cx.cycle, hz),
+            _ => {}
         }
+        self.hold_lsi(cx);
         Ok(None)
+    }
+
+    /// Hold the LSI on while LSIEN is set, and let it go once it is not.
+    fn hold_lsi(&mut self, cx: &mut BusCx) {
+        let needed = self.lsien;
+        if needed != self.lsi_held {
+            self.lsi_held = needed;
+            let now = cx.clock.time_of_edge(cx.cycle);
+            let lsi = &mut cx.shared_mut::<Shared>().lsi;
+            match needed {
+                true => lsi.start(now, User::Clk),
+                false => lsi.release(User::Clk),
+            }
+        }
+    }
+
+    /// Start the HSI, unless it runs: it is ready after tsu(HSI). HSIEN "is
+    /// set by hardware whenever the HSI oscillator is required" (section
+    /// 9.9.1).
+    fn start_hsi(&mut self, cx: &BusCx) {
+        if self.hsi.is_none() {
+            self.hsi = Some(cx.clock.time_of_edge(cx.cycle) + HSI_START_UP);
+        }
     }
 
     /// Start the HSE, unless it runs: it is ready after the crystal's
@@ -376,7 +480,7 @@ impl Regs {
                 what: "the HSE on a board without a crystal (CLK_ECKR.HSEEN)",
             });
         };
-        if self.hse.is_some() {
+        if self.hseen {
             return Ok(());
         }
         if cx.shared::<Shared>().oscillator_pins_driven {
@@ -384,13 +488,20 @@ impl Regs {
                 what: "the HSE while a port drives OSCIN or OSCOUT as an output",
             });
         }
+        self.hseen = true;
+        self.run_hse(crystal, cx);
+        cx.shared_mut::<Shared>().hse_on = true;
+        Ok(())
+    }
+
+    /// Start the HSE oscillator, which is ready after the crystal's
+    /// start-up time and HSECNT's cycles.
+    fn run_hse(&mut self, crystal: Crystal, cx: &BusCx) {
         let hsecnt = cx.shared::<Shared>().hsecnt;
         let halves = stabilisation_halves(hsecnt).expect("the FLASH loads a defined HSECNT");
         let stabilisation = Time::from_ps(halves * 500_000_000_000 / crystal.hz);
         let now = cx.clock.time_of_edge(cx.cycle);
         self.hse = Some(now + crystal.start_up + stabilisation);
-        cx.shared_mut::<Shared>().hse_on = true;
-        Ok(())
     }
 
     /// Stop the HSE, as HSEEN cleared does, unless it cannot be.
@@ -402,7 +513,8 @@ impl Regs {
         }
         // HSEEN "cannot be cleared when HSE is selected as clock master"
         // (section 9.9.2).
-        if self.master != Source::Hse && self.hse.take().is_some() {
+        if self.master != Source::Hse && std::mem::take(&mut self.hseen) {
+            self.hse = None;
             cx.shared_mut::<Shared>().hse_on = false;
         }
         Ok(())
@@ -417,16 +529,23 @@ impl Regs {
 
     /// The register at `offset`, as the core reads it at `now`.
     fn value(&self, offset: u32, now: Time, shared: &Shared) -> Result<u8, PeripheralFault> {
+        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        let ready = |at: Option<Time>| at.is_some_and(|at| at <= now);
         Ok(match offset {
-            // The HSI is on and ready: it is released only once it is
-            // ready, section 9.1.2. The reset value 0x01 is from before
-            // that.
-            ICKR => self.ickr | HSIRDY | HSIEN,
-            ECKR => match self.hse {
-                Some(ready) if ready <= now => HSEEN | HSERDY,
-                Some(_) => HSEEN,
-                None => 0,
-            },
+            // The HSI is ready after reset: the master clock is released
+            // only once it is, section 9.1.2. The reset value 0x01 is from
+            // before that. LSIEN is set while the LSI runs, as hardware
+            // sets it "whenever the LSI oscillator is required", such as
+            // for the beeper (section 9.9.1).
+            ICKR => {
+                let lsi = shared.lsi.ready_at();
+                self.ickr
+                    | bit(lsi.is_some(), LSIEN)
+                    | bit(ready(lsi), LSIRDY)
+                    | bit(self.hsi.is_some(), HSIEN)
+                    | bit(ready(self.hsi), HSIRDY)
+            }
+            ECKR => bit(self.hseen, HSEEN) | bit(ready(self.hse), HSERDY),
             CMSR => self.master.code(),
             SWR => self.target.unwrap_or(self.master).code(),
             SWCR if !self.swcr_written => {
@@ -435,7 +554,6 @@ impl Regs {
                 });
             }
             SWCR => {
-                let bit = |set: bool, bit: u8| if set { bit } else { 0 };
                 bit(self.swif, SWIF)
                     | bit(self.swien, SWIEN)
                     | bit(self.swen, SWEN)
@@ -461,9 +579,11 @@ impl Regs {
         let target = match value {
             HSI => Source::Hsi,
             HSE => Source::Hse,
+            // "only if LSI_EN option bit is set" (section 9.9.4).
+            LSI if self.lsi_allowed => Source::Lsi,
             LSI => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "switching the master clock to the LSI (CLK_SWR)",
+                return Err(PeripheralFault::Undefined {
+                    what: "switching the master clock to the LSI with OPT3.LSI_EN clear",
                 });
             }
             _ => {
@@ -472,15 +592,21 @@ impl Regs {
                 });
             }
         };
-        if target == Source::Hse {
-            self.start_hse(cx)?;
+        match target {
+            Source::Hsi => self.start_hsi(cx),
+            // LSIEN "is set by hardware whenever the LSI oscillator is
+            // required", such as "When switching to the LSI clock" (section
+            // 9.9.1).
+            Source::Lsi => self.lsien = true,
+            Source::Hse => self.start_hse(cx)?,
         }
         (self.target, self.ready) = (Some(target), false);
+        self.hold_lsi(cx);
         Ok(())
     }
 
     /// CLK_SWCR, whose reserved bits are clear in `value`.
-    fn write_swcr(&mut self, value: u8) {
+    fn write_swcr(&mut self, value: u8, cx: &mut BusCx) {
         self.swcr_written = true;
         // SWIF is cleared by writing 0, section 9.9.5.
         self.swif &= value & SWIF != 0;
@@ -491,7 +617,67 @@ impl Regs {
         // does nothing.
         if value & SWBSY == 0 {
             (self.target, self.ready) = (None, false);
+            self.hold_lsi(cx);
         }
+    }
+
+    /// CLK_ICKR, whose reserved bits are clear in `value`.
+    fn write_ickr(&mut self, value: u8, cx: &mut BusCx) {
+        // HSIEN "cannot be cleared when HSI is selected as clock master",
+        // and is set while a switch to it needs it (section 9.9.1).
+        if value & HSIEN != 0 {
+            self.start_hsi(cx);
+        } else if self.master != Source::Hsi && self.target != Some(Source::Hsi) {
+            self.hsi = None;
+        }
+        // LSIEN "cannot be cleared when LSI is selected as master clock
+        // source", nor while another user needs it, which the LSI's users
+        // see to. The ready flags are read-only.
+        self.lsien =
+            value & LSIEN != 0 || self.master == Source::Lsi || self.target == Some(Source::Lsi);
+        self.hold_lsi(cx);
+        self.ickr = value & (REGAH | FHWU);
+    }
+
+    /// Stop the oscillators that Halt or Active-halt mode `mode` stops,
+    /// unless the model cannot say how the chip wakes.
+    fn halt(&mut self, mode: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.target.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt or Active-halt mode during a clock switch",
+            });
+        }
+        if self.master != Source::Hsi && self.ickr & FHWU == 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt or Active-halt mode with the HSE or the LSI as master clock and \
+                       CLK_ICKR.FHWU clear, whose wakeup time the datasheets do not give",
+            });
+        }
+        // The HSE stops, and the LSI too in Halt mode: "Only the LSI RC or
+        // HSE oscillators are running to drive the AWU counters" in
+        // Active-halt mode (section 10.2.3), and the AWU on the HSE faults.
+        self.hse = None;
+        if mode == halt::HALT && std::mem::take(&mut self.lsi_held) {
+            cx.shared_mut::<Shared>().lsi.release(User::Clk);
+        }
+        Ok(())
+    }
+
+    /// Wake from Halt or Active-halt mode: with FHWU, the HSI is the master
+    /// clock (section 9.1.2), and the oscillators that are enabled start
+    /// again.
+    fn wake(&mut self, cx: &mut BusCx) {
+        if self.master != Source::Hsi {
+            self.master = Source::Hsi;
+            self.hsi = Some(cx.clock.time_of_edge(cx.cycle));
+            let hz = self.hz(Source::Hsi, cx.shared::<Shared>());
+            cx.set_frequency(cx.cycle, hz);
+        }
+        if self.hseen {
+            let crystal = self.crystal.expect("the HSE runs only with a crystal");
+            self.run_hse(crystal, cx);
+        }
+        self.hold_lsi(cx);
     }
 
     fn write_register(
@@ -504,19 +690,7 @@ impl Regs {
         match offset {
             ICKR => {
                 reserved(ICKR_BITS)?;
-                if value & LSIEN != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "the LSI oscillator (CLK_ICKR.LSIEN)",
-                    });
-                }
-                // HSIEN "cannot be cleared when HSI is selected as clock
-                // master", section 9.9.1, and the ready flags are read-only.
-                if value & HSIEN == 0 && self.master != Source::Hsi {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "switching the HSI off (CLK_ICKR.HSIEN)",
-                    });
-                }
-                self.ickr = value & (REGAH | FHWU);
+                self.write_ickr(value, cx);
             }
             ECKR => {
                 // HSERDY is read-only.
@@ -531,7 +705,7 @@ impl Regs {
             SWR => self.write_swr(value, cx)?,
             SWCR => {
                 reserved(SWIF | SWIEN | SWEN | SWBSY)?;
-                self.write_swcr(value);
+                self.write_swcr(value, cx);
             }
             CKDIVR => {
                 reserved(HSIDIV | CPUDIV)?;
@@ -541,8 +715,8 @@ impl Regs {
                     });
                 }
                 self.ckdivr = value;
-                let hz = self.hz(self.master);
-                if hz != cx.clock.hz() {
+                let hz = self.hz(self.master, cx.shared::<Shared>());
+                if self.master == Source::Hsi && hz != cx.clock.hz() {
                     cx.set_frequency(cx.cycle, hz);
                 }
             }
@@ -617,10 +791,10 @@ impl MemoryMapped for Regs {
         self.write_register(offset, value as u8, cx)
     }
 
-    /// HSERDY depends on the time, which a peek does not have.
+    /// The ready flags depend on the time, which a peek does not have.
     fn peek(&self, addr: u32, size: Size, cx: &PeekCx) -> Option<u32> {
         let offset = self.offset(addr, size).ok()?;
-        if offset == ECKR && self.hse.is_some() {
+        if offset == ICKR || offset == ECKR {
             return None;
         }
         self.value(offset, Time::ZERO, cx.shared::<Shared>()).ok().map(u32::from)
@@ -633,23 +807,15 @@ impl Registers for Regs {
         if self.swif && self.swien { 1 << self.irq } else { 0 }
     }
 
-    /// Halt and Active-halt mode stop the oscillators other than the LSI
-    /// (RM0016 rev 14 sections 10.2.2 and 10.2.3), and the model has the
-    /// HSI as the master clock as the chip wakes.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() {
-            if self.hse.is_some() {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Halt or Active-halt mode with the HSE on",
-                });
-            }
-            if self.target.is_some() {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Halt or Active-halt mode during a clock switch",
-                });
-            }
+    /// Halt and Active-halt mode stop the oscillators (RM0016 rev 14
+    /// sections 10.2.2 and 10.2.3), and they start again as the chip
+    /// wakes.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        match mode {
+            Some(mode) => self.halt(mode, cx)?,
+            None => self.wake(cx),
         }
-        Ok(false)
+        Ok(true)
     }
 }
 

@@ -935,15 +935,6 @@ fn the_hsi_is_on_and_ready_and_stays_on() {
     assert_eq!(mcu.read(0x50C0, Size::Byte), Ok(0x27));
 }
 
-/// RM0016 rev 14 section 9.9.1: LSIEN is CLK_ICKR bit 3.
-#[test]
-fn turning_on_the_lsi_faults() {
-    assert_eq!(
-        fault(stm8_asm!("mov 0x50C0, #0x09\n jra .")),
-        named("CLK", PeripheralFault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" })
-    );
-}
-
 /// RM0016 rev 14 sections 9.9.3 and 9.9.4: 0xE1 in CLK_CMSR and CLK_SWR is
 /// the HSI, and CLK_CMSR is read-only.
 #[test]
