@@ -5,7 +5,7 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::{Machine, SharedState, Standalone};
+use microsim_core::chip::{BuildError, Machine, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
@@ -276,7 +276,7 @@ fn a_chip_added_later_starts_at_the_time_it_is_added() {
     let mut sim = Sim::new();
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
     let config = config(&[Op::Run(2), Op::Read(DEV + VALUE)], &[(DEV, None)], None);
-    let id = Machine::<Toy>::add_to(&mut sim, "U1", config).expect("the chip builds");
+    let id = Machine::<Toy>::builder("U1", config).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     let machine = sim.get(id);
     assert_eq!(machine.cpu.done, [(2, Done::Read(VALUE_READ))]);
@@ -291,12 +291,46 @@ fn a_chip_tells_its_name_and_its_pins() {
     let (pb0, pb1) = (sim.add_net("PB0"), sim.add_net("PB1"));
     let mut config = config(&[], &[], None);
     config.pins = BTreeMap::from([("PB0".into(), pb0), ("PB1".into(), pb1)]);
-    let id = Machine::<Toy>::add_to(&mut sim, "U1", config).expect("the chip builds");
+    let id = Machine::<Toy>::builder("U1", config).build(&mut sim).expect("the chip builds");
     let chip = sim.get(id);
     assert_eq!(chip.name(), "toy");
     assert_eq!(chip.pins().collect::<Vec<_>>(), [("PB0", pb0), ("PB1", pb1)]);
     assert_eq!(chip.pin("PB1"), Ok(pb1));
     assert_eq!(chip.pin("PB9").expect_err("the chip has no PB9").pins, ["PB0", "PB1"]);
+}
+
+/// A pin that the builder connects is on the board's net once the chip is
+/// built. The toy core takes its pins from its config, and leaves the
+/// wiring out: a core that does so must not have a connection go missing
+/// without anyone noticing.
+#[test]
+fn a_chip_is_built_only_with_every_connection_made() {
+    let mut sim = Sim::new();
+    let (pb0, other) = (sim.add_net("PB0"), sim.add_net("OTHER"));
+    let toy = || {
+        let mut config = config(&[], &[], None);
+        config.pins = BTreeMap::from([("PB0".into(), pb0)]);
+        Machine::<Toy>::builder("U1", config)
+    };
+    let id = toy().connect("PB0", pb0).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.get(id).pin("PB0"), Ok(pb0));
+
+    let Err(BuildError::Config { chip, why }) = toy().connect("PB0", other).build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!((&chip[..], &why[..]), ("toy", "its pin PB0 cannot be put on a net of the board"));
+}
+
+/// Building a chip fails if the builder connects a pin it does not have.
+#[test]
+fn a_connection_to_a_pin_the_chip_lacks_is_refused() {
+    let mut sim = Sim::new();
+    let net = sim.add_net("NET");
+    let toy = Machine::<Toy>::builder("U1", config(&[], &[], None)).connect("PB9", net);
+    let Err(BuildError::NoSuchPin(error)) = toy.build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!((&error.chip[..], &error.pin[..]), ("toy", "PB9"));
 }
 
 /// A run with nothing left to do ends where the core stopped.

@@ -338,7 +338,7 @@ mod tests {
 /// GPIO_HI_IN, at the pins.
 #[cfg(test)]
 mod pin_tests {
-    use microsim_arm::mcu::Standalone;
+    use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::chip::BuildError;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId};
@@ -357,7 +357,8 @@ mod pin_tests {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let other = sim.build_component("bench", None).add_driver(wire);
-        let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom()).pin(name, wire)).unwrap();
+        let id =
+            Mcu::builder("U1", Config::new(&rom())).connect(name, wire).build(&mut sim).unwrap();
         (Standalone { sim, id }, other)
     }
 
@@ -557,8 +558,8 @@ mod pin_tests {
     fn a_board_cannot_wire_a_pin_the_chip_lacks() {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
-        let config = Config::new(&rom()).pin("QSPI_SD4", wire);
-        let Err(BuildError::NoSuchPin(error)) = rp2040::add_to(&mut sim, "U1", config) else {
+        let chip = Mcu::builder("U1", Config::new(&rom())).connect("QSPI_SD4", wire);
+        let Err(BuildError::NoSuchPin(error)) = chip.build(&mut sim) else {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("RP2040", "QSPI_SD4"));

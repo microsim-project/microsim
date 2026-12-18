@@ -21,6 +21,55 @@ struct Parked {
     reached: u64,
 }
 
+/// How a chip is wired on its board.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wiring {
+    /// The nets of the board that pins are on, by pin name, such as
+    /// `"PB5"`. A pin that is not named gets a net of its own.
+    pub pins: BTreeMap<String, NetId>,
+}
+
+/// Builds a chip and adds it to a simulation: its configuration, and how
+/// it is wired on its board. Made with [`Machine::builder`].
+pub struct MachineBuilder<C: Core> {
+    reference: String,
+    config: C::Config,
+    wiring: Wiring,
+}
+
+impl<C: Core> MachineBuilder<C> {
+    /// Put the pin called `pin`, such as `"PB5"`, on a net of the board,
+    /// where wiring connects it to other parts. Building the chip fails if
+    /// it has no such pin.
+    #[must_use]
+    pub fn connect(mut self, pin: impl Into<String>, net: NetId) -> Self {
+        self.wiring.pins.insert(pin.into(), net);
+        self
+    }
+
+    /// Build the chip and add it to `sim`. It starts at the simulation's
+    /// time: its clock's edge 0 is then.
+    pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
+        let MachineBuilder { reference, config, wiring } = self;
+        let component = sim.add_component(reference, None);
+        let mut b = sim.build(component);
+        let mut machine = C::build(&mut b, config, wiring.clone())?;
+        // A core that does not take its pins from the wiring must not
+        // leave a connection out without saying so.
+        for (pin, &net) in &wiring.pins {
+            if machine.pin(pin)? != net {
+                let why = format!("its pin {pin} cannot be put on a net of the board");
+                return Err(BuildError::Config { chip: machine.name, why });
+            }
+        }
+        machine.chip.start_at(b.now());
+        let name = machine.name.clone();
+        let id = b.add_cpu(machine);
+        sim.set_value(component, name);
+        Ok(id)
+    }
+}
+
 /// A microcontroller: a device in a [`Sim`].
 pub struct Machine<C: Core> {
     /// The chip's name, such as `"ATmega328P"`.
@@ -61,25 +110,21 @@ impl<C: Core> Machine<C> {
         }
     }
 
-    /// Build a chip and add it to a simulation. It starts at the
-    /// simulation's time: its clock's edge 0 is then.
+    /// Start building a chip from `config`, to add it to a simulation
+    /// with [`MachineBuilder::build`].
     ///
     /// The chip is a component of the simulation, named by `reference`,
     /// such as "U1", with the chip's name as its value: its findings name
     /// it.
-    pub fn add_to(
-        sim: &mut Sim,
-        reference: &str,
+    pub fn builder(
+        reference: impl Into<String>,
         config: impl Into<C::Config>,
-    ) -> Result<Id<Self>, BuildError> {
-        let component = sim.add_component(reference, None);
-        let mut b = sim.build(component);
-        let mut machine = C::build(&mut b, config.into())?;
-        machine.chip.start_at(b.now());
-        let name = machine.name.clone();
-        let id = b.add_cpu(machine);
-        sim.set_value(component, name);
-        Ok(id)
+    ) -> MachineBuilder<C> {
+        MachineBuilder {
+            reference: reference.into(),
+            config: config.into(),
+            wiring: Wiring::default(),
+        }
     }
 
     /// The chip's name, such as `"ATmega328P"`.

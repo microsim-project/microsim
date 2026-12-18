@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use microsim_chipdesc::Chip as Description;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    Step as CoreStep,
+    Step as CoreStep, Wiring,
 };
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -58,21 +58,12 @@ pub struct Config {
     pub description: Description,
     /// The frequency of PHI2.
     pub hz: u64,
-    /// The nets of the board's pins, by name, such as `"IRQB"`. A pin
-    /// left out gets a net of its own.
-    pub pins: BTreeMap<String, NetId>,
 }
 
 impl Config {
     /// The board `description`, clocked at `hz`.
     pub fn new(description: Description, hz: u64) -> Config {
-        Config { description, hz, pins: BTreeMap::new() }
-    }
-
-    /// Put the pin `name` on the board's net `net`.
-    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Config {
-        self.pins.insert(name.into(), net);
-        self
+        Config { description, hz }
     }
 }
 
@@ -353,8 +344,9 @@ impl Core for Processor {
 
     /// A board as its description gives it, every entry of which is
     /// checked.
-    fn build(sim: &mut Builder, config: Config) -> Result<Board, BuildError> {
-        let Config { description, hz, pins: mut board } = config;
+    fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Board, BuildError> {
+        let Config { description, hz } = config;
+        let mut board = wiring.pins;
         let name = description.name.clone();
         let refuse = |why: String| BuildError::Config { chip: name.clone(), why };
         if !matches!(description.core, microsim_chipdesc::Core::W65c02s(_)) {

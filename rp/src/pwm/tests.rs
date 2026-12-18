@@ -1,4 +1,4 @@
-use microsim_arm::mcu::Standalone;
+use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
@@ -468,8 +468,8 @@ fn chip_with_host() -> (Standalone, DriverId) {
     let host = sim.build_component("bench", None).add_driver(wire);
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let config = crate::rp2040::Config::new(&rom).pin("GPIO3", wire);
-    let id = crate::rp2040::add_to(&mut sim, "U1", config).unwrap();
+    let config = crate::rp2040::Config::new(&rom);
+    let id = Mcu::builder("U1", config).connect("GPIO3", wire).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id };
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);

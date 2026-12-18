@@ -61,7 +61,7 @@ use std::ops::Range;
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
-    StartUp, Step as CoreStep,
+    StartUp, Step as CoreStep, Wiring,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
@@ -892,7 +892,7 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
-    fn build(sim: &mut Builder, config: Config) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, start_up, lsi, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;

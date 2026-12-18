@@ -130,8 +130,8 @@ fn a_debugger_reads_and_writes_memory() {
 fn a_pin_the_board_lacks_is_refused() {
     let mut sim = Sim::new();
     let net = sim.nets_mut().add("PA0");
-    let config = Config::new(sbc::sbc().unwrap(), HZ).pin("PA0", net);
-    let Err(BuildError::NoSuchPin(error)) = Board::add_to(&mut sim, "U1", config) else {
+    let board = Board::builder("U1", Config::new(sbc::sbc().unwrap(), HZ)).connect("PA0", net);
+    let Err(BuildError::NoSuchPin(error)) = board.build(&mut sim) else {
         panic!("the board was built")
     };
     assert_eq!(error.pin, "PA0");

@@ -12,7 +12,7 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
 use crate::mcu::{Builder, Describe, Mcu, Standalone};
-use microsim_core::chip::BuildError;
+use microsim_core::chip::{BuildError, Wiring};
 
 use crate::{Config, Size};
 
@@ -32,7 +32,7 @@ fn in_u1(fault: ComponentFault) -> Fault {
 struct Described<F>(F);
 
 impl<F: FnOnce(&mut sim::Builder) -> Builder + Send + 'static> Describe for Described<F> {
-    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, sim: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
         Ok((self.0)(sim))
     }
 }
@@ -380,7 +380,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         builder.shared(0u32);
         builder
     });
-    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
+    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pin("LED").unwrap();
@@ -690,7 +690,7 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
         builder.claim(led, 0x5000_0000, 0x5000_0003);
         builder
     });
-    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
+    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.write(0x5000_0000, Size::Word, 1).unwrap();
     assert_eq!(mcu.read(LED, Size::Word), Ok(1));
@@ -1024,7 +1024,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
             builder
         });
-        let id = Mcu::add_to(&mut sim, &format!("U{}", index + 1), described).unwrap();
+        let id = Mcu::builder(format!("U{}", index + 1), described).build(&mut sim).unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
@@ -1156,7 +1156,7 @@ fn chip_with_reset_pin(
         add(&mut builder, sim);
         builder
     });
-    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
+    let id = Mcu::builder("U1", described).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
     (mcu, led, board)

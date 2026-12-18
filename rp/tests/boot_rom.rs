@@ -5,7 +5,7 @@
 //! a B2 chip, such as Raspberry Pi's `b2.bin`, and then run with
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
-use microsim_arm::mcu::Standalone;
+use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -94,14 +94,14 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone 
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
     }
-    let mut config = Config::new(&boot_rom()).crystal(12_000_000);
+    let mut chip = Mcu::builder("U1", Config::new(&boot_rom()).crystal(12_000_000));
     for (name, net) in rp2040::PINS.into_iter().zip(nets) {
-        config = config.pin(name, net);
+        chip = chip.connect(name, net);
     }
     for &(name, net) in wired {
-        config = config.pin(name, net);
+        chip = chip.connect(name, net);
     }
-    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
+    let id = chip.build(&mut sim).unwrap();
     Standalone { sim, id }
 }
 
@@ -163,8 +163,8 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let chip_select = sim.add_net("QSPI_SS");
     let button = sim.build_component("bench", None).add_driver(chip_select);
     sim.drive(button, Drive::Low);
-    let config = Config::new(&boot_rom()).pin("QSPI_SS", chip_select);
-    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
+    let config = Config::new(&boot_rom());
+    let id = Mcu::builder("U1", config).connect("QSPI_SS", chip_select).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id };
     let what = "an invalid FREQ_RANGE";
     assert_eq!(

@@ -22,7 +22,7 @@ impl<C: Core> Standalone<C> {
     /// component U1.
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
         let mut sim = Sim::new();
-        let id = Machine::add_to(&mut sim, "U1", config)?;
+        let id = Machine::builder("U1", config).build(&mut sim)?;
         Ok(Standalone { sim, id })
     }
 

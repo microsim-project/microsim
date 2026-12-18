@@ -1,4 +1,4 @@
-use microsim_arm::mcu::Standalone;
+use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::ComponentId;
 use microsim_core::peripheral::Size;
@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
-use crate::rp2040::{self, Config};
+use crate::rp2040::Config;
 use crate::tests::{in_u1, release, rom_with};
 
 const I2C0: u32 = 0x4004_4000;
@@ -113,8 +113,9 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let config = pins.iter().fold(Config::new(&rom), |config, &(pin, net)| config.pin(pin, net));
-    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
+    let chip = Mcu::builder("U1", Config::new(&rom));
+    let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
+    let id = chip.build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id };
     for name in ["I2C0", "I2C1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);

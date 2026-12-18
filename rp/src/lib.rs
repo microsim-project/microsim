@@ -263,6 +263,7 @@ mod tests {
     /// As [`chip_with_flash`], with `program` at the reset vector of the
     /// boot ROM.
     pub(crate) fn chip_with_flash_running(image: &[u8], program: &[u8]) -> Standalone {
+        use microsim_arm::mcu::Mcu;
         use microsim_core::FindingKind;
         use microsim_core::sim::Sim;
         use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
@@ -274,11 +275,11 @@ mod tests {
         let u2 = sim.add_component("U2", Some("W25Q16JV"));
         w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
         sim.allow_on(FindingKind::FloatingInput, r#do);
-        let mut config = crate::rp2040::Config::new(&rom_with(program));
+        let mut chip = Mcu::builder("U1", crate::rp2040::Config::new(&rom_with(program)));
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
-            config = config.pin(name, net);
+            chip = chip.connect(name, net);
         }
-        let id = crate::rp2040::add_to(&mut sim, "U1", config).unwrap();
+        let id = chip.build(&mut sim).unwrap();
         Standalone { sim, id }
     }
 

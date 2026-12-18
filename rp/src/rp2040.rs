@@ -46,14 +46,12 @@
 //! whatever its CLKSOURCE says. On the chip the reference is a 1 µs tick
 //! from the watchdog (section 2.4.5.1.1).
 
-use std::collections::BTreeMap;
-
-use microsim_arm::mcu::{Builder, Describe, Mcu, Standalone};
+use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_chipdesc::{Chip, Core, Error};
-use microsim_core::chip::{BuildError, NoSuchPin};
+use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{self, Id, Sim};
+use microsim_core::sim::{self};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -146,26 +144,19 @@ pub const PINS: [&str; 6] = pad::QSPI;
 /// The pins of the user bank, GPIO0 to GPIO29.
 pub const GPIOS: [&str; 30] = pad::GPIOS;
 
-/// Add an RP2040 to a simulation, as the component `reference`, such as
-/// "U1", and reset it.
-pub fn add_to(sim: &mut Sim, reference: &str, config: Config) -> Result<Id<Mcu>, BuildError> {
-    let id = Mcu::add_to(sim, reference, config)?;
-    sim.get_mut(id).reset_core();
-    Ok(id)
-}
-
 /// An RP2040 in a simulation of its own, out of reset.
 pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
-    let mut chip = Standalone::new(config)?;
-    chip.reset_core();
-    Ok(chip)
+    Standalone::new(config)
 }
 
-/// What an RP2040 is built from: the image of its boot ROM, the nets of
-/// the board that its pins are on, and the board's crystal.
+/// What an RP2040 is built from: the image of its boot ROM, and the
+/// board's crystal.
+///
+/// The chip comes out of reset as it is built, with
+/// [`Mcu::builder`](microsim_arm::mcu::Mcu::builder) or
+/// [`standalone`]: its boot ROM is its first code.
 pub struct Config {
     rom: Vec<u8>,
-    pins: BTreeMap<String, NetId>,
     crystal_hz: Option<u64>,
 }
 
@@ -173,7 +164,7 @@ impl Config {
     /// An RP2040 with `rom` as its boot ROM, each pin on a net of its own,
     /// and no crystal.
     pub fn new(rom: &[u8]) -> Config {
-        Config { rom: rom.to_vec(), pins: BTreeMap::new(), crystal_hz: None }
+        Config { rom: rom.to_vec(), crystal_hz: None }
     }
 
     /// Put a crystal of `hz` hertz between XIN and XOUT, for the crystal
@@ -182,14 +173,6 @@ impl Config {
     /// the chip supports (datasheet section 2.16.1).
     pub fn crystal(mut self, hz: u64) -> Self {
         self.crystal_hz = Some(hz);
-        self
-    }
-
-    /// Put the pin called `name`, one of [`PINS`] and [`GPIOS`], on a net
-    /// of the board, where wiring connects it to other parts. Building the
-    /// chip fails if it has no such pin.
-    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
-        self.pins.insert(name.into(), net);
         self
     }
 }
@@ -418,7 +401,13 @@ fn model(kind: &str) -> Option<Model> {
 
 impl Describe for Config {
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
-    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
+    /// The chip, with the pins that `wiring` names, each one of [`PINS`]
+    /// and [`GPIOS`], on the board's nets. Fails if it has no such pin.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
         let Core::Arm(core) = &chip.core else {
             return error("its description does not have an Arm core");
@@ -491,7 +480,7 @@ impl Describe for Config {
         }
         let Context { mut builder, sim, .. } = cx;
         // A pin is on the board's net, if the board gives one.
-        let mut pins = self.pins;
+        let mut pins = wiring.pins;
         let mut net = |name| {
             let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
             builder.pin(name, net);
@@ -505,6 +494,7 @@ impl Describe for Config {
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
         let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
         builder.shared(shared);
+        builder.starts_as_built();
         Ok(builder)
     }
 }

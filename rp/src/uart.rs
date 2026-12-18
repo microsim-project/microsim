@@ -604,14 +604,14 @@ impl Block for Uart {
 
 #[cfg(test)]
 mod tests {
-    use microsim_arm::mcu::Standalone;
+    use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_arm::scs::exception::IRQ0;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId, Level};
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::rp2040::{self, Config};
+    use crate::rp2040::Config;
     use crate::tests::{in_u1, release, rom_with};
 
     const UART0: u32 = 0x4003_4000;
@@ -665,7 +665,8 @@ mod tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom).pin("GPIO1", wire)).unwrap();
+        let id =
+            Mcu::builder("U1", Config::new(&rom)).connect("GPIO1", wire).build(&mut sim).unwrap();
         let mut chip = Standalone { sim, id };
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {

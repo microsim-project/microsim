@@ -49,8 +49,8 @@ pub type Mcu = Machine<Cpu>;
 /// A simulation with a single megaAVR chip in it.
 pub type Standalone = chip::Standalone<Cpu>;
 
-/// What a chip is built from: the device, its fuses, the clocks the board
-/// gives it, and the nets of the board that its pins are on.
+/// What a chip is built from: the device, its fuses and the clocks the
+/// board gives it.
 ///
 /// The fuses start as the chip is shipped: running from the internal RC
 /// oscillator at 8 MHz, divided by 8 (DS40002061B section 9.2.1). The
@@ -76,9 +76,6 @@ pub struct Config {
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
     board: fuses::Board,
-    /// Pins on nets of the board, by pin name. The other pins get nets of
-    /// their own.
-    pins: BTreeMap<String, NetId>,
     /// How long the chip stays in reset after power-on.
     start_up: StartUp,
 }
@@ -90,7 +87,6 @@ impl Config {
             device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             board: fuses::Board::default(),
-            pins: BTreeMap::new(),
             start_up: StartUp::Typical,
         }
     }
@@ -209,14 +205,6 @@ impl Config {
     /// The word address the CPU starts from after reset, as the fuses select.
     pub(crate) fn reset_vector(&self) -> u32 {
         fuses::reset_vector(self.device, &self.fuses)
-    }
-
-    /// Put the pin named like `PD5` on a net of the board, as a board's
-    /// wiring connects it to other parts. Building the chip fails if it has
-    /// no such pin.
-    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
-        self.pins.insert(name.into(), net);
-        self
     }
 
     #[track_caller]
@@ -968,12 +956,12 @@ impl Core for Cpu {
     type Config = Config;
 
     /// A chip as its device describes it, clocked as its fuses select. Each
-    /// port pin is on the board's net that the config gives for it, or else
+    /// port pin is on the board's net that the wiring gives for it, or else
     /// on a net of its own, named like `PB5`. A port pin that carries RESET
     /// is the RESET pin unless RSTDISBL is programmed (DS40002061B section
     /// 14.3.2): not the port's, which reads 0 in its bits. A RESET pin of its
     /// own is named `RESET`, as on the ATmega32U4.
-    fn build(sim: &mut Builder, config: Config) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let clock = config.system_clock().map_err(refused)?;
         let delay = config.delay(clock.source_hz).map_err(refused)?;
@@ -988,7 +976,8 @@ impl Core for Cpu {
             clocks: config.device.clocks,
             board: config.board,
         };
-        let Config { device, fuses, pins: board, .. } = config;
+        let Config { device, fuses, .. } = config;
+        let board = wiring.pins;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let mut claim = |addresses: &mut dyn Iterator<Item = u16>, id| {

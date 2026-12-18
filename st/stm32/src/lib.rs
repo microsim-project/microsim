@@ -29,7 +29,7 @@ use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_chipdesc::{Chip, Core, Field, Fuse, Register};
 use microsim_core::PeripheralFault;
-use microsim_core::chip::{BuildError, NoSuchPin};
+use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim;
 use microsim_core::sim::net::NetId;
@@ -566,7 +566,7 @@ impl<'a, 'b> Context<'a, 'b> {
         self.gates.get(name).copied().unwrap_or(Gate::ALWAYS_ON)
     }
 
-    /// The net of a pin, such as `"PA5"`: the board's, if the config puts
+    /// The net of a pin, such as `"PA5"`: the board's, if the wiring puts
     /// the pin on one, else a net of its own.
     pub fn pin(&mut self, name: &str) -> NetId {
         let net = self.board.remove(name).unwrap_or_else(|| self.sim.add_net(name));
@@ -681,16 +681,13 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
 }
 
 /// What an STM32 chip is built from: the part, as its description gives
-/// it, and the nets of the board that its pins are on.
+/// it.
 ///
-/// [`Standalone::new`] and [`Mcu::add_to`] take one, or the part's
+/// [`Standalone::new`] and [`Mcu::builder`] take one, or the part's
 /// description itself.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
-    /// Pins on nets of the board, by pin name. The other pins get nets of
-    /// their own.
-    pins: BTreeMap<String, NetId>,
     start_up: StartUp,
     lsi: lsi::Lsi,
     /// Each word of the option bytes, in the order of the description's.
@@ -708,8 +705,8 @@ impl Config {
     /// tRSTTEMPO after power-on, and has a typical LSI.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        let (pins, start_up, lsi) = (BTreeMap::new(), StartUp::Typical, lsi::Lsi::TYPICAL);
-        Config { device, pins, start_up, lsi, options }
+        let (start_up, lsi) = (StartUp::Typical, lsi::Lsi::TYPICAL);
+        Config { device, start_up, lsi, options }
     }
 
     /// The LSI's frequency and start-up time, which differ from chip to chip:
@@ -788,14 +785,6 @@ impl Config {
         self.start_up = start_up;
         self
     }
-
-    /// Put the pin named like `PA5` on a net of the board, as a board's
-    /// wiring connects it to other parts. Building the chip fails if its
-    /// package has no such pin.
-    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
-        self.pins.insert(name.into(), net);
-        self
-    }
 }
 
 impl From<&'static Description> for Config {
@@ -805,7 +794,13 @@ impl From<&'static Description> for Config {
 }
 
 impl Describe for Config {
-    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
+    /// The chip, with the pins that `wiring` names, such as `PA5`, on the
+    /// board's nets. Fails if the part's package has no such pin.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
         self.lsi.check().map_err(refused)?;
@@ -813,15 +808,19 @@ impl Describe for Config {
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
         let hardware_watchdog = self.option_value("IWDG_SW") == 0;
-        let Config { device, pins, start_up, lsi, .. } = *self;
+        let Config { device, start_up, lsi, .. } = *self;
         let options = Options { nrst_mode, irhen, hardware_watchdog, lsi };
-        describe(sim, device, pins, start_up, options)
+        describe(sim, device, wiring.pins, start_up, options)
     }
 }
 
 impl Describe for &'static Description {
-    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
-        Box::new(Config::new(*self)).describe(sim)
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError> {
+        Box::new(Config::new(*self)).describe(sim, wiring)
     }
 }
 
@@ -1281,8 +1280,10 @@ TSSOP20 = { pins = {} }
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let other = sim.build_component("bench", None).add_driver(wire);
-        let id =
-            Mcu::add_to(&mut sim, "U1", Config::new(stm32c031::device()).pin("PA0", wire)).unwrap();
+        let id = Mcu::builder("U1", Config::new(stm32c031::device()))
+            .connect("PA0", wire)
+            .build(&mut sim)
+            .unwrap();
         let mut mcu = Standalone { sim, id };
         assert_eq!(mcu.pin("PA0"), Ok(wire));
         mcu.write(IOPENR, Size::Word, 1).unwrap();
@@ -1316,8 +1317,8 @@ TSSOP20 = { pins = {} }
         sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
         sim.run_to(Time::from_us(3)).unwrap();
 
-        let config = Config::new(stm32c031::device()).pin("PA14", wire);
-        Mcu::add_to(&mut sim, "U1", config).unwrap();
+        let config = Config::new(stm32c031::device());
+        Mcu::builder("U1", config).connect("PA14", wire).build(&mut sim).unwrap();
         assert_eq!(
             sim.nets().history(wire),
             [
@@ -1334,8 +1335,8 @@ TSSOP20 = { pins = {} }
     fn a_board_cannot_wire_a_pin_the_package_lacks() {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
-        let config = Config::new(stm32c031::device()).pin("PC0", wire);
-        let Err(BuildError::NoSuchPin(error)) = Mcu::add_to(&mut sim, "U1", config) else {
+        let chip = Mcu::builder("U1", Config::new(stm32c031::device())).connect("PC0", wire);
+        let Err(BuildError::NoSuchPin(error)) = chip.build(&mut sim) else {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("STM32C031C6T", "PC0"));

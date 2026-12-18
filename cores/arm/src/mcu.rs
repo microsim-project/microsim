@@ -1,4 +1,4 @@
-//! A Cortex-M0+ microcontroller as a device in a [`Sim`]: the core, its
+//! A Cortex-M0+ microcontroller as a device in a [`Sim`](sim::Sim): the core, its
 //! memories, and whatever peripherals the vendor put around it.
 //!
 //! Nothing here knows about any vendor. A chip crate describes its chip
@@ -16,10 +16,12 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use microsim_core::ComponentFault;
-use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step};
+use microsim_core::chip::{
+    self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, Wiring,
+};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{self, Id, Sim};
+use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::Slowly;
@@ -27,7 +29,7 @@ use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
 
 pub use microsim_core::chip::{Chip, Io};
 
-/// A Cortex-M0+ microcontroller: a device in a [`Sim`].
+/// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim).
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single Cortex-M0+ chip in it.
@@ -261,12 +263,17 @@ impl Bus for MemoryBus<'_> {
 /// What a Cortex-M0+ chip is built from, such as a vendor's description
 /// of it, or a [`Builder`] itself.
 ///
-/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::add_to`] take
+/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
 /// anything that implements it.
 pub trait Describe: Send + 'static {
     /// Describe the chip, adding the nets and drivers its peripherals need
-    /// to its component, through `sim`.
-    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError>;
+    /// to its component, through `sim`, with its pins on the board's nets
+    /// that `wiring` names.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError>;
 }
 
 impl<D: Describe> From<D> for Box<dyn Describe> {
@@ -285,6 +292,8 @@ pub struct Builder {
     map: AddressMap,
     pins: BTreeMap<String, NetId>,
     shared: SharedState,
+    /// The core starts from reset as the chip is built.
+    starts: bool,
 }
 
 impl Builder {
@@ -300,6 +309,7 @@ impl Builder {
             map: AddressMap::new(),
             pins: BTreeMap::new(),
             shared: SharedState::default(),
+            starts: false,
         }
     }
 
@@ -377,24 +387,24 @@ impl Builder {
         self
     }
 
+    /// Have the core start from reset as the chip is built, for a chip
+    /// whose memory holds its first code from the start, such as a boot
+    /// ROM. Another chip starts once firmware is loaded with
+    /// [`Mcu::load`].
+    pub fn starts_as_built(&mut self) -> &mut Self {
+        self.starts = true;
+        self
+    }
+
     /// Give a pin's net a name, such as `"PA5"`.
     pub fn pin(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
         self.pins.insert(name.into(), net);
         self
     }
-
-    /// Add the chip to a simulation, as the component `reference`, such
-    /// as "U1". It starts from reset once firmware is loaded with
-    /// [`Mcu::load`].
-    ///
-    /// Fails if there is no memory at address 0 for the vector table.
-    pub fn add_to(self, sim: &mut Sim, reference: &str) -> Result<Id<Mcu>, BuildError> {
-        Mcu::add_to(sim, reference, self)
-    }
 }
 
 impl Describe for Builder {
-    fn describe(self: Box<Self>, _: &mut sim::Builder) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, _: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
         Ok(*self)
     }
 }
@@ -403,8 +413,12 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe>;
 
-    fn build(sim: &mut sim::Builder, describe: Box<dyn Describe>) -> Result<Mcu, BuildError> {
-        let builder = describe.describe(sim)?;
+    fn build(
+        sim: &mut sim::Builder,
+        describe: Box<dyn Describe>,
+        wiring: Wiring,
+    ) -> Result<Mcu, BuildError> {
+        let builder = describe.describe(sim, wiring)?;
         if builder.mem.peek(0, Size::Word).is_none() || builder.mem.peek(4, Size::Word).is_none() {
             return Err(BuildError::Config {
                 chip: builder.name,
@@ -414,7 +428,11 @@ impl Core for Cpu {
         let io = Io::new(builder.peripherals, builder.map);
         let chip = Chip::new(io, builder.hz).with_shared(builder.shared);
         let cpu = Cpu::new(builder.config);
-        Ok(Machine::new(builder.name, cpu, builder.mem, chip, builder.pins))
+        let mut machine = Machine::new(builder.name, cpu, builder.mem, chip, builder.pins);
+        if builder.starts {
+            machine.reset_core();
+        }
+        Ok(machine)
     }
 
     fn now(&self) -> u64 {

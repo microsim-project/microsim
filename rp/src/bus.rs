@@ -3,6 +3,8 @@
 use microsim_chipdesc::Peripheral as Described;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
+#[cfg(test)]
+use microsim_core::chip::Wiring;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
@@ -384,7 +386,11 @@ mod tests {
     }
 
     impl Describe for Sample {
-        fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
+        fn describe(
+            self: Box<Self>,
+            sim: &mut sim::Builder,
+            _: Wiring,
+        ) -> Result<Builder, BuildError> {
             let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
             builder.memory("ram", 0, 0x100, true, 0);
             let plain = Bus { block: Plain::default(), names: names(BASE), reset: Some(1) };

@@ -41,7 +41,7 @@ mod standalone;
 
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
-pub use machine::Machine;
+pub use machine::{Machine, MachineBuilder, Wiring};
 pub use standalone::Standalone;
 
 /// What the peripherals of a chip share, see [`BusCx::shared`], and what a
@@ -351,9 +351,14 @@ pub trait Core: Sized + Send + 'static {
     /// What it takes to build the chip.
     type Config;
 
-    /// Build the chip, adding its nets to the simulation. What it adds
-    /// belongs to the chip's component.
-    fn build(sim: &mut Builder, config: Self::Config) -> Result<Machine<Self>, BuildError>;
+    /// Build the chip, adding its nets to the simulation, with its pins on
+    /// the board's nets that `wiring` names. What it adds belongs to the
+    /// chip's component.
+    fn build(
+        sim: &mut Builder,
+        config: Self::Config,
+        wiring: Wiring,
+    ) -> Result<Machine<Self>, BuildError>;
 
     /// Cycles since power-on. Reset must keep counting: the simulation
     /// around the chip cannot go back in time.

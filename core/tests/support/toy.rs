@@ -2,7 +2,7 @@
 //! list of steps, and notes when it took each.
 
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, Wiring,
 };
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
@@ -77,7 +77,7 @@ impl Core for Toy {
     type Memory = NoMemory;
     type Config = Config;
 
-    fn build(sim: &mut Builder, config: Config) -> Result<Machine<Self>, BuildError> {
+    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);
         let chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
         let core = Toy {

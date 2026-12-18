@@ -1416,7 +1416,7 @@ impl Core for Bare {
     type Memory = Ram;
     type Config = ();
 
-    fn build(_: &mut Builder, (): ()) -> Result<Machine<Self>, BuildError> {
+    fn build(_: &mut Builder, (): (), _: Wiring) -> Result<Machine<Self>, BuildError> {
         unreachable!("these tests only ask the core")
     }
 

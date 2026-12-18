@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::chip::{BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, Step};
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, Step, Wiring,
+};
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
@@ -57,7 +59,7 @@ impl Core for Script {
     type Memory = NoMemory;
     type Config = Config;
 
-    fn build(sim: &mut Builder, config: Config) -> Result<Machine<Self>, BuildError> {
+    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map, pins) = (config.peripherals)(sim);
         let chip = Chip::new(Io::new(peripherals, map), config.hz);
         let core = Script { ops: config.ops, next: 0, cycle: 0, until: None, reads: Vec::new() };
