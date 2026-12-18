@@ -17,7 +17,7 @@ use std::task::Waker;
 
 use futures_util::future::{Either, select};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Builder, Sim, Stop, Time, join};
+use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
@@ -305,6 +305,15 @@ fn a_run_with_nothing_left_to_do_ends_where_the_core_stopped() {
     let mut chip = chip(&[Op::Run(5)], None);
     run_out(&mut chip);
     assert_eq!(chip.sim.now(), Time::from_us(5));
+}
+
+/// A core that keeps to itself runs no further than the deadline, though
+/// nothing outside it would notice.
+#[test]
+fn a_core_that_keeps_to_itself_stops_at_the_deadline() {
+    let mut chip = chip(&[Op::Run(1); 20], None);
+    assert_eq!(chip.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(chip.local_time(), Time::from_us(10));
 }
 
 /// A peripheral that drives `output` high 5 cycles after `input` first
