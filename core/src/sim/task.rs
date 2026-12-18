@@ -521,45 +521,9 @@ impl<F: Future> Future for Within<F> {
     }
 }
 
-/// Run two futures side by side until both have finished.
-pub fn join<A: Future, B: Future>(a: A, b: B) -> Join<A, B> {
-    Join { a: Box::pin(a), b: Box::pin(b), a_out: None, b_out: None }
-}
-
-/// See [`join`].
-pub struct Join<A: Future, B: Future> {
-    a: Pin<Box<A>>,
-    b: Pin<Box<B>>,
-    a_out: Option<A::Output>,
-    b_out: Option<B::Output>,
-}
-
-impl<A: Future, B: Future> Unpin for Join<A, B> {}
-
-impl<A: Future, B: Future> Future for Join<A, B> {
-    type Output = (A::Output, B::Output);
-
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = &mut *self;
-        if this.a_out.is_none()
-            && let Poll::Ready(out) = this.a.as_mut().poll(context)
-        {
-            this.a_out = Some(out);
-        }
-        if this.b_out.is_none()
-            && let Poll::Ready(out) = this.b.as_mut().poll(context)
-        {
-            this.b_out = Some(out);
-        }
-        if this.a_out.is_some() && this.b_out.is_some() {
-            return Poll::Ready((
-                this.a_out.take().expect("checked"),
-                this.b_out.take().expect("checked"),
-            ));
-        }
-        Poll::Pending
-    }
-}
+/// Run two futures side by side until both have finished, such as the
+/// transmitter and the receiver of a peripheral.
+pub use futures_util::future::join;
 
 /// Run futures side by side until one of them finishes. Returns its
 /// position among them and its output, and drops the others.
