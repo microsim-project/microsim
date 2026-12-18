@@ -57,6 +57,8 @@ pub struct Io {
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.
     fault: Option<ComponentFault>,
+    /// The change of the clock a peripheral asked for as it was polled.
+    frequency: Option<(u64, u64)>,
     /// A peripheral's answer to a deferred access, from its poll, with
     /// its fault named.
     answer: Option<Result<u32, ComponentFault>>,
@@ -213,6 +215,7 @@ impl Io {
             running_waits: Vec::new(),
             clock_seen: 0,
             fault: None,
+            frequency: None,
             answer: None,
             wakes_through,
             woken: vec![0; words],
@@ -397,6 +400,10 @@ impl Io {
         }
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
+        if let Some((from_edge, hz)) = cx.take_frequency() {
+            assert!(from_edge >= cx.cycle, "a peripheral changes the clock from an edge gone by");
+            self.frequency = Some((from_edge, hz));
+        }
         if answered {
             let left = cx.set_bus_answers(Vec::new());
             self.answers.extend(left.into_iter().map(|(wait, answer)| ((id, wait), answer)));
@@ -555,10 +562,11 @@ impl Io {
     /// Do something to the peripherals at `cx.cycle`, then poll those it
     /// concerns: `act` says which besides those that are due. All of them
     /// are polled if it changed the clock or what they share. Returns what
-    /// `act` did, the change of the clock it asked for, the cycles to halt
-    /// the core for, whether it deferred its answer, an answer to an
-    /// access deferred before, what a peripheral asked of the chip's
-    /// reset, and the fault a peripheral stopped the run with.
+    /// `act` did, the change of the clock that it, or a peripheral as it
+    /// was polled, asked for, the cycles to halt the core for, whether it
+    /// deferred its answer, an answer to an access deferred before, what a
+    /// peripheral asked of the chip's reset, and the fault a peripheral stopped
+    /// the run with.
     pub(super) fn perform<R>(
         &mut self,
         cx: &mut BusCx,
@@ -583,7 +591,8 @@ impl Io {
         {
             device.wake_by_ref();
         }
-        assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
+        // A peripheral polled after `act` asked for the later change.
+        let frequency = self.frequency.take().or(frequency);
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
         assert!(!cx.take_deferred(), "only a register access is deferred");
         assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");

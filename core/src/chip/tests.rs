@@ -813,6 +813,37 @@ fn a_change_of_the_clock_wakes_the_functions_that_wait_for_it() {
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5)]);
 }
 
+/// A function can change the clock as it is polled, as a clock controller
+/// does that switches once an oscillator is ready, and the chip hears of it
+/// as of a write that changes the clock.
+#[test]
+fn a_function_changes_the_clock_from_the_cycle_it_is_polled_at() {
+    let function = |cx: Cx<Notes>, _| async move {
+        cx.until(6).await;
+        cx.access(|_, bus| bus.set_frequency(bus.cycle, 2_000_000));
+        std::future::pending::<()>().await;
+    };
+    let mut bench = Bench::with_function(function);
+    let Performed { frequency, .. } = bench.performing(5, |_, _| ((), Also::Nothing));
+    assert_eq!(frequency, None);
+    let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
+    assert_eq!(frequency, Some((6, 2_000_000)));
+}
+
+/// The edges before the cycle a peripheral is polled at have gone by, and
+/// their times cannot change.
+#[test]
+#[should_panic(expected = "a peripheral changes the clock from an edge gone by")]
+fn a_function_cannot_change_the_clock_from_an_edge_gone_by() {
+    let function = |cx: Cx<Notes>, _| async move {
+        cx.until(6).await;
+        cx.access(|_, bus| bus.set_frequency(bus.cycle - 1, 2_000_000));
+        std::future::pending::<()>().await;
+    };
+    let mut bench = Bench::with_function(function);
+    bench.performing(6, |_, _| ((), Also::Nothing));
+}
+
 /// A function that meets something its model does not cover stops the
 /// machine with a fault, named by its peripheral.
 #[test]

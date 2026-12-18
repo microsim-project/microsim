@@ -232,8 +232,10 @@ impl<'a> BusCx<'a> {
 
     /// Change the frequency of the chip's clock, as a clock controller does
     /// when a register write switches it: edge `from_edge` keeps its time,
-    /// and the cycles after it are at `hz`. Only a register write may ask
-    /// for this; the last request wins.
+    /// and the cycles after it are at `hz`. A register write may ask for
+    /// this, and so may a peripheral as it is polled, such as one that
+    /// switches the clock once an oscillator is ready, from that cycle on.
+    /// The last request wins.
     pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
         self.frequency = Some((from_edge, hz));
     }
