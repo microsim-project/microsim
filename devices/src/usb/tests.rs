@@ -6,11 +6,12 @@ use std::future::Future;
 use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
-use microsim_logic::usb::packet::{DataPid, Packet, TokenPid};
+use microsim_core::{Fault, FindingKind};
+use microsim_logic::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
 use microsim_logic::usb::{Event, Pins, Role, Transceiver};
 
-use super::{Host, MAX_PACKET, bit_span};
+use super::{Exchange, Host, MAX_PACKET, bit_span};
 
 /// When the test starts the host, with the bus long settled as idle.
 pub(super) const START: Time = Time::from_us(1);
@@ -279,4 +280,102 @@ fn a_transaction_before_the_first_reset_is_a_mistake_of_the_test() {
         host.r#in(&mut endpoint).await
     });
     let _ = sim.run_until(Time::from_ms(1));
+}
+
+/// An IN token to endpoint 1 of the function.
+fn in_token() -> Vec<u8> {
+    Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 }.to_bytes()
+}
+
+// USB 2.0 sections 8.4.6.2 and 8.4.6.3: transactions made of raw packets,
+// whose handshakes the test sees.
+#[test]
+fn an_exchange_of_raw_packets_returns_each_response() {
+    let (mut sim, pins, bench, task) = bench(|mut host, _| async move {
+        host.reset().await;
+        let out = Packet::Token { pid: TokenPid::Out, address: ADDRESS, endpoint: 1 };
+        let data = Packet::Data { pid: DataPid::Data0, data: vec![1, 2] };
+        let ack = Packet::Handshake(HandshakePid::Ack);
+        host.exchange(&[
+            Exchange::Send(out.to_bytes()),
+            Exchange::Send(data.to_bytes()),
+            Exchange::Receive,
+            Exchange::Send(in_token()),
+            Exchange::Receive,
+            Exchange::Send(ack.to_bytes()),
+        ])
+        .await
+    });
+    function(&mut sim, bench, pins, 2, OutReply::Stall, InReply::Data(vec![7]));
+    let responses = finish(&mut sim, &task, Time::from_ms(70));
+    assert_eq!(
+        responses,
+        [
+            Some(Ok(Packet::Handshake(HandshakePid::Stall))),
+            Some(Ok(Packet::Data { pid: DataPid::Data0, data: vec![7] })),
+        ]
+    );
+}
+
+/// An IN token to endpoint 1 of the function whose CRC has an error.
+fn corrupted_in_token() -> Vec<u8> {
+    let mut token = in_token();
+    token[2] ^= 0x80;
+    token
+}
+
+// USB 2.0 section 8.7.1: a function ignores a token with an error.
+#[test]
+fn a_function_does_not_answer_a_raw_packet_with_an_error() {
+    let (mut sim, pins, bench, task) = bench(|mut host, _| async move {
+        host.reset().await;
+        host.exchange(&[Exchange::Send(corrupted_in_token()), Exchange::Receive]).await
+    });
+    function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Data(vec![7]));
+    sim.allow(FindingKind::Protocol);
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(70)), [None]);
+}
+
+// USB 2.0 section 8.3.5: the CRC of a token protects its address and
+// endpoint.
+#[test]
+fn a_raw_packet_with_an_error_is_a_finding() {
+    let (mut sim, pins, bench, _) = bench(|mut host, _| async move {
+        host.reset().await;
+        host.exchange(&[Exchange::Send(corrupted_in_token()), Exchange::Receive]).await
+    });
+    function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Data(vec![7]));
+    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(70)) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::Protocol, PacketError::Crc.describe()));
+}
+
+// USB 2.0 sections 11.3.1 and 11.3.3: an exchange waits for the next frame
+// if it might not end 42 bit times before the end of this one, kept for
+// the longest packet that it might receive.
+#[test]
+fn an_exchange_that_might_not_fit_in_the_frame_waits_for_the_next() {
+    let (mut sim, pins, bench, _) = bench(|mut host, cx| async move {
+        host.reset().await;
+        cx.until(LATE_FRAME + Time::from_us(940)).await;
+        host.exchange(&[Exchange::Send(in_token()), Exchange::Receive]).await
+    });
+    let function = function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Nak);
+    let [(token, _)] = finish(&mut sim, &function, Time::from_ms(80))[..] else {
+        panic!("not one token");
+    };
+    let next = LATE_FRAME + Time::from_ms(1);
+    assert!(token > next, "the token ended at {token}");
+}
+
+// An exchange that cannot fit in a frame would wait for ever.
+#[test]
+#[should_panic(expected = "an exchange of raw USB packets fits in a frame")]
+fn an_exchange_longer_than_a_frame_is_a_mistake_of_the_test() {
+    let (mut sim, _, _, _) = bench(|mut host, _| async move {
+        host.reset().await;
+        host.exchange(&vec![Exchange::Receive; 20]).await
+    });
+    let _ = sim.run_until(Time::from_ms(60));
 }

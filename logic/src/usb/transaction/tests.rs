@@ -360,6 +360,52 @@ fn after_a_timeout_the_next_token_waits_18_bit_times() {
     assert_eq!(rise.map(|&(at, _)| at - end), Some(bit(18)));
 }
 
+// USB 2.0 section 8.4.6.2: an IN transaction made of raw packets.
+#[test]
+fn a_host_sends_raw_packets_and_takes_the_responses() {
+    let bench = bench(
+        |mut host, _| async move {
+            let token = Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 };
+            host.send_bytes(&token.to_bytes()).await;
+            let data = host.receive().await;
+            host.send_bytes(&Packet::Handshake(HandshakePid::Ack).to_bytes()).await;
+            data
+        },
+        |mut function| async move {
+            let (_, endpoint) = function.token().await.expect("no reset");
+            function.r#in(endpoint, InReply::Data(vec![4])).await
+        },
+    );
+    let (data, acknowledged) = bench.run();
+    assert_eq!(data, Some(Ok(Packet::Data { pid: DataPid::Data0, data: vec![4] })));
+    assert_eq!(acknowledged, Some(true));
+}
+
+// USB 2.0 section 7.1.19.1 and section 8.7.2.
+#[test]
+fn after_a_raw_packet_without_a_response_the_next_waits_18_bit_times() {
+    let bench = bench(
+        |mut host, _| async move {
+            let token = Packet::Token { pid: TokenPid::In, address: ADDRESS + 1, endpoint: 1 };
+            host.send_bytes(&token.to_bytes()).await;
+            let response = host.receive().await;
+            let end = host.transceiver().last_end().expect("sent");
+            host.send_bytes(&token.to_bytes()).await;
+            (response, end)
+        },
+        |_| async {},
+    );
+    let pins = bench.pins;
+    let mut sim = bench.sim;
+    assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
+    let (response, end) = sim.take_result(&bench.host).expect("the host is done");
+    assert_eq!(response, None);
+    // The token's first K raises D−.
+    let rise =
+        sim.nets().history(pins.dm).iter().find(|&&(at, level)| at > end && level == Level::High);
+    assert_eq!(rise.map(|&(at, _)| at - end), Some(bit(18)));
+}
+
 // USB 2.0 section 8.4.6.4.
 #[test]
 fn a_nak_in_answer_to_a_setup_is_a_finding() {

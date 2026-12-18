@@ -18,7 +18,9 @@
 //!   prediction of section 11.3, which it allows.
 //!
 //! Transactions are those of [`microsim_logic::usb::transaction`]: SETUP,
-//! OUT and IN, with their handshakes and data toggles. On top of them, the
+//! OUT and IN, with their handshakes and data toggles. Below them, a test
+//! can [exchange](Host::exchange) raw packets, malformed or out of order,
+//! to make transactions of its own. On top of them, the
 //! host runs control, bulk and interrupt transfers, the standard requests
 //! of section 9.4, whose descriptors [`descriptor`] reads, and
 //! enumeration. Attach and detach are not modelled: a disconnect faults.
@@ -26,6 +28,7 @@
 use std::collections::VecDeque;
 
 use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time};
+use microsim_logic::usb::packet::{Packet, PacketError};
 use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
 use microsim_logic::usb::{BIT_RATE, Pins};
 
@@ -52,6 +55,9 @@ const FRAME_NUMBERS: u16 = 0x800;
 /// TRSTRCY, the time after a reset in which the host leaves the function
 /// to recover (section 7.1.7.5).
 const RESET_RECOVERY: Time = Time::from_ms(10);
+
+/// The bit times of a frame.
+const FRAME_BITS: u64 = BIT_RATE / 1000;
 
 /// The bit times before the next start-of-frame packet by which a
 /// transaction must have ended. A host may not start a packet later than
@@ -93,11 +99,32 @@ struct Shared {
     next_frame: Option<Time>,
 }
 
+/// A step of an exchange of raw packets, which [`Host::exchange`] makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exchange {
+    /// Send the bytes of a packet, from its PID to its CRC, whatever they
+    /// are.
+    Send(Vec<u8>),
+    /// Wait for the response to the packet before, and take it.
+    Receive,
+}
+
+impl Exchange {
+    /// The most bit times that the step takes, with the gap before it.
+    fn bits(&self) -> u64 {
+        match self {
+            Exchange::Send(bytes) => GAP + packet_bits(8 * bytes.len().saturating_sub(1) as u64),
+            Exchange::Receive => GAP + packet_bits(16 + 8 * MAX_PACKET as u64),
+        }
+    }
+}
+
 enum Request {
     Reset,
     Setup(Endpoint, [u8; 8]),
     Out(Endpoint, Vec<u8>),
     In(Endpoint),
+    Exchange(Vec<Exchange>),
 }
 
 impl Request {
@@ -109,6 +136,7 @@ impl Request {
             Request::Setup(_, request) => Some(transaction_bits(request.len())),
             Request::Out(_, data) => Some(transaction_bits(data.len())),
             Request::In(endpoint) => Some(transaction_bits(endpoint.max_packet)),
+            Request::Exchange(steps) => Some(steps.iter().map(Exchange::bits).sum()),
         }
     }
 }
@@ -117,6 +145,7 @@ enum Answer {
     Reset,
     Sent(Endpoint, Result<(), Failure>),
     Received(Endpoint, Result<Vec<u8>, Failure>),
+    Exchanged(Vec<Option<Result<Packet, PacketError>>>),
 }
 
 impl Host {
@@ -179,6 +208,30 @@ impl Host {
         };
         *endpoint = after;
         result
+    }
+
+    /// Send and receive raw packets, one step after another, with nothing
+    /// else on the bus in between. Returns the response that each
+    /// [`Exchange::Receive`] took: `None` if there was none, and the error
+    /// if it was corrupted, as [`transaction::Host::receive`] says.
+    ///
+    /// The steps wait, as transactions do, for reset recovery and for room
+    /// before the end of the frame, kept for the longest packet that each
+    /// receive might take. A packet that the host sends with an error is a
+    /// finding of the function that receives it.
+    ///
+    /// Panics if the steps might not fit in a frame.
+    pub async fn exchange(
+        &mut self,
+        steps: &[Exchange],
+    ) -> Vec<Option<Result<Packet, PacketError>>> {
+        let bits: u64 = steps.iter().map(Exchange::bits).sum();
+        let room = FRAME_BITS - packet_bits(16) - END_OF_FRAME;
+        assert!(bits <= room, "an exchange of raw USB packets fits in a frame");
+        let Answer::Exchanged(responses) = self.ask(Request::Exchange(steps.to_vec())).await else {
+            unreachable!("an exchange is answered as exchanged");
+        };
+        responses
     }
 
     /// Wait until `frames` frames after the start of the next frame, 0 for
@@ -307,6 +360,16 @@ async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
         Request::In(mut endpoint) => {
             let result = bus.r#in(&mut endpoint).await;
             Answer::Received(endpoint, result)
+        }
+        Request::Exchange(steps) => {
+            let mut responses = Vec::new();
+            for step in steps {
+                match step {
+                    Exchange::Send(bytes) => bus.send_bytes(&bytes).await,
+                    Exchange::Receive => responses.push(bus.receive().await),
+                }
+            }
+            Answer::Exchanged(responses)
         }
     }
 }

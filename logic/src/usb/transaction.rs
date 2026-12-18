@@ -195,6 +195,43 @@ impl Host {
         }
     }
 
+    /// Send the bytes of a packet, from its PID to its CRC, whatever they
+    /// are, as soon as the bus allows: once the wait that the last
+    /// response left has passed, and two bit times after the end of the
+    /// last packet (section 7.1.18.1). Returns at the end of its EOP.
+    ///
+    /// This and [`Host::receive`] make up transactions that the methods
+    /// above do not, such as malformed or out-of-order ones.
+    pub async fn send_bytes(&mut self, bytes: &[u8]) {
+        self.quiet().await;
+        if let Some(end) = self.transceiver.last_end() {
+            self.cx.until(end + bit_span(INTER_PACKET)).await;
+        }
+        self.transceiver.send_bytes(bytes).await;
+    }
+
+    /// Wait for the response to the packet just sent or received, and take
+    /// it, as [`Transceiver::receive_response`] does.
+    ///
+    /// After none, the next packet waits until 18 bit times after the end
+    /// of the one before (section 7.1.19.1). After a corrupted one, it
+    /// waits 16 bit times, for the rest of a packet that a false EOP cut
+    /// short (section 8.7.3).
+    ///
+    /// # Panics
+    ///
+    /// If the host has sent or received no packet since the last reset.
+    pub async fn receive(&mut self) -> Option<Result<Packet, PacketError>> {
+        let response = self.transceiver.receive_response().await;
+        let end = self.transceiver.last_end().expect("a packet was sent");
+        match response {
+            None => self.quiet_until = end + bit_span(HOST_TIMEOUT),
+            Some(Err(_)) => self.quiet_until = end + bit_span(FALSE_EOP),
+            Some(Ok(_)) => {}
+        }
+        response
+    }
+
     async fn quiet(&mut self) {
         self.cx.until(self.quiet_until).await;
     }
@@ -205,24 +242,12 @@ impl Host {
         self.transceiver.send_next(&token).await;
     }
 
-    /// The response to the packet just sent.
-    ///
-    /// After none, the next token waits until 18 bit times after the end
-    /// of that packet (section 7.1.19.1). After a corrupted one, it waits
-    /// 16 bit times, for the rest of a packet that a false EOP cut short
-    /// (section 8.7.3).
+    /// The response to the packet just sent, as [`Host::receive`] takes
+    /// it.
     async fn response(&mut self) -> Result<Packet, Failure> {
-        let response = self.transceiver.receive_response().await;
-        let end = self.transceiver.last_end().expect("a packet was sent");
-        match response {
-            None => {
-                self.quiet_until = end + bit_span(HOST_TIMEOUT);
-                Err(Failure::Timeout)
-            }
-            Some(Err(error)) => {
-                self.quiet_until = end + bit_span(FALSE_EOP);
-                Err(Failure::Corrupted(error))
-            }
+        match self.receive().await {
+            None => Err(Failure::Timeout),
+            Some(Err(error)) => Err(Failure::Corrupted(error)),
             Some(Ok(packet)) => Ok(packet),
         }
     }
