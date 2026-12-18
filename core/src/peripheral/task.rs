@@ -85,6 +85,19 @@ pub trait Registers: MemoryMapped + Send + 'static {
     fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
         false
     }
+
+    /// Put the registers as a reset after `cause` leaves them: by default as
+    /// they were built, which `initial` is. The function starts again
+    /// either way.
+    ///
+    /// A peripheral in a domain that only some resets reach, such as an
+    /// STM32's RTC, keeps what the others leave alone.
+    fn reset(&mut self, initial: &Self, _cause: Reset)
+    where
+        Self: Clone,
+    {
+        self.clone_from(initial);
+    }
 }
 
 /// What the peripheral shares with its `async` function.
@@ -676,18 +689,19 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         self.waker = Some(waker);
     }
 
-    /// Put the registers back as they were built, start the function
-    /// again, and drive the pins as at power-on.
-    fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Put the registers as the reset leaves them (see [`Registers::reset`]),
+    /// start the function again, and drive the pins as at power-on.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Its waits go with it, which the chip has forgotten: nothing is
         // lent, so they do not try to take their wakers back.
         self.behaviour = None;
         for (driver, drive) in std::mem::take(&mut self.driven) {
             cx.drive(driver, drive);
         }
-        let next_wait = self.shared.next_wait;
-        let regs = self.initial.clone();
-        self.shared = Shared { regs, writes: 0, deferred: None, written: Vec::new(), next_wait };
+        self.shared.regs.reset(&self.initial, cause);
+        self.shared.writes = 0;
+        self.shared.deferred = None;
+        self.shared.written.clear();
         self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
         self.started = false;
         Ok(())
@@ -1261,6 +1275,60 @@ mod tests {
         assert!(!peripheral.regs(|regs| regs.on));
         peripheral.poll(&mut cx);
         assert_eq!(*starts.lock().unwrap(), 2);
+    }
+
+    /// Registers that keep a bit across resets other than power-on.
+    #[derive(Clone)]
+    struct Kept {
+        kept: bool,
+    }
+
+    impl MemoryMapped for Kept {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(u32::from(self.kept))
+        }
+
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
+            self.kept = value != 0;
+            Ok(())
+        }
+    }
+
+    impl Registers for Kept {
+        fn reset(&mut self, initial: &Self, cause: Reset) {
+            if cause == Reset::PowerOn {
+                self.clone_from(initial);
+            }
+        }
+    }
+
+    /// Registers may keep what a reset leaves alone, and the function
+    /// starts again all the same.
+    #[test]
+    fn registers_may_keep_what_a_reset_leaves_alone() {
+        let nets = Nets::new();
+        let starts = Arc::new(Mutex::new(0));
+        let counted = starts.clone();
+        let mut peripheral = Async::new(Kept { kept: false }, move |cx: Cx<Kept>| {
+            *counted.lock().unwrap() += 1;
+            async move { cx.written().await }
+        });
+        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
+        assert_eq!(peripheral.reset(Reset::External, &mut cx), Ok(()));
+        assert!(peripheral.regs(|regs| regs.kept));
+        peripheral.poll(&mut cx);
+        assert_eq!(*starts.lock().unwrap(), 2);
+        assert_eq!(peripheral.reset(Reset::PowerOn, &mut cx), Ok(()));
+        assert!(!peripheral.regs(|regs| regs.kept));
     }
 
     /// A reset drives each pin that the peripheral changed as it was before

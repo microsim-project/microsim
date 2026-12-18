@@ -21,7 +21,7 @@ if ! "${RUSTFMT:-rustfmt}" --version | grep -q nightly; then
   echo "rustfmt is not a nightly: run in nix develop, or set RUSTFMT" >&2
   exit 1
 fi
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 
 # check clippy warnings, in tests, benches and examples too. Only the
 # microsim façade has features: turning them all on lints everything
