@@ -89,8 +89,11 @@ fn level(mcu: &Standalone, pin: &str) -> Level {
 }
 
 /// Forces TIM2's channel 3 inactive, low: OC3M = 100 in TIM2_CCMR3, with
-/// CC3E set in TIM2_CCER2. RM0016 rev 14 sections 17.7.9 and 17.7.13, and
-/// DS6120 rev 15 table 8 for the addresses.
+/// CC3E set in TIM2_CCER2.
+///
+/// RM0016 rev 14 sections 18.6.10 and 18.6.12, with the OCxM modes in section
+/// 17.7.9, to which section 18.6.10 refers. DS6120 rev 15 table 8 has the
+/// addresses.
 const CH3_LOW: &str = stm8_asm!(
     "
         mov 0x5309, #0x40   ; TIM2_CCMR3: forced inactive
