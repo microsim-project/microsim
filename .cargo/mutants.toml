@@ -1,0 +1,24 @@
+# Mutants that no test can tell apart from the code, for cargo-mutants.
+#
+# Each pattern is matched against a mutant's name, such as
+# "core/src/sim/run.rs:159:23: replace > with == in Sim::settle". Where a
+# function has several mutants alike, the column picks the one meant.
+exclude_re = [
+  # A range starting at `first` overlaps the new one, before or after it.
+  ':\d+:69: replace < with <= in AddressMap::claim',
+  # A wait's two loans are always lent together.
+  ':\d+:55: replace && with \|\| in <impl Drop for Wait',
+  # At the phase itself, the period at or after it is the first.
+  'replace < with <= in Clock::change',
+  # The limit on rounds guards against a loop. One round more or less
+  # changes nothing a design relies on.
+  ':\d+:23: replace > with (==|>=) in Sim::settle',
+  # Skipping ahead to where the core already is changes nothing.
+  'replace > with >= in <impl Cpu for Machine<C>>::idle_until',
+  # A halt of 0 cycles skips nothing.
+  'replace > with >= in Machine<C>::activity',
+  # The default already returns `None`.
+  'replace MemoryMapped::peek -> Option<u32> with None',
+  # The chip asks for the same wake when it is polled.
+  'replace > with < in <impl Device for Machine<C>>::poll',
+]
