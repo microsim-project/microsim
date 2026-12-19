@@ -2,7 +2,10 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, Family};
+use microsim_core::sim::Time;
+
+use crate::reset::Temporization;
+use crate::{Datasheet, Description, Error, Family};
 
 pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 
@@ -10,9 +13,16 @@ pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 /// 12 KiB of RAM in an LQFP48, whose pins carry every pad.
 pub const PART: &str = "STM32C031C6T";
 
+/// What the STM32C031's datasheet, DS13867 rev 4, gives that its
+/// description files do not.
+pub const DATASHEET: Datasheet = Datasheet {
+    // Table 26: tRSTTEMPO 270 µs typical, 500 µs at most.
+    temporization: Temporization { typical: Time::from_us(270), maximum: Time::from_us(500) },
+};
+
 /// A part of the STM32C031, such as `"STM32C031F6P"`.
 pub fn part(name: &str) -> Result<Description, Error> {
-    Description::new(Family::C0, &crate::c0::stm32c031()?, name)
+    Description::new(Family::C0, &crate::c0::stm32c031()?, name, DATASHEET)
 }
 
 /// The STM32C031 as [`PART`].

@@ -10,8 +10,15 @@ use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, Standalone, Stop, device};
+use crate::Description;
+use crate::stm32c031::{Config, DATASHEET, Standalone, Stop, device};
 use crate::testing::in_u1;
+
+/// The STM32C031's tRSTTEMPO, typical.
+const TYPICAL: Time = DATASHEET.temporization.typical;
+
+/// The STM32C031's tRSTTEMPO, at most.
+const MAXIMUM: Time = DATASHEET.temporization.maximum;
 
 /// Enables GPIOA, drives PA5 high and spins.
 const PA5_ON: &[u8] = thumb_asm!(
@@ -257,6 +264,20 @@ fn the_maximum_temporization_is_500_us() {
     let mcu = chip(Config::new(device()).start_up(StartUp::Maximum));
     let release = loaded(&mcu, MAXIMUM);
     held_until(mcu, release);
+}
+
+/// The temporization is the chip's datasheet's, as another chip's
+/// datasheet may give another.
+#[test]
+fn the_temporization_is_the_chips_datasheets() {
+    let mut other = device().clone();
+    other.datasheet.temporization = Temporization { typical: us(123), maximum: us(456) };
+    let other: &'static Description = Box::leak(Box::new(other));
+    for (start_up, tempo) in [(StartUp::Typical, us(123)), (StartUp::Maximum, us(456))] {
+        let mcu = chip(Config::new(other).start_up(start_up));
+        let release = loaded(&mcu, tempo);
+        held_until(mcu, release);
+    }
 }
 
 /// A temporization measured on hardware takes the place of the

@@ -260,7 +260,7 @@ fn the_crystal_pins_are_no_gpio_pins() {
     b.mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
     let moder = b.mcu.read(GPIOC_MODER, Size::Word).unwrap();
     b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << 26)).unwrap();
-    let what = "a GPIO pin that the LSE crystal takes (OSCX_IN, OSCX_OUT)";
+    let what = "a GPIO pin that the LSE crystal takes";
     for pin in [14, 15] {
         let write = b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << (2 * pin)));
         assert_eq!(write, refused_by("GPIOC", what), "PC{pin}");

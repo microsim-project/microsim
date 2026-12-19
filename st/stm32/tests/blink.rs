@@ -4,8 +4,10 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::reset::TYPICAL;
-use microsim_stm32::stm32c031::{Standalone, device};
+use microsim_stm32::stm32c031::{DATASHEET, Standalone, device};
+
+/// The STM32C031's tRSTTEMPO, typical.
+const TYPICAL: Time = DATASHEET.temporization.typical;
 
 /// The times PA5 changed, and the levels, during the first `run` of
 /// simulated time.

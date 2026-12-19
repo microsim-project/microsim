@@ -7,7 +7,9 @@
 //! touching it stops the run with a fault naming the register.
 //!
 //! A description is built from a chip's description files, in the format of
-//! [`microsim_chipdesc`]. [`c0`] has the STM32C0 series'.
+//! [`microsim_chipdesc`], and what its datasheet gives that they do not, a
+//! [`Datasheet`]. [`c0`] has the STM32C0 series' files and [`g0`] the
+//! STM32G0 series'.
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -43,6 +45,7 @@ pub mod dma;
 pub mod dmamux;
 pub mod exti;
 pub mod flash;
+pub mod g0;
 pub mod gate;
 pub mod gpio;
 pub mod i2c;
@@ -133,7 +136,7 @@ pub struct PortInputs {
 pub enum Taken {
     /// The option bytes make it the reset pin NRST.
     Nrst,
-    /// The board's LSE crystal is on it, OSCX_IN or OSCX_OUT.
+    /// The board's LSE crystal is on it.
     Lse,
 }
 
@@ -144,7 +147,7 @@ impl Taken {
             Taken::Nrst => {
                 "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)"
             }
-            Taken::Lse => "a GPIO pin that the LSE crystal takes (OSCX_IN, OSCX_OUT)",
+            Taken::Lse => "a GPIO pin that the LSE crystal takes",
         }
     }
 
@@ -181,11 +184,20 @@ pub struct Description {
     /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
     /// the part's package carries it.
     pub nrst: Option<String>,
-    /// The pads of the oscillator pins OSCX_IN and OSCX_OUT, such as
-    /// `["PC14", "PC15"]`, if pins of the part's package carry them.
-    pub oscx: Option<[String; 2]>,
+    /// The pads of the pins that an LSE crystal goes on, such as `["PC14",
+    /// "PC15"]`, if pins of the part's package carry them: see
+    /// [`Family::lse_signals`].
+    pub lse_pins: Option<[String; 2]>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
+    pub datasheet: Datasheet,
+}
+
+/// What a chip's datasheet gives that its description files do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Datasheet {
+    /// tRSTTEMPO: see [`reset`].
+    pub temporization: reset::Temporization,
 }
 
 /// An RCC clock enable bit.
@@ -278,6 +290,21 @@ impl PeripheralDescription {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     C0,
+    G0,
+}
+
+impl Family {
+    /// The signals of the pins that an LSE crystal goes on, in and out.
+    pub fn lse_signals(self) -> [&'static str; 2] {
+        match self {
+            // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
+            // OSCX_OUT.
+            Family::C0 => ["OSCX_IN", "OSCX_OUT"],
+            // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
+            // HSE OSC_IN and OSC_OUT.
+            Family::G0 => ["OSC32_IN", "OSC32_OUT"],
+        }
+    }
 }
 
 /// Why a description cannot be built into a chip.
@@ -305,8 +332,14 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
 }
 
 impl Description {
-    /// The description of `part`, one of `chip`'s, in `family`.
-    pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
+    /// The description of `part`, one of `chip`'s, in `family`, with what
+    /// the chip's datasheet gives.
+    pub fn new(
+        family: Family,
+        chip: &Chip,
+        part: &str,
+        datasheet: Datasheet,
+    ) -> Result<Description, Error> {
         let Core::Arm(core) = &chip.core else {
             return error(format!("{} does not have an Arm core", chip.name));
         };
@@ -362,8 +395,9 @@ impl Description {
             gates: gates(chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
-            oscx: oscx(chip, &pins)?,
+            lse_pins: lse_pins(family, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
+            datasheet,
             pins,
             peripherals,
         })
@@ -494,8 +528,8 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
     }
 }
 
-/// The pads among `pins` that carry OSCX_IN and OSCX_OUT, if any.
-fn oscx(chip: &Chip, pins: &[String]) -> Result<Option<[String; 2]>, Error> {
+/// The pads among `pins` that carry the LSE's signals, if any.
+fn lse_pins(family: Family, chip: &Chip, pins: &[String]) -> Result<Option<[String; 2]>, Error> {
     let pad = |signal: &str| -> Result<Option<String>, Error> {
         let carries = |pad: &&microsim_chipdesc::Pad| {
             let function = |function: &microsim_chipdesc::Function| {
@@ -511,10 +545,11 @@ fn oscx(chip: &Chip, pins: &[String]) -> Result<Option<[String; 2]>, Error> {
             _ => error(format!("several pins carry {signal}")),
         }
     };
-    match (pad("OSCX_IN")?, pad("OSCX_OUT")?) {
+    let [input, output] = family.lse_signals();
+    match (pad(input)?, pad(output)?) {
         (Some(input), Some(output)) => Ok(Some([input, output])),
         (None, None) => Ok(None),
-        _ => error("one of OSCX_IN and OSCX_OUT without the other"),
+        _ => error(format!("one of {input} and {output} without the other")),
     }
 }
 
@@ -778,8 +813,9 @@ impl Config {
         self
     }
 
-    /// The LSE crystal on OSCX_IN and OSCX_OUT: see [`lse`]. The crystal
-    /// takes both pins, so building the chip refuses board nets on them.
+    /// The LSE crystal on its pins, such as OSCX_IN and OSCX_OUT: see [`lse`]
+    /// and [`Family::lse_signals`]. The crystal takes both pins, so building
+    /// the chip refuses board nets on them.
     // TODO: a crystal as a part on the pins' nets, which replaces this.
     pub fn lse(mut self, lse: lse::Lse) -> Self {
         self.lse = Some(lse);
@@ -878,10 +914,11 @@ impl Describe for Config {
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
         let hardware_watchdog = self.option_value("IWDG_SW") == 0;
-        let crystal = match (self.lse, &self.device.oscx) {
+        let crystal = match (self.lse, &self.device.lse_pins) {
             (None, _) => None,
             (Some(_), None) => {
-                return Err(refused("an LSE crystal on a part without OSCX_IN".into()));
+                let [input, _] = self.device.family.lse_signals();
+                return Err(refused(format!("an LSE crystal on a part without {input}")));
             }
             (Some(_), Some(pads)) => {
                 if let Some(pad) = pads.iter().find(|pad| wiring.pins.contains_key(*pad)) {
@@ -973,7 +1010,7 @@ fn describe(
     let nrst = chip.nrst.as_ref().map(|pad| cx.pins[pad]);
     let shared = cx.shared;
     builder.shared(shared);
-    let temporization = reset::temporization(start_up);
+    let temporization = reset::temporization(start_up, chip.datasheet.temporization);
     reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }
@@ -1178,7 +1215,7 @@ TSSOP20 = { pins = {} }
     fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
         let kinds = [("clocks", &edit(RCC)[..]), ("port", &edit(GPIO)), ("usart", &edit(&usart()))];
         let chip = microsim_chipdesc::load(FAMILY, &kinds, &edit(CHIP))?;
-        Description::new(Family::C0, &chip, "SAMPLE32F6")
+        Description::new(Family::C0, &chip, "SAMPLE32F6", stm32c031::DATASHEET)
     }
 
     fn unchanged(text: &str) -> String {

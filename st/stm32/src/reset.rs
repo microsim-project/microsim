@@ -2,10 +2,10 @@
 //!
 //! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR
 //! temporization tRSTTEMPO after VDD crosses VPOR, "indifferently from the
-//! configuration of the BOR Option bits" (figure 6). DS13867 rev 4 table 26
-//! gives it as 270 µs typical and 500 µs at most. A chip powers on when it is
-//! built, at edge 0 of its clock. [`StartUp`] chooses the time, or lets the
-//! chip run at once.
+//! configuration of the BOR Option bits" (figure 6). The chip's datasheet
+//! gives it, typical and at most: for the STM32C031, DS13867 rev 4 table 26
+//! gives 270 µs and 500 µs. A chip powers on when it is built, at edge 0 of
+//! its clock. [`StartUp`] chooses the time, or lets the chip run at once.
 //!
 //! The pad PF2-NRST is the reset pin or a GPIO pin, as the option NRST_MODE
 //! says (RM0490 rev 6 section 6.1.2). Whatever it says, the chip drives the
@@ -48,11 +48,12 @@ use microsim_core::sim::{self, Clock, Time, first};
 // TODO: the values from the datasheet.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
-/// tRSTTEMPO, typical, DS13867 rev 4 table 26.
-pub const TYPICAL: Time = Time::from_us(270);
-
-/// tRSTTEMPO, at most, DS13867 rev 4 table 26.
-pub const MAXIMUM: Time = Time::from_us(500);
+/// tRSTTEMPO, as a chip's datasheet gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Temporization {
+    pub typical: Time,
+    pub maximum: Time,
+}
 
 /// The cycles after tRSTTEMPO until the option bytes are loaded.
 ///
@@ -79,12 +80,13 @@ pub const PULSE: Time = Time::from_us(20);
 /// What a finding of the reset logic names as having noticed it.
 const BY: &str = "the NRST pin";
 
-/// How long the chip stays in reset after power-on, if at all.
-pub fn temporization(start_up: StartUp) -> Option<Time> {
+/// How long the chip stays in reset after power-on, if at all, given its
+/// datasheet's `tempo`.
+pub fn temporization(start_up: StartUp, tempo: Temporization) -> Option<Time> {
     match start_up {
         StartUp::Skip => None,
-        StartUp::Typical => Some(TYPICAL),
-        StartUp::Maximum => Some(MAXIMUM),
+        StartUp::Typical => Some(tempo.typical),
+        StartUp::Maximum => Some(tempo.maximum),
         StartUp::Exactly(time) => Some(time),
     }
 }

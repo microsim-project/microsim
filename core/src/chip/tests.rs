@@ -654,6 +654,19 @@ fn an_async_peripheral_has_the_sources_its_registers_say() {
     assert_eq!(read, Ok(Some(0b110)));
 }
 
+/// Peripherals that share a line each request it: the line is requested
+/// while either does, as on chips where several share one vector, such as
+/// the STM32G071's USART3, USART4 and LPUART1 (RM0444 rev 6 table 61).
+#[test]
+fn peripherals_that_share_a_line_each_request_it() {
+    let probe = |raised| Probe { wake: Some(5), raised, line: 3, ..Probe::default() };
+    for (first, second) in [(Some(5), None), (None, Some(5)), (Some(5), Some(5))] {
+        let mut bench = Bench::new(probe(first), probe(second));
+        bench.poll(5);
+        assert_eq!((bench.io.interrupts(5), bench.io.interrupts(6)), (0, 1 << 3));
+    }
+}
+
 /// Requests reach the core on lines past 31, for chips with more than 32
 /// vectors, such as the ATmega32U4 with 43.
 #[test]
