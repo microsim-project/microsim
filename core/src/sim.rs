@@ -49,6 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Waker;
 
+mod async_cx;
 mod builder;
 mod device;
 mod loan;
@@ -62,6 +63,7 @@ mod time;
 use device::{DeviceSlot, DeviceWaker, Held};
 use run::Batch;
 
+pub use async_cx::AsyncCx;
 pub use builder::Builder;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
 pub use loan::{Loan, LoanMut, Taken};
