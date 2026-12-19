@@ -1,6 +1,6 @@
 use super::*;
 use crate::finding::{ComponentId, FindingKind};
-use crate::sim::net::Resistances;
+use crate::sim::net::Electrical;
 use crate::sim::{Sim, Stop};
 use crate::{Component, Fault};
 
@@ -30,7 +30,7 @@ fn a_task_waits_and_drives_through_its_async_context() {
     let mut sim = Sim::new();
     let mut bench = powered(&mut sim);
     let net = bench.add_net("OUT");
-    let driver = bench.add_driver(net, Resistances::PLACEHOLDER);
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
     let task = bench.spawn(move |cx| async move {
         AsyncCx::until(&cx, Time::from_us(2)).await;
         pulse(cx, driver, Time::from_us(3)).await
@@ -46,7 +46,7 @@ fn a_task_waits_for_a_net_through_its_async_context() {
     let mut sim = Sim::new();
     let mut bench = powered(&mut sim);
     let net = bench.add_net("IN");
-    let driver = bench.add_driver(net, Resistances::PLACEHOLDER);
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
     let task = bench.spawn(move |cx| async move {
         AsyncCx::changed(&cx, net).await;
         (AsyncCx::now(&cx), AsyncCx::level(&cx, net))
@@ -63,7 +63,7 @@ fn a_task_gives_up_a_wait_through_its_async_context() {
     let mut sim = Sim::new();
     let mut bench = powered(&mut sim);
     let net = bench.add_net("IN");
-    let driver = bench.add_driver(net, Resistances::PLACEHOLDER);
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
     let task = bench.spawn(move |cx| async move {
         let missed = AsyncCx::within(&cx, Time::from_us(2), AsyncCx::changed(&cx, net)).await;
         let given_up = AsyncCx::now(&cx);

@@ -1756,8 +1756,8 @@ mod tests {
     fn a_peripheral_waits_for_a_net_and_drives_through_its_async_context() {
         let mut nets = Nets::new();
         let (input, output) = (nets.add("IN"), nets.add("OUT"));
-        let stimulus = nets.add_driver(input, BENCH, Resistances::PLACEHOLDER);
-        let out = nets.add_driver(output, BENCH, Resistances::PLACEHOLDER);
+        let stimulus = nets.add_driver(input, BENCH, Electrical::PLACEHOLDER);
+        let out = nets.add_driver(output, BENCH, Electrical::PLACEHOLDER);
         let (mut peripheral, _) = seeing(move |cx, _| async move {
             AsyncCx::changed(&cx, input).await;
             if AsyncCx::level(&cx, input) == Level::High {
