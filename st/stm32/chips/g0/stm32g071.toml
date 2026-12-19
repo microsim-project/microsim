@@ -40,8 +40,11 @@ sram = { start = 0x2000_0000, size = 0x9000, checked = true }
 # after the temperature range digit. A part name here leaves out the
 # temperature range and ends in N for the N variant, whose package has its
 # own pinout.
+#
+# Not described: the WLCSP25 part STM32G071EBY and the UFBGA64 parts
+# STM32G071R8I and STM32G071RBI, whose pins are named by ball (figures 3 and
+# 10), which a package's pins cannot be yet.
 [part]
-STM32G071EBY = { package = "WLCSP25", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071G8U = { package = "UFQFPN28", memory = { flash = 0x1_0000 }, checked = true }
 STM32G071GBU = { package = "UFQFPN28", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071G8UN = { package = "UFQFPN28N", memory = { flash = 0x1_0000 }, checked = true }
@@ -60,13 +63,9 @@ STM32G071C8U = { package = "UFQFPN48", memory = { flash = 0x1_0000 }, checked = 
 STM32G071CBU = { package = "UFQFPN48", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071R8T = { package = "LQFP64", memory = { flash = 0x1_0000 }, checked = true }
 STM32G071RBT = { package = "LQFP64", memory = { flash = 0x2_0000 }, checked = true }
-STM32G071R8I = { package = "UFBGA64", memory = { flash = 0x1_0000 }, checked = true }
-STM32G071RBI = { package = "UFBGA64", memory = { flash = 0x2_0000 }, checked = true }
 
-# DS12232 rev 5 figures 3 to 10. Their pins are not described yet, so a part
+# DS12232 rev 5 figures 4 to 9. Their pins are not described yet, so a part
 # has none.
-[package.WLCSP25]
-pins = {}
 [package.UFQFPN28]
 pins = {}
 [package.UFQFPN28N]
@@ -84,8 +83,6 @@ pins = {}
 [package.UFQFPN48]
 pins = {}
 [package.LQFP64]
-pins = {}
-[package.UFBGA64]
 pins = {}
 
 # Table 61: ADC/COMP. The comparators reach the vector through EXTI lines 17

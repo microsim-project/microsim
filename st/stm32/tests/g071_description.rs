@@ -165,18 +165,16 @@ fn what_is_unchecked_is_known() {
         [
             // PM0223 is not at hand to give VTOR and the multiplier.
             "core",
-            // DS12232 rev 5 figures 3 to 10: the pins are not described yet.
+            // DS12232 rev 5 figures 4 to 9: the pins are not described yet.
             "package LQFP32",
             "package LQFP32N",
             "package LQFP48",
             "package LQFP64",
-            "package UFBGA64",
             "package UFQFPN28",
             "package UFQFPN28N",
             "package UFQFPN32",
             "package UFQFPN32N",
             "package UFQFPN48",
-            "package WLCSP25",
         ]
     );
 }
