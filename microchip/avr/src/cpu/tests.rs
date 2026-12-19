@@ -1,0 +1,284 @@
+//! Tests of the core on its own, on a bus of plain memory. They cover what a
+//! chip with a 22-bit program counter does differently, before any chip of
+//! the crate has one.
+
+use super::*;
+
+/// Flash of the ATmega2560, in words. DS40002211A section 8.1.
+const FLASH_WORDS: u32 = 0x2_0000;
+/// The last address of the ATmega2560's internal SRAM. DS40002211A figure 8-2.
+const RAM_END: u16 = 0x21FF;
+
+/// Memory the core reaches and nothing else: flash, and data memory up to
+/// the end of internal SRAM.
+struct Memory {
+    flash: Vec<u16>,
+    data: Vec<u8>,
+}
+
+impl Bus for Memory {
+    type Error = ComponentFault;
+
+    fn fetch(&mut self, word_addr: u32) -> Result<u16, ComponentFault> {
+        let word = self.flash.get(word_addr as usize).copied();
+        word.ok_or(ComponentFault::BadProgramAddress { word_addr })
+    }
+
+    fn read(&mut self, addr: u16, _: Cycles) -> Result<u8, ComponentFault> {
+        let byte = self.data.get(usize::from(addr)).copied();
+        byte.ok_or(ComponentFault::BadDataAddress { addr: addr.into() })
+    }
+
+    fn write(&mut self, addr: u16, value: u8, _: Cycles) -> Result<(), ComponentFault> {
+        let byte = self.data.get_mut(usize::from(addr));
+        *byte.ok_or(ComponentFault::BadDataAddress { addr: addr.into() })? = value;
+        Ok(())
+    }
+
+    fn write_bit(&mut self, _: u16, _: u8, _: bool, _: Cycles) -> Result<(), ComponentFault> {
+        unreachable!("no test uses SBI or CBI")
+    }
+
+    fn report(&mut self, kind: FindingKind, _: Cycles) -> Result<(), ComponentFault> {
+        panic!("{kind:?}")
+    }
+
+    fn sleep(&mut self) -> Result<bool, ComponentFault> {
+        unreachable!("no test sleeps")
+    }
+}
+
+/// A core as the ATmega2560 has it, with `eind_mask` for EIND, and memory
+/// with `program` in flash at the word addresses given.
+fn atmega2560(eind_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memory) {
+    let config = Config {
+        pc_mask: FLASH_WORDS - 1,
+        sp_reset: RAM_END,
+        ram_start: 0x200,
+        reset_vector: 0,
+        three_byte_pc: true,
+        eind_mask,
+    };
+    let mut flash = vec![0; FLASH_WORDS as usize];
+    for &(at, words) in program {
+        let at = at as usize;
+        flash[at..at + words.len()].copy_from_slice(words);
+    }
+    let memory = Memory { flash, data: vec![0; usize::from(RAM_END) + 1] };
+    (Cpu::new(config), memory)
+}
+
+/// CALL to a word address of up to 22 bits. DS40002198B section 6.32.
+fn call(k: u32) -> [u16; 2] {
+    let high = (k >> 16) as u16;
+    [0x940E | ((high & 0x3E) << 3) | (high & 1), k as u16]
+}
+
+/// JMP to a word address of up to 22 bits. DS40002198B section 6.62.
+fn jmp(k: u32) -> [u16; 2] {
+    let [first, second] = call(k);
+    [first & !0x0002, second]
+}
+
+/// LDI Rd, K for d from 16. DS40002198B section 6.69.
+fn ldi(d: u16, k: u8) -> u16 {
+    let k = u16::from(k);
+    0xE000 | ((k & 0xF0) << 4) | ((d - 16) << 4) | (k & 0x0F)
+}
+
+/// OUT A, Rr. DS40002198B section 6.84.
+fn out(a: u16, r: u16) -> u16 {
+    0xB800 | ((a & 0x30) << 5) | (r << 4) | (a & 0x0F)
+}
+
+/// IN Rd, A. DS40002198B section 6.60.
+fn input(d: u16, a: u16) -> u16 {
+    0xB000 | ((a & 0x30) << 5) | (d << 4) | (a & 0x0F)
+}
+
+const RET: u16 = 0x9508;
+const ICALL: u16 = 0x9509;
+const IJMP: u16 = 0x9409;
+const EICALL: u16 = 0x9519;
+const EIJMP: u16 = 0x9419;
+/// RCALL to the instruction after the next.
+const RCALL_PLUS_ONE: u16 = 0xD001;
+
+/// EIND's I/O address. DS40002211A section 7.6.2.
+const EIND_IO: u16 = 0x3C;
+
+/// The return address on the stack, from the top down.
+fn stacked(memory: &Memory, sp: u16) -> [u8; 3] {
+    let at = |offset: u16| memory.data[usize::from(sp + offset)];
+    [at(1), at(2), at(3)]
+}
+
+/// A CALL pushes the return address as three bytes and takes 5 cycles.
+///
+/// DS40002211A section 7.6: the stack pointer "is decremented by ... three
+/// for ATmega2560/2561 when the return address is pushed onto the Stack with
+/// subroutine call or interrupt". Chapter 34 and DS40002198B table 6-32:
+/// CALL takes 5 cycles with a 22-bit PC. The manual does not give the order
+/// of the bytes. Low byte first, as with two bytes, leaves the high byte at
+/// the top.
+#[test]
+fn a_call_pushes_a_three_byte_return_address_and_takes_five_cycles() {
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &jmp(0x1_2344)), (0x1_2344, &call(0x1_8000))]);
+    cpu.step(&mut memory).unwrap();
+    assert_eq!(cpu.step(&mut memory), Ok(5));
+    assert_eq!((cpu.pc, cpu.sp), (0x1_8000, RAM_END - 3));
+    assert_eq!(stacked(&memory, cpu.sp), [0x01, 0x23, 0x46]);
+}
+
+/// JMP reaches all of the flash, in 3 cycles as with a 16-bit PC.
+///
+/// DS40002211A chapter 34 and DS40002198B table 6-62.
+#[test]
+fn a_jump_reaches_the_top_of_flash_in_three_cycles() {
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &jmp(FLASH_WORDS - 1))]);
+    assert_eq!(cpu.step(&mut memory), Ok(3));
+    assert_eq!(cpu.pc, FLASH_WORDS - 1);
+}
+
+/// RCALL and ICALL push three bytes and take 4 cycles.
+///
+/// DS40002211A section 7.6, and chapter 34: RCALL and ICALL take 4 cycles,
+/// as DS40002198B tables 6-87 and 6-58 give for a 22-bit PC.
+#[test]
+fn rcall_and_icall_push_three_bytes_and_take_four_cycles() {
+    let (mut cpu, mut memory) = atmega2560(1, &[(0x1_0000, &[RCALL_PLUS_ONE])]);
+    cpu.pc = 0x1_0000;
+    assert_eq!(cpu.step(&mut memory), Ok(4));
+    assert_eq!((cpu.pc, cpu.sp), (0x1_0002, RAM_END - 3));
+    assert_eq!(stacked(&memory, cpu.sp), [0x01, 0x00, 0x01]);
+
+    let program = [ldi(30, 0x34), ldi(31, 0x12), ICALL];
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    cpu.step(&mut memory).unwrap();
+    cpu.step(&mut memory).unwrap();
+    assert_eq!(cpu.step(&mut memory), Ok(4));
+    assert_eq!((cpu.pc, cpu.sp), (0x1234, RAM_END - 3));
+    assert_eq!(stacked(&memory, cpu.sp), [0x00, 0x00, 0x03]);
+}
+
+/// RET and RETI pop the three bytes a call pushed and take 5 cycles.
+///
+/// DS40002211A section 7.6: the stack pointer "is incremented by ... three
+/// for ATmega2560/2561 when data is popped from the Stack with return from
+/// subroutine RET or return from interrupt RETI". Chapter 34 and DS40002198B
+/// tables 6-88 and 6-89: 5 cycles with a 22-bit PC.
+#[test]
+fn ret_and_reti_pop_three_bytes_and_take_five_cycles() {
+    for (op, name) in [(RET, "RET"), (RETI, "RETI")] {
+        let program: &[(u32, &[u16])] = &[(0x1_2344, &call(0x40)), (0x40, &[op])];
+        let (mut cpu, mut memory) = atmega2560(1, program);
+        cpu.pc = 0x1_2344;
+        cpu.step(&mut memory).unwrap();
+        assert_eq!(cpu.step(&mut memory), Ok(5), "{name}");
+        assert_eq!((cpu.pc, cpu.sp), (0x1_2346, RAM_END), "{name}");
+    }
+}
+
+/// An interrupt pushes three bytes and takes five cycles.
+///
+/// DS40002211A section 7.8.1: "The interrupt execution response for all the
+/// enabled AVR interrupts is five clock cycles minimum ... During these five
+/// clock cycle period, the Program Counter is pushed onto the Stack." Section
+/// 7.6: three bytes on the ATmega2560.
+#[test]
+fn an_interrupt_pushes_three_bytes_and_takes_five_cycles() {
+    let (mut cpu, mut memory) = atmega2560(1, &[]);
+    cpu.pc = 0x1_ABCD;
+    assert_eq!(cpu.interrupt(&mut memory, 0x02), Ok(5));
+    assert_eq!((cpu.pc, cpu.sp), (0x02, RAM_END - 3));
+    assert_eq!(stacked(&memory, cpu.sp), [0x01, 0xAB, 0xCD]);
+    assert_eq!(cpu.interrupt_cycles(), 5);
+}
+
+/// EICALL jumps to EIND:Z, pushes three bytes and takes 4 cycles.
+///
+/// DS40002211A section 7.6.2: "For EICALL/EIJMP instructions, the
+/// Indirect-pointer to the subroutine/routine is a concatenation of EIND,
+/// ZH, and ZL." Chapter 34 and DS40002198B table 6-51: EICALL takes 4
+/// cycles.
+#[test]
+fn eicall_calls_eind_and_z_in_four_cycles() {
+    let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x00), ldi(31, 0x80), EICALL];
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    for _ in 0..4 {
+        cpu.step(&mut memory).unwrap();
+    }
+    assert_eq!(cpu.step(&mut memory), Ok(4));
+    assert_eq!((cpu.pc, cpu.sp), (0x1_8000, RAM_END - 3));
+    assert_eq!(stacked(&memory, cpu.sp), [0x00, 0x00, 0x05]);
+}
+
+/// EIJMP jumps to EIND:Z in 2 cycles.
+///
+/// DS40002211A section 7.6.2, and chapter 34 and DS40002198B table 6-52:
+/// EIJMP takes 2 cycles.
+#[test]
+fn eijmp_jumps_to_eind_and_z_in_two_cycles() {
+    let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x34), ldi(31, 0x12), EIJMP];
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    for _ in 0..4 {
+        cpu.step(&mut memory).unwrap();
+    }
+    assert_eq!(cpu.step(&mut memory), Ok(2));
+    assert_eq!((cpu.pc, cpu.sp), (0x1_1234, RAM_END));
+}
+
+/// ICALL and IJMP jump to Z, whatever EIND holds, also from the upper half
+/// of flash.
+///
+/// DS40002211A section 7.6.2: "Note that ICALL and IJMP are not affected by
+/// the EIND setting." Chapter 34 gives both as "PC ← Z", which clears the
+/// bits above Z.
+#[test]
+fn icall_and_ijmp_ignore_eind() {
+    for (op, name) in [(ICALL, "ICALL"), (IJMP, "IJMP")] {
+        let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x34), ldi(31, 0x12), op];
+        let (mut cpu, mut memory) = atmega2560(1, &[(0x1_0000, &program)]);
+        cpu.pc = 0x1_0000;
+        for _ in 0..5 {
+            cpu.step(&mut memory).unwrap();
+        }
+        assert_eq!(cpu.pc, 0x1234, "{name}");
+    }
+}
+
+/// EIND resets to 0, and its bits that do not exist read as 0.
+///
+/// DS40002211A section 7.6.2: the initial value is 0, and "Unused bits in an
+/// implementation will always read as zero." Chapter 33 has EIND0 only.
+#[test]
+fn eind_resets_to_zero_and_reads_only_the_bits_that_exist() {
+    let program = [input(17, EIND_IO), ldi(16, 0xFF), out(EIND_IO, 16), input(18, EIND_IO)];
+    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    for _ in 0..4 {
+        cpu.step(&mut memory).unwrap();
+    }
+    assert_eq!((cpu.r[17], cpu.r[18]), (0, 1));
+    assert_eq!(memory.data[usize::from(EIND)], 0, "EIND is the core's, not the bus's");
+    cpu.reset();
+    assert_eq!(cpu.eind, 0);
+}
+
+/// Without EIND, EICALL and EIJMP are not instructions of the chip, and
+/// EIND's address is the bus's.
+///
+/// DS40002198B table 6-51, note 1: EICALL "is only implemented on devices
+/// with 22-bit PC". Section 6.51.1: "This instruction is not available on
+/// all devices."
+#[test]
+fn without_eind_eicall_and_eijmp_are_invalid_and_its_address_is_the_buses() {
+    for op in [EICALL, EIJMP] {
+        let (mut cpu, mut memory) = atmega2560(0, &[(0, &[op])]);
+        let fault = ComponentFault::InvalidOpcode { pc: 0, opcode: u32::from(op) };
+        assert_eq!(cpu.step(&mut memory), Err(fault));
+    }
+    let (mut cpu, mut memory) = atmega2560(0, &[(0, &[input(17, EIND_IO)])]);
+    memory.data[usize::from(EIND)] = 0xA5;
+    cpu.step(&mut memory).unwrap();
+    assert_eq!(cpu.r[17], 0xA5);
+}

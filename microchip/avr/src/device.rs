@@ -20,6 +20,7 @@ use microsim_chipdesc::Chip;
 use microsim_core::sim::net::{Threshold, Thresholds};
 
 use crate::clock_switch::ClockSwitch;
+use crate::cpu;
 use crate::eeprom::Eeprom;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
@@ -38,6 +39,16 @@ const CORE_REGISTERS: [ModelledRegister; 2] = [
     ModelledRegister { name: "SP", bytes: &[0x5D, 0x5E], reset: None },
     ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) },
 ];
+
+/// EIND, which the core has where the description does. DS40002211A section
+/// 7.6.2: it resets to 0.
+const EIND_REGISTER: ModelledRegister =
+    ModelledRegister { name: "EIND", bytes: &[cpu::EIND], reset: Some(0) };
+
+/// The most flash, in words, that a 16-bit program counter reaches.
+/// DS40002198B section 6.32: devices with a 16-bit PC have at most 128 KB of
+/// program memory, and those with a 22-bit PC up to 8 MB.
+const PC16_WORDS: u32 = 0x1_0000;
 
 /// The instruction set the CPU core implements, as DS40002198B table 5-1
 /// names it.
@@ -67,6 +78,8 @@ pub struct Device {
     /// The size of the boot loader section in words, by the value of the BOOTSZ
     /// fuses.
     pub boot_words: Vec<u32>,
+    /// The bits of EIND that exist, or 0 where the chip has no EIND.
+    pub eind_mask: u8,
     pub(crate) ports: Vec<PlannedPort>,
     /// The thresholds of the ports' inputs, by supply, as
     /// [`Nets::read`](microsim_core::sim::net::Nets::read) takes them.
@@ -239,6 +252,14 @@ impl Device {
             }
         }
         planner.finish()
+    }
+
+    /// Whether calls, returns and interrupts move the program counter as
+    /// three bytes: the flash is larger than a 16-bit program counter
+    /// reaches. DS40002211A section 7.6: two bytes on the ATmega1280's 64K
+    /// words, three on the ATmega2560's 128K.
+    pub fn three_byte_pc(&self) -> bool {
+        self.flash_words > PC16_WORDS
     }
 
     /// The name of the I/O register at a data-space address, if there is
@@ -485,6 +506,9 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
             sp.reset, planner.ram_end
         ));
     }
+    if peripheral.registers.iter().any(|register| register.name == "EIND") {
+        plan_eind(planner, peripheral)?;
+    }
     // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
     // have the clock sources of table 6-1.
     let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
@@ -509,6 +533,23 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
+    Ok(())
+}
+
+/// EIND, which only a chip with a 22-bit program counter can use.
+///
+/// DS40002211A section 7.6.2: "The actual number of bits is implementation
+/// dependent." The bits that exist are those that reach the flash: EIND0 on
+/// the ATmega2560's 128K words, as chapter 33 has it.
+fn plan_eind(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    if planner.flash_words <= PC16_WORDS {
+        return unsupported("EIND on a chip with a 16-bit program counter");
+    }
+    let (layout, _) = planner.layout(peripheral, "the CPU core", &[EIND_REGISTER])?;
+    if layout != Layout::as_on_the_atmega328p() {
+        return unsupported("EIND is not where the CPU core has it");
+    }
+    planner.eind_mask = ((planner.flash_words - 1) >> 16) as u8;
     Ok(())
 }
 
@@ -694,6 +735,7 @@ struct Planner<'a> {
     locks: Vec<FuseByte>,
     signature: Vec<u8>,
     boot_words: Vec<u32>,
+    eind_mask: u8,
     clocks: fuses::Clocks,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
@@ -748,6 +790,7 @@ impl<'a> Planner<'a> {
             locks: Vec::new(),
             signature: core.signature.clone(),
             boot_words: Vec::new(),
+            eind_mask: 0,
             clocks: fuses::ATMEGA328P_CLOCKS,
             ports: Vec::new(),
             models: Vec::new(),
@@ -1089,6 +1132,7 @@ impl<'a> Planner<'a> {
             fuses: self.fuses,
             locks: self.locks,
             signature: self.signature,
+            eind_mask: self.eind_mask,
             boot_words: self.boot_words,
             ports: self.ports,
             thresholds,

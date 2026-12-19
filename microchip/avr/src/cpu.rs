@@ -1,8 +1,9 @@
 //! The AVR CPU core: the classic megaAVR instruction set with MUL, JMP/CALL
-//! and MOVW, and a 16-bit program counter.
+//! and MOVW, and a 16-bit or 22-bit program counter.
 //!
 //! Cycle counts follow the instruction set summary in the ATmega328P
-//! datasheet.
+//! datasheet, and the 22-bit PC columns of DS40002198B where the program
+//! counter is pushed as three bytes.
 
 use microsim_core::FindingKind;
 
@@ -28,6 +29,8 @@ pub mod flag {
 pub const SPL: u16 = 0x5D;
 pub const SPH: u16 = 0x5E;
 pub const SREG: u16 = 0x5F;
+/// EIND, on the chips that have it. DS40002211A section 7.6.2.
+pub const EIND: u16 = 0x5C;
 
 const RETI: u16 = 0x9518;
 
@@ -39,6 +42,9 @@ const FLAGS_ARITH: u8 = flag::H | flag::S | flag::V | flag::N | flag::Z | flag::
 const FLAGS_SHIFT: u8 = flag::S | flag::V | flag::N | flag::Z | flag::C;
 const FLAGS_LOGIC: u8 = flag::S | flag::V | flag::N | flag::Z;
 const FLAGS_MUL: u8 = flag::Z | flag::C;
+
+#[cfg(test)]
+mod tests;
 
 const X: usize = 26;
 const Y: usize = 28;
@@ -55,6 +61,12 @@ pub struct Config {
     pub ram_start: u16,
     /// The word address the program starts from after reset.
     pub reset_vector: u32,
+    /// Calls, returns and interrupts move the program counter as three
+    /// bytes, not two.
+    pub three_byte_pc: bool,
+    /// The bits of EIND that exist, or 0 where the chip has no EIND, nor
+    /// EICALL and EIJMP.
+    pub eind_mask: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +77,9 @@ pub struct Cpu {
     pub sp: u16,
     /// Program counter, as a word address.
     pub pc: u32,
+    /// The bits of the program counter above Z that EICALL and EIJMP jump
+    /// to. Always 0 on a chip without EIND.
+    pub eind: u8,
     /// Set by SLEEP. The chip decides what wakes the CPU.
     pub sleeping: bool,
     /// Clock cycles since power-on, counted by the chip that runs the core.
@@ -88,6 +103,7 @@ pub(crate) struct Snapshot {
     sreg: u8,
     sp: u16,
     pc: u32,
+    eind: u8,
     sleeping: bool,
     cycles: u64,
     irq_delay: bool,
@@ -100,6 +116,7 @@ impl Cpu {
             sreg: 0,
             sp: config.sp_reset,
             pc: config.reset_vector,
+            eind: 0,
             sleeping: false,
             cycles: 0,
             irq_delay: false,
@@ -133,6 +150,7 @@ impl Cpu {
             sreg,
             sp,
             pc,
+            eind,
             sleeping,
             cycles,
             irq_delay,
@@ -145,6 +163,7 @@ impl Cpu {
             sreg: *sreg,
             sp: *sp,
             pc: *pc,
+            eind: *eind,
             sleeping: *sleeping,
             cycles: *cycles,
             irq_delay: *irq_delay,
@@ -153,8 +172,8 @@ impl Cpu {
 
     /// Go back to a snapshot.
     pub(crate) fn restore(&mut self, snapshot: Snapshot) {
-        let Snapshot { r, sreg, sp, pc, sleeping, cycles, irq_delay } = snapshot;
-        (self.r, self.sreg, self.sp, self.pc) = (r, sreg, sp, pc);
+        let Snapshot { r, sreg, sp, pc, eind, sleeping, cycles, irq_delay } = snapshot;
+        (self.r, self.sreg, self.sp, self.pc, self.eind) = (r, sreg, sp, pc, eind);
         (self.sleeping, self.cycles, self.irq_delay) = (sleeping, cycles, irq_delay);
     }
 
@@ -189,13 +208,30 @@ impl Cpu {
 
     /// Enter an interrupt handler: push the return address, disable
     /// interrupts and jump to the vector. Returns the cycles taken.
+    ///
+    /// DS40002061B section 7.7.1: four cycles with a two-byte program
+    /// counter. DS40002211A section 7.8.1: five with a three-byte one.
     pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector_addr: u32) -> Result<Cycles, B::Error> {
         self.access_cycle = 1;
         self.push_pc(bus)?;
         self.sreg &= !flag::I;
         self.pc = vector_addr & self.config.pc_mask;
         self.sleeping = false;
-        Ok(4)
+        Ok(self.interrupt_cycles())
+    }
+
+    /// The cycles an interrupt's response takes. The same again pass when
+    /// it wakes the CPU from sleep: four in DS40002061B section 7.7.1, five
+    /// in DS40002211A section 7.8.1.
+    pub fn interrupt_cycles(&self) -> Cycles {
+        self.with_pc_bytes(4)
+    }
+
+    /// The cycles of an instruction that moves the program counter to or
+    /// from the stack, which take one more with a three-byte program
+    /// counter. DS40002198B gives both, in its 16-bit and 22-bit PC columns.
+    fn with_pc_bytes(&self, cycles: Cycles) -> Cycles {
+        if self.config.three_byte_pc { cycles + 1 } else { cycles }
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes")]
@@ -355,7 +391,7 @@ impl Cpu {
                 // RCALL
                 self.push_pc(bus)?;
                 self.pc = self.relative(sign_extend(op & 0x0FFF, 12));
-                Ok(3)
+                Ok(self.with_pc_bytes(3))
             }
             0xE => {
                 // LDI
@@ -528,13 +564,13 @@ impl Cpu {
                     0x9508 => {
                         // RET
                         self.pc = self.pop_pc(bus)?;
-                        Ok(4)
+                        Ok(self.with_pc_bytes(4))
                     }
                     RETI => {
                         // RETI
                         self.pc = self.pop_pc(bus)?;
                         self.sreg |= flag::I;
-                        Ok(4)
+                        Ok(self.with_pc_bytes(4))
                     }
                     0x95C8 => {
                         // LPM (implied r0)
@@ -554,6 +590,10 @@ impl Cpu {
                     0x95E8 => Err(unsupported("SPM").into()),
                     _ => Err(invalid.into()),
                 },
+                // IJMP and ICALL jump to Z, and clear the bits above it:
+                // "PC ← Z" in DS40002211A chapter 34. EIJMP and EICALL jump
+                // to EIND:Z, DS40002211A section 7.6.2, and take 2 and 4
+                // cycles, chapter 34. A chip without EIND has neither.
                 0x9 => match op {
                     0x9409 => {
                         // IJMP
@@ -564,7 +604,18 @@ impl Cpu {
                         // ICALL
                         self.push_pc(bus)?;
                         self.pc = u32::from(self.reg16(Z)) & self.config.pc_mask;
-                        Ok(3)
+                        Ok(self.with_pc_bytes(3))
+                    }
+                    0x9419 if self.config.eind_mask != 0 => {
+                        // EIJMP
+                        self.pc = self.extended_z();
+                        Ok(2)
+                    }
+                    0x9519 if self.config.eind_mask != 0 => {
+                        // EICALL
+                        self.push_pc(bus)?;
+                        self.pc = self.extended_z();
+                        Ok(4)
                     }
                     _ => Err(invalid.into()),
                 },
@@ -577,7 +628,7 @@ impl Cpu {
                         self.push_pc(bus)?;
                     }
                     self.pc = target & self.config.pc_mask;
-                    Ok(if call { 4 } else { 3 })
+                    Ok(if call { self.with_pc_bytes(4) } else { 3 })
                 }
                 _ => Err(invalid.into()),
             },
@@ -734,6 +785,7 @@ impl Cpu {
             SPL => Ok(self.sp as u8),
             SPH => Ok((self.sp >> 8) as u8),
             SREG => Ok(self.sreg),
+            EIND if self.config.eind_mask != 0 => Ok(self.eind),
             _ => bus.read(addr, self.access_cycle),
         }
     }
@@ -745,6 +797,9 @@ impl Cpu {
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
             SPH => self.sp = (self.sp & 0x00FF) | (u16::from(value) << 8),
             SREG => self.sreg = value,
+            // DS40002211A section 7.6.2: the bits that do not exist read as
+            // zero.
+            EIND if self.config.eind_mask != 0 => self.eind = value & self.config.eind_mask,
             _ => return bus.write(addr, value, self.access_cycle),
         }
         Ok(())
@@ -818,18 +873,32 @@ impl Cpu {
         self.read(bus, self.sp)
     }
 
-    /// Push the current program counter (the return address), low byte first.
-    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
-        self.check_stack(bus, &[self.sp, self.sp.wrapping_sub(1)])?;
-        self.push_unchecked(bus, self.pc as u8)?;
-        self.push_unchecked(bus, (self.pc >> 8) as u8)
+    /// How many bytes of the stack the program counter takes.
+    fn pc_bytes(&self) -> usize {
+        if self.config.three_byte_pc { 3 } else { 2 }
     }
 
+    /// Push the current program counter (the return address), low byte first.
+    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
+        let bytes = self.pc_bytes();
+        let reached = [0, 1, 2].map(|i| self.sp.wrapping_sub(i));
+        self.check_stack(bus, &reached[..bytes])?;
+        for byte in &self.pc.to_le_bytes()[..bytes] {
+            self.push_unchecked(bus, *byte)?;
+        }
+        Ok(())
+    }
+
+    /// Pop the return address that [`Cpu::push_pc`] pushed.
     fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, B::Error> {
-        self.check_stack(bus, &[self.sp.wrapping_add(1), self.sp.wrapping_add(2)])?;
-        let high = self.pop_unchecked(bus)?;
-        let low = self.pop_unchecked(bus)?;
-        Ok(u32::from(u16::from_be_bytes([high, low])) & self.config.pc_mask)
+        let bytes = self.pc_bytes();
+        let reached = [1, 2, 3].map(|i| self.sp.wrapping_add(i));
+        self.check_stack(bus, &reached[..bytes])?;
+        let mut pc = 0;
+        for _ in 0..bytes {
+            pc = (pc << 8) | u32::from(self.pop_unchecked(bus)?);
+        }
+        Ok(pc & self.config.pc_mask)
     }
 
     // ---- program memory and control flow ----
@@ -844,6 +913,11 @@ impl Cpu {
     fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, B::Error> {
         let word = bus.fetch(u32::from(byte_addr >> 1))?;
         Ok(word.to_le_bytes()[usize::from(byte_addr & 1)])
+    }
+
+    /// The target of EICALL and EIJMP: EIND above Z.
+    fn extended_z(&self) -> u32 {
+        (u32::from(self.eind) << 16 | u32::from(self.reg16(Z))) & self.config.pc_mask
     }
 
     /// Target of a relative jump, measured from the following instruction.

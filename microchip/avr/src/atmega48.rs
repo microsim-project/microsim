@@ -35,6 +35,17 @@ pub fn chip(text: &str) -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, &KINDS, text)
 }
 
+/// A chip of the family from the text of its chip file, with the kind file
+/// `kind` replaced by `kind_text`, for tests that need a register the family
+/// lacks.
+#[cfg(test)]
+pub fn chip_with_kind(kind: &str, kind_text: &str, text: &str) -> Result<Chip, Error> {
+    let mut kinds: Vec<(&str, &str)> = KINDS.to_vec();
+    let file = kinds.iter_mut().find(|(name, _)| *name == kind).expect("a kind of the family");
+    file.1 = kind_text;
+    microsim_chipdesc::load(FAMILY, &kinds, text)
+}
+
 /// The ATmega328P's description.
 pub fn atmega328p() -> Result<Chip, Error> {
     chip(ATMEGA328P)

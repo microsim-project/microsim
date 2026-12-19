@@ -239,17 +239,6 @@ impl From<&'static Device> for Config {
     }
 }
 
-/// Extra cycles between an interrupt and its handler when it wakes the CPU.
-/// DS40002061B section 7.7.1: "If an interrupt occurs when the MCU is in
-/// sleep mode, the interrupt execution response time is increased by four
-/// clock cycles."
-///
-/// Microchip's simulator core for the ATmega168P takes two cycles more to
-/// wake from idle, which has no start-up time. The model follows the
-/// datasheet.
-// TODO: measure on hardware.
-const WAKE_UP_CYCLES: u64 = 4;
-
 /// The cycles of an interrupt's response that pass before the CPU sees the
 /// request. DS40002061B section 7.7.1 gives the response as "four clock
 /// cycles minimum", and peripherals make a flag raised at one clock edge
@@ -258,6 +247,18 @@ const WAKE_UP_CYCLES: u64 = 4;
 /// cycles after the instruction boundary where it takes the interrupt.
 // TODO: confirm on hardware.
 const UNSEEN: u64 = 1;
+
+/// The core of `device`, which starts from the word address `reset_vector`.
+fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
+    cpu::Config {
+        pc_mask: device.flash_words - 1,
+        sp_reset: device.ram_end,
+        ram_start: device.ram_start,
+        reset_vector,
+        three_byte_pc: device.three_byte_pc(),
+        eind_mask: device.eind_mask,
+    }
+}
 
 /// A program for a megaAVR: what its flash and EEPROM hold.
 ///
@@ -660,8 +661,17 @@ impl Cpu {
             self.cycles += u64::from(self.step(bus)?);
             return Ok(());
         };
+        // An interrupt that wakes the CPU takes its response's cycles again
+        // (`Cpu::interrupt_cycles`). DS40002061B section 7.7.1: "If an
+        // interrupt occurs when the MCU is in sleep mode, the interrupt
+        // execution response time is increased by four clock cycles."
+        //
+        // Microchip's simulator core for the ATmega168P takes two cycles more
+        // to wake from idle, which has no start-up time. The model follows
+        // the datasheet.
+        // TODO: measure on hardware.
         if self.sleeping {
-            self.cycles += WAKE_UP_CYCLES;
+            self.cycles += u64::from(self.interrupt_cycles());
         }
         bus.start = self.cycles;
         self.cycles += u64::from(self.interrupt(bus, vector * 2)?) - UNSEEN;
@@ -1062,12 +1072,7 @@ impl Core for Cpu {
 
         let chip = Chip::new(Io::new(peripherals, map), clock.hz())
             .with_shared(SharedState::new(crate::Shared::default()));
-        let config = cpu::Config {
-            pc_mask: device.flash_words - 1,
-            sp_reset: device.ram_end,
-            ram_start: device.ram_start,
-            reset_vector,
-        };
+        let config = core_config(device, reset_vector);
         let memory = Memory::new(device, fuses);
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {

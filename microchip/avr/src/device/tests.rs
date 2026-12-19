@@ -2,7 +2,7 @@ use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
-use crate::testing::{crystal, crystal_for, in_u1, load_elf_for};
+use crate::testing::{crystal, crystal_for, in_u1, label, load_elf_for, step_to};
 use crate::{ComponentFault, atmega168p, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
@@ -628,4 +628,135 @@ fn the_reset_pin_takes_the_thresholds_of_reset_in_the_chip_file() {
     let text = altered("of_vcc = 0.9 }\nchecked = true", "of_vcc = 0.9 }");
     let message = "ATmega328P's thresholds of RESET from 1.8 V are not checked";
     assert_eq!(unsupported(&text, PART), message);
+}
+
+// ---- the program counter's width and EIND ----
+
+/// The ATmega328P's flash, and the ATmega2560's (DS40002211A section 8.1),
+/// as the chip file gives them.
+const FLASH_32K: &str = "flash = { space = \"prog\", start = 0x0000, size = 0x8000,";
+const FLASH_256K: &str = "flash = { space = \"prog\", start = 0x0000, size = 0x40000,";
+
+/// The ATmega328P with the ATmega2560's flash, and EIND in its CPU.
+fn with_eind(text: &str) -> Chip {
+    let kind = include_str!("../../chips/atmega48/cpu.toml");
+    let sreg = "SREG = { reset = 0x00, checked = true }";
+    assert_eq!(kind.matches(sreg).count(), 1);
+    let kind = kind.replace(sreg, &format!("EIND = {{ reset = 0x00, checked = true }}\n{sreg}"));
+    let text = text.replace("SP = 0x5D\n", "EIND = 0x5C\nSP = 0x5D\n");
+    atmega48::chip_with_kind("cpu", &kind, &text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// A chip with more than 128 kB of flash moves its program counter as three
+/// bytes. One with 128 kB still has a 16-bit program counter.
+///
+/// DS40002198B section 6.32: devices with a 16-bit PC have "128 KB program
+/// memory maximum". DS40002211A section 7.6: two bytes on the ATmega1280,
+/// which has 128 kB, and three on the ATmega2560, which has 256 kB.
+#[test]
+fn a_chip_with_more_than_128_kb_of_flash_has_a_three_byte_program_counter() {
+    assert!(!atmega328p::device().three_byte_pc());
+    let flash_128k = FLASH_32K.replace("0x8000", "0x20000");
+    let device = Device::new(&chip(&altered(FLASH_32K, &flash_128k)), PART).unwrap();
+    assert!(!device.three_byte_pc());
+    let device = Device::new(&chip(&altered(FLASH_32K, FLASH_256K)), PART).unwrap();
+    assert!((device.three_byte_pc(), device.eind_mask) == (true, 0), "no EIND without one");
+}
+
+/// EIND has the bits that reach the flash: EIND0 for 256 kB.
+///
+/// DS40002211A section 7.6.2: "The actual number of bits is implementation
+/// dependent." Chapter 33 gives the ATmega2560 EIND0 only.
+#[test]
+fn eind_has_the_bits_that_reach_the_flash() {
+    let device = Device::new(&with_eind(&altered(FLASH_32K, FLASH_256K)), PART).unwrap();
+    assert_eq!(device.eind_mask, 0x01);
+}
+
+/// A chip that reaches its flash with a 16-bit program counter has no use
+/// for EIND, which the model then refuses.
+#[test]
+fn eind_needs_a_three_byte_program_counter() {
+    let why = match Device::new(&with_eind(ATMEGA328P), PART) {
+        Err(Error::Unsupported(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(why, "EIND on a chip with a 16-bit program counter");
+}
+
+/// EIND has to reset to 0, as the core resets it. DS40002211A section 7.6.2.
+#[test]
+fn eind_has_to_reset_to_zero() {
+    let text = altered(FLASH_32K, FLASH_256K)
+        .replace("reset = { SP = 0x08FF }", "reset = { SP = 0x08FF, EIND = 0x01 }");
+    let why = match Device::new(&with_eind(&text), PART) {
+        Err(Error::Unsupported(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("EIND resets to 0x01"), "{why}");
+}
+
+/// A chip whose description has EIND reads and writes it in its core,
+/// in the bits that exist. DS40002211A section 7.6.2.
+#[test]
+fn a_chip_with_eind_has_it_in_its_core() {
+    let chip = with_eind(&altered(FLASH_32K, FLASH_256K));
+    let device: &'static Device = Box::leak(Box::new(Device::new(&chip, PART).unwrap()));
+    let program = avr_asm!(
+        "
+            in r17, 0x3C        ; EIND
+            ldi r16, 0xFF
+            out 0x3C, r16
+            in r18, 0x3C
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x00, 0x01));
+}
+
+/// An interrupt that wakes a chip with a three-byte program counter takes
+/// five cycles to respond, and five more to wake.
+///
+/// DS40002211A section 7.8.1: "The interrupt execution response for all the
+/// enabled AVR interrupts is five clock cycles minimum ... If an interrupt
+/// occurs when the MCU is in sleep mode, the interrupt execution response
+/// time is increased by five clock cycles."
+#[test]
+fn an_interrupt_that_wakes_a_chip_with_a_three_byte_pc_takes_five_cycles_more() {
+    let chip = with_eind(&altered(FLASH_32K, FLASH_256K));
+    let device: &'static Device = Box::leak(Box::new(Device::new(&chip, PART).unwrap()));
+    let elf = avr_asm!(
+        "
+            jmp main
+            .org 4 * TIMER0_OVF_vect_num, 0xff
+        ovf_vector:
+            jmp overflow
+            .org _VECTORS_SIZE, 0xff
+        overflow:
+            reti
+        main:
+            ldi r16, (1 << CS02) | (1 << CS00)  ; clk/1024
+            out TCCR0B, r16
+            ldi r16, 1
+            sts TIMSK0, r16         ; the overflow interrupt
+            out SMCR, r16           ; idle mode, sleep enabled
+            sei
+            sleep
+            inc r21
+            cli
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), elf);
+    // The timer overflows at 256 * 1024, visible a cycle later. Of the
+    // response's five cycles, the CPU sees four after that (`mega::UNSEEN`).
+    step_to(&mut mcu, label(elf, "ovf_vector"));
+    assert_eq!(mcu.cycles(), 256 * 1024 + 5 + 5);
+    assert_eq!(mcu.cpu.sp, device.ram_end - 3, "three bytes on the stack");
+    assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
+    assert_eq!((mcu.cpu.r[21], mcu.cpu.sp), (1, device.ram_end), "RETI popped all three");
 }
