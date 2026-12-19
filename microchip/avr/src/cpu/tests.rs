@@ -48,9 +48,16 @@ impl Bus for Memory {
     }
 }
 
-/// A core as the ATmega2560 has it, with `eind_mask` for EIND, and memory
-/// with `program` in flash at the word addresses given.
-fn atmega2560(eind_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memory) {
+/// A core as the ATmega2560 has it, and memory with `program` in flash at
+/// the word addresses given. EIND has EIND0 and RAMPZ RAMPZ1 and RAMPZ0,
+/// DS40002211A chapter 33.
+fn atmega2560(program: &[(u32, &[u16])]) -> (Cpu, Memory) {
+    core(0x01, 0x03, program)
+}
+
+/// The ATmega2560's core with `eind_mask` for EIND and `rampz_mask` for
+/// RAMPZ, as [`atmega2560`] has it otherwise.
+fn core(eind_mask: u8, rampz_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memory) {
     let config = Config {
         pc_mask: FLASH_WORDS - 1,
         sp_reset: RAM_END,
@@ -58,6 +65,7 @@ fn atmega2560(eind_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memory) {
         reset_vector: 0,
         three_byte_pc: true,
         eind_mask,
+        rampz_mask,
     };
     let mut flash = vec![0; FLASH_WORDS as usize];
     for &(at, words) in program {
@@ -123,7 +131,7 @@ fn stacked(memory: &Memory, sp: u16) -> [u8; 3] {
 /// the top.
 #[test]
 fn a_call_pushes_a_three_byte_return_address_and_takes_five_cycles() {
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &jmp(0x1_2344)), (0x1_2344, &call(0x1_8000))]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &jmp(0x1_2344)), (0x1_2344, &call(0x1_8000))]);
     cpu.step(&mut memory).unwrap();
     assert_eq!(cpu.step(&mut memory), Ok(5));
     assert_eq!((cpu.pc, cpu.sp), (0x1_8000, RAM_END - 3));
@@ -135,7 +143,7 @@ fn a_call_pushes_a_three_byte_return_address_and_takes_five_cycles() {
 /// DS40002211A chapter 34 and DS40002198B table 6-62.
 #[test]
 fn a_jump_reaches_the_top_of_flash_in_three_cycles() {
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &jmp(FLASH_WORDS - 1))]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &jmp(FLASH_WORDS - 1))]);
     assert_eq!(cpu.step(&mut memory), Ok(3));
     assert_eq!(cpu.pc, FLASH_WORDS - 1);
 }
@@ -146,14 +154,14 @@ fn a_jump_reaches_the_top_of_flash_in_three_cycles() {
 /// as DS40002198B tables 6-87 and 6-58 give for a 22-bit PC.
 #[test]
 fn rcall_and_icall_push_three_bytes_and_take_four_cycles() {
-    let (mut cpu, mut memory) = atmega2560(1, &[(0x1_0000, &[RCALL_PLUS_ONE])]);
+    let (mut cpu, mut memory) = atmega2560(&[(0x1_0000, &[RCALL_PLUS_ONE])]);
     cpu.pc = 0x1_0000;
     assert_eq!(cpu.step(&mut memory), Ok(4));
     assert_eq!((cpu.pc, cpu.sp), (0x1_0002, RAM_END - 3));
     assert_eq!(stacked(&memory, cpu.sp), [0x01, 0x00, 0x01]);
 
     let program = [ldi(30, 0x34), ldi(31, 0x12), ICALL];
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
     cpu.step(&mut memory).unwrap();
     cpu.step(&mut memory).unwrap();
     assert_eq!(cpu.step(&mut memory), Ok(4));
@@ -171,7 +179,7 @@ fn rcall_and_icall_push_three_bytes_and_take_four_cycles() {
 fn ret_and_reti_pop_three_bytes_and_take_five_cycles() {
     for (op, name) in [(RET, "RET"), (RETI, "RETI")] {
         let program: &[(u32, &[u16])] = &[(0x1_2344, &call(0x40)), (0x40, &[op])];
-        let (mut cpu, mut memory) = atmega2560(1, program);
+        let (mut cpu, mut memory) = atmega2560(program);
         cpu.pc = 0x1_2344;
         cpu.step(&mut memory).unwrap();
         assert_eq!(cpu.step(&mut memory), Ok(5), "{name}");
@@ -187,7 +195,7 @@ fn ret_and_reti_pop_three_bytes_and_take_five_cycles() {
 /// 7.6: three bytes on the ATmega2560.
 #[test]
 fn an_interrupt_pushes_three_bytes_and_takes_five_cycles() {
-    let (mut cpu, mut memory) = atmega2560(1, &[]);
+    let (mut cpu, mut memory) = atmega2560(&[]);
     cpu.pc = 0x1_ABCD;
     assert_eq!(cpu.interrupt(&mut memory, 0x02), Ok(5));
     assert_eq!((cpu.pc, cpu.sp), (0x02, RAM_END - 3));
@@ -204,7 +212,7 @@ fn an_interrupt_pushes_three_bytes_and_takes_five_cycles() {
 #[test]
 fn eicall_calls_eind_and_z_in_four_cycles() {
     let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x00), ldi(31, 0x80), EICALL];
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
     for _ in 0..4 {
         cpu.step(&mut memory).unwrap();
     }
@@ -220,7 +228,7 @@ fn eicall_calls_eind_and_z_in_four_cycles() {
 #[test]
 fn eijmp_jumps_to_eind_and_z_in_two_cycles() {
     let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x34), ldi(31, 0x12), EIJMP];
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
     for _ in 0..4 {
         cpu.step(&mut memory).unwrap();
     }
@@ -238,7 +246,7 @@ fn eijmp_jumps_to_eind_and_z_in_two_cycles() {
 fn icall_and_ijmp_ignore_eind() {
     for (op, name) in [(ICALL, "ICALL"), (IJMP, "IJMP")] {
         let program = [ldi(16, 1), out(EIND_IO, 16), ldi(30, 0x34), ldi(31, 0x12), op];
-        let (mut cpu, mut memory) = atmega2560(1, &[(0x1_0000, &program)]);
+        let (mut cpu, mut memory) = atmega2560(&[(0x1_0000, &program)]);
         cpu.pc = 0x1_0000;
         for _ in 0..5 {
             cpu.step(&mut memory).unwrap();
@@ -254,7 +262,7 @@ fn icall_and_ijmp_ignore_eind() {
 #[test]
 fn eind_resets_to_zero_and_reads_only_the_bits_that_exist() {
     let program = [input(17, EIND_IO), ldi(16, 0xFF), out(EIND_IO, 16), input(18, EIND_IO)];
-    let (mut cpu, mut memory) = atmega2560(1, &[(0, &program)]);
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
     for _ in 0..4 {
         cpu.step(&mut memory).unwrap();
     }
@@ -273,12 +281,157 @@ fn eind_resets_to_zero_and_reads_only_the_bits_that_exist() {
 #[test]
 fn without_eind_eicall_and_eijmp_are_invalid_and_its_address_is_the_buses() {
     for op in [EICALL, EIJMP] {
-        let (mut cpu, mut memory) = atmega2560(0, &[(0, &[op])]);
+        let (mut cpu, mut memory) = core(0, 0x03, &[(0, &[op])]);
         let fault = ComponentFault::InvalidOpcode { pc: 0, opcode: u32::from(op) };
         assert_eq!(cpu.step(&mut memory), Err(fault));
     }
-    let (mut cpu, mut memory) = atmega2560(0, &[(0, &[input(17, EIND_IO)])]);
+    let (mut cpu, mut memory) = core(0, 0x03, &[(0, &[input(17, EIND_IO)])]);
     memory.data[usize::from(EIND)] = 0xA5;
+    cpu.step(&mut memory).unwrap();
+    assert_eq!(cpu.r[17], 0xA5);
+}
+
+/// RAMPZ's I/O address. DS40002211A section 7.6.1.
+const RAMPZ_IO: u16 = 0x3B;
+/// ELPM, into r0. DS40002198B section 6.53.
+const ELPM: u16 = 0x95D8;
+
+/// ELPM Rd, Z. DS40002198B section 6.53.
+fn elpm(d: u16) -> u16 {
+    0x9006 | (d << 4)
+}
+
+/// ELPM Rd, Z+. DS40002198B section 6.53.
+fn elpm_post_inc(d: u16) -> u16 {
+    0x9007 | (d << 4)
+}
+
+/// LPM Rd, Z. DS40002198B section 6.72.
+fn lpm(d: u16) -> u16 {
+    0x9004 | (d << 4)
+}
+
+/// Words of program memory that load RAMPZ with `rampz` and Z with `z`.
+fn set_rampz_z(rampz: u8, z: u16) -> [u16; 4] {
+    let [low, high] = z.to_le_bytes();
+    [ldi(16, rampz), out(RAMPZ_IO, 16), ldi(30, low), ldi(31, high)]
+}
+
+/// Run the words of `program` from address 0, one instruction each, and
+/// return the cycles of the last.
+fn run(cpu: &mut Cpu, memory: &mut Memory, instructions: usize) -> Cycles {
+    let mut cycles = 0;
+    for _ in 0..instructions {
+        cycles = cpu.step(memory).unwrap();
+    }
+    cycles
+}
+
+/// Where the ELPM tests keep a word of data: byte address 0x3_4000, above
+/// what Z reaches on its own.
+const TABLE: u32 = 0x1_A000;
+
+/// ELPM, ELPM Rd, Z and ELPM Rd, Z+ read the byte at RAMPZ:Z, low byte of
+/// the word at an even address, and take 3 cycles.
+///
+/// DS40002211A section 7.6.1: "For ELPM/SPM instructions, the Z-pointer is a
+/// concatenation of RAMPZ, ZH, and ZL." DS40002198B section 6.53.1: the
+/// least significant bit selects the low byte (0) or the high byte (1).
+/// Table 6-53 and DS40002211A chapter 34: 3 cycles.
+#[test]
+fn elpm_reads_the_byte_at_rampz_and_z_in_three_cycles() {
+    for (op, d) in [(ELPM, 0_usize), (elpm(17), 17), (elpm_post_inc(17), 17)] {
+        let mut program = set_rampz_z(3, 0x4001).to_vec();
+        program.push(op);
+        let (mut cpu, mut memory) = atmega2560(&[(0, &program), (TABLE, &[0xBEEF])]);
+        assert_eq!(run(&mut cpu, &mut memory, 5), 3, "{op:#06x}");
+        assert_eq!(cpu.r[d], 0xBE, "{op:#06x}");
+    }
+    let mut program = set_rampz_z(3, 0x4000).to_vec();
+    program.push(elpm(17));
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program), (TABLE, &[0xBEEF])]);
+    run(&mut cpu, &mut memory, 5);
+    assert_eq!(cpu.r[17], 0xEF);
+}
+
+/// ELPM and ELPM Rd, Z leave RAMPZ:Z as they were. ELPM Rd, Z+ increments
+/// them as one value, carrying out of Z into RAMPZ.
+///
+/// DS40002198B section 6.53.1: "The incrementation applies to the entire
+/// 24-bit concatenation of the RAMPZ and Z-Pointer Registers."
+#[test]
+fn elpm_post_increment_carries_out_of_z_into_rampz() {
+    for op in [ELPM, elpm(17)] {
+        let mut program = set_rampz_z(1, 0xFFFF).to_vec();
+        program.push(op);
+        let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
+        run(&mut cpu, &mut memory, 5);
+        assert_eq!((cpu.rampz, cpu.reg16(Z)), (1, 0xFFFF), "{op:#06x}");
+    }
+    let mut program = set_rampz_z(1, 0xFFFF).to_vec();
+    program.push(elpm_post_inc(17));
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program), (0xFFFF, &[0xA55A])]);
+    run(&mut cpu, &mut memory, 5);
+    assert_eq!(cpu.r[17], 0xA5, "the high byte of the word at 0xFFFF");
+    assert_eq!((cpu.rampz, cpu.reg16(Z)), (2, 0x0000));
+}
+
+/// LPM reads Z alone, whatever RAMPZ holds.
+///
+/// DS40002211A section 7.6.1: "Note that LPM is not affected by the RAMPZ
+/// setting."
+#[test]
+fn lpm_ignores_rampz() {
+    let mut program = set_rampz_z(3, 0x4001).to_vec();
+    program.push(lpm(17));
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program), (0x2000, &[0x1234])]);
+    run(&mut cpu, &mut memory, 5);
+    assert_eq!(cpu.r[17], 0x12);
+}
+
+/// ELPM r30, Z+ and ELPM r31, Z+ are undefined, and stop the run.
+///
+/// DS40002198B section 6.53.1: "The result of these combinations is
+/// undefined: ELPM r30, Z+ / ELPM r31, Z+".
+#[test]
+fn elpm_post_increment_into_z_is_unpredictable() {
+    for d in [30, 31] {
+        let (mut cpu, mut memory) = atmega2560(&[(0, &[elpm_post_inc(d)])]);
+        let what = "ELPM r30, Z+ or ELPM r31, Z+";
+        assert_eq!(cpu.step(&mut memory), Err(ComponentFault::Unpredictable { pc: 0, what }));
+    }
+}
+
+/// RAMPZ resets to 0, and its bits that do not exist read as 0.
+///
+/// DS40002211A section 7.6.1: the initial value is 0, and "Unused bits in an
+/// implementation will always read as zero." Chapter 33 has RAMPZ1 and
+/// RAMPZ0 only.
+#[test]
+fn rampz_resets_to_zero_and_reads_only_the_bits_that_exist() {
+    let program = [input(17, RAMPZ_IO), ldi(16, 0xFF), out(RAMPZ_IO, 16), input(18, RAMPZ_IO)];
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
+    run(&mut cpu, &mut memory, 4);
+    assert_eq!((cpu.r[17], cpu.r[18]), (0, 0x03));
+    assert_eq!(memory.data[usize::from(RAMPZ)], 0, "RAMPZ is the core's, not the bus's");
+    cpu.reset();
+    assert_eq!(cpu.rampz, 0);
+}
+
+/// Without RAMPZ, the ELPM instructions are not instructions of the chip,
+/// and RAMPZ's address is the bus's.
+///
+/// DS40002198B section 6.53.1: "This instruction is not available on all
+/// devices." DS40002211A chapter 34: "ELPM does not exist in ATmega640."
+#[test]
+fn without_rampz_elpm_is_invalid_and_its_address_is_the_buses() {
+    for op in [ELPM, elpm(17), elpm_post_inc(17)] {
+        let (mut cpu, mut memory) = core(1, 0, &[(0, &[op])]);
+        let fault = ComponentFault::InvalidOpcode { pc: 0, opcode: u32::from(op) };
+        assert_eq!(cpu.step(&mut memory), Err(fault));
+    }
+    let (mut cpu, mut memory) = core(1, 0, &[(0, &[input(17, RAMPZ_IO)])]);
+    memory.data[usize::from(RAMPZ)] = 0xA5;
     cpu.step(&mut memory).unwrap();
     assert_eq!(cpu.r[17], 0xA5);
 }

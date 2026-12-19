@@ -31,6 +31,8 @@ pub const SPH: u16 = 0x5E;
 pub const SREG: u16 = 0x5F;
 /// EIND, on the chips that have it. DS40002211A section 7.6.2.
 pub const EIND: u16 = 0x5C;
+/// RAMPZ, on the chips that have it. DS40002211A section 7.6.1.
+pub const RAMPZ: u16 = 0x5B;
 
 const RETI: u16 = 0x9518;
 
@@ -67,6 +69,9 @@ pub struct Config {
     /// The bits of EIND that exist, or 0 where the chip has no EIND, nor
     /// EICALL and EIJMP.
     pub eind_mask: u8,
+    /// The bits of RAMPZ that exist, or 0 where the chip has no RAMPZ, nor
+    /// ELPM.
+    pub rampz_mask: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +85,9 @@ pub struct Cpu {
     /// The bits of the program counter above Z that EICALL and EIJMP jump
     /// to. Always 0 on a chip without EIND.
     pub eind: u8,
+    /// The bits of a program memory address above Z that ELPM reads. Always
+    /// 0 on a chip without RAMPZ.
+    pub rampz: u8,
     /// Set by SLEEP. The chip decides what wakes the CPU.
     pub sleeping: bool,
     /// Clock cycles since power-on, counted by the chip that runs the core.
@@ -104,6 +112,7 @@ pub(crate) struct Snapshot {
     sp: u16,
     pc: u32,
     eind: u8,
+    rampz: u8,
     sleeping: bool,
     cycles: u64,
     irq_delay: bool,
@@ -117,6 +126,7 @@ impl Cpu {
             sp: config.sp_reset,
             pc: config.reset_vector,
             eind: 0,
+            rampz: 0,
             sleeping: false,
             cycles: 0,
             irq_delay: false,
@@ -151,6 +161,7 @@ impl Cpu {
             sp,
             pc,
             eind,
+            rampz,
             sleeping,
             cycles,
             irq_delay,
@@ -164,6 +175,7 @@ impl Cpu {
             sp: *sp,
             pc: *pc,
             eind: *eind,
+            rampz: *rampz,
             sleeping: *sleeping,
             cycles: *cycles,
             irq_delay: *irq_delay,
@@ -172,8 +184,9 @@ impl Cpu {
 
     /// Go back to a snapshot.
     pub(crate) fn restore(&mut self, snapshot: Snapshot) {
-        let Snapshot { r, sreg, sp, pc, eind, sleeping, cycles, irq_delay } = snapshot;
-        (self.r, self.sreg, self.sp, self.pc, self.eind) = (r, sreg, sp, pc, eind);
+        let Snapshot { r, sreg, sp, pc, eind, rampz, sleeping, cycles, irq_delay } = snapshot;
+        (self.r, self.sreg, self.sp, self.pc) = (r, sreg, sp, pc);
+        (self.eind, self.rampz) = (eind, rampz);
         (self.sleeping, self.cycles, self.irq_delay) = (sleeping, cycles, irq_delay);
     }
 
@@ -469,6 +482,25 @@ impl Cpu {
                         self.set_reg16(Z, z.wrapping_add(1));
                         return Ok(3);
                     }
+                    // ELPM Rd, Z and ELPM Rd, Z+ read RAMPZ:Z, and take 3
+                    // cycles. DS40002198B section 6.53 and table 6-53. A
+                    // chip without RAMPZ has neither.
+                    0x6 if self.config.rampz_mask != 0 => {
+                        self.r[d] = self.read_far_program_byte(bus, self.extended_z_byte())?;
+                        return Ok(3);
+                    }
+                    0x7 if self.config.rampz_mask != 0 => {
+                        // Section 6.53.1: "The result of these combinations
+                        // is undefined: ELPM r30, Z+ / ELPM r31, Z+".
+                        if d == Z || d == Z + 1 {
+                            let what = "ELPM r30, Z+ or ELPM r31, Z+";
+                            return Err(ComponentFault::Unpredictable { pc: at, what }.into());
+                        }
+                        let address = self.extended_z_byte();
+                        self.r[d] = self.read_far_program_byte(bus, address)?;
+                        self.set_extended_z_byte(address.wrapping_add(1));
+                        return Ok(3);
+                    }
                     0x9 => self.r[d] = self.load_post_inc(bus, Y)?,
                     0xA => self.r[d] = self.load_pre_dec(bus, Y)?,
                     0xC => self.r[d] = self.read(bus, self.reg16(X))?,
@@ -575,6 +607,11 @@ impl Cpu {
                     0x95C8 => {
                         // LPM (implied r0)
                         self.r[0] = self.read_program_byte(bus, self.reg16(Z))?;
+                        Ok(3)
+                    }
+                    0x95D8 if self.config.rampz_mask != 0 => {
+                        // ELPM (implied r0)
+                        self.r[0] = self.read_far_program_byte(bus, self.extended_z_byte())?;
                         Ok(3)
                     }
                     // WDR. Correct only while the watchdog is disabled, which
@@ -786,6 +823,7 @@ impl Cpu {
             SPH => Ok((self.sp >> 8) as u8),
             SREG => Ok(self.sreg),
             EIND if self.config.eind_mask != 0 => Ok(self.eind),
+            RAMPZ if self.config.rampz_mask != 0 => Ok(self.rampz),
             _ => bus.read(addr, self.access_cycle),
         }
     }
@@ -800,6 +838,8 @@ impl Cpu {
             // DS40002211A section 7.6.2: the bits that do not exist read as
             // zero.
             EIND if self.config.eind_mask != 0 => self.eind = value & self.config.eind_mask,
+            // DS40002211A section 7.6.1: the same for RAMPZ.
+            RAMPZ if self.config.rampz_mask != 0 => self.rampz = value & self.config.rampz_mask,
             _ => return bus.write(addr, value, self.access_cycle),
         }
         Ok(())
@@ -911,8 +951,29 @@ impl Cpu {
     }
 
     fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, B::Error> {
-        let word = bus.fetch(u32::from(byte_addr >> 1))?;
-        Ok(word.to_le_bytes()[usize::from(byte_addr & 1)])
+        self.read_far_program_byte(bus, u32::from(byte_addr))
+    }
+
+    /// Read the byte of program memory at a byte address of up to 24 bits.
+    fn read_far_program_byte<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        byte_addr: u32,
+    ) -> Result<u8, B::Error> {
+        let word = bus.fetch(byte_addr >> 1)?;
+        Ok(word.to_le_bytes()[(byte_addr & 1) as usize])
+    }
+
+    /// The byte address ELPM reads: RAMPZ above Z. DS40002211A section 7.6.1.
+    fn extended_z_byte(&self) -> u32 {
+        u32::from(self.rampz) << 16 | u32::from(self.reg16(Z))
+    }
+
+    /// Set RAMPZ:Z to `byte_addr`, as ELPM Rd, Z+ increments them as one.
+    /// RAMPZ keeps only the bits that exist.
+    fn set_extended_z_byte(&mut self, byte_addr: u32) {
+        self.set_reg16(Z, byte_addr as u16);
+        self.rampz = (byte_addr >> 16) as u8 & self.config.rampz_mask;
     }
 
     /// The target of EICALL and EIJMP: EIND above Z.

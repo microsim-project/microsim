@@ -3,7 +3,7 @@ use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
 use crate::testing::{crystal, crystal_for, in_u1, label, load_elf_for, step_to};
-use crate::{ComponentFault, atmega168p, timer16};
+use crate::{ComponentFault, atmega168p, cpu, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
@@ -637,14 +637,28 @@ fn the_reset_pin_takes_the_thresholds_of_reset_in_the_chip_file() {
 const FLASH_32K: &str = "flash = { space = \"prog\", start = 0x0000, size = 0x8000,";
 const FLASH_256K: &str = "flash = { space = \"prog\", start = 0x0000, size = 0x40000,";
 
-/// The ATmega328P with the ATmega2560's flash, and EIND in its CPU.
-fn with_eind(text: &str) -> Chip {
-    let kind = include_str!("../../chips/atmega48/cpu.toml");
+/// The ATmega328P's chip file `text` with `registers` added to its CPU,
+/// each by its name and address.
+fn with_core_registers(text: &str, registers: &[(&str, u16)]) -> Chip {
+    let mut kind = include_str!("../../chips/atmega48/cpu.toml").to_owned();
+    let mut text = text.to_owned();
     let sreg = "SREG = { reset = 0x00, checked = true }";
     assert_eq!(kind.matches(sreg).count(), 1);
-    let kind = kind.replace(sreg, &format!("EIND = {{ reset = 0x00, checked = true }}\n{sreg}"));
-    let text = text.replace("SP = 0x5D\n", "EIND = 0x5C\nSP = 0x5D\n");
+    for (name, address) in registers {
+        kind = kind.replace(sreg, &format!("{name} = {{ reset = 0x00, checked = true }}\n{sreg}"));
+        text = text.replace("SP = 0x5D\n", &format!("{name} = {address:#X}\nSP = 0x5D\n"));
+    }
     atmega48::chip_with_kind("cpu", &kind, &text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The ATmega328P's chip file `text` with EIND in its CPU.
+fn with_eind(text: &str) -> Chip {
+    with_core_registers(text, &[("EIND", 0x5C)])
+}
+
+/// The ATmega328P's chip file `text` with RAMPZ in its CPU.
+fn with_rampz(text: &str) -> Chip {
+    with_core_registers(text, &[("RAMPZ", 0x5B)])
 }
 
 /// A chip with more than 128 kB of flash moves its program counter as three
@@ -759,4 +773,60 @@ fn an_interrupt_that_wakes_a_chip_with_a_three_byte_pc_takes_five_cycles_more() 
     assert_eq!(mcu.cpu.sp, device.ram_end - 3, "three bytes on the stack");
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
     assert_eq!((mcu.cpu.r[21], mcu.cpu.sp), (1, device.ram_end), "RETI popped all three");
+}
+
+/// RAMPZ has the bits that reach the flash: RAMPZ0 for 128 kB, and RAMPZ1
+/// and RAMPZ0 for 256 kB.
+///
+/// DS40002211A section 7.6.1: "The actual number of bits is implementation
+/// dependent." Chapter 33 gives the family RAMPZ1 and RAMPZ0.
+#[test]
+fn rampz_has_the_bits_that_reach_the_flash() {
+    let device = Device::new(&with_rampz(&altered(FLASH_32K, FLASH_256K)), PART).unwrap();
+    assert_eq!(device.rampz_mask, 0x03);
+    let flash_128k = FLASH_32K.replace("0x8000", "0x20000");
+    let device = Device::new(&with_rampz(&altered(FLASH_32K, &flash_128k)), PART).unwrap();
+    assert_eq!(device.rampz_mask, 0x01);
+    assert_eq!(atmega328p::device().rampz_mask, 0, "no RAMPZ without one");
+}
+
+/// On a chip whose flash Z reaches on its own, RAMPZ is left to no model,
+/// and the core has no ELPM.
+///
+/// Atmel-7766J section 27.6: "the RAMPZ register is only implemented when
+/// the program space is larger than 64KB". Section 4.6.1 gives the 32 kB
+/// ATmega32U4 RAMPZ all the same (see `plan_rampz`).
+#[test]
+fn rampz_is_left_unmodelled_where_z_reaches_the_flash() {
+    let device = Device::new(&with_rampz(ATMEGA328P), PART).unwrap();
+    assert_eq!(device.rampz_mask, 0);
+    assert!(device.models.iter().all(|planned| !planned.addresses.contains(&cpu::RAMPZ)));
+    assert_eq!(crate::atmega32u4::device().rampz_mask, 0);
+}
+
+/// A chip whose description has RAMPZ reads and writes it in its core, in
+/// the bits that exist, and reads flash above 64 kB with ELPM.
+///
+/// DS40002211A section 7.6.1, and DS40002198B section 6.53.
+#[test]
+fn a_chip_with_rampz_has_it_in_its_core() {
+    let chip = with_rampz(&altered(FLASH_32K, FLASH_256K));
+    let device: &'static Device = Box::leak(Box::new(Device::new(&chip, PART).unwrap()));
+    let program = avr_asm!(
+        "
+            in r17, 0x3B        ; RAMPZ
+            ldi r16, 0xFF
+            out 0x3B, r16
+            in r18, 0x3B
+            ldi r30, 0x00
+            ldi r31, 0x00
+            elpm r19, Z         ; byte 0x30000
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+    mcu.mem.load_flash(0x3_0000, &[0x5A]).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]), (0x00, 0x03, 0x5A));
 }

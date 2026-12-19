@@ -257,6 +257,7 @@ fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
         reset_vector,
         three_byte_pc: device.three_byte_pc(),
         eind_mask: device.eind_mask,
+        rampz_mask: device.rampz_mask,
     }
 }
 

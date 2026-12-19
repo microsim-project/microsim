@@ -45,6 +45,14 @@ const CORE_REGISTERS: [ModelledRegister; 2] = [
 const EIND_REGISTER: ModelledRegister =
     ModelledRegister { name: "EIND", bytes: &[cpu::EIND], reset: Some(0) };
 
+/// RAMPZ, which the core has where the description does. DS40002211A
+/// section 7.6.1: it resets to 0.
+const RAMPZ_REGISTER: ModelledRegister =
+    ModelledRegister { name: "RAMPZ", bytes: &[cpu::RAMPZ], reset: Some(0) };
+
+/// The most flash, in words, that Z reaches as a byte address.
+const Z_WORDS: u32 = 0x8000;
+
 /// The most flash, in words, that a 16-bit program counter reaches.
 /// DS40002198B section 6.32: devices with a 16-bit PC have at most 128 KB of
 /// program memory, and those with a 22-bit PC up to 8 MB.
@@ -80,6 +88,8 @@ pub struct Device {
     pub boot_words: Vec<u32>,
     /// The bits of EIND that exist, or 0 where the chip has no EIND.
     pub eind_mask: u8,
+    /// The bits of RAMPZ that exist, or 0 where the chip has no RAMPZ.
+    pub rampz_mask: u8,
     pub(crate) ports: Vec<PlannedPort>,
     /// The thresholds of the ports' inputs, by supply, as
     /// [`Nets::read`](microsim_core::sim::net::Nets::read) takes them.
@@ -509,6 +519,9 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     if peripheral.registers.iter().any(|register| register.name == "EIND") {
         plan_eind(planner, peripheral)?;
     }
+    if peripheral.registers.iter().any(|register| register.name == "RAMPZ") {
+        plan_rampz(planner, peripheral)?;
+    }
     // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
     // have the clock sources of table 6-1.
     let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
@@ -550,6 +563,30 @@ fn plan_eind(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
         return unsupported("EIND is not where the CPU core has it");
     }
     planner.eind_mask = ((planner.flash_words - 1) >> 16) as u8;
+    Ok(())
+}
+
+/// RAMPZ, where the chip has more flash than Z reaches.
+///
+/// DS40002211A section 7.6.1: "The actual number of bits is implementation
+/// dependent." The bits that exist are those that reach the flash: RAMPZ1
+/// and RAMPZ0 on the ATmega2560's 256 kB, as chapter 33 has it.
+///
+/// On a chip whose flash Z reaches, RAMPZ is left to no model, so that
+/// firmware that touches it faults, and the core has no ELPM. The ATmega32U4's
+/// datasheet disagrees with itself there: Atmel-7766J section 4.6.1 and
+/// chapter 31 give it RAMPZ, with RAMPZ1 and RAMPZ0, and chapter 32 ELPM, but
+/// section 27.6 says "the RAMPZ register is only implemented when the program
+/// space is larger than 64KB", and it has 32 kB.
+fn plan_rampz(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    if planner.flash_words <= Z_WORDS {
+        return Ok(());
+    }
+    let (layout, _) = planner.layout(peripheral, "the CPU core", &[RAMPZ_REGISTER])?;
+    if layout != Layout::as_on_the_atmega328p() {
+        return unsupported("RAMPZ is not where the CPU core has it");
+    }
+    planner.rampz_mask = ((planner.flash_words * 2 - 1) >> 16) as u8;
     Ok(())
 }
 
@@ -736,6 +773,7 @@ struct Planner<'a> {
     signature: Vec<u8>,
     boot_words: Vec<u32>,
     eind_mask: u8,
+    rampz_mask: u8,
     clocks: fuses::Clocks,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
@@ -791,6 +829,7 @@ impl<'a> Planner<'a> {
             signature: core.signature.clone(),
             boot_words: Vec::new(),
             eind_mask: 0,
+            rampz_mask: 0,
             clocks: fuses::ATMEGA328P_CLOCKS,
             ports: Vec::new(),
             models: Vec::new(),
@@ -1133,6 +1172,7 @@ impl<'a> Planner<'a> {
             locks: self.locks,
             signature: self.signature,
             eind_mask: self.eind_mask,
+            rampz_mask: self.rampz_mask,
             boot_words: self.boot_words,
             ports: self.ports,
             thresholds,
