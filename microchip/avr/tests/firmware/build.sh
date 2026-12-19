@@ -24,3 +24,8 @@ avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -o echo.elf echo.c
 avr-gcc -mmcu=atmega2560 -Os -Wall -Wextra \
     -Wl,--section-start=.far=0x30000 -Wl,--section-start=.fartable=0x18000 \
     -o far.elf far.c
+
+# Three-byte return addresses, EICALL, EIJMP and ELPM, on the ATmega2560.
+avr-gcc -mmcu=atmega2560 -nostartfiles -nostdlib \
+    -Wl,--section-start=.far=0x30000 -Wl,--section-start=.table=0xFFFC \
+    -o far-diff.elf far.S

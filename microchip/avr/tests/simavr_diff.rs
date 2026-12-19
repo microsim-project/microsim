@@ -10,7 +10,9 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, StartUp, device};
+use microsim_avr::atmega2560;
 use microsim_loader::{EM_AVR, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -37,10 +39,37 @@ struct State {
     r: [u8; 32],
 }
 
+/// The state after the next instruction in a trace, or `None` where the
+/// trace goes on with SRAM's contents.
+fn next_state(trace: &mut impl Read, name: &str) -> Option<State> {
+    let mut tag = [0u8; 1];
+    trace.read_exact(&mut tag).unwrap_or_else(|e| panic!("{name}: trace ended early: {e}"));
+    if tag[0] == 2 {
+        return None;
+    }
+    assert_eq!(tag[0], 1, "{name}: corrupt trace");
+    let mut record = [0u8; 47];
+    trace.read_exact(&mut record).unwrap();
+    Some(State {
+        pc: u32::from_le_bytes(record[0..4].try_into().unwrap()),
+        sp: u16::from_le_bytes([record[4], record[5]]),
+        sreg: record[6],
+        cycle: u64::from_le_bytes(record[7..15].try_into().unwrap()),
+        r: record[15..47].try_into().unwrap(),
+    })
+}
+
 /// Run `firmware` in simavr and in `mcu` side by side. Returns the number of
 /// instructions compared.
-fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
+fn compare(mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
+    compare_on("atmega328p", mcu, firmware, max_steps)
+}
+
+/// Run `firmware` on simavr's chip `chip`, such as `"atmega2560"`, and in
+/// `mcu` side by side.
+fn compare_on(chip: &str, mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
     let mut child = Command::new(tracer())
+        .args(["--mcu", chip])
         .arg(firmware)
         .arg(max_steps.to_string())
         .stdout(Stdio::piped())
@@ -51,23 +80,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
     let name = firmware.file_name().unwrap().to_string_lossy().into_owned();
 
     let mut steps = 0u64;
-    loop {
-        let mut tag = [0u8; 1];
-        trace.read_exact(&mut tag).unwrap_or_else(|e| panic!("{name}: trace ended early: {e}"));
-        if tag[0] == 2 {
-            break;
-        }
-        assert_eq!(tag[0], 1, "{name}: corrupt trace");
-        let mut record = [0u8; 45];
-        trace.read_exact(&mut record).unwrap();
-        let want = State {
-            pc: u32::from(u16::from_le_bytes([record[0], record[1]])),
-            sp: u16::from_le_bytes([record[2], record[3]]),
-            sreg: record[4],
-            cycle: u64::from_le_bytes(record[5..13].try_into().unwrap()),
-            r: record[13..45].try_into().unwrap(),
-        };
-
+    while let Some(want) = next_state(&mut trace, &name) {
         let pc = mcu.cpu.pc;
         let opcode = mcu.mem.flash_word(pc).unwrap();
         let before = (mcu.cpu.sreg, mcu.cpu.sp, mcu.cpu.r);
@@ -83,7 +96,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
         };
         assert!(
             got == want,
-            "{name}: step {steps}: opcode {opcode:#06x} at word address {pc:#06x} disagrees\n\
+            "{name}: step {steps}: opcode {opcode:#06x} at word address {pc:#07x} disagrees\n\
              before:   sreg={:#04x} sp={:#06x} r={:02x?}\n\
              microsim: {got:02x?}\n\
              simavr:   {want:02x?}",
@@ -94,10 +107,12 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
         steps += 1;
     }
 
-    let mut ram = vec![0u8; 0x800];
+    let mut header = [0u8; 4];
+    trace.read_exact(&mut header).unwrap();
+    let start = u16::from_le_bytes([header[0], header[1]]);
+    let mut ram = vec![0u8; usize::from(u16::from_le_bytes([header[2], header[3]]))];
     trace.read_exact(&mut ram).unwrap();
-    for (i, &want) in ram.iter().enumerate() {
-        let addr = 0x100 + i as u16;
+    for (addr, &want) in (start..).zip(&ram) {
         assert_eq!(
             mcu.mem.peek(addr),
             Some(want),
@@ -137,6 +152,95 @@ fn the_arithmetic_program_optimised_for_size_runs_as_on_simavr() {
 #[ignore = "needs the simavr tracer"]
 fn the_arithmetic_program_optimised_for_speed_runs_as_on_simavr() {
     assert!(compare_elf("arith-O2.elf") > 1_000_000);
+}
+
+/// DS40002211A sections 7.6 to 7.6.2: on the ATmega2560, calls, returns and
+/// interrupts move three bytes, EICALL and EIJMP take EIND, and ELPM takes
+/// RAMPZ, which ELPM Rd, Z+ carries into. `far.S` runs each, with code at
+/// byte 0x30000 and a table across the 64 kB boundary.
+///
+/// The comparison stops where `far_wait` waits for the EEPROM ready
+/// interrupt. DS40002211A section 9.2.1.3: EERIE "generates a constant
+/// interrupt when EEPE is cleared", and Microchip's core takes it there, as
+/// Microsim does (microsim-mchp's `tests/atmega2560.rs`). simavr 1.7 raises
+/// it only when a write ends, so it never comes. The datasheet decides.
+///
+/// simavr 1.7 loads only the usual sections of an ELF file, not `.far` and
+/// `.table`, so it is given the flash as a binary.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn code_above_128_kb_runs_as_on_simavr() {
+    let elf = std::fs::read(Path::new(ROOT).join("tests/firmware/far-diff.elf")).unwrap();
+    let segments = parse_elf(&elf, EM_AVR).unwrap();
+    let end = segments.iter().map(|s| s.addr as usize + s.data.len()).max().unwrap();
+    let mut flash = vec![0xFF; end];
+    for segment in &segments {
+        let start = segment.addr as usize;
+        flash[start..start + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("far-diff.bin");
+    std::fs::write(&path, &flash).unwrap();
+    let mut mcu = Standalone::new(atmega2560_board()).unwrap();
+    mcu.load(&segments).unwrap();
+    // Step 42 is the first after `sbi EECR, EERIE`.
+    assert_eq!(compare_on("atmega2560", mcu, &path, 42), 42);
+}
+
+/// DS40002211A section 7.6.1: of RAMPZ, "Unused bits in an implementation
+/// will always read as zero", and chapter 33 gives the ATmega2560 RAMPZ1 and
+/// RAMPZ0. So ELPM Rd, Z+ at the last byte of flash, RAMPZ:Z = 0x3FFFF,
+/// leaves RAMPZ 0. simavr 1.7 carries into RAMPZ2 and reads 4. The datasheet
+/// decides.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn known_disagreement_simavr_carries_into_rampz2() {
+    let elf = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 3
+            out RAMPZ, r16
+            ldi r30, 0xFF
+            ldi r31, 0xFF
+            elpm r7, Z+
+            in r8, RAMPZ
+        done:
+            rjmp done
+        "
+    );
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rampz-carry.elf");
+    std::fs::write(&path, elf).unwrap();
+    let mut child = Command::new(tracer())
+        .args(["--mcu", "atmega2560"])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut trace = BufReader::new(child.stdout.take().unwrap());
+    let mut last = None;
+    while let Some(state) = next_state(&mut trace, "rampz-carry.elf") {
+        last = Some(state);
+    }
+    std::io::copy(&mut trace, &mut std::io::sink()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(last.unwrap().r[8], 4, "simavr");
+
+    let mut mcu = Standalone::new(atmega2560_board()).unwrap();
+    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    assert_eq!(mcu.run(100), Ok(atmega2560::Stop::Halted));
+    assert_eq!(mcu.cpu.r[8], 0, "Microsim");
+}
+
+/// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
+/// off. Like simavr, it runs its first instruction at power-on.
+fn atmega2560_board() -> Config {
+    Config::new(atmega2560::device())
+        .crystal(16_000_000)
+        .fuse("CKSEL", 0b1111)
+        .fuse("SUT", 0b11)
+        .unprogram("CKDIV8")
+        .unprogram("JTAGEN")
+        .start_up(StartUp::Skip)
 }
 
 // ---- random instruction streams ----

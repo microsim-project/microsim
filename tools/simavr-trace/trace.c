@@ -1,12 +1,16 @@
 // Single-step firmware in simavr and write the CPU state after every
 // instruction to stdout, for comparison against Microsim.
 //
-// Usage: simavr-trace <firmware.elf | flash.bin> [max-instructions]
+// Usage: simavr-trace [--mcu name] <firmware.elf | flash.bin> [max-instructions]
+//
+// The MCU is an ATmega328P unless --mcu names another of simavr's, such as
+// atmega2560.
 //
 // Output is a stream of binary records, little-endian:
-//   0x01, pc (u16, word address), sp (u16), sreg (u8), cycle (u64), r0..r31
+//   0x01, pc (u32, word address), sp (u16), sreg (u8), cycle (u64), r0..r31
 // followed by one final record:
-//   0x02, RAM contents 0x0100..=0x08FF
+//   0x02, start (u16), length (u16), the contents of SRAM: from the end of
+//   the I/O registers to the end of SRAM
 //
 // The run ends at an instruction that jumps to itself, or after
 // max-instructions.
@@ -24,6 +28,7 @@
 #include "sim_elf.h"
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
 
 int main(int argc, char **argv) {
     // The trace goes to the original stdout. Everything else written to
@@ -34,16 +39,22 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    const char *mcu = "atmega328p";
+    if (argc > 2 && strcmp(argv[1], "--mcu") == 0) {
+        mcu = argv[2];
+        argc -= 2;
+        argv += 2;
+    }
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <firmware.elf | flash.bin> [max-instructions]\n", argv[0]);
+        fprintf(stderr, "usage: simavr-trace [--mcu name] <firmware.elf | flash.bin> [max-instructions]\n");
         return 2;
     }
     const char *path = argv[1];
     uint64_t max_steps = argc > 2 ? strtoull(argv[2], NULL, 0) : UINT64_MAX;
 
-    avr_t *avr = avr_make_mcu_by_name("atmega328p");
+    avr_t *avr = avr_make_mcu_by_name(mcu);
     if (!avr) {
-        fprintf(stderr, "simavr has no atmega328p core\n");
+        fprintf(stderr, "simavr has no %s core\n", mcu);
         return 1;
     }
     avr_init(avr);
@@ -78,21 +89,26 @@ int main(int argc, char **argv) {
         avr_flashaddr_t before = avr->pc;
         avr->pc = avr_run_one(avr);
 
-        uint8_t record[46];
+        uint8_t record[48];
         uint8_t sreg;
         READ_SREG_INTO(avr, sreg);
         record[0] = 1;
-        put16(record + 1, avr->pc >> 1);
-        put16(record + 3, avr->data[R_SPL] | avr->data[R_SPH] << 8);
-        record[5] = sreg;
-        for (int i = 0; i < 8; i++) record[6 + i] = avr->cycle >> (8 * i);
-        memcpy(record + 14, avr->data, 32);
+        put32(record + 1, avr->pc >> 1);
+        put16(record + 5, avr->data[R_SPL] | avr->data[R_SPH] << 8);
+        record[7] = sreg;
+        for (int i = 0; i < 8; i++) record[8 + i] = avr->cycle >> (8 * i);
+        memcpy(record + 16, avr->data, 32);
         fwrite(record, 1, sizeof record, trace);
 
         if (avr->pc == before) break;
     }
 
-    fputc(2, trace);
-    fwrite(avr->data + 0x100, 1, 0x800, trace);
+    uint16_t start = avr->ioend + 1;
+    uint16_t length = avr->ramend + 1 - start;
+    uint8_t header[5] = {2};
+    put16(header + 1, start);
+    put16(header + 3, length);
+    fwrite(header, 1, sizeof header, trace);
+    fwrite(avr->data + start, 1, length, trace);
     return fflush(trace) == 0 ? 0 : 1;
 }
