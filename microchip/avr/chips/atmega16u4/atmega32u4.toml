@@ -19,6 +19,31 @@ signature = [0x1E, 0x95, 0x87]
 boot_words = [2048, 1024, 512, 256]
 checked = true
 
+# Table 6-1: the clock sources by CKSEL, without the 128 kHz oscillator or
+# the full swing crystal oscillator. Table 29-2: an external clock of up to
+# 16 MHz. Table 6-6: the low-frequency crystal oscillator starts after 14 CK.
+[core.avr.clocks]
+cksel = [
+  "external",
+  "reserved",
+  "rc",
+  "reserved",
+  "low_frequency_crystal",
+  "low_frequency_crystal",
+  "reserved",
+  "reserved",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+]
+external_max_hz = 16_000_000
+low_frequency_crystal_ck = 14
+
 # Section 5.1: 32K bytes of flash. Section 5.2 and figure 5-2: 2.5K bytes of
 # SRAM, from 0x0100 to 0x0AFF. Section 5.3: 1K bytes of EEPROM.
 [memory]

@@ -3,7 +3,7 @@
 use super::*;
 use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
-use crate::fuses::{ATMEGA32U4_CLOCKS, Board};
+use crate::fuses::Board;
 use crate::mega::{Config, Standalone, StartUp, Stop};
 use crate::testing::{build_for, in_peripheral, in_u1};
 use microsim_core::peripheral::{Reset, Size};
@@ -16,7 +16,13 @@ const RCON: u8 = 1 << 1;
 fn on_a_crystal(hz: u64) -> ClockSwitch {
     let board = Board { crystal: Some(hz), external: None };
     let cksel = if hz > 8_000_000 { 0b1111 } else { 0b1101 };
-    ClockSwitch::new(Fused { cksel, sut: 0b01, source_hz: hz, clocks: ATMEGA32U4_CLOCKS, board })
+    ClockSwitch::new(Fused {
+        cksel,
+        sut: 0b01,
+        source_hz: hz,
+        clocks: atmega32u4::device().clocks,
+        board,
+    })
 }
 
 /// A PLL after a reset, and a clock switch on a 16 MHz crystal.

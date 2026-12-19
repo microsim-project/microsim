@@ -527,17 +527,9 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     if peripheral.registers.iter().any(|register| register.name == "RAMPZ") {
         plan_rampz(planner, peripheral)?;
     }
-    // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
-    // have the clock sources of table 6-1.
     let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
-    // DS40002211A table 10-1: the chips with the external memory interface,
-    // the ATmega640 family, have clock sources of their own.
-    if planner.chip.peripherals.iter().any(|p| p.kind == "xmem") {
-        planner.clocks = fuses::ATMEGA640_CLOCKS;
-    }
     let mut registers = System::REGISTERS.to_vec();
     if clock_switch {
-        planner.clocks = fuses::ATMEGA32U4_CLOCKS;
         registers.extend(ClockSwitch::REGISTERS);
     }
     let chip = planner.chip;
@@ -762,6 +754,50 @@ fn avr_core(chip: &Chip) -> Result<(&chipdesc::AvrCore, bool), Error> {
     }
 }
 
+/// The clock sources that the CKSEL fuses of the chip `name` select from, as
+/// its description gives them.
+fn clocks(name: &str, core: &chipdesc::AvrCore) -> Result<fuses::Clocks, Error> {
+    let Some(clocks) = &core.clocks else {
+        return unsupported(format!("{name}'s core does not describe its clock sources"));
+    };
+    let mut sources = [fuses::Source::Reserved; 16];
+    if clocks.cksel.len() != sources.len() {
+        return unsupported(format!("CKSEL selects from {} clock sources", clocks.cksel.len()));
+    }
+    for (source, named) in sources.iter_mut().zip(&clocks.cksel) {
+        let Some(known) = fuses::Source::named(named) else {
+            return unsupported(format!("a clock source {named}"));
+        };
+        *source = known;
+    }
+    let given = [
+        ("full swing", "full_swing_crystal_hz", clocks.full_swing_crystal_hz.is_some()),
+        ("low-frequency", "low_frequency_crystal_ck", clocks.low_frequency_crystal_ck.is_some()),
+    ];
+    let sources_of = [fuses::Source::FullSwingCrystal, fuses::Source::LowFrequencyCrystal];
+    for ((what, field, given), source) in given.into_iter().zip(sources_of) {
+        match (sources.contains(&source), given) {
+            (true, false) => {
+                return unsupported(format!(
+                    "CKSEL selects the {what} crystal oscillator, without {field}"
+                ));
+            }
+            (false, true) => {
+                return unsupported(format!(
+                    "{field}, where CKSEL selects no {what} crystal oscillator"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(fuses::Clocks {
+        sources,
+        external_max_hz: clocks.external_max_hz,
+        full_swing_crystal_hz: clocks.full_swing_crystal_hz,
+        low_frequency_ck: clocks.low_frequency_crystal_ck,
+    })
+}
+
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
 /// each in the flash.
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
@@ -821,6 +857,7 @@ impl<'a> Planner<'a> {
     fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
         let name = &chip.name;
         let (core, multiply) = avr_core(chip)?;
+        let clocks = clocks(name, core)?;
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));
         };
@@ -850,7 +887,7 @@ impl<'a> Planner<'a> {
             boot_words: Vec::new(),
             eind_mask: 0,
             rampz_mask: 0,
-            clocks: fuses::ATMEGA328P_CLOCKS,
+            clocks,
             ports: Vec::new(),
             models: Vec::new(),
             jtag: None,

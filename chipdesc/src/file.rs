@@ -155,8 +155,18 @@ pub struct AvrCore {
     pub signature: Vec<u8>,
     #[serde(default)]
     pub boot_words: Vec<u32>,
+    pub clocks: Option<AvrClocks>,
     #[serde(default)]
     pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvrClocks {
+    pub cksel: Vec<String>,
+    pub external_max_hz: u64,
+    pub full_swing_crystal_hz: Option<[u64; 2]>,
+    pub low_frequency_crystal_ck: Option<u64>,
 }
 
 #[derive(Deserialize)]

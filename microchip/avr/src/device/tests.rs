@@ -301,6 +301,32 @@ fn a_pin_change_interrupt_needs_the_vector_of_its_group() {
     assert_eq!(unsupported(&text, PART), "EXINT has PCINT24, but no vector PCINT3");
 }
 
+/// The clock sources come from the description, which has to give all of
+/// them by names the models know, with what each source needs.
+#[test]
+fn a_chip_needs_its_clock_sources_described() {
+    let clocks = &ATMEGA328P[ATMEGA328P.find("[core.avr.clocks]").unwrap()..];
+    let clocks = &clocks[..clocks.find("\n\n").unwrap() + 2];
+    let text = altered(clocks, "");
+    assert_eq!(unsupported(&text, PART), "ATmega328P's core does not describe its clock sources");
+
+    let text = altered("  \"rc_128k\",\n", "");
+    assert_eq!(unsupported(&text, PART), "CKSEL selects from 15 clock sources");
+    let text = altered("\"rc_128k\"", "\"rc_1m\"");
+    assert_eq!(unsupported(&text, PART), "a clock source rc_1m");
+
+    let text = altered("full_swing_crystal_hz = [400_000, 20_000_000]\n", "");
+    assert_eq!(
+        unsupported(&text, PART),
+        "CKSEL selects the full swing crystal oscillator, without full_swing_crystal_hz"
+    );
+    let text = ATMEGA328P.replace("\"low_frequency_crystal\"", "\"reserved\"");
+    assert_eq!(
+        unsupported(&text, PART),
+        "low_frequency_crystal_ck, where CKSEL selects no low-frequency crystal oscillator"
+    );
+}
+
 #[test]
 fn a_chip_needs_the_instruction_set_the_cpu_core_runs() {
     let text = altered("instruction_set = \"AVRe+\"", "instruction_set = \"AVRxt\"");

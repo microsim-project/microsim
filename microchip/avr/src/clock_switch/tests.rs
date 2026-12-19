@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::atmega32u4;
-use crate::fuses::ATMEGA32U4_CLOCKS;
 use crate::mega::{Config, Standalone, StartUp, Stop};
 use crate::testing::build_for;
 use microsim_core::peripheral::{Reset, Size};
@@ -20,7 +19,7 @@ const CRYSTAL_SUT: u8 = 0b01;
 fn fused(cksel: u8, sut: u8) -> Fused {
     let source_hz = if cksel == 0b0010 { RC_HZ } else { CRYSTAL_HZ };
     let board = Board { crystal: Some(CRYSTAL_HZ), external: None };
-    Fused { cksel, sut, source_hz, clocks: ATMEGA32U4_CLOCKS, board }
+    Fused { cksel, sut, source_hz, clocks: atmega32u4::device().clocks, board }
 }
 
 /// The clock switch running from the crystal, as after a reset.

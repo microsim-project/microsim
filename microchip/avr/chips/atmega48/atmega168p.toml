@@ -22,6 +22,33 @@ signature = [0x1E, 0x94, 0x0B]
 boot_words = [1024, 512, 256, 128]
 checked = true
 
+# Table 9-1: the clock sources by CKSEL. Table 29-2: an external clock of up
+# to 20 MHz. Table 9-5: a crystal of 0.4 to 20 MHz for the full swing crystal
+# oscillator. Table 9-9: the low-frequency crystal oscillator starts after 4
+# CK.
+[core.avr.clocks]
+cksel = [
+  "external",
+  "reserved",
+  "rc",
+  "rc_128k",
+  "low_frequency_crystal",
+  "low_frequency_crystal",
+  "full_swing_crystal",
+  "full_swing_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+]
+external_max_hz = 20_000_000
+full_swing_crystal_hz = [400_000, 20_000_000]
+low_frequency_crystal_ck = 4
+
 # Table 2-1 and figure 8-3.
 [memory]
 flash = { space = "prog", start = 0x0000, size = 0x4000, checked = true }

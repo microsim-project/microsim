@@ -106,7 +106,25 @@ pub struct AvrCore {
     /// The boot loader section's size in words, for each value of the
     /// BOOTSZ fuse from 0. Empty for a chip without one.
     pub boot_words: Vec<u32>,
+    /// The clock sources that the CKSEL fuses select from, if described.
+    pub clocks: Option<AvrClocks>,
     pub checked: bool,
+}
+
+/// The clock sources of an AVR core, which its CKSEL fuses select from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvrClocks {
+    /// The clock source that each value of CKSEL selects, from 0, such as
+    /// `"rc"` or `"low_power_crystal"`.
+    pub cksel: Vec<String>,
+    /// The fastest clock that may be driven into XTAL1.
+    pub external_max_hz: u64,
+    /// The lowest and highest frequency of a crystal for the full swing
+    /// crystal oscillator, where CKSEL selects one.
+    pub full_swing_crystal_hz: Option<(u64, u64)>,
+    /// How many cycles of the low-frequency crystal oscillator the delay
+    /// from reset takes before the time-out, where CKSEL selects one.
+    pub low_frequency_crystal_ck: Option<u64>,
 }
 
 /// A WDC W65C02S core, which has no options.
@@ -755,6 +773,14 @@ impl Loader<'_> {
                 instruction_set: core.instruction_set.clone(),
                 signature: core.signature.clone(),
                 boot_words: core.boot_words.clone(),
+                clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
+                    cksel: clocks.cksel.clone(),
+                    external_max_hz: clocks.external_max_hz,
+                    full_swing_crystal_hz: clocks
+                        .full_swing_crystal_hz
+                        .map(|[low, high]| (low, high)),
+                    low_frequency_crystal_ck: clocks.low_frequency_crystal_ck,
+                }),
                 checked: core.checked,
             }),
             file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),

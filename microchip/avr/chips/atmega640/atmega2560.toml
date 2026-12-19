@@ -17,6 +17,33 @@ signature = [0x1E, 0x98, 0x01]
 boot_words = [4096, 2048, 1024, 512]
 checked = true
 
+# Table 10-1: the clock sources by CKSEL, as on the ATmega328P. Table 10-13:
+# an external clock of up to 16 MHz. Table 10-5: a crystal of 0.4 to 16 MHz
+# for the full swing crystal oscillator. Table 10-8: the low-frequency
+# crystal oscillator starts after 14 CK.
+[core.avr.clocks]
+cksel = [
+  "external",
+  "reserved",
+  "rc",
+  "rc_128k",
+  "low_frequency_crystal",
+  "low_frequency_crystal",
+  "full_swing_crystal",
+  "full_swing_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+]
+external_max_hz = 16_000_000
+full_swing_crystal_hz = [400_000, 16_000_000]
+low_frequency_crystal_ck = 14
+
 # Section 8.1: 256K bytes of flash. Section 8.2 and figure 8-2: 8K bytes of
 # SRAM, from 0x0200 to 0x21FF, after 416 locations of extended I/O. The
 # external memory interface reaches the rest of the 64K, which is not

@@ -168,6 +168,11 @@ instruction_set = "AVRe+"
 signature = [0x1E, 0x95, 0x0F]
 boot_words = [2048, 1024, 512, 256]
 
+[core.avr.clocks]
+cksel = ["external", "reserved", "rc", "full_swing_crystal"]
+external_max_hz = 20_000_000
+full_swing_crystal_hz = [400_000, 20_000_000]
+
 [memory]
 flash = { space = "program", start = 0, size = 0x8000 }
 sram = { space = "data", start = 0x100, size = 0x800 }
@@ -314,6 +319,11 @@ fn the_core_is_as_the_chip_file_gives_it() {
     assert_eq!(core.reset_hz, 12_000_000);
     let Core::Avr(core) = avr().core else { panic!("not an AVR core") };
     assert_eq!(core.instruction_set, "AVRe+");
+    let clocks = core.clocks.unwrap();
+    assert_eq!(clocks.cksel, ["external", "reserved", "rc", "full_swing_crystal"]);
+    assert_eq!(clocks.external_max_hz, 20_000_000);
+    assert_eq!(clocks.full_swing_crystal_hz, Some((400_000, 20_000_000)));
+    assert_eq!(clocks.low_frequency_crystal_ck, None);
 }
 
 #[test]

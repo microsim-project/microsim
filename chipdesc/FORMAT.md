@@ -144,9 +144,23 @@ reset_hz = 12_000_000
 # signature = [0x1E, 0x95, 0x0F]
 # boot_words = [2048, 1024, 512, 256]
 #
+# [core.avr.clocks]
+# cksel = ["external", "reserved", "rc", "reserved", "reserved", "reserved",
+#   "full_swing_crystal", "full_swing_crystal", "low_power_crystal",
+#   "low_power_crystal", "low_power_crystal", "low_power_crystal",
+#   "low_power_crystal", "low_power_crystal", "low_power_crystal",
+#   "low_power_crystal"]
+# external_max_hz = 16_000_000
+# full_swing_crystal_hz = [400_000, 16_000_000]
+#
 # signature is the chip's signature bytes. boot_words is the boot loader
 # section's size in words for each value of the BOOTSZ fuse, from 0. Both are
-# optional.
+# optional. clocks, also optional, gives the clock source each value of the
+# CKSEL fuses selects, from 0, and the fastest clock that may be driven into
+# XTAL1. full_swing_crystal_hz gives the range of a crystal for the full swing
+# crystal oscillator, and low_frequency_crystal_ck how many cycles of the
+# low-frequency crystal oscillator the delay from reset takes, for chips that
+# have them.
 #
 # For a WDC W65C02S, which has no options:
 # [core.w65c02s]

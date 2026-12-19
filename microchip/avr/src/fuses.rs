@@ -125,102 +125,37 @@ pub(crate) enum Source {
     Reserved,
 }
 
-/// The clock sources of a family of chips, which its CKSEL fuses select
-/// from.
+/// The clock sources of a chip, which its CKSEL fuses select from, as its
+/// description gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Clocks {
     /// What each value of CKSEL selects.
     pub sources: [Source; 16],
     /// The fastest clock that may be driven into XTAL1.
     pub external_max_hz: u64,
-    /// The fastest crystal of the full swing crystal oscillator, where
-    /// there is one.
-    pub full_swing_max_hz: u64,
+    /// The lowest and highest frequency of a crystal for the full swing
+    /// crystal oscillator, if a value of CKSEL selects it.
+    pub full_swing_crystal_hz: Option<(u64, u64)>,
     /// How many cycles of the low-frequency crystal oscillator the delay
-    /// from reset takes, before tTOUT.
-    pub low_frequency_ck: u64,
+    /// from reset takes, before tTOUT, if a value of CKSEL selects it.
+    pub low_frequency_ck: Option<u64>,
 }
 
-/// The ATmega48 to 328 family's clock sources.
-///
-/// DS40002061B table 9-1. Section 9.5 gives the low-frequency crystal
-/// oscillator CKSEL 0110 and 0111, which tables 9-1 and 9-5 give the full
-/// swing one. Tables 9-1 and 9-10 agree on 0100 and 0101, and decide. Table
-/// 9-15 has an external clock of up to 20 MHz, table 9-5 the full swing
-/// crystal oscillator run up to 20 MHz, and table 9-9 the low-frequency
-/// crystal oscillator start after 4 CK.
-pub(crate) const ATMEGA328P_CLOCKS: Clocks = {
-    use Source::*;
-    Clocks {
-        sources: [
-            External,
-            Reserved,
-            Rc,
-            Rc128k,
-            LowFrequencyCrystal,
-            LowFrequencyCrystal,
-            FullSwingCrystal,
-            FullSwingCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-        ],
-        external_max_hz: 20_000_000,
-        full_swing_max_hz: 20_000_000,
-        low_frequency_ck: 4,
+impl Source {
+    /// The source a description names, such as `"low_power_crystal"`.
+    pub(crate) fn named(name: &str) -> Option<Source> {
+        Some(match name {
+            "external" => Source::External,
+            "rc" => Source::Rc,
+            "rc_128k" => Source::Rc128k,
+            "low_frequency_crystal" => Source::LowFrequencyCrystal,
+            "full_swing_crystal" => Source::FullSwingCrystal,
+            "low_power_crystal" => Source::LowPowerCrystal,
+            "reserved" => Source::Reserved,
+            _ => return None,
+        })
     }
-};
-
-/// The ATmega16U4 and ATmega32U4's clock sources.
-///
-/// Atmel-7766J table 6-1: no 128 kHz oscillator, and no full swing crystal
-/// oscillator. Table 29-2 has an external clock of up to 16 MHz, and table
-/// 6-6 the low-frequency crystal oscillator start after 14 CK.
-pub(crate) const ATMEGA32U4_CLOCKS: Clocks = {
-    use Source::*;
-    Clocks {
-        sources: [
-            External,
-            Reserved,
-            Rc,
-            Reserved,
-            LowFrequencyCrystal,
-            LowFrequencyCrystal,
-            Reserved,
-            Reserved,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-            LowPowerCrystal,
-        ],
-        external_max_hz: 16_000_000,
-        // There is no full swing crystal oscillator.
-        full_swing_max_hz: 0,
-        low_frequency_ck: 14,
-    }
-};
-
-/// The ATmega640 to 2561 family's clock sources.
-///
-/// DS40002211A table 10-1: the sources of the ATmega48 to 328 family, by the
-/// same values of CKSEL. Table 10-13 has an external clock of up to 16 MHz,
-/// table 10-5 the full swing crystal oscillator run up to 16 MHz, and table
-/// 10-8 the low-frequency crystal oscillator start after 14 CK.
-pub(crate) const ATMEGA640_CLOCKS: Clocks = Clocks {
-    sources: ATMEGA328P_CLOCKS.sources,
-    external_max_hz: 16_000_000,
-    full_swing_max_hz: 16_000_000,
-    low_frequency_ck: 14,
-};
+}
 
 /// What the board gives the chip to clock it from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,9 +232,9 @@ pub(crate) fn system_clock(
         Source::LowFrequencyCrystal => {
             crystal((WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ), "low-frequency crystal oscillator")?
         }
-        // DS40002061B table 9-5 and DS40002211A table 10-5.
         Source::FullSwingCrystal => {
-            crystal((400_000, device.clocks.full_swing_max_hz), "full swing crystal oscillator")?
+            let range = device.clocks.full_swing_crystal_hz;
+            crystal(range.expect("the planner checks it"), "full swing crystal oscillator")?
         }
         Source::LowPowerCrystal => {
             crystal(low_power_crystal_range(cksel), "low power crystal oscillator")?
@@ -381,7 +316,9 @@ pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Del
         Source::External | Source::Rc | Source::Rc128k => by_sut(14)?,
         // DS40002061B table 9-9, Atmel-7766J table 6-6 and DS40002211A table
         // 10-8: the low-frequency crystal oscillator.
-        Source::LowFrequencyCrystal => by_sut(device.clocks.low_frequency_ck)?,
+        Source::LowFrequencyCrystal => {
+            by_sut(device.clocks.low_frequency_ck.expect("the planner checks it"))?
+        }
         // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4 and
         // DS40002211A tables 10-4 and 10-6, by CKSEL0 and SUT: the full swing
         // and the low power crystal oscillators.
