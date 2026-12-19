@@ -14,6 +14,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
+use crate::lse::Lse;
 use crate::stm32c031::{Config, StartUp, device};
 use crate::testing::in_u1;
 
@@ -22,9 +23,11 @@ const RCC_APBENR1: u32 = 0x4002_103C;
 const RCC_CSR1: u32 = 0x4002_105C;
 /// RCC_APBENR1's RTCAPBEN. RM0490 rev 6 section 6.4.14.
 const RTCAPBEN: u32 = 1 << 10;
-/// RCC_CSR1's RTCSEL for the LSI, RTCEN and RTCRST. RM0490 rev 6 section
-/// 6.4.22.
+/// RCC_CSR1's RTCSEL for the LSI and the LSE, LSEON, RTCEN and RTCRST.
+/// RM0490 rev 6 section 6.4.22.
 const RTCSEL_LSI: u32 = 0b10 << 8;
+const RTCSEL_LSE: u32 = 0b01 << 8;
+const LSEON: u32 = 1 << 0;
 const RTCEN: u32 = 1 << 15;
 const RTCRST: u32 = 1 << 16;
 /// The RTC's interrupt. RM0490 rev 6 table 56.
@@ -86,7 +89,29 @@ fn bench() -> Bench {
 
 /// As [`bench`], but without RTCCLK.
 fn unclocked() -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    on(Config::new(device()).start_up(StartUp::Skip))
+}
+
+/// The LSE's edge `k`, after its start-up of 1 ms, in cycles: the first at or
+/// after it.
+fn lse_edge(k: u64) -> u64 {
+    let ps = 1_000_000_000 + k * 1_000_000_000_000 / Lse::HZ;
+    // A cycle at 12 MHz is 250 000 / 3 ps.
+    (3 * ps).div_ceil(250_000)
+}
+
+/// As [`bench`], but on a board with an LSE crystal that starts in 1 ms, and
+/// with the LSE as RTCCLK from cycle 0.
+fn lse_bench() -> Bench {
+    let lse = Lse { start_up: Time::from_ms(1) };
+    let mut b = on(Config::new(device()).start_up(StartUp::Skip).lse(lse));
+    b.mcu.write(RCC_CSR1, Size::Word, LSEON | RTCSEL_LSE | RTCEN).unwrap();
+    b
+}
+
+/// A C031 built from `config`, sleeping in a WFI loop, with the RTC's bus
+/// clock enabled.
+fn on(config: Config) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
@@ -275,6 +300,41 @@ fn the_reset_prescalers_divide_rtcclk_by_32768() {
     b.at(edge(from + 32768));
     assert_eq!(b.read(reg::SSR), Ok(255));
     assert_eq!(b.time(), (tr(0, 0, 1), DR_RESET));
+}
+
+/// With the LSE as RTCCLK and the reset prescalers, the calendar counts the
+/// seconds of the 32.768 kHz crystal.
+///
+/// RM0490 rev 6 section 6.4.22, RTCSEL "01: LSE", and section 24.3.4. DS13867
+/// rev 4 table 40: fLSE = 32.768 kHz.
+#[test]
+fn the_calendar_counts_seconds_from_the_lse() {
+    let mut b = lse_bench();
+    b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
+    b.at(lse_edge(5));
+    assert_eq!(b.icsr() & INITF, INITF, "at the second LSE edge after INIT");
+    b.set(reg::TR, tr(0, 0, 0)).set(reg::DR, DR_RESET).set(reg::ICSR, 0);
+    // Counting from the fourth edge after the write, edge 9.
+    b.at(lse_edge(9 + 32768) - 1);
+    assert_eq!(b.time(), (tr(0, 0, 0), DR_RESET));
+    b.at(lse_edge(9 + 32768));
+    assert_eq!(b.time(), (tr(0, 0, 1), DR_RESET));
+}
+
+/// The model cannot follow RTCCLK stopping while the calendar counts, so RCC
+/// refuses to clear LSEON then.
+#[test]
+fn stopping_the_lse_while_the_calendar_counts_from_it_is_refused() {
+    let mut b = lse_bench();
+    b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
+    b.at(lse_edge(5)).set(reg::ICSR, 0);
+    let write = b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSE | RTCEN);
+    let what = "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges";
+    let refusal = Err(in_u1(ComponentFault::Peripheral {
+        peripheral: "RCC".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    }));
+    assert_eq!(write, refusal);
 }
 
 /// The calendar knows February's 29th day in leap years, every fourth year
@@ -680,6 +740,27 @@ fn a_system_reset_leaves_the_calendar_counting() {
     b.at(edge(from + 8));
     assert_eq!(b.time(), (tr(0x10, 0, 2), date));
     assert_eq!(b.read(reg::SR), Ok(ALRAF), "the alarm kept its time");
+}
+
+/// With the LSE as RTCCLK, a system reset leaves the calendar counting from
+/// it too.
+///
+/// RM0490 rev 6 section 6.2.10: "When the RTC clock is LSE or LSI, the RTC
+/// remains clocked and functional under system reset."
+#[test]
+fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
+    let mut b = lse_bench();
+    b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
+    b.at(lse_edge(5)).set(reg::PRER, FAST).set(reg::TR, tr(0x10, 0, 0));
+    b.set(reg::DR, DR_RESET).set(reg::ICSR, 0);
+    // Counting from edge 9, so seconds at edges 13 and 17.
+    b.at(lse_edge(14));
+    b.mcu.reset(Reset::External).unwrap();
+    b.enable();
+    b.at(lse_edge(17) - 1);
+    assert_eq!(b.time(), (tr(0x10, 0, 1), DR_RESET));
+    b.at(lse_edge(17));
+    assert_eq!(b.time(), (tr(0x10, 0, 2), DR_RESET));
 }
 
 /// A system reset in initialisation mode is refused: the manual does not say

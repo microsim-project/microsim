@@ -9,7 +9,7 @@
 //! when asked, as the IWDG does its counter, and the function wakes when the
 //! alarm matches, to raise ALRAF and the interrupt.
 //!
-//! RTCCLK is the LSI, while RCC_CSR1 selects and enables it (see
+//! RTCCLK is the LSI or the LSE, while RCC_CSR1 selects and enables it (see
 //! [`crate::rcc::RtcDomain`]). Every PREDIV_A + 1 edges of it are a tick of
 //! ck_apre, which counts the sub-second counter SS down. A tick at SS = 0
 //! loads it with PREDIV_S and adds a second to the calendar (section
@@ -68,9 +68,9 @@
 //! RTCCLK runs on a calendar not initialised since power-on, whose start the
 //! model does not know.
 //!
-//! The model counts RTCCLK's edges from the LSI's start, and cannot follow
-//! RTCCLK stopping or changing while it waits for them: while the calendar
-//! counts, INITF is to rise or ALRAWF. The RTC tells RCC so in
+//! The model counts RTCCLK's edges from its oscillator's start, and cannot
+//! follow RTCCLK stopping or changing while it waits for them: while the
+//! calendar counts, INITF is to rise or ALRAWF. The RTC tells RCC so in
 //! [`Shared::rtc_needs_clock`], and RCC refuses such a change of RCC_CSR1.
 
 use microsim_core::PeripheralFault;
@@ -79,7 +79,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::gate::Gate;
-use crate::lsi::Oscillator;
+use crate::oscillator::Oscillator;
 use crate::rcc::{RtcClock, RtcDomain};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -489,11 +489,18 @@ impl Regs {
         cx.shared::<Shared>().rtc
     }
 
-    /// RTCCLK, while it reaches the RTC.
+    /// RTCCLK's oscillator, while it runs and reaches the RTC.
     fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
         let domain = Regs::domain(cx);
-        let on = domain.source == Some(RtcClock::Lsi) && domain.enabled && !domain.held;
-        on.then(|| &cx.shared::<Shared>().lsi)
+        if !domain.enabled || domain.held {
+            return None;
+        }
+        let shared = cx.shared::<Shared>();
+        match domain.source? {
+            RtcClock::Lsi => Some(&shared.lsi),
+            // RCC_CSR1's LSEON runs the LSE, and the RTC does not ask for it.
+            RtcClock::Lse => shared.lse.as_ref().filter(|lse| lse.started().is_some()),
+        }
     }
 
     fn now(cx: &BusCx) -> Time {
@@ -723,7 +730,7 @@ impl Regs {
         }
         self.settle(cx);
         if let Some(clock) = Regs::rtcclk(cx)
-            && Regs::pclk(cx) < 2 * clock.lsi().hz
+            && Regs::pclk(cx) < 2 * clock.hz()
         {
             return Err(PeripheralFault::Unmodelled {
                 what: "PCLK below twice RTCCLK, which section 24.3.4 rules out",
@@ -863,7 +870,7 @@ impl Regs {
             });
         }
         if let Some(clock) = Regs::rtcclk(cx)
-            && Regs::pclk(cx) < 7 * clock.lsi().hz
+            && Regs::pclk(cx) < 7 * clock.hz()
         {
             return Err(PeripheralFault::Unmodelled {
                 what: "reading the RTC's shadow registers with PCLK below seven times \

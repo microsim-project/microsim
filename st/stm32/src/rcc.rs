@@ -37,13 +37,20 @@
 //! into what the peripherals share, which a reset puts back to power-on.
 //! The RTC sees its clock and its domain's resets in [`RtcDomain`]. RTCSEL
 //! is kept once set, until the domain is reset (section 6.4.22).
+//!
+//! RCC_CSR1's LSEON runs the LSE, on a board with an LSE crystal, and
+//! LSERDY tells when it is ready: see [`crate::lse`]. The LSE is in the RTC
+//! domain, so it runs on through other resets. LSEDRV is kept, and may not
+//! be raised while LSEON is set (section 6.2.4).
 // TODO: measure on hardware: whether the RTC asks for the LSI with RTCSEL
 // alone or only with RTCEN too (the model: with both), and what a write that
 // changes RTCSEL once it is set does (the model: a fault).
 //!
-//! Not modelled, and a fault: the HSE and LSE oscillators, system clocks
-//! other than HSISYS, the LSI's ready interrupt, the clock security system,
-//! the clock outputs MCO, MCO2 and LSCO, RTCCLK from the LSE or HSE/32, a
+//! Not modelled, and a fault: the HSE oscillator, the LSE's bypass, system
+//! clocks other than HSISYS, the LSI's and LSE's ready interrupts, the clock
+//! security system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from
+//! HSE/32, the LSE on a board without a crystal, setting LSEON again before
+//! LSERDY drops, an RTC domain reset while the LSE runs or LSERDY is set, a
 //! write to RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a
 //! USART1 or I2C1 kernel clock other
 //! than PCLK, an HCLK that is not a whole number of hertz (HSIDIV × AHB
@@ -57,7 +64,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::lsi::Requester;
+use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 use microsim_core::sim::Time;
 
@@ -180,6 +187,7 @@ fn hclk(cr: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RtcClock {
     Lsi,
+    Lse,
 }
 
 /// The RTC domain as RCC_CSR1 sets it, in what an STM32's peripherals
@@ -217,8 +225,12 @@ pub struct Rcc {
     ccipr: u32,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
-    /// RCC_CSR1 but its read-only bits, which read 0: the LSE never runs.
+    /// RCC_CSR1 but its read-only bits. LSERDY is the LSE's, and LSECSSD
+    /// reads 0.
     csr1: u32,
+    /// The LSE, on a board with a crystal, as RCC_CSR1 runs it. RCC puts it
+    /// back into what the peripherals share after a system reset.
+    lse: Option<Oscillator>,
     /// When the RTC domain was last reset.
     rtc_reset_at: Time,
     /// When the LSI started, while the RTC asks for it.
@@ -236,7 +248,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let rcc = Rcc::new(description, cx.shared.clocks.hclk(), enables(chip, cx));
+    let mut rcc = Rcc::new(description, cx.shared.clocks.hclk(), enables(chip, cx));
+    rcc.lse.clone_from(&cx.shared.lse);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -306,6 +319,7 @@ impl Rcc {
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
             csr1: 0,
+            lse: None,
             rtc_reset_at: Time::ZERO,
             lsi_since: None,
             enables,
@@ -418,11 +432,8 @@ impl Rcc {
             return Err(RESERVED);
         }
         let value = value & !(LSERDY | LSECSSD);
-        if value & (LSEON | LSEBYP) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the LSE oscillator (RCC_CSR1 LSEON, LSEBYP)",
-            });
-        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        self.check_lse(value, now)?;
         if value & LSECSSON != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "the clock security system on LSE (RCC_CSR1 LSECSSON)",
@@ -434,9 +445,14 @@ impl Rcc {
             });
         }
         if value & RTCRST != 0 {
-            if value & (RTCSEL | RTCEN | LSEDRV) != 0 {
+            if value & (RTCSEL | RTCEN | LSEDRV | LSEON) != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write to RCC_CSR1's RTC domain bits while RTCRST holds it in reset",
+                });
+            }
+            if self.csr1 & LSEON != 0 || self.lse_ready(now) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an RTC domain reset while the LSE runs or LSERDY is set",
                 });
             }
             if self.csr1 & RTCRST == 0 {
@@ -451,9 +467,10 @@ impl Rcc {
                 });
             }
             match value & RTCSEL {
-                RTCSEL_LSE => {
+                RTCSEL_LSE if self.lse.is_none() => {
                     return Err(PeripheralFault::Unmodelled {
-                        what: "the LSE as the RTC clock (RCC_CSR1 RTCSEL)",
+                        what: "the LSE as the RTC clock on a board without an LSE crystal \
+                               (RCC_CSR1 RTCSEL)",
                     });
                 }
                 RTCSEL => {
@@ -467,15 +484,25 @@ impl Rcc {
         let old = self.csr1;
         self.csr1 = value;
         let shared = cx.shared::<Shared>();
-        let clock = |domain: RtcDomain| (domain.source, domain.enabled);
+        // RTCCLK, and whether the LSE runs while it is RTCCLK.
+        let clock = |domain: RtcDomain, csr1: u32| {
+            let lse = domain.source == Some(RtcClock::Lse) && csr1 & LSEON != 0;
+            (domain.source, domain.enabled, lse)
+        };
         if value & RTCRST == 0
             && shared.rtc_needs_clock
-            && clock(shared.rtc) != clock(self.rtc_domain())
+            && clock(shared.rtc, old) != clock(self.rtc_domain(), value)
         {
             self.csr1 = old;
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
             });
+        }
+        if (old ^ value) & LSEON != 0
+            && let Some(lse) = &mut self.lse
+        {
+            lse.request(Requester::Rcc, value & LSEON != 0, now);
+            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
         if value & RTCRST != 0 {
             // The domain's reset stops the RTC.
@@ -485,10 +512,54 @@ impl Rcc {
         Ok(())
     }
 
+    /// Refuse what RCC_CSR1 `value` asks of the LSE that the model or the
+    /// board does not allow, at `now`.
+    ///
+    /// RM0490 rev 6 section 6.2.4: the LSE "drive can be decreased to the
+    /// lower drive capability (LSEDRV cleared) when the LSE is ON. However,
+    /// once LSEDRV is selected, the drive capability can not be increased if
+    /// LSEON is set."
+    fn check_lse(&self, value: u32, now: Time) -> Result<(), PeripheralFault> {
+        if value & LSEBYP != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the LSE bypass, a clock on OSCX_IN (RCC_CSR1 LSEBYP)",
+            });
+        }
+        if value & LSEON != 0 && self.lse.is_none() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
+            });
+        }
+        if self.csr1 & value & LSEON != 0 && !self.csr1 & value & LSEDRV != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "raising RCC_CSR1's LSEDRV while LSEON is set, which section 6.2.4 rules \
+                       out",
+            });
+        }
+        if value & LSEON != 0 && self.csr1 & LSEON == 0 && self.lse_ready(now) {
+            // TODO: measure on hardware: whether the oscillator starts again
+            // from the beginning when LSEON is set before LSERDY drops.
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting RCC_CSR1's LSEON again before LSERDY drops",
+            });
+        }
+        Ok(())
+    }
+
+    /// LSERDY at `now`.
+    fn lse_ready(&self, now: Time) -> bool {
+        self.lse.as_ref().is_some_and(|lse| lse.ready(now))
+    }
+
     /// The RTC domain as RCC_CSR1 sets it.
     fn rtc_domain(&self) -> RtcDomain {
+        let source = match self.csr1 & RTCSEL {
+            RTCSEL_LSI => Some(RtcClock::Lsi),
+            RTCSEL_LSE => Some(RtcClock::Lse),
+            _ => None,
+        };
         RtcDomain {
-            source: (self.csr1 & RTCSEL == RTCSEL_LSI).then_some(RtcClock::Lsi),
+            source,
             enabled: self.csr1 & RTCEN != 0,
             held: self.csr1 & RTCRST != 0,
             reset_at: self.rtc_reset_at,
@@ -624,6 +695,12 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
+        if offset & !3 == CSR1 {
+            let ready = self.lse_ready(cx.clock.time_of_edge(cx.cycle));
+            let (mask, shift) = lanes(offset, size);
+            let csr1 = self.csr1 | if ready { LSERDY } else { 0 };
+            return Ok((csr1 & mask) >> shift);
+        }
         if offset & !3 == CSR2 {
             // LSIRDY, from the oscillator.
             let ready = cx.shared::<Shared>().lsi.ready(cx.clock.time_of_edge(cx.cycle));
@@ -664,8 +741,12 @@ impl Peripheral for Rcc {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
-        } else if let Some(started) = self.lsi_since {
-            cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
+            self.lse.clone_from(&cx.shared::<Shared>().lse);
+        } else {
+            if let Some(started) = self.lsi_since {
+                cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
+            }
+            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
@@ -677,6 +758,9 @@ impl Peripheral for Rcc {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod lse_tests;
 
 #[cfg(test)]
 mod rtc_tests;

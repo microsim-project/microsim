@@ -201,27 +201,23 @@ fn a_power_on_reset_resets_the_rtc_domain() {
     assert_eq!(b.domain().source, None);
 }
 
-/// The LSE and HSE are not modelled, nor are the clock output LSCO and the
-/// clock security system on LSE.
+/// HSE/32 as RTCCLK is not modelled, nor are the clock output LSCO and the
+/// clock security system on LSE. See [`super::lse_tests`] for the LSE.
 ///
 /// RM0490 rev 6 section 6.4.22.
 #[test]
-fn the_lse_hse_and_lsco_are_refused() {
+fn the_hse_lsco_and_lse_css_are_refused() {
     let mut b = bench();
-    let lse = refused("the LSE oscillator (RCC_CSR1 LSEON, LSEBYP)");
-    assert_eq!(b.write(CSR1, LSEON), lse);
-    assert_eq!(b.write(CSR1, LSEBYP), lse);
     assert_eq!(
         b.write(CSR1, LSECSSON),
         refused("the clock security system on LSE (RCC_CSR1 LSECSSON)")
     );
     assert_eq!(b.write(CSR1, LSCOEN), refused("the clock output LSCO (RCC_CSR1 LSCOEN)"));
-    assert_eq!(b.write(CSR1, RTCSEL_LSE), refused("the LSE as the RTC clock (RCC_CSR1 RTCSEL)"));
     assert_eq!(b.write(CSR1, RTCSEL), refused("HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)"));
     assert_eq!(b.read(CSR1), Ok(0));
 }
 
-/// LSERDY and LSECSSD are read-only, and read 0 as the LSE never runs. The
+/// LSERDY and LSECSSD are read-only, and read 0 while the LSE is off. The
 /// reserved bits are refused.
 ///
 /// RM0490 rev 6 section 6.4.22.

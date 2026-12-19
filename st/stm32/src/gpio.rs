@@ -50,7 +50,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::gate::Gate;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, PortInputs,
-    Route, Shared, input_signal, syscfg,
+    Route, Shared, Taken, input_signal, syscfg,
 };
 
 mod reg {
@@ -124,9 +124,8 @@ pub struct Regs {
     gate: Gate,
     setup: Setup,
     ospeedr: u32,
-    /// The pins that are not GPIO pins, as the option bytes make them
-    /// something else, one bit each.
-    reserved: u32,
+    /// What takes each pin that is not a GPIO pin.
+    reserved: [Option<Taken>; 16],
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -226,16 +225,12 @@ fn parts(
             cx.sim.nets_mut().drive(drivers[pin], drive, now);
         }
     }
-    let reserved = (0..16)
-        .filter(|pin| cx.reserved.contains(&format!("P{letter}{pin}")))
-        .fold(0, |reserved, pin| reserved | 1 << pin);
-    let inputs = PortInputs {
-        nets,
-        pads: nets,
-        loose: loose_nets,
-        analog: analog(moder),
-        reserved: reserved as u16,
-    };
+    let reserved = std::array::from_fn(|pin| {
+        let pad = format!("P{letter}{pin}");
+        cx.reserved.iter().find(|(reserved, _)| *reserved == pad).map(|&(_, taken)| taken)
+    });
+    let inputs =
+        PortInputs { nets, pads: nets, loose: loose_nets, analog: analog(moder), reserved };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
         base: description.base,
@@ -580,11 +575,9 @@ impl Regs {
         let shift = 8 * (offset & 3);
         let (setup, ospeedr) = (self.setup, self.ospeedr);
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
-        if self.changes_reserved(setup, ospeedr) {
+        if let Some(taken) = self.changes_reserved(setup, ospeedr) {
             (self.setup, self.ospeedr) = (setup, ospeedr);
-            return Err(PeripheralFault::Unmodelled {
-                what: "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)",
-            });
+            return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
         if self.setup.moder != setup.moder {
             let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
@@ -593,15 +586,17 @@ impl Regs {
         Ok(())
     }
 
-    /// Whether the registers set up a reserved pin otherwise than `setup`
-    /// and `ospeedr` did.
+    /// What takes the first reserved pin that the registers set up
+    /// otherwise than `setup` and `ospeedr` did, if they do.
     ///
     /// RM0490 rev 6 section 6.1.2: as the reset pin, "The GPIO functionality
-    /// (PF2) is not available."
-    fn changes_reserved(&self, setup: Setup, ospeedr: u32) -> bool {
+    /// (PF2) is not available." Section 8.3.13: while the LSE runs, "the
+    /// oscillator takes control of its associated pins and the GPIO
+    /// configuration of these pins has no effect".
+    fn changes_reserved(&self, setup: Setup, ospeedr: u32) -> Option<Taken> {
         let new = &self.setup;
         let af = |afr: [u32; 2], pin: usize| afr[pin / 8] >> (4 * (pin % 8)) & 0xF;
-        (0..16).filter(|pin| self.reserved & 1 << pin != 0).any(|pin| {
+        let changed = |pin: usize| {
             let two = |a, b| Setup::field(a, pin) != Setup::field(b, pin);
             let one = |a: u32, b: u32| (a ^ b) >> pin & 1 != 0;
             two(new.moder, setup.moder)
@@ -610,7 +605,8 @@ impl Regs {
                 || one(new.otyper, setup.otyper)
                 || one(new.odr, setup.odr)
                 || af(new.afr, pin) != af(setup.afr, pin)
-        })
+        };
+        (0..16).find_map(|pin| self.reserved[pin].filter(|_| changed(pin)))
     }
 }
 

@@ -278,10 +278,8 @@ impl Regs {
                     what: "an EXTI line on a port the chip does not have",
                 });
             };
-            if inputs.reserved >> line & 1 != 0 {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "an EXTI line on a pin that the option bytes make the NRST pin",
-                });
+            if let Some(taken) = inputs.reserved[line] {
+                return Err(PeripheralFault::Unmodelled { what: taken.exti() });
             }
             if was_active >> line & 1 == 0 && inputs.analog >> line & 1 == 0 {
                 let net = inputs.nets[line];

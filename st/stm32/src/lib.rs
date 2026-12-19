@@ -47,7 +47,9 @@ pub mod gate;
 pub mod gpio;
 pub mod i2c;
 pub mod iwdg;
+pub mod lse;
 pub mod lsi;
+pub mod oscillator;
 pub mod pwr;
 pub mod rcc;
 pub mod reset;
@@ -73,15 +75,17 @@ use gate::{Gate, Gates};
 /// through [`BusCx::shared`].
 ///
 /// That is the clock tree, the clock gates that RCC opens and closes, the
-/// GPIO inputs that EXTI watches, the LSI, the DMA requests' routes, and
-/// the RTC domain.
+/// GPIO inputs that EXTI watches, the LSI and LSE, the DMA requests' routes,
+/// and the RTC domain.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
     pub gates: Gates,
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
-    pub lsi: lsi::Oscillator,
+    pub lsi: oscillator::Oscillator,
+    /// The LSE, on a board with a crystal.
+    pub lse: Option<oscillator::Oscillator>,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -91,13 +95,14 @@ pub struct Shared {
 
 impl Shared {
     /// The clock tree as after reset, with HCLK at `hclk`, no gates, no
-    /// ports, and a typical LSI, off.
+    /// ports, a typical LSI, off, and no LSE.
     pub fn new(hclk: u64) -> Shared {
         Shared {
             clocks: Clocks::new(hclk),
             gates: Gates::default(),
             inputs: BTreeMap::new(),
-            lsi: lsi::Oscillator::new(lsi::Lsi::TYPICAL),
+            lsi: lsi::Lsi::TYPICAL.oscillator(),
+            lse: None,
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
@@ -119,9 +124,37 @@ pub struct PortInputs {
     /// The pins in analog mode, one bit each, whose input buffer is off:
     /// they read as 0 (RM0490 rev 6 section 8.3.12).
     pub analog: u16,
-    /// The pins that are not GPIO pins, as the option bytes make them
-    /// something else, one bit each.
-    pub reserved: u16,
+    /// What takes each pin that is not a GPIO pin.
+    pub reserved: [Option<Taken>; 16],
+}
+
+/// What makes a pad something other than a GPIO pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The option bytes make it the reset pin NRST.
+    Nrst,
+    /// The board's LSE crystal is on it, OSCX_IN or OSCX_OUT.
+    Lse,
+}
+
+impl Taken {
+    /// The fault of a GPIO port that sets the pin up.
+    pub fn gpio(self) -> &'static str {
+        match self {
+            Taken::Nrst => {
+                "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)"
+            }
+            Taken::Lse => "a GPIO pin that the LSE crystal takes (OSCX_IN, OSCX_OUT)",
+        }
+    }
+
+    /// The fault of an EXTI line on the pin.
+    pub fn exti(self) -> &'static str {
+        match self {
+            Taken::Nrst => "an EXTI line on a pin that the option bytes make the NRST pin",
+            Taken::Lse => "an EXTI line on a pin that the LSE crystal takes",
+        }
+    }
 }
 
 /// A chip: what a model of it is built from.
@@ -148,6 +181,9 @@ pub struct Description {
     /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
     /// the part's package carries it.
     pub nrst: Option<String>,
+    /// The pads of the oscillator pins OSCX_IN and OSCX_OUT, such as
+    /// `["PC14", "PC15"]`, if pins of the part's package carry them.
+    pub oscx: Option<[String; 2]>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
 }
@@ -326,6 +362,7 @@ impl Description {
             gates: gates(chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
+            oscx: oscx(chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             pins,
             peripherals,
@@ -457,6 +494,30 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
     }
 }
 
+/// The pads among `pins` that carry OSCX_IN and OSCX_OUT, if any.
+fn oscx(chip: &Chip, pins: &[String]) -> Result<Option<[String; 2]>, Error> {
+    let pad = |signal: &str| -> Result<Option<String>, Error> {
+        let carries = |pad: &&microsim_chipdesc::Pad| {
+            let function = |function: &microsim_chipdesc::Function| {
+                function.peripheral.is_none() && function.signal == signal
+            };
+            pins.contains(&pad.name) && pad.functions.iter().any(function)
+        };
+        let pads: Vec<_> = chip.pads.iter().filter(carries).collect();
+        match pads[..] {
+            [] => Ok(None),
+            [pad] if !pad.checked => error(format!("pad {} is not checked", pad.name)),
+            [pad] => Ok(Some(pad.name.clone())),
+            _ => error(format!("several pins carry {signal}")),
+        }
+    };
+    match (pad("OSCX_IN")?, pad("OSCX_OUT")?) {
+        (Some(input), Some(output)) => Ok(Some([input, output])),
+        (None, None) => Ok(None),
+        _ => error("one of OSCX_IN and OSCX_OUT without the other"),
+    }
+}
+
 /// The signals `chip`'s pads can carry that a model uses.
 fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
     let mut routes = Vec::new();
@@ -537,9 +598,9 @@ pub struct Context<'a, 'b> {
     pub(crate) hardware_watchdog: bool,
     /// The nets of the pins that ports have taken, by pin name.
     pins: HashMap<String, NetId>,
-    /// Pads that are not GPIO pins, as the option bytes make them
-    /// something else, such as `"PF2"` as NRST.
-    pub(crate) reserved: Vec<String>,
+    /// Pads that are not GPIO pins, as the option bytes or the board make
+    /// them something else, such as `"PF2"` as NRST.
+    pub(crate) reserved: Vec<(String, Taken)>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -690,6 +751,7 @@ pub struct Config {
     pub device: &'static Description,
     start_up: StartUp,
     lsi: lsi::Lsi,
+    lse: Option<lse::Lse>,
     /// Each word of the option bytes, in the order of the description's.
     options: Vec<u32>,
 }
@@ -702,17 +764,25 @@ const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "IWDG_SW"];
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
     /// of their own and its option bytes as shipped. It waits the typical
-    /// tRSTTEMPO after power-on, and has a typical LSI.
+    /// tRSTTEMPO after power-on, has a typical LSI and no LSE crystal.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
         let (start_up, lsi) = (StartUp::Typical, lsi::Lsi::TYPICAL);
-        Config { device, start_up, lsi, options }
+        Config { device, start_up, lsi, lse: None, options }
     }
 
     /// The LSI's frequency and start-up time, which differ from chip to chip:
     /// see [`lsi`]. Building the chip refuses what the datasheet rules out.
     pub fn lsi(mut self, lsi: lsi::Lsi) -> Self {
         self.lsi = lsi;
+        self
+    }
+
+    /// The LSE crystal on OSCX_IN and OSCX_OUT: see [`lse`]. The crystal
+    /// takes both pins, so building the chip refuses board nets on them.
+    // TODO: a crystal as a part on the pins' nets, which replaces this.
+    pub fn lse(mut self, lse: lse::Lse) -> Self {
+        self.lse = Some(lse);
         self
     }
 
@@ -808,8 +878,22 @@ impl Describe for Config {
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
         let hardware_watchdog = self.option_value("IWDG_SW") == 0;
-        let Config { device, start_up, lsi, .. } = *self;
-        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi };
+        let crystal = match (self.lse, &self.device.oscx) {
+            (None, _) => None,
+            (Some(_), None) => {
+                return Err(refused("an LSE crystal on a part without OSCX_IN".into()));
+            }
+            (Some(_), Some(pads)) => {
+                if let Some(pad) = pads.iter().find(|pad| wiring.pins.contains_key(*pad)) {
+                    return Err(refused(format!(
+                        "a board net on {pad}, which the LSE crystal takes"
+                    )));
+                }
+                Some(pads.clone())
+            }
+        };
+        let Config { device, start_up, lsi, lse, .. } = *self;
+        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse: lse.zip(crystal) };
         describe(sim, device, wiring.pins, start_up, options)
     }
 }
@@ -825,13 +909,15 @@ impl Describe for &'static Description {
 }
 
 /// What a config chooses beyond the pins and the start-up time.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Options {
     nrst_mode: reset::NrstMode,
     irhen: bool,
     /// IWDG_SW is 0: the watchdog runs from reset.
     hardware_watchdog: bool,
     lsi: lsi::Lsi,
+    /// The LSE crystal, and the pads it takes.
+    lse: Option<(lse::Lse, [String; 2])>,
 }
 
 fn describe(
@@ -841,7 +927,7 @@ fn describe(
     start_up: StartUp,
     options: Options,
 ) -> Result<Builder, BuildError> {
-    let Options { nrst_mode, irhen, hardware_watchdog, lsi } = options;
+    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse } = options;
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -857,11 +943,15 @@ fn describe(
         .memory("ram", ram, ram_size, true, 0);
     let mut cx = Context::new(sim, &mut builder, &chip.gates);
     cx.board = board;
-    cx.shared.lsi = lsi::Oscillator::new(lsi);
+    cx.shared.lsi = lsi.oscillator();
     cx.hardware_watchdog = hardware_watchdog;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {
-        cx.reserved.extend(chip.nrst.clone());
+        cx.reserved.extend(chip.nrst.iter().map(|pad| (pad.clone(), Taken::Nrst)));
+    }
+    if let Some((lse, pads)) = lse {
+        cx.shared.lse = Some(lse.oscillator());
+        cx.reserved.extend(pads.into_iter().map(|pad| (pad, Taken::Lse)));
     }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
