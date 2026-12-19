@@ -66,6 +66,7 @@ fn core(eind_mask: u8, rampz_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memor
         three_byte_pc: true,
         eind_mask,
         rampz_mask,
+        multiply: true,
     };
     let mut flash = vec![0; FLASH_WORDS as usize];
     for &(at, words) in program {

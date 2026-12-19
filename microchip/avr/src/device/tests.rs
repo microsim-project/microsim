@@ -304,7 +304,10 @@ fn a_pin_change_interrupt_needs_the_vector_of_its_group() {
 #[test]
 fn a_chip_needs_the_instruction_set_the_cpu_core_runs() {
     let text = altered("instruction_set = \"AVRe+\"", "instruction_set = \"AVRxt\"");
-    assert_eq!(unsupported(&text, PART), "ATmega328P runs AVRxt, where the CPU core runs AVRe+");
+    assert_eq!(
+        unsupported(&text, PART),
+        "ATmega328P runs AVRxt, where the CPU core runs AVRe or AVRe+"
+    );
 }
 
 /// DS40002061B section 7.5.1: the stack pointer starts at RAMEND, which the

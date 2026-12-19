@@ -5,11 +5,14 @@
 
 use super::ComponentFault;
 use super::asm::Asm;
-use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
+use super::atmega48::{self, ATMEGA328P};
+use super::atmega328p::{Mcu, PART, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use super::device::Device;
+use super::mega::Config;
 use super::testing::{
-    build, build_for, crystal, elf_flash, in_atmega328p, in_peripheral, label, load_elf,
-    load_elf_for, mcu_with, read_pd2, run_to_halt, step_to,
+    build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
+    load_elf, load_elf_for, mcu_with, read_pd2, run_to_halt, step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
@@ -379,6 +382,41 @@ fn the_multiplies_put_their_product_in_r1_and_r0() {
     assert_eq!(run(avr_asm!("fmuls r16, r17"), 0x80, 0x80), (0x8000, 0)); // -1.0 * -1.0 overflows
     assert_eq!(run(avr_asm!("fmuls r16, r17"), 0xC0, 0x40), (0xE000, C)); // -0.5 * 0.5
     assert_eq!(run(avr_asm!("fmulsu r16, r17"), 0xC0, 0x80), (0xC000, C)); // -0.5 * 1.0
+}
+
+/// An ATmega328P at 16 MHz whose description says it runs AVRe, the
+/// instruction set without the multiplies.
+fn avre() -> Config {
+    let text = ATMEGA328P.replace("instruction_set = \"AVRe+\"", "instruction_set = \"AVRe\"");
+    let chip = atmega48::chip(&text).unwrap();
+    crystal_for(Box::leak(Box::new(Device::new(&chip, PART).unwrap())), 16_000_000)
+}
+
+/// On AVRe the multiplies are not instructions: each faults with its
+/// opcode before it changes anything.
+///
+/// DS40002198B table 5-1: AVRe+ is AVRe "extended with the Multiply (xMULxx)
+/// instructions". Atmel-7799E chapter 29, the instruction set summary of the
+/// ATmega16U2, which runs AVRe, lists none of them.
+#[test]
+fn the_multiplies_are_not_instructions_of_avre() {
+    for program in [
+        avr_asm!("mul r16, r17"),
+        avr_asm!("muls r16, r17"),
+        avr_asm!("mulsu r16, r17"),
+        avr_asm!("fmul r16, r17"),
+        avr_asm!("fmuls r16, r17"),
+        avr_asm!("fmulsu r16, r17"),
+    ] {
+        let flash = elf_flash(program);
+        let opcode = u32::from(u16::from_le_bytes([flash[0], flash[1]]));
+        let mut mcu = load_elf_for(avre(), program);
+        mcu.cpu.r[16] = 3;
+        mcu.cpu.r[17] = 5;
+        let invalid = ComponentFault::InvalidOpcode { pc: 0, opcode };
+        assert_eq!(mcu.step(), Err(in_atmega328p(invalid)), "{opcode:#06x}");
+        assert_eq!((mcu.cpu.reg16(0), mcu.cpu.pc, mcu.cycles()), (0, 0, 0), "{opcode:#06x}");
+    }
 }
 
 // ---- programs ----

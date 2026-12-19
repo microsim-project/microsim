@@ -58,9 +58,10 @@ const Z_WORDS: u32 = 0x8000;
 /// program memory, and those with a 22-bit PC up to 8 MB.
 const PC16_WORDS: u32 = 0x1_0000;
 
-/// The instruction set the CPU core implements, as DS40002198B table 5-1
-/// names it.
-const INSTRUCTION_SET: &str = "AVRe+";
+/// The instruction sets the CPU core runs, as DS40002198B table 5-1 names
+/// them, and whether each has the multiply instructions. AVRe+ is AVRe
+/// with them.
+const INSTRUCTION_SETS: [(&str, bool); 2] = [("AVRe", false), ("AVRe+", true)];
 
 /// A megaAVR part that a chip can be built from.
 #[derive(Debug)]
@@ -71,6 +72,9 @@ pub struct Device {
     pub part: String,
     /// Flash size in 16-bit words.
     pub flash_words: u32,
+    /// Whether the core has the multiply instructions: AVRe+ does, AVRe does
+    /// not.
+    pub multiply: bool,
     /// The first address of SRAM. Everything below is registers and I/O.
     pub ram_start: u16,
     /// The last address of SRAM.
@@ -736,6 +740,28 @@ fn checked(
     Ok(thresholds)
 }
 
+/// The chip's AVR core, and whether its instruction set has the multiply
+/// instructions.
+fn avr_core(chip: &Chip) -> Result<(&chipdesc::AvrCore, bool), Error> {
+    let name = &chip.name;
+    let core = match &chip.core {
+        chipdesc::Core::Avr(core) if !core.checked => {
+            return unsupported(format!("{name}'s core is not checked"));
+        }
+        chipdesc::Core::Avr(core) => core,
+        chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) | chipdesc::Core::Stm8(_) => {
+            return unsupported(format!("{name} is not an AVR"));
+        }
+    };
+    match INSTRUCTION_SETS.iter().find(|(set, _)| *set == core.instruction_set) {
+        Some(&(_, multiply)) => Ok((core, multiply)),
+        None => unsupported(format!(
+            "{name} runs {}, where the CPU core runs AVRe or AVRe+",
+            core.instruction_set
+        )),
+    }
+}
+
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
 /// each in the flash.
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
@@ -770,6 +796,7 @@ struct Planner<'a> {
     packaged: BTreeSet<String>,
     /// Who has claimed each address.
     claimed: BTreeMap<u16, String>,
+    multiply: bool,
     flash_words: u32,
     ram_start: u16,
     ram_end: u16,
@@ -793,21 +820,7 @@ impl<'a> Planner<'a> {
     /// Work out the core, the memories and the registers' names.
     fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
         let name = &chip.name;
-        let core = match &chip.core {
-            chipdesc::Core::Avr(core) if !core.checked => {
-                return unsupported(format!("{name}'s core is not checked"));
-            }
-            chipdesc::Core::Avr(core) if core.instruction_set == INSTRUCTION_SET => core,
-            chipdesc::Core::Avr(core) => {
-                return unsupported(format!(
-                    "{name} runs {}, where the CPU core runs {INSTRUCTION_SET}",
-                    core.instruction_set
-                ));
-            }
-            chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) | chipdesc::Core::Stm8(_) => {
-                return unsupported(format!("{name} is not an AVR"));
-            }
-        };
+        let (core, multiply) = avr_core(chip)?;
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));
         };
@@ -826,6 +839,7 @@ impl<'a> Planner<'a> {
             part,
             packaged,
             claimed: BTreeMap::new(),
+            multiply,
             flash_words: 0,
             ram_start: 0,
             ram_end: 0,
@@ -1171,6 +1185,7 @@ impl<'a> Planner<'a> {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
             flash_words: self.flash_words,
+            multiply: self.multiply,
             ram_start: self.ram_start,
             ram_end: self.ram_end,
             io_names: self.io_names,

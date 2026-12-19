@@ -1,5 +1,8 @@
-//! The AVR CPU core: the classic megaAVR instruction set with MUL, JMP/CALL
-//! and MOVW, and a 16-bit or 22-bit program counter.
+//! The AVR CPU core: the classic megaAVR instruction set, AVRe or AVRe+.
+//!
+//! It has JMP/CALL and MOVW, and a 16-bit or 22-bit program counter. AVRe+
+//! is AVRe with the multiply instructions, as DS40002198B table 5-1 names
+//! them.
 //!
 //! Cycle counts follow the instruction set summary in the ATmega328P
 //! datasheet, and the 22-bit PC columns of DS40002198B where the program
@@ -72,6 +75,9 @@ pub struct Config {
     /// The bits of RAMPZ that exist, or 0 where the chip has no RAMPZ, nor
     /// ELPM.
     pub rampz_mask: u8,
+    /// Whether the core has the multiply instructions, as AVRe+ does and AVRe
+    /// does not. Without them their encodings are not instructions.
+    pub multiply: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -273,6 +279,7 @@ impl Cpu {
                     self.r[d + 1] = self.r[r + 1];
                     Ok(1)
                 }
+                0x2 | 0x3 if !self.config.multiply => Err(invalid.into()),
                 0x2 => {
                     // MULS
                     let a = i32::from(self.r[dh] as i8);
@@ -712,6 +719,7 @@ impl Cpu {
                     }
                 }
             }
+            _ if !self.config.multiply => Err(invalid.into()),
             _ => {
                 // MUL
                 let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
