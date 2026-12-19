@@ -17,7 +17,7 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use script::{Config, Op, Pins, Script};
@@ -105,7 +105,7 @@ fn main() {
             pins.insert(name.to_owned(), net);
             net
         });
-        let drivers = nets.map(|net| b.add_driver(net, Resistances::PLACEHOLDER));
+        let drivers = nets.map(|net| b.add_driver(net, Electrical::PLACEHOLDER));
         let mut peripherals = Peripherals::new();
         let port = peripherals.push("PORT", Port { pins: nets, drivers, out: 0 });
         let mut map = AddressMap::new();

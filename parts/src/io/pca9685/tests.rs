@@ -1,6 +1,6 @@
 //! Tests cite NXP's PCA9685 data sheet, rev 4.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -82,7 +82,7 @@ fn bench(sim: &mut Sim, rails: Rails) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };

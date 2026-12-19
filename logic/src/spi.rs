@@ -36,7 +36,7 @@
 
 use crate::{In, Out};
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 /// The nets of the bus, by the part's names for its pins.
@@ -131,7 +131,7 @@ pub struct Target {
     timing: Timing,
     labels: &'static Labels,
     /// What the part drives its outputs through.
-    resistances: Resistances,
+    electrical: Electrical,
     /// What CLK is held to in the transfer in progress.
     clock: (Clock, &'static ClockLabels),
     /// The level of CLK at its last edge, or when the part was selected.
@@ -155,19 +155,19 @@ impl Target {
         pins: Pins,
         timing: Timing,
         labels: &'static Labels,
-        resistances: Resistances,
+        electrical: Electrical,
     ) -> Target {
         Target {
             cx: sim.cx(),
             cs: In::new(sim, pins.cs).named(labels.cs),
             clk: In::new(sim, pins.clk).named(labels.clk),
             di: In::new(sim, pins.di).named(labels.di),
-            out: Out::delayed(sim, pins.r#do, timing.output_valid, resistances),
+            out: Out::delayed(sim, pins.r#do, timing.output_valid, electrical),
             quad: None,
             pins,
             timing,
             labels,
-            resistances,
+            electrical,
             clock: (timing.requirements.clock, &labels.clock),
             clk_was: Level::Floating,
             selected_at: Time::ZERO,
@@ -184,10 +184,10 @@ impl Target {
         labels: &'static QuadLabels,
     ) -> Target {
         let nets = [self.pins.di, self.pins.r#do, io2, io3];
-        let (delay, resistances) = (self.timing.output_valid, self.resistances);
+        let (delay, electrical) = (self.timing.output_valid, self.electrical);
         self.quad = Some(Quad {
             inputs: [0, 1, 2, 3].map(|io| In::new(sim, nets[io]).named(labels.io[io])),
-            outputs: [nets[0], io2, io3].map(|net| Out::delayed(sim, net, delay, resistances)),
+            outputs: [nets[0], io2, io3].map(|net| Out::delayed(sim, net, delay, electrical)),
             data_setup: labels.data_setup,
         });
         self

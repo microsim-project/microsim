@@ -9,7 +9,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
@@ -115,7 +115,7 @@ fn board(hex: &str, pcf: bool) -> Bench {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     };
     driven(scl, Drive::PullUp);
@@ -132,10 +132,10 @@ fn board(hex: &str, pcf: bool) -> Bench {
             p: std::array::from_fn(|bit| net(format!("P{bit}"))),
         };
         for net in [pins.a0, pins.a1, pins.a2] {
-            let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
             sim.drive(driver, Drive::Low);
         }
-        let int = sim.build(bench).add_driver(pins.int, Resistances::PLACEHOLDER);
+        let int = sim.build(bench).add_driver(pins.int, Electrical::PLACEHOLDER);
         sim.drive(int, Drive::PullUp);
         let u2 = sim.add_component("U2", Some("PCF8574"));
         sim.set_rails(u2, rails);
@@ -283,7 +283,7 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Resistances::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER);
         self.drive(driver, drive);
         driver
     }
@@ -751,7 +751,7 @@ fn what_the_model_leaves_out_faults() {
 #[test]
 fn a_start_by_another_device_faults() {
     let mut b = bench(false);
-    let sda = b.mcu.nets_mut().add_driver(b.sda, b.bench, Resistances::PLACEHOLDER);
+    let sda = b.mcu.nets_mut().add_driver(b.sda, b.bench, Electrical::PLACEHOLDER);
     let now = b.mcu.time_of_cycle(b.now());
     b.mcu.schedule_drive(sda, Drive::Low, now);
     let next = b.now() + 2;

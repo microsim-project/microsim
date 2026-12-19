@@ -11,7 +11,7 @@
 
 #![expect(clippy::print_stdout, reason = "an example is a frontend, which prints what it shows")]
 
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Device, DeviceCx, Sim, TaskCx, Time};
 use microsim_core::vcd;
@@ -53,7 +53,7 @@ fn main() {
 
     // U1: a 1 kHz oscillator on CLK.
     let mut u1 = sim.build_component("U1", Some("oscillator")).on(rails);
-    let out = u1.add_driver(clk, Resistances::PLACEHOLDER);
+    let out = u1.add_driver(clk, Electrical::PLACEHOLDER);
     u1.spawn(move |cx| async move {
         loop {
             cx.drive(out, Drive::Low);
@@ -65,7 +65,7 @@ fn main() {
 
     // U2: a two-bit counter of the rising edges of CLK, on Q0 and Q1.
     let mut u2 = sim.build_component("U2", Some("counter")).on(rails);
-    let outs = q.map(|net| u2.add_driver(net, Resistances::PLACEHOLDER));
+    let outs = q.map(|net| u2.add_driver(net, Electrical::PLACEHOLDER));
     u2.spawn(move |cx| async move {
         let mut count = 0;
         loop {
@@ -97,7 +97,7 @@ fn main() {
     let probe = sim
         .build_component("TP1", Some("probe"))
         .on(rails)
-        .add_driver(clk, Resistances::PLACEHOLDER);
+        .add_driver(clk, Electrical::PLACEHOLDER);
     sim.schedule_drive(probe, Drive::Low, Time::from_ms(12));
     let fault = sim.run_until(Time::from_ms(20)).expect_err("the probe shorts CLK");
     println!("the run stopped with a fault: {fault}");

@@ -42,6 +42,11 @@ pub enum FindingKind {
     /// On hardware the two fight as soon as they disagree, if they do not
     /// already: a short that only luck has kept away.
     Contention,
+    /// A driver carried more current than its datasheet's absolute maximum
+    /// rating, such as an output into a low resistance or against another
+    /// output. On hardware it heats up and may be damaged: briefly and a
+    /// little over may do no harm, a short circuit will.
+    Overcurrent,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -80,6 +85,7 @@ impl fmt::Display for FindingKind {
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
             FindingKind::ClockFrequency => "was clocked faster than its maximum clock frequency",
             FindingKind::Contention => "drove a net that another driver drove too",
+            FindingKind::Overcurrent => "carried more current than its absolute maximum rating",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
@@ -172,6 +178,12 @@ impl Finding<()> {
     /// another driver drove it too.
     pub fn contention(net: NetId, time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::Contention, net: Some(net), time, by, component: () }
+    }
+
+    /// `by`, a driver of `net`, carried more than its maximum current from
+    /// `time`.
+    pub fn overcurrent(net: NetId, time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::Overcurrent, net: Some(net), time, by, component: () }
     }
 
     /// `by` was given new work at `time` before it had finished the last.

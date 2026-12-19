@@ -10,7 +10,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -77,7 +77,7 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     };
     driven(scl, Drive::PullUp);
@@ -93,10 +93,10 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
     for address in [pins.a0, pins.a1, pins.a2] {
-        let driver = sim.build(bench).add_driver(address, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(address, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
     }
-    let int = sim.build(bench).add_driver(pins.int, Resistances::PLACEHOLDER);
+    let int = sim.build(bench).add_driver(pins.int, Electrical::PLACEHOLDER);
     sim.drive(int, Drive::PullUp);
     let u2 = sim.add_component("U2", Some("PCF8574"));
     sim.set_rails(u2, rails);

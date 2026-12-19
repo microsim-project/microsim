@@ -21,15 +21,16 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod reg {
     /// DMAMUX_CxCR is at `C0CR + 4 * x`.

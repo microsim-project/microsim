@@ -746,7 +746,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
 mod tests {
     use super::*;
     use crate::peripheral::Waits;
-    use crate::sim::net::{Rails, Resistances};
+    use crate::sim::net::{Electrical, Rails};
     use crate::sim::{Effect, Time};
     use std::sync::{Arc, Mutex};
 
@@ -810,7 +810,7 @@ mod tests {
         fn new() -> Self {
             let mut nets = Nets::new();
             let net = nets.add("OUT");
-            let out = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+            let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
             let pulse = Async::new(Pulse { out, queued: Vec::new() }, pulses);
             Bench {
                 clock: Clock::new(1_000_000),
@@ -937,7 +937,7 @@ mod tests {
     fn the_nets_can_be_looked_at_while_using_the_rest() {
         let mut nets = Nets::new();
         let net = nets.add("OUT");
-        let out = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             cx.nets(|nets, _| {
                 cx.regs(|regs| *regs = nets.changes(net) as u8 + 1);
@@ -982,7 +982,7 @@ mod tests {
     fn the_waits_of_a_peripheral_polled_by_hand_are_kept_track_of() {
         let mut nets = Nets::new();
         let (first_net, second_net) = (nets.add("A"), nets.add("B"));
-        let driver = nets.add_driver(second_net, BENCH, Resistances::PLACEHOLDER);
+        let driver = nets.add_driver(second_net, BENCH, Electrical::PLACEHOLDER);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             crate::sim::first([cx.until(10), cx.changed(first_net)]).await;
             crate::sim::first([cx.until(30), cx.changed(second_net)]).await;
@@ -1010,10 +1010,10 @@ mod tests {
         let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
         nets.add_source(rails.vcc, rails.gnd, 5.0);
         let net = nets.add("NET");
-        let mut through = |resistances| nets.add_driver_on(net, BENCH, rails, resistances);
-        let pull_up = through(Resistances { pull_up: 10_000.0, ..Resistances::PLACEHOLDER });
-        let weak = through(Resistances { low: 40_000.0, ..Resistances::PLACEHOLDER });
-        let strong = through(Resistances { low: 2_500.0, ..Resistances::PLACEHOLDER });
+        let mut through = |electrical| nets.add_driver_on(net, BENCH, rails, electrical);
+        let pull_up = through(Electrical { pull_up: 10_000.0, ..Electrical::PLACEHOLDER });
+        let weak = through(Electrical { low: 40_000.0, ..Electrical::PLACEHOLDER });
+        let strong = through(Electrical { low: 2_500.0, ..Electrical::PLACEHOLDER });
         nets.drive(pull_up, Drive::PullUp, Time::ZERO);
         let crossing = nets.add_crossing(net, rails.gnd, 2.0, Time::ZERO);
         // The registers keep the reading it carried on with, as in a VCD.
@@ -1371,7 +1371,7 @@ mod tests {
     fn a_reset_puts_the_registers_back_and_starts_the_function_again() {
         let mut nets = Nets::new();
         let net = nets.add("EN");
-        let pin = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let pin = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         let starts = Arc::new(Mutex::new(0));
         let counted = starts.clone();
         let mut peripheral = Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| {
@@ -1452,9 +1452,9 @@ mod tests {
         let mut nets = Nets::new();
         let (out, pin, other) = (nets.add("OUT"), nets.add("EN"), nets.add("OTHER"));
         let (out, pin, _other) = (
-            nets.add_driver(out, BENCH, Resistances::PLACEHOLDER),
-            nets.add_driver(pin, BENCH, Resistances::PLACEHOLDER),
-            nets.add_driver(other, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(out, BENCH, Electrical::PLACEHOLDER),
+            nets.add_driver(pin, BENCH, Electrical::PLACEHOLDER),
+            nets.add_driver(other, BENCH, Electrical::PLACEHOLDER),
         );
         nets.drive(out, Drive::PullUp, Time::ZERO);
         let mut peripheral =

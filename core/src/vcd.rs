@@ -64,7 +64,7 @@ pub fn write_all(out: &mut impl Write, nets: &Nets, end: Time) -> fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::net::{Drive, Resistances};
+    use crate::sim::net::{Drive, Electrical};
 
     /// The component that the drivers of these tests belong to.
     const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
@@ -74,8 +74,8 @@ mod tests {
         let mut nets = Nets::new();
         let led = nets.add("LED");
         let button = nets.add("user button");
-        let led_driver = nets.add_driver(led, BENCH, Resistances::PLACEHOLDER);
-        let button_driver = nets.add_driver(button, BENCH, Resistances::PLACEHOLDER);
+        let led_driver = nets.add_driver(led, BENCH, Electrical::PLACEHOLDER);
+        let button_driver = nets.add_driver(button, BENCH, Electrical::PLACEHOLDER);
         nets.drive(button_driver, Drive::PullUp, Time::ZERO);
         nets.drive(led_driver, Drive::Low, Time::from_ns(100));
         nets.drive(led_driver, Drive::High, Time::from_ns(250));

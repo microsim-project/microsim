@@ -73,17 +73,18 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
 use crate::gate::Gate;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
 };
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod reg {
     pub const ISR: u32 = 0x00;

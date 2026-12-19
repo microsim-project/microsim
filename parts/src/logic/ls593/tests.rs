@@ -2,7 +2,7 @@
 //! datasheet, SDLS004, by page, as it has no section numbers.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_logic::testing::contenders;
@@ -90,7 +90,7 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };

@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC165 datasheet, SCLS116 rev H.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -50,11 +50,11 @@ fn controls(sim: &mut Sim, bench: ComponentId, pins: &Pins) -> Controls {
     let mut b = sim.build(bench);
     let controls = Controls {
         bench,
-        sh_ld: b.add_driver(pins.sh_ld, Resistances::PLACEHOLDER),
-        clk: b.add_driver(pins.clk, Resistances::PLACEHOLDER),
-        clk_inh: b.add_driver(pins.clk_inh, Resistances::PLACEHOLDER),
-        ser: b.add_driver(pins.ser, Resistances::PLACEHOLDER),
-        data: pins.data.map(|net| b.add_driver(net, Resistances::PLACEHOLDER)),
+        sh_ld: b.add_driver(pins.sh_ld, Electrical::PLACEHOLDER),
+        clk: b.add_driver(pins.clk, Electrical::PLACEHOLDER),
+        clk_inh: b.add_driver(pins.clk_inh, Electrical::PLACEHOLDER),
+        ser: b.add_driver(pins.ser, Electrical::PLACEHOLDER),
+        data: pins.data.map(|net| b.add_driver(net, Electrical::PLACEHOLDER)),
     };
     sim.drive(controls.sh_ld, Drive::High);
     sim.drive(controls.clk, Drive::Low);
@@ -191,7 +191,7 @@ fn two_chips_cascade_into_sixteen_bits() {
     sim.set_rails(bench, rails);
     let controls = controls(&mut sim, bench, &first);
     sim.drive(controls.ser, Drive::Low);
-    let data = second.data.map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
+    let data = second.data.map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
     for (bit, driver) in data.into_iter().enumerate() {
         sim.drive(driver, level(0xc3 >> bit & 1 != 0));
     }

@@ -1394,7 +1394,7 @@ fn simulation_time_follows_the_cpu_clock() {
 // ---- I/O ports and nets ----
 
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level};
 
 /// Time of a CPU cycle at 16 MHz.
 fn cycle(n: u64) -> Time {
@@ -1517,7 +1517,7 @@ fn a_pin_driven_from_rails_that_nothing_connects_to_the_chips_floats() {
     let part = mcu.sim.add_rails("PART VCC", "PART GND");
     let pd2 = mcu.pin("PD2").unwrap();
     let output =
-        mcu.sim.build_component("U2", None).on(part).add_driver(pd2, Resistances::PLACEHOLDER);
+        mcu.sim.build_component("U2", None).on(part).add_driver(pd2, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::High);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1544,7 +1544,7 @@ fn external_drivers_are_read_through_the_synchroniser() {
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pd2, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Deadline));
@@ -1581,8 +1581,8 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     // A switch to ground on PD2, closed, and another on PD3, open for now.
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let switch2 = mcu.nets_mut().add_driver(pd2, bench, Resistances::PLACEHOLDER);
-    let switch3 = mcu.nets_mut().add_driver(pd3, bench, Resistances::PLACEHOLDER);
+    let switch2 = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let switch3 = mcu.nets_mut().add_driver(pd3, bench, Electrical::PLACEHOLDER);
     mcu.drive(switch2, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1620,7 +1620,7 @@ fn reading_a_floating_button_is_a_finding() {
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(pd2, bench, Resistances::PLACEHOLDER); // the open button
+    mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER); // the open button
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(100)
     else {
@@ -1634,7 +1634,7 @@ fn reading_a_floating_button_is_a_finding() {
     let mut mcu = load_elf(program);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(pd2, bench, Resistances::PLACEHOLDER);
+    mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.sim.findings().len(), 1);
@@ -1919,7 +1919,7 @@ fn a_chip_added_later_starts_then() {
     let rails = sim.add_rails("VCC", "GND");
     let wire = sim.nets_mut().add("wire");
     let other =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     sim.schedule_drive(other, Drive::High, Time::from_us(1));
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
     sim.run_to(Time::from_us(3)).unwrap();
@@ -2120,7 +2120,7 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("wire");
     let pull_up =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
         let id = Mcu::builder(reference, crystal(hz))

@@ -3,7 +3,7 @@
 
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::Level::{High as H, Low as L};
-use microsim_core::sim::net::{Drive, Level, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 
 use super::{Timing, add};
@@ -64,7 +64,7 @@ fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let [a, b] = [gates[0].a, gates[0].b]
-        .map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
+        .map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
     sim.build(bench).spawn(move |cx| async move {
@@ -92,7 +92,7 @@ fn both_inputs_changing_at_once_take_the_longer_delay() {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let [a, b] = [gates[0].a, gates[0].b]
-        .map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
+        .map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
     sim.build(bench).spawn(move |cx| async move {

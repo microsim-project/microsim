@@ -1060,7 +1060,7 @@ mod tests {
 
     use super::*;
     use crate::testing::in_u1;
-    use microsim_core::sim::net::Resistances;
+    use microsim_core::sim::net::Electrical;
 
     /// `device`, running its first instruction at power-on, for tests that
     /// step instruction by instruction.
@@ -1372,7 +1372,7 @@ TSSOP20 = { pins = {} }
         let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
         let other =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         let id = Mcu::builder("U1", Config::new(stm32c031::device()))
             .connect("PA0", wire)
             .rails(rails)
@@ -1408,7 +1408,7 @@ TSSOP20 = { pins = {} }
         let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
         let other =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         sim.schedule_drive(other, Drive::High, Time::from_us(1));
         sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
         sim.run_to(Time::from_us(3)).unwrap();

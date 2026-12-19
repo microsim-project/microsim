@@ -1,7 +1,7 @@
 //! Tests cite Maxim's DS3231 data sheet, 19-5170 rev 10, by its section
 //! headings.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -64,10 +64,10 @@ fn bench(sim: &mut Sim, time: DateTime, rails: Rails) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     for net in [pins.int_sqw, pins.out_32khz] {
-        let pull_up = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let pull_up = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(pull_up, Drive::PullUp);
     }
-    let button = sim.build(bench).add_driver(pins.rst, Resistances::PLACEHOLDER);
+    let button = sim.build(bench).add_driver(pins.rst, Electrical::PLACEHOLDER);
     Bench { bench, controller, pins, rtc, temperature, button }
 }
 

@@ -3,7 +3,7 @@
 //! What the two parts share beyond the bus is tested on the MCP23017. These
 //! tests cover the SPI interface and what sets the MCP23S17 apart.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -76,7 +76,7 @@ fn bench_with(sim: &mut Sim, timing: Timing, rails: Rails) -> Bench {
     sim.set_rails(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), bus);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -86,7 +86,7 @@ fn bench_with(sim: &mut Sim, timing: Timing, rails: Rails) -> Bench {
     let reset = driver(pins.reset, Drive::High);
     let gp = std::array::from_fn(|index| {
         let net = if index < 8 { gpa[index] } else { gpb[index - 8] };
-        sim.build(bench).add_driver(net, Resistances::PLACEHOLDER)
+        sim.build(bench).add_driver(net, Electrical::PLACEHOLDER)
     });
     Bench { bench, controller, pins, gp, reset, a0 }
 }

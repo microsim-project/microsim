@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' CD4017B datasheet, SCHS027 rev C, by its
 //! page numbers.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -50,9 +50,9 @@ fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins) {
     sim.set_rails(bench, rails);
     let controls = Controls {
         bench,
-        clock: sim.build(bench).add_driver(pins.clock, Resistances::PLACEHOLDER),
-        inhibit: sim.build(bench).add_driver(pins.clock_inhibit, Resistances::PLACEHOLDER),
-        reset: sim.build(bench).add_driver(pins.reset, Resistances::PLACEHOLDER),
+        clock: sim.build(bench).add_driver(pins.clock, Electrical::PLACEHOLDER),
+        inhibit: sim.build(bench).add_driver(pins.clock_inhibit, Electrical::PLACEHOLDER),
+        reset: sim.build(bench).add_driver(pins.reset, Electrical::PLACEHOLDER),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
         sim.drive(driver, Drive::Low);
@@ -276,9 +276,9 @@ fn carry_out_clocks_the_next_counter() {
     let mut bench = sim.build_component("bench", None).on(rails);
     let controls = Controls {
         bench: bench.component(),
-        clock: bench.add_driver(first.clock, Resistances::PLACEHOLDER),
-        inhibit: bench.add_driver(first.clock_inhibit, Resistances::PLACEHOLDER),
-        reset: bench.add_driver(first.reset, Resistances::PLACEHOLDER),
+        clock: bench.add_driver(first.clock, Electrical::PLACEHOLDER),
+        inhibit: bench.add_driver(first.clock_inhibit, Electrical::PLACEHOLDER),
+        reset: bench.add_driver(first.reset, Electrical::PLACEHOLDER),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
         bench.drive(driver, Drive::Low);

@@ -23,15 +23,15 @@
 //!   address input floats or is at a level nobody knows, so is the word that
 //!   the outputs show.
 
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of the chip's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -100,7 +100,7 @@ pub(crate) fn add<const A: usize>(
     let oe = In::new(sim, pins.oe);
     let mut data: Vec<Out> = (0..16)
         .map(|bit| {
-            Out::delayed(sim, pins.data[bit], Time::ZERO, RESISTANCES).push_pull(sim, names[bit])
+            Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, names[bit])
         })
         .collect();
 

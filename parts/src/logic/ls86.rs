@@ -12,15 +12,15 @@
 //! input: TTL inputs left open tend to read high, but the datasheet gives
 //! them no level.
 
-use microsim_core::sim::net::{Drive, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out, TwoInputs};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delays, from the datasheet's switching characteristics
 /// at VCC = 5 V and 25 °C, the only conditions it gives them for.
@@ -49,7 +49,7 @@ const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
-        let mut output = Out::delayed(sim, pins.y, Time::ZERO, RESISTANCES).push_pull(sim, name);
+        let mut output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
         sim.spawn(move |cx| async move {
             loop {
                 let drive = match inputs.map(In::bit) {

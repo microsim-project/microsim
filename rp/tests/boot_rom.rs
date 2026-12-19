@@ -8,7 +8,7 @@
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
@@ -168,7 +168,7 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let button = sim
         .build_component("bench", None)
         .on(rails)
-        .add_driver(chip_select, Resistances::PLACEHOLDER);
+        .add_driver(chip_select, Electrical::PLACEHOLDER);
     sim.drive(button, Drive::Low);
     let config = Config::new(&boot_rom());
     let id = Mcu::builder("U1", config)
@@ -329,7 +329,7 @@ fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button
     let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("BUTTON");
     let button =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     let image = flash_image(include_bytes!("firmware/button.elf"));
     let mut chip = pico_with(sim, &image, &[("GPIO15", wire)], rails);
     let led = chip.pin("GPIO25").unwrap();

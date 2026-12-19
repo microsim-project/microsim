@@ -7,7 +7,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, ComponentId, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -140,7 +140,7 @@ impl Bench {
         let net = self.pin(name);
         let driver = match self.drivers.get(name) {
             Some(&driver) => driver,
-            None => self.mcu.nets_mut().add_driver(net, self.bench, Resistances::PLACEHOLDER),
+            None => self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER),
         };
         self.drivers.insert(name.into(), driver);
         self.mcu.drive(driver, drive);

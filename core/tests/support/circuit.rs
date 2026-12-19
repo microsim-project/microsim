@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use microsim_core::Fault;
 use microsim_core::finding::{Finding, FindingKind};
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Device, DeviceCx, Id, Sim, Stop, TaskCx, Time, first};
 use microsim_core::vcd;
@@ -359,7 +359,7 @@ fn add_source(
     match *source {
         Source::Oscillator { half, phase } => {
             let mut u = sim.build_component(format!("U{i}"), Some("oscillator")).on(rails);
-            let out = u.add_driver(ids[i], Resistances::PLACEHOLDER);
+            let out = u.add_driver(ids[i], Electrical::PLACEHOLDER);
             u.push_pull(out, "OUT");
             u.spawn(move |cx| async move {
                 cx.drive(out, Drive::Low);
@@ -374,7 +374,7 @@ fn add_source(
         }
         Source::Gate { op, a, b, delay } => {
             let mut u = sim.build_component(format!("U{i}"), Some("gate")).on(rails);
-            let out = u.add_driver(ids[i], Resistances::PLACEHOLDER);
+            let out = u.add_driver(ids[i], Electrical::PLACEHOLDER);
             u.push_pull(out, "Y");
             let (a, b) = (ids[a], ids[b]);
             u.spawn(move |cx| async move {
@@ -392,7 +392,7 @@ fn add_source(
         }
         Source::Flop { clk, d, delay } => {
             let mut u = sim.build_component(format!("U{i}"), Some("flip-flop")).on(rails);
-            let q = u.add_driver(ids[i], Resistances::PLACEHOLDER);
+            let q = u.add_driver(ids[i], Electrical::PLACEHOLDER);
             u.push_pull(q, "Q");
             let flop = Flop {
                 clk: ids[clk],
@@ -409,7 +409,7 @@ fn add_source(
         }
         Source::Logic { op, a, b } => {
             let mut u = sim.build_component(format!("U{i}"), Some("logic")).on(rails);
-            let y = u.add_driver(ids[i], Resistances::PLACEHOLDER);
+            let y = u.add_driver(ids[i], Electrical::PLACEHOLDER);
             u.push_pull(y, "Y");
             let id = u.add(Logic { op, a: ids[a], b: ids[b], y });
             sim.watch(ids[a], id.device());
@@ -417,7 +417,7 @@ fn add_source(
         }
         Source::Buffer { en, a } => {
             let mut u = sim.build_component(format!("U{i}"), Some("buffer")).on(rails);
-            let y = u.add_driver(ids[i], Resistances::PLACEHOLDER);
+            let y = u.add_driver(ids[i], Electrical::PLACEHOLDER);
             u.push_pull(y, "Y");
             let id = u.add(Buffer { en: ids[en], a: ids[a], y });
             sim.watch(ids[en], id.device());
@@ -479,14 +479,14 @@ impl Run {
                 let r = sim
                     .build_component(format!("R{i}"), Some("resistor"))
                     .on(rails)
-                    .add_driver(ids[i], Resistances::PLACEHOLDER);
+                    .add_driver(ids[i], Electrical::PLACEHOLDER);
                 sim.drive(r, pull);
             }
             if circuit.stimuli.iter().any(|stimulus| stimulus.net == i) {
                 let tp = sim
                     .build_component(format!("TP{i}"), Some("probe"))
                     .on(rails)
-                    .add_driver(ids[i], Resistances::PLACEHOLDER);
+                    .add_driver(ids[i], Electrical::PLACEHOLDER);
                 probes.insert(i, tp);
             }
         }

@@ -31,7 +31,7 @@
 
 use microsim_board::{Board, Builder, catalogue, netlist};
 use microsim_core::ComponentId;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time, first};
 use microsim_logic::In;
 
@@ -94,7 +94,7 @@ fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     let mut bench = sim.build(bench);
     let rows = ROWS.map(|row| In::new(&bench, pin("U13", row)));
     let lines: Vec<_> =
-        (2..=9).map(|line| bench.add_driver(pin("U12", line), Resistances::PLACEHOLDER)).collect();
+        (2..=9).map(|line| bench.add_driver(pin("U12", line), Electrical::PLACEHOLDER)).collect();
     bench.spawn(move |cx| async move {
         loop {
             for (bit, &line) in lines.iter().enumerate() {
@@ -125,7 +125,7 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
     {
         let driver = sim
             .build(bench)
-            .add_driver(board.pin(reference, pin).expect("a pin"), Resistances::PLACEHOLDER);
+            .add_driver(board.pin(reference, pin).expect("a pin"), Electrical::PLACEHOLDER);
         sim.drive(driver, if nibble >> bit & 1 != 0 { Drive::High } else { Drive::Low });
     }
 }
@@ -135,7 +135,7 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
 fn clock_and_reset(sim: &mut Sim, bench: ComponentId, board: &Board) {
     let mut bench = sim.build(bench);
     let [clock, reset] = ["CLOCK", "RESET"]
-        .map(|name| bench.add_driver(board.net(name).expect("a net"), Resistances::PLACEHOLDER));
+        .map(|name| bench.add_driver(board.net(name).expect("a net"), Electrical::PLACEHOLDER));
     bench.drive(clock, Drive::Low);
     bench.drive(reset, Drive::Low);
     bench.spawn(move |cx| async move {

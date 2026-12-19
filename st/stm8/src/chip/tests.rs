@@ -6,7 +6,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::{Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{Segment, parse_ihex};
@@ -380,7 +380,7 @@ fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER)
+    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// DS6120 rev 15 table 6: the pads of the TSSOP20's pins, and none of the

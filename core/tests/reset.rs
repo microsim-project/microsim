@@ -12,7 +12,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Stop, Time};
 use std::collections::BTreeMap;
@@ -166,7 +166,7 @@ fn drive_nrst(chip: &mut Standalone<Toy>, drives: &[(u64, Drive)]) {
     let nrst = chip.nets().find("NRST").expect("the chip has NRST");
     let bench = chip.sim.add_component("bench", None);
     chip.sim.set_rails(bench, chip.rails);
-    let driver = chip.sim.build(bench).add_driver(nrst, Resistances::PLACEHOLDER);
+    let driver = chip.sim.build(bench).add_driver(nrst, Electrical::PLACEHOLDER);
     for &(us, drive) in drives {
         chip.schedule_drive(driver, drive, Time::from_us(us));
     }

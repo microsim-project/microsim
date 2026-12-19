@@ -29,12 +29,12 @@ use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// tTEMP, at most. DS6120 rev 15 and DS7147 rev 10 table 20, DS5855 rev 16
 /// and DS5839 rev 13 table 19.
@@ -99,7 +99,7 @@ impl Registers for Logic {}
 /// for `delay` after power-on if that is given. The pin has its pull-up
 /// from now on.
 pub fn new(sim: &mut Builder, nrst: NetId, delay: Option<Time>) -> Async<Logic> {
-    let driver = sim.add_driver(nrst, RESISTANCES);
+    let driver = sim.add_driver(nrst, ELECTRICAL);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     Async::new(Logic { nrst: (nrst, driver), delay }, behaviour)

@@ -30,16 +30,16 @@
 //! the register takes it: SER at a shift, A to H when SH/LD returns high.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::bits::{Bits, drive};
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on. Pin names as in the datasheet's
 /// section 5. SH/LD is low to load.
@@ -191,9 +191,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clk_inh: In::new(sim, pins.clk_inh).named("CLK INH"),
         ser,
         data,
-        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh, RESISTANCES).push_pull(sim, "QH"),
-        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh, RESISTANCES)
-            .push_pull(sim, "QH̄"),
+        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh, ELECTRICAL).push_pull(sim, "QH"),
+        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh, ELECTRICAL).push_pull(sim, "QH̄"),
         timing,
         register: Bits::UNKNOWN,
         before: Levels { controls: [Level::Unknown; 4], data: [Level::Unknown; 8] },

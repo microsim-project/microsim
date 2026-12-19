@@ -12,7 +12,12 @@ repository.workspace = true
 microsim-core.workspace = true
 microsim-logic.workspace = true
 microsim-netlist.workspace = true
-microsim-parts = { workspace = true, features = ["io", "logic", "memory", "passive"] }
+microsim-parts = { workspace = true, features = [
+  "io",
+  "logic",
+  "memory",
+  "passive",
+] }
 
 [lints]
 workspace = true

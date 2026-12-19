@@ -7,7 +7,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -145,7 +145,7 @@ fn bench_running(hex: &str) -> Bench {
     let mut b = board_running(stm8s103::device(), hex);
     let mut bench = b.mcu.sim.build(b.bench);
     let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
-    let output = Out::delayed(&mut bench, miso, Time::ZERO, Resistances::PLACEHOLDER);
+    let output = Out::delayed(&mut bench, miso, Time::ZERO, Electrical::PLACEHOLDER);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
     buffer(&mut bench, mosi, [], |_| Some(true), output, timing);
     // The buffer drives MISO, so PC7 needs no pull-up.
@@ -226,7 +226,7 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Resistances::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER);
         let now = self.mcu.time_of_cycle(self.now());
         self.mcu.schedule_drive(driver, drive, now);
         let next = self.now() + 1;
@@ -753,7 +753,7 @@ fn firmware_reads_the_flash_jedec_id() {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     for net in [wp, hold] {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };

@@ -66,7 +66,7 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -85,10 +85,11 @@ use crate::{
 };
 use halt::{Halted, Mode};
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.

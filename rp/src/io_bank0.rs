@@ -773,7 +773,7 @@ mod interrupt_tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_arm::scs::exception::IRQ0;
     use microsim_core::peripheral::Size;
-    use microsim_core::sim::net::{Drive, DriverId, Resistances};
+    use microsim_core::sim::net::{Drive, DriverId, Electrical};
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
@@ -808,7 +808,7 @@ mod interrupt_tests {
         let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("HOST");
         let host =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
+            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);

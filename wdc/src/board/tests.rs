@@ -4,7 +4,7 @@
 use microsim_asm::w65c02_asm;
 use microsim_core::chip::{BuildError, Standalone};
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Resistances};
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Sim, Stop};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{LoadError, Segment, parse_ihex};
@@ -34,7 +34,7 @@ fn drive_at(mcu: &mut Standalone<Processor>, pin: &str, drive: Drive, cycle: u64
     let net = mcu.pin(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     let time = mcu.time_of_cycle(cycle);
     mcu.schedule_drive(driver, drive, time);
 }

@@ -30,15 +30,16 @@
 //! wake at every wrap otherwise.
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock};
 
 use crate::pio::just_before;
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets that carry a DREQ's number of words: enough for an I2C's FIFO
 /// of 16.

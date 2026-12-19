@@ -13,7 +13,7 @@
 
 use microsim_core::ComponentFault;
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_logic::package::Package;
 
 /// Two pins, without supply pins.
@@ -38,8 +38,16 @@ pub fn add(sim: &mut Builder, ends: [NetId; 2], ohms: f64) {
     } else {
         return unmodelled(sim, "a resistor between two nets that are neither of its rails");
     };
-    let resistances = Resistances { low: ohms, high: ohms, pull_down: ohms, pull_up: ohms };
-    let driver = sim.add_driver(net, resistances);
+    // The current a resistor may carry follows from its power rating, which
+    // the netlist does not give.
+    let electrical = Electrical {
+        low: ohms,
+        high: ohms,
+        pull_down: ohms,
+        pull_up: ohms,
+        max_current: f64::INFINITY,
+    };
+    let driver = sim.add_driver(net, electrical);
     sim.drive(driver, drive);
 }
 

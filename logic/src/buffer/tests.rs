@@ -1,4 +1,4 @@
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Time};
 
 use super::{Timing, buffer, inverting_buffer};
@@ -10,7 +10,7 @@ fn chip(sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
     let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
     let control = In::new(sim, enable);
     let input = In::new(sim, input);
-    let output = Out::delayed(sim, output, Time::ZERO, Resistances::PLACEHOLDER);
+    let output = Out::delayed(sim, output, Time::ZERO, Electrical::PLACEHOLDER);
     buffer(
         sim,
         input,
@@ -51,7 +51,7 @@ fn an_input_change_during_an_enable_waits_for_it() {
     sim.set_rails(u1, rails);
     chip(&mut sim.build(u1), [enable, input], [output]);
     let mut bench = sim.build_component("bench", None).on(rails);
-    let [en, data] = [enable, input].map(|net| bench.add_driver(net, Resistances::PLACEHOLDER));
+    let [en, data] = [enable, input].map(|net| bench.add_driver(net, Electrical::PLACEHOLDER));
     bench.drive(en, Drive::High);
     bench.drive(data, Drive::Low);
     bench.spawn(move |cx| async move {
@@ -76,7 +76,7 @@ fn an_inverting_buffer_drives_the_complement() {
     let chip = |sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]| {
         let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
         let (control, input) = (In::new(sim, enable), In::new(sim, input));
-        let output = Out::delayed(sim, output, Time::ZERO, Resistances::PLACEHOLDER);
+        let output = Out::delayed(sim, output, Time::ZERO, Electrical::PLACEHOLDER);
         let enabled = |[control]: [Level; 1]| control.bit().map(|high| !high);
         inverting_buffer(sim, input, [control], enabled, output, delays);
     };

@@ -1,7 +1,7 @@
 //! Tests build boards from small netlists of their own, written as KiCad
 //! exports them, with parts from the standard catalogue.
 
-use microsim_core::sim::net::{Drive, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_netlist::{Netlist, read_kicad};
@@ -52,7 +52,7 @@ fn nand() -> Netlist {
 
 /// Drive `net` from a new driver of `bench`'s.
 fn drive(sim: &mut Sim, bench: ComponentId, net: NetId, drive: Drive) {
-    let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+    let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
     sim.drive(driver, drive);
 }
 
@@ -239,7 +239,7 @@ fn a_finding_names_its_component() {
     let clock = sim
         .build_component("bench", None)
         .on(board.rails().unwrap())
-        .add_driver(board.net("/CLK").unwrap(), Resistances::PLACEHOLDER);
+        .add_driver(board.net("/CLK").unwrap(), Electrical::PLACEHOLDER);
     sim.drive(clock, Drive::Low);
     sim.schedule_drive(clock, Drive::High, SETTLE);
     sim.allow(FindingKind::FloatingInput);

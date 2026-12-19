@@ -62,16 +62,16 @@
 //! temperature range, with each delay at its maximum. The I²C bus runs
 //! at up to 100 kHz.
 
-use microsim_core::sim::net::{Drive, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::{self, Interrupted, Labels, Requirements, Target};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by their names in table 3.
 #[derive(Clone, Copy, Debug)]
@@ -338,13 +338,13 @@ pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
         address: std::array::from_fn(|bit| In::new(sim, address[bit]).named(names.address[bit])),
         fixed: variant.fixed(),
         p_in: std::array::from_fn(|bit| In::new(sim, pins.p[bit]).named(names.p[bit])),
-        p_out: pins.p.map(|net| Out::delayed(sim, net, timing.output_valid, RESISTANCES)),
-        int: Out::delayed(sim, pins.int, timing.interrupt_valid, RESISTANCES),
+        p_out: pins.p.map(|net| Out::delayed(sim, net, timing.output_valid, ELECTRICAL)),
+        int: Out::delayed(sim, pins.int, timing.interrupt_valid, ELECTRICAL),
         memory: sim
             .state(Memory { reference: Some(Levels { bits: 0xFF, unknown: 0 }), read_at: None }),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let mut bus = Target::new(sim, bus_pins, timing.bus, &names.labels, RESISTANCES);
+    let mut bus = Target::new(sim, bus_pins, timing.bus, &names.labels, ELECTRICAL);
     let mut watched = chip.clone();
     sim.spawn(move |cx| async move {
         loop {

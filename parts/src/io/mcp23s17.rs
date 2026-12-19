@@ -45,7 +45,7 @@
 //! times of CS relative to SCK (TCSS, TCSH, TCLD and TCLE), the data hold
 //! time and the clock's rise and fall times.
 
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
@@ -53,9 +53,9 @@ use microsim_logic::In;
 use super::mcp23x17::{self, Expander, Variant};
 use microsim_logic::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +189,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut chip = Expander::add(sim, shared, pin_timing, &VARIANT);
     let sck = In::new(sim, pins.sck).named(LABELS.clk);
     let bus = spi::Pins { cs: pins.cs, clk: pins.sck, di: pins.si, r#do: pins.so };
-    let mut bus = Target::new(sim, bus, timing.bus, &LABELS, RESISTANCES);
+    let mut bus = Target::new(sim, bus, timing.bus, &LABELS, ELECTRICAL);
     sim.spawn(move |cx| async move {
         // Whether CS has fallen and risen since power-up.
         let mut toggled = false;

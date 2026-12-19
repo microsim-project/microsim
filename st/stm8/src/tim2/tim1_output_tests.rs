@@ -10,7 +10,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
@@ -133,7 +133,7 @@ fn break_input(mcu: &mut Standalone) -> DriverId {
     let pe3 = mcu.pin("PE3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pe3, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
     drive(mcu, driver, Drive::High);
     driver
 }
@@ -435,7 +435,7 @@ fn firmware_drives_complementary_pwm_that_a_break_stops() {
     let pe3 = mcu.pin("PE3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let bkin = mcu.nets_mut().add_driver(pe3, bench, Resistances::PLACEHOLDER);
+    let bkin = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(bkin, Drive::Low, Time::from_us(200));
     assert_eq!(mcu.run_to(Time::from_us(250)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

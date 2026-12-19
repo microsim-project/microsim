@@ -20,16 +20,16 @@
 //! turns one side off and the other on, and the model takes the disable
 //! and enable times from OE for them.
 
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 6.
@@ -104,9 +104,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let controls = [In::new(sim, pins.oe), In::new(sim, pins.dir)];
     for channel in 0..8 {
         let (a, b) = (pins.a[channel], pins.b[channel]);
-        let to_b = Out::delayed(sim, b, Time::ZERO, RESISTANCES).push_pull(sim, B[channel]);
+        let to_b = Out::delayed(sim, b, Time::ZERO, ELECTRICAL).push_pull(sim, B[channel]);
         buffer(sim, In::new(sim, a), controls, |levels| enabled(levels, true), to_b, delays);
-        let to_a = Out::delayed(sim, a, Time::ZERO, RESISTANCES).push_pull(sim, A[channel]);
+        let to_a = Out::delayed(sim, a, Time::ZERO, ELECTRICAL).push_pull(sim, A[channel]);
         buffer(sim, In::new(sim, b), controls, |levels| enabled(levels, false), to_a, delays);
     }
 }

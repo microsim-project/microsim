@@ -64,7 +64,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
-use microsim_core::sim::net::{Drive, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
@@ -73,9 +73,9 @@ pub mod catalogue;
 
 pub use microsim_netlist as netlist;
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// Adds a part's model to a simulation, given the net on each of its pins.
 type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId);
@@ -235,7 +235,7 @@ impl<'a> Builder<'a> {
         sim.set_rails(bench, rails);
         let mut bench = sim.build(bench);
         for (net, drive, by) in [(rails.vcc, Drive::High, "VCC"), (rails.gnd, Drive::Low, "GND")] {
-            let driver = bench.add_driver(net, RESISTANCES);
+            let driver = bench.add_driver(net, ELECTRICAL);
             bench.push_pull(driver, by);
             bench.drive(driver, drive);
         }

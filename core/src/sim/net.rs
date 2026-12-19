@@ -10,7 +10,7 @@
 //! Nets have voltages too, each between two nets: see [`Nets::voltage`].
 //! A driver that drives high connects its net to the VCC net of its
 //! [`Rails`], and one that drives low to their GND net, each through the
-//! resistance its [`Resistances`] give. A [source](SourceId)
+//! resistance its [`Electrical`] give. A [source](SourceId)
 //! holds a voltage between two nets, as a battery does. No net is 0 V by
 //! itself, so two circuits that nothing connects have no voltage against
 //! each other.
@@ -47,16 +47,17 @@ pub struct Rails {
     pub gnd: NetId,
 }
 
-/// The resistances in ohms through which a driver connects its net to its
-/// rails.
+/// The electrical characteristics of a driver, as its datasheet gives them:
+/// the resistances through which it connects its net to its rails, and the
+/// most current it may carry.
 ///
-/// There is one for each drive, as the datasheet gives them, such as from VOL
-/// and VOH at their currents, and the resistance of a pull-up. Every driver has
-/// them. Nothing connects a net to anything without a
-/// resistance, and where several drivers connect a net to different nets,
-/// the net is at the voltage of the divider they form.
+/// There is a resistance in ohms for each drive, such as from VOL and VOH at
+/// their currents, and the resistance of a pull-up. Every driver has them.
+/// Nothing connects a net to anything without a resistance, and where
+/// several drivers connect a net to different nets, the net is at the
+/// voltage of the divider they form.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Resistances {
+pub struct Electrical {
     /// Driving low, to GND.
     pub low: f64,
     /// Driving high, to VCC.
@@ -65,18 +66,29 @@ pub struct Resistances {
     pub pull_down: f64,
     /// Pulling up, to VCC.
     pub pull_up: f64,
+    /// The most current in amperes that the driver may source or sink: its
+    /// absolute maximum rating, such as a pin's DC current. More is an
+    /// [`Overcurrent`]. It may be infinite.
+    pub max_current: f64,
 }
 
-impl Resistances {
-    /// Low resistances for a driver whose datasheet values have not been
+impl Electrical {
+    /// Characteristics for a driver whose datasheet values have not been
     /// filled in yet, or for a test bench's driver, where they do not
-    /// matter: 25 Ω driving, and 30 kΩ pulling, as is usual for CMOS.
-    pub const PLACEHOLDER: Resistances =
-        Resistances { low: 25.0, high: 25.0, pull_down: 30_000.0, pull_up: 30_000.0 };
+    /// matter: 25 Ω driving, and 30 kΩ pulling, as is usual for CMOS, and no
+    /// limit on the current, as the currents through made-up resistances
+    /// are made up too.
+    pub const PLACEHOLDER: Electrical = Electrical {
+        low: 25.0,
+        high: 25.0,
+        pull_down: 30_000.0,
+        pull_up: 30_000.0,
+        max_current: f64::INFINITY,
+    };
 
     /// The resistance through which a driver drives `drive`, if it connects
     /// its net to anything then.
-    pub fn of(self, drive: Drive) -> Option<f64> {
+    pub fn resistance(self, drive: Drive) -> Option<f64> {
         match drive {
             Drive::Low => Some(self.low),
             Drive::High => Some(self.high),
@@ -111,6 +123,22 @@ pub struct Contention {
     pub by: &'static str,
     /// The component the push-pull driver belongs to.
     pub component: ComponentId,
+}
+
+/// A driver that carried more than its maximum current: see
+/// [`Electrical::max_current`] and [`Nets::settle`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overcurrent {
+    pub net: NetId,
+    /// When it started: the instant it was left so.
+    pub time: Time,
+    /// What names the driver, if it is a push-pull output, such as the pin
+    /// "CP", or else "a driver".
+    pub by: &'static str,
+    /// The component the driver belongs to.
+    pub component: ComponentId,
+    /// The current it carried, in amperes.
+    pub amps: f64,
 }
 
 /// A driver without rails that began to drive its net: see
@@ -202,10 +230,13 @@ struct Driver {
     /// The nets it connects its net to, if it was given any.
     rails: Option<Rails>,
     /// What it connects its net to them through.
-    resistances: Resistances,
+    electrical: Electrical,
     /// What names it if it is a push-pull output: one that must be the
     /// only driver forcing the net while it forces it.
     push_pull: Option<&'static str>,
+    /// Whether it carried more than its maximum current when an instant
+    /// last ended.
+    over: bool,
 }
 
 struct Net {
@@ -221,6 +252,12 @@ struct Net {
     settled: (Level, bool),
     /// Driven since an instant last ended: it is in [`Nets::unsettled`].
     unsettled: bool,
+    /// When the last batch that drove it was, or the last change of a
+    /// source.
+    since: Time,
+    /// How many of its drivers carried more than their maximum current when
+    /// an instant last ended.
+    overs: u32,
     /// How many drivers drive each [`Drive`], by its index: a net may have
     /// thousands of drivers, and is resolved on every change of one.
     counts: Counts,
@@ -248,6 +285,21 @@ struct Net {
     inputs: Vec<u32>,
     /// The nets its drivers connect it to.
     tied: Ties,
+}
+
+impl Driver {
+    /// The current in amperes it carries, as `potentials` place its net
+    /// `net`, if it connects the net to a rail that has a voltage against it.
+    fn current(&self, net: NetId, potentials: &Potentials) -> Option<f64> {
+        let rails = self.rails?;
+        let rail = match self.drive {
+            Drive::Low | Drive::PullDown => rails.gnd,
+            Drive::High | Drive::PullUp => rails.vcc,
+            Drive::HighZ | Drive::Unknown => return None,
+        };
+        let ohms = self.electrical.resistance(self.drive)?;
+        Some(potentials.between(rail, net)?.abs() / ohms)
+    }
 }
 
 impl Net {
@@ -329,6 +381,13 @@ pub struct Nets {
     contentions: VecDeque<Contention>,
     /// Drivers without rails that began to drive, not collected yet.
     unpowered: VecDeque<Unpowered>,
+    /// Drivers that an instant ended carrying more than their maximum
+    /// current, not collected yet.
+    overcurrents: VecDeque<Overcurrent>,
+    /// When the first change since an instant last ended was that may have
+    /// changed the currents on every net: one of a source, or a drive of a
+    /// net that is not a leaf.
+    recheck: Option<Time>,
     /// The rails of each component that was given any, by its id.
     rails: Vec<Option<Rails>>,
     /// The inputs that [`Nets::add_input`] and [`Nets::add_crossing`]
@@ -366,6 +425,7 @@ impl Nets {
     pub fn set_source(&mut self, source: SourceId, volts: f64, time: Time) {
         self.sources[source.0 as usize].volts = volts;
         self.potentials.take();
+        self.recheck.get_or_insert(time);
         self.reread = Reread::All;
         self.reread(time);
     }
@@ -393,6 +453,8 @@ impl Nets {
             contended: None,
             settled: (Level::Floating, false),
             unsettled: false,
+            since: Time::ZERO,
+            overs: 0,
             counts: Counts::default(),
             touched: false,
             watched: false,
@@ -425,7 +487,7 @@ impl Nets {
     }
 
     /// Attach a new driver to a net, for `component`, on the component's
-    /// rails, through `resistances`. It starts out not driving.
+    /// rails, with `electrical`. It starts out not driving.
     ///
     /// The driver of a component without rails is reported by
     /// [`Nets::take_unpowered`] when it drives.
@@ -437,13 +499,13 @@ impl Nets {
         &mut self,
         net: NetId,
         component: ComponentId,
-        resistances: Resistances,
+        electrical: Electrical,
     ) -> DriverId {
-        self.attach(net, component, self.rails(component), resistances)
+        self.attach(net, component, self.rails(component), electrical)
     }
 
     /// Attach a new driver to a net, for `component`, that connects the net
-    /// to the nets of `rails` through `resistances`. It starts out not
+    /// to the nets of `rails` with `electrical`. It starts out not
     /// driving.
     ///
     /// # Panics
@@ -454,9 +516,9 @@ impl Nets {
         net: NetId,
         component: ComponentId,
         rails: Rails,
-        resistances: Resistances,
+        electrical: Electrical,
     ) -> DriverId {
-        self.attach(net, component, Some(rails), resistances)
+        self.attach(net, component, Some(rails), electrical)
     }
 
     fn attach(
@@ -464,19 +526,30 @@ impl Nets {
         net: NetId,
         component: ComponentId,
         rails: Option<Rails>,
-        resistances: Resistances,
+        electrical: Electrical,
     ) -> DriverId {
-        let Resistances { low, high, pull_down, pull_up } = resistances;
+        let Electrical { low, high, pull_down, pull_up, max_current } = electrical;
         assert!(
             [low, high, pull_down, pull_up].iter().all(|&ohms| ohms > 0.0 && ohms.is_finite()),
-            "a driver's resistances are positive numbers of ohms: {resistances:?}"
+            "a driver's resistances are positive numbers of ohms: {electrical:?}"
+        );
+        assert!(
+            max_current > 0.0,
+            "a driver's maximum current is a positive number of amperes: {electrical:?}"
         );
         if let Some(Rails { vcc, gnd }) = rails {
             self.nets[vcc.0 as usize].joined += 1;
             self.nets[gnd.0 as usize].joined += 1;
         }
         let state = &mut self.nets[net.0 as usize];
-        let driver = Driver { drive: Drive::HighZ, component, rails, resistances, push_pull: None };
+        let driver = Driver {
+            drive: Drive::HighZ,
+            component,
+            rails,
+            electrical,
+            push_pull: None,
+            over: false,
+        };
         state.drivers.push(driver);
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drivers.len() - 1));
@@ -533,6 +606,7 @@ impl Nets {
         for (net_id, before, batch) in self.touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
             net.touched = false;
+            net.since = batch;
             net.contended = net.contender().map(|_| net.contended.unwrap_or(batch));
             if !std::mem::replace(&mut net.unsettled, true) {
                 self.unsettled.push(net_id);
@@ -584,9 +658,9 @@ impl Nets {
         net.counts.remove(before);
         net.counts.add(drive);
         if before != drive {
-            let Driver { rails, resistances, .. } = net.drivers[index];
-            net.tied.count(before, rails, resistances, true);
-            net.tied.count(drive, rails, resistances, false);
+            let Driver { rails, electrical, .. } = net.drivers[index];
+            net.tied.count(before, rails, electrical, true);
+            net.tied.count(drive, rails, electrical, false);
         }
         let level = resolve(&net.counts);
         let has_inputs = !net.inputs.is_empty();
@@ -617,6 +691,7 @@ impl Nets {
             }
         } else {
             self.potentials.take();
+            self.recheck.get_or_insert(time);
             if !self.inputs.is_empty() {
                 self.reread = Reread::All;
             }
@@ -626,15 +701,21 @@ impl Nets {
     /// End an instant: what the nets are now lasts until the next one.
     /// Every net that is now shorted, or contended, and was not when an
     /// instant last ended, is reported by [`Nets::take_short`] or
-    /// [`Nets::take_contention`].
+    /// [`Nets::take_contention`], and every driver that now carries more
+    /// than its maximum current, and did not then, by
+    /// [`Nets::take_overcurrent`].
     ///
     /// A short or a contention that does not last until the end of its
     /// instant lasts no time at all, so it does not count. One driver taking
     /// over as another lets go is none, whether in one batch or over several
     /// rounds of one instant.
     pub fn settle(&mut self) {
+        let mut loaded = Vec::new();
         for net_id in self.unsettled.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
+            if net.overs > 0 || (net.joined == 0 && net.tied.loads()) {
+                loaded.push(net_id);
+            }
             net.unsettled = false;
             let &(since, level) = net.history.last().unwrap();
             let settled = (level, net.contended.is_some());
@@ -647,6 +728,64 @@ impl Nets {
             {
                 self.contentions.push_back(Contention { net: net_id, time, by, component });
             }
+        }
+        let recheck = self.recheck.take();
+        if recheck.is_some() {
+            let nets = self.nets.iter().enumerate();
+            let loaded_nets =
+                nets.filter(|(_, net)| net.overs > 0 || (net.joined == 0 && net.tied.loads()));
+            loaded = loaded_nets.map(|(index, _)| NetId(index as u32)).collect();
+        }
+        if !loaded.is_empty() {
+            self.check_currents(&loaded, recheck);
+        }
+    }
+
+    /// Find the drivers of `nets` that carry more than their maximum current
+    /// now and did not when an instant last ended, and forget those that no
+    /// longer do. An overcurrent started with the last change of its net, or
+    /// with `recheck`, if that was later.
+    ///
+    /// Only the currents of drivers of leaves are worked out: see
+    /// [`Potentials::place`]. Drivers of other nets connect them as if
+    /// through no resistance, so their currents are not known.
+    fn check_currents(&mut self, nets: &[NetId], recheck: Option<Time>) {
+        let potentials = self.potentials.get_or_init(|| Potentials::of(self));
+        let mut changes = Vec::new();
+        for &net_id in nets {
+            let net = &self.nets[net_id.0 as usize];
+            // Looking at the drivers one by one only where some carry too
+            // much keeps a net with thousands of drivers cheap: doing so on
+            // every net that carries current made the game of life's board
+            // of 4096 cells, whose BUSY each cell drives, step 40% slower
+            // (`cargo bench -p microsim-life --bench board`).
+            if net.overs == 0 && (net.joined > 0 || !net.tied.any_over(net_id, potentials)) {
+                continue;
+            }
+            for (index, driver) in net.drivers.iter().enumerate() {
+                let amps = (net.joined == 0).then(|| driver.current(net_id, potentials)).flatten();
+                let over = amps.is_some_and(|amps| amps > driver.electrical.max_current);
+                if over != driver.over {
+                    changes.push((net_id, index, amps.unwrap_or(0.0)));
+                }
+            }
+        }
+        for (net_id, index, amps) in changes {
+            let net = &mut self.nets[net_id.0 as usize];
+            let driver = &mut net.drivers[index];
+            driver.over = !driver.over;
+            if !driver.over {
+                net.overs -= 1;
+                continue;
+            }
+            net.overs += 1;
+            self.overcurrents.push_back(Overcurrent {
+                net: net_id,
+                time: recheck.map_or(net.since, |recheck| recheck.max(net.since)),
+                by: driver.push_pull.unwrap_or("a driver"),
+                component: driver.component,
+                amps,
+            });
         }
     }
 
@@ -662,6 +801,13 @@ impl Nets {
     /// there is nothing to connect it to: see [`Nets::add_driver_on`].
     pub fn take_unpowered(&mut self) -> Option<Unpowered> {
         self.unpowered.pop_front()
+    }
+
+    /// A driver that an instant ended carrying more than its maximum
+    /// current, and none ended so since it last did, oldest first: see
+    /// [`Electrical::max_current`].
+    pub fn take_overcurrent(&mut self) -> Option<Overcurrent> {
+        self.overcurrents.pop_front()
     }
 
     /// A net that an instant ended contended, oldest first: see
@@ -821,7 +967,7 @@ mod tests {
             (c, Drive::PullUp),
             (d, Drive::HighZ),
         ] {
-            let driver = nets.add_driver(net, component, Resistances::PLACEHOLDER);
+            let driver = nets.add_driver(net, component, Electrical::PLACEHOLDER);
             nets.drive(driver, drive, Time::ZERO);
         }
         assert_eq!(nets.forcing(net), [a, b]);
@@ -833,10 +979,10 @@ mod tests {
         let net = nets.add("BUS");
         let other = nets.add("OTHER");
         assert_eq!(nets.driver_count(net), 0);
-        nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
-        let pulling = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let pulling = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(pulling, Drive::PullUp, Time::ZERO);
-        nets.add_driver(other, BENCH, Resistances::PLACEHOLDER);
+        nets.add_driver(other, BENCH, Electrical::PLACEHOLDER);
         assert_eq!(nets.driver_count(net), 2);
     }
 
@@ -844,8 +990,8 @@ mod tests {
     fn history_records_only_real_changes() {
         let mut nets = Nets::new();
         let net = nets.add("SDA");
-        let pull_up = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
-        let device = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let pull_up = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let device = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         assert_eq!(nets.find("SDA"), Some(net));
         assert_eq!(nets.find("SCL"), None);
 
@@ -873,8 +1019,8 @@ mod tests {
     fn changes_at_the_same_instant_collapse() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let a = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
-        let b = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let a = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let b = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(a, Drive::Low, Time::from_ns(5));
         // A glitch with zero width leaves no trace.
         nets.drive(a, Drive::High, Time::from_ns(8));
@@ -900,8 +1046,8 @@ mod tests {
             let mut nets = Nets::new();
             let net = nets.add("N");
             let drivers = [
-                nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
-                nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+                nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
+                nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
             ];
             nets.watch(net);
             nets.drive(drivers[0], Drive::Low, Time::ZERO);
@@ -924,8 +1070,8 @@ mod tests {
         let mut nets = Nets::new();
         let net = nets.add("N");
         let (a, b) = (
-            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
-            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
         );
         nets.drive(a, Drive::Low, Time::ZERO);
         nets.drive(b, Drive::High, Time::from_ns(5));
@@ -950,8 +1096,8 @@ mod tests {
         let mut nets = Nets::new();
         let net = nets.add("N");
         let (a, b) = (
-            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
-            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Electrical::PLACEHOLDER),
         );
         nets.drive(a, Drive::Low, Time::ZERO);
         nets.drive(a, Drive::HighZ, Time::from_ns(10));
@@ -965,7 +1111,7 @@ mod tests {
     fn changes_at_different_times_in_one_call_are_separate_batches() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive_together([
             (driver, Drive::High, Time::from_ns(1)),
             (driver, Drive::Low, Time::from_ns(2)),
@@ -978,8 +1124,8 @@ mod tests {
         let mut nets = Nets::new();
         let (quiet, watched) = (nets.add("A"), nets.add("B"));
         let (quiet_driver, watched_driver) = (
-            nets.add_driver(quiet, BENCH, Resistances::PLACEHOLDER),
-            nets.add_driver(watched, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(quiet, BENCH, Electrical::PLACEHOLDER),
+            nets.add_driver(watched, BENCH, Electrical::PLACEHOLDER),
         );
         nets.watch(watched);
         nets.drive(quiet_driver, Drive::High, Time::ZERO);
@@ -997,7 +1143,7 @@ mod tests {
     fn driving_a_net_in_its_past_is_an_error() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::from_ns(5));
         nets.drive(driver, Drive::Low, Time::from_ns(4));
     }

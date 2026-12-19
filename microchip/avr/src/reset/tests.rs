@@ -6,7 +6,7 @@ use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
-use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 /// Turns PB5 on and spins.
@@ -42,7 +42,7 @@ fn chip(config: Config) -> (Standalone, NetId, DriverId, Start) {
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb5);
     assert_eq!(history.len(), 3);
@@ -145,7 +145,7 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
     assert_eq!(mcu.nets().level(pc6), Level::Floating);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(since(&mcu, pb5, us(10)), []);
@@ -316,7 +316,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     let pc6 = mcu.pin("PC6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 62_500);
     press(&mut mcu, button, us(501), us(504));
@@ -466,7 +466,7 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));
     assert_eq!(mcu.run_to(Time::from_ms(14)), Ok(Stop::Deadline));

@@ -65,16 +65,17 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Dreq;
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 const IC_CON: u32 = 0x00;
 const IC_TAR: u32 = 0x04;

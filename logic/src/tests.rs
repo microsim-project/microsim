@@ -1,5 +1,5 @@
 use microsim_core::sim::net::{
-    Drive, DriverId, Level, NetId, Rails, Resistances, Threshold, Thresholds,
+    Drive, DriverId, Electrical, Level, NetId, Rails, Threshold, Thresholds,
 };
 use microsim_core::sim::{Builder, Sim, Stop, Time, first};
 use microsim_core::{ComponentFault, Fault, FindingKind};
@@ -13,14 +13,14 @@ const fn ns(ns: u64) -> Time {
 /// A net with a stimulus driver of the bench's on it.
 fn source(bench: &mut Builder, name: &str) -> (NetId, DriverId) {
     let net = bench.add_net(name);
-    (net, bench.add_driver(net, Resistances::PLACEHOLDER))
+    (net, bench.add_driver(net, Electrical::PLACEHOLDER))
 }
 
 /// An inverter from `input` to a new net `name`, with a delay.
 fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId {
     let output = chip.add_net(name);
     let (input, output_pin) =
-        (In::new(chip, input), Out::delayed(chip, output, delay, Resistances::PLACEHOLDER));
+        (In::new(chip, input), Out::delayed(chip, output, delay, Electrical::PLACEHOLDER));
     gate(chip, [input], output_pin, |[a]| !a);
     output
 }
@@ -66,7 +66,7 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
     let mut chip = sim.build(u1);
     let (input, output) = (
         In::new(&chip, a),
-        Out::delayed_by_edge(&mut chip, y, ns(15), ns(10), Resistances::PLACEHOLDER),
+        Out::delayed_by_edge(&mut chip, y, ns(15), ns(10), Electrical::PLACEHOLDER),
     );
     gate(&mut chip, [input], output, |[a]| !a);
     sim.schedule_drive(stimulus, Drive::Low, ns(50));
@@ -127,7 +127,7 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut chip = sim.build(u1);
     let (inputs, output) = (
         [In::new(&chip, a), In::new(&chip, b)],
-        Out::delayed(&mut chip, y, ns(10), Resistances::PLACEHOLDER),
+        Out::delayed(&mut chip, y, ns(10), Electrical::PLACEHOLDER),
     );
     gate(&mut chip, inputs, output, |[a, b]| a || b);
     sim.drive(drive_a, Drive::Low);
@@ -185,7 +185,7 @@ fn a_change_due_now_happens_whatever_runs_first() {
         let u1 = sim.add_component("U1", None);
         sim.set_rails(u1, rails);
         let y = sim.add_net("Y");
-        let mut out = Out::delayed(&mut sim.build(u1), y, ns(10), Resistances::PLACEHOLDER);
+        let mut out = Out::delayed(&mut sim.build(u1), y, ns(10), Electrical::PLACEHOLDER);
         sim.build_component("bench", None).on(rails).spawn(move |cx| async move {
             cx.until(ns(100)).await;
             out.set(true); // due at 110
@@ -218,7 +218,7 @@ fn flip_flop(sim: &mut Sim, rails: Rails) -> ([DriverId; 3], NetId) {
     let mut chip = sim.build(u1);
     let d = In::new(&chip, d).named("a flip-flop's D");
     let (clk, rst_n) = (In::new(&chip, clk), In::new(&chip, rst_n));
-    let mut q_pin = Out::delayed(&mut chip, q, ns(15), Resistances::PLACEHOLDER);
+    let mut q_pin = Out::delayed(&mut chip, q, ns(15), Electrical::PLACEHOLDER);
     chip.spawn(move |_| async move {
         loop {
             match first([clk.rising(), rst_n.falling()]).await {
@@ -335,7 +335,7 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let mut driver = sim.build(u2);
     let (input, output) = (
         In::new(&driver, unconnected),
-        Out::delayed(&mut driver, d, ns(5), Resistances::PLACEHOLDER),
+        Out::delayed(&mut driver, d, ns(5), Electrical::PLACEHOLDER),
     );
     gate(&mut driver, [input], output, |[a]| a);
     sim.drive(rst_n, Drive::High);

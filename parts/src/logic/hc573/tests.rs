@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' SNx4HC573A datasheet, SCLS147 rev G.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
@@ -44,9 +44,9 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8, rails: Rails) -> (Controls, Pins)
     sim.set_rails(bench, rails);
     let controls = Controls {
         bench,
-        oe: sim.build(bench).add_driver(pins.oe, Resistances::PLACEHOLDER),
-        le: sim.build(bench).add_driver(pins.le, Resistances::PLACEHOLDER),
-        d: pins.d.map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER)),
+        oe: sim.build(bench).add_driver(pins.oe, Electrical::PLACEHOLDER),
+        le: sim.build(bench).add_driver(pins.le, Electrical::PLACEHOLDER),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER)),
     };
     sim.drive(controls.oe, Drive::Low);
     sim.drive(controls.le, Drive::Low);
@@ -283,7 +283,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let rails = sim.add_rails("VCC", "GND");
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0, rails);
         sim.drive(controls.oe, oe);
-        let other = sim.build(controls.bench).add_driver(pins.q[4], Resistances::PLACEHOLDER);
+        let other = sim.build(controls.bench).add_driver(pins.q[4], Electrical::PLACEHOLDER);
         sim.schedule_drive(other, Drive::Low, Time::from_us(1));
         let found = Fault::Component {
             component: u1(),

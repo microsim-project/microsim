@@ -2,7 +2,7 @@
 //! has no section numbers.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
@@ -45,9 +45,9 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8, rails: Rails) -> (Controls, Pins)
     sim.set_rails(bench, rails);
     let controls = Controls {
         bench,
-        clr: sim.build(bench).add_driver(pins.clr, Resistances::PLACEHOLDER),
-        clk: sim.build(bench).add_driver(pins.clk, Resistances::PLACEHOLDER),
-        d: pins.d.map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER)),
+        clr: sim.build(bench).add_driver(pins.clr, Electrical::PLACEHOLDER),
+        clk: sim.build(bench).add_driver(pins.clk, Electrical::PLACEHOLDER),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER)),
     };
     sim.drive(controls.clr, Drive::High);
     sim.drive(controls.clk, Drive::Low);

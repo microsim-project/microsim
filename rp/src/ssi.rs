@@ -791,7 +791,7 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
-    use microsim_core::sim::net::{Drive, Level, Resistances};
+    use microsim_core::sim::net::{Drive, Electrical, Level};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use crate::tests::{chip_with_flash, in_u1, release};
@@ -1431,7 +1431,7 @@ mod tests {
                 .sim
                 .build_component("bench", None)
                 .on(chip.rails)
-                .add_driver(sd1, Resistances::PLACEHOLDER);
+                .add_driver(sd1, Electrical::PLACEHOLDER);
             chip.sim.drive(driver, Drive::Low);
             chip.write(RX_SAMPLE_DLY, Size::Word, delay).unwrap();
             set_up(&mut chip, BYTES, 6);

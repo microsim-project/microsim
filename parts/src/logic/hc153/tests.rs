@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC153 datasheet, SCLS112 rev E.
 
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
@@ -58,7 +58,7 @@ fn a_and_b_select_for_both_sections() {
         let mut net = |name: &str| {
             let net = sim.add_net(name);
             let mut supply = sim.build(supply);
-            let driver = supply.add_driver(net, Resistances::PLACEHOLDER);
+            let driver = supply.add_driver(net, Electrical::PLACEHOLDER);
             supply.drive(driver, Low);
             net
         };

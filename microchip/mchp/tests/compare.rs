@@ -13,7 +13,7 @@ use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone, StartUp};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
 use microsim_mchp::{Model, Space};
 
@@ -177,7 +177,7 @@ impl Pair {
                 if stimulus.value & 1 << bit != 0 && !driven {
                     let net = self.ours.pin(&format!("P{}{bit}", stimulus.port)).unwrap();
                     let driver =
-                        self.ours.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+                        self.ours.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
                     self.ours.drive(driver, Drive::Low);
                     self.drivers.push((stimulus.port, bit, driver));
                 }

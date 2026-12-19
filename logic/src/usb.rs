@@ -72,16 +72,16 @@
 
 use std::iter;
 
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
 
 use crate::{In, Out};
 use packet::{Packet, PacketError, Symbol};
 
-/// The resistances through which a transceiver drives D+ and D-.
+/// The electrical characteristics of a transceiver's drivers on D+ and D-.
 // TODO: the values from USB 2.0 section 7.1.1.1.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod packet;
 pub mod transaction;
@@ -285,10 +285,10 @@ impl Transceiver {
             resume: None,
             dp: In::new(sim, pins.dp).named(by),
             dm: In::new(sim, pins.dm).named(by),
-            dp_out: Out::new(sim, pins.dp, RESISTANCES).push_pull(sim, by),
-            dm_out: Out::new(sim, pins.dm, RESISTANCES).push_pull(sim, by),
-            dp_resume: Out::new(sim, pins.dp, RESISTANCES),
-            dm_resume: Out::new(sim, pins.dm, RESISTANCES),
+            dp_out: Out::new(sim, pins.dp, ELECTRICAL).push_pull(sim, by),
+            dm_out: Out::new(sim, pins.dm, ELECTRICAL).push_pull(sim, by),
+            dp_resume: Out::new(sim, pins.dp, ELECTRICAL),
+            dm_resume: Out::new(sim, pins.dm, ELECTRICAL),
         }
     }
 

@@ -16,7 +16,7 @@ use std::pin::pin;
 use std::task::Waker;
 
 use futures_util::future::{Either, select};
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
@@ -412,7 +412,7 @@ async fn echo(cx: Cx<Echo>) {
 fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let peripherals = Box::new(|b: &mut Builder| {
         let (input, output) = (b.add_net("IN"), b.add_net("OUT"));
-        let output = b.add_driver(output, Resistances::PLACEHOLDER);
+        let output = b.add_driver(output, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let echo = peripherals.push("ECHO", Async::new(Echo { input, output }, echo));
         let mut map = AddressMap::new();
@@ -427,7 +427,7 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
     let bench = chip.sim.add_component("bench", None);
     chip.sim.set_rails(bench, chip.rails);
-    let probe = chip.nets_mut().add_driver(input, bench, Resistances::PLACEHOLDER);
+    let probe = chip.nets_mut().add_driver(input, bench, Electrical::PLACEHOLDER);
     chip.schedule_drive(probe, Drive::High, Time::from_us(10));
     run_out(&mut chip);
     let high = (Time::from_us(15), Level::High);

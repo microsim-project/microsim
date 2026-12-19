@@ -31,15 +31,15 @@
 //! model has that at 5 V.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// terminal diagram.
@@ -146,14 +146,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = OUTPUTS.into_iter();
     let decoded = pins.outputs.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.clock_to_output, RESISTANCES).push_pull(sim, name)
+        Out::delayed(sim, net, timing.clock_to_output, ELECTRICAL).push_pull(sim, name)
     });
     let mut chip = Cd4017 {
         clock: In::new(sim, pins.clock).named("CD4017B CLOCK"),
         inhibit: In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT"),
         reset: In::new(sim, pins.reset).named("CD4017B RESET"),
         decoded,
-        carry: Out::delayed(sim, pins.carry_out, timing.clock_to_carry, RESISTANCES)
+        carry: Out::delayed(sim, pins.carry_out, timing.clock_to_carry, ELECTRICAL)
             .push_pull(sim, "CD4017B CARRY OUT"),
         timing,
         count: None,

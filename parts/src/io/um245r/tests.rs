@@ -2,7 +2,7 @@
 //! datasheet, FT_000202 version 1.05, by section.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_logic::testing::contenders;
@@ -83,7 +83,7 @@ impl Bench {
         let bench = sim.add_component("bench", None);
         sim.set_rails(bench, rails);
         let mut driver = |net, drive| {
-            let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
             driver
         };

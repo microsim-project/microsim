@@ -50,7 +50,7 @@ use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
 use microsim_core::peripheral::task::Async;
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
@@ -85,10 +85,11 @@ use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Outputs, Shared};
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");

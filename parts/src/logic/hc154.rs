@@ -11,16 +11,16 @@
 //! knows while an input it depends on is not a plain 0 or 1: an address or
 //! enable input, unless the other enable is high.
 
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// pinout.
@@ -70,7 +70,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = Y.into_iter();
     let outputs = pins.y.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.address_to_y, RESISTANCES).push_pull(sim, name)
+        Out::delayed(sim, net, timing.address_to_y, ELECTRICAL).push_pull(sim, name)
     });
     decoder(sim, address, enables, outputs, move |input, _, _| match input {
         Input::Select(_) => timing.address_to_y,

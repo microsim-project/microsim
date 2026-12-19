@@ -1,7 +1,7 @@
 //! The USB controller at its registers, from Atmel-7766J chapters 21 and 22.
 
 use microsim_core::FindingKind;
-use microsim_core::sim::net::{Drive, DriverId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Clock, Sim};
 
 use super::*;
@@ -22,7 +22,7 @@ fn bench() -> Bench {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let pad = sim.nets_mut().add("VBUS");
-    let vbus = sim.nets_mut().add_driver(pad, bench, Resistances::PLACEHOLDER);
+    let vbus = sim.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER);
     let layout = Layout::as_on_the_atmega328p();
     let dpram = Dpram::as_on_the_atmega32u4();
     let usb = Usb::placed(layout, Vectors::as_on_the_atmega32u4(), dpram, Some(pad));

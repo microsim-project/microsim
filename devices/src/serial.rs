@@ -7,12 +7,12 @@
 use std::collections::VecDeque;
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// One received frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl SerialPort {
     /// The line it drives is high, the idle level, from now on.
     pub fn new(sim: &mut Builder, tx: NetId, rx: NetId, baud: u64) -> SerialPort {
         assert!(baud > 0, "baud rate out of range");
-        let tx = sim.add_driver(tx, RESISTANCES);
+        let tx = sim.add_driver(tx, ELECTRICAL);
         sim.drive(tx, Drive::High);
         let received = sim.state(VecDeque::new());
         let arrived = sim.signal();
@@ -174,7 +174,7 @@ mod tests {
         sim.set_rails(u1, rails);
         let _port = SerialPort::new(&mut sim.build(u1), tx, line, 9600);
         let sender =
-            sim.build_component("bench", None).on(rails).add_driver(line, Resistances::PLACEHOLDER);
+            sim.build_component("bench", None).on(rails).add_driver(line, Electrical::PLACEHOLDER);
         sim.drive(sender, Drive::High);
         sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));
         sim.schedule_drive(sender, Drive::HighZ, Time::from_us(1300));

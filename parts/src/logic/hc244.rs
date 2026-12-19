@@ -15,15 +15,15 @@
 //! up. While an enabled output's A is not a plain 0 or 1, as with a
 //! [`gate`](microsim_logic::gate), the output is driven to a level nobody knows.
 
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, buffer};
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of one bank's pins, by the names of the datasheet's section 4
 /// without the bank's number.
@@ -74,7 +74,7 @@ pub fn add(sim: &mut Builder, banks: [Bank; 2], timing: Timing) {
     for (bank, names) in banks.into_iter().zip(Y) {
         let oe = In::new(sim, bank.oe);
         for ((a, y), name) in bank.a.into_iter().zip(bank.y).zip(names) {
-            let output = Out::delayed(sim, y, timing.propagation, RESISTANCES).push_pull(sim, name);
+            let output = Out::delayed(sim, y, timing.propagation, ELECTRICAL).push_pull(sim, name);
             let enabled = |[oe]: [Level; 1]| oe.bit().map(|high| !high);
             buffer(sim, In::new(sim, a), [oe], enabled, output, delays);
         }

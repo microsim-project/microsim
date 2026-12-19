@@ -22,15 +22,15 @@
 //!   as if it had been met.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Level, NetId, Resistances};
+use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets one flip-flop's pins are on.
 #[derive(Clone, Copy, Debug)]
@@ -146,9 +146,9 @@ pub(crate) fn add(
     let clk = In::new(sim, pins.clk).named(names.clk);
     let clr = In::new(sim, pins.clr).named(names.clr);
     let pre = pins.pre.map(|net| In::new(sim, net).named(names.pre));
-    let mut q = Out::delayed(sim, pins.q, Time::ZERO, RESISTANCES).push_pull(sim, names.q);
+    let mut q = Out::delayed(sim, pins.q, Time::ZERO, ELECTRICAL).push_pull(sim, names.q);
     let mut q_bar =
-        Out::delayed(sim, pins.q_bar, Time::ZERO, RESISTANCES).push_pull(sim, names.q_bar);
+        Out::delayed(sim, pins.q_bar, Time::ZERO, ELECTRICAL).push_pull(sim, names.q_bar);
 
     sim.spawn(move |cx| async move {
         // Without PRE, the flip-flop is as one whose PRE is high.

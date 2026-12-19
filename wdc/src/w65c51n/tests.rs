@@ -10,7 +10,7 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -66,7 +66,7 @@ fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
     let net = mcu.pin("ACIA.RxD").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     let start = mcu.time_of_cycle(cycle).as_ps();
     let at = |bit: usize| {
         microsim_core::sim::Time::from_ps(start + bit as u64 * 1_000_000_000_000 / baud)
@@ -364,7 +364,7 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
     let net = mcu.pin("ACIA.CTSB").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     assert!(matches!(
         run_to(&mut mcu, 100),
@@ -603,7 +603,7 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
     let net = mcu.pin("ACIA.DCDB").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(100));
     mcu.schedule_drive(driver, Drive::HighZ, mcu.time_of_cycle(200));
     run_to(&mut mcu, 2_000).unwrap();

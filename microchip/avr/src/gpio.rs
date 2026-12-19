@@ -25,12 +25,12 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Resistances, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// How a peripheral takes over a pin of the port.
 #[derive(Clone, Copy)]
@@ -147,7 +147,7 @@ impl Pins {
         thresholds: &[(f64, Thresholds)],
     ) -> Pins {
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
-        let drivers = nets.map(|net| sim.add_driver(net, RESISTANCES));
+        let drivers = nets.map(|net| sim.add_driver(net, ELECTRICAL));
         let now = sim.now();
         let inputs = std::array::from_fn(|bit| {
             let net = nets[bit];
@@ -413,7 +413,7 @@ mod tests {
         sim.set_rails(bench, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let value = sim.nets_mut().add("OC0A");
-        let timer = sim.build(bench).add_driver(value, Resistances::PLACEHOLDER);
+        let timer = sim.build(bench).add_driver(value, Electrical::PLACEHOLDER);
         let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS);
         pins.take_over(6, Takeover::PortValue(value));
         let pd6 = pins.drivers[6];

@@ -1,6 +1,6 @@
 //! A resistor follows Ohm's law, which no datasheet of its own gives.
 
-use microsim_core::sim::net::{Drive, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault};
 
@@ -23,7 +23,7 @@ fn resistor(sim: &mut Sim, rails: Rails, ends: [NetId; 2], ohms: f64) {
 /// Drive `net` low through `ohms`, from a part of its own on `rails`.
 fn low_through(sim: &mut Sim, rails: Rails, net: NetId, ohms: f64) {
     let mut part = sim.build_component("U1", None).on(rails);
-    let driver = part.add_driver(net, Resistances { low: ohms, ..Resistances::PLACEHOLDER });
+    let driver = part.add_driver(net, Electrical { low: ohms, ..Electrical::PLACEHOLDER });
     part.drive(driver, Drive::Low);
 }
 
@@ -50,7 +50,7 @@ fn a_resistor_to_gnd_pulls_its_other_end_down_through_its_resistance() {
     resistor(&mut sim, rails, [net, rails.gnd], 10_000.0);
     assert_eq!(sim.voltage(net, rails.gnd), Some(0.0));
     let mut part = sim.build_component("U1", None).on(rails);
-    let driver = part.add_driver(net, Resistances { high: 40_000.0, ..Resistances::PLACEHOLDER });
+    let driver = part.add_driver(net, Electrical { high: 40_000.0, ..Electrical::PLACEHOLDER });
     part.drive(driver, Drive::High);
     assert!(near(sim.voltage(net, rails.gnd), 5.0 * 10_000.0 / 50_000.0));
 }

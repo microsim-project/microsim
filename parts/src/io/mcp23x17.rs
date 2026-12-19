@@ -4,16 +4,16 @@
 //! section 3.0). [`Expander`] is the chip without its bus. The modules of
 //! the parts put it on one and document what it does.
 
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of the pins the parts share, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -330,8 +330,8 @@ impl Expander {
             }),
         };
         let outputs = Outputs {
-            gp: pins.gp.map(|net| Out::delayed(sim, net, timing.output_valid, RESISTANCES)),
-            int: pins.int.map(|net| Out::delayed(sim, net, timing.interrupt, RESISTANCES)),
+            gp: pins.gp.map(|net| Out::delayed(sim, net, timing.output_valid, ELECTRICAL)),
+            int: pins.int.map(|net| Out::delayed(sim, net, timing.interrupt, ELECTRICAL)),
         };
         let output_only = if variant.pin_7_output_only { PIN_7 } else { 0 };
         let registers = sim.state(Registers { output_only, ..POWER_ON });

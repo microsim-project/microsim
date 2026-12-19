@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' SNx4HC540 datasheet, SCLS007 rev F.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
@@ -110,10 +110,10 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let bench = sim.add_component("bench", None);
         sim.set_rails(bench, rails);
         for (net, drive) in [(oe1, oe[0]), (oe2, oe[1]), (a_net, a)] {
-            let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
         }
-        let other = sim.build(bench).add_driver(y, Resistances::PLACEHOLDER);
+        let other = sim.build(bench).add_driver(y, Electrical::PLACEHOLDER);
         sim.schedule_drive(other, bus, Time::from_us(1));
         let found = Fault::Component {
             component: u1(),
@@ -136,10 +136,10 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     for (net, drive) in [(oe1, HighZ), (oe2, High), (a_net, Low)] {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     }
-    let other = sim.build(bench).add_driver(y, Resistances::PLACEHOLDER);
+    let other = sim.build(bench).add_driver(y, Electrical::PLACEHOLDER);
     sim.schedule_drive(other, Low, Time::from_us(1));
     assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
 }

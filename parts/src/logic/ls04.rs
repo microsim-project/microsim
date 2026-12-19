@@ -11,15 +11,15 @@
 //! to read high, but the datasheet gives them no level. Note 3 on page 6 asks
 //! for "all unused inputs" to be held at VCC or GND.
 
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::package::Package;
 use microsim_logic::{In, OneInput, Out, gate};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delays, from the datasheet's switching characteristics
 /// at VCC = 5 V and 25 °C, the only conditions it gives them for.
@@ -46,7 +46,7 @@ const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
     for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
-        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, RESISTANCES)
+        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, ELECTRICAL)
             .push_pull(sim, name);
         gate(sim, inputs, output, |[a]| !a);
     }

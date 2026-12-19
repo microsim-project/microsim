@@ -38,19 +38,20 @@ use microsim_core::chip::{
 };
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, InputId, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// A megaAVR chip: a device in a [`Sim`](microsim_core::sim::Sim).
 pub type Mcu = Machine<Cpu>;
@@ -1054,7 +1055,7 @@ impl Core for Cpu {
             let input = reset_net.map(|(_, input)| input);
             peripherals.push("RESET", reset::logic(input, delay, power_on, hwb));
         }
-        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, RESISTANCES));
+        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, ELECTRICAL));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }

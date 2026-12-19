@@ -1,7 +1,7 @@
 //! A controller for tests: a bench that stands in for a microcontroller on
 //! the bus.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 
 /// The controller's timing, within the limits of the DS18B20 data sheet.
@@ -56,11 +56,11 @@ pub struct Controller {
 impl Controller {
     /// Put a pull-up on DQ, and a controller that leaves it high.
     pub fn on(sim: &mut Builder, dq: NetId) -> Controller {
-        let pull_up = sim.add_driver(dq, Resistances::PLACEHOLDER);
+        let pull_up = sim.add_driver(dq, Electrical::PLACEHOLDER);
         sim.drive(pull_up, Drive::PullUp);
         Controller {
             cx: sim.cx(),
-            driver: sim.add_driver(dq, Resistances::PLACEHOLDER),
+            driver: sim.add_driver(dq, Electrical::PLACEHOLDER),
             dq,
             slots: SLOTS,
         }

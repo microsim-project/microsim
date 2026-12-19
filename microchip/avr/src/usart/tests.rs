@@ -11,7 +11,7 @@ use crate::testing::{in_atmega328p, in_peripheral, label, load_elf, part_on};
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind};
 
 const BIT_CYCLES: u64 = 32;
@@ -61,7 +61,7 @@ fn attach_sender(mcu: &mut Standalone) -> DriverId {
     let rxd = mcu.pin("PD0").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(rxd, bench, Resistances::PLACEHOLDER);
+    let sender = mcu.nets_mut().add_driver(rxd, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     sender
 }

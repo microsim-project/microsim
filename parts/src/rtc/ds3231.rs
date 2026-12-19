@@ -92,16 +92,16 @@
 //!   sheet does not give.
 
 use microsim_core::ComponentFault;
-use microsim_core::sim::net::{Drive, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
 use microsim_logic::i2c::{self, Labels, Requirements, Target};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by their names in Pin Description.
 #[derive(Clone, Copy, Debug)]
@@ -528,16 +528,16 @@ pub fn add(
         i2c::Pins { scl: pins.scl, sda: pins.sda },
         timing.bus,
         &LABELS,
-        RESISTANCES,
+        ELECTRICAL,
     );
     sim.spawn(move |cx| async move { registers::serve(cx, &mut bus, &mut chip).await });
-    let int_sqw = Out::new(sim, pins.int_sqw, RESISTANCES);
+    let int_sqw = Out::new(sim, pins.int_sqw, ELECTRICAL);
     let clock_registers = registers.clone();
     sim.spawn(move |cx| clock(cx, clock_registers, wake, int_sqw));
-    let out_32khz = Out::new(sim, pins.out_32khz, RESISTANCES);
+    let out_32khz = Out::new(sim, pins.out_32khz, ELECTRICAL);
     let khz_registers = registers.clone();
     sim.spawn(move |cx| oscillator(cx, khz_registers, wake, out_32khz));
-    let rst = (In::new(sim, pins.rst).named("RST"), Out::new(sim, pins.rst, RESISTANCES));
+    let rst = (In::new(sim, pins.rst).named("RST"), Out::new(sim, pins.rst, ELECTRICAL));
     sim.spawn(move |cx| reset(cx, rst.0, rst.1, timing));
     Rtc { registers }
 }

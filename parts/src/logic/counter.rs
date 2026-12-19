@@ -26,15 +26,15 @@
 //!   their delays.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of the counter's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -168,7 +168,7 @@ pub(crate) fn add(
     let mut q = Vec::with_capacity(4);
     for (index, [name, .., q_name]) in names.data.into_iter().enumerate() {
         data[index] = In::new(sim, pins.data[index]).named(name);
-        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, RESISTANCES).push_pull(sim, q_name));
+        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, ELECTRICAL).push_pull(sim, q_name));
     }
     let enables = [(pins.enp, names.enables[0][0]), (pins.ent, names.enables[1][0])]
         .map(|(net, name)| In::new(sim, net).named(name));
@@ -179,7 +179,7 @@ pub(crate) fn add(
         enables,
         data,
         q,
-        rco: Out::delayed(sim, pins.rco, Time::ZERO, RESISTANCES).push_pull(sim, names.rco),
+        rco: Out::delayed(sim, pins.rco, Time::ZERO, ELECTRICAL).push_pull(sim, names.rco),
         names,
         timing,
         required,

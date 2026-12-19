@@ -47,15 +47,15 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Time};
 
 use crate::bus::Refused;
 use crate::spi;
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
 /// (table 20): "SCLK, SSn, SD0, SD1, SD2, SD3". The names are those of
@@ -216,7 +216,7 @@ impl Pad {
     /// A pad on `net` with `control` as its control register, as after
     /// reset, pulling its pin as that says.
     pub fn new(sim: &mut sim::Builder, net: NetId, control: u8, signal: Signal) -> Pad {
-        let driver = sim.add_driver(net, RESISTANCES);
+        let driver = sim.add_driver(net, ELECTRICAL);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
         let pad = Pad { net, driver, control, io, out, oe, pio, pwm, spi, i2c, signal };

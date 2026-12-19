@@ -64,15 +64,15 @@
 //! the model carries on as if it had been met.
 
 use microsim_core::ComponentFault;
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_logic::In;
 
 use microsim_logic::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;
@@ -262,7 +262,7 @@ pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u
             deselect: required.deselect,
         },
     };
-    let mut target = Target::new(sim, bus, spi_timing, &LABELS, RESISTANCES).with_four_lines(
+    let mut target = Target::new(sim, bus, spi_timing, &LABELS, ELECTRICAL).with_four_lines(
         sim,
         pins.wp,
         pins.hold,

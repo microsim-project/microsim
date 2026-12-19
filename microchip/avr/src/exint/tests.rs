@@ -8,7 +8,7 @@ use crate::mega::{Standalone, Stop};
 use crate::testing::{label, load_elf, part_on, step_to};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
-use microsim_core::sim::net::{Drive, DriverId, Nets, Rails, Resistances, Threshold, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Nets, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -19,7 +19,7 @@ use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 /// A driver of `bench` on a pin, low from the start.
 fn driver(mcu: &mut Standalone, bench: ComponentId, pin: &str) -> DriverId {
     let net = mcu.pin(pin).unwrap();
-    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     driver
 }
@@ -518,7 +518,7 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pd2, bench, Resistances::PLACEHOLDER);
+    let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =

@@ -25,16 +25,16 @@
 //! three, with an inverter of its own. When several inputs change at once,
 //! an output follows after the longest of their delays.
 
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -94,7 +94,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = Y.into_iter();
     let outputs = pins.y.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, Time::ZERO, RESISTANCES).push_pull(sim, name)
+        Out::delayed(sim, net, Time::ZERO, ELECTRICAL).push_pull(sim, name)
     });
     decoder(sim, select, enables, outputs, move |input, output, drive| {
         let delays = match input {

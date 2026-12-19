@@ -18,7 +18,7 @@ use super::*;
 use crate::spi;
 use crate::stm32c031::{Config, StartUp, device};
 use crate::testing::in_u1;
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 
 const DMA: u32 = 0x4002_0000;
 const DMAMUX: u32 = 0x4002_0800;
@@ -78,7 +78,7 @@ fn bench() -> Bench {
     mcu.sim.set_rails(bench, mcu.rails);
     let mut bench = mcu.sim.build(bench);
     let mosi = In::new(&bench, mosi);
-    let output = Out::delayed(&mut bench, miso, Time::ZERO, Resistances::PLACEHOLDER);
+    let output = Out::delayed(&mut bench, miso, Time::ZERO, Electrical::PLACEHOLDER);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
     buffer(&mut bench, mosi, [], |_| Some(true), output, timing);
     Bench { mcu }

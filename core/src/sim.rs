@@ -70,7 +70,9 @@ pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Time};
 
-use self::net::{Contention, Drive, DriverId, InputId, NetId, Nets, Rails, SourceId, Unpowered};
+use self::net::{
+    Contention, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId, Unpowered,
+};
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
@@ -231,7 +233,8 @@ impl Sim {
 
     /// The fault to stop with, if an instant ended with a net shorted, or a
     /// task asked for a fault or reported a finding that is not allowed.
-    /// Contentions that instants ended with are recorded as findings first.
+    /// Contentions and overcurrents that instants ended with are recorded as
+    /// findings first.
     fn check(&mut self) -> Result<(), Fault> {
         if let Some(Unpowered { net, time, component }) = self.nets.take_unpowered() {
             let net = self.nets.name(net).to_owned();
@@ -239,6 +242,10 @@ impl Sim {
         }
         while let Some(Contention { net, time, by, component }) = self.nets.take_contention() {
             self.record(Finding::contention(net, time, by).of(component));
+        }
+        while let Some(Overcurrent { net, time, by, component, .. }) = self.nets.take_overcurrent()
+        {
+            self.record(Finding::overcurrent(net, time, by).of(component));
         }
         if let Some((net, time)) = self.nets.take_short() {
             let components =

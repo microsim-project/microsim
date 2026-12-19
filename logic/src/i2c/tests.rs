@@ -5,7 +5,7 @@ use microsim_core::{ComponentId, FindingKind};
 
 use super::testing::{Controller, QUARTER};
 use super::{Condition, Interrupted, Labels, Pins, Target, Timing};
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 
 const LABELS: Labels = Labels {
     scl: "target SCL",
@@ -29,7 +29,7 @@ fn bus(sim: &mut Sim) -> (Controller, Target, ComponentId) {
     sim.set_rails(u1, rails);
     sim.set_rails(bench, rails);
     let target =
-        Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS, Resistances::PLACEHOLDER);
+        Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS, Electrical::PLACEHOLDER);
     (Controller::on(&mut sim.build(bench), pins), target, bench)
 }
 

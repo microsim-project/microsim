@@ -20,7 +20,7 @@ use microsim_core::chip::Standalone;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
-use microsim_core::sim::net::Resistances;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Builder, Time, first};
 use script::{Config, Op, Pins, Script};
@@ -106,7 +106,7 @@ fn main() {
     ];
     let peripherals = Box::new(|b: &mut Builder| {
         let net = b.add_net("OUT");
-        let out = b.add_driver(net, Resistances::PLACEHOLDER);
+        let out = b.add_driver(net, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let timer = Timer { out, enabled: false, load: 0, count: 0 };
         let timer = peripherals.push("TIMER", Async::new(timer, run));

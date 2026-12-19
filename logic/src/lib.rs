@@ -6,7 +6,7 @@
 //! does. A D flip-flop with an asynchronous reset:
 //!
 //! ```
-//! # use microsim_core::sim::net::Resistances;
+//! # use microsim_core::sim::net::Electrical;
 //! # use microsim_core::sim::{Sim, Time, first};
 //! # use microsim_logic::{In, Out};
 //! # let mut sim = Sim::new();
@@ -14,7 +14,7 @@
 //! let u1 = sim.add_component("U1", None);
 //! let mut u1 = sim.build(u1);
 //! let (d, clk, rst_n) = (In::new(&u1, d), In::new(&u1, clk), In::new(&u1, rst_n));
-//! let mut q = Out::delayed(&mut u1, q, Time::from_ns(15), Resistances::PLACEHOLDER);
+//! let mut q = Out::delayed(&mut u1, q, Time::from_ns(15), Electrical::PLACEHOLDER);
 //! u1.spawn(move |_| async move {
 //!     loop {
 //!         match first([clk.rising(), rst_n.falling()]).await {

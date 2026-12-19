@@ -24,16 +24,16 @@
 //! the longer of tPLH and tPHL (section 6), so rising and falling outputs
 //! take the same time.
 
-use microsim_core::sim::net::{NetId, Resistances};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of one section's pins, by the names of the datasheet's section
 /// 4 without the section's number.
@@ -100,7 +100,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (section, name) in pins.sections.into_iter().zip(Y) {
         let g = In::new(sim, section.g);
         let c = section.c.map(|net| In::new(sim, net));
-        let mut output = Out::delayed(sim, section.y, Time::ZERO, RESISTANCES).push_pull(sim, name);
+        let mut output = Out::delayed(sim, section.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
         sim.spawn(move |cx| async move {
             loop {
                 let shown = drive(select(g.bit(), b.bit(), a.bit(), c.map(In::bit)));

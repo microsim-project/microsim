@@ -5,7 +5,7 @@
 //! 24XX01, DS20001709P for the 24XX02, DS20001708R for the 24XX04,
 //! DS20001710Q for the 24XX08 and DS20001703R for the 24XX16.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{ComponentFault, ComponentId};
 
@@ -39,7 +39,7 @@ fn bench(sim: &mut Sim, size: Size, rails: Rails) -> (ComponentId, Controller, E
     sim.set_rails(bench, rails);
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
-    let wp = sim.build(bench).add_driver(pins.wp, Resistances::PLACEHOLDER);
+    let wp = sim.build(bench).add_driver(pins.wp, Electrical::PLACEHOLDER);
     sim.drive(wp, Drive::Low);
     (bench, controller, eeprom, wp)
 }

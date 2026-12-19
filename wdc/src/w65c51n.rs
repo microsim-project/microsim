@@ -28,12 +28,12 @@ use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The registers at RS1 and RS0. Table 1.
 const REGISTERS: [&str; 4] = ["DATA", "STATUS", "COMMAND", "CONTROL"];
@@ -163,10 +163,10 @@ pub fn new(
         return Err(format!("{name} has no clock, the crystal on its XTLI"));
     };
     let drivers = Drivers {
-        txd: nets.add_driver(pins.txd, component, RESISTANCES),
-        rtsb: nets.add_driver(pins.rtsb, component, RESISTANCES),
-        dtrb: nets.add_driver(pins.dtrb, component, RESISTANCES),
-        irqb: nets.add_driver(pins.irqb, component, RESISTANCES),
+        txd: nets.add_driver(pins.txd, component, ELECTRICAL),
+        rtsb: nets.add_driver(pins.rtsb, component, ELECTRICAL),
+        dtrb: nets.add_driver(pins.dtrb, component, ELECTRICAL),
+        irqb: nets.add_driver(pins.irqb, component, ELECTRICAL),
     };
     let acia = Acia {
         base,

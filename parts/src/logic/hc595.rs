@@ -29,16 +29,16 @@
 //! SER that floats is a finding.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on. Pin names as in the datasheet's table
 /// 5-1. SRCLR and OE are active low.
@@ -150,7 +150,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = Q.into_iter();
     let q = pins.q.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.rclk_to_q, RESISTANCES).push_pull(sim, name)
+        Out::delayed(sim, net, timing.rclk_to_q, ELECTRICAL).push_pull(sim, name)
     });
     let mut chip = Hc595 {
         ser: In::new(sim, pins.ser).named("SER"),
@@ -159,7 +159,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         rclk: In::new(sim, pins.rclk).named("RCLK"),
         oe: In::new(sim, pins.oe).named("OE"),
         q,
-        qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial, RESISTANCES)
+        qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial, ELECTRICAL)
             .push_pull(sim, "QH′"),
         timing,
         shift: Bits::UNKNOWN,

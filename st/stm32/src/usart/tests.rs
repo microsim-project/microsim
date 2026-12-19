@@ -10,7 +10,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -70,10 +70,10 @@ fn bench() -> Bench {
     let pa3 = mcu.pin("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Resistances::PLACEHOLDER);
+    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     let pa10 = mcu.pin("PA10").unwrap();
-    let other = mcu.nets_mut().add_driver(pa10, bench, Resistances::PLACEHOLDER);
+    let other = mcu.nets_mut().add_driver(pa10, bench, Electrical::PLACEHOLDER);
     mcu.drive(other, Drive::High);
     Bench { mcu, tx, sender, usart: USART2 }
 }

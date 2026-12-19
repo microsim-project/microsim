@@ -51,7 +51,7 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -59,14 +59,15 @@ use crate::description::{ModelledRegister, PadDescription, PeripheralDescription
 use crate::remap::{self, Remap, When};
 use crate::shared::Shared;
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
-/// The resistances through which the model drives nets inside the chip.
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
-const INTERNAL: Resistances = Resistances::PLACEHOLDER;
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 const ODR: u32 = 0x00;
 const IDR: u32 = 0x01;
@@ -182,7 +183,7 @@ pub fn new(
         let net = sim.add_net(&pad.name);
         pins.insert(pad.name.clone(), net);
         regs.nets[pad.bit as usize] = Some(net);
-        drivers[pad.bit as usize] = Some(sim.add_driver(net, RESISTANCES));
+        drivers[pad.bit as usize] = Some(sim.add_driver(net, ELECTRICAL));
         if pad.open_drain {
             regs.open_drain |= bit;
         }

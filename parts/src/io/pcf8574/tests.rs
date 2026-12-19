@@ -1,6 +1,6 @@
 //! Tests cite NXP's PCF8574/PCF8574A data sheet, PCF8574_PCF8574A rev 5.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -57,13 +57,13 @@ fn bench_of(sim: &mut Sim, variant: Variant, rails: Rails) -> Bench {
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     controller.quarter = QUARTER;
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
     driver(pins.int, Drive::PullUp);
     let address = [pins.a0, pins.a1, pins.a2].map(|net| driver(net, Drive::Low));
-    let p = pins.p.map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
+    let p = pins.p.map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
     Bench { bench, controller, pins, p, address }
 }
 

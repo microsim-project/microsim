@@ -9,7 +9,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -66,7 +66,7 @@ fn bench() -> Bench {
     let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Resistances::PLACEHOLDER));
+    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER));
     Bench { mcu, pins, drivers }
 }
 
@@ -866,7 +866,7 @@ fn firmware_measures_a_period_by_input_capture() {
     let pa6 = mcu.pin("PA6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let wave = mcu.nets_mut().add_driver(pa6, bench, Resistances::PLACEHOLDER);
+    let wave = mcu.nets_mut().add_driver(pa6, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(wave, Drive::Low, Time::ZERO);
     for period in 0..20 {
         let rise = 2000 + 300 * period;

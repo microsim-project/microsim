@@ -37,7 +37,7 @@
 
 use crate::{In, Out};
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 /// The nets of the bus.
@@ -205,13 +205,13 @@ impl Target {
         pins: Pins,
         timing: Timing,
         labels: &'static Labels,
-        resistances: Resistances,
+        electrical: Electrical,
     ) -> Target {
         Target {
             cx: sim.cx(),
             scl: In::new(sim, pins.scl).named(labels.scl),
             sda: In::new(sim, pins.sda).named(labels.sda),
-            out: Out::delayed(sim, pins.sda, timing.output_valid, resistances),
+            out: Out::delayed(sim, pins.sda, timing.output_valid, electrical),
             required: timing.requirements,
             labels,
             was: None,

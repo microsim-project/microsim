@@ -93,16 +93,16 @@
 //! not know it, and loads its bytes as any others.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
-/// The resistances through which the model's drivers drive their nets.
+/// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
-const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// How many bytes the chip holds.
 pub const BYTES: usize = 1 << 15;
@@ -320,7 +320,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eep
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, RESISTANCES).push_pull(sim, DATA[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, DATA[bit])
             })
             .collect(),
         ce: In::new(sim, pins.ce).named("CE"),
