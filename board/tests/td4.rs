@@ -64,6 +64,7 @@ fn td4(sim: &mut Sim) -> Board {
     ] {
         catalogue.alias(value, part);
     }
+    catalogue.insert("10K", catalogue::resistor(10_000.0));
     let passives = "the bench drives the nets of the clock, reset, ROM and input port";
     let mut builder = Builder::new(&netlist, &catalogue, "VCC", "GND")
         .leave_out_value(
@@ -75,8 +76,9 @@ fn td4(sim: &mut Sim) -> Board {
         .leave_out_value("SW DIP-4", "the input port's switch: the bench drives the port")
         .leave_out_value("LED", "the output port's LEDs: the test reads OUT")
         .leave_out_value("USB_Micro_5S_B", "the supply's connector")
-        .leave_out_value("Header 2", "the supply's header");
-    for value in ["SW Push", "SW SPDT", "1K", "10K", "100K", "3.3K", "33K", "100R", "10uF"] {
+        .leave_out_value("Header 2", "the supply's header")
+        .leave_out("R3", "the clock's timing resistor: the bench drives CLOCK");
+    for value in ["SW Push", "SW SPDT", "1K", "100K", "3.3K", "33K", "100R", "10uF"] {
         builder = builder.leave_out_value(value, passives);
     }
     builder.build(sim).expect("the board builds")
@@ -84,8 +86,9 @@ fn td4(sim: &mut Sim) -> Board {
 
 /// Play the ROM of `program`, word k at address k: while the 74HC154 pulls row
 /// k low, data line j is low where bit j of word k is set, as its switch is
-/// closed, and pulled up where it is not. Where nobody knows whether a row is
-/// low, nobody knows the lines its switches close.
+/// closed, and where it is not, its resistor among R20 to R27 pulls it up.
+/// Where nobody knows whether a row is low, nobody knows the lines its switches
+/// close.
 fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     let pin = |reference: &str, pin: u8| board.pin(reference, &pin.to_string()).expect("a pin");
     let mut bench = sim.build(bench);
@@ -95,7 +98,7 @@ fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     bench.spawn(move |cx| async move {
         loop {
             for (bit, &line) in lines.iter().enumerate() {
-                let mut drive = Drive::PullUp;
+                let mut drive = Drive::HighZ;
                 for (address, row) in rows.iter().enumerate() {
                     if program[address] >> bit & 1 == 0 {
                         continue;

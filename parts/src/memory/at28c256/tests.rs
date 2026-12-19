@@ -824,7 +824,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
-    assert_eq!((PACKAGE.vcc, PACKAGE.gnd), (28, 14));
+    assert_eq!((PACKAGE.vcc, PACKAGE.gnd), (Some(28), Some(14)));
     check_pinout(
         PACKAGE,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),

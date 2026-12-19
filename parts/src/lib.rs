@@ -12,18 +12,19 @@
 //! [`Out`](microsim_logic::Out). They are grouped by what they are for,
 //! each group behind a feature of its name:
 //!
-//! | Group      | Parts                                                                   |
-//! |------------|-------------------------------------------------------------------------|
-//! | [`logic`]  | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
-//! | [`memory`] | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
-//! |            | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
-//! |            | [`memory::f189`]: 16 × 4 RAM                                            |
-//! |            | [`memory::as6c62256`]: 32K × 8 static RAM                               |
-//! |            | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
-//! | [`io`]     | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
-//! |            | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
-//! | [`rtc`]    | [`rtc::ds3231`]: I²C real-time clock                                    |
-//! | [`sensor`] | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
+//! | Group       | Parts                                                                   |
+//! |-------------|-------------------------------------------------------------------------|
+//! | [`logic`]   | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
+//! | [`memory`]  | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
+//! |             | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
+//! |             | [`memory::f189`]: 16 × 4 RAM                                            |
+//! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
+//! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
+//! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
+//! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
+//! | [`passive`] | [`passive::resistor`]                                                   |
+//! | [`rtc`]     | [`rtc::ds3231`]: I²C real-time clock                                    |
+//! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
@@ -35,6 +36,8 @@ pub mod io;
 pub mod logic;
 #[cfg(feature = "memory")]
 pub mod memory;
+#[cfg(feature = "passive")]
+pub mod passive;
 #[cfg(feature = "rtc")]
 pub mod rtc;
 #[cfg(feature = "sensor")]

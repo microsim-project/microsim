@@ -11,7 +11,9 @@
 //!
 //! Memories with contents are not in it, as their contents are the board's.
 //! [`at27c1024()`], [`at28c16()`], [`at28c256()`] and [`m27c322()`] make
-//! one to place.
+//! one to place. Nor are resistors, whose values are resistances, not part
+//! numbers: [`resistor()`] makes one, to insert under the value the netlist
+//! gives it, such as `10K`.
 
 use microsim_parts::logic::{
     hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
@@ -19,6 +21,7 @@ use microsim_parts::logic::{
     ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
+use microsim_parts::passive::resistor;
 
 use crate::{Catalogue, Part};
 
@@ -77,6 +80,12 @@ pub fn standard() -> Catalogue {
         }),
     );
     catalogue
+}
+
+/// A resistor of `ohms`, to place on a board. See [`resistor::add`] for the
+/// resistors it models.
+pub fn resistor(ohms: f64) -> Part {
+    Part::new(resistor::PACKAGE, move |sim, pin| resistor::add(sim, [pin(1), pin(2)], ohms))
 }
 
 /// An AT27C1024 of `timing`, holding `words`, to place on a board.

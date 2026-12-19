@@ -188,7 +188,7 @@ pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
 /// The pins of the SN74LS76A's D and N packages: 16, with VCC on 5 and GND
 /// on 13.
 pub const PACKAGE: Package =
-    Package { pins: 16, vcc: 5, gnd: 13, second_vcc: None, second_gnd: None };
+    Package { pins: 16, vcc: Some(5), gnd: Some(13), second_vcc: None, second_gnd: None };
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
 pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Pins; 2] {

@@ -9,13 +9,15 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["io", "logic", "memory", "rtc", "sensor"]
+default = ["io", "logic", "memory", "passive", "rtc", "sensor"]
 # I/O expanders.
 io = []
 # 74-series and 4000-series logic chips.
 logic = []
 # Memories, such as serial flash.
 memory = []
+# Passive parts, such as resistors.
+passive = []
 # Real-time clocks.
 rtc = []
 # Sensors, such as thermometers.

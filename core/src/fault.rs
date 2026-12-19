@@ -67,8 +67,9 @@ pub enum ComponentFault {
     /// A fault where no handler can run, such as inside the HardFault
     /// handler. The core stops, as it does on hardware.
     Lockup { pc: u32, why: &'static str },
-    /// Firmware asked a peripheral for something the emulator does not model
-    /// yet. Stopping is better than carrying on with wrong behaviour.
+    /// Something the emulator does not model yet, such as what firmware asked
+    /// a peripheral for, or a circuit whose voltages take solving. Stopping is
+    /// better than carrying on with wrong behaviour.
     Unmodelled { what: &'static str },
     /// The peripheral named `peripheral` stopped the run with `fault`.
     Peripheral { peripheral: String, fault: PeripheralFault },

@@ -455,7 +455,10 @@ fn each_part_of_the_standard_catalogue_goes_on_a_board_by_its_supply_pins() {
         let package = catalogue.get(value).unwrap().package;
         let netlist = netlist(
             &[("U1", value)],
-            &[("VCC", &[("U1", package.vcc)]), ("GND", &[("U1", package.gnd)])],
+            &[
+                ("VCC", &[("U1", package.vcc.expect("a chip has VCC"))]),
+                ("GND", &[("U1", package.gnd.expect("a chip has GND"))]),
+            ],
         );
         let board = build(&netlist).unwrap_or_else(|error| panic!("{value}: {error}")).1;
         assert!(board.pin("U1", &package.pins.to_string()).is_some(), "{value}");
@@ -495,4 +498,21 @@ fn an_at28c16_is_placed_with_its_contents() {
         drive(&mut sim, bench, board.net(name).unwrap(), level);
     }
     assert_eq!(settled(sim, board.net("/D0").unwrap()), Level::High);
+}
+
+/// A resistor goes on a board without supply pins, and one from VCC pulls
+/// its other end up.
+#[test]
+fn a_resistor_from_vcc_pulls_its_net_up() {
+    let nets: [(&str, &[(&str, u8)]); 3] =
+        [("VCC", &[("R1", 1)]), ("GND", &[]), ("/A", &[("R1", 2)])];
+    let netlist = netlist(&[("R1", "10K")], &nets);
+    let mut catalogue = standard();
+    catalogue.insert("10K", catalogue::resistor(10_000.0));
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
+    let (rails, net) = (board.rails().unwrap(), board.net("/A").unwrap());
+    sim.add_source(rails.vcc, rails.gnd, 5.0);
+    assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
+    assert_eq!(settled(sim, net), Level::High);
 }

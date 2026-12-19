@@ -555,7 +555,7 @@ fn the_pinout_follows_the_datasheet() {
 
     use super::{PACKAGE, pinout};
 
-    assert_eq!((PACKAGE.pins, PACKAGE.vcc, PACKAGE.gnd), (16, 5, 13));
+    assert_eq!((PACKAGE.pins, PACKAGE.vcc, PACKAGE.gnd), (16, Some(5), Some(13)));
     let flip_flops = pinout(package_nets(PACKAGE.pins));
     let pins = |f: Pins| [f.j, f.k, f.clk, f.pre, f.clr, f.q, f.q_bar];
     assert_eq!(

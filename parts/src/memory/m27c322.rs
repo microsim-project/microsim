@@ -116,7 +116,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, words: Vec<u16>) {
 /// The pins of the M27C322's FDIP42W, PDIP42 and SDIP42 packages: VCC on
 /// 22, VSS on 12 and 31.
 pub const PACKAGE: Package =
-    Package { pins: 42, vcc: 22, gnd: 12, second_vcc: None, second_gnd: Some(31) };
+    Package { pins: 42, vcc: Some(22), gnd: Some(12), second_vcc: None, second_gnd: Some(31) };
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
 pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {

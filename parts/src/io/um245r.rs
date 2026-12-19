@@ -450,7 +450,7 @@ impl Um245r {
 /// The model does not use VIO on 4, PWE# on 11, SLD on 13, USB on 14, PU2
 /// on 16, PU1 on 17, 3V3 on 19 and RST# on 20.
 pub const PACKAGE: Package =
-    Package { pins: 24, vcc: 15, gnd: 7, second_vcc: Some(21), second_gnd: Some(24) };
+    Package { pins: 24, vcc: Some(15), gnd: Some(7), second_vcc: Some(21), second_gnd: Some(24) };
 
 /// The nets of the module's pins in [`PACKAGE`], from the net on each pin.
 pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
