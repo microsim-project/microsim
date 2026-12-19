@@ -19,3 +19,8 @@ avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -DUSE_SLEEP -o blink-sleep.elf blink.
 
 # Serial echo, interrupt driven.
 avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -o echo.elf echo.c
+
+# Code above 128 kB and a table above 64 kB, on the ATmega2560.
+avr-gcc -mmcu=atmega2560 -Os -Wall -Wextra \
+    -Wl,--section-start=.far=0x30000 -Wl,--section-start=.fartable=0x18000 \
+    -o far.elf far.c
