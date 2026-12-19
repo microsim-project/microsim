@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC595 datasheet, SCLS041 rev J.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -55,14 +55,18 @@ fn bench(sim: &mut Sim, tied_clocks: bool, rails: Rails) -> (Controls, Pins) {
     add(&mut sim.build(u1), pins, Timing::TYPICAL_4V5);
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
-    let srclk_driver = sim.build(bench).add_driver(pins.srclk);
+    let srclk_driver = sim.build(bench).add_driver(pins.srclk, Resistances::PLACEHOLDER);
     let controls = Controls {
         bench,
-        ser: sim.build(bench).add_driver(pins.ser),
+        ser: sim.build(bench).add_driver(pins.ser, Resistances::PLACEHOLDER),
         srclk: srclk_driver,
-        srclr: sim.build(bench).add_driver(pins.srclr),
-        rclk: if tied_clocks { srclk_driver } else { sim.build(bench).add_driver(pins.rclk) },
-        oe: sim.build(bench).add_driver(pins.oe),
+        srclr: sim.build(bench).add_driver(pins.srclr, Resistances::PLACEHOLDER),
+        rclk: if tied_clocks {
+            srclk_driver
+        } else {
+            sim.build(bench).add_driver(pins.rclk, Resistances::PLACEHOLDER)
+        },
+        oe: sim.build(bench).add_driver(pins.oe, Resistances::PLACEHOLDER),
     };
     for driver in [controls.srclk, controls.rclk, controls.oe] {
         sim.drive(driver, Drive::Low);

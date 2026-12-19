@@ -65,11 +65,16 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Dreq;
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 const IC_CON: u32 = 0x00;
 const IC_TAR: u32 = 0x04;
@@ -263,7 +268,7 @@ impl Outputs {
     pub(crate) fn new(sim: &mut microsim_core::sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str| {
             let net = sim.add_net(format!("I2C{index}_{name}"));
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, Drive::High);
             (net, driver)
         };

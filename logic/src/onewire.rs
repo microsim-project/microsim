@@ -38,7 +38,7 @@
 //! of a slot, and lows too long for a slot and too short for a reset.
 
 use crate::{In, Out};
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
 
@@ -200,11 +200,12 @@ impl Target {
         rom: [u8; 8],
         timing: Timing,
         labels: &'static Labels,
+        resistances: Resistances,
     ) -> Target {
         Target {
             cx: sim.cx(),
             dq: In::new(sim, dq).named(labels.dq),
-            out: Out::new(sim, dq),
+            out: Out::new(sim, dq, resistances),
             rom,
             timing,
             labels,

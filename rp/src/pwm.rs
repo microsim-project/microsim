@@ -69,11 +69,16 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Pulse;
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 /// The slices, each with outputs A and B.
 const SLICES: usize = 8;
@@ -169,7 +174,7 @@ impl Outputs {
         let nets = std::array::from_fn(|channel| {
             let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
             let net = sim.add_net(&name);
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         });

@@ -89,12 +89,16 @@
 //! is over. WP is checked for its set-up time before that STOP, where the
 //! data sheet gives one, and not for its hold time after it.
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
 use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// Which of the sizes a chip is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +289,13 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
     let memory = sim.state(memory);
     let mut chip = Chip {
         cx: sim.cx(),
-        bus: Target::new(sim, i2c::Pins { scl: pins.scl, sda: pins.sda }, timing.bus, &LABELS),
+        bus: Target::new(
+            sim,
+            i2c::Pins { scl: pins.scl, sda: pins.sda },
+            timing.bus,
+            &LABELS,
+            RESISTANCES,
+        ),
         address_pins: [
             In::new(sim, pins.a0).named("24XX A0"),
             In::new(sim, pins.a1).named("24XX A1"),

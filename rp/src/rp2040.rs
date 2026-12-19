@@ -50,7 +50,7 @@ use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
 use microsim_core::peripheral::task::Async;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{self};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
@@ -84,6 +84,11 @@ use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Outputs, Shared};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -252,7 +257,7 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the UART's description has one interrupt")
     };
-    let txd = cx.sim.add_driver(cx.uart_tx[index]);
+    let txd = cx.sim.add_driver(cx.uart_tx[index], INTERNAL);
     let block = Uart::new(index, interrupt, txd, cx.uart_rx[index]);
     let uart = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
@@ -294,8 +299,8 @@ fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 /// interrupts.
 fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let tx = cx.uart_tx;
-    let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net));
-    let b = cx.pwm.inputs.map(|net| cx.sim.add_driver(net));
+    let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net, INTERNAL));
+    let b = cx.pwm.inputs.map(|net| cx.sim.add_driver(net, INTERNAL));
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
@@ -357,7 +362,7 @@ fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) 
 /// Add the SSI, with its outputs for the clock, the slave select and SD0
 /// to SD3. The XIP address window and the cache as SRAM are its too.
 fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let outputs = cx.xip.map(|net| cx.sim.add_driver(net));
+    let outputs = cx.xip.map(|net| cx.sim.add_driver(net, INTERNAL));
     let xip = Async::new(Xip::new(bus::<Ssi>(rules)), move |cx| ssi::shift(cx, outputs));
     let id = cx.builder.peripheral(name, range.0, range.1, xip);
     for (start, size) in cx.windows {

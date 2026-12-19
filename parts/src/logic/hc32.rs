@@ -8,11 +8,15 @@
 //! [`gate`], while an input is not a plain 0 or 1, Y is driven to a level
 //! nobody knows.
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out, TwoInputs, gate};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The propagation delay, from the datasheet's section 6.8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +40,8 @@ const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
-        let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);
+        let output =
+            Out::delayed(sim, pins.y, timing.propagation, RESISTANCES).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b]| a || b);
     }
 }

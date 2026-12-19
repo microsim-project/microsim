@@ -1,7 +1,7 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::sim::net::{Drive, DriverId, Rails, SourceId};
+use microsim_core::sim::net::{Drive, DriverId, Rails, Resistances, SourceId};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
@@ -69,7 +69,8 @@ pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (Driv
     let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
     let source = mcu.sim.add_source(on.vcc, on.gnd, part);
     let net = mcu.pin(pin).unwrap();
-    let output = mcu.sim.build_component("U2", None).on(on).add_driver(net);
+    let output =
+        mcu.sim.build_component("U2", None).on(on).add_driver(net, Resistances::PLACEHOLDER);
     mcu.drive(output, Drive::Low);
     (output, source)
 }
@@ -84,7 +85,8 @@ pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin:
     mcu.sim.add_source(on.gnd, rails.gnd, low);
     mcu.sim.add_source(on.vcc, rails.gnd, high);
     let net = mcu.pin(pin).unwrap();
-    let output = mcu.sim.build_component("U2", None).on(on).add_driver(net);
+    let output =
+        mcu.sim.build_component("U2", None).on(on).add_driver(net, Resistances::PLACEHOLDER);
     mcu.drive(output, Drive::High);
     output
 }

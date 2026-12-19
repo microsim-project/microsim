@@ -38,13 +38,17 @@
 //! are low.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::check::check_pulse;
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -192,8 +196,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (index, [name, _, _, q_name, inside_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
         let net = sim.add_net(inside_name);
-        inside.push(Out::delayed(sim, net, Time::ZERO));
-        let output = Out::delayed(sim, pins.q[index], Time::ZERO).push_pull(sim, q_name);
+        inside.push(Out::delayed(sim, net, Time::ZERO, RESISTANCES));
+        let output =
+            Out::delayed(sim, pins.q[index], Time::ZERO, RESISTANCES).push_pull(sim, q_name);
         buffer(sim, In::new(sim, net), controls, enabled, output, delays);
     }
     let mut chip = Ls173 {

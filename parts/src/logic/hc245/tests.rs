@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC245 datasheet, SCLS131 rev F.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
@@ -43,7 +43,7 @@ fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driver = |net: NetId, drive| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };

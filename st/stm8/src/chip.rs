@@ -66,7 +66,7 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -84,6 +84,11 @@ use crate::{
     halt, i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
 use halt::{Halted, Mode};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -717,11 +722,13 @@ fn new_timer(
     let mut inputs: [Route; 4] = Default::default();
     for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
         let signal = tim2::Kind::signal(name, index);
-        drivers.push(sim.add_driver(outputs[&signal]));
+        drivers.push(sim.add_driver(outputs[&signal], INTERNAL));
         *input = route(&signal)?;
     }
     let drivers_n: Vec<_> = (0..kind.complementary())
-        .map(|index| sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)]))
+        .map(|index| {
+            sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)], INTERNAL)
+        })
         .collect();
     let bkin = match kind.complementary() {
         0 => Route::default(),
@@ -746,7 +753,7 @@ fn new_spi(
     };
     let mut output = |signal: &str| {
         let function = format!("{name}.{signal}");
-        Ok::<_, String>((sim.add_driver(outputs[&function]), route(&function)?))
+        Ok::<_, String>((sim.add_driver(outputs[&function], INTERNAL), route(&function)?))
     };
     let (sck, sck_pin) = output("SCK")?;
     let (mosi, mosi_pin) = output("MOSI")?;
@@ -776,7 +783,7 @@ fn new_i2c(
     };
     let mut line = |signal: &str| {
         let function = format!("{name}.{signal}");
-        Ok::<_, String>((sim.add_driver(outputs[&function]), route(&function)?))
+        Ok::<_, String>((sim.add_driver(outputs[&function], INTERNAL), route(&function)?))
     };
     let (scl, scl_pin) = line("SCL")?;
     let (sda, sda_pin) = line("SDA")?;
@@ -852,7 +859,7 @@ fn new_uart(
     };
     carrying("TX")?;
     let rx = pins[&carrying("RX")?.name];
-    let tx = sim.add_driver(outputs[&format!("{name}.TX")]);
+    let tx = sim.add_driver(outputs[&format!("{name}.TX")], INTERNAL);
     let irqs = [tx_irq, rx_irq];
     Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))
 }
@@ -958,7 +965,7 @@ impl Core for Processor {
                 }
                 ("beep", _) => {
                     let function = format!("{name}.BEEP");
-                    let driver = sim.add_driver(outputs[&function]);
+                    let driver = sim.add_driver(outputs[&function], INTERNAL);
                     let beep =
                         beep::new(peripheral.base, driver, route(&function).map_err(refuse)?);
                     peripherals.push(name, beep)

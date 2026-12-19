@@ -65,7 +65,7 @@
 //! the pins too.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
@@ -73,6 +73,10 @@ use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 use super::counter::next;
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -356,9 +360,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (index, [name, _, q_name]) in IO.into_iter().enumerate() {
         let net = pins.io[index];
         io[index] = In::new(sim, net).named(name);
-        q.push(Out::delayed(sim, net, Time::ZERO).push_pull(sim, q_name));
+        q.push(Out::delayed(sim, net, Time::ZERO, RESISTANCES).push_pull(sim, q_name));
         // Page 2: the 25 kΩ pull-up of each of A to H.
-        let pull_up = sim.add_driver(net);
+        let pull_up = sim.add_driver(net, RESISTANCES);
         sim.drive(pull_up, Drive::PullUp);
     }
     let mut chip = Ls593 {
@@ -373,7 +377,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         g_bar,
         io,
         q,
-        rco: Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, "RCO"),
+        rco: Out::delayed(sim, pins.rco, Time::ZERO, RESISTANCES).push_pull(sim, "RCO"),
         timing,
         register: [None; 8],
         count: [None; 8],

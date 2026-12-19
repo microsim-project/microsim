@@ -11,7 +11,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -77,10 +77,10 @@ fn bench() -> Bench {
     let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench));
+    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Resistances::PLACEHOLDER));
     let breaks = ["PA6", "PB12"].map(|pin| {
         let net = mcu.pin(pin).unwrap();
-        mcu.nets_mut().add_driver(net, bench)
+        mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER)
     });
     Bench { mcu, pins, complements, drivers, breaks }
 }

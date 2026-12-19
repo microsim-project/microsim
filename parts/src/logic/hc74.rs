@@ -27,13 +27,17 @@
 //! edge.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::check::check_pulse;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets one flip-flop's pins are on. Pin names as in the datasheet's
 /// section 5, without the flip-flop's number. PRE and CLR are active low.
@@ -199,8 +203,9 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
     let clk = In::new(sim, pins.clk).named(names.clk);
     let pre = In::new(sim, pins.pre).named(names.pre);
     let clr = In::new(sim, pins.clr).named(names.clr);
-    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q).push_pull(sim, names.q);
-    let mut q_bar = Out::delayed(sim, pins.q_bar, timing.clock_to_q).push_pull(sim, names.q_bar);
+    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q, RESISTANCES).push_pull(sim, names.q);
+    let mut q_bar =
+        Out::delayed(sim, pins.q_bar, timing.clock_to_q, RESISTANCES).push_pull(sim, names.q_bar);
 
     let required = timing.requirements;
     sim.spawn(move |cx| async move {

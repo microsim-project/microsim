@@ -7,7 +7,7 @@
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_parts::logic::hc595::{self, Pins, Timing};
 
@@ -26,7 +26,7 @@ fn board(timing: Timing) -> (Standalone, Pins) {
     sim.set_rails(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         net
     };

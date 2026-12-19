@@ -1,7 +1,7 @@
 //! Tests cite Microchip's AT28C256 datasheet, DS20006386B, by section.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
@@ -58,7 +58,7 @@ fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins, Eeprom
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };

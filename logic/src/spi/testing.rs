@@ -1,7 +1,7 @@
 //! A controller for tests: a bench that stands in for a microcontroller on
 //! the bus.
 
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::sim::{Builder, Sim, TaskCx, Time};
 
 use super::Pins;
@@ -35,9 +35,9 @@ impl Controller {
         let controller = Controller {
             cx: sim.cx(),
             pins,
-            cs: sim.add_driver(pins.cs),
-            clk: sim.add_driver(pins.clk),
-            di: sim.add_driver(pins.di),
+            cs: sim.add_driver(pins.cs, Resistances::PLACEHOLDER),
+            clk: sim.add_driver(pins.clk, Resistances::PLACEHOLDER),
+            di: sim.add_driver(pins.di, Resistances::PLACEHOLDER),
             half: HALF,
             mode_3: false,
         };

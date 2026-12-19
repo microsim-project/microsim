@@ -1,7 +1,7 @@
 //! Timer/Counter1 at its registers and its ICP1 pin, from DS40002061B
 //! chapter 16.
 
-use microsim_core::sim::net::{Drive, DriverId, NetId, Threshold, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Effect, Sim, Time};
 
 use super::*;
@@ -30,7 +30,7 @@ fn bench_with(channels: usize) -> Bench {
     sim.set_rails(bench, rails);
     let nets = sim.nets_mut();
     let net = nets.add("PB0");
-    let icp = nets.add_driver(net, bench);
+    let icp = nets.add_driver(net, bench, Resistances::PLACEHOLDER);
     nets.drive(icp, Drive::Low, Time::ZERO);
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
     let input = nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
@@ -42,7 +42,7 @@ fn bench_with(channels: usize) -> Bench {
     let outputs: Vec<NetId> = (0..channels).map(|x| nets.add(format!("OC1{x}"))).collect();
     let mut drivers = [None; 3];
     for (x, &output) in outputs.iter().enumerate() {
-        drivers[x] = Some(nets.add_driver(output, u1));
+        drivers[x] = Some(nets.add_driver(output, u1, Resistances::PLACEHOLDER));
     }
     let timer = Timer16::placed(layout, vectors, channels, input, drivers);
     Bench { sim, clock: Clock::new(16_000_000), timer, icp, outputs }
@@ -917,7 +917,7 @@ mod at_the_pins {
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        let button = mcu.nets_mut().add_driver(pb0, bench);
+        let button = mcu.nets_mut().add_driver(pb0, bench, Resistances::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -953,7 +953,7 @@ mod at_the_pins {
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        let pull_down = mcu.nets_mut().add_driver(pb0, bench);
+        let pull_down = mcu.nets_mut().add_driver(pb0, bench, Resistances::PLACEHOLDER);
         mcu.drive(pull_down, Drive::PullDown);
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
         assert_eq!(mcu.reset(Reset::External), Ok(()));
@@ -969,7 +969,7 @@ mod at_the_pins {
         let pb0 = mcu.pin("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        let button = mcu.nets_mut().add_driver(pb0, bench);
+        let button = mcu.nets_mut().add_driver(pb0, bench, Resistances::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =

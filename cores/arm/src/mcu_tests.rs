@@ -5,7 +5,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
@@ -360,7 +360,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
     let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net);
+        let driver = sim.add_driver(net, Resistances::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
@@ -687,7 +687,7 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net);
+        let driver = sim.add_driver(net, Resistances::PLACEHOLDER);
         let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.claim(led, 0x5000_0000, 0x5000_0003);
         builder
@@ -996,7 +996,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     let wire = sim.add_net("wire");
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
-    let pull_up = sim.build(bench).add_driver(wire);
+    let pull_up = sim.build(bench).add_driver(wire, Resistances::PLACEHOLDER);
     sim.drive(pull_up, Drive::PullUp);
 
     let low = thumb_asm!(
@@ -1025,7 +1025,12 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             .alias(0, "flash")
             .memory("ram", RAM, 0x1000, true, 0);
         let described = Described(move |sim: &mut sim::Builder| {
-            builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
+            builder.peripheral(
+                "PAD",
+                LED,
+                LED + 3,
+                OpenDrain(sim.add_driver(wire, Resistances::PLACEHOLDER)),
+            );
             builder
         });
         let id = Mcu::builder(format!("U{}", index + 1), described)
@@ -1150,10 +1155,10 @@ fn chip_with_reset_pin(
     let led = sim.add_net("LED");
     let nrst = sim.add_net("NRST");
     let mut bench = sim.build_component("bench", None).on(rails);
-    let board = bench.add_driver(nrst);
+    let board = bench.add_driver(nrst, Resistances::PLACEHOLDER);
     bench.drive(board, Drive::High);
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(led);
+        let driver = sim.add_driver(led, Resistances::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral(
             "RESET",
@@ -1219,7 +1224,7 @@ fn a_chip_runs_from_the_cycle_it_was_let_go() {
 fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
     let (mut mcu, _, nrst) = chip_with_reset_pin(|builder, sim| {
         let net = sim.add_net("SDA");
-        let driver = sim.add_driver(net);
+        let driver = sim.add_driver(net, Resistances::PLACEHOLDER);
         builder.peripheral("I2C", CLOCK, CLOCK + 3, OpenDrain(driver));
     });
     mcu.schedule_drive(nrst, Drive::Low, us(30));

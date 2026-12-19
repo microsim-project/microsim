@@ -66,12 +66,16 @@
 use std::collections::VecDeque;
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, NetId, Resistances};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the module's pins are on, by the names of the UM245R's table
 /// 4.1.
@@ -196,18 +200,20 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();
     for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {
-        let pull_up = sim.add_driver(net);
+        let pull_up = sim.add_driver(net, RESISTANCES);
         sim.drive(pull_up, Drive::PullUp);
     }
     let mut module = Um245r {
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
-            .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+            .map(|bit| {
+                Out::delayed(sim, pins.data[bit], Time::ZERO, RESISTANCES).push_pull(sim, DATA[bit])
+            })
             .collect(),
         rd: In::new(sim, pins.rd).named("RD#"),
         wr: In::new(sim, pins.wr).named("WR"),
-        rxf: Out::delayed(sim, pins.rxf, Time::ZERO).push_pull(sim, "RXF#"),
-        txe: Out::delayed(sim, pins.txe, Time::ZERO).push_pull(sim, "TXE#"),
+        rxf: Out::delayed(sim, pins.rxf, Time::ZERO, RESISTANCES).push_pull(sim, "RXF#"),
+        txe: Out::delayed(sim, pins.txe, Time::ZERO, RESISTANCES).push_pull(sim, "TXE#"),
         timing,
         fifo: fifo.clone(),
         sent,

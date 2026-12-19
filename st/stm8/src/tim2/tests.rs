@@ -6,7 +6,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -135,7 +135,7 @@ fn board(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pin(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench);
+    let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
     let now = mcu.cycles();
     mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(now));
     run_to(mcu, now, 1);

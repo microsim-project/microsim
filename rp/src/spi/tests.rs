@@ -2,7 +2,7 @@ use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::Config;
@@ -98,7 +98,8 @@ fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let wire = sim.add_net("MISO");
-    let host = sim.build_component("bench", None).on(rails).add_driver(wire);
+    let host =
+        sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
     sim.drive(host, Drive::Low);
     (chip_with(sim, &[("GPIO0", wire)], rails), host)
 }
@@ -852,7 +853,7 @@ fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     sim.set_rails(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         (net, driver)
     };

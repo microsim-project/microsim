@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Sim, Stop};
 
 use super::{Pins, Selector, Timing, add};
@@ -140,7 +140,8 @@ fn the_unselected_data_input_does_not_hasten_y() {
     add(&mut sim.build(u1), Pins { select, g, selectors }, Timing::TYPICAL_5V);
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
-    let [g, select, a, b] = [g, select, a, b].map(|net| sim.build(bench).add_driver(net));
+    let [g, select, a, b] =
+        [g, select, a, b].map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
     for (driver, level) in [(g, L), (select, L), (a, L), (b, H)] {
         sim.drive(driver, level);
     }
@@ -189,11 +190,11 @@ fn the_outputs_settle_at_power_on() {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     for (net, level) in [(g, L), (select, L), (a1, H), (a2, L), (a3, H), (a4, L)] {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, level);
     }
     for net in [b1, b2, b3, b4] {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, L);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));

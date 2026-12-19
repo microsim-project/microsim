@@ -21,10 +21,15 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Resistances};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     /// DMAMUX_CxCR is at `C0CR + 4 * x`.
@@ -156,7 +161,7 @@ impl Requests {
     pub fn add(name: &str, cx: &mut Context) -> Self {
         let mut driver = |request: &str| {
             let net = cx.signal(&request_of(name, request));
-            (cx.sim.add_driver(net), None)
+            (cx.sim.add_driver(net, INTERNAL), None)
         };
         Requests { drivers: [driver("TX"), driver("RX")] }
     }

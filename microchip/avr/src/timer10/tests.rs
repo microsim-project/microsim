@@ -1,6 +1,6 @@
 //! Timer/Counter4 at its registers, from Atmel-7766J chapter 15.
 
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Effect, Sim, Time};
 
 use super::*;
@@ -23,7 +23,7 @@ fn bench() -> Bench {
     sim.set_rails(u1, rails);
     let nets = sim.nets_mut();
     let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
-    let drivers = outputs.map(|net| Some(nets.add_driver(net, u1)));
+    let drivers = outputs.map(|net| Some(nets.add_driver(net, u1, Resistances::PLACEHOLDER)));
     let layout = Layout::as_on_the_atmega328p();
     let timer = Timer10::placed(layout, Vectors::as_on_the_atmega32u4(), drivers);
     let (clock, shared) = (Clock::new(16_000_000), Shared::default());

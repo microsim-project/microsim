@@ -341,7 +341,7 @@ mod pin_tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::chip::BuildError;
     use microsim_core::peripheral::Size;
-    use microsim_core::sim::net::{Drive, DriverId};
+    use microsim_core::sim::net::{Drive, DriverId, Resistances};
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 
@@ -357,7 +357,8 @@ mod pin_tests {
         let mut sim = Sim::new();
         let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
-        let other = sim.build_component("bench", None).on(rails).add_driver(wire);
+        let other =
+            sim.build_component("bench", None).on(rails).add_driver(wire, Resistances::PLACEHOLDER);
         let id = Mcu::builder("U1", Config::new(&rom()))
             .connect(name, wire)
             .rails(rails)

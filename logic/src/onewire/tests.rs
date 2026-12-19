@@ -3,7 +3,7 @@
 //! They cite Maxim's DS18B20 data sheet, 19-7487 rev 6, and application
 //! notes 27 and 187 by their dates, 2001-03-29 and 2002-03-28.
 
-use microsim_core::sim::net::{Level, NetId, Rails};
+use microsim_core::sim::net::{Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -50,7 +50,8 @@ fn target(
     sim.set_rails(component, rails);
     let mut sim = sim.build(component);
     let commands = sim.state(Vec::new());
-    let mut bus = Target::new(&mut sim, dq, rom, Timing::STANDARD_SPEED, &LABELS);
+    let mut bus =
+        Target::new(&mut sim, dq, rom, Timing::STANDARD_SPEED, &LABELS, Resistances::PLACEHOLDER);
     let mut taken = commands.clone();
     sim.spawn(move |_| async move {
         loop {

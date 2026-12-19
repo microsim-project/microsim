@@ -5,7 +5,7 @@
 //! numbered unreliably. The test part's timing is made up, and the parts' own
 //! tests hold them to their datasheets.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, Rails, Resistances};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -56,7 +56,7 @@ fn bus(sim: &mut Sim, rails: Rails) -> (Controller, State<Vec<u8>>, ComponentId)
     let u1 = sim.add_component("U1", None);
     sim.set_rails(u1, rails);
     let mut part = sim.build(u1);
-    let mut target = Target::new(&mut part, pins, TIMING, &LABELS);
+    let mut target = Target::new(&mut part, pins, TIMING, &LABELS, Resistances::PLACEHOLDER);
     let taken = part.state(Vec::new());
     let mut kept = taken.clone();
     part.spawn(move |_| async move {
@@ -402,7 +402,7 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
     let u1 = sim.add_component("U1", None);
     sim.set_rails(u1, rails);
     let mut part = sim.build(u1);
-    let mut target = Target::new(&mut part, pins, TIMING, &LABELS);
+    let mut target = Target::new(&mut part, pins, TIMING, &LABELS, Resistances::PLACEHOLDER);
     // When each byte was loaded and taken, by its number.
     let events = part.state(Vec::new());
     let (mut loads, mut takes) = (events.clone(), events.clone());

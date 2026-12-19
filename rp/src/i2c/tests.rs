@@ -3,7 +3,7 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_core::ComponentId;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
@@ -157,10 +157,10 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     for net in [pins.a0, pins.a1, pins.a2] {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
     }
-    let int = sim.build(bench).add_driver(pins.int);
+    let int = sim.build(bench).add_driver(pins.int, Resistances::PLACEHOLDER);
     sim.drive(int, Drive::PullUp);
     let u2 = sim.add_component("U2", Some("PCF8574"));
     sim.set_rails(u2, rails);
@@ -301,7 +301,8 @@ fn chip_with_bench() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let sda = sim.add_net("SDA");
-    let driver = sim.build_component("bench", None).on(rails).add_driver(sda);
+    let driver =
+        sim.build_component("bench", None).on(rails).add_driver(sda, Resistances::PLACEHOLDER);
     (chip_with(sim, &[("GPIO0", sda)], rails), driver)
 }
 
@@ -387,7 +388,7 @@ fn a_write_sets_the_port_of_a_pcf8574() {
 fn a_read_takes_the_port_of_a_pcf8574() {
     let (mut chip, p, bench) = chip_with_pcf8574();
     for bit in [1, 6] {
-        let driver = chip.sim.build(bench).add_driver(p[bit]);
+        let driver = chip.sim.build(bench).add_driver(p[bit], Resistances::PLACEHOLDER);
         chip.sim.drive(driver, Drive::Low);
     }
     enable(&mut chip, MASTER, PCF);
@@ -641,7 +642,8 @@ fn a_device_holding_scl_low_stretches_the_clock() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let scl = sim.add_net("SCL");
-    let holder = sim.build_component("bench", None).on(rails).add_driver(scl);
+    let holder =
+        sim.build_component("bench", None).on(rails).add_driver(scl, Resistances::PLACEHOLDER);
     let mut chip = chip_with(sim, &[("GPIO1", scl)], rails);
     enable(&mut chip, MASTER, 0x30);
     let from = send(&mut chip, &[STOP]);

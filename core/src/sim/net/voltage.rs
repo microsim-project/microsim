@@ -6,7 +6,7 @@
 //! there a voltage between two nets. A net that nothing connects is a
 //! domain of its own.
 
-use super::{Drive, Level, Net, NetId, Nets, Rails, Reread, Time};
+use super::{Drive, Level, Net, NetId, Nets, Rails, Reread, Resistances, Time};
 
 /// Voltages that differ by less than this agree.
 ///
@@ -83,9 +83,11 @@ impl Nets {
     /// applies from its supply voltage up to the next one's, as a
     /// datasheet gives them for ranges of VCC.
     ///
-    /// A net that is not driven low or high reads as its level: floating,
-    /// or unknown. One that is reads by its voltage against the input's
-    /// own rails, whoever drives it:
+    /// A net that nothing drives reads as floating, one that drivers force
+    /// both ways as a conflict, and one that a driver drives to a level
+    /// nobody knows as unknown. Any other reads by its voltage against the
+    /// input's own rails, whoever drives it, pulls that oppose each other
+    /// included:
     ///
     /// - At or below the low threshold it is [`Level::Low`], and at or above
     ///   the high threshold [`Level::High`].
@@ -101,7 +103,9 @@ impl Nets {
     /// is a net among sources and drivers that disagree.
     pub fn read(&self, net: NetId, rails: Rails, thresholds: &[(f64, Thresholds)]) -> Level {
         let level = self.level(net);
-        if !matches!(level, Level::Low | Level::High) {
+        if matches!(level, Level::Floating | Level::Conflict)
+            || self.nets[net.0 as usize].counts.has(Drive::Unknown)
+        {
             return level;
         }
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
@@ -237,56 +241,72 @@ impl Nets {
 }
 
 impl Net {
-    /// The net this net is tied to, if one: `Some(None)` where it is tied
-    /// to none, and `None` where it is tied to several.
-    pub(super) fn tie(&self) -> Option<Option<NetId>> {
-        let mut to = Some(None);
-        self.ties(|net| match to {
-            Some(None) => to = Some(Some(net)),
-            Some(Some(first)) if first != net => to = None,
-            _ => {}
-        });
-        to
-    }
-
-    /// Call `tie` with each net this net is tied to: the nets it is at one
-    /// voltage with, because its drivers connect it to them.
+    /// Call `tie` with each net this net, which is not a leaf, is tied to:
+    /// the nets it is at one voltage with, because its drivers connect it
+    /// to them. A leaf is placed by the divider its drivers form instead:
+    /// see [`Potentials::place`].
     ///
     /// A driver that forces the net ties it to one of its rails, if it
-    /// has them. Pulls
-    /// tie it only where nothing forces it and all pull to one net: no
-    /// current flows then, so the net is at that net's voltage whatever
-    /// their resistance. Opposing pulls form a divider, which needs their
-    /// resistances, and a driver driving [`Drive::Unknown`] ties the net to
-    /// a net nobody knows: neither ties it here.
+    /// has them. Pulls tie it only where nothing forces it and all pull to
+    /// one net: no current flows then, so the net is at that net's voltage
+    /// whatever their resistance. A driver driving [`Drive::Unknown`] ties
+    /// the net to a net nobody knows, which ties it to none here.
+    ///
+    /// Forcing drivers to several nets tie them together, as if their
+    /// resistances were none. The currents through resistances between
+    /// nets that are not leaves are not worked out.
     fn ties(&self, mut tie: impl FnMut(NetId)) {
         let has = |drive| self.counts.has(drive);
         if has(Drive::Unknown) {
             return;
         }
+        let tied = &self.tied;
         if has(Drive::Low) || has(Drive::High) {
-            self.tied.forced.iter().for_each(|&(to, _)| tie(to));
-        } else if let [(to, _)] = self.tied.pulled[..] {
+            let mut last = None;
+            for &(to, ..) in &tied.forced {
+                if last.replace(to) != Some(to) {
+                    tie(to);
+                }
+            }
+        } else if let Some(&(to, ..)) = tied.pulled.first()
+            && tied.pulled.iter().all(|&(other, ..)| other == to)
+        {
             tie(to);
         }
     }
 }
 
-/// The nets that a net's drivers connect it to, each with how many
-/// drivers do: those that force the net, and those that pull it. A net may
-/// have thousands of drivers, so these are kept as they change rather than
-/// counted when asked for.
+/// The nets that a net's drivers connect it to, each with the resistance
+/// they connect it through and how many drivers do: those that force the
+/// net, and those that pull it. A net may have thousands of drivers, so
+/// these are kept as they change rather than counted when asked for.
+///
+/// Each list is in the order of the nets and then of the resistances, by
+/// their bits, so that the voltages, which are summed in that order, do not
+/// depend on the order of changes.
 #[derive(Default)]
 pub(super) struct Ties {
-    forced: Vec<(NetId, u32)>,
-    pulled: Vec<(NetId, u32)>,
+    forced: Vec<(NetId, u64, u32)>,
+    pulled: Vec<(NetId, u64, u32)>,
 }
 
 impl Ties {
-    /// Count a driver on `rails` that drives `drive`, or with `remove`,
-    /// stop counting it.
-    pub(super) fn count(&mut self, drive: Drive, rails: Option<Rails>, remove: bool) {
-        let Some(rails) = rails else { return };
+    /// Whether the drivers that force the net connect it to more than one
+    /// net. Only then can a leaf join two domains.
+    pub(super) fn forces_several(&self) -> bool {
+        self.forced.first().map(|first| first.0) != self.forced.last().map(|last| last.0)
+    }
+
+    /// Count a driver on `rails` through `resistances` that drives `drive`,
+    /// or with `remove`, stop counting it.
+    pub(super) fn count(
+        &mut self,
+        drive: Drive,
+        rails: Option<Rails>,
+        resistances: Resistances,
+        remove: bool,
+    ) {
+        let (Some(rails), Some(ohms)) = (rails, resistances.of(drive)) else { return };
         let (list, to) = match drive {
             Drive::Low => (&mut self.forced, rails.gnd),
             Drive::High => (&mut self.forced, rails.vcc),
@@ -294,16 +314,16 @@ impl Ties {
             Drive::PullUp => (&mut self.pulled, rails.vcc),
             Drive::HighZ | Drive::Unknown => return,
         };
-        // In the order of the nets, so that the voltages, which are summed
-        // in the order of the ties, do not depend on the order of changes.
-        let at = list.binary_search_by_key(&to, |&(net, _)| net);
+        // Positive numbers sort as their bits do.
+        let key = (to, ohms.to_bits());
+        let at = list.binary_search_by_key(&key, |&(net, ohms, _)| (net, ohms));
         match (at, remove) {
-            (Ok(at), true) if list[at].1 == 1 => {
+            (Ok(at), true) if list[at].2 == 1 => {
                 list.remove(at);
             }
-            (Ok(at), true) => list[at].1 -= 1,
-            (Ok(at), false) => list[at].1 += 1,
-            (Err(at), false) => list.insert(at, (to, 1)),
+            (Ok(at), true) => list[at].2 -= 1,
+            (Ok(at), false) => list[at].2 += 1,
+            (Err(at), false) => list.insert(at, (key.0, key.1, 1)),
             (Err(_), true) => unreachable!("a driver is counted before it is removed"),
         }
     }
@@ -327,31 +347,47 @@ impl Potentials {
         let count = nets.nets.len() as u32;
         let mut above: Vec<(u32, f64)> = (0..count).map(|net| (net, 0.0)).collect();
         let mut disagree = Vec::new();
-        // `upper` is `volts` above `lower`.
-        let mut join = |upper: NetId, lower: NetId, volts: f64| {
-            let (upper_base, upper_above) = base(&mut above, upper.0);
-            let (lower_base, lower_above) = base(&mut above, lower.0);
-            if upper_base == lower_base {
-                if (upper_above - (lower_above + volts)).abs() > AGREE {
-                    disagree.push(upper_base);
-                }
-            } else if upper_base > lower_base {
-                above[upper_base as usize] = (lower_base, lower_above + volts - upper_above);
-            } else {
-                above[lower_base as usize] = (upper_base, upper_above - volts - lower_above);
-            }
-        };
         for source in &nets.sources {
-            join(source.positive, source.negative, source.volts);
+            join(&mut above, &mut disagree, source.positive, source.negative, source.volts);
         }
-        // A leaf tied to one net or none is placed after the rest, so that
-        // it is never what a domain is kept against: see `place`.
+        // A leaf is placed after the rest, so that it is never what a
+        // domain is kept against: see `place`.
         let mut leaves = Vec::new();
         for (index, net) in nets.nets.iter().enumerate() {
             let id = NetId(index as u32);
-            match net.tie() {
-                Some(to) if net.joined == 0 => leaves.push((id, to)),
-                _ => net.ties(|to| join(id, to, 0.0)),
+            if net.joined == 0 {
+                leaves.push(id);
+            } else {
+                net.ties(|to| join(&mut above, &mut disagree, id, to, 0.0));
+            }
+        }
+        // A leaf that forces nets of several domains joins them where the
+        // dividers of its drivers into each agree: no current flows from
+        // one to another through a single connection.
+        for &leaf in &leaves {
+            let state = &nets.nets[leaf.0 as usize];
+            if state.counts.has(Drive::Unknown) || !state.tied.forces_several() {
+                continue;
+            }
+            // Each domain, and the divider of the drivers into it.
+            let mut domains: Vec<(u32, Divider)> = Vec::new();
+            for &(to, ohms, count) in &state.tied.forced {
+                let (domain, volts) = base(&mut above, to.0);
+                let index = match domains.iter().position(|&(other, _)| other == domain) {
+                    Some(index) => index,
+                    None => {
+                        domains.push((domain, Divider::default()));
+                        domains.len() - 1
+                    }
+                };
+                domains[index].1.add(to, volts, ohms, count);
+            }
+            if let [(first, divider), rest @ ..] = &domains[..] {
+                let at = divider.volts();
+                for (domain, divider) in rest {
+                    let volts = at - divider.volts();
+                    join(&mut above, &mut disagree, NetId(*domain), NetId(*first), volts);
+                }
             }
         }
         for net in 0..count {
@@ -362,8 +398,8 @@ impl Potentials {
             shorted[above[net as usize].0 as usize] = true;
         }
         let mut potentials = Potentials { above, shorted };
-        for (net, to) in leaves {
-            potentials.place(net, to);
+        for net in leaves {
+            potentials.place(net, &nets.nets[net.0 as usize]);
         }
         potentials
     }
@@ -376,12 +412,50 @@ impl Potentials {
         self.shorted.push(false);
     }
 
-    /// Put the leaf `net` where its one tie, if any, puts it: at the
-    /// voltage of `to`, or in a domain of its own. No other net's voltage
-    /// depends on a leaf, as nothing else is kept against one.
-    pub(super) fn place(&mut self, net: NetId, to: Option<NetId>) {
-        self.above[net.0 as usize] = to.map_or((net.0, 0.0), |to| self.above[to.0 as usize]);
+    /// Put the leaf `net`, whose state is `state`, where its drivers put
+    /// it. Nothing is kept against a leaf, so no other net's voltage
+    /// depends on where it is.
+    ///
+    /// - Where all the nets its drivers connect it to are in one domain, it is
+    ///   at the voltage of the divider they form.
+    /// - Where they are not, but those of the drivers that force it are, it is
+    ///   at the voltage of the divider those form. Nothing holds a voltage
+    ///   between the domains, so nothing says how much the pulls load the net:
+    ///   without a source between a chip's rails, a low output with a pull-up
+    ///   is still at its GND.
+    /// - Drivers that force it to several nets are taken without the pulls, as
+    ///   [`Potentials::of`] joined the domains they force it into by them.
+    /// - Otherwise, and with a driver driving [`Drive::Unknown`], it is in a
+    ///   domain of its own.
+    pub(super) fn place(&mut self, net: NetId, state: &Net) {
+        let tied = &state.tied;
+        let at = if state.counts.has(Drive::Unknown) {
+            None
+        } else if tied.forces_several() {
+            // As the domains were joined, without the pulls.
+            self.divider(tied.forced.iter())
+        } else {
+            self.divider(tied.forced.iter().chain(&tied.pulled))
+                .or_else(|| self.divider(tied.forced.iter()))
+        };
+        self.above[net.0 as usize] = at.unwrap_or((net.0, 0.0));
         self.shorted[net.0 as usize] = false;
+    }
+
+    /// Where the divider of `ties` puts a net: the domain they are all in
+    /// and the voltage above what it is kept against, the average of theirs
+    /// weighted by their conductances. `None` without ties, or with ties to
+    /// several domains.
+    fn divider<'a>(&self, ties: impl Iterator<Item = &'a (NetId, u64, u32)>) -> Option<(u32, f64)> {
+        let (mut domain, mut divider) = (None, Divider::default());
+        for &(to, ohms, count) in ties {
+            let (base, volts) = self.above[to.0 as usize];
+            if *domain.get_or_insert(base) != base {
+                return None;
+            }
+            divider.add(to, volts, ohms, count);
+        }
+        Some((domain?, divider.volts()))
     }
 
     /// The voltage of `net` above `against`, if they are in one domain
@@ -396,6 +470,55 @@ impl Potentials {
     /// them.
     fn apart(&self, net: NetId, other: NetId) -> bool {
         self.above[net.0 as usize].0 != self.above[other.0 as usize].0
+    }
+}
+
+/// The drivers that connect a net to others, which form a divider.
+#[derive(Default)]
+struct Divider {
+    conductance: f64,
+    current: f64,
+    /// The one net the drivers connect it to, at its voltage, while there
+    /// is only one.
+    one: Option<(NetId, f64)>,
+    several: bool,
+}
+
+impl Divider {
+    /// Add `count` drivers that connect the net through `ohms`, as bits, to
+    /// `to`, which is at `volts`.
+    fn add(&mut self, to: NetId, volts: f64, ohms: u64, count: u32) {
+        let siemens = f64::from(count) / f64::from_bits(ohms);
+        self.conductance += siemens;
+        self.current += siemens * volts;
+        match self.one {
+            None if !self.several => self.one = Some((to, volts)),
+            Some((one, _)) if one != to => (self.one, self.several) = (None, true),
+            _ => {}
+        }
+    }
+
+    /// The voltage of the net: the average of those of the nets, weighted
+    /// by the conductances, or exactly that of the one net, if one.
+    fn volts(&self) -> f64 {
+        self.one.map_or(self.current / self.conductance, |(_, volts)| volts)
+    }
+}
+
+/// Join the domains of `upper` and `lower`, with `upper` `volts` above
+/// `lower`, or where they are in one domain already and their voltages
+/// disagree, note it in `disagree`.
+fn join(above: &mut [(u32, f64)], disagree: &mut Vec<u32>, upper: NetId, lower: NetId, volts: f64) {
+    let (upper_base, upper_above) = base(above, upper.0);
+    let (lower_base, lower_above) = base(above, lower.0);
+    if upper_base == lower_base {
+        if (upper_above - (lower_above + volts)).abs() > AGREE {
+            disagree.push(upper_base);
+        }
+    } else if upper_base > lower_base {
+        above[upper_base as usize] = (lower_base, lower_above + volts - upper_above);
+    } else {
+        above[lower_base as usize] = (upper_base, upper_above - volts - lower_above);
     }
 }
 
@@ -419,7 +542,9 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drive, Level, NetId, Nets, Rails, Threshold, Thresholds, Unpowered};
+    use super::super::{
+        Drive, DriverId, Level, NetId, Nets, Rails, Resistances, Threshold, Thresholds, Unpowered,
+    };
     use super::Potentials;
     use crate::finding::ComponentId;
     use crate::sim::Time;
@@ -435,7 +560,7 @@ mod tests {
     /// A net with a driver on `rails` that drives `drive`.
     fn driven(nets: &mut Nets, rails: Rails, drive: Drive) -> NetId {
         let net = nets.add("NET");
-        let driver = nets.add_driver_on(net, BENCH, rails);
+        let driver = nets.add_driver_on(net, BENCH, rails, Resistances::PLACEHOLDER);
         nets.drive(driver, drive, Time::ZERO);
         net
     }
@@ -595,7 +720,7 @@ mod tests {
         let source = nets.add_source(other.vcc, other.gnd, 5.0);
         let net = nets.add("NET");
         let input = nets.add_input(net, board, CMOS.to_vec(), Time::from_ns(1));
-        let driver = nets.add_driver_on(net, BENCH, other);
+        let driver = nets.add_driver_on(net, BENCH, other, Resistances::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::from_ns(10));
         nets.set_source(source, 3.3, Time::from_ns(20));
         nets.drive(driver, Drive::Low, Time::from_ns(30));
@@ -617,7 +742,7 @@ mod tests {
         let net = nets.add("NET");
         nets.watch(net);
         let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
-        let driver = nets.add_driver_on(net, BENCH, other);
+        let driver = nets.add_driver_on(net, BENCH, other, Resistances::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::from_ns(10));
         while nets.take_change().is_some() {}
         let (changes, level) = (nets.changes(net), nets.level(net));
@@ -634,8 +759,9 @@ mod tests {
     }
 
     /// What a change of a leaf's drive updates in place is what working
-    /// everything out again gives, over random drives of nets of which some
-    /// are rails and some are on sources, and nets added on the way.
+    /// everything out again gives, over random drives through different
+    /// resistances, of nets of which some are rails and some are on
+    /// sources, from two circuits, and nets added on the way.
     #[test]
     fn voltages_updated_in_place_are_those_worked_out_again() {
         let mut nets = Nets::new();
@@ -646,16 +772,26 @@ mod tests {
         nets.add_source(pins[5], board.gnd, 1.0);
         let mut drivers = Vec::new();
         for (index, &pin) in pins.iter().enumerate() {
-            drivers.push(nets.add_driver_on(pin, BENCH, board));
-            drivers.push(nets.add_driver_on(
-                pin,
-                BENCH,
-                if index % 2 == 0 { other } else { board },
-            ));
+            drivers.push(nets.add_driver_on(pin, BENCH, board, Resistances::PLACEHOLDER));
+            let resistances = Resistances {
+                low: 40.0 + index as f64,
+                high: 60.0,
+                pull_down: 10_000.0 * (index + 1) as f64,
+                pull_up: 4_700.0,
+            };
+            let rails = if index % 2 == 0 { other } else { board };
+            drivers.push(nets.add_driver_on(pin, BENCH, rails, resistances));
+            drivers.push(nets.add_driver_on(pin, BENCH, board, ohms(1_000.0)));
         }
         // Pin 4 is the rail of a driver on pin 3.
-        drivers.push(nets.add_driver_on(pins[3], BENCH, Rails { vcc: pins[4], gnd: board.gnd }));
-        let drives = [Drive::HighZ, Drive::Low, Drive::High, Drive::PullUp, Drive::Unknown];
+        drivers.push(nets.add_driver_on(
+            pins[3],
+            BENCH,
+            Rails { vcc: pins[4], gnd: board.gnd },
+            Resistances::PLACEHOLDER,
+        ));
+        let drives =
+            [Drive::HighZ, Drive::Low, Drive::High, Drive::PullDown, Drive::PullUp, Drive::Unknown];
         let mut seed = 12345_u64;
         let mut all: Vec<NetId> = nets.ids().collect();
         for step in 0..2000 {
@@ -717,7 +853,7 @@ mod tests {
         let board = rails(&mut nets, "board");
         let net = nets.add("NET");
         let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
-        let driver = nets.add_driver_on(net, BENCH, board);
+        let driver = nets.add_driver_on(net, BENCH, board, Resistances::PLACEHOLDER);
         let at = Time::from_ns(5);
         nets.drive(driver, Drive::High, at);
         nets.drive(driver, Drive::Low, at);
@@ -780,7 +916,7 @@ mod tests {
         let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = nets.add("NET");
-        let driver = nets.add_driver(net, BENCH);
+        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         assert_eq!(nets.take_unpowered(), None, "not driving yet");
         nets.drive(driver, Drive::High, Time::from_ns(5));
         let unpowered = Unpowered { net, time: Time::from_ns(5), component: BENCH };
@@ -812,7 +948,10 @@ mod tests {
         nets.set_rails(BENCH, board);
         assert_eq!(nets.rails(BENCH), Some(board));
         let [own, given] = ["own", "given"].map(|name| nets.add(name));
-        let drivers = [nets.add_driver(own, BENCH), nets.add_driver_on(given, BENCH, other)];
+        let drivers = [
+            nets.add_driver(own, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver_on(given, BENCH, other, Resistances::PLACEHOLDER),
+        ];
         for driver in drivers {
             nets.drive(driver, Drive::High, Time::ZERO);
         }
@@ -867,39 +1006,157 @@ mod tests {
         nets.add_source(mains.vcc, mains.gnd, 5.0);
         nets.add_source(battery.vcc, battery.gnd, 3.0);
         let net = driven(&mut nets, mains, Drive::High);
-        let driver = nets.add_driver_on(net, BENCH, battery);
+        let driver = nets.add_driver_on(net, BENCH, battery, Resistances::PLACEHOLDER);
         nets.drive(driver, Drive::Low, Time::ZERO);
         assert_eq!(nets.voltage(battery.gnd, mains.gnd), Some(5.0));
         assert_eq!(nets.voltage(battery.vcc, mains.gnd), Some(8.0));
     }
 
+    /// A driver of `net` on `rails` through `resistances`, driving `drive`.
+    fn drive_through(
+        nets: &mut Nets,
+        net: NetId,
+        rails: Rails,
+        resistances: Resistances,
+        drive: Drive,
+    ) -> DriverId {
+        let driver = nets.add_driver_on(net, BENCH, rails, resistances);
+        nets.drive(driver, drive, Time::ZERO);
+        driver
+    }
+
+    /// Resistances of `ohms` for every drive.
+    fn ohms(ohms: f64) -> Resistances {
+        Resistances { low: ohms, high: ohms, pull_down: ohms, pull_up: ohms }
+    }
+
+    /// Whether two voltages are the same but for rounding.
+    fn near(volts: Option<f64>, expected: f64) -> bool {
+        volts.is_some_and(|volts| (volts - expected).abs() < 1e-12)
+    }
+
+    /// A pull puts its net at its rail's voltage. A driver that forces the
+    /// net through a lower resistance puts it at the voltage of the
+    /// divider the two form, near its own rail.
     #[test]
-    fn a_pull_puts_its_net_at_its_rails_voltage_until_a_driver_forces_the_net() {
+    fn a_pull_puts_its_net_at_its_rails_voltage_and_loads_a_driver_that_forces_it() {
         let mut nets = Nets::new();
         let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
-        let net = driven(&mut nets, board, Drive::PullUp);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullUp);
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
-        let driver = nets.add_driver_on(net, BENCH, board);
-        nets.drive(driver, Drive::Low, Time::ZERO);
-        assert_eq!(nets.voltage(net, board.gnd), Some(0.0));
+        let driver = drive_through(&mut nets, net, board, ohms(50.0), Drive::Low);
+        assert!(near(nets.voltage(net, board.gnd), 5.0 * 50.0 / 10_050.0));
         nets.drive(driver, Drive::HighZ, Time::ZERO);
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
     }
 
-    /// A pull-up and a pull-down form a divider. Its voltage follows from
-    /// their resistances, which a pull does not have.
+    /// A pull-up and a pull-down form a divider: a device's 1.5 kΩ pull-up
+    /// holds D+ well above a host's 15 kΩ pull-down, and a 1.6 kΩ pull-down
+    /// leaves it half-way, between the thresholds of an input.
+    ///
+    /// USB 2.0 section 7.1.5.1: the device's pull-up and the host's
+    /// pull-down on D+.
     #[test]
-    fn a_net_with_opposing_pulls_has_no_voltage() {
+    fn opposing_pulls_put_their_net_at_the_voltage_of_their_divider() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 3.3);
+        let net = nets.add("D+");
+        drive_through(&mut nets, net, board, ohms(1_500.0), Drive::PullUp);
+        let host = drive_through(&mut nets, net, board, ohms(15_000.0), Drive::PullDown);
+        assert_eq!(nets.level(net), Level::Unknown, "the level depends on the reader");
+        assert!(near(nets.voltage(net, board.gnd), 3.3 * 15_000.0 / 16_500.0));
+        assert_eq!(nets.read(net, board, &CMOS), Level::High);
+
+        nets.drive(host, Drive::HighZ, Time::ZERO);
+        drive_through(&mut nets, net, board, ohms(1_600.0), Drive::PullDown);
+        assert!(near(nets.voltage(net, board.gnd), 3.3 * 1_600.0 / 3_100.0));
+        assert_eq!(nets.read(net, board, &CMOS), Level::Unknown);
+    }
+
+    /// Two drivers that force a net both ways from one pair of rails put it
+    /// at the voltage of their divider: a conflict, but the rails keep
+    /// their voltage.
+    #[test]
+    fn a_net_forced_both_ways_is_at_the_voltage_of_the_divider_of_its_drivers() {
         let mut nets = Nets::new();
         let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
-        let net = driven(&mut nets, board, Drive::PullUp);
-        let second = nets.add_driver_on(net, BENCH, board);
-        nets.drive(second, Drive::PullUp, Time::ZERO);
-        assert_eq!(nets.voltage(net, board.gnd), Some(5.0), "two pulls to one net agree");
-        nets.drive(second, Drive::PullDown, Time::ZERO);
-        assert_eq!(nets.voltage(net, board.gnd), None);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(30.0), Drive::High);
+        let driver = drive_through(&mut nets, net, board, ohms(20.0), Drive::Low);
+        assert_eq!(nets.level(net), Level::Conflict);
+        assert!(near(nets.voltage(net, board.gnd), 2.0));
+        assert_eq!(nets.voltage(board.vcc, board.gnd), Some(5.0));
+        assert_eq!(nets.read(net, board, &CMOS), Level::Conflict);
+        nets.drive(driver, Drive::HighZ, Time::ZERO);
+        assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
+    }
+
+    /// Drivers that drive a net high from two supplies put it at the
+    /// voltage of their divider, between the two.
+    #[test]
+    fn a_net_driven_high_from_two_supplies_is_at_the_voltage_of_their_divider() {
+        let mut nets = Nets::new();
+        let (five, three) = (rails(&mut nets, "5 V"), rails(&mut nets, "3.3 V"));
+        let gnd = five.gnd;
+        nets.add_source(five.vcc, gnd, 5.0);
+        nets.add_source(three.vcc, gnd, 3.3);
+        let three = Rails { gnd, ..three };
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, five, ohms(25.0), Drive::High);
+        assert_eq!(nets.voltage(net, gnd), Some(5.0));
+        drive_through(&mut nets, net, three, ohms(25.0), Drive::High);
+        assert!(near(nets.voltage(net, gnd), 4.15));
+    }
+
+    /// Each kind of drive goes through its own resistance.
+    #[test]
+    fn each_drive_goes_through_its_own_resistance() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        let resistances = Resistances { low: 10.0, high: 20.0, pull_down: 30.0, pull_up: 40.0 };
+        let driver = drive_through(&mut nets, net, board, resistances, Drive::HighZ);
+        drive_through(&mut nets, net, board, ohms(100.0), Drive::PullUp);
+        let expected = [
+            (Drive::Low, 5.0 * 10.0 / 110.0),
+            (Drive::High, 5.0),
+            (Drive::PullDown, 5.0 * 30.0 / 130.0),
+            (Drive::PullUp, 5.0),
+        ];
+        for (drive, volts) in expected {
+            nets.drive(driver, drive, Time::ZERO);
+            assert!(near(nets.voltage(net, board.gnd), volts), "{drive:?}");
+        }
+        assert_eq!(resistances.of(Drive::HighZ), None);
+        assert_eq!(resistances.of(Drive::Unknown), None);
+    }
+
+    /// Without a source between a chip's rails nothing says how much a
+    /// pull loads an output, and a low output with a pull-up is at its GND.
+    #[test]
+    fn without_a_source_a_forced_net_is_at_its_forcing_drivers_rail() {
+        let mut nets = Nets::new();
+        let chip = rails(&mut nets, "chip");
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, chip, ohms(30_000.0), Drive::PullUp);
+        drive_through(&mut nets, net, chip, ohms(25.0), Drive::Low);
+        assert_eq!(nets.voltage(net, chip.gnd), Some(0.0));
+        assert_eq!(nets.read(net, chip, &CMOS), Level::Low);
+    }
+
+    /// A driver's resistances are positive numbers of ohms.
+    #[test]
+    #[should_panic(expected = "a driver's resistances are positive numbers of ohms")]
+    fn a_driver_without_a_resistance_is_refused() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let net = nets.add("NET");
+        nets.add_driver_on(net, BENCH, board, Resistances { low: 0.0, ..ohms(1.0) });
     }
 
     #[test]
@@ -908,41 +1165,9 @@ mod tests {
         let board = rails(&mut nets, "board");
         nets.add_source(board.vcc, board.gnd, 5.0);
         let net = driven(&mut nets, board, Drive::High);
-        let driver = nets.add_driver_on(net, BENCH, board);
+        let driver = nets.add_driver_on(net, BENCH, board, Resistances::PLACEHOLDER);
         nets.drive(driver, Drive::Unknown, Time::ZERO);
         assert_eq!(nets.voltage(net, board.gnd), None);
-    }
-
-    /// A net driven high and low from one pair of rails closes a loop around
-    /// their source that does not add up: a short. Nothing in it has a
-    /// voltage any more.
-    #[test]
-    fn nets_whose_sources_and_drivers_disagree_have_no_voltage() {
-        let mut nets = Nets::new();
-        let board = rails(&mut nets, "board");
-        nets.add_source(board.vcc, board.gnd, 5.0);
-        let net = driven(&mut nets, board, Drive::High);
-        let driver = nets.add_driver_on(net, BENCH, board);
-        nets.drive(driver, Drive::Low, Time::ZERO);
-        assert_eq!(nets.voltage(net, board.gnd), None);
-        assert_eq!(nets.voltage(board.vcc, board.gnd), None);
-        nets.drive(driver, Drive::HighZ, Time::ZERO);
-        assert_eq!(nets.voltage(net, board.gnd), Some(5.0), "and have one again without it");
-    }
-
-    #[test]
-    fn a_net_driven_high_from_two_supplies_at_different_voltages_has_no_voltage() {
-        let mut nets = Nets::new();
-        let (five, three) = (rails(&mut nets, "5 V"), rails(&mut nets, "3.3 V"));
-        let gnd = five.gnd;
-        nets.add_source(five.vcc, gnd, 5.0);
-        nets.add_source(three.vcc, gnd, 3.3);
-        let three = Rails { gnd, ..three };
-        let net = driven(&mut nets, five, Drive::High);
-        let driver = nets.add_driver_on(net, BENCH, three);
-        assert_eq!(nets.voltage(net, gnd), Some(5.0));
-        nets.drive(driver, Drive::High, Time::ZERO);
-        assert_eq!(nets.voltage(net, gnd), None);
     }
 
     /// Two ways around a loop add up different sources, and each sum is

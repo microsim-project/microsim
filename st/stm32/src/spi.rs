@@ -70,12 +70,17 @@ use std::collections::VecDeque;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::Requests;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -170,7 +175,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let name = &description.name;
     let mut output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        cx.sim.add_driver(net)
+        cx.sim.add_driver(net, INTERNAL)
     };
     let (sck, mosi, nss) = (output("SCK"), output("MOSI"), output("NSS"));
     let miso = cx.signal(&format!("{name}_MISO"));

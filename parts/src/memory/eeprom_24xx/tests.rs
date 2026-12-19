@@ -3,7 +3,7 @@
 //!
 //! What differs between the sizes has tests of each size in [`sizes`].
 
-use microsim_core::sim::net::{Drive, DriverId, Level, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -102,7 +102,7 @@ fn bench_of(sim: &mut Sim, size: Size, rails: Rails) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut low = |net| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
         driver
     };

@@ -52,10 +52,14 @@
 //! - a temperature outside the operating range of -55 °C to +125 °C.
 
 use microsim_core::ComponentFault;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
 
 use microsim_logic::onewire::{self, Labels, Reset, Target};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The family code of the ROM code (64-Bit Lasered ROM Code).
 pub const FAMILY: u8 = 0x28;
@@ -258,7 +262,7 @@ pub fn add(
         conversion: None,
         copy: None,
     });
-    let mut bus = Target::new(sim, dq, rom, timing.bus, &LABELS);
+    let mut bus = Target::new(sim, dq, rom, timing.bus, &LABELS, RESISTANCES);
     let mut device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing };
     sim.spawn(move |cx| async move {
         loop {

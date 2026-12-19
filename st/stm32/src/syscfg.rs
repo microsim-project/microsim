@@ -62,10 +62,15 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     pub const CFGR1: u32 = 0x00;
@@ -234,7 +239,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         .iter()
         .map(|remap| {
             let net = cx.signal(&remap.signal());
-            let driver = cx.sim.add_driver(net);
+            let driver = cx.sim.add_driver(net, INTERNAL);
             let now = cx.sim.now();
             cx.sim.nets_mut().drive(driver, Drive::Low, now);
             (*remap, driver)
@@ -242,7 +247,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         .collect();
     let irtim = if chip.routes.iter().any(|route| route.signal == IR_OUT) {
         let output = cx.signal(IR_OUT);
-        let output = cx.sim.add_driver(output);
+        let output = cx.sim.add_driver(output, INTERNAL);
         let carrier = cx.signal(CARRIER);
         let envelopes = ENVELOPES.map(|signal| cx.signal(signal));
         Some(Irtim { output, carrier, envelopes })

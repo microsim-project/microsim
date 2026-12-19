@@ -1,7 +1,7 @@
 //! Tests of sending and receiving at the pins. They cite the USB 2.0
 //! specification of 27 April 2000.
 
-use microsim_core::sim::net::{Drive, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -21,9 +21,9 @@ fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut builder = sim.build(bench);
-    let pull_up = builder.add_driver(pins.dp);
+    let pull_up = builder.add_driver(pins.dp, Resistances::PLACEHOLDER);
     builder.drive(pull_up, Drive::PullUp);
-    let pull_down = builder.add_driver(pins.dm);
+    let pull_down = builder.add_driver(pins.dm, Resistances::PLACEHOLDER);
     builder.drive(pull_down, Drive::PullDown);
     (pins, bench)
 }
@@ -138,7 +138,10 @@ fn transmit(
     shift: impl Fn(u64) -> i64 + Send + Sync + 'static,
 ) {
     let mut bench = sim.build(bench);
-    let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
+    let (mut dp, mut dm) = (
+        Out::new(&mut bench, pins.dp, Resistances::PLACEHOLDER),
+        Out::new(&mut bench, pins.dm, Resistances::PLACEHOLDER),
+    );
     bench.spawn(move |cx| async move {
         let clock = Clock::starting(hz, START);
         let at = |bit: u64| {
@@ -242,10 +245,12 @@ fn after_the_end_of_a_packet_the_pulls_hold_the_bus_in_j() {
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
     let levels = (sim.nets().level(pins.dp), sim.nets().level(pins.dm));
     assert_eq!(levels, (Level::High, Level::Low));
-    // Let go means a pull could change the level: nothing else drives it.
-    let other = sim.build(bench).add_driver(pins.dp);
+    // Let go means a pull could change the level: nothing else drives it,
+    // so a pull-down against the pull-up leaves a divider, whose level
+    // depends on the reader.
+    let other = sim.build(bench).add_driver(pins.dp, Resistances::PLACEHOLDER);
     sim.drive(other, Drive::PullDown);
-    assert_eq!(sim.nets().level(pins.dp), Level::Floating);
+    assert_eq!(sim.nets().level(pins.dp), Level::Unknown);
 }
 
 // USB 2.0 section 7.1.18.1.
@@ -829,7 +834,10 @@ fn resume_shaped(
     end: Vec<(LineState, Time)>,
 ) {
     let mut bench = sim.build(bench);
-    let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
+    let (mut dp, mut dm) = (
+        Out::new(&mut bench, pins.dp, Resistances::PLACEHOLDER),
+        Out::new(&mut bench, pins.dm, Resistances::PLACEHOLDER),
+    );
     bench.spawn(move |cx| async move {
         cx.until(at).await;
         for (state, span) in [(LineState::K, span)].into_iter().chain(end) {

@@ -27,10 +27,14 @@ use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
 use microsim_core::sim::{Time, first};
 
 use shift::Shift;
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 mod shift;
 
@@ -214,12 +218,12 @@ pub fn new(
         }
     }
     let drivers = Drivers {
-        pa: pins.pa.map(|net| nets.add_driver(net, component)),
-        pb: pins.pb.map(|net| nets.add_driver(net, component)),
-        ca2: nets.add_driver(pins.control[1], component),
-        cb1: nets.add_driver(pins.control[2], component),
-        cb2: nets.add_driver(pins.control[3], component),
-        irqb: nets.add_driver(pins.irqb, component),
+        pa: pins.pa.map(|net| nets.add_driver(net, component, RESISTANCES)),
+        pb: pins.pb.map(|net| nets.add_driver(net, component, RESISTANCES)),
+        ca2: nets.add_driver(pins.control[1], component, RESISTANCES),
+        cb1: nets.add_driver(pins.control[2], component, RESISTANCES),
+        cb2: nets.add_driver(pins.control[3], component, RESISTANCES),
+        irqb: nets.add_driver(pins.irqb, component, RESISTANCES),
     };
     let via = Via {
         base,

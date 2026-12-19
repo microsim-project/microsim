@@ -30,10 +30,15 @@
 //! wake at every wrap otherwise.
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
 use microsim_core::sim::{self, Clock};
 
 use crate::pio::just_before;
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets that carry a DREQ's number of words: enough for an I2C's FIFO
 /// of 16.
@@ -57,7 +62,7 @@ impl Dreq {
     pub(crate) fn new(sim: &mut sim::Builder, name: &str, words: usize) -> Dreq {
         let mut net = |name: String, high: bool| {
             let net = sim.add_net(&name);
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, if high { Drive::High } else { Drive::Low });
             (net, driver)
         };
@@ -127,7 +132,7 @@ impl Pulse {
     pub(crate) fn new(sim: &mut sim::Builder, name: &str) -> Pulse {
         let mut net = |name: String| {
             let net = sim.add_net(&name);
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         };

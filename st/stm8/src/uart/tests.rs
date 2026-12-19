@@ -9,7 +9,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -151,7 +151,7 @@ fn line(mcu: &mut Standalone) -> DriverId {
     let pd6 = mcu.pin("PD6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pd6, bench);
+    let driver = mcu.nets_mut().add_driver(pd6, bench, Resistances::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     driver
 }
@@ -1109,7 +1109,7 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     let pa4 = mcu.pin("PA4").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pa4, bench);
+    let driver = mcu.nets_mut().add_driver(pa4, bench, Resistances::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     write(&mut mcu, CR2, TEN | REN);
     let start = mcu.cycles() + DIV;

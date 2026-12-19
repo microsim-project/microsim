@@ -9,7 +9,7 @@ use crate::peripheral::task::{Async, Cx, Registers, Wait};
 use crate::peripheral::{
     AddressMap, BusError, MemoryMapped, Peripheral, PeripheralId, Peripherals, WaitFor, WaitRequest,
 };
-use crate::sim::net::{Drive, DriverId, Nets};
+use crate::sim::net::{Drive, DriverId, Nets, Resistances};
 use crate::sim::{ClockChange, first};
 
 /// The component that the drivers of these tests belong to.
@@ -345,7 +345,7 @@ impl Bench {
     fn of<A: Peripheral, B: Peripheral>(peripherals: impl FnOnce(NetId) -> (A, B)) -> Bench {
         let mut nets = Nets::new();
         let net = nets.add("NET");
-        let driver = nets.add_driver(net, BENCH);
+        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         let (first, second) = peripherals(net);
         let mut peripherals = Peripherals::new();
         let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", second)];

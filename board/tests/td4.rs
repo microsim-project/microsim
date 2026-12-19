@@ -31,7 +31,7 @@
 
 use microsim_board::{Board, Builder, catalogue, netlist};
 use microsim_core::ComponentId;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Sim, Stop, Time, first};
 use microsim_logic::In;
 
@@ -90,7 +90,8 @@ fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     let pin = |reference: &str, pin: u8| board.pin(reference, &pin.to_string()).expect("a pin");
     let mut bench = sim.build(bench);
     let rows = ROWS.map(|row| In::new(&bench, pin("U13", row)));
-    let lines: Vec<_> = (2..=9).map(|line| bench.add_driver(pin("U12", line))).collect();
+    let lines: Vec<_> =
+        (2..=9).map(|line| bench.add_driver(pin("U12", line), Resistances::PLACEHOLDER)).collect();
     bench.spawn(move |cx| async move {
         loop {
             for (bit, &line) in lines.iter().enumerate() {
@@ -119,7 +120,9 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
     for (bit, (reference, pin)) in
         [("U7", "4"), ("U7", "12"), ("U8", "4"), ("U8", "12")].into_iter().enumerate()
     {
-        let driver = sim.build(bench).add_driver(board.pin(reference, pin).expect("a pin"));
+        let driver = sim
+            .build(bench)
+            .add_driver(board.pin(reference, pin).expect("a pin"), Resistances::PLACEHOLDER);
         sim.drive(driver, if nibble >> bit & 1 != 0 { Drive::High } else { Drive::Low });
     }
 }
@@ -128,8 +131,8 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
 /// period in.
 fn clock_and_reset(sim: &mut Sim, bench: ComponentId, board: &Board) {
     let mut bench = sim.build(bench);
-    let [clock, reset] =
-        ["CLOCK", "RESET"].map(|name| bench.add_driver(board.net(name).expect("a net")));
+    let [clock, reset] = ["CLOCK", "RESET"]
+        .map(|name| bench.add_driver(board.net(name).expect("a net"), Resistances::PLACEHOLDER));
     bench.drive(clock, Drive::Low);
     bench.drive(reset, Drive::Low);
     bench.spawn(move |cx| async move {

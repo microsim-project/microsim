@@ -1,6 +1,6 @@
 //! Tests cite Microchip's MCP23017/MCP23S17 data sheet, DS20001952D.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -67,7 +67,7 @@ fn bench(sim: &mut Sim, rails: Rails) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -77,7 +77,7 @@ fn bench(sim: &mut Sim, rails: Rails) -> Bench {
     let reset = driver(pins.reset, Drive::High);
     let gp = std::array::from_fn(|index| {
         let net = if index < 8 { gpa[index] } else { gpb[index - 8] };
-        sim.build(bench).add_driver(net)
+        sim.build(bench).add_driver(net, Resistances::PLACEHOLDER)
     });
     Bench { bench, controller, pins, gp, reset, a0 }
 }

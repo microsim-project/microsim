@@ -4,7 +4,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::parse_ihex;
@@ -64,7 +64,7 @@ fn button(mcu: &mut Standalone) -> DriverId {
     let nrst = mcu.pin("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(nrst, bench)
+    mcu.nets_mut().add_driver(nrst, bench, Resistances::PLACEHOLDER)
 }
 
 /// Pull NRST low from `from` for `width`.

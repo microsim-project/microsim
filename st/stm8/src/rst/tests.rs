@@ -4,7 +4,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::Drive;
+use microsim_core::sim::net::{Drive, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -74,7 +74,7 @@ fn a_reset_on_nrst_keeps_the_flags() {
     let nrst = mcu.pin("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(nrst, bench);
+    let driver = mcu.nets_mut().add_driver(nrst, bench, Resistances::PLACEHOLDER);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(driver, Drive::Low, pressed);
     mcu.schedule_drive(driver, Drive::HighZ, pressed + Time::from_us(1));

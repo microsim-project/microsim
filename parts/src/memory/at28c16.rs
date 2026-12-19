@@ -62,12 +62,16 @@
 //! cannot happen.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// How many bytes the chip holds.
 pub const BYTES: usize = 2048;
@@ -214,7 +218,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Ee
         address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
-            .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+            .map(|bit| {
+                Out::delayed(sim, pins.data[bit], Time::ZERO, RESISTANCES).push_pull(sim, DATA[bit])
+            })
             .collect(),
         ce: In::new(sim, pins.ce).named("CE"),
         oe: In::new(sim, pins.oe).named("OE"),

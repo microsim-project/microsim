@@ -8,7 +8,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -38,7 +38,7 @@ fn chip_of(device: &'static Description, hex: &str) -> Standalone {
 /// A driver on the chip's pin `name`, as something on the board.
 pub(crate) fn driver(mcu: &mut Standalone, bench: ComponentId, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
-    mcu.nets_mut().add_driver(net, bench)
+    mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER)
 }
 
 /// An STM8S103F3 running `hex`, as [`chip_of`].

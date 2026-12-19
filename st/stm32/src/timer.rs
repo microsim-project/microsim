@@ -204,12 +204,17 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, input_signal};
 use crate::{Shared, dmamux};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -653,14 +658,14 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
     let outputs = (1..=kind.pins())
         .map(|n| {
             let signal = cx.signal(&format!("{name}_CH{n}"));
-            cx.sim.add_driver(signal)
+            cx.sim.add_driver(signal, INTERNAL)
         })
         .collect();
     let complements = (1..=kind.pins())
         .map(|n| {
             kind.complementary(n - 1).then(|| {
                 let signal = cx.signal(&format!("{name}_CH{n}N"));
-                cx.sim.add_driver(signal)
+                cx.sim.add_driver(signal, INTERNAL)
             })
         })
         .collect();
@@ -683,7 +688,7 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
             let signal = dmamux::request_of(name, &source);
             let net = cx.signal(&signal);
             Request {
-                driver: cx.sim.add_driver(net),
+                driver: cx.sim.add_driver(net, INTERNAL),
                 net,
                 acknowledge: cx.signal(&dmamux::acknowledge_of(&signal)),
                 ready: cx.signal(&dmamux::ready_of(&signal)),

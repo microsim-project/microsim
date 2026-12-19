@@ -119,7 +119,7 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use microsim_core::sim::Sim;
-    use microsim_core::sim::net::{Drive, DriverId};
+    use microsim_core::sim::net::{Drive, DriverId, Resistances};
 
     use super::*;
 
@@ -132,9 +132,12 @@ mod tests {
         sim.set_rails(bench, rails);
         let nets = sim.nets_mut();
         let [enabled, tck, tms] = ["JTAG_ENABLED", "PF4", "PF5"].map(|name| nets.add(name));
-        let on = nets.add_driver(enabled, bench);
+        let on = nets.add_driver(enabled, bench, Resistances::PLACEHOLDER);
         nets.drive(on, Drive::High, Time::ZERO);
-        let (tck_driver, tms_driver) = (nets.add_driver(tck, bench), nets.add_driver(tms, bench));
+        let (tck_driver, tms_driver) = (
+            nets.add_driver(tck, bench, Resistances::PLACEHOLDER),
+            nets.add_driver(tms, bench, Resistances::PLACEHOLDER),
+        );
         nets.drive(tck_driver, Drive::Low, Time::ZERO);
         nets.drive(tms_driver, Drive::High, Time::ZERO);
         (sim, Tap { enabled, tck, tms }, tck_driver, tms_driver)
@@ -190,7 +193,7 @@ mod tests {
         let (mut sim, tap, tck, tms) = bench();
         let nets = sim.nets_mut();
         let bench = nets.component_of(tms);
-        let off = nets.add_driver(tap.enabled, bench);
+        let off = nets.add_driver(tap.enabled, bench, Resistances::PLACEHOLDER);
         nets.drive(off, Drive::Low, ns(10));
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));

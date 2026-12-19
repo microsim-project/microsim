@@ -9,11 +9,15 @@
 //! nobody knows. That includes an open input: the datasheet gives a CMOS
 //! input no level of its own (section 8.3.2).
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out, ThreeInputs, gate};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The propagation delay, from the datasheet's section 6.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +41,8 @@ const Y: [&str; 3] = ["1Y", "2Y", "3Y"];
 pub fn add(sim: &mut Builder, gates: [ThreeInputs; 3], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [pins.a, pins.b, pins.c].map(|net| In::new(sim, net));
-        let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);
+        let output =
+            Out::delayed(sim, pins.y, timing.propagation, RESISTANCES).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b, c]| !(a && b && c));
     }
 }

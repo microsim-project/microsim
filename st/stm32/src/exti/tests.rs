@@ -8,7 +8,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Resistances};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -55,7 +55,7 @@ fn bench() -> Bench {
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = |mcu: &mut Standalone, pin: &str| {
         let net = mcu.pin(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench);
+        let driver = mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
     };
@@ -364,7 +364,7 @@ fn a_button_wakes_firmware_through_exti() {
     let (pa0, pa5) = (mcu.pin("PA0").unwrap(), mcu.pin("PA5").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pa0, bench);
+    let button = mcu.nets_mut().add_driver(pa0, bench, Resistances::PLACEHOLDER);
     let at = |ms: u64| Time::from_ms(1) + Time::from_us(ms * 100);
     for (step, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low), (4, Drive::HighZ)] {
         mcu.schedule_drive(button, drive, at(step));

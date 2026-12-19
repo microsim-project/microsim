@@ -74,7 +74,7 @@ mod tests;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
 use microsim_core::sim::{self, first};
 use microsim_core::sim::{Clock, Time};
 
@@ -84,6 +84,11 @@ use crate::dreq::Dreq;
 use crate::pad::{Pad, PioNets};
 use clkdiv::Divider;
 use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 const CTRL: u32 = 0x000;
 const FSTAT: u32 = 0x004;
@@ -250,7 +255,7 @@ impl Outputs {
     pub(crate) fn new(sim: &mut sim::Builder, block: usize) -> Outputs {
         let mut net = |name: String| {
             let net = sim.add_net(&name);
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         };

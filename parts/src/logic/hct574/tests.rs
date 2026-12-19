@@ -2,7 +2,7 @@
 //! CD74HCT574.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -44,9 +44,9 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8, rails: Rails) -> (Controls, Pins)
     sim.set_rails(bench, rails);
     let controls = Controls {
         bench,
-        oe: sim.build(bench).add_driver(pins.oe),
-        cp: sim.build(bench).add_driver(pins.cp),
-        d: pins.d.map(|net| sim.build(bench).add_driver(net)),
+        oe: sim.build(bench).add_driver(pins.oe, Resistances::PLACEHOLDER),
+        cp: sim.build(bench).add_driver(pins.cp, Resistances::PLACEHOLDER),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER)),
     };
     sim.drive(controls.oe, Drive::Low);
     sim.drive(controls.cp, Drive::Low);
@@ -102,7 +102,7 @@ fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Builder, [NetId; 2]
         let mut supply = sim.build_component("supply", None).on(rails);
         for (index, &net) in pins.d.iter().enumerate() {
             if index != bit {
-                let driver = supply.add_driver(net);
+                let driver = supply.add_driver(net, Resistances::PLACEHOLDER);
                 supply.drive(driver, Drive::Low);
             }
         }
@@ -110,7 +110,7 @@ fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Builder, [NetId; 2]
         pins.q[bit] = q;
         add(sim, pins, timing);
         let mut clock = sim.build_component("clock", None).on(rails);
-        let driver = clock.add_driver(cp);
+        let driver = clock.add_driver(cp, Resistances::PLACEHOLDER);
         clock.drive(driver, Drive::Low);
         clock.schedule_drive(driver, Drive::High, HALF);
     }
@@ -307,7 +307,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let rails = sim.add_rails("VCC", "GND");
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
         sim.drive(controls.oe, oe);
-        let other = sim.build(controls.bench).add_driver(pins.q[4]);
+        let other = sim.build(controls.bench).add_driver(pins.q[4], Resistances::PLACEHOLDER);
         sim.schedule_drive(other, Drive::Low, Time::from_us(1));
         let found = Fault::Component {
             component: u1(),

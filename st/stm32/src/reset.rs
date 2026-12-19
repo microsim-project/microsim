@@ -41,8 +41,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::sim::{self, Clock, Time, first};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// tRSTTEMPO, typical, DS13867 rev 4 table 26.
 pub const TYPICAL: Time = Time::from_us(270);
@@ -146,7 +150,7 @@ pub(crate) fn add(
     temporization: Option<Time>,
 ) {
     let nrst = nrst.map(|net| {
-        let driver = sim.add_driver(net);
+        let driver = sim.add_driver(net, RESISTANCES);
         if mode.resets() {
             let now = sim.now();
             sim.nets_mut().drive(driver, Drive::PullUp, now);

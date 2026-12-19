@@ -43,12 +43,16 @@
 //! glitch filter on the GP pins is not modelled.
 
 use microsim_core::ComponentFault;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time};
 
 use super::mcp23x17::{self, Expander, Variant};
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
 use microsim_logic::i2c::{self, Labels, Requirements, Target};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +161,13 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         reset_release: timing.reset_release,
     };
     let mut chip = Chip(Expander::add(sim, shared, pin_timing, &VARIANT));
-    let mut bus = Target::new(sim, i2c::Pins { scl: pins.scl, sda: pins.sda }, timing.bus, &LABELS);
+    let mut bus = Target::new(
+        sim,
+        i2c::Pins { scl: pins.scl, sda: pins.sda },
+        timing.bus,
+        &LABELS,
+        RESISTANCES,
+    );
     sim.spawn(move |cx| async move { registers::serve(cx, &mut bus, &mut chip).await });
 }
 

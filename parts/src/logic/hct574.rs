@@ -41,13 +41,17 @@
 //! time.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -185,7 +189,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
-        q.push(Out::delayed(sim, pins.q[index], timing.clock_to_q).push_pull(sim, q_name));
+        q.push(
+            Out::delayed(sim, pins.q[index], timing.clock_to_q, RESISTANCES).push_pull(sim, q_name),
+        );
     }
 
     let required = timing.requirements;

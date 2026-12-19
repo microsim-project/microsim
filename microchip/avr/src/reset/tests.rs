@@ -6,7 +6,7 @@ use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 /// Turns PB5 on and spins.
@@ -42,7 +42,7 @@ fn chip(config: Config) -> (Standalone, NetId, DriverId, Start) {
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
     assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb5);
     assert_eq!(history.len(), 3);
@@ -124,12 +124,15 @@ fn finding(run: &Result<Stop, Fault>) -> (FindingKind, &'static str) {
 /// 4.5 V at 5 V. Table 29-11 gives VRST, the threshold at which RESET rises,
 /// as 0.2 to 0.9 VCC. The chip file takes the input's own VIL2, which is the
 /// safer.
+///
+/// RESET's pull-up raises a low that a part drives a little, so the part
+/// drives it from 0.49 V to read low.
 #[test]
 fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
-    assert_eq!(reset_between(0.5, 4.5), (Ok(Stop::Deadline), MCUSR_PORF | MCUSR_EXTRF));
+    assert_eq!(reset_between(0.49, 4.5), (Ok(Stop::Deadline), MCUSR_PORF | MCUSR_EXTRF));
     let unknown = (FindingKind::UnknownInput, "the RESET pin");
     assert_eq!(finding(&reset_between(0.6, 4.5).0), unknown, "low at 0.6 V");
-    assert_eq!(finding(&reset_between(0.5, 4.4).0), unknown, "high at 4.4 V");
+    assert_eq!(finding(&reset_between(0.49, 4.4).0), unknown, "high at 4.4 V");
 }
 
 /// DS40002061B section 14.3.2: "When the RSTDISBL Fuse is programmed, this
@@ -142,7 +145,7 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
     assert_eq!(mcu.nets().level(pc6), Level::Floating);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(since(&mcu, pb5, us(10)), []);
@@ -313,7 +316,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     let pc6 = mcu.pin("PC6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 62_500);
     press(&mut mcu, button, us(501), us(504));
@@ -463,7 +466,7 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench);
+    let button = mcu.nets_mut().add_driver(pc6, bench, Resistances::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));
     assert_eq!(mcu.run_to(Time::from_ms(14)), Ok(Stop::Deadline));

@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Sim, Stop};
 
 use super::{Pins, Timing, add};
@@ -80,7 +80,7 @@ fn the_first_two_bits_follow_the_function_table() {
         let rails = sim.rails(sim.component()).unwrap();
         let mut supply = sim.build_component("supply", None).on(rails);
         for (net, drive) in [(a3, H), (a4, H), (b3, L), (b4, L)] {
-            let driver = supply.add_driver(net);
+            let driver = supply.add_driver(net, Resistances::PLACEHOLDER);
             supply.drive(driver, drive);
         }
         chip(sim, [c0, a1, a2, a3, a4, b1, b2, b3, b4], [s1, s2, s3, s4, c4]);
@@ -263,7 +263,7 @@ fn the_outputs_settle_at_power_on() {
     sim.set_rails(bench, rails);
     // 1 + 0 + 0.
     for (net, high) in [c0, a1, a2, a3, a4, b1, b2, b3, b4].into_iter().zip(word(false, 1, 0)) {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, if high { H } else { L });
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));

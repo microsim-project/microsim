@@ -9,7 +9,8 @@
 //!
 //! Nets have voltages too, each between two nets: see [`Nets::voltage`].
 //! A driver that drives high connects its net to the VCC net of its
-//! [`Rails`], and one that drives low to their GND net. A [source](SourceId)
+//! [`Rails`], and one that drives low to their GND net, each through the
+//! resistance its [`Resistances`] give. A [source](SourceId)
 //! holds a voltage between two nets, as a battery does. No net is 0 V by
 //! itself, so two circuits that nothing connects have no voltage against
 //! each other.
@@ -44,6 +45,46 @@ pub use voltage::{InputId, Threshold, Thresholds};
 pub struct Rails {
     pub vcc: NetId,
     pub gnd: NetId,
+}
+
+/// The resistances in ohms through which a driver connects its net to its
+/// rails.
+///
+/// There is one for each drive, as the datasheet gives them, such as from VOL
+/// and VOH at their currents, and the resistance of a pull-up. Every driver has
+/// them. Nothing connects a net to anything without a
+/// resistance, and where several drivers connect a net to different nets,
+/// the net is at the voltage of the divider they form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Resistances {
+    /// Driving low, to GND.
+    pub low: f64,
+    /// Driving high, to VCC.
+    pub high: f64,
+    /// Pulling down, to GND.
+    pub pull_down: f64,
+    /// Pulling up, to VCC.
+    pub pull_up: f64,
+}
+
+impl Resistances {
+    /// Low resistances for a driver whose datasheet values have not been
+    /// filled in yet, or for a test bench's driver, where they do not
+    /// matter: 25 Ω driving, and 30 kΩ pulling, as is usual for CMOS.
+    pub const PLACEHOLDER: Resistances =
+        Resistances { low: 25.0, high: 25.0, pull_down: 30_000.0, pull_up: 30_000.0 };
+
+    /// The resistance through which a driver drives `drive`, if it connects
+    /// its net to anything then.
+    pub fn of(self, drive: Drive) -> Option<f64> {
+        match drive {
+            Drive::Low => Some(self.low),
+            Drive::High => Some(self.high),
+            Drive::PullDown => Some(self.pull_down),
+            Drive::PullUp => Some(self.pull_up),
+            Drive::HighZ | Drive::Unknown => None,
+        }
+    }
 }
 
 /// A source: it holds a voltage between two nets, as a battery does.
@@ -160,6 +201,8 @@ struct Driver {
     component: ComponentId,
     /// The nets it connects its net to, if it was given any.
     rails: Option<Rails>,
+    /// What it connects its net to them through.
+    resistances: Resistances,
     /// What names it if it is a push-pull output: one that must be the
     /// only driver forcing the net while it forces it.
     push_pull: Option<&'static str>,
@@ -252,7 +295,10 @@ fn resolve(counts: &Counts) -> Level {
         (false, false) => match (has(Drive::PullDown), has(Drive::PullUp)) {
             (true, false) => Level::Low,
             (false, true) => Level::High,
-            _ => Level::Floating,
+            // Which way a divider reads depends on its resistances and
+            // the reader's thresholds: see `Nets::read`.
+            (true, true) => Level::Unknown,
+            (false, false) => Level::Floating,
         },
     }
 }
@@ -378,27 +424,59 @@ impl Nets {
     }
 
     /// Attach a new driver to a net, for `component`, on the component's
-    /// rails. It starts out not driving.
+    /// rails, through `resistances`. It starts out not driving.
     ///
     /// The driver of a component without rails is reported by
     /// [`Nets::take_unpowered`] when it drives.
-    pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
-        self.attach(net, component, self.rails(component))
+    ///
+    /// # Panics
+    ///
+    /// If a resistance is not a positive number of ohms.
+    pub fn add_driver(
+        &mut self,
+        net: NetId,
+        component: ComponentId,
+        resistances: Resistances,
+    ) -> DriverId {
+        self.attach(net, component, self.rails(component), resistances)
     }
 
     /// Attach a new driver to a net, for `component`, that connects the net
-    /// to the nets of `rails`. It starts out not driving.
-    pub fn add_driver_on(&mut self, net: NetId, component: ComponentId, rails: Rails) -> DriverId {
-        self.attach(net, component, Some(rails))
+    /// to the nets of `rails` through `resistances`. It starts out not
+    /// driving.
+    ///
+    /// # Panics
+    ///
+    /// If a resistance is not a positive number of ohms.
+    pub fn add_driver_on(
+        &mut self,
+        net: NetId,
+        component: ComponentId,
+        rails: Rails,
+        resistances: Resistances,
+    ) -> DriverId {
+        self.attach(net, component, Some(rails), resistances)
     }
 
-    fn attach(&mut self, net: NetId, component: ComponentId, rails: Option<Rails>) -> DriverId {
+    fn attach(
+        &mut self,
+        net: NetId,
+        component: ComponentId,
+        rails: Option<Rails>,
+        resistances: Resistances,
+    ) -> DriverId {
+        let Resistances { low, high, pull_down, pull_up } = resistances;
+        assert!(
+            [low, high, pull_down, pull_up].iter().all(|&ohms| ohms > 0.0 && ohms.is_finite()),
+            "a driver's resistances are positive numbers of ohms: {resistances:?}"
+        );
         if let Some(Rails { vcc, gnd }) = rails {
             self.nets[vcc.0 as usize].joined += 1;
             self.nets[gnd.0 as usize].joined += 1;
         }
         let state = &mut self.nets[net.0 as usize];
-        state.drivers.push(Driver { drive: Drive::HighZ, component, rails, push_pull: None });
+        let driver = Driver { drive: Drive::HighZ, component, rails, resistances, push_pull: None };
+        state.drivers.push(driver);
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
@@ -471,10 +549,11 @@ impl Nets {
     /// Change a driver and the history, without counting the change yet.
     ///
     /// A change on a leaf net, which no driver has as a rail and no source
-    /// is on, that ties it to one net or none before and after, changes
-    /// the voltage of that net only. The voltages of the others stay, and
-    /// only its own inputs read again. Anything else may join or part other
-    /// nets, and everything is worked out again.
+    /// is on, changes the voltage of that net only, unless its drivers
+    /// force it to several nets before or after, which may join domains:
+    /// see [`Potentials::place`]. The voltages of the others stay, and only
+    /// its own inputs read again. A change on any other net may join or
+    /// part nets, and everything is worked out again.
     ///
     /// This keeps a change of a pin's level from costing as much as the
     /// whole board. Working everything out again on every change made the
@@ -492,8 +571,7 @@ impl Nets {
         if !std::mem::replace(&mut net.touched, true) {
             self.touched.push((net_id, last_level, time));
         }
-        let leaf = net.joined == 0;
-        let tied_before = if leaf { net.tie() } else { None };
+        let joins_before = net.tied.forces_several();
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
         if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
             self.unpowered.push_back(Unpowered {
@@ -505,12 +583,11 @@ impl Nets {
         net.counts.remove(before);
         net.counts.add(drive);
         if before != drive {
-            let rails = net.drivers[index].rails;
-            net.tied.count(before, rails, true);
-            net.tied.count(drive, rails, false);
+            let Driver { rails, resistances, .. } = net.drivers[index];
+            net.tied.count(before, rails, resistances, true);
+            net.tied.count(drive, rails, resistances, false);
         }
         let level = resolve(&net.counts);
-        let tied_after = if leaf { net.tie() } else { None };
         let has_inputs = !net.inputs.is_empty();
         if level != last_level {
             if time == last_time {
@@ -526,24 +603,21 @@ impl Nets {
         if before == drive {
             return;
         }
-        match (tied_before, tied_after) {
-            (Some(_), Some(to)) => {
-                if let Some(potentials) = self.potentials.get_mut() {
-                    potentials.place(net_id, to);
-                }
-                if has_inputs {
-                    match &mut self.reread {
-                        Reread::None => self.reread = Reread::On(vec![net_id]),
-                        Reread::On(nets) => nets.push(net_id),
-                        Reread::All => {}
-                    }
+        if net.joined == 0 && !joins_before && !net.tied.forces_several() {
+            if let Some(potentials) = self.potentials.get_mut() {
+                potentials.place(net_id, net);
+            }
+            if has_inputs {
+                match &mut self.reread {
+                    Reread::None => self.reread = Reread::On(vec![net_id]),
+                    Reread::On(nets) => nets.push(net_id),
+                    Reread::All => {}
                 }
             }
-            _ => {
-                self.potentials.take();
-                if !self.inputs.is_empty() {
-                    self.reread = Reread::All;
-                }
+        } else {
+            self.potentials.take();
+            if !self.inputs.is_empty() {
+                self.reread = Reread::All;
             }
         }
     }
@@ -712,7 +786,7 @@ mod tests {
         assert_eq!(resolve(&[HighZ, HighZ]), Level::Floating);
         assert_eq!(resolve(&[PullUp, HighZ]), Level::High);
         assert_eq!(resolve(&[PullDown]), Level::Low);
-        assert_eq!(resolve(&[PullUp, PullDown]), Level::Floating);
+        assert_eq!(resolve(&[PullUp, PullDown]), Level::Unknown, "which depends on the reader");
         assert_eq!(resolve(&[PullUp, Low]), Level::Low);
         assert_eq!(resolve(&[PullDown, High, HighZ]), Level::High);
         assert_eq!(resolve(&[High, High]), Level::High);
@@ -746,7 +820,7 @@ mod tests {
             (c, Drive::PullUp),
             (d, Drive::HighZ),
         ] {
-            let driver = nets.add_driver(net, component);
+            let driver = nets.add_driver(net, component, Resistances::PLACEHOLDER);
             nets.drive(driver, drive, Time::ZERO);
         }
         assert_eq!(nets.forcing(net), [a, b]);
@@ -758,10 +832,10 @@ mod tests {
         let net = nets.add("BUS");
         let other = nets.add("OTHER");
         assert_eq!(nets.driver_count(net), 0);
-        nets.add_driver(net, BENCH);
-        let pulling = nets.add_driver(net, BENCH);
+        nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let pulling = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         nets.drive(pulling, Drive::PullUp, Time::ZERO);
-        nets.add_driver(other, BENCH);
+        nets.add_driver(other, BENCH, Resistances::PLACEHOLDER);
         assert_eq!(nets.driver_count(net), 2);
     }
 
@@ -769,8 +843,8 @@ mod tests {
     fn history_records_only_real_changes() {
         let mut nets = Nets::new();
         let net = nets.add("SDA");
-        let pull_up = nets.add_driver(net, BENCH);
-        let device = nets.add_driver(net, BENCH);
+        let pull_up = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let device = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         assert_eq!(nets.find("SDA"), Some(net));
         assert_eq!(nets.find("SCL"), None);
 
@@ -798,8 +872,8 @@ mod tests {
     fn changes_at_the_same_instant_collapse() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let a = nets.add_driver(net, BENCH);
-        let b = nets.add_driver(net, BENCH);
+        let a = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
+        let b = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         nets.drive(a, Drive::Low, Time::from_ns(5));
         // A glitch with zero width leaves no trace.
         nets.drive(a, Drive::High, Time::from_ns(8));
@@ -824,7 +898,10 @@ mod tests {
         {
             let mut nets = Nets::new();
             let net = nets.add("N");
-            let drivers = [nets.add_driver(net, BENCH), nets.add_driver(net, BENCH)];
+            let drivers = [
+                nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+                nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+            ];
             nets.watch(net);
             nets.drive(drivers[0], Drive::Low, Time::ZERO);
             assert_eq!((nets.changes(net), nets.take_change()), (1, Some(net)));
@@ -845,7 +922,10 @@ mod tests {
     fn a_short_is_reported_when_an_instant_ends_with_it() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let (a, b) = (nets.add_driver(net, BENCH), nets.add_driver(net, BENCH));
+        let (a, b) = (
+            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+        );
         nets.drive(a, Drive::Low, Time::ZERO);
         nets.drive(b, Drive::High, Time::from_ns(5));
         assert_eq!(nets.take_short(), None, "not before the instant ends");
@@ -868,7 +948,10 @@ mod tests {
     fn a_handover_over_two_batches_is_two_changes() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let (a, b) = (nets.add_driver(net, BENCH), nets.add_driver(net, BENCH));
+        let (a, b) = (
+            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(net, BENCH, Resistances::PLACEHOLDER),
+        );
         nets.drive(a, Drive::Low, Time::ZERO);
         nets.drive(a, Drive::HighZ, Time::from_ns(10));
         nets.drive(b, Drive::Low, Time::from_ns(10));
@@ -881,7 +964,7 @@ mod tests {
     fn changes_at_different_times_in_one_call_are_separate_batches() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net, BENCH);
+        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         nets.drive_together([
             (driver, Drive::High, Time::from_ns(1)),
             (driver, Drive::Low, Time::from_ns(2)),
@@ -893,8 +976,10 @@ mod tests {
     fn only_watched_nets_report_changes() {
         let mut nets = Nets::new();
         let (quiet, watched) = (nets.add("A"), nets.add("B"));
-        let (quiet_driver, watched_driver) =
-            (nets.add_driver(quiet, BENCH), nets.add_driver(watched, BENCH));
+        let (quiet_driver, watched_driver) = (
+            nets.add_driver(quiet, BENCH, Resistances::PLACEHOLDER),
+            nets.add_driver(watched, BENCH, Resistances::PLACEHOLDER),
+        );
         nets.watch(watched);
         nets.drive(quiet_driver, Drive::High, Time::ZERO);
         nets.drive(watched_driver, Drive::High, Time::ZERO);
@@ -911,7 +996,7 @@ mod tests {
     fn driving_a_net_in_its_past_is_an_error() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net, BENCH);
+        let driver = nets.add_driver(net, BENCH, Resistances::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::from_ns(5));
         nets.drive(driver, Drive::Low, Time::from_ns(4));
     }

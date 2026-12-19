@@ -51,12 +51,17 @@ use std::collections::VecDeque;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Resistances};
 use microsim_core::sim::{self, Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Dreq;
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 const SSPCR0: u32 = 0x000;
 const SSPCR1: u32 = 0x004;
@@ -167,7 +172,7 @@ impl Outputs {
     pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str, high: bool| {
             let net = sim.add_net(format!("SPI{index}_{name}"));
-            let driver = sim.add_driver(net);
+            let driver = sim.add_driver(net, INTERNAL);
             sim.drive(driver, if high { Drive::High } else { Drive::Low });
             (net, driver)
         };

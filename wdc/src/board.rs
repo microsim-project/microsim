@@ -34,13 +34,17 @@ use microsim_core::chip::{
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
-use microsim_core::sim::net::{Drive, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, Level, NetId, Nets, Resistances};
 use microsim_core::sim::{Builder, Time, join};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
 use crate::{w65c22, w65c51n};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// What the core reports itself as, in findings.
 const BY: &str = "a W65C02S";
@@ -332,7 +336,7 @@ fn acia_pins(
         (acia_pins.rxd, Drive::PullUp),
     ];
     for (net, pull) in pulls {
-        let driver = nets.add_driver(net, component);
+        let driver = nets.add_driver(net, component, RESISTANCES);
         nets.drive(driver, pull, now);
     }
     acia_pins
@@ -368,7 +372,7 @@ impl Core for Processor {
         };
         let (irqb, nmib) = (pin("IRQB".to_owned(), nets), pin("NMIB".to_owned(), nets));
         for net in [irqb, nmib] {
-            let pull_up = nets.add_driver(net, component);
+            let pull_up = nets.add_driver(net, component, RESISTANCES);
             nets.drive(pull_up, Drive::PullUp, now);
         }
 

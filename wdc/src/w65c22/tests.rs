@@ -12,7 +12,7 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Resistances};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -56,7 +56,7 @@ fn board(hex: &str) -> Board {
 fn driver(mcu: &mut Board, pin: &str) -> DriverId {
     let net = mcu.pin(pin).unwrap();
     let bench = mcu.bench;
-    mcu.nets_mut().add_driver(net, bench)
+    mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER)
 }
 
 /// Drive the eight pins of `port`, such as `"VIA.PA"`, to `value`.

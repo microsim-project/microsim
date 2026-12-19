@@ -4,7 +4,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
@@ -159,7 +159,7 @@ fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
     mcu.sim.set_rails(bench, mcu.rails);
     for pin in ["PB4", "PB5", "PE1", "PE2"] {
         let net = mcu.pin(pin).unwrap();
-        let driver = mcu.sim.build(bench).add_driver(net);
+        let driver = mcu.sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         mcu.sim.drive(driver, Drive::PullUp);
     }
     mcu.run_to(Time::from_us(100)).unwrap();
@@ -204,7 +204,11 @@ fn afr4_gives_tim1s_break_input_pb5() {
     );
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
     let net = remapped.pin("PB5").unwrap();
-    let driver = remapped.sim.build_component("bench", None).on(remapped.rails).add_driver(net);
+    let driver = remapped
+        .sim
+        .build_component("bench", None)
+        .on(remapped.rails)
+        .add_driver(net, Resistances::PLACEHOLDER);
     remapped.sim.drive(driver, Drive::PullUp);
     assert_eq!(remapped.run_to(Time::from_us(100)), Ok(Stop::Deadline));
 }

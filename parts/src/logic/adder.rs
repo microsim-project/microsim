@@ -18,11 +18,15 @@
 //!   of the delays from the operand to its own sum and from the carry in to
 //!   that higher sum, both of which run through the same look-ahead logic.
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::{Delays, In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets of the adder's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -113,7 +117,7 @@ pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'stati
     let mut names = names.into_iter();
     let mut outputs = nets.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, Time::ZERO).push_pull(sim, name)
+        Out::delayed(sim, net, Time::ZERO, RESISTANCES).push_pull(sim, name)
     });
     let inputs: Vec<(Input, In)> = std::iter::once((Input::CarryIn, carry_in))
         .chain(

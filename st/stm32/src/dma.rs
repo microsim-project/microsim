@@ -73,12 +73,17 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
 
 use crate::gate::Gate;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
 };
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     pub const ISR: u32 = 0x00;
@@ -158,9 +163,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     };
     let lines = dmamux::request_lines(chip).map(|(id, signal)| {
         let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
-        let acknowledge = cx.sim.add_driver(acknowledge);
+        let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
         let ready = cx.signal(&dmamux::ready_of(&signal));
-        let ready = cx.sim.add_driver(ready);
+        let ready = cx.sim.add_driver(ready, INTERNAL);
         Line { id, request: cx.signal(&signal), acknowledge, level: false, ready, waiting: None }
     });
     let lines = lines.collect();

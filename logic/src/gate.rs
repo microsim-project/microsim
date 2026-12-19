@@ -10,6 +10,7 @@ use crate::{In, Out};
 /// is driven to a level nobody knows.
 ///
 /// ```
+/// # use microsim_core::sim::net::Resistances;
 /// # use microsim_core::sim::{Sim, Time};
 /// # use microsim_logic::{In, Out, gate};
 /// # let mut sim = Sim::new();
@@ -17,7 +18,7 @@ use crate::{In, Out};
 /// let u1 = sim.add_component("U1", Some("74HC00"));
 /// let mut u1 = sim.build(u1);
 /// let inputs = [In::new(&u1, a), In::new(&u1, b)];
-/// let output = Out::delayed(&mut u1, y, Time::from_ns(9));
+/// let output = Out::delayed(&mut u1, y, Time::from_ns(9), Resistances::PLACEHOLDER);
 /// gate(&mut u1, inputs, output, |[a, b]| !(a && b));
 /// ```
 pub fn gate<const N: usize>(

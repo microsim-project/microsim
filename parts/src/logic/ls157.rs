@@ -23,11 +23,15 @@
 //! the delay the datasheet gives from that input (page 5). When several
 //! inputs change at once, it follows after the longest of their delays.
 
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, NetId, Resistances};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets of one selector's pins, by the names of the datasheet's page 1
 /// without the selector's number.
@@ -98,7 +102,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let s = In::new(sim, pins.select);
     for (pins, name) in pins.selectors.into_iter().zip(Y) {
         let [a, b] = [pins.a, pins.b].map(|net| In::new(sim, net));
-        let mut output = Out::delayed(sim, pins.y, Time::ZERO).push_pull(sim, name);
+        let mut output = Out::delayed(sim, pins.y, Time::ZERO, RESISTANCES).push_pull(sim, name);
         sim.spawn(move |cx| async move {
             loop {
                 let drive = select(g.bit(), s.bit(), a.bit(), b.bit());

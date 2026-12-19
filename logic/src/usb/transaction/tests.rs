@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use microsim_core::sim::net::{Drive, Level, Rails};
+use microsim_core::sim::net::{Drive, Level, Rails, Resistances};
 use microsim_core::sim::{Clock, Sim, Stop, TaskCx, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -33,9 +33,9 @@ fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut builder = sim.build(bench);
-    let pull_up = builder.add_driver(pins.dp);
+    let pull_up = builder.add_driver(pins.dp, Resistances::PLACEHOLDER);
     builder.drive(pull_up, Drive::PullUp);
-    let pull_down = builder.add_driver(pins.dm);
+    let pull_down = builder.add_driver(pins.dm, Resistances::PLACEHOLDER);
     builder.drive(pull_down, Drive::PullDown);
     (pins, bench)
 }

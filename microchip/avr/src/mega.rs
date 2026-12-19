@@ -38,10 +38,19 @@ use microsim_core::chip::{
 };
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, InputId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, NetId, Resistances};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 /// A megaAVR chip: a device in a [`Sim`](microsim_core::sim::Sim).
 pub type Mcu = Machine<Cpu>;
@@ -801,7 +810,8 @@ fn usart_pins<'a>(
         let name = &planned.name[..];
         let txd_net = sim.add_net(format!("{name}_TXD"));
         let rxen_net = sim.add_net(format!("{name}_RXEN"));
-        let (txd_driver, rxen) = (sim.add_driver(txd_net), sim.add_driver(rxen_net));
+        let (txd_driver, rxen) =
+            (sim.add_driver(txd_net, INTERNAL), sim.add_driver(rxen_net, INTERNAL));
         let mut port = |pin: &Pin, takeover| {
             let port = pins.get_mut(&pin.port).expect("a pin is on a port");
             port.take_over(pin.bit, takeover);
@@ -845,7 +855,7 @@ fn timer_outputs<'a>(
                     port.take_over(pin.bit, Takeover::PortValue(net));
                     net
                 });
-                let driver = sim.add_driver(net);
+                let driver = sim.add_driver(net, INTERNAL);
                 sim.push_pull(driver, "a timer's compare output");
                 Some(driver)
             })
@@ -870,7 +880,7 @@ fn jtag_pins(
 ) -> Option<(NetId, DriverId, NetId, NetId)> {
     device.jtag.filter(|_| fuses::programmed(device, fuses, "JTAGEN")).map(|on| {
         let enabled = sim.add_net("JTAG_ENABLED");
-        let driver = sim.add_driver(enabled);
+        let driver = sim.add_driver(enabled, INTERNAL);
         // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
         // tri-stated.
         let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
@@ -1044,7 +1054,7 @@ impl Core for Cpu {
             let input = reset_net.map(|(_, input)| input);
             peripherals.push("RESET", reset::logic(input, delay, power_on, hwb));
         }
-        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net));
+        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, RESISTANCES));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }

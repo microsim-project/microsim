@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances, Thresholds};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 
@@ -178,23 +178,30 @@ struct Schedule {
 }
 
 impl Out {
-    /// An output that changes as soon as it is told to.
-    pub fn new(sim: &mut Builder, net: NetId) -> Out {
-        Out { cx: sim.cx(), driver: sim.add_driver(net), delayed: None }
+    /// An output that changes as soon as it is told to, and drives its net
+    /// through `resistances`.
+    pub fn new(sim: &mut Builder, net: NetId, resistances: Resistances) -> Out {
+        Out { cx: sim.cx(), driver: sim.add_driver(net, resistances), delayed: None }
     }
 
     /// An output that changes `delay` after it is told to, unless told
     /// otherwise with [`Out::drive_after`]. See the crate's documentation for
     /// how delays work.
-    pub fn delayed(sim: &mut Builder, net: NetId, delay: Time) -> Out {
-        Out::delayed_by_edge(sim, net, delay, delay)
+    pub fn delayed(sim: &mut Builder, net: NetId, delay: Time, resistances: Resistances) -> Out {
+        Out::delayed_by_edge(sim, net, delay, delay, resistances)
     }
 
     /// An output that rises `rise` and falls `fall` after it is told to, as
     /// tPLH and tPHL say. Any other change, such as to a level nobody
     /// knows, comes after the shorter of the two.
-    pub fn delayed_by_edge(sim: &mut Builder, net: NetId, rise: Time, fall: Time) -> Out {
-        let mut out = Out::new(sim, net);
+    pub fn delayed_by_edge(
+        sim: &mut Builder,
+        net: NetId,
+        rise: Time,
+        fall: Time,
+        resistances: Resistances,
+    ) -> Out {
+        let mut out = Out::new(sim, net, resistances);
         let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
         let wake = sim.signal();
         let (driver, applied) = (out.driver, schedule.clone());

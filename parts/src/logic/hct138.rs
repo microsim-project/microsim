@@ -24,12 +24,16 @@
 //! delay only from the address inputs, so the model offers the maximum
 //! delays alone.
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -93,7 +97,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = Y.into_iter();
     let outputs = pins.y.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.address_to_y).push_pull(sim, name)
+        Out::delayed(sim, net, timing.address_to_y, RESISTANCES).push_pull(sim, name)
     });
     decoder(sim, address, enables, outputs, move |input, _, _| match input {
         Input::Select(_) => timing.address_to_y,

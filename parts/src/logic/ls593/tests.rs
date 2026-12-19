@@ -2,7 +2,7 @@
 //! datasheet, SDLS004, by page, as it has no section numbers.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_logic::testing::contenders;
@@ -90,7 +90,7 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -396,7 +396,8 @@ fn the_outputs_turn_on_and_off_after_their_delays() {
     ];
     for (timing, [g_on, g_off, g_bar_on, g_bar_off]) in cases {
         // A/QA shows 1 and H/QH 0. A pull-down on each pin against the pull-up
-        // leaves it floating while the outputs are off.
+        // leaves a divider while the outputs are off, whose level depends on
+        // the reader.
         let mut events = load(ns(0), 0x0f);
         events.extend((0..8).map(|bit| (ns(150), Pin::Io(bit), Drive::PullDown)));
         events.extend([
@@ -415,9 +416,9 @@ fn the_outputs_turn_on_and_off_after_their_delays() {
             let index = history.iter().position(|&(at, _)| at >= ns(300)).expect("changes");
             let expected = [
                 (ns(300 + g_on[column]), level),
-                (ns(400 + g_off[column]), Level::Floating),
+                (ns(400 + g_off[column]), Level::Unknown),
                 (ns(500 + g_on[column]), level),
-                (ns(600 + g_bar_off[column]), Level::Floating),
+                (ns(600 + g_bar_off[column]), Level::Unknown),
                 (ns(700 + g_bar_on[column]), level),
             ];
             assert_eq!(history[index..], expected);

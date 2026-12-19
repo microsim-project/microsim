@@ -12,7 +12,7 @@ use std::fmt;
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
 use microsim::avr::mega::{Image, Mega};
 use microsim::loader::{EM_AVR, parse_elf};
-use microsim::sim::net::{Drive, DriverId, Level, NetId};
+use microsim::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim::sim::{Id, Sim, Time};
 use microsim::{ComponentId, Fault};
 
@@ -101,7 +101,7 @@ impl Board {
 
         let mut line = |name: &str, drive: Drive| {
             let net = sim.nets_mut().add(name);
-            let driver = sim.build(controller).add_driver(net);
+            let driver = sim.build(controller).add_driver(net, Resistances::PLACEHOLDER);
             sim.drive(driver, drive);
             (net, driver)
         };

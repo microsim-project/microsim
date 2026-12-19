@@ -1,7 +1,7 @@
 //! Tests cite Winbond's W25Q16JV datasheet, revision H, by page: its
 //! sections are numbered unreliably.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -51,8 +51,8 @@ fn wide_bench(sim: &mut Sim, part: Part, rails: Rails) -> Wide {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), bus);
-    let [r#do, wp, hold] =
-        [pins.r#do, pins.wp, pins.hold].map(|net| sim.build(bench).add_driver(net));
+    let [r#do, wp, hold] = [pins.r#do, pins.wp, pins.hold]
+        .map(|net| sim.build(bench).add_driver(net, Resistances::PLACEHOLDER));
     for driver in [hold, wp] {
         sim.drive(driver, Drive::High);
     }

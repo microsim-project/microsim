@@ -5,7 +5,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -212,7 +212,7 @@ fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
     let nrst = mcu.pin("PF2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    (nrst, mcu.nets_mut().add_driver(nrst, bench))
+    (nrst, mcu.nets_mut().add_driver(nrst, bench, Resistances::PLACEHOLDER))
 }
 
 /// Press `button` from `from` to `to`.

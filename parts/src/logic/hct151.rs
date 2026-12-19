@@ -25,12 +25,16 @@
 //! The datasheet gives tpd as the longer of tPLH and tPHL (section 6), so
 //! rising and falling outputs take the same time.
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Resistances};
 use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -116,8 +120,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let g = In::new(sim, pins.g);
     let select_inputs = pins.select.map(|net| In::new(sim, net));
     let d = pins.d.map(|net| In::new(sim, net));
-    let mut y = Out::delayed(sim, pins.y, Time::ZERO).push_pull(sim, "Y");
-    let mut w = Out::delayed(sim, pins.w, Time::ZERO).push_pull(sim, "W");
+    let mut y = Out::delayed(sim, pins.y, Time::ZERO, RESISTANCES).push_pull(sim, "Y");
+    let mut w = Out::delayed(sim, pins.w, Time::ZERO, RESISTANCES).push_pull(sim, "W");
     sim.spawn(move |cx| async move {
         loop {
             let shown = select(g.bit(), select_inputs.map(In::bit), d.map(In::bit));

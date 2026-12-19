@@ -12,7 +12,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::Drive;
+use microsim_core::sim::net::{Drive, Resistances};
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -194,7 +194,7 @@ fn i2c1_shows_in_itline23() {
     b.mcu.sim.set_rails(bench, b.mcu.rails);
     for pin in ["PB6", "PB7"] {
         let net = b.mcu.pin(pin).unwrap();
-        let driver = b.mcu.nets_mut().add_driver(net, bench);
+        let driver = b.mcu.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
         b.mcu.drive(driver, Drive::PullUp);
     }
     // PB6 and PB7 open-drain at AF6, I2C1's SCL and SDA (DS13867 rev 4 table

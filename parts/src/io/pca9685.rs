@@ -85,13 +85,17 @@
 //! [`Timing`] has the limits of table 15 for each speed of the bus. Spike
 //! suppression and the edge rate control of the outputs are not modelled.
 
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
 use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Target};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by their names in table 3.
 #[derive(Clone, Copy, Debug)]
@@ -686,14 +690,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         oe: In::new(sim, pins.oe).named("OE"),
         extclk: In::new(sim, pins.extclk).named("EXTCLK"),
         sda: pins.sda,
-        led: pins.led.map(|net| Out::delayed(sim, net, Time::ZERO)),
+        led: pins.led.map(|net| Out::delayed(sim, net, Time::ZERO, RESISTANCES)),
         registers: sim.state(POWER_ON),
         levels: sim.state([false; 16]),
         driven: sim.state([Drive::HighZ; 16]),
         changed: sim.signal(),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let mut bus = Target::new(sim, bus_pins, timing.bus, &LABELS);
+    let mut bus = Target::new(sim, bus_pins, timing.bus, &LABELS, RESISTANCES);
     let mut served = chip.clone();
     sim.spawn(move |cx| async move {
         if let Err(fault) = serve(&mut bus, &mut served).await {

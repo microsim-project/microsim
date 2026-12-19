@@ -12,7 +12,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -92,8 +92,8 @@ fn bench_of(base: u32) -> Bench {
     let brk = mcu.pin(brk).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pin, bench);
-    let brk_driver = mcu.nets_mut().add_driver(brk, bench);
+    let driver = mcu.nets_mut().add_driver(pin, bench, Resistances::PLACEHOLDER);
+    let brk_driver = mcu.nets_mut().add_driver(brk, bench, Resistances::PLACEHOLDER);
     Bench { mcu, base, pin, complement, driver, brk_driver }
 }
 
@@ -895,7 +895,7 @@ fn firmware_takes_a_break_and_resumes_after_it() {
     let pb5 = mcu.pin("PB5").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let fault = mcu.nets_mut().add_driver(pb5, bench);
+    let fault = mcu.nets_mut().add_driver(pb5, bench, Resistances::PLACEHOLDER);
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(0));
     mcu.schedule_drive(fault, Drive::Low, mcu.time_of_cycle(6_000));
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(7_000));

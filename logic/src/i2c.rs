@@ -37,7 +37,7 @@
 
 use crate::{In, Out};
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 /// The nets of the bus.
@@ -200,12 +200,18 @@ pub struct Target {
 impl Target {
     /// Connect a part to the bus. It drives nothing until it acknowledges
     /// or sends.
-    pub fn new(sim: &mut Builder, pins: Pins, timing: Timing, labels: &'static Labels) -> Target {
+    pub fn new(
+        sim: &mut Builder,
+        pins: Pins,
+        timing: Timing,
+        labels: &'static Labels,
+        resistances: Resistances,
+    ) -> Target {
         Target {
             cx: sim.cx(),
             scl: In::new(sim, pins.scl).named(labels.scl),
             sda: In::new(sim, pins.sda).named(labels.sda),
-            out: Out::delayed(sim, pins.sda, timing.output_valid),
+            out: Out::delayed(sim, pins.sda, timing.output_valid, resistances),
             required: timing.requirements,
             labels,
             was: None,

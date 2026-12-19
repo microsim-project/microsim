@@ -78,7 +78,7 @@
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::join;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets, Resistances};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -86,6 +86,11 @@ use crate::apb::Word;
 use crate::dmamux::Requests;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+/// The resistances through which the model drives nets inside the chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Resistances = Resistances::PLACEHOLDER;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -193,7 +198,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
     let tx_signal = cx.signal(&format!("{name}_TX"));
-    let tx = cx.sim.add_driver(tx_signal);
+    let tx = cx.sim.add_driver(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };

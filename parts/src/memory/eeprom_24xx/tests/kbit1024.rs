@@ -1,7 +1,7 @@
 //! Tests of the 24XX1025, which cite Microchip's 24AA1025/24LC1025/24FC1025
 //! data sheet, DS20001941M.
 
-use microsim_core::sim::net::{Drive, DriverId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Rails, Resistances};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{ComponentFault, ComponentId};
 
@@ -41,7 +41,7 @@ fn bench(sim: &mut Sim, rails: Rails) -> (ComponentId, Controller, Eeprom, Addre
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut drive = |net, drive| {
-        let driver = sim.build(bench).add_driver(net);
+        let driver = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };

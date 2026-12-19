@@ -44,12 +44,16 @@
 //! shows once that is done, if its own delay is shorter.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::Disable;
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -205,7 +209,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         cs: In::new(sim, pins.cs).named("CS"),
         we: In::new(sim, pins.we).named("WE"),
         o: (0..4)
-            .map(|bit| Out::delayed(sim, pins.o[bit], Time::ZERO).push_pull(sim, O[bit]))
+            .map(|bit| {
+                Out::delayed(sim, pins.o[bit], Time::ZERO, RESISTANCES).push_pull(sim, O[bit])
+            })
             .collect(),
         timing,
         memory: [[None; 4]; 16],

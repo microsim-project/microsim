@@ -8,7 +8,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
@@ -362,7 +362,7 @@ fn channel_4_captures_from_channel_3s_input() {
     let pc3 = mcu.pin("PC3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pc3, bench);
+    let driver = mcu.nets_mut().add_driver(pc3, bench, Resistances::PLACEHOLDER);
     mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
     write(&mut mcu, CCMR4, 0x02);
     write(&mut mcu, CCER2, 0x10);

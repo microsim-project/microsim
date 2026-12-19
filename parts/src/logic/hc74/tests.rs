@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC74 datasheet, SCLS094 rev F.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, Resistances};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -47,10 +47,10 @@ fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> ([Controls; 2], [Pins; 
     sim.set_rails(bench, rails);
     let controls = pins.map(|pins| Controls {
         bench,
-        d: sim.build(bench).add_driver(pins.d),
-        clk: sim.build(bench).add_driver(pins.clk),
-        pre: sim.build(bench).add_driver(pins.pre),
-        clr: sim.build(bench).add_driver(pins.clr),
+        d: sim.build(bench).add_driver(pins.d, Resistances::PLACEHOLDER),
+        clk: sim.build(bench).add_driver(pins.clk, Resistances::PLACEHOLDER),
+        pre: sim.build(bench).add_driver(pins.pre, Resistances::PLACEHOLDER),
+        clr: sim.build(bench).add_driver(pins.clr, Resistances::PLACEHOLDER),
     });
     for controls in controls {
         sim.drive(controls.clk, Drive::Low);
@@ -341,8 +341,11 @@ fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
     sim.set_rails(u1, rails);
     add(&mut sim.build(u1), [pins, unused], Timing::TYPICAL_4V5);
     let mut bench = sim.build_component("bench", None).on(rails);
-    let (clk, clr) = (bench.add_driver(pins.clk), bench.add_driver(pins.clr));
-    let pre = bench.add_driver(pins.pre);
+    let (clk, clr) = (
+        bench.add_driver(pins.clk, Resistances::PLACEHOLDER),
+        bench.add_driver(pins.clr, Resistances::PLACEHOLDER),
+    );
+    let pre = bench.add_driver(pins.pre, Resistances::PLACEHOLDER);
     bench.drive(pre, Drive::High);
     bench.drive(clr, Drive::High);
     bench.drive(clk, Drive::Low);

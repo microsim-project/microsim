@@ -1,7 +1,7 @@
 //! A controller for tests: a bench that stands in for a microcontroller
 //! on the bus.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, TaskCx, Time};
 
 use super::Pins;
@@ -37,13 +37,13 @@ impl Controller {
     /// Put pull-ups on the bus, and a controller that leaves it idle.
     pub fn on(sim: &mut Builder, pins: Pins) -> Controller {
         for net in [pins.scl, pins.sda] {
-            let pull_up = sim.add_driver(net);
+            let pull_up = sim.add_driver(net, Resistances::PLACEHOLDER);
             sim.drive(pull_up, Drive::PullUp);
         }
         Controller {
             cx: sim.cx(),
-            scl: sim.add_driver(pins.scl),
-            sda: sim.add_driver(pins.sda),
+            scl: sim.add_driver(pins.scl, Resistances::PLACEHOLDER),
+            sda: sim.add_driver(pins.sda, Resistances::PLACEHOLDER),
             sda_net: pins.sda,
             quarter: QUARTER,
         }

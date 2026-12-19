@@ -1,7 +1,7 @@
 //! STM8S103F3 firmware blinking an LED on PB5 from a busy loop. Rebuild the
 //! firmware with `tests/firmware/build.sh`.
 
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, Resistances};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 use microsim_stm8::reset::MAXIMUM;
@@ -15,7 +15,11 @@ fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let pb5 = mcu.pin("PB5").unwrap();
-    let led = mcu.sim.build_component("bench", None).on(mcu.rails).add_driver(pb5);
+    let led = mcu
+        .sim
+        .build_component("bench", None)
+        .on(mcu.rails)
+        .add_driver(pb5, Resistances::PLACEHOLDER);
     mcu.drive(led, Drive::PullUp);
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let history = mcu.nets().history(pb5).iter();

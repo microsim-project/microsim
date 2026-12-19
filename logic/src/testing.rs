@@ -3,7 +3,7 @@
 //! Each bench puts the part on a board of its own, drives its inputs and
 //! reads its outputs. They panic where a test would fail.
 
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId, Resistances};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -27,7 +27,7 @@ fn board() -> (Sim, ComponentId, ComponentId) {
 
 /// Drive `net` from a new driver of the bench's own.
 fn drive(bench: &mut Builder, net: NetId, high: bool) {
-    let driver = bench.add_driver(net);
+    let driver = bench.add_driver(net, Resistances::PLACEHOLDER);
     bench.drive(driver, if high { Drive::High } else { Drive::Low });
 }
 
@@ -63,7 +63,7 @@ pub fn contender(mut sim: Sim, bench: ComponentId, net: NetId) -> &'static str {
         Level::Unknown => Drive::Unknown,
         level => panic!("the chip drives the output {level:?}"),
     };
-    let other = sim.build(bench).add_driver(net);
+    let other = sim.build(bench).add_driver(net, Resistances::PLACEHOLDER);
     sim.drive(other, same);
     match sim.run_until(SETTLE * 2) {
         Err(Fault::Component {
@@ -150,7 +150,7 @@ pub fn two_input_delay_after(
     let gates = four_gates(&mut sim);
     add(&mut sim.build(chip), gates);
     let mut bench = sim.build(bench);
-    let a = bench.add_driver(gates[0].a);
+    let a = bench.add_driver(gates[0].a, Resistances::PLACEHOLDER);
     bench.drive(a, if rises { Drive::Low } else { Drive::High });
     drive(&mut bench, gates[0].b, b);
     for pins in &gates[1..] {
@@ -178,7 +178,7 @@ pub fn inverter_delay_after(add: impl Fn(&mut Builder, [OneInput; 6]), rises: bo
     let inverters = six_inverters(&mut sim);
     add(&mut sim.build(chip), inverters);
     let mut bench = sim.build(bench);
-    let a = bench.add_driver(inverters[0].a);
+    let a = bench.add_driver(inverters[0].a, Resistances::PLACEHOLDER);
     bench.drive(a, if rises { Drive::Low } else { Drive::High });
     for pins in &inverters[1..] {
         drive(&mut bench, pins.a, false);
@@ -217,7 +217,7 @@ pub fn settled<const I: usize, const O: usize>(
     add(&mut sim.build(chip), inputs, outputs);
     let mut bench = sim.build(bench);
     for (net, drive) in inputs.into_iter().zip(drives) {
-        let driver = bench.add_driver(net);
+        let driver = bench.add_driver(net, Resistances::PLACEHOLDER);
         bench.drive(driver, drive);
     }
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
@@ -292,7 +292,7 @@ pub fn output_delay<const I: usize, const O: usize>(
     add(&mut sim.build(chip), inputs, outputs);
     let mut bench = sim.build(bench);
     let level = |high| if high { Drive::High } else { Drive::Low };
-    let drivers = inputs.map(|net| bench.add_driver(net));
+    let drivers = inputs.map(|net| bench.add_driver(net, Resistances::PLACEHOLDER));
     for (driver, high) in drivers.into_iter().zip(from) {
         bench.drive(driver, level(high));
     }
@@ -319,7 +319,7 @@ pub fn contenders<const I: usize, const O: usize>(
         add(&mut sim.build(chip), inputs, outputs);
         let mut b = sim.build(bench);
         for (net, drive) in inputs.into_iter().zip(drives) {
-            let driver = b.add_driver(net);
+            let driver = b.add_driver(net, Resistances::PLACEHOLDER);
             b.drive(driver, drive);
         }
         contender(sim, bench, outputs[output])

@@ -18,12 +18,16 @@
 //! [`gate`](microsim_logic::gate), the output is driven to a level nobody
 //! knows. Section 9.1 says that inputs "must not ever be left floating".
 
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Resistances};
 use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, inverting_buffer};
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+/// The resistances through which the model's drivers drive their nets.
+// TODO: the values from the datasheet.
+const RESISTANCES: Resistances = Resistances::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -94,7 +98,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     let oe = pins.oe.map(|net| In::new(sim, net));
     for ((a, y), name) in pins.a.into_iter().zip(pins.y).zip(Y) {
-        let output = Out::delayed(sim, y, timing.propagation).push_pull(sim, name);
+        let output = Out::delayed(sim, y, timing.propagation, RESISTANCES).push_pull(sim, name);
         inverting_buffer(sim, In::new(sim, a), oe, enabled, output, delays);
     }
 }

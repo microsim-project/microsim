@@ -8,6 +8,7 @@ mod toy;
 use microsim_core::chip::{SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size};
+use microsim_core::sim::net::Resistances;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Builder, Time};
 use std::collections::BTreeMap;
@@ -82,7 +83,7 @@ fn a_test_drives_a_net_of_the_chips_simulation() {
     let bench = chip.sim.add_component("bench", None);
     chip.sim.set_rails(bench, chip.rails);
     let net = chip.sim.add_net("N");
-    let driver = chip.nets_mut().add_driver(net, bench);
+    let driver = chip.nets_mut().add_driver(net, bench, Resistances::PLACEHOLDER);
     chip.drive(driver, Drive::High);
     assert_eq!(chip.nets().level(net), Level::High);
 }
