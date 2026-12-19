@@ -1,0 +1,17 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From GPIOA, GPIOB, GPIOC, GPIOD, GPIOF. Nothing is checked.
+
+[register]
+# RM0444 rev 6 sections 7.5.1, 7.5.3 and 7.5.4 give port A its own reset
+# values, which the chip file sets.
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }
+OTYPER = { offset = 0x04, reset = 0x0000_0000 }
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+PUPDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+IDR = { offset = 0x10, reset = 0x0000_0000 }
+ODR = { offset = 0x14, reset = 0x0000_0000 }
+BSRR = { offset = 0x18, reset = 0x0000_0000 }
+LCKR = { offset = 0x1C, reset = 0x0000_0000 }
+AFRL = { offset = 0x20, reset = 0x0000_0000 }
+AFRH = { offset = 0x24, reset = 0x0000_0000 }
+BRR = { offset = 0x28, reset = 0x0000_0000 }

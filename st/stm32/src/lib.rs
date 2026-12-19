@@ -21,8 +21,9 @@
 //! assert!(mcu.pin("PA5").is_ok());
 //! ```
 //!
-//! Sources: the reference manual RM0490 (STM32C0 series, revision 6) and
-//! the STM32C031 datasheet DS13867 (revision 4).
+//! Sources: the reference manuals RM0490 (STM32C0 series, revision 6) and
+//! RM0444 (STM32G0x1, revision 6), and the datasheets DS13867 (STM32C031,
+//! revision 4) and DS12232 (STM32G071, revision 5).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -59,6 +60,7 @@ pub mod reset;
 pub mod rtc;
 pub mod spi;
 pub mod stm32c031;
+pub mod stm32g071;
 pub mod syscfg;
 pub mod timer;
 pub mod usart;
@@ -272,7 +274,12 @@ pub struct PeripheralDescription {
     /// Which of its kind's variants it is, such as `"basic"`.
     pub variant: Option<String>,
     pub base: u32,
+    /// The bytes from `base` that its block spans, or for a peripheral whose
+    /// description gives no block, its registers.
     pub size: u32,
+    /// The addresses it answers at, first and last: its block, or for a
+    /// peripheral whose description gives none, each run of its registers.
+    pub blocks: Vec<(u32, u32)>,
     /// Its interrupt numbers in the NVIC, in the order its kind names them.
     pub interrupts: Vec<u32>,
     /// In the order of their addresses.
@@ -367,19 +374,33 @@ impl Description {
         };
         let mut peripherals = Vec::new();
         for peripheral in &chip.peripherals {
-            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
+            let modelled = model(family, &peripheral.kind);
+            let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
+            };
+            let blocks = match peripheral.size {
+                Some(size) => vec![(base, base + (size - 1))],
+                // A peripheral that shares a block with others, which its
+                // model would have to take apart.
+                None if modelled.is_some() => {
+                    return error(format!("{} has no block of registers", peripheral.name));
+                }
+                None => register_runs(&peripheral.registers),
+            };
+            let Some(&(_, last)) = blocks.last() else {
+                return error(format!("{} has no registers", peripheral.name));
             };
             let description = PeripheralDescription {
                 name: peripheral.name.clone(),
                 kind: peripheral.kind.clone(),
                 variant: peripheral.variant.clone(),
                 base,
-                size,
+                size: last - base + 1,
+                blocks,
                 interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
                 registers: peripheral.registers.clone(),
             };
-            if let Some(model) = model(family, &description.kind) {
+            if let Some(model) = modelled {
                 check(&description, model.registers)?;
             }
             peripherals.push(description);
@@ -994,9 +1015,14 @@ fn describe(
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),
             None => {
-                let last = peripheral.base + peripheral.size - 1;
+                let [(first, last), others @ ..] = &peripheral.blocks[..] else {
+                    unreachable!("a description has a block");
+                };
                 let unmodelled = Unmodelled::new(peripheral);
-                cx.builder.peripheral(&peripheral.name, peripheral.base, last, unmodelled);
+                let id = cx.builder.peripheral(&peripheral.name, *first, *last, unmodelled);
+                for &(first, last) in others {
+                    cx.builder.claim(id, first, last);
+                }
             }
         }
     }
@@ -1013,6 +1039,20 @@ fn describe(
     let temporization = reset::temporization(start_up, chip.datasheet.temporization);
     reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
+}
+
+/// The addresses of `registers`, sorted by address, as runs without gaps:
+/// first and last address.
+fn register_runs(registers: &[Register]) -> Vec<(u32, u32)> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for register in registers {
+        let last = register.address + (register.size / 8 - 1);
+        match runs.last_mut() {
+            Some(run) if run.1 + 1 == register.address => run.1 = last,
+            _ => runs.push((register.address, last)),
+        }
+    }
+    runs
 }
 
 /// The names of a peripheral's registers, for the faults it raises.

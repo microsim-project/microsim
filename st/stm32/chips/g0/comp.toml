@@ -1,0 +1,6 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From COMP. Nothing is checked.
+
+[register]
+COMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
+COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }

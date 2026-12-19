@@ -1,0 +1,13 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From IWDG. Nothing is checked.
+
+[register]
+KR = { offset = 0x00, reset = 0x0000_0000 }
+PR = { offset = 0x04, reset = 0x0000_0000 }
+RLR = { offset = 0x08, reset = 0x0000_0FFF }
+SR = { offset = 0x0C, reset = 0x0000_0000 }
+WINR = { offset = 0x10, reset = 0x0000_0FFF }
+HWCFGR = { offset = 0x3F0, reset = 0x0000_0071 }
+VERR = { offset = 0x3F4, reset = 0x0000_0023 }
+IPIDR = { offset = 0x3F8, reset = 0x0012_0041 }
+SIDR = { offset = 0x3FC, reset = 0xA3C5_DD01 }

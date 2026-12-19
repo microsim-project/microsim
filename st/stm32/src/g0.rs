@@ -11,12 +11,52 @@ use crate::Error;
 const FAMILY: &str = include_str!("../chips/g0/family.toml");
 
 /// Every kind of peripheral in the series, by name.
-const KINDS: &[(&str, &str)] = &[];
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/g0/adc.toml")),
+    ("cec", include_str!("../chips/g0/cec.toml")),
+    ("comp", include_str!("../chips/g0/comp.toml")),
+    ("crc", include_str!("../chips/g0/crc.toml")),
+    ("dac", include_str!("../chips/g0/dac.toml")),
+    ("dbg", include_str!("../chips/g0/dbg.toml")),
+    ("dma", include_str!("../chips/g0/dma.toml")),
+    ("dmamux", include_str!("../chips/g0/dmamux.toml")),
+    ("exti", include_str!("../chips/g0/exti.toml")),
+    ("flash", include_str!("../chips/g0/flash.toml")),
+    ("gpio", include_str!("../chips/g0/gpio.toml")),
+    ("i2c", include_str!("../chips/g0/i2c.toml")),
+    ("iwdg", include_str!("../chips/g0/iwdg.toml")),
+    ("lptim", include_str!("../chips/g0/lptim.toml")),
+    ("lpuart", include_str!("../chips/g0/lpuart.toml")),
+    ("pwr", include_str!("../chips/g0/pwr.toml")),
+    ("rcc", include_str!("../chips/g0/rcc.toml")),
+    ("rtc", include_str!("../chips/g0/rtc.toml")),
+    ("spi", include_str!("../chips/g0/spi.toml")),
+    ("syscfg", include_str!("../chips/g0/syscfg.toml")),
+    ("tamp", include_str!("../chips/g0/tamp.toml")),
+    ("tim1", include_str!("../chips/g0/tim1.toml")),
+    ("tim14", include_str!("../chips/g0/tim14.toml")),
+    ("tim15", include_str!("../chips/g0/tim15.toml")),
+    ("tim16", include_str!("../chips/g0/tim16.toml")),
+    ("tim2", include_str!("../chips/g0/tim2.toml")),
+    ("tim3", include_str!("../chips/g0/tim3.toml")),
+    ("tim6", include_str!("../chips/g0/tim6.toml")),
+    ("ucpd", include_str!("../chips/g0/ucpd.toml")),
+    ("usart", include_str!("../chips/g0/usart.toml")),
+    ("vrefbuf", include_str!("../chips/g0/vrefbuf.toml")),
+    ("wwdg", include_str!("../chips/g0/wwdg.toml")),
+];
+
+const STM32G071_FILE: &str = include_str!("../chips/g0/stm32g071.toml");
 
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
 pub fn load(chip: &str) -> Result<Chip, Error> {
     Ok(microsim_chipdesc::load(FAMILY, KINDS, chip)?)
+}
+
+/// The STM32G071x8/xB, as its description files give it.
+pub fn stm32g071() -> Result<Chip, Error> {
+    load(STM32G071_FILE)
 }
 
 #[cfg(test)]

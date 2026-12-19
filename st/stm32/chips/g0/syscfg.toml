@@ -1,0 +1,37 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From SYSCFG. Nothing is checked.
+
+[register]
+CFGR1 = { offset = 0x00, reset = 0x0000_0000 }
+CFGR2 = { offset = 0x18, reset = 0x0000_0000 }
+ITLINE0 = { offset = 0x80, reset = 0x0000_0000 }
+ITLINE2 = { offset = 0x88, reset = 0x0000_0000 }
+ITLINE3 = { offset = 0x8C, reset = 0x0000_0000 }
+ITLINE4 = { offset = 0x90, reset = 0x0000_0000 }
+ITLINE5 = { offset = 0x94, reset = 0x0000_0000 }
+ITLINE6 = { offset = 0x98, reset = 0x0000_0000 }
+ITLINE7 = { offset = 0x9C, reset = 0x0000_0000 }
+ITLINE8 = { offset = 0xA0, reset = 0x0000_0000 }
+ITLINE9 = { offset = 0xA4, reset = 0x0000_0000 }
+ITLINE10 = { offset = 0xA8, reset = 0x0000_0000 }
+ITLINE11 = { offset = 0xAC, reset = 0x0000_0000 }
+ITLINE12 = { offset = 0xB0, reset = 0x0000_0000 }
+ITLINE13 = { offset = 0xB4, reset = 0x0000_0000 }
+ITLINE14 = { offset = 0xB8, reset = 0x0000_0000 }
+ITLINE15 = { offset = 0xBC, reset = 0x0000_0000 }
+ITLINE16 = { offset = 0xC0, reset = 0x0000_0000 }
+ITLINE17 = { offset = 0xC4, reset = 0x0000_0000 }
+ITLINE18 = { offset = 0xC8, reset = 0x0000_0000 }
+ITLINE19 = { offset = 0xCC, reset = 0x0000_0000 }
+ITLINE20 = { offset = 0xD0, reset = 0x0000_0000 }
+ITLINE21 = { offset = 0xD4, reset = 0x0000_0000 }
+ITLINE22 = { offset = 0xD8, reset = 0x0000_0000 }
+ITLINE23 = { offset = 0xDC, reset = 0x0000_0000 }
+ITLINE24 = { offset = 0xE0, reset = 0x0000_0000 }
+ITLINE25 = { offset = 0xE4, reset = 0x0000_0000 }
+ITLINE26 = { offset = 0xE8, reset = 0x0000_0000 }
+ITLINE27 = { offset = 0xEC, reset = 0x0000_0000 }
+ITLINE28 = { offset = 0xF0, reset = 0x0000_0000 }
+ITLINE29 = { offset = 0xF4, reset = 0x0000_0000 }
+ITLINE30 = { offset = 0xF8, reset = 0x0000_0000 }
+ITLINE31 = { offset = 0xFC, reset = 0x0000_0000 }

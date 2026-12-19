@@ -1,0 +1,6 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From VREFBUF. Nothing is checked.
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0002 }
+CCR = { offset = 0x04, reset = 0x0000_0000 }

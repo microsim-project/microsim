@@ -1,0 +1,190 @@
+//! The STM32G071's description against ST's SVD of it, the witness. Every
+//! difference is a mistake in one of the two, and is listed here with the
+//! section of RM0444 rev 6 or DS12232 rev 5 that decides which.
+//!
+//! The kind files are drafts from the SVD, unchecked until a model uses
+//! them, so the differences are the chip file's.
+
+use std::path::Path;
+
+use microsim_chipdesc::{Chip, Reset};
+use microsim_stm32::Family;
+
+/// The G071's description, as the crate's files give it.
+fn description() -> Chip {
+    microsim_stm32::g0::stm32g071().unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// ST's SVD of the G071. Panics, saying how to fetch it, if the submodule is
+/// missing: a test that skips would pass without checking anything.
+fn svd() -> microsim_svd::Device {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/stm/stm32g0/svd/STM32G071.svd");
+    let xml = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "cannot read {}: {error}. Fetch it with `git submodule update --init resources`",
+            path.display()
+        )
+    });
+    microsim_svd::parse(&xml).unwrap()
+}
+
+/// The SVD's name for a peripheral, where it differs from RM0444's.
+fn svd_name(name: &str) -> &str {
+    match name {
+        "CEC" => "HDMI_CEC",
+        "LPUART1" => "LPUART",
+        name => name,
+    }
+}
+
+fn show(reset: Reset) -> String {
+    format!("{:#010X}/{:#010X}", reset.value, reset.defined)
+}
+
+/// Every way the description and the SVD differ, one line each.
+fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
+    let mut differences = Vec::new();
+    for theirs in &svd.peripherals {
+        if !chip.peripherals.iter().any(|ours| svd_name(&ours.name) == theirs.name) {
+            differences.push(format!("{}: only in the SVD", theirs.name));
+        }
+    }
+    for ours in &chip.peripherals {
+        let Some(theirs) = svd.peripherals.iter().find(|p| p.name == svd_name(&ours.name)) else {
+            differences.push(format!("{}: not in the SVD", ours.name));
+            continue;
+        };
+        let name = &ours.name;
+        if ours.base != Some(theirs.base_address) {
+            differences
+                .push(format!("{name}: base {:X?}, SVD {:#X}", ours.base, theirs.base_address));
+        }
+        let size = theirs.address_blocks.iter().map(|b| b.offset + b.size).max();
+        if ours.size != size {
+            differences.push(format!("{name}: size {:X?}, SVD {size:X?}", ours.size));
+        }
+        let mut our_interrupts: Vec<_> = ours.interrupts.iter().map(|i| i.number).collect();
+        let mut their_interrupts: Vec<_> = theirs.interrupts.iter().map(|i| i.value).collect();
+        our_interrupts.sort();
+        their_interrupts.sort();
+        if our_interrupts != their_interrupts {
+            differences
+                .push(format!("{name}: interrupts {our_interrupts:?}, SVD {their_interrupts:?}"));
+        }
+        let their_registers: Vec<_> =
+            theirs.registers.iter().filter(|r| r.alternate_register.is_none()).collect();
+        for register in &ours.registers {
+            let offset = register.address - theirs.base_address;
+            let Some(their) = their_registers.iter().find(|r| r.offset == offset) else {
+                differences.push(format!("{name}.{}: not in the SVD", register.name));
+                continue;
+            };
+            let their_reset =
+                Reset { value: their.reset_value & their.reset_mask, defined: their.reset_mask };
+            let our_reset =
+                Reset { value: register.reset.value & register.reset.defined, ..register.reset };
+            if our_reset != their_reset {
+                differences.push(format!(
+                    "{name}.{}: reset {}, SVD {}",
+                    register.name,
+                    show(our_reset),
+                    show(their_reset)
+                ));
+            }
+            if register.size != their.size {
+                differences.push(format!(
+                    "{name}.{}: {} bits, SVD {}",
+                    register.name, register.size, their.size
+                ));
+            }
+        }
+        for their in &their_registers {
+            if !ours.registers.iter().any(|r| r.address - theirs.base_address == their.offset) {
+                differences.push(format!("{name}: SVD has {} at {:#X}", their.name, their.offset));
+            }
+        }
+    }
+    differences
+}
+
+/// Where the description and the SVD differ, and why the description is
+/// right.
+const DIFFERENCES: &[&str] = &[
+    // RM0444 rev 6 table 1: the G071 has no DMA2.
+    "DMA2: only in the SVD",
+    // RM0444 rev 6 table 61: CEC is vector 30, which the SVD gives CRC.
+    "CEC: interrupts [30], SVD []",
+    // RM0444 rev 6 table 6: SYSCFG, VREFBUF and COMP share a 1 KB block, so
+    // the description gives none of them one.
+    "COMP: size None, SVD Some(200)",
+    "CRC: interrupts [], SVD [30]",
+    // RM0444 rev 6 table 61: vector 17 is TIM6/DAC/LPTIM1, 18 TIM7/LPTIM2,
+    // 11 DMA1_Channel4_5_6_7/DMAMUX/DMA2, 2 RTC/TAMP, 8 UCPD1/UCPD2/USB and
+    // 29 USART3/USART4/USART5/USART6/LPUART1. The SVD gives a shared vector
+    // to one peripheral.
+    "DAC: interrupts [17], SVD []",
+    "DMAMUX: interrupts [11], SVD []",
+    // RM0444 rev 6 table 61: PVD/PVM is EXTI line 16 and ADC/COMP takes EXTI
+    // lines 17 and 18, configurable lines (table 65).
+    "EXTI: interrupts [1, 5, 6, 7, 12], SVD [5, 6, 7]",
+    // RM0444 rev 6 section 13.5.13: EMR1 is at 0x84. The SVD makes it an
+    // alternate of IMR1, at 0x80.
+    "EXTI.EMR1: not in the SVD",
+    "LPTIM1: interrupts [17], SVD []",
+    "LPTIM2: interrupts [18], SVD []",
+    "LPUART1: interrupts [29], SVD []",
+    // RM0444 rev 6 table 61: the PVD reaches vector 1 through EXTI.
+    "PWR: interrupts [], SVD [1]",
+    "SYSCFG: size None, SVD Some(100)",
+    "TAMP: interrupts [2], SVD []",
+    // RM0444 rev 6 table 61: vector 16 is TIM3's.
+    "TIM2: interrupts [15], SVD [15, 16]",
+    "TIM3: interrupts [16], SVD []",
+    "UCPD2: interrupts [8], SVD []",
+    "USART4: interrupts [29], SVD []",
+    "VREFBUF: size None, SVD Some(8)",
+];
+
+#[test]
+fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
+    assert_eq!(differences(&description(), &svd()), DIFFERENCES);
+}
+
+/// What is unchecked, and why.
+#[test]
+fn what_is_unchecked_is_known() {
+    let chip = description();
+    let unchecked: Vec<_> = chip
+        .unchecked()
+        .into_iter()
+        .filter(|entry| !entry.starts_with("register ") || modelled(&chip, entry))
+        .collect();
+    assert_eq!(
+        unchecked,
+        [
+            // PM0223 is not at hand to give VTOR and the multiplier.
+            "core",
+            // DS12232 rev 5 figures 3 to 10: the pins are not described yet.
+            "package LQFP32",
+            "package LQFP32N",
+            "package LQFP48",
+            "package LQFP64",
+            "package UFBGA64",
+            "package UFQFPN28",
+            "package UFQFPN28N",
+            "package UFQFPN32",
+            "package UFQFPN32N",
+            "package UFQFPN48",
+            "package WLCSP25",
+        ]
+    );
+}
+
+/// Whether an unchecked register belongs to a peripheral that Microsim
+/// models. Others' registers only name the register in a fault.
+fn modelled(chip: &Chip, entry: &str) -> bool {
+    let (name, _) = entry["register ".len()..].split_once('.').unwrap();
+    let peripheral = chip.peripherals.iter().find(|peripheral| peripheral.name == name).unwrap();
+    microsim_stm32::model(Family::G0, &peripheral.kind).is_some()
+}

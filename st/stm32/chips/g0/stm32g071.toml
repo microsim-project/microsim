@@ -1,0 +1,506 @@
+# The STM32G071x8/xB. DS12232 rev 5 and RM0444 rev 6.
+#
+# Every peripheral's base address and size are from RM0444 table 6, its
+# interrupts from table 61, and its gate from sections 5.4.13 to 5.4.16. The
+# peripherals are those that table 1 and DS12232 table 2 give the G071.
+#
+# The pads and packages are not described yet.
+
+name = "STM32G071"
+
+# ES0418 rev 6 section 2.1: the core is a Cortex-M0+ r0p1, whose CPUID
+# DDI0484 C section 4.2.1 gives as 0x410C_C601. ARMv6-M has "2-bit priority
+# fields", DDI0419 E section B1.5.4, and supports "up to 32 external
+# interrupts", section B3.4. RM0444 section 5.2 gives the SysTick "HCLK clock
+# divided by 8", and section 12.2 its calibration value of 1000. RCC_CR resets
+# to 0x0000_0500 (section 5.4.1): HSI16 on, HSIDIV 1, so the core starts at
+# 16 MHz.
+#
+# Not checked: whether the core has VTOR and the single-cycle multiplier,
+# which PM0223 would say.
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 16_000_000
+
+# RM0444 table 3 and table 9: flash memory from 0x0800_0000, 64 or 128 Kbytes
+# by part. Table 7: 36 Kbytes of SRAM with the parity check off, as the option
+# bytes are shipped.
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { start = 0x2000_0000, size = 0x9000, checked = true }
+
+# DS12232 section 7 and table 2: the pin count, flash memory size and package
+# of each part, 8 being 64 Kbytes and B 128 Kbytes. Section 4: the 28-pin and
+# 32-pin packages come in a GP and an N variant, the N one ordered with an N
+# after the temperature range digit. A part name here leaves out the
+# temperature range and ends in N for the N variant, whose package has its
+# own pinout.
+[part]
+STM32G071EBY = { package = "WLCSP25", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071G8U = { package = "UFQFPN28", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071GBU = { package = "UFQFPN28", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071G8UN = { package = "UFQFPN28N", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071GBUN = { package = "UFQFPN28N", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071K8T = { package = "LQFP32", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071KBT = { package = "LQFP32", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071K8TN = { package = "LQFP32N", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071KBTN = { package = "LQFP32N", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071K8U = { package = "UFQFPN32", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071KBU = { package = "UFQFPN32", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071K8UN = { package = "UFQFPN32N", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071KBUN = { package = "UFQFPN32N", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071C8T = { package = "LQFP48", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071CBT = { package = "LQFP48", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071C8U = { package = "UFQFPN48", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071CBU = { package = "UFQFPN48", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071R8T = { package = "LQFP64", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071RBT = { package = "LQFP64", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071R8I = { package = "UFBGA64", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071RBI = { package = "UFBGA64", memory = { flash = 0x2_0000 }, checked = true }
+
+# DS12232 rev 5 figures 3 to 10. Their pins are not described yet, so a part
+# has none.
+[package.WLCSP25]
+pins = {}
+[package.UFQFPN28]
+pins = {}
+[package.UFQFPN28N]
+pins = {}
+[package.LQFP32]
+pins = {}
+[package.LQFP32N]
+pins = {}
+[package.UFQFPN32]
+pins = {}
+[package.UFQFPN32N]
+pins = {}
+[package.LQFP48]
+pins = {}
+[package.UFQFPN48]
+pins = {}
+[package.LQFP64]
+pins = {}
+[package.UFBGA64]
+pins = {}
+
+# Table 61: ADC/COMP. The comparators reach the vector through EXTI lines 17
+# and 18, configurable lines (table 65), so EXTI raises it for them.
+[peripheral.ADC]
+kind = "adc"
+base = 0x4001_2400
+size = 0x400
+interrupts = { global = 12 }
+gate = { register = "RCC.APBENR2", bit = 20 }
+checked = true
+
+[peripheral.CEC]
+kind = "cec"
+base = 0x4000_7800
+size = 0x400
+interrupts = { global = 30 }
+gate = { register = "RCC.APBENR1", bit = 24 }
+checked = true
+
+# Table 6: COMP shares SYSCFG's 1 KB block, from 0x4001_0200 to its end, and
+# section 5.4.16: SYSCFGEN clocks "SYSCFG, COMP and VREFBUF". The block is
+# left off, so that the registers keep the three apart.
+[peripheral.COMP]
+kind = "comp"
+base = 0x4001_0200
+gate = { register = "RCC.APBENR2", bit = 0 }
+checked = true
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x4002_3000
+size = 0x400
+gate = { register = "RCC.AHBENR", bit = 12 }
+checked = true
+
+# Table 61: TIM6/DAC/LPTIM1.
+[peripheral.DAC]
+kind = "dac"
+base = 0x4000_7400
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 29 }
+checked = true
+
+[peripheral.DBG]
+kind = "dbg"
+base = 0x4001_5800
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 27 }
+checked = true
+
+# Table 1: the G071 has no DMA2, so vector 11 is DMA1's channels 4 to 7 and
+# the DMAMUX's.
+[peripheral.DMA1]
+kind = "dma"
+base = 0x4002_0000
+size = 0x400
+interrupts = { Channel1 = 9, Channel2_3 = 10, Channel4_5_6_7 = 11 }
+gate = { register = "RCC.AHBENR", bit = 0 }
+checked = true
+
+# Section 5.4.14: DMA1EN clocks "DMA1 and DMAMUX".
+[peripheral.DMAMUX]
+kind = "dmamux"
+base = 0x4002_0800
+size = 0x400
+interrupts = { global = 11 }
+gate = { register = "RCC.AHBENR", bit = 0 }
+checked = true
+
+# Table 61: PVD/PVM is EXTI line 16, a configurable line (table 65), and the
+# G071 has no VDDIO2 to monitor (table 1). ADC/COMP takes the comparators
+# through lines 17 and 18.
+[peripheral.EXTI]
+kind = "exti"
+base = 0x4002_1800
+size = 0x400
+interrupts = { PVD = 1, EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7, COMP = 12 }
+checked = true
+
+# Section 5.4.14: AHBENR resets to 0x0000_0100, FLASHEN set.
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 3 }
+gate = { register = "RCC.AHBENR", bit = 8, reset = true }
+checked = true
+
+# Sections 7.5.1, 7.5.3 and 7.5.4 give port A's own reset values.
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 0 }
+reset = { MODER = 0xEBFF_FFFF, OSPEEDR = 0x0C00_0000, PUPDR = 0x2400_0000 }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio"
+base = 0x5000_0400
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 1 }
+checked = true
+
+[peripheral.GPIOC]
+kind = "gpio"
+base = 0x5000_0800
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 2 }
+checked = true
+
+[peripheral.GPIOD]
+kind = "gpio"
+base = 0x5000_0C00
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 3 }
+checked = true
+
+[peripheral.GPIOF]
+kind = "gpio"
+base = 0x5000_1400
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 5 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4000_5400
+size = 0x400
+interrupts = { global = 23 }
+gate = { register = "RCC.APBENR1", bit = 21 }
+checked = true
+
+# Table 61: I2C2/I2C3. The G071 has no I2C3.
+[peripheral.I2C2]
+kind = "i2c"
+base = 0x4000_5800
+size = 0x400
+interrupts = { global = 24 }
+gate = { register = "RCC.APBENR1", bit = 22 }
+checked = true
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+checked = true
+
+# Table 61: TIM6/DAC/LPTIM1.
+[peripheral.LPTIM1]
+kind = "lptim"
+base = 0x4000_7C00
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 31 }
+checked = true
+
+# Table 61: TIM7/LPTIM2.
+[peripheral.LPTIM2]
+kind = "lptim"
+base = 0x4000_9400
+size = 0x400
+interrupts = { global = 18 }
+gate = { register = "RCC.APBENR1", bit = 30 }
+checked = true
+
+# Table 61: USART3/USART4/USART5/USART6/LPUART1.
+[peripheral.LPUART1]
+kind = "lpuart"
+base = 0x4000_8000
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APBENR1", bit = 20 }
+checked = true
+
+[peripheral.PWR]
+kind = "pwr"
+base = 0x4000_7000
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 28 }
+checked = true
+
+# Table 61: RCC/CRS. The G071 has no CRS.
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 4 }
+checked = true
+
+# Table 61: RTC/TAMP. Section 5.4.15: RTCAPBEN clocks the RTC's registers.
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4000_2800
+size = 0x400
+interrupts = { global = 2 }
+gate = { register = "RCC.APBENR1", bit = 10 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 25 }
+gate = { register = "RCC.APBENR2", bit = 12 }
+checked = true
+
+# Table 61: SPI2/SPI3. The G071 has no SPI3.
+[peripheral.SPI2]
+kind = "spi"
+base = 0x4000_3800
+size = 0x400
+interrupts = { global = 26 }
+gate = { register = "RCC.APBENR1", bit = 14 }
+checked = true
+
+# Table 6: SYSCFG has 0x4001_0000 to 0x4001_002F and, for the ITLINE
+# registers, 0x4001_0080 to 0x4001_01FF, with VREFBUF between. The block is
+# left off, so that the registers keep them apart.
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4001_0000
+gate = { register = "RCC.APBENR2", bit = 0 }
+checked = true
+
+# Table 61: RTC/TAMP.
+[peripheral.TAMP]
+kind = "tamp"
+base = 0x4000_B000
+size = 0x400
+interrupts = { global = 2 }
+gate = { register = "RCC.APBENR1", bit = 10 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { BRK_UP_TRG_COM = 13, CC = 14 }
+gate = { register = "RCC.APBENR2", bit = 11 }
+checked = true
+
+[peripheral.TIM2]
+kind = "tim2"
+base = 0x4000_0000
+size = 0x400
+interrupts = { global = 15 }
+gate = { register = "RCC.APBENR1", bit = 0 }
+checked = true
+
+# Table 61: TIM3/TIM4. The G071 has no TIM4.
+[peripheral.TIM3]
+kind = "tim3"
+base = 0x4000_0400
+size = 0x400
+interrupts = { global = 16 }
+gate = { register = "RCC.APBENR1", bit = 1 }
+checked = true
+
+# Table 61: TIM6/DAC/LPTIM1.
+[peripheral.TIM6]
+kind = "tim6"
+base = 0x4000_1000
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 4 }
+checked = true
+
+# Table 61: TIM7/LPTIM2.
+[peripheral.TIM7]
+kind = "tim6"
+base = 0x4000_1400
+size = 0x400
+interrupts = { global = 18 }
+gate = { register = "RCC.APBENR1", bit = 5 }
+checked = true
+
+[peripheral.TIM14]
+kind = "tim14"
+base = 0x4000_2000
+size = 0x400
+interrupts = { global = 19 }
+gate = { register = "RCC.APBENR2", bit = 15 }
+checked = true
+
+[peripheral.TIM15]
+kind = "tim15"
+base = 0x4001_4000
+size = 0x400
+interrupts = { global = 20 }
+gate = { register = "RCC.APBENR2", bit = 16 }
+checked = true
+
+# Table 61: TIM16/FDCAN_IT0. The G071 has no FDCAN.
+[peripheral.TIM16]
+kind = "tim16"
+base = 0x4001_4400
+size = 0x400
+interrupts = { global = 21 }
+gate = { register = "RCC.APBENR2", bit = 17 }
+checked = true
+
+# Table 61: TIM17/FDCAN_IT1.
+[peripheral.TIM17]
+kind = "tim16"
+base = 0x4001_4800
+size = 0x400
+interrupts = { global = 22 }
+gate = { register = "RCC.APBENR2", bit = 18 }
+checked = true
+
+# Table 61: UCPD1/UCPD2/USB. The G071 has no USB.
+[peripheral.UCPD1]
+kind = "ucpd"
+base = 0x4000_A000
+size = 0x400
+interrupts = { global = 8 }
+gate = { register = "RCC.APBENR1", bit = 25 }
+checked = true
+
+[peripheral.UCPD2]
+kind = "ucpd"
+base = 0x4000_A400
+size = 0x400
+interrupts = { global = 8 }
+gate = { register = "RCC.APBENR1", bit = 26 }
+checked = true
+
+# Table 1: full.
+[peripheral.USART1]
+kind = "usart"
+variant = "full"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+gate = { register = "RCC.APBENR2", bit = 14 }
+checked = true
+
+# Table 1: full. Table 61: USART2/LPUART2, and the G071 has no LPUART2.
+[peripheral.USART2]
+kind = "usart"
+variant = "full"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 28 }
+gate = { register = "RCC.APBENR1", bit = 17 }
+checked = true
+
+# Table 1: basic. Table 61: USART3/USART4/USART5/USART6/LPUART1.
+[peripheral.USART3]
+kind = "usart"
+variant = "basic"
+base = 0x4000_4800
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APBENR1", bit = 18 }
+checked = true
+
+# Table 1: basic.
+[peripheral.USART4]
+kind = "usart"
+variant = "basic"
+base = 0x4000_4C00
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APBENR1", bit = 19 }
+checked = true
+
+# Table 6: from 0x4001_0030 to 0x4001_007F, in SYSCFG's block. DS12232 table
+# 2 gives VREFBUF to the 48-pin and 64-pin parts only: which parts have which
+# peripherals is not described yet.
+[peripheral.VREFBUF]
+kind = "vrefbuf"
+base = 0x4001_0030
+gate = { register = "RCC.APBENR2", bit = 0 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 0 }
+gate = { register = "RCC.APBENR1", bit = 11 }
+checked = true
+
+# The user option bytes, as FLASH_OPTR shows them. RM0444 rev 6 section 3.7.8
+# gives the fields and the reset value of the reserved bits 31, 30 and 23, 1,
+# and table 17 the factory value of the others. DUAL_BANK and nSWAP_BANK act
+# on 256 Kbyte devices only. The other option words are not described yet:
+# how many of their bits a 128 Kbyte device has, sections 3.7.9 to 3.7.21 do
+# not say.
+[fuse.OPTR]
+at = 0
+shipped = 0xFFFF_FEAA
+checked = true
+
+[fuse.OPTR.fields]
+IRHEN = 29
+NRST_MODE = "28:27"
+NBOOT0 = 26
+NBOOT1 = 25
+NBOOT_SEL = 24
+RAM_PARITY_CHECK = 22
+DUAL_BANK = 21
+NSWAP_BANK = 20
+WWDG_SW = 19
+IWDG_STDBY = 18
+IWDG_STOP = 17
+IWDG_SW = 16
+NRST_SHDW = 15
+NRST_STDBY = 14
+NRST_STOP = 13
+BORF_LEV = "12:11"
+BORR_LEV = "10:9"
+BOR_EN = 8
+RDP = "7:0"

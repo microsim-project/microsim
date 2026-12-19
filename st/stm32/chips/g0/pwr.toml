@@ -1,0 +1,23 @@
+# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
+# From PWR. Nothing is checked.
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0200 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+CR3 = { offset = 0x08, reset = 0x0000_8000 }
+CR4 = { offset = 0x0C, reset = 0x0000_0000 }
+SR1 = { offset = 0x10, reset = 0x0000_0000 }
+SR2 = { offset = 0x14, reset = 0x0000_0000 }
+SCR = { offset = 0x18, reset = 0x0000_0000 }
+PUCRA = { offset = 0x20, reset = 0x0000_0000 }
+PDCRA = { offset = 0x24, reset = 0x0000_0000 }
+PUCRB = { offset = 0x28, reset = 0x0000_0000 }
+PDCRB = { offset = 0x2C, reset = 0x0000_0000 }
+PUCRC = { offset = 0x30, reset = 0x0000_0000 }
+PDCRC = { offset = 0x34, reset = 0x0000_0000 }
+PUCRD = { offset = 0x38, reset = 0x0000_0000 }
+PDCRD = { offset = 0x3C, reset = 0x0000_0000 }
+PUCRE = { offset = 0x40, reset = 0x0000_0000 }
+PDCRE = { offset = 0x44, reset = 0x0000_0000 }
+PUCRF = { offset = 0x48, reset = 0x0000_0000 }
+PDCRF = { offset = 0x4C, reset = 0x0000_0000 }
