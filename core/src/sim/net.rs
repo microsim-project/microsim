@@ -243,7 +243,8 @@ struct Net {
     /// How many drivers have the net as a rail, and how many sources are
     /// on it. While none are, the net is a leaf: see [`Nets::set`].
     joined: u32,
-    /// The inputs on the net, by index.
+    /// The inputs that read the net, or compare another net against it, by
+    /// index.
     inputs: Vec<u32>,
     /// The nets its drivers connect it to.
     tied: Ties,
@@ -330,7 +331,8 @@ pub struct Nets {
     unpowered: VecDeque<Unpowered>,
     /// The rails of each component that was given any, by its id.
     rails: Vec<Option<Rails>>,
-    /// The inputs that [`Nets::add_input`] registered, by id.
+    /// The inputs that [`Nets::add_input`] and [`Nets::add_crossing`]
+    /// registered, by id.
     inputs: Vec<Input>,
     /// The inputs that must read again after the batch being applied.
     reread: Reread,
@@ -373,11 +375,10 @@ impl Nets {
     ///
     /// There is none between two nets that no chain of sources and drivers
     /// connects. A net that nothing drives is connected to nothing, and
-    /// neither is one that only opposing pulls drive, or one with a driver
-    /// driving [`Drive::Unknown`]. A driver without rails connects its
-    /// net to nothing. There is none either among nets whose sources and
-    /// drivers disagree, such as a net driven high and low from rails that
-    /// a source holds apart: a short.
+    /// neither is one with a driver driving [`Drive::Unknown`]. A driver
+    /// without rails connects its net to nothing. There is none either among
+    /// nets whose sources and drivers disagree, such as a net driven high and
+    /// low from rails that a source holds apart: a short.
     pub fn voltage(&self, net: NetId, against: NetId) -> Option<f64> {
         self.potentials.get_or_init(|| Potentials::of(self)).between(net, against)
     }

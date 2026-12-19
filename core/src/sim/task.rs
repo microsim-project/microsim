@@ -62,7 +62,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::loan::Loan;
-use super::net::{Drive, DriverId, Level, NetId, Nets, Thresholds};
+use super::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds};
 use super::{Effect, Time};
 use crate::ComponentFault;
 use crate::finding::{ComponentId, Finding};
@@ -450,6 +450,20 @@ impl TaskCx {
     pub fn changed(&self, net: NetId) -> Wait {
         let seen = self.nets(|nets| nets.changes(net));
         self.wait(On::Net(net, seen))
+    }
+
+    /// Wait for what a comparator reads to change, counting from this call,
+    /// and return what it reads then: for `net` to cross the voltage that
+    /// [`Nets::add_crossing`] registered it with, either way.
+    pub async fn crossed(&self, crossing: InputId) -> Level {
+        let (net, before) = self.nets(|nets| (nets.input_net(crossing), nets.reading(crossing)));
+        loop {
+            self.changed(net).await;
+            let reading = self.nets(|nets| nets.reading(crossing));
+            if reading != before {
+                return reading;
+            }
+        }
     }
 
     /// Run `future`, but give up after `span`. Returns `None` if it did not

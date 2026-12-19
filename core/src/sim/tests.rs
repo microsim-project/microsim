@@ -150,6 +150,34 @@ fn a_component_is_put_on_rails_as_it_is_built() {
     assert_eq!(sim.rails(component), Some(rails));
 }
 
+/// A task that waits for a net to cross a voltage wakes when it does, not
+/// when the net's level changes without crossing it. A pull-up loaded
+/// through 40 kΩ to GND leaves the net at 4 V, low but above 2 V, and
+/// another 2.5 kΩ takes it to below 1 V.
+#[test]
+fn a_task_waits_for_a_net_to_cross_a_voltage() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let mut bench = sim.build_component("bench", None).on(rails);
+    let net = bench.add_net("NET");
+    let pull_up =
+        bench.add_driver(net, Resistances { pull_up: 10_000.0, ..Resistances::PLACEHOLDER });
+    bench.drive(pull_up, Drive::PullUp);
+    let weak = bench.add_driver(net, Resistances { low: 40_000.0, ..Resistances::PLACEHOLDER });
+    let strong = bench.add_driver(net, Resistances { low: 2_500.0, ..Resistances::PLACEHOLDER });
+    let crossing = bench.add_crossing(net, rails.gnd, 2.0);
+    let task = bench.spawn(move |cx| async move {
+        let level = cx.crossed(crossing).await;
+        (level, cx.now(), cx.level(net))
+    });
+    sim.schedule_drive(weak, Drive::Low, Time::from_us(10));
+    sim.schedule_drive(strong, Drive::Low, Time::from_us(20));
+    assert_eq!(sim.run_until(Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task), Some((Level::Low, Time::from_us(20), Level::Low)));
+    assert_eq!(sim.nets().history(net)[1], (Time::from_us(10), Level::Low));
+}
+
 /// A task reads a net with thresholds against the rails of its own
 /// component, and one whose component has none cannot tell low from high.
 #[test]

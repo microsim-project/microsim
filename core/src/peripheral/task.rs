@@ -52,7 +52,7 @@ use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, Wait
 use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
-use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use crate::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 use crate::sim::{Clock, Effect, LoanMut, Taken};
 
 /// The register side of an async peripheral: register access, and what
@@ -299,6 +299,20 @@ impl<R> Cx<R> {
     /// Wait for the net's level to change, counting from this call.
     pub fn changed(&self, net: NetId) -> Wait<'_, R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
+    }
+
+    /// Wait for what a comparator reads to change, counting from this call,
+    /// and return what it reads then: for its net to cross the voltage that
+    /// [`Nets::add_crossing`] registered it with, either way.
+    pub async fn crossed(&self, crossing: InputId) -> Level {
+        let (net, before) = self.nets(|nets, _| (nets.input_net(crossing), nets.reading(crossing)));
+        loop {
+            self.changed(net).await;
+            let reading = self.nets(|nets, _| nets.reading(crossing));
+            if reading != before {
+                return reading;
+            }
+        }
     }
 
     /// Wait for the chip's clock to change its frequency, counting from
@@ -732,7 +746,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
 mod tests {
     use super::*;
     use crate::peripheral::Waits;
-    use crate::sim::net::Resistances;
+    use crate::sim::net::{Rails, Resistances};
     use crate::sim::{Effect, Time};
     use std::sync::{Arc, Mutex};
 
@@ -985,6 +999,40 @@ mod tests {
         nets.drive(driver, Drive::High, Time::from_us(12));
         assert_eq!(poll(12, &nets), (Some(40), vec![]), "and so is the one for cycle 30");
         assert_eq!(poll(40, &nets), (None, vec![]));
+    }
+
+    /// A peripheral that waits for a net to cross a voltage carries on when
+    /// it does, not when the net's level changes without crossing it: a
+    /// pull-up loaded to 4 V reads low, but is still above 2 V.
+    #[test]
+    fn a_peripheral_waits_for_a_net_to_cross_a_voltage() {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        nets.add_source(rails.vcc, rails.gnd, 5.0);
+        let net = nets.add("NET");
+        let mut through = |resistances| nets.add_driver_on(net, BENCH, rails, resistances);
+        let pull_up = through(Resistances { pull_up: 10_000.0, ..Resistances::PLACEHOLDER });
+        let weak = through(Resistances { low: 40_000.0, ..Resistances::PLACEHOLDER });
+        let strong = through(Resistances { low: 2_500.0, ..Resistances::PLACEHOLDER });
+        nets.drive(pull_up, Drive::PullUp, Time::ZERO);
+        let crossing = nets.add_crossing(net, rails.gnd, 2.0, Time::ZERO);
+        // The registers keep the reading it carried on with, as in a VCD.
+        let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
+            let level = cx.crossed(crossing).await;
+            cx.regs(|regs| *regs = level.vcd() as u8);
+            cx.until(100).await;
+        });
+        let (clock, mut waits) = (Clock::new(1_000_000), Waits::default());
+        let mut poll = |cycle: u64, nets: &Nets| {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, nets, &clock, &mut Vec::new()));
+            (peripheral.regs(|regs| *regs), waits.nets())
+        };
+        assert_eq!(poll(0, &nets), (0, vec![net]));
+        nets.drive(weak, Drive::Low, Time::from_us(10));
+        assert_eq!(nets.level(net), Level::Low);
+        assert_eq!(poll(10, &nets), (0, vec![net]), "still above 2 V");
+        nets.drive(strong, Drive::Low, Time::from_us(20));
+        assert_eq!(poll(20, &nets), (b'0', vec![]));
     }
 
     #[test]

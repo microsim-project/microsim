@@ -70,10 +70,18 @@ pub struct InputId(u32);
 /// registered.
 pub(super) struct Input {
     net: NetId,
-    rails: Rails,
-    thresholds: Vec<(f64, Thresholds)>,
+    compare: Compare,
     /// Every reading, with the time it began, oldest first.
     history: Vec<(Time, Level)>,
+}
+
+/// What a registered input compares its net with.
+#[derive(PartialEq)]
+enum Compare {
+    /// A digital input's thresholds, against its rails: see [`Nets::read`].
+    Thresholds { rails: Rails, thresholds: Vec<(f64, Thresholds)> },
+    /// A voltage above another net: see [`Nets::crossing`].
+    Crossing { against: NetId, volts: f64 },
 }
 
 impl Nets {
@@ -147,18 +155,70 @@ impl Nets {
         thresholds: Vec<(f64, Thresholds)>,
         time: Time,
     ) -> InputId {
+        self.register(net, Compare::Thresholds { rails, thresholds }, time)
+    }
+
+    /// What a comparator reads `net` as against `volts` above `against`.
+    ///
+    /// At or above `volts` it is [`Level::High`], and below it
+    /// [`Level::Low`]. A net that drivers force both ways is at the voltage
+    /// of the divider they form, and reads by that. With no voltage between
+    /// the two nets it is [`Level::Floating`] if nothing connects them, as
+    /// when nothing drives `net`, and [`Level::Unknown`] if what connects
+    /// them is not known, as with a driver driving [`Drive::Unknown`] or
+    /// sources that disagree.
+    pub fn crossing(&self, net: NetId, against: NetId, volts: f64) -> Level {
+        let potentials = self.potentials.get_or_init(|| Potentials::of(self));
+        match potentials.between(net, against) {
+            Some(above) if above >= volts - AGREE => Level::High,
+            Some(_) => Level::Low,
+            None if self.nets[net.0 as usize].counts.has(Drive::Unknown) => Level::Unknown,
+            None if potentials.apart(net, against) => Level::Floating,
+            None => Level::Unknown,
+        }
+    }
+
+    /// Register a comparator that reads `net` against `volts` above
+    /// `against`, as [`Nets::crossing`] does, from `time` on. Its readings
+    /// are kept as an input's are, and a change of them counts as a change
+    /// of `net`, so a task that waits for `net` to change sees `net` cross
+    /// `volts`, whichever of the two nets moved.
+    ///
+    /// A comparator like one already on the net is that one, as with
+    /// [`Nets::add_input`].
+    pub fn add_crossing(&mut self, net: NetId, against: NetId, volts: f64, time: Time) -> InputId {
+        self.register(net, Compare::Crossing { against, volts }, time)
+    }
+
+    /// Register an input on `net` that reads as `compare` says, or find the
+    /// one that does already. It reads again when `net` changes, and so
+    /// does a comparator when the net it compares against does.
+    fn register(&mut self, net: NetId, compare: Compare, time: Time) -> InputId {
         let same = self.nets[net.0 as usize].inputs.iter().find(|&&index| {
             let input = &self.inputs[index as usize];
-            input.rails == rails && input.thresholds == thresholds
+            input.net == net && input.compare == compare
         });
         if let Some(&index) = same {
             return InputId(index);
         }
-        let reading = self.read(net, rails, &thresholds);
+        let reading = self.compare(net, &compare);
         let index = self.inputs.len() as u32;
-        self.inputs.push(Input { net, rails, thresholds, history: vec![(time, reading)] });
+        if let Compare::Crossing { against, .. } = compare
+            && against != net
+        {
+            self.nets[against.0 as usize].inputs.push(index);
+        }
+        self.inputs.push(Input { net, compare, history: vec![(time, reading)] });
         self.nets[net.0 as usize].inputs.push(index);
         InputId(index)
+    }
+
+    /// What an input on `net` that compares as `compare` says reads.
+    fn compare(&self, net: NetId, compare: &Compare) -> Level {
+        match *compare {
+            Compare::Thresholds { rails, ref thresholds } => self.read(net, rails, thresholds),
+            Compare::Crossing { against, volts } => self.crossing(net, against, volts),
+        }
     }
 
     /// What `input` reads now.
@@ -208,7 +268,7 @@ impl Nets {
         let mut inputs = std::mem::take(&mut self.inputs);
         for index in which {
             let input = &mut inputs[index];
-            let reading = self.read(input.net, input.rails, &input.thresholds);
+            let reading = self.compare(input.net, &input.compare);
             let &(since, before) = input.history.last().expect("never empty");
             if reading == before {
                 continue;
@@ -1191,5 +1251,116 @@ mod tests {
         assert_eq!(nets.voltage(net, board.gnd), Some(5.0));
         nets.set_source(source, 3.3, Time::ZERO);
         assert_eq!(nets.voltage(net, board.gnd), Some(3.3));
+    }
+
+    /// A net between two equal pulls on 5 V rails, at 2.5 V.
+    fn half_way(nets: &mut Nets) -> (Rails, NetId) {
+        let board = rails(nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        drive_through(nets, net, board, ohms(10_000.0), Drive::PullUp);
+        drive_through(nets, net, board, ohms(10_000.0), Drive::PullDown);
+        (board, net)
+    }
+
+    #[test]
+    fn a_comparator_reads_high_at_or_above_its_voltage_and_low_below_it() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        assert_eq!(nets.crossing(net, board.gnd, 2.4), Level::High);
+        assert_eq!(nets.crossing(net, board.gnd, 2.5), Level::High);
+        assert_eq!(nets.crossing(net, board.gnd, 2.6), Level::Low);
+    }
+
+    #[test]
+    fn a_comparator_compares_its_net_against_the_net_it_is_given() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        assert_eq!(nets.crossing(net, board.vcc, -2.6), Level::High);
+        assert_eq!(nets.crossing(net, board.vcc, -2.4), Level::Low);
+        assert_eq!(nets.crossing(board.vcc, net, 2.5), Level::High);
+    }
+
+    /// A net that drivers force both ways has a voltage, which a comparator
+    /// reads, though a digital input reads a conflict.
+    #[test]
+    fn a_comparator_reads_a_net_forced_both_ways_by_the_voltage_of_its_divider() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(30.0), Drive::High);
+        drive_through(&mut nets, net, board, ohms(20.0), Drive::Low);
+        assert_eq!(nets.read(net, board, &CMOS), Level::Conflict);
+        assert_eq!(nets.crossing(net, board.gnd, 1.9), Level::High);
+        assert_eq!(nets.crossing(net, board.gnd, 2.1), Level::Low);
+    }
+
+    #[test]
+    fn a_comparator_without_a_voltage_to_compare_reads_floating_or_unknown() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let idle = nets.add("IDLE");
+        assert_eq!(nets.crossing(idle, board.gnd, 1.0), Level::Floating);
+        let elsewhere = rails(&mut nets, "elsewhere");
+        nets.add_source(elsewhere.vcc, elsewhere.gnd, 5.0);
+        let high = driven(&mut nets, elsewhere, Drive::High);
+        assert_eq!(nets.crossing(high, board.gnd, 1.0), Level::Floating);
+        let unknown = driven(&mut nets, board, Drive::Unknown);
+        assert_eq!(nets.crossing(unknown, board.gnd, 1.0), Level::Unknown);
+    }
+
+    /// A supply that sags below a comparator's voltage crosses it, as a
+    /// brown-out detector sees.
+    #[test]
+    fn a_registered_comparator_reads_again_when_a_source_changes() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let supply = nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.watch(board.vcc);
+        let crossing = nets.add_crossing(board.vcc, board.gnd, 4.3, Time::ZERO);
+        let changes = nets.changes(board.vcc);
+        nets.set_source(supply, 4.0, Time::from_ns(10));
+        assert_eq!(
+            nets.readings(crossing),
+            [(Time::ZERO, Level::High), (Time::from_ns(10), Level::Low)]
+        );
+        assert_eq!(nets.changes(board.vcc), changes + 1);
+        assert_eq!(nets.take_change(), Some(board.vcc));
+    }
+
+    /// A comparator reads again when either of its nets moves, and counts
+    /// as a change of its own net either way, though only the other net was
+    /// driven.
+    #[test]
+    fn a_registered_comparator_reads_again_when_the_net_it_compares_against_moves() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let (net, reference) = (nets.add("NET"), nets.add("REFERENCE"));
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullUp);
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullDown);
+        let low = drive_through(&mut nets, reference, board, ohms(10_000.0), Drive::PullDown);
+        drive_through(&mut nets, reference, board, ohms(40_000.0), Drive::PullUp);
+        let crossing = nets.add_crossing(net, reference, 0.0, Time::ZERO);
+        assert_eq!(nets.reading(crossing), Level::High, "2.5 V above 1 V");
+        let changes = nets.changes(net);
+
+        nets.drive(low, Drive::HighZ, Time::from_ns(10));
+        assert_eq!(nets.reading(crossing), Level::Low, "2.5 V below 5 V");
+        assert_eq!(nets.changes(net), changes + 1);
+    }
+
+    #[test]
+    fn a_comparator_like_one_on_its_net_is_that_one() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let first = nets.add_crossing(net, board.gnd, 1.0, Time::ZERO);
+        assert_eq!(nets.add_crossing(net, board.gnd, 1.0, Time::ZERO), first);
+        assert_ne!(nets.add_crossing(net, board.gnd, 2.0, Time::ZERO), first);
+        assert_ne!(nets.add_crossing(net, board.vcc, 1.0, Time::ZERO), first);
+        assert_ne!(nets.add_crossing(board.gnd, net, 1.0, Time::ZERO), first);
+        assert_ne!(nets.add_input(net, board, CMOS.to_vec(), Time::ZERO), first);
     }
 }

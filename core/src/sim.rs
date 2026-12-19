@@ -70,7 +70,7 @@ pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Time};
 
-use self::net::{Contention, Drive, DriverId, NetId, Nets, Rails, SourceId, Unpowered};
+use self::net::{Contention, Drive, DriverId, InputId, NetId, Nets, Rails, SourceId, Unpowered};
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
@@ -315,6 +315,14 @@ impl Sim {
     pub fn set_source(&mut self, source: SourceId, volts: f64) {
         let now = self.now();
         self.nets.set_source(source, volts, now);
+    }
+
+    /// Add a comparator that reads `net` against `volts` above `against`,
+    /// from now on: for a task to wait on with
+    /// [`TaskCx::crossed`](task::TaskCx::crossed). See [`Nets::add_crossing`].
+    pub fn add_crossing(&mut self, net: NetId, against: NetId, volts: f64) -> InputId {
+        let now = self.now();
+        self.nets.add_crossing(net, against, volts, now)
     }
 
     /// The voltage of `net` above `against` now, in volts, if there is one
