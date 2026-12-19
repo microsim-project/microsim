@@ -1,0 +1,607 @@
+# The ATmega2560. DS40002211A, and the AVR Instruction Set Manual DS40002198B.
+# Addresses are in data memory, as the register summary gives them in
+# brackets, chapter 33.
+
+name = "ATmega2560"
+
+# Section 2.3.14: RESET is a pin of its own.
+signals = ["RESET"]
+
+# DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, and
+# with EICALL, EIJMP and ELPM where the flash needs them, which DS40002211A
+# chapter 34 gives this chip. Table 30-6: the signature bytes. Table 29-13:
+# the boot loader section's size in words, by BOOTSZ.
+[core.avr]
+instruction_set = "AVRe+"
+signature = [0x1E, 0x98, 0x01]
+boot_words = [4096, 2048, 1024, 512]
+checked = true
+
+# Section 8.1: 256K bytes of flash. Section 8.2 and figure 8-2: 8K bytes of
+# SRAM, from 0x0200 to 0x21FF, after 416 locations of extended I/O. The
+# external memory interface reaches the rest of the 64K, which is not
+# described. Section 8.3: 4K bytes of EEPROM.
+[memory]
+flash = { space = "prog", start = 0x0000, size = 0x40000, checked = true }
+sram = { space = "data", start = 0x0200, size = 0x2000, checked = true }
+eeprom = { space = "eeprom", start = 0x0000, size = 0x1000, checked = true }
+
+# Section 35.4, with the package's drawing code. The codes ending in R are
+# the same parts on tape and reel. The ATmega2560V-8CU and -16CU come in the
+# 100C1 ball grid array, whose balls are named by row and column, as pin
+# numbers cannot be: they are not described.
+[part]
+ATmega2560-16AU = { package = "100A", checked = true }
+ATmega2560V-8AU = { package = "100A", checked = true }
+
+# Interrupts by vector number, table 14-1. Gates are the bits of PRR0 and
+# PRR1, sections 11.10.2 and 11.10.3, which stop a peripheral's clock when set
+# and are clear after reset.
+
+[peripheral.USART0]
+kind = "usart"
+n = 0
+interrupts = { RX = 26, UDRE = 27, TX = 28 }
+gate = { register = "CPU.PRR0", bit = 1, off_when = 1, reset = true }
+at = { UCSR0A = 0xC0, UCSR0B = 0xC1, UCSR0C = 0xC2, UBRR0 = 0xC4, UDR0 = 0xC6 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+n = 1
+interrupts = { RX = 37, UDRE = 38, TX = 39 }
+gate = { register = "CPU.PRR1", bit = 0, off_when = 1, reset = true }
+at = { UCSR1A = 0xC8, UCSR1B = 0xC9, UCSR1C = 0xCA, UBRR1 = 0xCC, UDR1 = 0xCE }
+checked = true
+
+[peripheral.USART2]
+kind = "usart"
+n = 2
+interrupts = { RX = 52, UDRE = 53, TX = 54 }
+gate = { register = "CPU.PRR1", bit = 1, off_when = 1, reset = true }
+at = { UCSR2A = 0xD0, UCSR2B = 0xD1, UCSR2C = 0xD2, UBRR2 = 0xD4, UDR2 = 0xD6 }
+checked = true
+
+[peripheral.USART3]
+kind = "usart"
+n = 3
+interrupts = { RX = 55, UDRE = 56, TX = 57 }
+gate = { register = "CPU.PRR1", bit = 2, off_when = 1, reset = true }
+at = { UCSR3A = 0x130, UCSR3B = 0x131, UCSR3C = 0x132, UBRR3 = 0x134, UDR3 = 0x136 }
+checked = true
+
+[peripheral.TWI]
+kind = "twi"
+interrupts = { TWI = 40 }
+gate = { register = "CPU.PRR0", bit = 7, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TWI.at]
+TWBR = 0xB8
+TWSR = 0xB9
+TWAR = 0xBA
+TWDR = 0xBB
+TWCR = 0xBC
+TWAMR = 0xBD
+
+[peripheral.SPI]
+kind = "spi"
+interrupts = { STC = 25 }
+gate = { register = "CPU.PRR0", bit = 2, off_when = 1, reset = true }
+at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+checked = true
+
+[peripheral.PORTA]
+kind = "port"
+n = "A"
+at = { PINA = 0x20, DDRA = 0x21, PORTA = 0x22 }
+checked = true
+
+[peripheral.PORTB]
+kind = "port"
+n = "B"
+at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }
+checked = true
+
+[peripheral.PORTC]
+kind = "port"
+n = "C"
+at = { PINC = 0x26, DDRC = 0x27, PORTC = 0x28 }
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = "D"
+at = { PIND = 0x29, DDRD = 0x2A, PORTD = 0x2B }
+checked = true
+
+[peripheral.PORTE]
+kind = "port"
+n = "E"
+at = { PINE = 0x2C, DDRE = 0x2D, PORTE = 0x2E }
+checked = true
+
+[peripheral.PORTF]
+kind = "port"
+n = "F"
+at = { PINF = 0x2F, DDRF = 0x30, PORTF = 0x31 }
+checked = true
+
+[peripheral.PORTG]
+kind = "port"
+n = "G"
+at = { PING = 0x32, DDRG = 0x33, PORTG = 0x34 }
+reset = { PING = "0b00XX_XXXX" }
+checked = true
+
+[peripheral.PORTH]
+kind = "port"
+n = "H"
+at = { PINH = 0x100, DDRH = 0x101, PORTH = 0x102 }
+checked = true
+
+[peripheral.PORTJ]
+kind = "port"
+n = "J"
+at = { PINJ = 0x103, DDRJ = 0x104, PORTJ = 0x105 }
+checked = true
+
+[peripheral.PORTK]
+kind = "port"
+n = "K"
+at = { PINK = 0x106, DDRK = 0x107, PORTK = 0x108 }
+checked = true
+
+[peripheral.PORTL]
+kind = "port"
+n = "L"
+at = { PINL = 0x109, DDRL = 0x10A, PORTL = 0x10B }
+checked = true
+
+[peripheral.TC0]
+kind = "tc8"
+n = 0
+interrupts = { COMPA = 22, COMPB = 23, OVF = 24 }
+gate = { register = "CPU.PRR0", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC0.at]
+TIFR0 = 0x35
+TCCR0A = 0x44
+TCCR0B = 0x45
+TCNT0 = 0x46
+OCR0A = 0x47
+OCR0B = 0x48
+TIMSK0 = 0x6E
+
+[peripheral.TC2]
+kind = "tc8_async"
+n = 2
+interrupts = { COMPA = 14, COMPB = 15, OVF = 16 }
+gate = { register = "CPU.PRR0", bit = 6, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC2.at]
+TIFR2 = 0x37
+TIMSK2 = 0x70
+TCCR2A = 0xB0
+TCCR2B = 0xB1
+TCNT2 = 0xB2
+OCR2A = 0xB3
+OCR2B = 0xB4
+ASSR = 0xB6
+
+[peripheral.TC1]
+kind = "tc16"
+n = 1
+interrupts = { CAPT = 17, COMPA = 18, COMPB = 19, COMPC = 20, OVF = 21 }
+gate = { register = "CPU.PRR0", bit = 3, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC1.at]
+TIFR1 = 0x36
+TIMSK1 = 0x6F
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1 = 0x84
+ICR1 = 0x86
+OCR1A = 0x88
+OCR1B = 0x8A
+OCR1C = 0x8C
+
+[peripheral.TC3]
+kind = "tc16"
+n = 3
+interrupts = { CAPT = 32, COMPA = 33, COMPB = 34, COMPC = 35, OVF = 36 }
+gate = { register = "CPU.PRR1", bit = 3, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC3.at]
+TIFR3 = 0x38
+TIMSK3 = 0x71
+TCCR3A = 0x90
+TCCR3B = 0x91
+TCCR3C = 0x92
+TCNT3 = 0x94
+ICR3 = 0x96
+OCR3A = 0x98
+OCR3B = 0x9A
+OCR3C = 0x9C
+
+[peripheral.TC4]
+kind = "tc16"
+n = 4
+interrupts = { CAPT = 42, COMPA = 43, COMPB = 44, COMPC = 45, OVF = 46 }
+gate = { register = "CPU.PRR1", bit = 4, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC4.at]
+TIFR4 = 0x39
+TIMSK4 = 0x72
+TCCR4A = 0xA0
+TCCR4B = 0xA1
+TCCR4C = 0xA2
+TCNT4 = 0xA4
+ICR4 = 0xA6
+OCR4A = 0xA8
+OCR4B = 0xAA
+OCR4C = 0xAC
+
+[peripheral.TC5]
+kind = "tc16"
+n = 5
+interrupts = { CAPT = 47, COMPA = 48, COMPB = 49, COMPC = 50, OVF = 51 }
+gate = { register = "CPU.PRR1", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC5.at]
+TIFR5 = 0x3A
+TIMSK5 = 0x73
+TCCR5A = 0x120
+TCCR5B = 0x121
+TCCR5C = 0x122
+TCNT5 = 0x124
+ICR5 = 0x126
+OCR5A = 0x128
+OCR5B = 0x12A
+OCR5C = 0x12C
+
+[peripheral.ADC]
+kind = "adc"
+interrupts = { ADC = 30 }
+gate = { register = "CPU.PRR0", bit = 0, off_when = 1, reset = true }
+checked = true
+
+[peripheral.ADC.at]
+ADC = 0x78
+ADCSRA = 0x7A
+ADCSRB = 0x7B
+ADMUX = 0x7C
+DIDR2 = 0x7D
+DIDR0 = 0x7E
+
+[peripheral.AC]
+kind = "ac"
+interrupts = { ANALOG_COMP = 29 }
+at = { ACSR = 0x50, DIDR1 = 0x7F }
+checked = true
+
+[peripheral.EXINT]
+kind = "exint"
+interrupts = { INT0 = 2, INT1 = 3, INT2 = 4, INT3 = 5, INT4 = 6, INT5 = 7, INT6 = 8, INT7 = 9, PCINT0 = 10, PCINT1 = 11, PCINT2 = 12 }
+checked = true
+
+[peripheral.EXINT.at]
+PCIFR = 0x3B
+EIFR = 0x3C
+EIMSK = 0x3D
+PCICR = 0x68
+EICRA = 0x69
+EICRB = 0x6A
+PCMSK0 = 0x6B
+PCMSK1 = 0x6C
+PCMSK2 = 0x6D
+
+[peripheral.WDT]
+kind = "wdt"
+interrupts = { WDT = 13 }
+at = { WDTCSR = 0x60 }
+checked = true
+
+[peripheral.EEPROM]
+kind = "eeprom"
+interrupts = { EE_READY = 31 }
+at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
+checked = true
+
+[peripheral.JTAG]
+kind = "jtag"
+at = { OCDR = 0x51 }
+checked = true
+
+[peripheral.XMEM]
+kind = "xmem"
+at = { XMCRA = 0x74, XMCRB = 0x75 }
+checked = true
+
+# Section 7.6 and figure 8-2: SP starts at RAMEND, 0x21FF.
+[peripheral.CPU]
+kind = "cpu"
+interrupts = { SPM_READY = 41 }
+reset = { SP = 0x21FF }
+checked = true
+
+[peripheral.CPU.at]
+GPIOR0 = 0x3E
+GPIOR1 = 0x4A
+GPIOR2 = 0x4B
+SMCR = 0x53
+MCUSR = 0x54
+MCUCR = 0x55
+SPMCSR = 0x57
+RAMPZ = 0x5B
+EIND = 0x5C
+SP = 0x5D
+SREG = 0x5F
+CLKPR = 0x61
+PRR0 = 0x64
+PRR1 = 0x65
+OSCCAL = 0x66
+
+# Section 18.4.1: GTCCR's TSM halts the timers, PSRSYNC resets the prescaler
+# that Timer/Counter0, 1, 3, 4 and 5 share, and PSRASY Timer/Counter2's.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = [
+  "TC0",
+  "TC1",
+  "TC3",
+  "TC4",
+  "TC5",
+  "TC2",
+], checked = true }
+
+# Tables 13-3, 13-6, 13-9, 13-12, 13-15, 13-18, 13-21, 13-24, 13-27, 13-30 and
+# 13-33, and section 2.3 for the pins of no port. Table 13-15 gives PE0 and
+# PE1 as PDI and PDO too, the serial programming interface's data lines,
+# section 30.8, which the chip only has while it is programmed: they are not
+# described.
+[pad]
+PA0 = { functions = ["XMEM.AD0"], checked = true }
+PA1 = { functions = ["XMEM.AD1"], checked = true }
+PA2 = { functions = ["XMEM.AD2"], checked = true }
+PA3 = { functions = ["XMEM.AD3"], checked = true }
+PA4 = { functions = ["XMEM.AD4"], checked = true }
+PA5 = { functions = ["XMEM.AD5"], checked = true }
+PA6 = { functions = ["XMEM.AD6"], checked = true }
+PA7 = { functions = ["XMEM.AD7"], checked = true }
+PB0 = { functions = ["SPI.SS", "EXINT.PCINT0"], checked = true }
+PB1 = { functions = ["SPI.SCK", "EXINT.PCINT1"], checked = true }
+PB2 = { functions = ["SPI.MOSI", "EXINT.PCINT2"], checked = true }
+PB3 = { functions = ["SPI.MISO", "EXINT.PCINT3"], checked = true }
+PB4 = { functions = ["TC2.OCA", "EXINT.PCINT4"], checked = true }
+PB5 = { functions = ["TC1.OCA", "EXINT.PCINT5"], checked = true }
+PB6 = { functions = ["TC1.OCB", "EXINT.PCINT6"], checked = true }
+PB7 = { functions = ["TC0.OCA", "TC1.OCC", "EXINT.PCINT7"], checked = true }
+PC0 = { functions = ["XMEM.A8"], checked = true }
+PC1 = { functions = ["XMEM.A9"], checked = true }
+PC2 = { functions = ["XMEM.A10"], checked = true }
+PC3 = { functions = ["XMEM.A11"], checked = true }
+PC4 = { functions = ["XMEM.A12"], checked = true }
+PC5 = { functions = ["XMEM.A13"], checked = true }
+PC6 = { functions = ["XMEM.A14"], checked = true }
+PC7 = { functions = ["XMEM.A15"], checked = true }
+PD0 = { functions = ["TWI.SCL", "EXINT.INT0"], checked = true }
+PD1 = { functions = ["TWI.SDA", "EXINT.INT1"], checked = true }
+PD2 = { functions = ["USART1.RXD", "EXINT.INT2"], checked = true }
+PD3 = { functions = ["USART1.TXD", "EXINT.INT3"], checked = true }
+PD4 = { functions = ["TC1.ICP"], checked = true }
+PD5 = { functions = ["USART1.XCK"], checked = true }
+PD6 = { functions = ["TC1.T"], checked = true }
+PD7 = { functions = ["TC0.T"], checked = true }
+PE0 = { functions = ["USART0.RXD", "EXINT.PCINT8"], checked = true }
+PE1 = { functions = ["USART0.TXD"], checked = true }
+PE2 = { functions = ["AC.AIN0", "USART0.XCK"], checked = true }
+PE3 = { functions = ["AC.AIN1", "TC3.OCA"], checked = true }
+PE4 = { functions = ["TC3.OCB", "EXINT.INT4"], checked = true }
+PE5 = { functions = ["TC3.OCC", "EXINT.INT5"], checked = true }
+PE6 = { functions = ["TC3.T", "EXINT.INT6"], checked = true }
+PE7 = { functions = ["TC3.ICP", "EXINT.INT7", "CPU.CLKO"], checked = true }
+PF0 = { functions = ["ADC.ADC0"], checked = true }
+PF1 = { functions = ["ADC.ADC1"], checked = true }
+PF2 = { functions = ["ADC.ADC2"], checked = true }
+PF3 = { functions = ["ADC.ADC3"], checked = true }
+PF4 = { functions = ["JTAG.TCK", "ADC.ADC4"], checked = true }
+PF5 = { functions = ["JTAG.TMS", "ADC.ADC5"], checked = true }
+PF6 = { functions = ["JTAG.TDO", "ADC.ADC6"], checked = true }
+PF7 = { functions = ["JTAG.TDI", "ADC.ADC7"], checked = true }
+PG0 = { functions = ["XMEM.WR"], checked = true }
+PG1 = { functions = ["XMEM.RD"], checked = true }
+PG2 = { functions = ["XMEM.ALE"], checked = true }
+PG3 = { functions = ["TC2.TOSC2"], checked = true }
+PG4 = { functions = ["TC2.TOSC1"], checked = true }
+PG5 = { functions = ["TC0.OCB"], checked = true }
+PH0 = { functions = ["USART2.RXD"], checked = true }
+PH1 = { functions = ["USART2.TXD"], checked = true }
+PH2 = { functions = ["USART2.XCK"], checked = true }
+PH3 = { functions = ["TC4.OCA"], checked = true }
+PH4 = { functions = ["TC4.OCB"], checked = true }
+PH5 = { functions = ["TC4.OCC"], checked = true }
+PH6 = { functions = ["TC2.OCB"], checked = true }
+PH7 = { functions = ["TC4.T"], checked = true }
+PJ0 = { functions = ["USART3.RXD", "EXINT.PCINT9"], checked = true }
+PJ1 = { functions = ["USART3.TXD", "EXINT.PCINT10"], checked = true }
+PJ2 = { functions = ["USART3.XCK", "EXINT.PCINT11"], checked = true }
+PJ3 = { functions = ["EXINT.PCINT12"], checked = true }
+PJ4 = { functions = ["EXINT.PCINT13"], checked = true }
+PJ5 = { functions = ["EXINT.PCINT14"], checked = true }
+PJ6 = { functions = ["EXINT.PCINT15"], checked = true }
+PJ7 = { functions = [], checked = true }
+PK0 = { functions = ["ADC.ADC8", "EXINT.PCINT16"], checked = true }
+PK1 = { functions = ["ADC.ADC9", "EXINT.PCINT17"], checked = true }
+PK2 = { functions = ["ADC.ADC10", "EXINT.PCINT18"], checked = true }
+PK3 = { functions = ["ADC.ADC11", "EXINT.PCINT19"], checked = true }
+PK4 = { functions = ["ADC.ADC12", "EXINT.PCINT20"], checked = true }
+PK5 = { functions = ["ADC.ADC13", "EXINT.PCINT21"], checked = true }
+PK6 = { functions = ["ADC.ADC14", "EXINT.PCINT22"], checked = true }
+PK7 = { functions = ["ADC.ADC15", "EXINT.PCINT23"], checked = true }
+PL0 = { functions = ["TC4.ICP"], checked = true }
+PL1 = { functions = ["TC5.ICP"], checked = true }
+PL2 = { functions = ["TC5.T"], checked = true }
+PL3 = { functions = ["TC5.OCA"], checked = true }
+PL4 = { functions = ["TC5.OCB"], checked = true }
+PL5 = { functions = ["TC5.OCC"], checked = true }
+PL6 = { functions = [], checked = true }
+PL7 = { functions = [], checked = true }
+RESET = { functions = ["RESET"], port = false, checked = true }
+XTAL1 = { functions = ["CPU.XTAL1"], port = false, checked = true }
+XTAL2 = { functions = ["CPU.XTAL2"], port = false, checked = true }
+
+# 100A: 100-lead TQFP, figure 1-1. Pins 10, 31, 61 and 80 are VCC, 11, 32,
+# 62, 81 and 99 GND, 98 AREF and 100 AVCC.
+[package.100A]
+checked = true
+
+[package.100A.pins]
+1 = "PG5"
+2 = "PE0"
+3 = "PE1"
+4 = "PE2"
+5 = "PE3"
+6 = "PE4"
+7 = "PE5"
+8 = "PE6"
+9 = "PE7"
+12 = "PH0"
+13 = "PH1"
+14 = "PH2"
+15 = "PH3"
+16 = "PH4"
+17 = "PH5"
+18 = "PH6"
+19 = "PB0"
+20 = "PB1"
+21 = "PB2"
+22 = "PB3"
+23 = "PB4"
+24 = "PB5"
+25 = "PB6"
+26 = "PB7"
+27 = "PH7"
+28 = "PG3"
+29 = "PG4"
+30 = "RESET"
+33 = "XTAL2"
+34 = "XTAL1"
+35 = "PL0"
+36 = "PL1"
+37 = "PL2"
+38 = "PL3"
+39 = "PL4"
+40 = "PL5"
+41 = "PL6"
+42 = "PL7"
+43 = "PD0"
+44 = "PD1"
+45 = "PD2"
+46 = "PD3"
+47 = "PD4"
+48 = "PD5"
+49 = "PD6"
+50 = "PD7"
+51 = "PG0"
+52 = "PG1"
+53 = "PC0"
+54 = "PC1"
+55 = "PC2"
+56 = "PC3"
+57 = "PC4"
+58 = "PC5"
+59 = "PC6"
+60 = "PC7"
+63 = "PJ0"
+64 = "PJ1"
+65 = "PJ2"
+66 = "PJ3"
+67 = "PJ4"
+68 = "PJ5"
+69 = "PJ6"
+70 = "PG2"
+71 = "PA7"
+72 = "PA6"
+73 = "PA5"
+74 = "PA4"
+75 = "PA3"
+76 = "PA2"
+77 = "PA1"
+78 = "PA0"
+79 = "PJ7"
+82 = "PK7"
+83 = "PK6"
+84 = "PK5"
+85 = "PK4"
+86 = "PK3"
+87 = "PK2"
+88 = "PK1"
+89 = "PK0"
+90 = "PF7"
+91 = "PF6"
+92 = "PF5"
+93 = "PF4"
+94 = "PF3"
+95 = "PF2"
+96 = "PF1"
+97 = "PF0"
+
+# Section 30.2: the fuse bytes, tables 30-5, 30-4 and 30-3, with their
+# default values: from the internal RC oscillator, divided by 8, with JTAG
+# and the largest boot section. A programmed fuse reads as 0. Table 29-13
+# gives the boot sizes by BOOTSZ, and section 31.5 decodes BODLEVEL.
+[fuse.LOW]
+at = 0
+shipped = 0x62
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0x99
+fields = { OCDEN = 7, JTAGEN = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xFF
+fields = { BODLEVEL = "2:0" }
+checked = true
+
+# Table 30-1: the lock bits, with their default values. Table 30-2 groups
+# them into the modes of LB, BLB0 and BLB1.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xFF
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
+checked = true
+
+# Section 31.1: VIL and VIH of the I/O pins but XTAL1 and RESET. Notes 1 and
+# 2: the pin is sure to read low up to VIL and high from VIH.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[thresholds]]
+vcc = 2.4
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.6 }
+checked = true
+
+# Section 31.1: VIL2 and VIH2 of RESET. Table 31-3 gives VRST, the threshold
+# at which RESET rises, as 0.2 to 0.9 VCC, which would have it sure to read
+# low up to 0.2 VCC. The input's own VIL2 is used, which is the safer.
+[[signal_thresholds.RESET]]
+vcc = 1.8
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.9 }
+checked = true

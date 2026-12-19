@@ -1,0 +1,38 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, and self-programming's, which it groups as
+# BOOT_LOAD's. DS40002211A. XMCRA and XMCRB, which it groups here too, are
+# the external memory interface's.
+
+# Table 14-1: SPM READY, which SPMCSR's SPMIE enables, section 29.7.1.
+interrupts = ["SPM_READY"]
+
+# Table 13-15: CLKO is the divided system clock output. Sections 2.3.15 and
+# 2.3.16: XTAL1 is the input of the oscillator's inverting amplifier, or of an
+# external clock, and XTAL2 its output.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 9.3.3
+GPIOR1 = { reset = 0x00, checked = true } # 9.3.2
+GPIOR2 = { reset = 0x00, checked = true } # 9.3.1
+SMCR = { reset = 0x00, checked = true }   # 11.10.1
+# 12.5.1 and 28.6.2: the flags say which reset it was.
+MCUSR = { reset = "0b000X_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 13.4.1, 14.4.1 and 28.6.1
+SPMCSR = { reset = 0x00, checked = true }         # 29.7.1
+# 7.6.1 and 7.6.2: "The actual number of bits is implementation dependent".
+# Chapter 33 gives the ATmega2560 RAMPZ1 and RAMPZ0, and EIND0. Both reset
+# to 0.
+RAMPZ = { reset = 0x00, checked = true }
+EIND = { reset = 0x00, checked = true }
+# 7.6: the stack pointer starts at the last address of SRAM, which each chip
+# gives.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 7.4.1
+# 10.13.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+PRR0 = { reset = 0x00, checked = true }           # 11.10.2
+PRR1 = { reset = 0x00, checked = true }           # 11.10.3
+# 10.13.1: a calibration value for each device, section 30.4.
+OSCCAL = { reset = "0xXX", checked = true }

@@ -1,0 +1,31 @@
+# The external interrupts. DS40002211A chapter 15.
+
+# Table 14-1.
+interrupts = [
+  "INT0",
+  "INT1",
+  "INT2",
+  "INT3",
+  "INT4",
+  "INT5",
+  "INT6",
+  "INT7",
+  "PCINT0",
+  "PCINT1",
+  "PCINT2",
+]
+
+# Tables 13-6, 13-12, 13-15, 13-27 and 13-30: INT0 to INT7 are external
+# interrupt inputs, and PCINT0 to PCINT23 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+PCIFR = { reset = 0x00, checked = true }  # 15.2.6
+EIFR = { reset = 0x00, checked = true }   # 15.2.4
+EIMSK = { reset = 0x00, checked = true }  # 15.2.3
+PCICR = { reset = 0x00, checked = true }  # 15.2.5
+EICRA = { reset = 0x00, checked = true }  # 15.2.1
+EICRB = { reset = 0x00, checked = true }  # 15.2.2
+PCMSK0 = { reset = 0x00, checked = true } # 15.2.9
+PCMSK1 = { reset = 0x00, checked = true } # 15.2.8
+PCMSK2 = { reset = 0x00, checked = true } # 15.2.7

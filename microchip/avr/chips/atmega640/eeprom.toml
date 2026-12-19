@@ -1,0 +1,11 @@
+# The EEPROM's registers. DS40002211A sections 8.3 and 9.2.
+
+# Table 14-1.
+interrupts = ["EE_READY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 9.2.1.3
+EEDR = { reset = 0x00, checked = true }          # 9.2.1.2
+# 9.2.1.1: EEAR11 to EEAR0 are undefined after reset, and bits 15 to 12 read
+# as zero.
+EEAR = { size = 16, reset = "0b0000_XXXX_XXXX_XXXX", checked = true }

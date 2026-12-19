@@ -1,0 +1,20 @@
+# The ATmega640/1280/1281/2560/2561. DS40002211A.
+
+# Chapter 8: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 8.2 and figure 8-2: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own, section 17.3.
+register_size = 8
+widths = [8]
+
+# Table 14-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# Sections 13.4.2 to 13.4.34: PORTx, DDRx and PINx, x = A to H, J, K, L.
+port = "PORT{port}"
+
+# The register summary, chapter 33, names a 16-bit register's bytes such as
+# UBRR0L and UBRR0H.
+byte_names = ["L", "H"]

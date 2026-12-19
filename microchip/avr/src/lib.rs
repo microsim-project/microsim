@@ -1,10 +1,12 @@
 //! AVR (8-bit megaAVR) support for Microsim: the CPU core, and chips built
 //! from their descriptions. The ATmega328P and the ATmega168P come with the
-//! crate, described in `chips/atmega48` from their datasheets, and the
-//! ATmega32U4, described in `chips/atmega16u4`. The ATmega32U4 has its
-//! ports, external interrupts, EEPROM, Timer/Counter0, 1 and 3, USART and
-//! JTAG pins modelled, and its other peripherals fault when the firmware
-//! touches them.
+//! crate, described in `chips/atmega48` from their datasheets, the
+//! ATmega32U4, described in `chips/atmega16u4`, and the ATmega2560, described
+//! in `chips/atmega640`. The ATmega32U4 has its ports, external interrupts,
+//! EEPROM, Timer/Counter0, 1 and 3, USART and JTAG pins modelled, and the
+//! ATmega2560 its ports, external interrupts, EEPROM, Timer/Counter0, 1, 3, 4
+//! and 5, USARTs and JTAG pins. Their other peripherals fault when the
+//! firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -18,9 +20,11 @@
 
 pub mod atmega168p;
 pub mod atmega16u4;
+pub mod atmega2560;
 pub mod atmega328p;
 pub mod atmega32u4;
 pub mod atmega48;
+pub mod atmega640;
 pub mod clock_switch;
 pub mod cpu;
 pub mod device;

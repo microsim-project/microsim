@@ -526,6 +526,11 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
     // have the clock sources of table 6-1.
     let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
+    // DS40002211A table 10-1: the chips with the external memory interface,
+    // the ATmega640 family, have clock sources of their own.
+    if planner.chip.peripherals.iter().any(|p| p.kind == "xmem") {
+        planner.clocks = fuses::ATMEGA640_CLOCKS;
+    }
     let mut registers = System::REGISTERS.to_vec();
     if clock_switch {
         planner.clocks = fuses::ATMEGA32U4_CLOCKS;

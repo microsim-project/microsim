@@ -1,0 +1,16 @@
+# The analog-to-digital converter. DS40002211A chapter 26.
+
+# Table 14-1.
+interrupts = ["ADC"]
+
+# Tables 13-18 and 13-30: ADC0 to ADC15 are input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 26.8.4
+ADCSRA = { reset = 0x00, checked = true }           # 26.8.3
+# 26.8.2, and 25.2.1, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 26.8.1
+DIDR0 = { reset = 0x00, checked = true }  # 26.8.6
+DIDR2 = { reset = 0x00, checked = true }  # 26.8.7

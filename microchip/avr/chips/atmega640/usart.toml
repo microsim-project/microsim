@@ -1,0 +1,15 @@
+# The USARTs. DS40002211A chapter 22.
+
+# Table 14-1: USARTn RX, USARTn UDRE and USARTn TX.
+interrupts = ["RX", "UDRE", "TX"]
+
+# Tables 13-12, 13-15, 13-24 and 13-27: TXD is the USART's output, RXD its
+# input, and XCK its external clock input or output.
+signals = { TXD = "out", RXD = "in", XCK = "inout" }
+
+[register]
+"UCSR{n}A" = { reset = 0x20, checked = true }             # 22.10.2
+"UCSR{n}B" = { reset = 0x00, checked = true }             # 22.10.3
+"UCSR{n}C" = { reset = 0x06, checked = true }             # 22.10.4
+"UBRR{n}" = { size = 16, reset = 0x0000, checked = true } # 22.10.5
+"UDR{n}" = { reset = 0x00, checked = true }               # 22.10.1

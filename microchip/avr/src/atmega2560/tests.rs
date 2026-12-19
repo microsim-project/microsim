@@ -1,0 +1,496 @@
+//! The ATmega2560 at its pins, from DS40002211A.
+
+use super::*;
+use crate::device::{Model, Pin, ResetPin};
+use crate::fuses::{Delay, SystemClock};
+use crate::testing::{in_u1, load_elf_for};
+use crate::{exint, timer16};
+use microsim_asm::avr_asm;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{ComponentFault, Fault};
+
+/// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
+/// off, so that PF7 to PF4 are the firmware's: the low power crystal
+/// oscillator for 8 to 16 MHz with the longest start-up, as Arduino's Mega
+/// 2560 has it.
+fn board() -> Config {
+    Config::new(device())
+        .crystal(16_000_000)
+        .fuse("CKSEL", 0b1111)
+        .fuse("SUT", 0b11)
+        .unprogram("CKDIV8")
+        .unprogram("JTAGEN")
+        .start_up(StartUp::Skip)
+}
+
+/// The fault a run stops with where U1, the ATmega2560 under test, faults
+/// with `fault`.
+fn in_atmega2560(fault: ComponentFault) -> Fault {
+    in_u1("ATmega2560", fault)
+}
+
+fn clock(config: &Config) -> Result<u64, String> {
+    config.system_clock().map(|clock| clock.hz())
+}
+
+fn pin(port: char, bit: u8) -> Pin {
+    Pin { port, bit }
+}
+
+/// A driver on the pad `name`, from a bench of its own.
+fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
+    let pad = mcu.pin(name).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    mcu.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER)
+}
+
+#[test]
+fn every_part_of_the_atmega2560_is_built_from_its_description() {
+    for name in [PART, "ATmega2560V-8AU"] {
+        let device = part(name).unwrap();
+        assert_eq!(device.flash_words as usize, FLASH_WORDS);
+        assert_eq!((device.ram_start, device.ram_end), (RAM_START, RAM_END));
+        assert!(device.three_byte_pc());
+    }
+}
+
+/// Table 14-1 has the vectors, counted from 0 here as the core counts them,
+/// and tables 13-6 to 13-33 the pins.
+#[test]
+fn the_models_have_the_atmega2560s_vectors_and_pins() {
+    for planned in &device().models {
+        match &planned.model {
+            // Tables 13-12 and 13-15: INT0 to INT3 on PD0 to PD3, and INT4
+            // to INT7 on PE4 to PE7. Tables 13-6, 13-15, 13-27 and 13-30:
+            // PCINT0 to 7 on port B, PCINT8 on PE0, PCINT9 to 15 on PJ0 to
+            // PJ6 and PCINT16 to 23 on port K.
+            Model::Exint { vectors, int, pcint, .. } => {
+                let expected = exint::Vectors {
+                    int: [1, 2, 3, 4, 5, 6, 7, 8].map(Some),
+                    pcint: [9, 10, 11].map(Some),
+                };
+                assert_eq!(*vectors, expected);
+                let ports = ['D', 'D', 'D', 'D', 'E', 'E', 'E', 'E'];
+                let expected: [Option<Pin>; 8] =
+                    std::array::from_fn(|n| Some(pin(ports[n], n as u8)));
+                assert_eq!(*int, expected);
+                let mut expected: Vec<_> = (0..8).map(|bit| (bit, pin('B', bit as u8))).collect();
+                expected.push((8, pin('E', 0)));
+                expected.extend((0..7).map(|bit| (9 + bit, pin('J', bit as u8))));
+                expected.extend((0..8).map(|bit| (16 + bit, pin('K', bit as u8))));
+                assert_eq!(*pcint, expected);
+            }
+            // Chapter 33 has the registers, and tables 13-12, 13-15, 13-24
+            // and 13-27 RXDn and TXDn on PE0 and PE1, PD2 and PD3, PH0 and
+            // PH1, and PJ0 and PJ1.
+            Model::Usart { vectors, txd, rxd, .. } => {
+                let (base, first, rx, tx) = match &planned.name[..] {
+                    "USART0" => (0xC0, 25, pin('E', 0), pin('E', 1)),
+                    "USART1" => (0xC8, 36, pin('D', 2), pin('D', 3)),
+                    "USART2" => (0xD0, 51, pin('H', 0), pin('H', 1)),
+                    _ => (0x130, 54, pin('J', 0), pin('J', 1)),
+                };
+                let addresses: Vec<u16> = [0, 1, 2, 4, 5, 6].map(|offset| base + offset).into();
+                assert_eq!(planned.addresses, addresses, "{}", planned.name);
+                assert_eq!((vectors.rx, vectors.udre, vectors.tx), (first, first + 1, first + 2));
+                assert_eq!((*txd, *rxd), (tx, rx), "{}", planned.name);
+            }
+            Model::Timer0 { vectors, .. } => {
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
+            }
+            // Tables 13-6, 13-12, 13-15, 13-24 and 13-33: ICPn and OCnA to
+            // OCnC of each timer, which has three compare units, section
+            // 17.1.
+            Model::Timer16 { vectors, channels, icp, outputs, .. } => {
+                let (first, icp_pin, ocn) = match &planned.name[..] {
+                    "TC1" => (16, pin('D', 4), [5, 6, 7].map(|bit| pin('B', bit))),
+                    "TC3" => (31, pin('E', 7), [3, 4, 5].map(|bit| pin('E', bit))),
+                    "TC4" => (41, pin('L', 0), [3, 4, 5].map(|bit| pin('H', bit))),
+                    _ => (46, pin('L', 1), [3, 4, 5].map(|bit| pin('L', bit))),
+                };
+                let expected = timer16::Vectors {
+                    capt: first,
+                    compa: first + 1,
+                    compb: first + 2,
+                    compc: Some(first + 3),
+                    ovf: first + 4,
+                };
+                assert_eq!((*vectors, *channels, *icp), (expected, 3, icp_pin), "{}", planned.name);
+                assert_eq!(*outputs, ocn.map(Some), "{}", planned.name);
+            }
+            // Section 9.2.1.1: EEAR11 to 0 can be written, all of which 4 KB
+            // takes.
+            Model::Eeprom { vector, size, eear_bits, .. } => {
+                assert_eq!((*vector, *size, *eear_bits), (30, 4096, 0x0FFF));
+            }
+            Model::System { .. } | Model::Gpior { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
+    let expected = [
+        "EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1", "USART2",
+        "USART3", "SYSTEM", "GPIOR",
+    ];
+    assert_eq!(names, expected);
+}
+
+/// Section 2.3.14: RESET is a pin of its own, not a port's.
+#[test]
+fn reset_is_a_pin_of_its_own() {
+    assert_eq!(device().reset_pin, Some(ResetPin::Dedicated));
+}
+
+/// Section 10.3.1: the chip is shipped with the internal RC oscillator at
+/// 8.0 MHz and CKDIV8 programmed, "resulting in 1.0MHz system clock".
+#[test]
+fn a_shipped_atmega2560_runs_from_the_internal_rc_oscillator_at_1_mhz() {
+    let config = Config::new(device());
+    assert_eq!(config.system_clock(), Ok(SystemClock { source_hz: 8_000_000, clkps: 0b0011 }));
+    assert_eq!(clock(&config), Ok(1_000_000));
+}
+
+/// Table 10-1: CKSEL 0001 is reserved.
+#[test]
+fn the_reserved_clock_option_is_refused() {
+    let why = "CKSEL = 0001 is reserved".to_string();
+    assert_eq!(clock(&board().fuse("CKSEL", 0b0001)), Err(why));
+}
+
+/// Table 10-13: an external clock of 0 to 16 MHz.
+#[test]
+fn an_external_clock_goes_up_to_16_mhz() {
+    let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
+    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
+    let why = "an external clock of 16000001 Hz, past 16 MHz";
+    assert_eq!(clock(&config(16_000_001)), Err(why.into()));
+}
+
+/// Table 10-5: the full swing crystal oscillator, CKSEL 011x, runs a crystal
+/// of 0.4 to 16 MHz.
+#[test]
+fn the_full_swing_crystal_oscillator_goes_up_to_16_mhz() {
+    let config = |hz| board().fuse("CKSEL", 0b0111).crystal(hz);
+    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
+    let why = "CKSEL = 0111 selects the full swing crystal oscillator for 400000 to 16000000 Hz, \
+               but the crystal is 20000000 Hz";
+    assert_eq!(clock(&config(20_000_000)), Err(why.into()));
+}
+
+/// Table 10-3: the low power crystal oscillator, CKSEL 1111, runs a crystal
+/// of 8 to 16 MHz.
+#[test]
+fn the_low_power_crystal_oscillator_runs_8_to_16_mhz_with_cksel_111x() {
+    assert_eq!(clock(&board()), Ok(16_000_000));
+    let why = "CKSEL = 1111 selects the low power crystal oscillator for 8000000 to 16000000 Hz, \
+               but the crystal is 4000000 Hz";
+    assert_eq!(clock(&board().crystal(4_000_000)), Err(why.into()));
+}
+
+/// Table 10-8: the low-frequency crystal oscillator starts 14 CK after a
+/// reset, whatever CKSEL0, with the time-out SUT selects. SUT = 11 is
+/// reserved.
+#[test]
+fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
+    let config = |cksel, sut| board().crystal(32_768).fuse("CKSEL", cksel).fuse("SUT", sut);
+    for cksel in [0b0100, 0b0101] {
+        for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
+            let delay = config(cksel, sut).delay(32_768).unwrap();
+            assert_eq!(delay, Delay { ck: 14, source_hz: 32_768, time_out });
+        }
+        let why = format!("SUT = 11 is reserved for CKSEL = {cksel:04b}");
+        assert_eq!(config(cksel, 0b11).delay(32_768), Err(why));
+    }
+}
+
+/// Table 10-10: the internal RC oscillator starts 14 CK after a reset, with
+/// the time-out SUT selects. There is no RSTDISBL to lengthen it.
+#[test]
+fn the_internal_rc_oscillator_starts_after_14_ck() {
+    let config = |sut| board().fuse("CKSEL", 0b0010).fuse("SUT", sut);
+    for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
+        let delay = config(sut).delay(8_000_000).unwrap();
+        assert_eq!(delay, Delay { ck: 14, source_hz: 8_000_000, time_out });
+    }
+}
+
+/// Blinks PB7, which Arduino's Mega 2560 has an LED on, every 64 cycles.
+const BLINK: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sbi DDRB, 7
+    loop:
+        sbi PINB, 7         ; toggle, section 13.2.2
+        ldi r16, 20
+    wait:
+        dec r16
+        brne wait
+        rjmp loop
+    "
+);
+
+/// Section 13.2.2: "Writing a logic one to PINxn toggles the value of
+/// PORTxn". The chip runs at the crystal's 16 MHz with CKDIV8 unprogrammed.
+#[test]
+fn a_program_blinks_pb7() {
+    let mut mcu = load_elf_for(board(), BLINK);
+    let pb7 = mcu.pin("PB7").unwrap();
+    assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    let history = mcu.nets().history(pb7);
+    let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
+    assert!(toggles.len() > 4, "{history:?}");
+    // sbi takes 2 cycles, ldi 1, the wait 20 * 3 - 1, and rjmp 2: 64 cycles
+    // of 62.5 ns.
+    let period = toggles[2].0 - toggles[1].0;
+    assert_eq!(period, Time::from_ns(4_000));
+}
+
+/// Sections 13.4.23 to 13.4.34: ports H to L are in the extended I/O space,
+/// from 0x100, which only LDS, STS and the other loads and stores reach.
+#[test]
+fn ports_h_to_l_are_driven_through_the_extended_io_space() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 0xFF
+            sts DDRH, r16
+            sts DDRL, r16
+            ldi r16, 0x81
+            sts PORTH, r16
+            ldi r16, 0x7E
+            sts PORTL, r16
+            lds r20, PINL
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let level = |mcu: &Standalone, name| mcu.nets().level(mcu.pin(name).unwrap());
+    assert_eq!(
+        [level(&mcu, "PH0"), level(&mcu, "PH1"), level(&mcu, "PH7")],
+        [Level::High, Level::Low, Level::High]
+    );
+    assert_eq!(
+        [level(&mcu, "PL0"), level(&mcu, "PL1"), level(&mcu, "PL7")],
+        [Level::Low, Level::High, Level::Low]
+    );
+    assert_eq!(mcu.cpu.r[20], 0x7E);
+}
+
+/// Section 2.3.7: port G has six pins, PG5 to PG0.
+#[test]
+fn port_g_has_six_pins() {
+    let mcu = Standalone::new(board()).unwrap();
+    assert!(mcu.pin("PG0").is_ok() && mcu.pin("PG5").is_ok());
+    assert!(mcu.pin("PG6").is_err());
+}
+
+/// Section 15.2.2: INT7 to INT4 sense the edges EICRB selects. Table 14-1
+/// has INT7's vector at 0x0010.
+#[test]
+fn a_rising_edge_on_int7_interrupts() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            jmp main
+            .org INT7_vect_num * 4, 0xff
+            jmp int7
+            .org _VECTORS_SIZE, 0xff
+        int7:
+            inc r20
+            reti
+        main:
+            ldi r16, (1 << ISC71) | (1 << ISC70)
+            sts EICRB, r16          ; INT7 rising
+            ldi r16, 1 << INT7
+            out EIMSK, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let driver = bench(&mut mcu, "PE7");
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0);
+    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// Sections 15.2.1 to 15.2.3: every bit of EICRA, EICRB and EIMSK is there,
+/// for INT0 to INT7.
+#[test]
+fn eicra_eicrb_and_eimsk_have_every_bit() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 0xFF
+            sts EICRA, r16
+            sts EICRB, r16
+            out EIMSK, r16
+            lds r20, EICRA
+            lds r21, EICRB
+            in r22, EIMSK
+            ldi r16, 0
+            out EIMSK, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0xFF, 0xFF, 0xFF]);
+}
+
+/// Section 15: "The pin change interrupt PCI2 will trigger if any enabled
+/// PCINT23:16 pin toggles", and table 14-1 has its vector at 0x0016.
+/// PCINT16 is PK0, table 13-30.
+#[test]
+fn a_change_on_pk0_raises_pin_change_interrupt_2() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            jmp main
+            .org PCINT2_vect_num * 4, 0xff
+            jmp pcint2
+            .org _VECTORS_SIZE, 0xff
+        pcint2:
+            inc r20
+            reti
+        main:
+            ldi r16, 1 << PCINT16
+            sts PCMSK2, r16
+            ldi r16, 1 << PCIE2
+            sts PCICR, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let driver = bench(&mut mcu, "PK0");
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// Section 9.2.1.1: EEAR11 to EEAR0 address the 4K bytes of EEPROM, and bits
+/// 15 to 12 read as zero. An erased EEPROM reads 0xFF.
+#[test]
+fn eear_reaches_the_top_of_the_4_kb_eeprom() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 0xFF
+            out EEARL, r16
+            out EEARH, r16
+            in r20, EEARH
+            sbi EECR, EERE
+            in r21, EEDR
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21]], [0x0F, 0xFF]);
+}
+
+/// Section 7.6: a call pushes the return address as three bytes, and RET
+/// pops three.
+#[test]
+fn a_call_pushes_three_bytes() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            rcall sub
+        done:
+            rjmp done
+        sub:
+            in r20, SPL
+            in r21, SPH
+            ret
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(u16::from_le_bytes([mcu.cpu.r[20], mcu.cpu.r[21]]), RAM_END - 3);
+    assert_eq!(mcu.cpu.sp, RAM_END);
+}
+
+/// What the model does not have faults, naming the register: here XMCRA,
+/// the external memory interface's (section 9.4.1), ASSR, Timer/Counter2's
+/// (section 20.10.6), and OSCCAL, the RC oscillator's calibration (section
+/// 10.13.1).
+#[test]
+fn registers_without_a_model_fault() {
+    let mut mcu = Standalone::new(board()).unwrap();
+    let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
+    assert_eq!(mcu.read(0x74, Size::Byte), unmodelled("XMCRA"));
+    assert_eq!(mcu.read(0xB6, Size::Byte), unmodelled("ASSR"));
+    assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
+}
+
+/// Section 8.2: past the internal SRAM, at 0x2200, is the external memory
+/// interface's, which is not modelled. A load there faults.
+#[test]
+fn a_load_past_the_internal_sram_faults() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            lds r20, 0x2200
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let fault = ComponentFault::BadDataAddress { addr: 0x2200 };
+    assert_eq!(mcu.run(100), Err(in_atmega2560(fault)));
+}
+
+/// Section 17.11: Timer/Counter5's registers are in the extended I/O space,
+/// from 0x120. In CTC mode to OCR5A (table 17-2) it clears at OCR5A, whose
+/// flag OCF5A requests TIMER5_COMPA, vector 49 of table 14-1.
+#[test]
+fn timer5_compare_a_interrupts_at_its_own_addresses() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            jmp main
+            .org TIMER5_COMPA_vect_num * 4, 0xff
+            jmp compa
+            .org _VECTORS_SIZE, 0xff
+        compa:
+            inc r20
+            reti
+        main:
+            ldi r16, 0
+            sts OCR5AH, r16
+            ldi r16, 0x40
+            sts OCR5AL, r16
+            ldi r16, (1 << WGM52) | (1 << CS50)
+            sts TCCR5B, r16         ; CTC to OCR5A at clk/1
+            ldi r16, 1 << OCIE5A
+            sts TIMSK5, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    // The counter starts in the program's first 20 cycles and matches 0x40
+    // cycles later, and then every 0x41: four times in 300 cycles, the last
+    // early enough for its handler to run, and the fifth after them.
+    assert_eq!(mcu.run(300), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 4);
+    assert_eq!(mcu.run(60), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 5);
+}

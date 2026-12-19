@@ -49,7 +49,7 @@ flowchart TD
     subgraph chips [Chips]
         stm32["st/stm32<br>STM32C031"]
         rp["rp<br>RP2040"]
-        avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4 and the AVR core"]
+        avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560<br>and the AVR core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
     end
 
@@ -135,7 +135,8 @@ The chips that are currently implemented are:
 
 - The [ATmega328P][atmega328p] and [ATmega168P][atmega168p], in the
   `microsim-avr` crate, and the [ATmega32U4][atmega32u4] without its USB,
-  PLL and timer 4.
+  PLL and timer 4. The [ATmega2560][atmega2560] without its external memory
+  interface and timer 2.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
@@ -223,6 +224,7 @@ not depend on them.
 [atmega328p]: https://www.microchip.com/en-us/product/atmega328p
 [atmega168p]: https://www.microchip.com/en-us/product/atmega168p
 [atmega32u4]: https://www.microchip.com/en-us/product/atmega32u4
+[atmega2560]: https://www.microchip.com/en-us/product/atmega2560
 [avr]: https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html

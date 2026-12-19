@@ -1,0 +1,16 @@
+# The 2-wire serial interface. DS40002211A chapter 24.
+
+# Table 14-1.
+interrupts = ["TWI"]
+
+# Table 13-12: SDA and SCL are the bus's data and clock lines, which any
+# device on the bus drives.
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+TWBR = { reset = 0x00, checked = true }  # 24.9.1
+TWSR = { reset = 0xF8, checked = true }  # 24.9.3
+TWAR = { reset = 0xFE, checked = true }  # 24.9.5
+TWDR = { reset = 0xFF, checked = true }  # 24.9.4
+TWCR = { reset = 0x00, checked = true }  # 24.9.2
+TWAMR = { reset = 0x00, checked = true } # 24.9.6

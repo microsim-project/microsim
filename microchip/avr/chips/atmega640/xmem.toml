@@ -1,0 +1,10 @@
+# The external memory interface. DS40002211A chapter 9.
+
+# Tables 13-3, 13-9 and 13-21: AD0 to AD7 carry the address's low byte and
+# the data, A8 to A15 the address's high byte, and WR, RD and ALE are the
+# write and read strobes and the address latch enable, section 9.1.
+signals = { "AD{i}" = "inout", "A{i}" = "out", WR = "out", RD = "out", ALE = "out" }
+
+[register]
+XMCRA = { reset = 0x00, checked = true } # 9.4.1
+XMCRB = { reset = 0x00, checked = true } # 9.4.2

@@ -1,0 +1,21 @@
+# The 16-bit Timer/Counter1, 3, 4 and 5. DS40002211A chapter 17.
+
+# Table 14-1: TIMERn CAPT, COMPA, COMPB, COMPC and OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "COMPC", "OVF"]
+
+# Tables 13-6, 13-12, 13-15, 13-24 and 13-33: T is the datasheet's Tn, the
+# external counter input, ICP its ICPn, the input capture input, and OCA to
+# OCC its OCnA to OCnC, the compare match outputs.
+signals = { T = "in", ICP = "in", OCA = "out", OCB = "out", OCC = "out" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }              # 17.11.37 to 17.11.40
+"TIMSK{n}" = { reset = 0x00, checked = true }             # 17.11.33 to 17.11.36
+"TCCR{n}A" = { reset = 0x00, checked = true }             # 17.11.1 to 17.11.4
+"TCCR{n}B" = { reset = 0x00, checked = true }             # 17.11.5 to 17.11.8
+"TCCR{n}C" = { reset = 0x00, checked = true }             # 17.11.9 to 17.11.12
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 17.11.13 to 17.11.16
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 17.11.29 to 17.11.32
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 17.11.17 to 17.11.28
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 17.11.17 to 17.11.28
+"OCR{n}C" = { size = 16, reset = 0x0000, checked = true } # 17.11.17 to 17.11.28

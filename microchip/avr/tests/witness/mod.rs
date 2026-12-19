@@ -245,6 +245,7 @@ fn package_name(atdf: &str) -> &str {
         "PDIP28" => "28P3",
         "TQFP44" => "44ML",
         "QFN44" => "44PW",
+        "TQFP100" => "100A",
         other => other,
     }
 }

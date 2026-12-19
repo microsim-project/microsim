@@ -1,0 +1,8 @@
+# The I/O ports. DS40002211A chapter 13.
+
+[register]
+# 13.4.4 to 13.4.34: the pins' levels, N/A after reset. 13.4.22 gives PING's
+# bits 7 and 6, which have no pins, as 0: the chip file says so for PORTG.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 13.4.3 to 13.4.33
+"PORT{n}" = { reset = 0x00, checked = true }  # 13.4.2 to 13.4.32
