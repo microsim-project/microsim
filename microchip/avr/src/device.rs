@@ -388,14 +388,15 @@ fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
 fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (start, size) = planner.memory("eeprom", "eeprom")?;
-    if start != 0 || !size.is_power_of_two() || size > 0x400 {
+    if start != 0 || !size.is_power_of_two() || size > 0x1_0000 {
         return unsupported(format!("EEPROM of {size:#x} bytes from {start:#x}"));
     }
     let (layout, addresses) = planner.layout(peripheral, name, &Eeprom::REGISTERS)?;
     let vector = planner.vector(peripheral, "EE_READY")?;
     // The bits of EEAR that reset undefined are those that can be written.
     let eear_bits = !planner.register(peripheral, "EEAR")?.reset.defined as u16;
-    if eear_bits & (size as u16 - 1) != size as u16 - 1 {
+    let mask = (size - 1) as u16;
+    if eear_bits & mask != mask {
         return unsupported(format!("EEAR has the bits {eear_bits:#x}, too few for {size} bytes"));
     }
     let model = Model::Eeprom { layout, vector, size: size as usize, eear_bits };

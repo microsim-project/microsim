@@ -168,6 +168,17 @@ fn an_eeprom_whose_size_is_not_a_power_of_two_is_unsupported() {
     assert_eq!(unsupported(&text, PART), "EEPROM of 0x300 bytes from 0x0");
 }
 
+/// An EEPROM larger than EEAR addresses is unsupported: the ATmega328P's
+/// EEAR has ten bits, DS40002061B section 8.6.1, too few for 4 kB.
+#[test]
+fn an_eeprom_larger_than_eear_addresses_is_unsupported() {
+    let text = altered(
+        "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x0400",
+        "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x1000",
+    );
+    assert_eq!(unsupported(&text, PART), "EEAR has the bits 0x3ff, too few for 4096 bytes");
+}
+
 /// A program runs on the ATmega168P with its own memory bounds, which on
 /// the ATmega328P are well inside memory.
 #[test]

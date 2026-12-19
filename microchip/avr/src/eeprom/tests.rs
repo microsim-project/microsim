@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::atmega168p;
+use crate::device::Device;
 use crate::mega::{Mega, Standalone, Stop};
 use crate::testing::{crystal, crystal_for, in_atmega328p, in_peripheral, load_elf, load_elf_for};
 use microsim_asm::avr_asm;
@@ -325,4 +326,47 @@ fn a_reset_keeps_the_contents_and_leaves_eear_undefined() {
     let fault = in_atmega328p(in_peripheral("EEPROM", undefined));
     assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Err(fault));
     assert_eq!(mcu.eeprom().contents()[0x305], 0x5A);
+}
+
+/// The ATmega328P with the 4 kB EEPROM of the ATmega2560 and its EEAR, which
+/// has EEAR11 to EEAR0.
+fn with_4_kb() -> &'static Device {
+    let text = crate::atmega48::ATMEGA328P
+        .replace(
+            "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x0400,",
+            "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x1000,",
+        )
+        .replace(
+            "at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }",
+            "at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }\nreset = { EEAR = \"0b0000_XXXX_XXXX_XXXX\" }",
+        );
+    let chip = crate::atmega48::chip(&text).unwrap_or_else(|error| panic!("{error}"));
+    Box::leak(Box::new(Device::new(&chip, crate::atmega328p::PART).unwrap()))
+}
+
+/// A 4 kB EEPROM reads at its top address, and EEAR keeps the twelve bits
+/// that address it.
+///
+/// DS40002211A section 8.3: "The ATmega640/1280/1281/2560/2561 contains
+/// 4Kbytes of data EEPROM memory." Section 9.2.1.1: EEAR11 to EEAR0 address
+/// it, and bits 15 to 12 read as zero.
+#[test]
+fn a_4_kb_eeprom_reads_at_its_top_address() {
+    let program = avr_asm!(
+        "
+            ldi r16, 0xFF
+            out EEARH, r16
+            out EEARL, r16
+            in r2, EEARH
+            sbi EECR, EERE
+            in r3, EEDR
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(crystal_for(with_4_kb(), 16_000_000), program);
+    assert_eq!(mcu.eeprom().contents().len(), 0x1000);
+    mcu.eeprom_mut().contents_mut()[0xFFF] = 0x5A;
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x0F, 0x5A));
 }

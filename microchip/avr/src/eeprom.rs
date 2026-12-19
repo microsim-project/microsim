@@ -71,14 +71,15 @@ impl Eeprom {
         ModelledRegister { name: "EECR", bytes: &[EECR], reset: Some(0) },
     ];
 
-    /// An erased EEPROM of `size` bytes, a power of two, with its registers
-    /// where a device has them, and the EEPROM Ready interrupt at `vector`.
+    /// An erased EEPROM of `size` bytes, a power of two that EEAR's 16 bits
+    /// address, with its registers where a device has them, and the EEPROM
+    /// Ready interrupt at `vector`.
     pub fn placed(size: usize, layout: Layout, vector: u32) -> Self {
-        assert!(size.is_power_of_two() && size <= 0x400, "an EEPROM of {size} bytes");
+        assert!(size.is_power_of_two() && size <= 0x1_0000, "an EEPROM of {size} bytes");
         Eeprom {
             contents: vec![0xFF; size],
             eear: 0,
-            eear_bits: size as u16 - 1,
+            eear_bits: (size - 1) as u16,
             eear_written: 0,
             eedr: 0,
             eecr: 0,
@@ -113,7 +114,7 @@ impl Eeprom {
 
     /// The bits of EEAR that address the EEPROM.
     fn mask(&self) -> u16 {
-        self.contents.len() as u16 - 1
+        (self.contents.len() - 1) as u16
     }
 
     /// EEAR, if all of `bits` that address the EEPROM have been written.
