@@ -34,6 +34,7 @@
 
 use std::convert::Infallible;
 
+mod dsp;
 mod load_store;
 mod thumb2;
 
@@ -72,6 +73,9 @@ pub struct Config {
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
+    /// Whether the core has the DSP extension, as ARMv7E-M cores such as
+    /// the Cortex-M4 do: its instructions and the GE bits of APSR.
+    pub dsp: bool,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -85,7 +89,8 @@ impl Config {
     /// (RM0316 rev 10 section 14.1.1). 32 interrupts and no SysTick
     /// reference clock until a chip says otherwise.
     ///
-    /// The FPU's instructions fault as unmodelled.
+    /// With the DSP extension. CPACR is not modelled yet, so the FPU stays
+    /// disabled as at reset, and its instructions raise NOCP UsageFaults.
     pub fn cortex_m4f() -> Config {
         Config {
             irq_count: 32,
@@ -94,6 +99,7 @@ impl Config {
             systick_divider: None,
             // NOREF: no reference clock. SKEW: no exact 10 ms value.
             systick_calib: 0xC000_0000,
+            dsp: true,
             stop_on_hard_fault: false,
         }
     }
@@ -117,9 +123,9 @@ mod sysm {
     pub const CONTROL: u32 = 20;
 }
 
-/// The bits of APSR the model has: N, Z, C, V and Q. The GE bits of the DSP
-/// extension are not modelled yet.
-const APSR_BITS: u32 = 0xF800_0000;
+/// The N, Z, C, V and Q bits of APSR (DDI 0403E.e A2.3.2). With the DSP
+/// extension, APSR has the GE bits too: [`dsp::GE`].
+const NZCVQ: u32 = 0xF800_0000;
 
 /// Register numbers with a special meaning.
 const SP: usize = 13;
@@ -721,6 +727,12 @@ impl Cpu {
         self.apsr | self.ipsr | u32::from(self.thumb) << 24 | (it & 3) << 25 | (it >> 2) << 10
     }
 
+    /// The bits of APSR the core has: N, Z, C, V and Q, and with the DSP
+    /// extension GE (DDI 0403E.e A2.3.2).
+    fn apsr_bits(&self) -> u32 {
+        if self.config.dsp { NZCVQ | dsp::GE } else { NZCVQ }
+    }
+
     /// Whether the instruction being run is in an IT block (InITBlock()).
     fn in_it_block(&self) -> bool {
         self.itstate & 0xF != 0
@@ -1060,17 +1072,11 @@ impl Cpu {
                 what: "an exception return to an interrupted LDM or STM",
             });
         }
-        if xpsr & 0x000F_0000 != 0 {
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "an exception return with GE bits set, which are not modelled yet",
-            });
-        }
         self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
         self.r[12] = r12;
         self.lr = lr;
         self.pc = pc;
-        self.apsr = xpsr & APSR_BITS;
+        self.apsr = xpsr & self.apsr_bits();
         self.thumb = xpsr >> 24 & 1 != 0;
         self.itstate = itstate;
         self.ipsr = ipsr;
@@ -2159,12 +2165,16 @@ impl Cpu {
         }
         let value = self.reg(n);
         match sysm {
-            sysm::APSR | sysm::IAPSR | sysm::EAPSR | sysm::XPSR if mask != 0b10 => {
-                Err(self.unsupported("MSR of the GE bits, which are not modelled yet"))
-            }
-            // Only the views that include APSR write it.
+            // Only the views that include APSR write it: N, Z, C, V and Q
+            // with bit 1 of the mask, the GE bits with bit 0, which needs the
+            // DSP extension (B5.2.3).
             sysm::APSR | sysm::IAPSR | sysm::EAPSR | sysm::XPSR => {
-                self.apsr = value & APSR_BITS;
+                if mask & 1 != 0 && !self.config.dsp {
+                    return Err(self.unpredictable("MSR of the GE bits without the DSP extension"));
+                }
+                let bits =
+                    if mask & 2 != 0 { NZCVQ } else { 0 } | if mask & 1 != 0 { dsp::GE } else { 0 };
+                self.apsr = self.apsr & !bits | value & bits;
                 Ok(1)
             }
             _ if mask != 0b10 => Err(self.unpredictable("MSR with a mask for another register")),

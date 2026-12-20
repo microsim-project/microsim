@@ -151,7 +151,8 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
         let xpsr = word();
         let want = State {
             r,
-            flags: xpsr & 0xF800_0000,
+            // N, Z, C, V, Q and GE.
+            flags: xpsr & 0xF80F_0000,
             it: xpsr & IT_BITS,
             msp: word(),
             psp: word(),
@@ -159,7 +160,7 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
             control: word(),
         };
         assert_eq!(
-            xpsr & 0x07FF_FFFF & !IT_BITS,
+            xpsr & 0x07F0_FFFF & !IT_BITS,
             1 << 24,
             "{name}: step {steps}: Unicorn left Thread mode or Thumb state"
         );
@@ -709,6 +710,52 @@ fn random_exclusive_or_hint(rng: &mut Rng) -> Item {
     }
 }
 
+/// A random instruction of the DSP extension, of those in DDI 0403E.e
+/// tables A5-12, A5-22 and A5-24 to A5-28, or a move of the GE bits.
+fn random_dsp(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    let (n, m) = (rng.below(13), rng.below(13));
+    let instruction = match rng.below(8) {
+        // Parallel addition and subtraction, signed and unsigned, plain,
+        // saturating and halving.
+        0 | 1 => {
+            let op1 = [0, 1, 2, 4, 5, 6][rng.below(6) as usize];
+            let b = rng.below(2) << 2 | rng.below(3);
+            [0xFA80 | op1 << 4 | n, 0xF000 | d << 8 | b << 4 | m]
+        }
+        // QADD, QDADD, QSUB, QDSUB and SEL.
+        2 => match rng.below(5) {
+            4 => [0xFAA0 | n, 0xF080 | d << 8 | m],
+            op => [0xFA80 | n, 0xF080 | d << 8 | op << 4 | m],
+        },
+        // The extends that add, and SXTB16 and UXTB16.
+        3 => {
+            let a = rng.below(6);
+            let n = if matches!(a, 2 | 3) && rng.below(3) == 0 { 15 } else { n };
+            [0xFA00 | a << 4 | n, 0xF080 | d << 8 | rng.below(4) << 4 | m]
+        }
+        // PKHBT and PKHTB.
+        4 => {
+            let (imm5, tb) = (rng.below(32), rng.below(2));
+            [0xEAC0 | n, (imm5 >> 2) << 12 | d << 8 | (imm5 & 3) << 6 | tb << 5 | m]
+        }
+        // SSAT16 and USAT16.
+        5 => [0xF320 | rng.below(2) << 7 | n, d << 8 | rng.below(16)],
+        // USAD8 and USADA8.
+        6 => {
+            let a = if rng.below(2) == 0 { 15 } else { rng.below(13) };
+            [0xFB70 | n, a << 12 | d << 8 | m]
+        }
+        // MSR of the GE bits or of all of APSR, and MRS of APSR.
+        _ => match rng.below(3) {
+            0 => [0xF380 | n, 0x8400],
+            1 => [0xF380 | n, 0x8C00],
+            _ => [0xF3EF, 0x8000 | d << 8],
+        },
+    };
+    Item::Code(instruction.to_vec())
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -722,7 +769,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
 /// CBZ and CBNZ, 32-bit data processing, loads and stores, exclusives,
-/// hints, and wide branches among the instructions.
+/// hints, the DSP extension, and wide branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
@@ -731,6 +778,7 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
         13 => random_multiply(rng),
         14..=17 => random_load_store(rng),
         18 => random_exclusive_or_hint(rng),
+        19 | 20 => random_dsp(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,

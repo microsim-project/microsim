@@ -19,7 +19,7 @@ use crate::v7m::scs::Fault;
 const DIVIDE_CYCLES: Cycles = 12;
 
 /// The Q flag of APSR, set by saturation (DDI 0403E.e A2.3.2).
-const Q: u32 = 1 << 27;
+pub(super) const Q: u32 = 1 << 27;
 
 /// The constant of a modified immediate, and its carry out
 /// (ThumbExpandImm_C, DDI 0403E.e A5.3.2). `None` where the constant is
@@ -43,7 +43,7 @@ fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> Option<(u32, bool)> {
 /// A shift by an immediate and its carry out: DecodeImmShift() then
 /// Shift_C() (DDI 0403E.e A7.4.2). `kind` is LSL, LSR, ASR or ROR, and ROR
 /// by 0 is RRX.
-fn shift_by_immediate_c(value: u32, kind: u32, imm5: u32, carry: bool) -> (u32, bool) {
+pub(super) fn shift_by_immediate_c(value: u32, kind: u32, imm5: u32, carry: bool) -> (u32, bool) {
     let sign = value >> 31 != 0;
     match (kind, imm5) {
         (0, 0) => (value, carry),
@@ -110,7 +110,7 @@ impl Fields {
 
 /// Whether register `r` is SP or PC, which most encodings do not allow
 /// (DDI 0403E.e A5.1.2 and A5.1.3).
-fn sp_or_pc(r: usize) -> bool {
+pub(super) fn sp_or_pc(r: usize) -> bool {
     r == SP || r == PC
 }
 
@@ -244,7 +244,7 @@ impl Cpu {
             0b10000 | 0b10010 | 0b11000 | 0b11010 => {
                 let asr = f.op & 0b10 != 0;
                 if asr && imm5 == 0 {
-                    return Err(self.unsupported("SSAT16 or USAT16, which are not modelled yet"));
+                    return self.saturate16(f.op >= 0b11000, d, n, op2);
                 }
                 let operand =
                     if asr { i64::from((x as i32) >> imm5) } else { i64::from((x << imm5) as i32) };
@@ -340,7 +340,7 @@ impl Cpu {
                 (d == SP && (kind != 0 || imm5 > 3)) || d == PC || sp_or_pc(m)
             }
             0b1000 | 0b1101 => d == SP || d == PC || n == PC || sp_or_pc(m),
-            0b0110 => return Err(self.unsupported("PKHBT or PKHTB, which are not modelled yet")),
+            0b0110 => return self.pack(op1, op2),
             _ => return Err(self.undefined()),
         };
         if bad {
@@ -385,16 +385,15 @@ impl Cpu {
         Ok(1)
     }
 
-    /// Data processing with registers: shifts by a register, extends, and
-    /// the miscellaneous operations (DDI 0403E.e A5.3.12 table A5-24, and
-    /// A5.3.15 table A5-27). The DSP extension's are not modelled yet.
+    /// Data processing with registers: shifts by a register, extends,
+    /// parallel addition and subtraction, and the miscellaneous operations
+    /// (DDI 0403E.e A5.3.12 table A5-24, A5.3.13 to A5.3.15).
     pub(super) fn register(&mut self, op1: u32, op2: u32) -> Exec {
         if op2 >> 12 != 0xF {
             return Err(self.undefined());
         }
         let (a, b) = (op1 >> 4 & 0xF, op2 >> 4 & 0xF);
         let (n, d, m) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize, (op2 & 0xF) as usize);
-        let dsp = |cpu: &Cpu| Err(cpu.unsupported("a DSP extension instruction, not modelled yet"));
         match (a, b) {
             // LSL, LSR, ASR and ROR by a register, with S in bit 0.
             (0..=7, 0) => {
@@ -423,15 +422,22 @@ impl Cpu {
                     _ => value & 0xFF,
                 };
             }
-            // The extends that add, and those of two bytes, and parallel
-            // addition and subtraction.
-            (0..=5, 8..=15) | (8..=15, 0..=7) => return dsp(self),
-            // REV, REV16, RBIT, REVSH and CLZ. QADD, QDADD, QSUB, QDSUB and
-            // SEL are of the DSP extension.
+            // The extends that add, and those of two bytes.
+            (0..=5, 8..=15) => {
+                if op2 & (1 << 6) != 0 {
+                    return Err(self.unpredictable("an extend with a (0) bit set"));
+                }
+                return self.extend_and_add(a, d, n, m, b & 3);
+            }
+            (8..=15, 0..=7) => return self.parallel(a & 7, b, d, n, m),
+            // QADD, QDADD, QSUB and QDSUB, SEL, and REV, REV16, RBIT, REVSH
+            // and CLZ.
             (8..=11, 8..=11) => {
                 let op = (a & 3, b & 3);
-                if matches!(op, (0, _) | (2, 0)) {
-                    return dsp(self);
+                match op {
+                    (0, op) => return self.saturating(op, d, n, m),
+                    (2, 0) => return self.select(d, n, m),
+                    _ => {}
                 }
                 if matches!(op, (2 | 3, 1..=3)) {
                     return Err(self.undefined());
@@ -454,8 +460,8 @@ impl Cpu {
         Ok(1)
     }
 
-    /// MUL, MLA and MLS (DDI 0403E.e A5.3.16 table A5-28). The rest of the
-    /// table is of the DSP extension.
+    /// MUL, MLA and MLS, and USAD8 and USADA8 (DDI 0403E.e A5.3.16 table
+    /// A5-28). The rest of the table is of the DSP extension.
     pub(super) fn multiply(&mut self, op1: u32, op2: u32) -> Exec {
         if op2 >> 6 & 3 != 0 {
             return Err(self.undefined());
@@ -482,7 +488,8 @@ impl Cpu {
                 };
                 Ok(1)
             }
-            (0, _) => Err(self.undefined()),
+            (0b111, 0) => self.sum_of_differences(d, n, m, a),
+            (0 | 0b111, _) => Err(self.undefined()),
             _ => Err(self.unsupported("a DSP extension multiply, not modelled yet")),
         }
     }

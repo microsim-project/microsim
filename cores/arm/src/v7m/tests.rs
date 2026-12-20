@@ -33,6 +33,7 @@ const STIR: u32 = 0xE000_EF00;
 
 type M4 = Machine<Cpu>;
 
+mod dsp;
 mod faults;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
@@ -1058,14 +1059,6 @@ fn msr_apsr_sets_the_flags_and_q() {
     let code = code(thumb_asm!(cpu = "cortex-m4", "msr apsr_nzcvq, r0\n mrs r1, apsr"));
     let m = run(&code, |m| m.cpu.r[0] = 0xFFFF_FFFF);
     assert_eq!((m.cpu.apsr, m.cpu.r[1]), (0xF800_0000, 0xF800_0000));
-}
-
-/// MSR to the GE bits stops the run while the DSP extension's flags are not
-/// modelled.
-#[test]
-fn msr_of_the_ge_bits_stops_the_run() {
-    let code = code(thumb_asm!(cpu = "cortex-m4", "msr apsr_g, r0"));
-    assert_eq!(unsupported(&code), "MSR of the GE bits, which are not modelled yet");
 }
 
 /// CBZ and CBNZ branch forward on a register being zero or not, in 1+P cycles
