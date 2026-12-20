@@ -1,0 +1,7 @@
+# The I/O ports. Atmel-7799E chapter 12.
+
+[register]
+# 12.4.4, 12.4.7 and 12.4.10: the pins' levels, N/A after reset.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 12.4.3, 12.4.6 and 12.4.9
+"PORT{n}" = { reset = 0x00, checked = true }  # 12.4.2, 12.4.5 and 12.4.8

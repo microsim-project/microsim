@@ -1,0 +1,395 @@
+# The ATmega16U2. Atmel-7799E, and the AVR Instruction Set Manual DS40002198B.
+# Addresses are in data memory, as the register summary gives them in
+# brackets, chapter 28.
+
+name = "ATmega16U2"
+
+# Section 2.2.12 and table 12-6: PC1 is the RESET pin unless the RSTDISBL fuse
+# is programmed. Section 23.6.3: with the HWBE fuse programmed, PD7 is sampled
+# as HWB as the reset ends, and a low level starts the boot loader.
+signals = ["RESET", "HWB"]
+
+# DS40002198B table 5-1: AVRe has no multiply instructions, and chapter 29,
+# the instruction set summary, lists none. Section 25.3: the signature bytes.
+# Table 23-8: the boot loader section's size in words, by BOOTSZ. The table's
+# addresses are those of the ATmega8U2's 4K words of flash.
+[core.avr]
+instruction_set = "AVRe"
+signature = [0x1E, 0x94, 0x89]
+boot_words = [2048, 1024, 512, 256]
+checked = true
+
+# Table 8-1: the clock sources by CKSEL, without the low-frequency crystal
+# oscillator or the 128 kHz oscillator. Table 26-2: an external clock of up
+# to 16 MHz. Section 8.5 gives no frequencies for the full swing crystal
+# oscillator, and section 32.2.1, the errata of revisions A and B, the only
+# ones it lists, gives 8 MHz as the highest.
+[core.avr.clocks]
+cksel = [
+  "external",
+  "reserved",
+  "rc",
+  "reserved",
+  "reserved",
+  "reserved",
+  "full_swing_crystal",
+  "full_swing_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+  "low_power_crystal",
+]
+external_max_hz = 16_000_000
+full_swing_crystal_hz = [0, 8_000_000]
+
+# Section 7.1: 16K bytes of flash. Section 7.2 and figure 7-2: 512 bytes of
+# SRAM, from 0x0100 to 0x02FF. Section 7.3: 512 bytes of EEPROM.
+[memory]
+flash = { space = "prog", start = 0x0000, size = 0x4000, checked = true }
+sram = { space = "data", start = 0x0100, size = 0x0200, checked = true }
+eeprom = { space = "eeprom", start = 0x0000, size = 0x0200, checked = true }
+
+# Section 30.2, with the packages' drawing codes.
+[part]
+ATmega16U2-AU = { package = "32A", checked = true }
+ATmega16U2-MU = { package = "32M1-A", checked = true }
+
+# Interrupts by vector number, table 11-1. Gates are the bits of PRR0 and PRR1,
+# sections 9.10.2 and 9.10.3, which stop a peripheral's clock when set and are
+# clear after reset.
+
+[peripheral.USART1]
+kind = "usart"
+n = 1
+interrupts = { RX = 24, UDRE = 25, TX = 26 }
+gate = { register = "CPU.PRR1", bit = 0, off_when = 1, reset = true }
+checked = true
+
+[peripheral.USART1.at]
+UCSR1A = 0xC8
+UCSR1B = 0xC9
+UCSR1C = 0xCA
+UCSR1D = 0xCB
+UBRR1 = 0xCC
+UDR1 = 0xCE
+
+[peripheral.TC1]
+kind = "tc16"
+n = 1
+interrupts = { CAPT = 15, COMPA = 16, COMPB = 17, COMPC = 18, OVF = 19 }
+gate = { register = "CPU.PRR0", bit = 3, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC1.at]
+TIFR1 = 0x36
+TIMSK1 = 0x6F
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1 = 0x84
+ICR1 = 0x86
+OCR1A = 0x88
+OCR1B = 0x8A
+OCR1C = 0x8C
+
+[peripheral.AC]
+kind = "ac"
+interrupts = { ANALOG_COMP = 27 }
+at = { ACSR = 0x50, ACMUX = 0x7D, DIDR1 = 0x7F }
+
+[peripheral.PORTB]
+kind = "port"
+n = "B"
+at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }
+checked = true
+
+[peripheral.PORTC]
+kind = "port"
+n = "C"
+at = { PINC = 0x26, DDRC = 0x27, PORTC = 0x28 }
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = "D"
+at = { PIND = 0x29, DDRD = 0x2A, PORTD = 0x2B }
+checked = true
+
+[peripheral.TC0]
+kind = "tc8"
+n = 0
+interrupts = { COMPA = 20, COMPB = 21, OVF = 22 }
+gate = { register = "CPU.PRR0", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC0.at]
+TIFR0 = 0x35
+TCCR0A = 0x44
+TCCR0B = 0x45
+TCNT0 = 0x46
+OCR0A = 0x47
+OCR0B = 0x48
+TIMSK0 = 0x6E
+
+[peripheral.EXINT]
+kind = "exint"
+checked = true
+
+[peripheral.EXINT.interrupts]
+INT0 = 2
+INT1 = 3
+INT2 = 4
+INT3 = 5
+INT4 = 6
+INT5 = 7
+INT6 = 8
+INT7 = 9
+PCINT0 = 10
+PCINT1 = 11
+
+[peripheral.EXINT.at]
+PCIFR = 0x3B
+EIFR = 0x3C
+EIMSK = 0x3D
+PCICR = 0x68
+EICRA = 0x69
+EICRB = 0x6A
+PCMSK0 = 0x6B
+PCMSK1 = 0x6C
+
+[peripheral.SPI]
+kind = "spi"
+interrupts = { STC = 23 }
+gate = { register = "CPU.PRR0", bit = 2, off_when = 1, reset = true }
+at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+
+[peripheral.WDT]
+kind = "wdt"
+interrupts = { WDT = 14 }
+at = { WDTCSR = 0x60, WDTCKD = 0x62 }
+
+[peripheral.EEPROM]
+kind = "eeprom"
+interrupts = { EE_READY = 28 }
+at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
+checked = true
+
+[peripheral.PLL]
+kind = "usb_pll"
+at = { PLLCSR = 0x49 }
+
+[peripheral.USB_DEVICE]
+kind = "usb_controller"
+interrupts = { GEN = 12, COM = 13 }
+gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
+
+[peripheral.USB_DEVICE.at]
+REGCR = 0x63
+USBCON = 0xD8
+UDCON = 0xE0
+UDINT = 0xE1
+UDIEN = 0xE2
+UDADDR = 0xE3
+UDFNUM = 0xE4
+UDMFN = 0xE6
+UEINTX = 0xE8
+UENUM = 0xE9
+UERST = 0xEA
+UECONX = 0xEB
+UECFG0X = 0xEC
+UECFG1X = 0xED
+UESTA0X = 0xEE
+UESTA1X = 0xEF
+UEIENX = 0xF0
+UEDATX = 0xF1
+UEBCLX = 0xF2
+UEINT = 0xF4
+UPOE = 0xFB
+
+# Section 6.6 and figure 7-2: SP starts at RAMEND, 0x02FF.
+[peripheral.CPU]
+kind = "cpu"
+interrupts = { SPM_READY = 29 }
+reset = { SP = 0x02FF }
+checked = true
+
+[peripheral.CPU.at]
+GPIOR0 = 0x3E
+GPIOR1 = 0x4A
+GPIOR2 = 0x4B
+DWDR = 0x51
+SMCR = 0x53
+MCUSR = 0x54
+MCUCR = 0x55
+SPMCSR = 0x57
+SP = 0x5D
+SREG = 0x5F
+CLKPR = 0x61
+PRR0 = 0x64
+PRR1 = 0x65
+OSCCAL = 0x66
+CLKSEL0 = 0xD0
+CLKSEL1 = 0xD1
+CLKSTA = 0xD2
+
+# Section 14.5.1: GTCCR's TSM halts the two, and PSRSYNC resets the prescaler
+# that Timer/Counter0 and 1 share.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1"], checked = true }
+
+# Tables 12-3, 12-6 and 12-9, and section 2.2 for the pins of no port. Figure
+# 1-1 also gives the analog comparator's inputs AIN0 to AIN6, which the tables
+# leave out on PC2 and PD4 to PD7.
+[pad]
+PB0 = { functions = ["SPI.SS", "EXINT.PCINT0"], checked = true }
+PB1 = { functions = ["SPI.SCLK", "EXINT.PCINT1"], checked = true }
+PB2 = { functions = ["SPI.PDI", "SPI.MOSI", "EXINT.PCINT2"], checked = true }
+PB3 = { functions = ["SPI.PDO", "SPI.MISO", "EXINT.PCINT3"], checked = true }
+PB4 = { functions = ["TC1.T", "EXINT.PCINT4"], checked = true }
+PB5 = { functions = ["EXINT.PCINT5"], checked = true }
+PB6 = { functions = ["EXINT.PCINT6"], checked = true }
+PB7 = { functions = ["TC0.OCA", "TC1.OCC", "EXINT.PCINT7"], checked = true }
+PC0 = { functions = ["CPU.XTAL2"], checked = true }
+PC1 = { functions = ["RESET"], checked = true }
+PC2 = { functions = ["EXINT.PCINT11", "AC.AIN2"], checked = true }
+PC4 = { functions = ["EXINT.PCINT10"], checked = true }
+PC5 = { functions = ["EXINT.PCINT9", "TC1.OCB"], checked = true }
+PC6 = { functions = ["EXINT.PCINT8", "TC1.OCA"], checked = true }
+PC7 = { functions = ["TC1.ICP", "EXINT.INT4", "CPU.CLKO"], checked = true }
+PD0 = { functions = ["EXINT.INT0", "TC0.OCB"], checked = true }
+PD1 = { functions = ["EXINT.INT1", "AC.AIN0"], checked = true }
+PD2 = { functions = ["EXINT.INT2", "AC.AIN1", "USART1.RXD"], checked = true }
+PD3 = { functions = ["EXINT.INT3", "USART1.TXD"], checked = true }
+PD4 = { functions = ["EXINT.INT5", "AC.AIN3"], checked = true }
+PD5 = { functions = ["USART1.XCK", "EXINT.PCINT12", "AC.AIN4"], checked = true }
+PD6 = { functions = ["EXINT.INT6", "USART1.RTS", "AC.AIN5"], checked = true }
+PD7 = { functions = [
+  "HWB",
+  "TC0.T",
+  "EXINT.INT7",
+  "USART1.CTS",
+  "AC.AIN6",
+], checked = true }
+XTAL1 = { functions = ["CPU.XTAL1"], port = false, checked = true }
+DM = { functions = ["USB_DEVICE.DM"], port = false, checked = true }
+DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
+
+# 32A: 32-lead TQFP, figure 1-1. Pin 3 is GND, 4 VCC, 27 UCAP, 28 UGND, 31
+# UVCC and 32 AVCC.
+[package.32A]
+checked = true
+
+[package.32A.pins]
+1 = "XTAL1"
+2 = "PC0"
+5 = "PC2"
+6 = "PD0"
+7 = "PD1"
+8 = "PD2"
+9 = "PD3"
+10 = "PD4"
+11 = "PD5"
+12 = "PD6"
+13 = "PD7"
+14 = "PB0"
+15 = "PB1"
+16 = "PB2"
+17 = "PB3"
+18 = "PB4"
+19 = "PB5"
+20 = "PB6"
+21 = "PB7"
+22 = "PC7"
+23 = "PC6"
+24 = "PC1"
+25 = "PC5"
+26 = "PC4"
+29 = "DP"
+30 = "DM"
+
+# 32M1-A: 32-pad QFN, figure 1-1, with the pins of the 32A.
+[package.32M1-A]
+checked = true
+
+[package.32M1-A.pins]
+1 = "XTAL1"
+2 = "PC0"
+5 = "PC2"
+6 = "PD0"
+7 = "PD1"
+8 = "PD2"
+9 = "PD3"
+10 = "PD4"
+11 = "PD5"
+12 = "PD6"
+13 = "PD7"
+14 = "PB0"
+15 = "PB1"
+16 = "PB2"
+17 = "PB3"
+18 = "PB4"
+19 = "PB5"
+20 = "PB6"
+21 = "PB7"
+22 = "PC7"
+23 = "PC6"
+24 = "PC1"
+25 = "PC5"
+26 = "PC4"
+29 = "DP"
+30 = "DM"
+
+# Section 25.2: the fuse bytes, tables 25-5, 25-4 and 25-3, with the values
+# the parts are shipped with: from the low power crystal oscillator, divided
+# by 8, with the largest boot section and HWBE. A programmed fuse reads as 0.
+# Section 8.3.1 has the parts shipped to run from the internal RC oscillator
+# instead, with CKSEL 0010 and SUT 10. The fuse table, whose note 2 names the
+# crystal, is followed. Table 25-4 names RSTDISBL RSTDSBL, and sends BOOTSZ
+# to table 25-9, but the boot sizes are in table 23-8. Table 26-4 decodes
+# BODLEVEL.
+[fuse.LOW]
+at = 0
+shipped = 0x5E
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0xD9
+fields = { DWEN = 7, RSTDISBL = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xF4
+fields = { HWBE = 3, BODLEVEL = "2:0" }
+checked = true
+
+# Table 25-1: the lock bits, with the values the parts are shipped with:
+# BLB11, LB2 and LB1 programmed. Table 25-2 groups them into the modes of LB,
+# BLB0 and BLB1.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xEC
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
+checked = true
+
+# Section 26.2: VIL and VIH of the standard I/O pins, for the operating
+# voltages of section 30.2, 2.7 V to 5.5 V. Notes 1 and 2: the pin is sure to
+# read low up to VIL and high from VIH.
+[[thresholds]]
+vcc = 2.7
+low = { volts = 0.8 }
+high = { volts = 2.0 }
+checked = true
+
+# Section 26.2: VIL2 and VIH2 of RESET.
+[[signal_thresholds.RESET]]
+vcc = 2.7
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.9 }
+checked = true

@@ -1,0 +1,9 @@
+# The watchdog timer. Atmel-7799E section 10.4.
+# Drafted from Microchip's ATmega16U2.atdf, and not checked.
+
+# Table 11-1.
+interrupts = ["WDT"]
+
+[register]
+WDTCSR = { reset = "0xXX" }
+WDTCKD = { reset = "0xXX" }

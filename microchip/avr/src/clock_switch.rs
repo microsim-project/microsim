@@ -1,8 +1,12 @@
-//! The ATmega16U4 and ATmega32U4's clock switch, Atmel-7766J section 6.7.
+//! The clock switch of the ATmega16U4/32U4 and the ATmega8U2/16U2/32U2,
+//! Atmel-7766J section 6.7 and Atmel-7799E section 8.2.
 //!
 //! CLKSEL0, CLKSEL1 and CLKSTA start and stop the RC oscillator and the
 //! external clock or crystal oscillator, and select one as the CPU's clock.
-//! RCCTRL runs the RC oscillator at 8 or 1 MHz.
+//! On a chip with RCCTRL, it runs the RC oscillator at 8 or 1 MHz. The
+//! sections and tables cited are Atmel-7766J's. Atmel-7799E section 8.11
+//! describes the same registers, and its tables 8-3, 8-4, 8-5 and 8-8 give
+//! the same frequencies and start-up times.
 //!
 //! The [`System`](crate::system::System) model holds it, as the clock
 //! switch feeds the clock prescaler. It works out which clock source runs
@@ -93,12 +97,16 @@ pub(crate) struct ClockSwitch {
 impl ClockSwitch {
     /// The registers the clock switch adds to the system model's. CLKSEL0,
     /// CLKSEL1 and CLKSTA start as the fuses select.
-    pub const REGISTERS: [ModelledRegister; 4] = [
-        ModelledRegister { name: "RCCTRL", bytes: &[RCCTRL], reset: Some(0) },
+    pub const REGISTERS: [ModelledRegister; 3] = [
         ModelledRegister { name: "CLKSEL0", bytes: &[CLKSEL0], reset: None },
         ModelledRegister { name: "CLKSEL1", bytes: &[CLKSEL1], reset: None },
         ModelledRegister { name: "CLKSTA", bytes: &[CLKSTA], reset: None },
     ];
+
+    /// RCCTRL, which the clock switch adds where the chip has it. Atmel-7799E
+    /// chapter 28 has none: there the RC oscillator runs at 8 MHz only.
+    pub const RCCTRL: ModelledRegister =
+        ModelledRegister { name: "RCCTRL", bytes: &[RCCTRL], reset: Some(0) };
 
     /// The clock switch after a reset, running the clock the fuses select.
     ///
@@ -146,15 +154,26 @@ impl ClockSwitch {
         if self.rcctrl & RCCTRL_RCFREQ != 0 { RC_1MHZ_HZ } else { RC_HZ }
     }
 
-    /// Section 6.7: "The Low Frequency Crystal Oscillator must not be used
-    /// with this feature." With it selected, CLKSEL0, CLKSEL1 and CLKSTA
-    /// are not described, so an access to them is a fault.
+    /// The clock switch works with the RC oscillator, the external clock and
+    /// the low power crystal oscillator. Section 6.7: "The Low Frequency
+    /// Crystal Oscillator must not be used with this feature." Atmel-7799E
+    /// section 8.11 names the external clock and low power oscillator only,
+    /// and not the full swing crystal oscillator. With another source
+    /// selected, CLKSEL0, CLKSEL1 and CLKSTA are not described, so an access
+    /// to them is a fault.
     fn usable(&self) -> Result<(), PeripheralFault> {
         match self.fused.clocks.sources[usize::from(self.fused.cksel)] {
+            Source::Rc | Source::External | Source::LowPowerCrystal => Ok(()),
             Source::LowFrequencyCrystal => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
             }),
-            _ => Ok(()),
+            Source::FullSwingCrystal => Err(PeripheralFault::Undefined {
+                what: "the clock switch with the full swing crystal oscillator (CLKSEL0)",
+            }),
+            Source::Rc128k => Err(PeripheralFault::Undefined {
+                what: "the clock switch with the 128 kHz oscillator (CLKSEL0)",
+            }),
+            Source::Reserved => unreachable!("the fuses select no reserved clock source"),
         }
     }
 

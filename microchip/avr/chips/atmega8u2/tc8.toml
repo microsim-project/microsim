@@ -1,0 +1,17 @@
+# The 8-bit Timer/Counter0 with PWM. Atmel-7799E chapter 15.
+
+# Table 11-1: TIMER0 COMPA, TIMER0 COMPB and TIMER0 OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Tables 12-3, 12-9 and 12-11: OCA and OCB are the datasheet's OC0A and OC0B,
+# the compare match outputs, and T its T0, the external counter input.
+signals = { OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }  # 15.9.7
+"TCCR{n}A" = { reset = 0x00, checked = true } # 15.9.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 15.9.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 15.9.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 15.9.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 15.9.5
+"TIMSK{n}" = { reset = 0x00, checked = true } # 15.9.6

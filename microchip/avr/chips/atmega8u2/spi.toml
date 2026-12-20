@@ -1,0 +1,12 @@
+# The serial peripheral interface. Atmel-7799E chapter 17.
+# Drafted from Microchip's ATmega16U2.atdf, and not checked.
+
+# Table 11-1.
+interrupts = ["STC"]
+
+signals = { SS = "inout", SCLK = "inout", MOSI = "inout", PDI = "inout", MISO = "inout", PDO = "inout" }
+
+[register]
+SPCR = { reset = "0xXX" }
+SPSR = { reset = "0xXX" }
+SPDR = { reset = "0xXX" }

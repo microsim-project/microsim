@@ -1,0 +1,12 @@
+# The analog comparator. Atmel-7799E chapter 22.
+# Drafted from Microchip's ATmega16U2.atdf, and not checked.
+
+# Table 11-1.
+interrupts = ["ANALOG_COMP"]
+
+signals = { "AIN{i}" = "inout" }
+
+[register]
+ACSR = { reset = "0xXX" }
+ACMUX = { reset = "0xXX" }
+DIDR1 = { reset = "0xXX" }

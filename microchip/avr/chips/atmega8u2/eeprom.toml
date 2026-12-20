@@ -1,0 +1,11 @@
+# The EEPROM's registers. Atmel-7799E sections 7.3 and 7.5.
+
+# Table 11-1.
+interrupts = ["EE_READY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 7.5.3
+EEDR = { reset = 0x00, checked = true }          # 7.5.2
+# 7.5.1: bits 11 to 0 are undefined after reset and can be written, and bits
+# 15 to 12 read as zero. The text names the address bits EEAR[8:0].
+EEAR = { size = 16, reset = "0b0000_XXXX_XXXX_XXXX", checked = true }

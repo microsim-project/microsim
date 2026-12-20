@@ -1,0 +1,29 @@
+# The external interrupts. Atmel-7799E chapter 13.
+
+# Table 11-1: INT0 to INT7, and the pin change interrupts PCINT0 and PCINT1.
+interrupts = [
+  "INT0",
+  "INT1",
+  "INT2",
+  "INT3",
+  "INT4",
+  "INT5",
+  "INT6",
+  "INT7",
+  "PCINT0",
+  "PCINT1",
+]
+
+# Tables 12-3, 12-6 and 12-9: INT0 to INT7 are external interrupt inputs, and
+# PCINT0 to PCINT12 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+PCIFR = { reset = 0x00, checked = true }  # 13.2.6
+EIFR = { reset = 0x00, checked = true }   # 13.2.4
+EIMSK = { reset = 0x00, checked = true }  # 13.2.3
+PCICR = { reset = 0x00, checked = true }  # 13.2.5
+EICRA = { reset = 0x00, checked = true }  # 13.2.1
+EICRB = { reset = 0x00, checked = true }  # 13.2.2
+PCMSK0 = { reset = 0x00, checked = true } # 13.2.7
+PCMSK1 = { reset = 0x00, checked = true } # 13.2.8

@@ -1,0 +1,49 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, self-programming's and debugWIRE's.
+# Atmel-7799E.
+
+# Table 11-1: SPM READY, which SPMCSR's SPMIE enables, section 23.9.1.
+interrupts = ["SPM_READY"]
+
+# Table 12-6: CLKO is the divided system clock output, section 8.8. Sections
+# 2.2.13 and 2.2.14: XTAL1 is the input of the oscillator's inverting
+# amplifier, or of an external clock, and XTAL2 its output.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 7.5.6
+GPIOR1 = { reset = 0x00, checked = true } # 7.5.5
+GPIOR2 = { reset = 0x00, checked = true } # 7.5.4
+DWDR = { reset = 0x00, checked = true }   # 24.6.1
+SMCR = { reset = 0x00, checked = true }   # 9.10.1
+# 10.5.1: the flags say which reset it was. Bits 7, 6 and 4 are reserved and
+# read as 0. Its table gives bit 5 as read-only and 0 after reset, but the
+# text gives it as USBRF, a flag that a USB reset sets and a zero written
+# clears, as the other flags. The text decides.
+MCUSR = { reset = "0b00X0_XXXX", checked = true }
+# 11.3.1 and 12.4.1 give JTD, PUD, IVSEL and IVCE, all 0 after reset. The
+# register summary, chapter 28, gives only IVSEL and IVCE. The chip has no
+# JTAG interface for JTD to disable.
+MCUCR = { reset = 0x00, checked = true }
+SPMCSR = { reset = 0x00, checked = true } # 23.9.1
+# 6.6: the stack pointer starts at the last address of SRAM, which each chip
+# gives.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 6.4.1
+# 8.11.5: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+PRR0 = { reset = 0x00, checked = true }           # 9.10.2
+PRR1 = { reset = 0x00, checked = true }           # 9.10.3
+# 8.11.4: a calibration value for each device, section 25.4.
+OSCCAL = { reset = "0xXX", checked = true }
+# 8.11.1: the table gives bits 7 to 4 as 0, but the text has the SUT fuses
+# copied into RCSUT or EXSUT, as CKSEL selects the RC oscillator or not. RCE,
+# EXTE and CLKS follow CKSEL too. Bit 1 is reserved.
+CLKSEL0 = { reset = "0bXXXX_XX0X", checked = true }
+# 8.11.2: RCCKSEL is 0010 after reset. EXCKSEL takes CKSEL where CKSEL
+# selects the external clock or the low power crystal oscillator. The table
+# gives it as 0000.
+CLKSEL1 = { reset = "0b0010_XXXX", checked = true }
+# 8.11.3: RCON and EXTON say which oscillators run.
+CLKSTA = { reset = "0b0000_00XX", checked = true }

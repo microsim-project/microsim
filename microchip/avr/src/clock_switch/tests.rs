@@ -291,6 +291,23 @@ fn the_clock_switch_with_the_low_frequency_crystal_is_a_fault() {
     assert_eq!(switch.write(RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
 }
 
+/// Atmel-7799E section 8.11 has the clock switch start and select the
+/// external clock or low power oscillator, and table 8-1 gives the
+/// ATmega16U2 a full swing crystal oscillator too, which the section does
+/// not name.
+#[test]
+fn the_clock_switch_with_the_full_swing_crystal_is_a_fault() {
+    let mut fused = fused(0b0111, 0b01);
+    fused.source_hz = 8_000_000;
+    fused.clocks = crate::atmega16u2::device().clocks;
+    let mut switch = ClockSwitch::new(fused);
+    let fault = PeripheralFault::Undefined {
+        what: "the clock switch with the full swing crystal oscillator (CLKSEL0)",
+    };
+    assert_eq!(switch.read(CLKSEL0, Time::ZERO), Err(fault.clone()));
+    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE, Time::ZERO), Err(fault));
+}
+
 // ---- on the chip ----
 
 /// PB0, high for one cycle of the CPU's clock, from its fourth cycle.

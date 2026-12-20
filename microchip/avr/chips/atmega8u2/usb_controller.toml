@@ -1,0 +1,32 @@
+# The USB controller. Atmel-7799E chapters 20 and 21.
+# Drafted from Microchip's ATmega16U2.atdf, and not checked. The kind is not
+# the ATmega32U4's usb_device: it has no VBUS pad, and neither UHWCON,
+# USBSTA, USBINT nor UEBCHX.
+
+# Table 11-1: USB General and USB Endpoint.
+interrupts = ["GEN", "COM"]
+
+signals = { DM = "inout", DP = "inout" }
+
+[register]
+REGCR = { reset = "0xXX" }
+USBCON = { reset = "0xXX" }
+UDCON = { reset = "0xXX" }
+UDINT = { reset = "0xXX" }
+UDIEN = { reset = "0xXX" }
+UDADDR = { reset = "0xXX" }
+UDFNUM = { size = 16, reset = "0xXXXX" }
+UDMFN = { reset = "0xXX" }
+UEINTX = { reset = "0xXX" }
+UENUM = { reset = "0xXX" }
+UERST = { reset = "0xXX" }
+UECONX = { reset = "0xXX" }
+UECFG0X = { reset = "0xXX" }
+UECFG1X = { reset = "0xXX" }
+UESTA0X = { reset = "0xXX" }
+UESTA1X = { reset = "0xXX" }
+UEIENX = { reset = "0xXX" }
+UEDATX = { reset = "0xXX" }
+UEBCLX = { reset = "0xXX" }
+UEINT = { reset = "0xXX" }
+UPOE = { reset = "0xXX" }

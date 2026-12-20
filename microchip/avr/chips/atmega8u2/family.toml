@@ -1,0 +1,20 @@
+# The ATmega8U2/16U2/32U2. Atmel-7799E.
+
+# Chapter 7: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 7.2 and figure 7-2: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own, section 16.3.
+register_size = 8
+widths = [8]
+
+# Table 11-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# Sections 12.4.2 to 12.4.10: PORTx, DDRx and PINx, x = B, C, D.
+port = "PORT{port}"
+
+# The register summary, chapter 28, names a 16-bit register's bytes such as
+# UBRR1L and UBRR1H.
+byte_names = ["L", "H"]

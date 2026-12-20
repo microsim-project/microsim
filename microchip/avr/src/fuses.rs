@@ -248,7 +248,7 @@ pub(crate) fn system_clock(
 
 /// The lowest and highest frequency in hertz of a crystal for the low power
 /// crystal oscillator, as CKSEL3..1 select them: DS40002061B table 9-3,
-/// Atmel-7766J table 6-3 and DS40002211A table 10-3.
+/// Atmel-7766J table 6-3, DS40002211A table 10-3 and Atmel-7799E table 8-3.
 pub(crate) fn low_power_crystal_range(cksel: u8) -> (u64, u64) {
     match cksel >> 1 {
         0b100 => (400_000, 900_000),

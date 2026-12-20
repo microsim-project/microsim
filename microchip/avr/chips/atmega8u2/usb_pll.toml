@@ -1,0 +1,7 @@
+# The PLL, which makes the USB controller's clock. Atmel-7799E sections 8.10
+# and 8.11.6.
+# Drafted from Microchip's ATmega16U2.atdf, and not checked. The kind is not
+# the ATmega32U4's pll: it has no PLLFRQ.
+
+[register]
+PLLCSR = { reset = "0xXX" }

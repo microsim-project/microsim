@@ -1,0 +1,21 @@
+# The 16-bit Timer/Counter1. Atmel-7799E chapter 16.
+
+# Table 11-1: TIMER1 CAPT, COMPA, COMPB, COMPC and OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "COMPC", "OVF"]
+
+# Tables 12-3 and 12-6: T is the datasheet's T1, the external counter input,
+# ICP its ICP1, the input capture input, and OCA to OCC its OC1A to OC1C, the
+# compare match outputs.
+signals = { T = "in", ICP = "in", OCA = "out", OCB = "out", OCC = "out" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }              # 16.11.10
+"TIMSK{n}" = { reset = 0x00, checked = true }             # 16.11.9
+"TCCR{n}A" = { reset = 0x00, checked = true }             # 16.11.1
+"TCCR{n}B" = { reset = 0x00, checked = true }             # 16.11.2
+"TCCR{n}C" = { reset = 0x00, checked = true }             # 16.11.3
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 16.11.4
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 16.11.8
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 16.11.5
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 16.11.6
+"OCR{n}C" = { size = 16, reset = 0x0000, checked = true } # 16.11.7

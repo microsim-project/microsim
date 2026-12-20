@@ -521,16 +521,22 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
             sp.reset, planner.ram_end
         ));
     }
-    if peripheral.registers.iter().any(|register| register.name == "EIND") {
+    let has = |name| peripheral.registers.iter().any(|register| register.name == name);
+    if has("EIND") {
         plan_eind(planner, peripheral)?;
     }
-    if peripheral.registers.iter().any(|register| register.name == "RAMPZ") {
+    if has("RAMPZ") {
         plan_rampz(planner, peripheral)?;
     }
-    let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
+    let clock_switch = has("CLKSEL0");
     let mut registers = System::REGISTERS.to_vec();
     if clock_switch {
         registers.extend(ClockSwitch::REGISTERS);
+        if has("RCCTRL") {
+            registers.push(ClockSwitch::RCCTRL);
+        }
+    } else if has("RCCTRL") {
+        return unsupported("RCCTRL without the clock switch");
     }
     let chip = planner.chip;
     let pll = planner.pll.as_ref().map(|name| {

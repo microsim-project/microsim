@@ -1,6 +1,6 @@
 [package]
 name = "microsim-avr"
-description = "AVR CPU core and megaAVR chips for Microsim: the ATmega328P, ATmega168P, ATmega32U4 and ATmega2560"
+description = "AVR CPU core and megaAVR chips for Microsim: the ATmega328P, ATmega168P, ATmega32U4, ATmega2560 and ATmega16U2"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
