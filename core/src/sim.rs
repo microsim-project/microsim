@@ -78,6 +78,7 @@ use self::net::{
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
+use crate::param::Param;
 
 /// Why a run returned without a fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +156,11 @@ pub struct Sim {
     disallowed: Option<Finding>,
     /// Each component, by its id.
     components: Vec<Component>,
+    /// What every random choice follows from.
+    seed: u64,
+    /// Which of its datasheet's values a parameter takes, unless a part
+    /// says otherwise.
+    params: Param,
 }
 
 impl Default for Sim {
@@ -170,7 +176,19 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
 }
 
 impl Sim {
+    /// A simulation with the seed 0.
     pub fn new() -> Self {
+        Sim::with_seed(0)
+    }
+
+    /// A simulation in which every random choice, such as a parameter's
+    /// value between its datasheet's limits, follows from `seed`: the same
+    /// seed gives the same run.
+    ///
+    /// The library does not choose a seed, as that takes a source of
+    /// chance, and it does no I/O. A frontend chooses one and reports it,
+    /// so that a run can be repeated.
+    pub fn with_seed(seed: u64) -> Self {
         Sim {
             nets: Nets::new(),
             queue: Scheduler::new(),
@@ -194,7 +212,27 @@ impl Sim {
             allowed_on: Vec::new(),
             disallowed: None,
             components: Vec::new(),
+            seed,
+            params: Param::default(),
         }
+    }
+
+    /// What every random choice follows from: see [`Sim::with_seed`].
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Which of its datasheet's values a parameter takes, unless its part
+    /// says otherwise: [`Param::Random`] unless it was set.
+    pub fn params(&self) -> Param {
+        self.params
+    }
+
+    /// Choose which of its datasheet's values every parameter takes,
+    /// unless its part says otherwise. It holds for the components that are
+    /// built from now on.
+    pub fn set_params(&mut self, params: Param) {
+        self.params = params;
     }
 
     /// Let findings of this kind pass: they are recorded, but no longer

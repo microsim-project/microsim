@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use microsim_core::ComponentId;
+pub use microsim_core::param::Limits;
+use microsim_core::param::{self, Params};
+use microsim_core::sim::Sim;
 use microsim_core::sim::Time;
 use microsim_core::units::{Frequency, Voltage};
 
@@ -58,15 +62,6 @@ pub enum Values {
     Voltage(Limits<Voltage>),
 }
 
-/// The values a datasheet gives for a parameter: at least one of them, and
-/// none above the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits<T> {
-    pub minimum: Option<T>,
-    pub typical: Option<T>,
-    pub maximum: Option<T>,
-}
-
 impl Parameter {
     /// Its values, if it is a time.
     pub fn time(&self) -> Option<Limits<Time>> {
@@ -90,6 +85,71 @@ impl Parameter {
             Values::Voltage(limits) => Some(limits),
             _ => None,
         }
+    }
+}
+
+impl Parameter {
+    /// Set it in `params` to `value`, which has to be of its quantity, and
+    /// within its limits unless `force`. See [`Params::set`].
+    pub fn set(
+        &self,
+        params: &mut Params,
+        value: &dyn param::Parameter,
+        force: bool,
+    ) -> Result<(), String> {
+        let symbol = &self.symbol;
+        let result = match &self.values {
+            Values::Time(limits) => set_as(params, symbol, limits, value.time(), force),
+            Values::Frequency(limits) => set_as(params, symbol, limits, value.frequency(), force),
+            Values::Voltage(limits) => set_as(params, symbol, limits, value.voltage(), force),
+        };
+        result.map_err(|why| format!("parameter {symbol}: {why}"))
+    }
+
+    /// Its value for `component` in `sim`, if it is a time, as `params`
+    /// choose it. See [`Params::value`].
+    pub fn time_in(
+        &self,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Time, String> {
+        let Some(limits) = self.time() else {
+            return Err(format!("parameter {} is not a time", self.symbol));
+        };
+        params
+            .value(&self.symbol, &limits, sim, component)
+            .map_err(|error| format!("parameter {}: {error}", self.symbol))
+    }
+}
+
+/// Set the parameter `symbol` with `limits` in `params` to `setting`, if it
+/// is one.
+fn set_as<T: param::Quantity>(
+    params: &mut Params,
+    symbol: &str,
+    limits: &Limits<T>,
+    setting: Result<param::Setting<T>, param::NotA>,
+    force: bool,
+) -> Result<(), String> {
+    let setting = setting.map_err(|error| error.to_string())?;
+    params.set(symbol, limits, setting, force).map_err(|error| error.to_string())
+}
+
+/// Set the parameter `symbol`, one of `parameters`, in `params`, as
+/// [`Parameter::set`] does. `chip` names the chip in the error for a
+/// symbol it has no parameter of.
+pub fn set_param(
+    chip: &str,
+    parameters: &[Parameter],
+    params: &mut Params,
+    symbol: &str,
+    value: &dyn param::Parameter,
+    force: bool,
+) -> Result<(), String> {
+    match parameters.iter().find(|parameter| parameter.symbol == symbol) {
+        Some(parameter) => parameter.set(params, value, force),
+        None => Err(format!("the {chip} has no parameter {symbol}")),
     }
 }
 
@@ -490,6 +550,11 @@ impl Chip {
 
     pub fn pad(&self, name: &str) -> Option<&Pad> {
         self.pads.iter().find(|pad| pad.name == name)
+    }
+
+    /// The parameters that are checked, which are those a model may use.
+    pub fn checked_parameters(&self) -> Vec<Parameter> {
+        self.parameters.iter().filter(|parameter| parameter.checked).cloned().collect()
     }
 
     /// The parameter with the datasheet's `symbol`, such as `"tRSTTEMPO"`.

@@ -1238,6 +1238,8 @@ fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
     let bor = chip.parameter("V(BOR)").unwrap().voltage().unwrap();
     assert_eq!(bor, Limits { minimum: Some(Voltage::from_mv(-300)), typical: None, maximum: None });
     assert_eq!(chip.parameter("tSTARTUP"), None);
+    let checked: Vec<_> = chip.checked_parameters().into_iter().map(|p| p.symbol).collect();
+    assert_eq!(checked, ["V(BOR)", "fHSI48", "tRSTTEMPO"]);
     assert!(avr().parameters.is_empty());
 }
 
@@ -1290,4 +1292,51 @@ fn a_parameters_symbol_is_in_ascii_without_spaces() {
     assert_eq!(message, "parameter \"V BOR\" is not a symbol in ASCII, without spaces");
     let message = arm_error("\"V(BOR)\"", "\"tRSTTEMPOµ\"");
     assert_eq!(message, "parameter \"tRSTTEMPOµ\" is not a symbol in ASCII, without spaces");
+}
+
+#[test]
+fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
+    use microsim_core::param::{Param, Params};
+    let chip = arm();
+    let mut params = Params::default();
+    let set = |params: &mut Params, symbol, value: &dyn param::Parameter| {
+        set_param("SAMPLE32", &chip.parameters, params, symbol, value, false)
+    };
+    set(&mut params, "tRSTTEMPO", &Param::Maximum).unwrap();
+    set(&mut params, "fHSI48", &"48.01 MHz").unwrap();
+    assert_eq!(
+        set(&mut params, "tRSTTEMPO", &Param::Minimum),
+        Err("parameter tRSTTEMPO: the datasheet gives no minimum, only a typical and a maximum"
+            .into())
+    );
+    assert_eq!(
+        set(&mut params, "VPOR", &Time::from_ms(1)),
+        Err("parameter VPOR: 1 ms is a time, not a voltage".into())
+    );
+    assert_eq!(
+        set(&mut params, "fHSI48", &"50 MHz"),
+        Err("parameter fHSI48: 50 MHz is outside the datasheet's limits, 47.92 MHz to 48.08 MHz"
+            .into())
+    );
+    assert_eq!(
+        set(&mut params, "tSTARTUP", &Param::Typical),
+        Err("the SAMPLE32 has no parameter tSTARTUP".into())
+    );
+    let fhsi48 = chip.parameter("fHSI48").unwrap();
+    assert!(fhsi48.set(&mut params, &"50 MHz", true).is_ok(), "forced");
+}
+
+#[test]
+fn a_time_parameter_has_the_value_its_settings_choose() {
+    use microsim_core::param::{Param, Params};
+    use microsim_core::sim::Sim;
+    let chip = arm();
+    let mut sim = Sim::with_seed(1);
+    let u1 = sim.add_component("U1", None);
+    let tempo = chip.parameter("tRSTTEMPO").unwrap();
+    let mut params = Params::default();
+    params.all(Param::Maximum);
+    assert_eq!(tempo.time_in(&params, &sim, u1), Ok(Time::from_us(500)));
+    let error = chip.parameter("VPOR").unwrap().time_in(&params, &sim, u1);
+    assert_eq!(error, Err("parameter VPOR is not a time".into()));
 }

@@ -73,6 +73,7 @@
 pub mod chip;
 pub mod fault;
 pub mod finding;
+pub mod param;
 pub mod part;
 pub mod peripheral;
 pub mod sim;
