@@ -29,6 +29,7 @@
 
 use std::convert::Infallible;
 
+mod load_store;
 mod thumb2;
 
 use super::scs::{self, Scs, exception};
@@ -246,16 +247,37 @@ fn wide(op: u16) -> bool {
 enum Access {
     /// LDR and its byte and halfword forms, sign-extended from `sign` bits
     /// if given.
+    /// `user` for LDRT and its kin, which access memory as unprivileged
+    /// code does. `then` is the writeback of the base register.
     Load {
         reg: usize,
         addr: u32,
         size: Size,
         sign: Option<u32>,
+        user: bool,
+        then: Then,
     },
     Store {
         addr: u32,
         size: Size,
         value: u32,
+        user: bool,
+        then: Then,
+    },
+    /// LDRD and STRD: `regs` as words from `addr` up. `second` once the
+    /// first word is moved.
+    Double {
+        load: bool,
+        regs: [usize; 2],
+        addr: u32,
+        second: bool,
+        then: Then,
+    },
+    /// TBB and TBH: read the entry at `addr`, and branch forward by twice
+    /// its value.
+    Table {
+        addr: u32,
+        size: Size,
     },
     /// LDM, STM, PUSH and POP: the registers in `list`, as words from
     /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
@@ -269,7 +291,19 @@ enum Access {
     },
 }
 
-/// What a [`Access::Multiple`] does once its words are moved.
+impl Access {
+    /// A plain load, without writeback.
+    fn load(reg: usize, addr: u32, size: Size, sign: Option<u32>) -> Access {
+        Access::Load { reg, addr, size, sign, user: false, then: Then::Nothing }
+    }
+
+    /// A plain store, without writeback.
+    fn store(addr: u32, size: Size, value: u32) -> Access {
+        Access::Store { addr, size, value, user: false, then: Then::Nothing }
+    }
+}
+
+/// What an access does once its words are moved.
 #[derive(Clone, Copy, Debug)]
 enum Then {
     Nothing,
@@ -626,10 +660,11 @@ impl Cpu {
 
     /// Check an access to the core's own registers. Returns the offset
     /// into the System Control Space.
-    fn ppb_access(&self, addr: u32, size: Size) -> Result<u32, Trap> {
+    /// `user` for an access made as unprivileged code makes it.
+    fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<u32, Trap> {
         // An unprivileged access is a BusFault (DDI 0403E.e B3.1.1), which
         // escalates while BusFaults are disabled.
-        if !self.privileged() {
+        if user || !self.privileged() {
             return Err(Trap::HardFault("an unprivileged access to the System Control Space"));
         }
         if !(scs::BASE..=scs::LAST).contains(&addr) {
@@ -649,17 +684,18 @@ impl Cpu {
     }
 
     /// A data read by an instruction: from the core's own registers, or
-    /// through the bus.
+    /// through the bus. `user` if made as unprivileged code makes it.
     fn load<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
         addr: u32,
         size: Size,
         cycle: Cycles,
+        user: bool,
     ) -> Result<Answer<u32, B::Io>, Trap> {
         self.check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size)?;
+            let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
             return Ok(Answer::Now(value));
         }
@@ -667,7 +703,7 @@ impl Cpu {
     }
 
     /// A data write by an instruction: to the core's own registers, or
-    /// through the bus.
+    /// through the bus. `user` if made as unprivileged code makes it.
     fn store<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
@@ -675,10 +711,11 @@ impl Cpu {
         size: Size,
         value: u32,
         cycle: Cycles,
+        user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
         self.check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size)?;
+            let offset = self.ppb_access(addr, size, user)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
             // The instruction completes, and the chip is asked for the reset
@@ -1000,16 +1037,26 @@ impl Cpu {
             Answer::Io(io) => Answer::Io(io),
         };
         match *access {
-            Access::Load { addr, size, .. } => self.load(bus, addr, size, 1),
-            Access::Store { addr, size, value } => {
-                self.store(bus, addr, size, value, 1).map(written)
+            Access::Load { addr, size, user, .. } => self.load(bus, addr, size, 1, user),
+            Access::Store { addr, size, value, user, .. } => {
+                self.store(bus, addr, size, value, 1, user).map(written)
             }
+            Access::Double { load, regs, addr, second, .. } => {
+                let (addr, cycle) = if second { (addr.wrapping_add(4), 2) } else { (addr, 1) };
+                if load {
+                    self.load(bus, addr, Size::Word, cycle, false)
+                } else {
+                    let value = self.reg(regs[usize::from(second)]);
+                    self.store(bus, addr, Size::Word, value, cycle, false).map(written)
+                }
+            }
+            Access::Table { addr, size } => self.load(bus, addr, size, 1, false),
             Access::Multiple { load: true, addr, cycle, .. } => {
-                self.load(bus, addr, Size::Word, cycle)
+                self.load(bus, addr, Size::Word, cycle, false)
             }
             Access::Multiple { load: false, list, addr, cycle, .. } => {
                 let value = self.reg(list.trailing_zeros() as usize);
-                self.store(bus, addr, Size::Word, value, cycle).map(written)
+                self.store(bus, addr, Size::Word, value, cycle, false).map(written)
             }
         }
     }
@@ -1018,18 +1065,40 @@ impl Cpu {
     /// a write. Returns what is left of `access`, if anything.
     fn completed(&mut self, access: Access, value: u32) -> Option<Access> {
         match access {
-            Access::Load { reg, sign, .. } => {
-                self.r[reg] = sign.map_or(value, |bits| sign_extend(value, bits));
+            Access::Load { reg: PC, then, .. } => {
+                self.then(then, Some(value));
                 None
             }
-            Access::Store { .. } => None,
+            Access::Load { reg, sign, then, .. } => {
+                self.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
+                self.then(then, None);
+                None
+            }
+            Access::Store { then, .. } => {
+                self.then(then, None);
+                None
+            }
+            Access::Double { load, regs, addr, second, then } => {
+                if load {
+                    self.set_reg(regs[usize::from(second)], value);
+                }
+                if second {
+                    self.then(then, None);
+                    return None;
+                }
+                Some(Access::Double { load, regs, addr, second: true, then })
+            }
+            Access::Table { .. } => {
+                self.branch_to(self.pc.wrapping_add(2 * value));
+                None
+            }
             Access::Multiple { load, list, addr, cycle, then } => {
                 let reg = list.trailing_zeros() as usize;
                 let list = list & (list - 1);
                 // The PC is the last register of a list.
                 let new_pc = (load && reg == PC).then_some(value);
                 if load && reg != PC {
-                    self.r[reg] = value;
+                    self.set_reg(reg, value);
                 }
                 if list == 0 {
                     self.then(then, new_pc);
@@ -1064,11 +1133,12 @@ impl Cpu {
         }
     }
 
-    /// What a multiple access does once its words are moved.
+    /// What an access does once its words are moved, and the PC it loaded,
+    /// if it loaded one.
     fn then(&mut self, then: Then, new_pc: Option<u32>) {
         match then {
             Then::Nothing => {}
-            Then::SetReg(reg, value) => self.r[reg] = value,
+            Then::SetReg(reg, value) => self.set_reg(reg, value),
             Then::SetSp(value) => self.set_sp(value),
         }
         if let Some(target) = new_pc {
@@ -1106,7 +1176,7 @@ impl Cpu {
         self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
         if !self.in_it_block() {
             return match op2 {
-                Some(op2) => self.execute32(op, op2),
+                Some(op2) => self.execute32(bus, op, op2),
                 None => self.execute16(bus, op),
             };
         }
@@ -1125,7 +1195,7 @@ impl Cpu {
             Ok(1)
         } else {
             match op2 {
-                Some(op2) => self.execute32(op, op2),
+                Some(op2) => self.execute32(bus, op, op2),
                 None => {
                     // 16-bit data processing does not set the flags in an IT
                     // block, apart from CMP, CMN and TST (A7.7.38).
@@ -1172,8 +1242,12 @@ impl Cpu {
                     || (op >> 8 == 0x44 || op >> 8 == 0x46) && dn == 15 // ADD PC, MOV PC
                     || op >> 8 == 0xBD // POP with PC
             }
-            // B.W and BL.
-            Some(op2) => op >> 11 == 0b11110 && op2 & 0x9000 == 0x9000,
+            Some(op2) => {
+                op >> 11 == 0b11110 && op2 & 0x9000 == 0x9000 // B.W, BL
+                    || op & 0xFF70 == 0xF850 && op2 >> 12 == 15 // LDR into PC
+                    || op & 0xFE50 == 0xE810 && matches!(op >> 7 & 3, 1 | 2) && op2 >> 15 != 0 // LDM with PC
+                    || op & 0xFFF0 == 0xE8D0 && op2 & 0xE0 == 0 // TBB, TBH
+            }
         };
         if branches && !self.last_in_it_block() {
             return Err(self.unpredictable("a branch in an IT block, not as its last instruction"));
@@ -1267,18 +1341,18 @@ impl Cpu {
             // LDR (literal).
             0b01001 => {
                 let addr = (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4);
-                self.leave(bus, Access::Load { reg: low(8), addr, size: Size::Word, sign: None }, 2)
+                self.leave(bus, Access::load(low(8), addr, Size::Word, None), 2)
             }
             // Loads and stores with a register offset: 2 cycles (100166
             // 0001-04 table 3-1).
             0b01010 | 0b01011 => {
                 let addr = self.r[rn].wrapping_add(self.r[low(6)]);
                 let value = self.r[rd];
-                let load = |size, sign| Access::Load { reg: rd, addr, size, sign };
+                let load = |size, sign| Access::load(rd, addr, size, sign);
                 let access = match op >> 9 & 7 {
-                    0 => Access::Store { addr, size: Size::Word, value },
-                    1 => Access::Store { addr, size: Size::Half, value },
-                    2 => Access::Store { addr, size: Size::Byte, value },
+                    0 => Access::store(addr, Size::Word, value),
+                    1 => Access::store(addr, Size::Half, value),
+                    2 => Access::store(addr, Size::Byte, value),
                     3 => load(Size::Byte, Some(8)),
                     4 => load(Size::Word, None),
                     5 => load(Size::Half, None),
@@ -1301,9 +1375,9 @@ impl Cpu {
                 };
                 let addr = self.r[rn].wrapping_add(imm * scale);
                 let (access, cycles) = if op & (1 << 11) != 0 {
-                    (Access::Load { reg: rd, addr, size, sign: None }, 2)
+                    (Access::load(rd, addr, size, None), 2)
                 } else {
-                    (Access::Store { addr, size, value: self.r[rd] }, 1)
+                    (Access::store(addr, size, self.r[rd]), 1)
                 };
                 self.leave(bus, access, cycles)
             }
@@ -1312,9 +1386,9 @@ impl Cpu {
                 let t = low(8);
                 let addr = self.sp().wrapping_add((op & 0xFF) * 4);
                 let (access, cycles) = if op & (1 << 11) != 0 {
-                    (Access::Load { reg: t, addr, size: Size::Word, sign: None }, 2)
+                    (Access::load(t, addr, Size::Word, None), 2)
                 } else {
-                    (Access::Store { addr, size: Size::Word, value: self.r[t] }, 1)
+                    (Access::store(addr, Size::Word, self.r[t]), 1)
                 };
                 self.leave(bus, access, cycles)
             }
@@ -1377,11 +1451,11 @@ impl Cpu {
         }
     }
 
-    /// LDM, STM, PUSH and POP must be word aligned, or raise an UNALIGNED
-    /// UsageFault (DDI 0403E.e A3.2.1), which escalates.
+    /// LDM, STM, PUSH, POP, LDRD and STRD must be word aligned, or raise
+    /// an UNALIGNED UsageFault (DDI 0403E.e A3.2.1), which escalates.
     fn check_multiple(&self, addr: u32) -> Result<(), Trap> {
         if addr & 3 != 0 {
-            return Err(Trap::HardFault("an unaligned load or store multiple"));
+            return Err(Trap::HardFault("an unaligned load or store multiple or dual"));
         }
         Ok(())
     }
@@ -1651,16 +1725,14 @@ impl Cpu {
 
     /// The 32-bit instructions (DDI 0403E.e A5.3). Each class of table A5-9
     /// that is not modelled yet faults, naming it.
-    fn execute32(&mut self, op1: u16, op2: u16) -> Exec {
+    fn execute32(&mut self, bus: &mut (impl Bus + ?Sized), op1: u16, op2: u16) -> Exec {
         let (op1, op2) = (u32::from(op1), u32::from(op2));
         let class = op1 >> 4 & 0x7F;
         match op1 >> 11 & 3 {
             0b01 if class >> 5 == 0b01 => self.shifted_register(op1, op2),
-            0b01 => Err(self.unsupported(match class >> 5 {
-                0b00 if class & 0b100 == 0 => "a 32-bit load or store multiple",
-                0b00 => "a 32-bit load or store dual or exclusive, or a table branch",
-                _ => "a coprocessor or floating-point instruction",
-            })),
+            0b01 if class & 0b110_0100 == 0 => self.multiple(bus, op1, op2),
+            0b01 if class >> 5 == 0 => self.dual_or_table(bus, op1, op2),
+            0b01 => Err(self.unsupported("a coprocessor or floating-point instruction")),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
             0b10 if class & 0b10_0000 == 0 => self.modified_immediate(op1, op2),
             0b10 => self.plain_immediate(op1, op2),
@@ -1668,7 +1740,7 @@ impl Cpu {
                 // Unallocated, or UNDEFINED.
                 0b001_0000..=0b001_1111 if class & 1 == 0 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 if class & 0b111 == 0b111 => Err(self.undefined()),
-                0b000_0000..=0b001_1111 => Err(self.unsupported("a 32-bit load or store")),
+                0b000_0000..=0b001_1111 => self.single(bus, op1, op2),
                 0b010_0000..=0b010_1111 => self.register(op1, op2),
                 0b011_0000..=0b011_0111 => self.multiply(op1, op2),
                 0b011_1000..=0b011_1111 => self.long_multiply_or_divide(op1, op2),

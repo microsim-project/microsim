@@ -582,6 +582,89 @@ fn random_multiply(rng: &mut Rng) -> Item {
     Item::Code(instruction.to_vec())
 }
 
+/// A random 32-bit load or store, of those in DDI 0403E.e tables A5-16 to
+/// A5-21, through r6 and r7 as [`random_item`] keeps them, or relative to
+/// the PC. Writeback to r6 is undone from r8.
+fn random_load_store(rng: &mut Rng) -> Item {
+    // Registers to load into: r0 to r5 and r9 to r12.
+    let dest = |rng: &mut Rng| if rng.below(3) == 0 { 9 + rng.below(4) } else { rng.dest() };
+    // Registers to store: any but r6, which may be written back.
+    let source = |rng: &mut Rng| [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12][rng.below(12) as usize];
+    let restore = 0x4646;
+    match rng.below(8) {
+        // Single loads and stores, with an immediate offset, a register
+        // offset, writeback, or as unprivileged code: byte, halfword and
+        // word, signed for the byte and halfword loads.
+        0..=3 => {
+            let load = rng.below(3) != 0;
+            let size = rng.below(3);
+            let sign = u16::from(load && size != 2 && rng.below(2) == 0);
+            let t = if load { dest(rng) } else { source(rng) };
+            let imm8 = rng.below(64) << size;
+            let op1 = 0xF800 | sign << 8 | size << 5 | u16::from(load) << 4 | 6;
+            match rng.below(5) {
+                0 => Item::Code(vec![op1 | 0x80, t << 12 | rng.below(64) << size]),
+                1 => Item::Code(vec![op1, t << 12 | 0xC00 | imm8]),
+                2 => Item::Code(vec![op1, t << 12 | rng.below(4) << 4 | 7]),
+                3 => Item::Code(vec![op1, t << 12 | 0xE00 | imm8]),
+                // P:U:W with W set.
+                _ => {
+                    let puw = [0b001, 0b011, 0b101, 0b111][rng.below(4) as usize];
+                    Item::Code(vec![op1, t << 12 | 0x800 | puw << 8 | imm8, restore])
+                }
+            }
+        }
+        // Loads relative to the PC, and preloads.
+        4 => match rng.below(3) {
+            0 => Item::Code(vec![0xF8DF, dest(rng) << 12 | rng.below(64) << 2]),
+            1 => Item::Code(vec![0xF8DF ^ 0x80, dest(rng) << 12 | rng.below(16) << 2]),
+            _ => Item::Code(vec![0xF896 | rng.below(2) << 8, 0xF000 | rng.below(256)]),
+        },
+        // LDRD and STRD, indexed or not, with or without writeback.
+        5 => {
+            let load = rng.below(2) == 1;
+            let (t, t2) = loop {
+                let pick = |rng: &mut Rng| if load { dest(rng) } else { source(rng) };
+                let (t, t2) = (pick(rng), pick(rng));
+                if t != t2 || !load {
+                    break (t, t2);
+                }
+            };
+            let (pu, w) = [(0b10, 0), (0b11, 0), (0b10, 1), (0b11, 1), (0b01, 1), (0b00, 1)]
+                [rng.below(6) as usize];
+            let op1 = 0xE840 | pu << 7 | w << 5 | u16::from(load) << 4 | 6;
+            let mut code = vec![op1, t << 12 | t2 << 8 | rng.below(64)];
+            if w == 1 {
+                code.push(restore);
+            }
+            Item::Code(code)
+        }
+        // LDM and STM through r6, counting up or down.
+        6 => {
+            let (load, writeback) = (rng.below(2) == 1, rng.below(2));
+            let list = loop {
+                let list = rng.list(if load { 0x1E3F } else { 0x5FBF });
+                if list.count_ones() >= 2 {
+                    break list;
+                }
+            };
+            let op1 = 0xE800 | (1 + rng.below(2)) << 7 | writeback << 5 | u16::from(load) << 4 | 6;
+            Item::Code(vec![op1, list, restore])
+        }
+        // PUSH.W and POP.W.
+        _ => {
+            let load = rng.below(2) == 1;
+            let list = loop {
+                let list = rng.list(if load { 0x1E3F } else { 0x5FFF });
+                if list.count_ones() >= 2 {
+                    break list;
+                }
+            };
+            Item::Code(vec![if load { 0xE8BD } else { 0xE92D }, list])
+        }
+    }
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -594,14 +677,15 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 }
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
-/// CBZ and CBNZ, 32-bit data processing, and wide branches among the
-/// instructions.
+/// CBZ and CBNZ, 32-bit data processing, loads and stores, and wide
+/// branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
         3..=7 => random_immediate(rng),
         9..=12 => random_register(rng),
         13 => random_multiply(rng),
+        14..=17 => random_load_store(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,

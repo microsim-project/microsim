@@ -344,13 +344,13 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 5] = [
-        (thumb_asm!(cpu = "cortex-m4", "ldr.w r0, [r1, #4]"), "a 32-bit load or store"),
-        (thumb_asm!(cpu = "cortex-m4", "ldmia.w r0, {r1, r8}"), "a 32-bit load or store multiple"),
+    let cases: [(&[u8], &str); 4] = [
         (
-            thumb_asm!(cpu = "cortex-m4", "ldrd r0, r1, [r2]"),
-            "a 32-bit load or store dual or exclusive, or a table branch",
+            thumb_asm!(cpu = "cortex-m4", "ldrex r0, [r1]"),
+            "an exclusive load or store, which is not modelled yet",
         ),
+        // LDRH.W pc, [r0].
+        (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf8b0f000"), "an unallocated memory hint"),
         (
             thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
             "a coprocessor or floating-point instruction",
@@ -405,7 +405,7 @@ fn undefined_instructions_and_bkpt_raise_a_hard_fault() {
 fn unaligned_accesses_fault() {
     let ldm = code(thumb_asm!(cpu = "cortex-m4", "ldmia r1!, {r0, r2}"));
     let why = hard_fault(&ldm, |m| m.cpu.r[1] = RAM_BASE + 2);
-    assert_eq!(why, "an unaligned load or store multiple");
+    assert_eq!(why, "an unaligned load or store multiple or dual");
     let ldr = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]"));
     let fault = fault(&ldr, |m| m.cpu.r[1] = RAM_BASE + 1);
     let what = "an unaligned load or store, which ARMv7-M allows";
@@ -1302,4 +1302,299 @@ fn a_long_multiply_into_one_register_is_unpredictable() {
     let fault = fault(&code, |_| {});
     let what = "a long multiply with SP, PC, or RdLo as RdHi";
     assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
+}
+
+/// The 32-bit loads take 2 cycles, with an immediate offset, before or after
+/// which the base register is written back, with a shifted register offset
+/// and relative to the PC. Signed loads extend the sign.
+///
+/// DDI 0403E.e A7.7.43 to A7.7.60. 100166 0001-04 table 3-1 for the cycles.
+#[test]
+fn wide_loads_take_every_addressing_mode_in_two_cycles() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        adr r0, data
+        ldrsb.w r1, [r0]
+        ldrsh.w r2, [r0, #2]
+        ldrb.w r3, [r0, #1]
+        ldr r4, [r0, #4]!
+        ldrh r5, [r0, #-4]
+        ldr r6, [r0], #-4
+        ldr.w r7, [r0, r8, lsl #2]
+        ldr.w r9, data + 4
+        b 1f
+        .align 2
+        data: .word 0x8000FF80, 0x12345678
+        1:
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[8] = 1);
+    let data = end(&code) - 8;
+    assert_eq!(m.cpu.r[0], data);
+    assert_eq!(m.cpu.r[1..4], [0xFFFF_FF80, 0xFFFF_8000, 0xFF]);
+    assert_eq!(m.cpu.r[4..8], [0x1234_5678, 0xFF80, 0x1234_5678, 0x1234_5678]);
+    assert_eq!(m.cpu.r[9], 0x1234_5678);
+    assert_eq!(cycles(&code, |m| m.cpu.r[8] = 1), [1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+}
+
+/// The 32-bit stores take 1 cycle with an immediate offset and 2 with a
+/// register offset, as the 16-bit ones do.
+///
+/// DDI 0403E.e A7.7.158 to A7.7.170. 100166 0001-04 table 3-1 gives 2 cycles
+/// for every store, but section 3.3.3 says "STR Rx,[Ry,#imm] is always one
+/// cycle". No hardware test settles it.
+#[test]
+fn wide_stores_take_one_cycle_with_an_immediate_offset_and_two_with_a_register() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        str.w r1, [r0, #8]
+        strh r2, [r0, #-2]
+        strb r3, [r0], #16
+        str r4, [r0, #4]!
+        str.w r5, [r0, r6, lsl #2]
+        "
+    ));
+    let base = RAM_BASE + 0x100;
+    let setup = |m: &mut M4| {
+        m.cpu.r[0] = base;
+        m.cpu.r[1..7].copy_from_slice(&[0x1111_1111, 0xABCD_2222, 0x33, 0x4444_4444, 0x5555, 1]);
+    };
+    let m = run(&code, setup);
+    assert_eq!(m.cpu.r[0], base + 20);
+    assert_eq!(m.mem.peek(base + 8, Size::Word), Some(0x1111_1111));
+    assert_eq!(m.mem.peek(base - 2, Size::Half), Some(0x2222));
+    assert_eq!(m.mem.peek(base, Size::Word), Some(0x33));
+    assert_eq!(m.mem.peek(base + 20, Size::Word), Some(0x4444_4444));
+    assert_eq!(m.mem.peek(base + 24, Size::Word), Some(0x5555));
+    assert_eq!(cycles(&code, setup), [1, 1, 1, 1, 2]);
+}
+
+/// LDR into the PC branches, with the T bit from bit 0, and takes 2+P
+/// cycles: "at least two cycles for the load, and three cycles for the
+/// pipeline reload".
+///
+/// DDI 0403E.e A7.7.43. 100166 0001-04 table 3-1 and section 3.3.3.
+#[test]
+fn a_load_into_the_pc_branches_in_five_cycles() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "str r1, [r0]\n ldr pc, [r0]\n movs r2, #1"));
+    let target = end(&code) | 1;
+    let setup = |m: &mut M4| {
+        m.cpu.r[0] = RAM_BASE;
+        m.cpu.r[1] = target;
+    };
+    assert_eq!(run(&code, setup).cpu.r[2], 0);
+    assert_eq!(cycles(&code, setup), [1, 5]);
+}
+
+/// A load into the PC from an address that is not word aligned is
+/// UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.43.
+#[test]
+fn a_load_into_the_pc_from_an_unaligned_address_is_unpredictable() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldr pc, [r0, #2]"));
+    let fault = fault(&code, |m| m.cpu.r[0] = RAM_BASE);
+    let what = "a load into the PC from an unaligned address";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
+}
+
+/// A load or store that writes back the register it loads or stores is
+/// UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.43.
+#[test]
+fn a_load_that_writes_back_its_own_register_is_unpredictable() {
+    // LDR r0, [r0], #4.
+    let code = code(thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf8500b04"));
+    let fault = fault(&code, |m| m.cpu.r[0] = RAM_BASE);
+    let what = "a load or store that writes back its own register";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
+}
+
+/// LDRT accesses memory as unprivileged code does, so from privileged code
+/// it cannot read the System Control Space either.
+///
+/// DDI 0403E.e A7.7.66 and B3.1.1.
+#[test]
+fn ldrt_accesses_the_scs_as_unprivileged_code() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldrt r0, [r1]"));
+    let why = hard_fault(&code, |m| m.cpu.r[1] = CPUID);
+    assert_eq!(why, "an unprivileged access to the System Control Space");
+}
+
+/// PLD and PLI do nothing without caches. The model takes 1 cycle, as
+/// 100166 0001-04 table 3-1 does not list them.
+///
+/// DDI 0403E.e A7.7.97 to A7.7.101.
+#[test]
+fn preloads_do_nothing() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "pld [r0]\n pld [r0, r1]\n pli [r0, #4]"));
+    assert_eq!(cycles(&code, |m| m.cpu.r[0] = 0xDEAD_0000), [1, 1, 1]);
+}
+
+/// LDRD and STRD move two words, in either register order, in 1+N cycles.
+/// LDRD relative to the PC needs a word-aligned PC.
+///
+/// DDI 0403E.e A7.7.50, A7.7.51 and A7.7.163. 100166 0001-04 table 3-1 and
+/// section 3.3.3: "this operation requires three cycles".
+#[test]
+fn ldrd_and_strd_move_two_words_in_three_cycles() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        strd r2, r3, [r0, #8]!
+        ldrd r5, r4, [r0], #-8
+        ldrd r6, r7, data
+        b 1f
+        .align 2
+        data: .word 0x11223344, 0x55667788
+        1:
+        "
+    ));
+    let setup = |m: &mut M4| {
+        m.cpu.r[0] = RAM_BASE;
+        m.cpu.r[2] = 0xAAAA;
+        m.cpu.r[3] = 0xBBBB;
+    };
+    let m = run(&code, setup);
+    assert_eq!(m.cpu.r[0], RAM_BASE);
+    assert_eq!(m.mem.peek(RAM_BASE + 8, Size::Word), Some(0xAAAA));
+    assert_eq!(m.mem.peek(RAM_BASE + 12, Size::Word), Some(0xBBBB));
+    assert_eq!((m.cpu.r[5], m.cpu.r[4]), (0xAAAA, 0xBBBB));
+    assert_eq!((m.cpu.r[6], m.cpu.r[7]), (0x1122_3344, 0x5566_7788));
+    assert_eq!(cycles(&code, setup), [3, 3, 3, 2]);
+}
+
+/// LDRD and STRD must be word aligned, whatever CCR.UNALIGN_TRP says, or
+/// raise an UNALIGNED UsageFault, which escalates.
+///
+/// DDI 0403E.e A3.2.1.
+#[test]
+fn unaligned_ldrd_raises_a_hard_fault() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldrd r0, r1, [r2]"));
+    let why = hard_fault(&code, |m| m.cpu.r[2] = RAM_BASE + 2);
+    assert_eq!(why, "an unaligned load or store multiple or dual");
+}
+
+/// The 32-bit LDM, STM, PUSH and POP take the high registers, count up or
+/// down, and take 1+N cycles, plus P with the PC.
+///
+/// DDI 0403E.e A7.7.41, A7.7.42, A7.7.99, A7.7.101, A7.7.159 and A7.7.160.
+/// 100166 0001-04 table 3-1.
+#[test]
+fn wide_load_and_store_multiple_take_one_cycle_per_register() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        stmdb r0!, {r1, r2, r8, lr}
+        ldmia.w r0, {r3, r4, r9, r10}
+        push.w {r1, r8}
+        pop.w {r5, r11}
+        ldmdb r12, {r6, r7}
+        push.w {r8, lr}
+        pop.w {r9, pc}
+        movs r0, #0
+        "
+    ));
+    let target = end(&code) | 1;
+    let base = RAM_BASE + 0x100;
+    let setup = move |m: &mut M4| {
+        m.cpu.r[0] = base;
+        m.cpu.r[1] = 1;
+        m.cpu.r[2] = 2;
+        m.cpu.r[8] = 8;
+        m.cpu.r[12] = base;
+        m.cpu.lr = target;
+    };
+    let m = run(&code, setup);
+    assert_eq!(m.cpu.r[0], base - 16);
+    assert_eq!(m.cpu.r[3..5], [1, 2]);
+    assert_eq!((m.cpu.r[9], m.cpu.r[10]), (8, target));
+    assert_eq!((m.cpu.r[5], m.cpu.r[11]), (1, 8));
+    assert_eq!(m.cpu.r[6..8], [8, target]);
+    assert_eq!(m.cpu.sp(), STACK_TOP);
+    assert_eq!(cycles(&code, setup), [5, 5, 3, 3, 3, 3, 6]);
+}
+
+/// LDM with one register, LDM of both LR and PC, and LDM or STM that
+/// writes back a register in its list are UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.41 and A7.7.159.
+#[test]
+fn forbidden_register_lists_are_unpredictable() {
+    let cases = [
+        // LDMIA.W r0, {r1}.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.w 0xe8900002"),
+            "LDM or STM from PC, of SP, or of one register",
+        ),
+        // LDMIA.W r0, {r1, lr, pc}.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.w 0xe890c002"),
+            "LDM of both LR and PC, or STM of PC",
+        ),
+        // STMIA.W r0!, {r0, r1}.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.w 0xe8a00003"),
+            "LDM or STM that writes back a register in its list",
+        ),
+    ];
+    for (elf, what) in cases {
+        let fault = fault(&code(elf), |m| m.cpu.r[0] = RAM_BASE);
+        assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
+    }
+}
+
+/// TBB and TBH branch forward by twice the entry of a table of bytes or
+/// halfwords. The model takes 6 cycles.
+///
+/// DDI 0403E.e A7.7.182. 100166 0001-04 table 3-1 gives 2+P, but section
+/// 3.3.3 says "at least two cycles for the load, one cycle for the add, and
+/// three cycles for the pipeline reload. This means at least six cycles".
+/// No hardware test settles it.
+#[test]
+fn table_branches_branch_by_twice_the_entry() {
+    let tbb = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        tbb [pc, r0]
+        0: .byte (1f - 0b) / 2, (2f - 0b) / 2
+        1: movs r1, #1
+        b 3f
+        2: movs r1, #2
+        3:
+        "
+    ));
+    let tbh = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        tbh [pc, r0, lsl #1]
+        0: .hword (1f - 0b) / 2, (2f - 0b) / 2
+        1: movs r1, #1
+        b 3f
+        2: movs r1, #2
+        3:
+        "
+    ));
+    for program in [tbb, tbh] {
+        assert_eq!(run(&program, |m| m.cpu.r[0] = 0).cpu.r[1], 1);
+        assert_eq!(run(&program, |m| m.cpu.r[0] = 1).cpu.r[1], 2);
+        assert_eq!(cycles(&program, |m| m.cpu.r[0] = 1), [6, 1]);
+    }
+}
+
+/// A load into the PC is a branch: in an IT block, it must be the last
+/// instruction.
+///
+/// DDI 0403E.e A7.7.43 and A7.7.38.
+#[test]
+fn a_load_into_the_pc_must_be_last_in_an_it_block() {
+    // ITT EQ; LDR.W pc, [r0]; MOV r1, #1.
+    let code =
+        code(thumb_asm!(cpu = "cortex-m4", ".hword 0xbf04\n .inst.w 0xf8d0f000\n .hword 0x2101"));
+    let fault = fault(&code, |_| {});
+    let what = "a branch in an IT block, not as its last instruction";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE + 2, what });
 }
