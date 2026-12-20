@@ -164,6 +164,7 @@ pub struct Threshold {
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub enum Core {
     Arm(ArmCore),
+    Armv7m(Armv7mCore),
     Avr(AvrCore),
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
@@ -178,6 +179,21 @@ pub struct ArmCore {
     pub interrupts: u32,
     pub vtor: bool,
     pub multiply_cycles: u32,
+    pub systick: Option<Systick>,
+    pub reset_hz: u64,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Armv7mCore {
+    pub cpuid: u32,
+    pub priority_bits: u32,
+    pub interrupts: u32,
+    pub dsp: bool,
+    pub fpu: bool,
+    pub mpu: bool,
     pub systick: Option<Systick>,
     pub reset_hz: u64,
     #[serde(default)]

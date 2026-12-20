@@ -45,10 +45,15 @@ impl FlashLimits {
     pub const G0: FlashLimits =
         FlashLimits(&[&[24_000_000, 48_000_000, 64_000_000], &[8_000_000, 16_000_000]]);
 
+    /// RM0316 rev 10 section 4.5.1: one range, 24, 48 and 72 MHz with 0, 1
+    /// and 2 wait states.
+    pub const F3: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000, 72_000_000]]);
+
     pub fn of(family: Family) -> FlashLimits {
         match family {
             Family::C0 => FlashLimits::C0,
             Family::G0 => FlashLimits::G0,
+            Family::F3 => FlashLimits::F3,
         }
     }
 

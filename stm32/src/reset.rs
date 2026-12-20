@@ -37,7 +37,7 @@
 //! went between two of its polls, which is one shorter than a cycle of the
 //! chip.
 
-use microsim_arm::mcu::Builder;
+use microsim_arm::mcu::Layout;
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -128,7 +128,7 @@ pub(crate) struct Logic {
 /// power-on itself.
 pub(crate) fn add(
     sim: &mut sim::Builder,
-    builder: &mut Builder,
+    builder: &mut Layout,
     nrst: Option<NetId>,
     mode: NrstMode,
     irhen: bool,

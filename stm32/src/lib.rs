@@ -7,8 +7,10 @@
 //! touching it stops the run with a fault naming the register.
 //!
 //! A description is built from a chip's description files, in the format of
-//! [`microsim_desc`]. [`c0`] has the STM32C0 series' files and [`g0`] the
-//! STM32G0 series'.
+//! [`microsim_desc`]. [`c0`] has the STM32C0 series' files, [`g0`] the
+//! STM32G0 series' and [`f3`] the STM32F3 series'. The STM32F3 has an
+//! ARMv7-M core, so its chips are built as a [`v7m::Mcu`], the others as an
+//! [`Mcu`].
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -27,8 +29,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use microsim_arm::Config as CoreConfig;
-use microsim_arm::mcu::{Builder, Describe};
+use microsim_arm::mcu::{Builder, Describe, Layout};
+use microsim_arm::v7m;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
@@ -46,6 +48,7 @@ pub mod dbg;
 pub mod dma;
 pub mod dmamux;
 pub mod exti;
+pub mod f3;
 pub mod flash;
 pub mod g0;
 pub mod gate;
@@ -237,6 +240,15 @@ impl Description {
     }
 }
 
+/// A chip's core, which decides the type of the chip that is built: an
+/// [`Mcu`] around the ARMv6-M core, or a [`v7m::Mcu`] around the ARMv7-M
+/// one.
+#[derive(Clone, Copy, Debug)]
+pub enum CoreConfig {
+    Armv6m(microsim_arm::Config),
+    Armv7m(v7m::Config),
+}
+
 /// An RCC clock enable bit.
 #[derive(Clone, Debug)]
 pub struct GateDescription {
@@ -333,6 +345,7 @@ impl PeripheralDescription {
 pub enum Family {
     C0,
     G0,
+    F3,
 }
 
 impl Family {
@@ -343,8 +356,21 @@ impl Family {
             // OSCX_OUT.
             Family::C0 => ["OSCX_IN", "OSCX_OUT"],
             // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
-            // HSE OSC_IN and OSC_OUT.
-            Family::G0 => ["OSC32_IN", "OSC32_OUT"],
+            // HSE OSC_IN and OSC_OUT. DocID026415 rev 5 table 13 has the same
+            // for the STM32F303xD/E.
+            Family::G0 | Family::F3 => ["OSC32_IN", "OSC32_OUT"],
+        }
+    }
+
+    /// The option that selects the independent watchdog's mode, 0 for the
+    /// hardware watchdog, which runs from reset.
+    pub fn watchdog_option(self) -> &'static str {
+        match self {
+            // RM0490 rev 6 section 4.7.6, RM0444 rev 6 section 3.7.8.
+            Family::C0 | Family::G0 => "IWDG_SW",
+            // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware
+            // watchdog 1: Software watchdog".
+            Family::F3 => "WDG_SW",
         }
     }
 
@@ -354,8 +380,8 @@ impl Family {
             // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
             // OSCX_OUT.
             Family::C0 => ["OSCX_IN", "OSCX_OUT"],
-            // DS12232 rev 5 table 12.
-            Family::G0 => ["OSC_IN", "OSC_OUT"],
+            // DS12232 rev 5 table 12, DocID026415 rev 5 table 13.
+            Family::G0 | Family::F3 => ["OSC_IN", "OSC_OUT"],
         }
     }
 }
@@ -397,9 +423,7 @@ fn temporization(chip: &Chip) -> Result<Limits<Time>, Error> {
 impl Description {
     /// The description of `part`, one of `chip`'s, in `family`.
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
-        let Core::Arm(core) = &chip.core else {
-            return error(format!("{} does not have an Arm core", chip.name));
-        };
+        let (config, reset_hz) = core_config(chip)?;
         let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
             return error(format!("{} has no part {part}", chip.name));
         };
@@ -411,16 +435,6 @@ impl Description {
                 Some(size) => Ok((memory.start, size)),
                 None => error(format!("{} gives no size for its {name}", part.name)),
             }
-        };
-        let config = CoreConfig {
-            multiply_cycles: core.multiply_cycles,
-            irq_count: core.interrupts,
-            priority_bits: core.priority_bits,
-            vtor: core.vtor,
-            cpuid: core.cpuid,
-            systick_divider: core.systick.map(|systick| systick.divider),
-            systick_calib: core.systick.map_or(0, |systick| systick.calibration),
-            stop_on_hard_fault: false,
         };
         let mut peripherals = Vec::new();
         for peripheral in &chip.peripherals {
@@ -452,6 +466,14 @@ impl Description {
             };
             if let Some(model) = modelled {
                 check(&description, model.registers)?;
+                // TODO: lines past IRQ63, once the chip's lines are wider
+                // (ENG-1201).
+                if let Some(irq) = description.interrupts.iter().find(|&&irq| irq >= 64) {
+                    return error(format!(
+                        "{} raises IRQ{irq}, but a chip's interrupt lines reach IRQ63",
+                        description.name
+                    ));
+                }
             }
             peripherals.push(description);
         }
@@ -460,7 +482,7 @@ impl Description {
             name: part.name.clone(),
             family,
             core: config,
-            reset_hz: core.reset_hz,
+            reset_hz,
             flash: memory("flash")?,
             ram: memory("sram")?,
             gates: gates(chip, &peripherals)?,
@@ -483,6 +505,41 @@ impl Description {
     pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
     }
+}
+
+/// The config of `chip`'s core, and the core's clock after reset.
+fn core_config(chip: &Chip) -> Result<(CoreConfig, u64), Error> {
+    let config = match &chip.core {
+        Core::Arm(core) => (
+            CoreConfig::Armv6m(microsim_arm::Config {
+                multiply_cycles: core.multiply_cycles,
+                irq_count: core.interrupts,
+                priority_bits: core.priority_bits,
+                vtor: core.vtor,
+                cpuid: core.cpuid,
+                systick_divider: core.systick.map(|systick| systick.divider),
+                systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+                stop_on_hard_fault: false,
+            }),
+            core.reset_hz,
+        ),
+        Core::Armv7m(core) => (
+            CoreConfig::Armv7m(v7m::Config {
+                irq_count: core.interrupts,
+                priority_bits: core.priority_bits,
+                cpuid: core.cpuid,
+                systick_divider: core.systick.map(|systick| systick.divider),
+                systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+                dsp: core.dsp,
+                fpu: core.fpu,
+                mpu: core.mpu,
+                stop_on_hard_fault: false,
+            }),
+            core.reset_hz,
+        ),
+        _ => return error(format!("{} does not have an Arm core", chip.name)),
+    };
+    Ok(config)
 }
 
 /// Check that `description` gives each of a model's `registers` at the same
@@ -700,7 +757,7 @@ fn chip_output(family: Family, chip: &Chip, signal: &str) -> Option<Direction> {
 /// peripheral signals.
 pub struct Context<'a, 'b> {
     pub sim: &'a mut sim::Builder<'b>,
-    pub builder: &'a mut Builder,
+    pub builder: &'a mut Layout,
     /// What the chip's peripherals will share, as after reset.
     pub shared: Shared,
     gates: HashMap<String, Gate>,
@@ -725,7 +782,7 @@ impl<'a, 'b> Context<'a, 'b> {
     /// builder's frequency.
     pub fn new(
         sim: &'a mut sim::Builder<'b>,
-        builder: &'a mut Builder,
+        builder: &'a mut Layout,
         family: Family,
         gates: &[GateDescription],
     ) -> Self {
@@ -912,10 +969,11 @@ pub struct Config {
     options: Vec<u32>,
 }
 
-/// The options whose effect is modelled.
+/// The options whose effect is modelled, besides the family's
+/// [`Family::watchdog_option`].
 ///
 /// The others have to be as shipped.
-const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "IWDG_SW"];
+const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
@@ -1017,6 +1075,7 @@ impl Config {
             for field in &word.fields {
                 let mask = field.mask();
                 if MODELLED_OPTIONS.contains(&field.name.as_str())
+                    || field.name == device.family.watchdog_option()
                     || (value ^ word.shipped) & mask == 0
                 {
                     continue;
@@ -1090,19 +1149,72 @@ impl Describe for Config {
     }
 
     /// The chip, with the pins that `wiring` names, such as `PA5`, on the
-    /// board's nets. Fails if the part's package has no such pin.
+    /// board's nets. Fails if the part's package has no such pin, or if its
+    /// core is not ARMv6-M.
     fn describe(
         self: Box<Self>,
         sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder, BuildError> {
+        let CoreConfig::Armv6m(core) = self.device.core else {
+            return Err(BuildError::Config {
+                chip: self.device.name.clone(),
+                why: "its core is ARMv7-M: build it as a v7m::Mcu".into(),
+            });
+        };
+        (*self).with_core(sim, wiring, core)
+    }
+}
+
+impl Describe<v7m::Config> for Config {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.device.supplies.clone()
+    }
+
+    /// The chip, with the pins that `wiring` names, such as `PA5`, on the
+    /// board's nets. Fails if the part's package has no such pin, or if its
+    /// core is not ARMv7-M.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v7m::Config>, BuildError> {
+        let CoreConfig::Armv7m(core) = self.device.core else {
+            return Err(BuildError::Config {
+                chip: self.device.name.clone(),
+                why: "its core is ARMv6-M: build it as an Mcu".into(),
+            });
+        };
+        (*self).with_core(sim, wiring, core)
+    }
+}
+
+impl Config {
+    /// The chip around a core configured as `core`, whichever core that
+    /// is.
+    fn with_core<K>(
+        self,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+        core: K,
+    ) -> Result<Builder<K>, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
         self.lsi.check().map_err(refused)?;
         let irhen = self.device.nrst.is_some() && self.option_value("IRHEN") == 1;
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
-        let hardware_watchdog = self.option_value("IWDG_SW") == 0;
+        let option = self.device.family.watchdog_option();
+        let hardware_watchdog = self.option_value(option) == 0;
+        let iwdg_modelled = self.device.peripherals.iter().any(|peripheral| {
+            peripheral.kind == "iwdg" && model(self.device.family, "iwdg").is_some()
+        });
+        if hardware_watchdog && !iwdg_modelled {
+            return Err(refused(format!(
+                "option {option} selects the hardware watchdog, which runs from reset, but the \
+                 IWDG has no model"
+            )));
+        }
         let (device, family) = (self.device, self.device.family);
         let (lse, hse) = (self.lse.is_some(), self.hse.is_some());
         let lse_pads =
@@ -1118,7 +1230,7 @@ impl Describe for Config {
         if let Some(hse) = self.hse {
             hse.check().map_err(refused)?;
         }
-        let Config { device, params, skip_start_up, lsi, lse, hse, .. } = *self;
+        let Config { device, params, skip_start_up, lsi, lse, hse, .. } = self;
         let component = sim.component();
         let temporization = match skip_start_up {
             true => None,
@@ -1130,7 +1242,7 @@ impl Describe for Config {
         };
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
         let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse };
-        describe(sim, device, wiring.pins, temporization, options)
+        describe(sim, device, core, wiring.pins, temporization, options)
     }
 }
 
@@ -1169,6 +1281,20 @@ impl Describe for &'static Description {
         wiring: Wiring,
     ) -> Result<Builder, BuildError> {
         Box::new(Config::new(*self)).describe(sim, wiring)
+    }
+}
+
+impl Describe<v7m::Config> for &'static Description {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.supplies.clone()
+    }
+
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v7m::Config>, BuildError> {
+        Describe::<v7m::Config>::describe(Box::new(Config::new(*self)), sim, wiring)
     }
 }
 
@@ -1213,15 +1339,16 @@ struct Options {
     hse: Option<(hse::Hse, [String; 2])>,
 }
 
-fn describe(
+fn describe<K>(
     sim: &mut sim::Builder,
     chip: &Description,
+    core: K,
     board: BTreeMap<String, NetId>,
     temporization: Option<Time>,
     options: Options,
-) -> Result<Builder, BuildError> {
+) -> Result<Builder<K>, BuildError> {
     let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse } = options;
-    let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
+    let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
     // Booting from main flash shows it at address 0 too.
@@ -1514,9 +1641,10 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         let chip = sample(unchanged).unwrap();
         assert_eq!(chip.name, "SAMPLE32F6");
         assert_eq!((chip.flash, chip.ram), ((0x0800_0000, 0x8000), (0x2000_0000, 0x3000)));
-        assert_eq!(chip.core.cpuid, 0x410C_C601);
-        assert_eq!(chip.core.systick_divider, Some(8));
-        assert_eq!(chip.core.systick_calib, 1000);
+        let CoreConfig::Armv6m(core) = chip.core else { panic!("not an ARMv6-M core") };
+        assert_eq!(core.cpuid, 0x410C_C601);
+        assert_eq!(core.systick_divider, Some(8));
+        assert_eq!(core.systick_calib, 1000);
         assert_eq!(chip.reset_hz, 12_000_000);
         let usart = chip.peripheral("USART1").unwrap();
         assert_eq!(
@@ -1600,6 +1728,42 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         assert_eq!(chip.bonds, [["PA2", "PA3"]]);
         assert_eq!(chip.bonded("PA3").collect::<Vec<_>>(), ["PA3", "PA2"]);
         assert_eq!(chip.bonded("PA4").collect::<Vec<_>>(), ["PA4"]);
+    }
+
+    /// The sample's core as an ARMv7-M one with 85 interrupts.
+    fn armv7m(text: &str) -> String {
+        let core = "[core.arm]\ncpuid = 0x410C_C601\npriority_bits = 2\ninterrupts = 32\n\
+                    vtor = true\nmultiply_cycles = 1\n";
+        text.replace(
+            core,
+            "[core.armv7m]\ncpuid = 0x410F_C241\npriority_bits = 4\ninterrupts = 85\n\
+             dsp = true\nfpu = true\nmpu = true\n",
+        )
+    }
+
+    /// The chip's interrupt lines reach IRQ63 for now, so a model whose
+    /// peripheral raises a later one is refused rather than left silent.
+    #[test]
+    fn a_modelled_peripheral_past_irq63_is_refused() {
+        let chip = sample(|text| armv7m(text).replace("global = 27", "global = 64"));
+        assert_eq!(
+            chip.unwrap_err().message,
+            "USART1 raises IRQ64, but a chip's interrupt lines reach IRQ63"
+        );
+        assert!(sample(|text| armv7m(text).replace("global = 27", "global = 63")).is_ok());
+    }
+
+    /// A chip with an ARMv6-M core is not built around the ARMv7-M one.
+    #[test]
+    fn a_chip_with_an_armv6m_core_is_not_built_around_an_armv7m_core() {
+        let device: &'static Description = Box::leak(Box::new(sample(unchanged).unwrap()));
+        assert_eq!(
+            v7m::Standalone::new(device).err(),
+            Some(BuildError::Config {
+                chip: "SAMPLE32F6".into(),
+                why: "its core is ARMv6-M: build it as an Mcu".into(),
+            })
+        );
     }
 
     #[test]

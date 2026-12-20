@@ -335,6 +335,57 @@ fn the_core_is_as_the_chip_file_gives_it() {
     assert_eq!(clocks.low_frequency_crystal_ck, None);
 }
 
+/// The Arm sample's core as an ARMv7-M one, with `fields` in its table.
+fn armv7m(fields: &str) -> Result<Chip, Error> {
+    let core = "[core.arm]\ncpuid = 0x410C_C601\npriority_bits = 2\ninterrupts = 32\nvtor = \
+                true\nmultiply_cycles = 1\n";
+    load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, core, &format!("[core.armv7m]\n{fields}")))
+}
+
+#[test]
+fn an_armv7m_core_is_as_the_chip_file_gives_it() {
+    let chip = armv7m(
+        "cpuid = 0x410F_C241\npriority_bits = 4\ninterrupts = 85\ndsp = true\nfpu = \
+         true\nmpu = false\n",
+    );
+    let Core::Armv7m(core) = chip.unwrap().core else { panic!("not an ARMv7-M core") };
+    assert_eq!((core.cpuid, core.priority_bits, core.interrupts), (0x410F_C241, 4, 85));
+    assert_eq!((core.dsp, core.fpu, core.mpu), (true, true, false));
+    assert_eq!(core.systick, Some(Systick { divider: 8, calibration: 1000 }));
+}
+
+/// 100166 0001-04 section 2.2: "Bits of priority, configurable from 3 to 8".
+#[test]
+fn an_armv7m_core_with_fewer_than_3_priority_bits_is_refused() {
+    let error = armv7m(
+        "cpuid = 0\npriority_bits = 2\ninterrupts = 32\ndsp = false\nfpu = \
+                        false\nmpu = false\n",
+    )
+    .unwrap_err();
+    assert!(error.message.contains("3 to 8 priority bits, not 2"), "{}", error.message);
+}
+
+/// 100166 0001-04 section 2.2: "External interrupts, configurable from 1 to
+/// 240". The architecture allows up to 496 (DDI 0403E.e B3.4), but the
+/// emulator's ARMv7-M core is the Cortex-M4's.
+#[test]
+fn an_armv7m_core_with_more_than_240_interrupts_is_refused() {
+    let error = armv7m(
+        "cpuid = 0\npriority_bits = 4\ninterrupts = 241\ndsp = false\nfpu = \
+                        false\nmpu = false\n",
+    )
+    .unwrap_err();
+    assert!(error.message.contains("1 to 240 interrupts, not 241"), "{}", error.message);
+}
+
+#[test]
+fn an_interrupt_beyond_an_armv7m_cores_count_is_refused() {
+    let fields = "cpuid = 0\npriority_bits = 4\ninterrupts = 28\ndsp = false\nfpu = \
+                  false\nmpu = false\n";
+    let error = armv7m(fields).unwrap_err();
+    assert!(error.message.contains("but the core has 28"), "{}", error.message);
+}
+
 #[test]
 fn a_w65c02s_core_has_no_options() {
     let arm_core =

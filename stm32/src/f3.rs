@@ -1,0 +1,168 @@
+//! The STM32F3 series, from its description files in `chips/f3`.
+//!
+//! The files cite their sources: the reference manual RM0316 and the
+//! datasheet of each chip, such as DocID026415 for the STM32F303xD/E.
+//!
+//! The series has a Cortex-M4 core, so its chips are built as a
+//! [`v7m::Mcu`](microsim_arm::v7m::Mcu).
+
+use microsim_desc::Chip;
+
+use crate::Error;
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/f3/family.toml");
+
+/// Every kind of peripheral in the series, by name.
+const KINDS: &[(&str, &str)] = &[];
+
+/// A chip of the series, from its chip file `chip` and the series' family
+/// and kind files.
+pub fn load(chip: &str) -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FAMILY, KINDS, chip)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::v7m;
+    use microsim_core::chip::BuildError;
+
+    use super::*;
+    use crate::{Config, CoreConfig, Description, Family, Standalone};
+
+    /// A chip of the series with what a test needs: an ARMv7-M core, the
+    /// memories, the option bytes, the oscillators' pins and their ports, and a
+    /// peripheral past IRQ63.
+    const CHIP: &str = r#"
+name = "SAMPLE3"
+signals = ["OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT"]
+
+[core.armv7m]
+cpuid = 0x410F_C241
+priority_bits = 4
+interrupts = 85
+dsp = true
+fpu = true
+mpu = true
+reset_hz = 8_000_000
+systick = { divider = 8, calibration = 9000 }
+
+[memory]
+flash = { space = "main", start = 0x0800_0000 }
+sram = { space = "main", start = 0x2000_0000, size = 0x1_0000 }
+
+[part]
+SAMPLE3E = { package = "PKG4", memory = { flash = 0x8_0000 } }
+
+[peripheral.GPIOC]
+kind = "port"
+base = 0x4800_0800
+size = 0x400
+
+[peripheral.GPIOF]
+kind = "port"
+base = 0x4800_1400
+size = 0x400
+
+[peripheral.SPI4]
+kind = "late"
+base = 0x4001_3C00
+size = 0x400
+interrupts = { global = 84 }
+
+# WDG_SW = 1 and nRST_STOP = 1, as shipped.
+[fuse.USER]
+at = 0
+shipped = 0x0003_0000
+checked = true
+
+[fuse.USER.fields]
+WDG_SW = 16
+nRST_STOP = 17
+
+[pad]
+PC14 = { functions = ["OSC32_IN"], checked = true }
+PC15 = { functions = ["OSC32_OUT"], checked = true }
+PF0 = { functions = ["OSC_IN"], checked = true }
+PF1 = { functions = ["OSC_OUT"], checked = true }
+
+[package]
+PKG4 = { count = 4, pins = { 1 = "PC14", 2 = "PC15", 3 = "PF0", 4 = "PF1" } }
+
+[parameter.tRSTTEMPO]
+type = "time"
+typical = "1 us"
+maximum = "2 us"
+checked = true
+"#;
+
+    fn sample() -> &'static Description {
+        let kinds = [("port", ""), ("late", "interrupts = [\"global\"]")];
+        let chip = microsim_desc::load(FAMILY, &kinds, CHIP).unwrap();
+        let description = Description::new(Family::F3, &chip, "SAMPLE3E").unwrap();
+        Box::leak(Box::new(description))
+    }
+
+    fn refusal(why: &str) -> Option<BuildError> {
+        Some(BuildError::Config { chip: "SAMPLE3E".into(), why: why.into() })
+    }
+
+    /// The family file loads, and a chip of the series builds from it around
+    /// an ARMv7-M core, with its peripherals unmodelled, one of them past
+    /// IRQ63.
+    #[test]
+    fn a_chip_of_the_series_builds_around_an_armv7m_core() {
+        let device = sample();
+        assert_eq!((device.family, device.reset_hz), (Family::F3, 8_000_000));
+        let CoreConfig::Armv7m(core) = device.core else { panic!("not an ARMv7-M core") };
+        assert_eq!((core.irq_count, core.priority_bits), (85, 4));
+        assert_eq!((core.dsp, core.fpu, core.mpu), (true, true, true));
+        assert_eq!(device.peripheral("SPI4").unwrap().interrupts, [84]);
+        assert!(v7m::Standalone::new(device).is_ok());
+    }
+
+    /// A chip with an ARMv7-M core is not built around the ARMv6-M one.
+    #[test]
+    fn a_chip_of_the_series_is_not_built_around_an_armv6m_core() {
+        assert_eq!(
+            Standalone::new(sample()).err(),
+            refusal("its core is ARMv7-M: build it as a v7m::Mcu")
+        );
+    }
+
+    /// DocID026415 rev 5 table 13: PC14-OSC32_IN, PC15-OSC32_OUT,
+    /// PF0-OSC_IN and PF1-OSC_OUT.
+    #[test]
+    fn the_crystals_go_on_osc_in_and_osc_out_and_osc32_in_and_osc32_out() {
+        let device = sample();
+        assert_eq!(device.lse_pins, Some(["PC14".into(), "PC15".into()]));
+        assert_eq!(device.hse_pins, Some(["PF0".into(), "PF1".into()]));
+    }
+
+    /// RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog". The
+    /// hardware watchdog runs from reset, which a chip without a model of
+    /// its IWDG cannot do.
+    #[test]
+    fn the_hardware_watchdog_is_refused_without_a_model_of_the_iwdg() {
+        let config = Config::new(sample()).option("WDG_SW", 0);
+        assert_eq!(
+            v7m::Standalone::new(config).err(),
+            refusal(
+                "option WDG_SW selects the hardware watchdog, which runs from reset, but the \
+                 IWDG has no model"
+            )
+        );
+    }
+
+    /// An option whose effect is not modelled has to be as shipped.
+    #[test]
+    fn an_option_whose_effect_is_not_modelled_is_refused_unless_as_shipped() {
+        let config = Config::new(sample()).option("nRST_STOP", 0);
+        assert_eq!(
+            v7m::Standalone::new(config).err(),
+            refusal(
+                "option nRST_STOP is 0b0, not 0b1 as shipped, and what it does is not modelled"
+            )
+        );
+    }
+}

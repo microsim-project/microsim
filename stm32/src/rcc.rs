@@ -375,6 +375,7 @@ impl Layout {
         match family {
             Family::C0 => &C0,
             Family::G0 => &G0,
+            Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
         }
     }
 }
@@ -1001,6 +1002,7 @@ impl Rcc {
                 what: match self.family {
                     Family::C0 => "the clock outputs MCO and MCO2 (RCC_CFGR)",
                     Family::G0 => "the clock output MCO (RCC_CFGR)",
+                    Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
                 },
             });
         }
@@ -1214,6 +1216,7 @@ impl Rcc {
         let what = match self.family {
             Family::C0 => c0,
             Family::G0 => g0,
+            Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
         };
         PeripheralFault::Unmodelled { what }
     }

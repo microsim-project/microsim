@@ -1241,6 +1241,7 @@ pub fn add_tim1(description: &PeripheralDescription, chip: &Description, cx: &mu
     let caps = match chip.family {
         Family::C0 => &c0::TIM1,
         Family::G0 => &g0::TIM1,
+        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
     };
     add(caps, description, cx);
 }
@@ -1250,6 +1251,7 @@ pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &m
     let caps = match chip.family {
         Family::C0 => &c0::TIM14,
         Family::G0 => &g0::TIM14,
+        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
     };
     add(caps, description, cx);
 }
@@ -1274,6 +1276,7 @@ pub fn add_tim3(description: &PeripheralDescription, chip: &Description, cx: &mu
     let caps = match chip.family {
         Family::C0 => &c0::TIM3,
         Family::G0 => &g0::TIM3,
+        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
     };
     add(caps, description, cx);
 }
@@ -1288,6 +1291,7 @@ pub fn add_tim16(description: &PeripheralDescription, chip: &Description, cx: &m
         (Family::C0, _) => &c0::TIM16,
         (Family::G0, "TIM17") => &g0::TIM17,
         (Family::G0, _) => &g0::TIM16,
+        (Family::F3, _) => unreachable!("no F3 kind has the C0's and G0's timer models"),
     };
     add(caps, description, cx);
 }

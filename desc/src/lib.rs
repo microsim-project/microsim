@@ -214,13 +214,15 @@ impl Threshold {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Core {
     Arm(ArmCore),
+    Armv7m(Armv7mCore),
     Avr(AvrCore),
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
     Msp430(Msp430Core),
 }
 
-/// An Arm Cortex-M core and the options the chip's designer chose for it.
+/// An ARMv6-M core, such as the Cortex-M0+, and the options the chip's
+/// designer chose for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmCore {
     pub cpuid: u32,
@@ -232,6 +234,30 @@ pub struct ArmCore {
     pub vtor: bool,
     /// The cycles a multiplication takes.
     pub multiply_cycles: u32,
+    pub systick: Option<Systick>,
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub checked: bool,
+}
+
+/// An ARMv7-M core, such as the Cortex-M4, and the options the chip's
+/// designer chose for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Armv7mCore {
+    pub cpuid: u32,
+    /// The bits of priority the NVIC implements, 3 to 8, as the Cortex-M4
+    /// allows (100166 0001-04 section 2.2).
+    pub priority_bits: u32,
+    /// The number of external interrupts, 1 to 240, as the Cortex-M4 allows
+    /// (100166 0001-04 section 2.2). The architecture allows up to 496
+    /// (DDI 0403E.e B3.4), which no core that the emulator has takes.
+    pub interrupts: u32,
+    /// Whether the core has the DSP extension, which makes it ARMv7E-M.
+    pub dsp: bool,
+    /// Whether the core has the single-precision floating-point extension.
+    pub fpu: bool,
+    /// Whether the core has an MPU.
+    pub mpu: bool,
     pub systick: Option<Systick>,
     /// The core clock after reset.
     pub reset_hz: u64,
@@ -678,6 +704,7 @@ impl Chip {
         let mut unchecked = Vec::new();
         let checked = match &self.core {
             Core::Arm(core) => core.checked,
+            Core::Armv7m(core) => core.checked,
             Core::Avr(core) => core.checked,
             Core::W65c02s(core) => core.checked,
             Core::Stm8(core) => core.checked,
@@ -1019,6 +1046,36 @@ struct Loader<'a> {
     kinds: &'a BTreeMap<&'a str, Kind>,
 }
 
+/// An ARMv7-M core, as its chip file gives it.
+fn armv7m(core: &file::Armv7mCore) -> Result<Core, Error> {
+    if !(3..=8).contains(&core.priority_bits) {
+        return invalid(
+            CHIP,
+            format!("an ARMv7-M core has 3 to 8 priority bits, not {}", core.priority_bits),
+        );
+    }
+    if !(1..=240).contains(&core.interrupts) {
+        return invalid(
+            CHIP,
+            format!("an ARMv7-M core has 1 to 240 interrupts, not {}", core.interrupts),
+        );
+    }
+    Ok(Core::Armv7m(Armv7mCore {
+        cpuid: core.cpuid,
+        priority_bits: core.priority_bits,
+        interrupts: core.interrupts,
+        dsp: core.dsp,
+        fpu: core.fpu,
+        mpu: core.mpu,
+        systick: core
+            .systick
+            .as_ref()
+            .map(|systick| Systick { divider: systick.divider, calibration: systick.calibration }),
+        reset_hz: core.reset_hz,
+        checked: core.checked,
+    }))
+}
+
 impl Loader<'_> {
     fn chip(&self, chip: &file::Chip) -> Result<Chip, Error> {
         let core = match &chip.core {
@@ -1035,6 +1092,7 @@ impl Loader<'_> {
                 reset_hz: core.reset_hz,
                 checked: core.checked,
             }),
+            file::Core::Armv7m(core) => armv7m(core)?,
             file::Core::Avr(core) => Core::Avr(AvrCore {
                 instruction_set: core.instruction_set.clone(),
                 signature: core.signature.clone(),
@@ -1383,15 +1441,17 @@ impl Loader<'_> {
                     format!("{name}'s {interrupt} is {number}, but an MSP430's are 0 to 30"),
                 );
             }
-            if let Core::Arm(arm) = core
-                && number >= arm.interrupts
+            let count = match core {
+                Core::Arm(arm) => Some(arm.interrupts),
+                Core::Armv7m(arm) => Some(arm.interrupts),
+                _ => None,
+            };
+            if let Some(count) = count
+                && number >= count
             {
                 return invalid(
                     CHIP,
-                    format!(
-                        "{name}'s {interrupt} is {number}, but the core has {}",
-                        arm.interrupts
-                    ),
+                    format!("{name}'s {interrupt} is {number}, but the core has {count}"),
                 );
             }
             let sleep_modes = &self.family.file.sleep_modes;
