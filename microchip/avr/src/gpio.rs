@@ -51,16 +51,25 @@ pub enum Takeover {
     /// has a pull-up if `pull_up`, whatever PORTx says. Atmel-7766J table
     /// 10-14.
     Jtag { enabled: NetId, pull_up: bool },
+    /// While `enabled` is high, the pin is the peripheral's whatever DDRx
+    /// says: it follows `value` while the peripheral drives that, and is an
+    /// input otherwise, with its pull-up if PORTx says so. This is the
+    /// override of AD7:0 by the external memory interface, DDOE, PVOE and
+    /// PUOE all set, in DS40002211A table 13-4.
+    Bus { enabled: NetId, value: NetId },
 }
 
 impl Takeover {
-    /// The net the takeover follows.
-    fn net(self) -> NetId {
-        let (Takeover::Output(net)
-        | Takeover::Input(net)
-        | Takeover::PortValue(net)
-        | Takeover::Jtag { enabled: net, .. }) = self;
-        net
+    /// The nets the takeover follows.
+    fn nets(self) -> impl Iterator<Item = NetId> {
+        let (first, second) = match self {
+            Takeover::Output(net)
+            | Takeover::Input(net)
+            | Takeover::PortValue(net)
+            | Takeover::Jtag { enabled: net, .. } => (net, None),
+            Takeover::Bus { enabled, value } => (enabled, Some(value)),
+        };
+        iter::once(first).chain(second)
     }
 }
 
@@ -125,7 +134,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
         pins.drive(ddr, port, &cx);
-        let taken = pins.takeovers.into_iter().flatten().map(|takeover| cx.changed(takeover.net()));
+        let taken = pins.takeovers.into_iter().flatten().flat_map(Takeover::nets);
+        let taken = taken.map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(taken)).await;
     }
 }
@@ -205,7 +215,16 @@ impl Pins {
                     {
                         (output, high) = (false, pull_up);
                     }
-                    Some(Takeover::Jtag { .. } | Takeover::PortValue(_)) | None => {}
+                    Some(Takeover::Bus { enabled, value })
+                        if nets.level(enabled) == Level::High =>
+                    {
+                        match nets.level(value) {
+                            level @ (Level::High | Level::Low) => taken = Some(level),
+                            _ => output = false,
+                        }
+                    }
+                    Some(Takeover::Jtag { .. } | Takeover::PortValue(_) | Takeover::Bus { .. })
+                    | None => {}
                 }
                 let drive = match (taken, output, high) {
                     (Some(Level::High), ..) => Drive::High,
@@ -440,5 +459,53 @@ mod tests {
         step(sim.nets(), 0, 1 << 6); // an input with its pull-up
         step(sim.nets(), 0, 0); // an input without
         assert_eq!(drives, [Drive::High, Drive::Low, Drive::PullUp, Drive::HighZ]);
+    }
+
+    /// DS40002211A table 13-4: while SRE takes AD0 over, the interface's
+    /// value overrides PORTA0 and DDA0, and while the interface lets the
+    /// line go, the pin is an input with its pull-up if PORTA0 is set. With
+    /// SRE clear the pin is the port's.
+    #[test]
+    fn a_bus_takeover_drives_the_pin_or_lets_it_go_whatever_ddrx_says() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let u1 = sim.add_component("U1", None);
+        sim.set_rails(u1, rails);
+        let bench = sim.add_component("bench", None);
+        sim.set_rails(bench, rails);
+        let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PA{bit}")));
+        let (sre, ad0) = (sim.nets_mut().add("SRE"), sim.nets_mut().add("AD0"));
+        let enable = sim.build(bench).add_driver(sre, Electrical::PLACEHOLDER);
+        let value = sim.build(bench).add_driver(ad0, Electrical::PLACEHOLDER);
+        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS);
+        pins.take_over(0, Takeover::Bus { enabled: sre, value: ad0 });
+        let pa0 = pins.drivers[0];
+        let mut port = port(pins, 0x20);
+        let clock = Clock::new(16_000_000);
+        let mut drives = Vec::new();
+        let mut step = |nets: &Nets, ddr: u8, porta: u8| {
+            let mut effects = Vec::new();
+            let mut cx = BusCx::new(0, nets, &clock, &mut effects);
+            port.write(0x21, Size::Byte, ddr.into(), &mut cx).unwrap();
+            port.write(0x22, Size::Byte, porta.into(), &mut cx).unwrap();
+            port.poll(&mut cx);
+            for effect in effects {
+                if let Effect::Drive { driver, drive, .. } = effect
+                    && driver == pa0
+                {
+                    drives.push(drive);
+                }
+            }
+        };
+        sim.nets_mut().drive(value, Drive::Low, Time::ZERO);
+        step(sim.nets(), 1, 1); // SRE clear: PORTA0
+        sim.nets_mut().drive(enable, Drive::High, Time::ZERO);
+        step(sim.nets(), 1, 1); // the interface drives low
+        sim.nets_mut().drive(value, Drive::HighZ, Time::ZERO);
+        step(sim.nets(), 1, 1); // and lets go: an input with its pull-up
+        step(sim.nets(), 1, 0); // an input without
+        sim.nets_mut().drive(enable, Drive::Low, Time::ZERO);
+        step(sim.nets(), 1, 0); // SRE clear again: PORTA0
+        assert_eq!(drives, [Drive::High, Drive::Low, Drive::PullUp, Drive::HighZ, Drive::Low]);
     }
 }

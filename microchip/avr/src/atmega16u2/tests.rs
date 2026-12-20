@@ -122,6 +122,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             }
             Model::Gpior { .. } => {}
             Model::Timer10 { .. } => panic!("{} is modelled", planned.name),
+            Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();

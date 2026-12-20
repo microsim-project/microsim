@@ -130,6 +130,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 assert_eq!((*vector, *size, *eear_bits), (30, 1024, 0x0FFF));
             }
             Model::System { .. } | Model::Gpior { .. } => {}
+            Model::Xmem { .. } => panic!("the ATmega32U4 has no external memory interface"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();

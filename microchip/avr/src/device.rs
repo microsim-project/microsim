@@ -27,7 +27,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::system::System;
-use crate::{exint, timer0, timer10, timer16, usart, usb};
+use crate::{exint, timer0, timer10, timer16, usart, usb, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -217,6 +217,18 @@ pub(crate) enum Model {
         size: usize,
         eear_bits: u16,
     },
+    Xmem {
+        layout: Layout,
+        /// The pins of AD0 to AD7, A8 to A15, ALE, RD and WR.
+        ad: [Pin; 8],
+        a: [Pin; 8],
+        ale: Pin,
+        rd: Pin,
+        wr: Pin,
+        /// The first address of external memory, after SRAM. External
+        /// memory goes on to the end of the data space.
+        external: u16,
+    },
 }
 
 /// Why a chip cannot be built from a description.
@@ -291,9 +303,10 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 13] = [
+const MODELS: [(&str, Plan); 14] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
+    ("xmem", plan_xmem),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("tc8", plan_timer0),
@@ -388,6 +401,34 @@ fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
         }
     }
     planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint });
+    Ok(())
+}
+
+/// The external memory interface, which has the data space from the end of
+/// SRAM on. DS40002211A section 9.1.
+fn plan_xmem(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &xmem::REGISTERS)?;
+    let mut ad = Vec::new();
+    let mut a = Vec::new();
+    for bit in 0..8 {
+        ad.push(planner.signal(peripheral, &format!("AD{bit}"))?);
+        a.push(planner.signal(peripheral, &format!("A{}", bit + 8))?);
+    }
+    let [ale, rd, wr] = ["ALE", "RD", "WR"].map(|signal| planner.signal(peripheral, signal));
+    let Some(external) = planner.ram_end.checked_add(1) else {
+        return unsupported("an external memory interface with SRAM to the end of the data space");
+    };
+    let model = Model::Xmem {
+        layout,
+        ad: ad.try_into().expect("eight"),
+        a: a.try_into().expect("eight"),
+        ale: ale?,
+        rd: rd?,
+        wr: wr?,
+        external,
+    };
+    planner.add(name, addresses, model);
     Ok(())
 }
 

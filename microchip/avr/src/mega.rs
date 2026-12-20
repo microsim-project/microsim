@@ -29,7 +29,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, timer0, timer10, timer16, usart, usb};
+use super::{jtag, reset, timer0, timer10, timer16, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
@@ -416,14 +416,6 @@ impl Memory {
         self.flash.get(word_addr as usize).copied()
     }
 
-    fn check(&self, addr: u16) -> Result<usize, ComponentFault> {
-        if addr <= self.device.ram_end {
-            Ok(usize::from(addr))
-        } else {
-            Err(ComponentFault::BadDataAddress { addr: u32::from(addr) })
-        }
-    }
-
     /// The SRAM bytes an access of `size` at `addr` covers, if all of them
     /// are SRAM.
     fn sram(&self, addr: u32, size: Size) -> Option<std::ops::Range<usize>> {
@@ -534,6 +526,10 @@ pub(crate) struct Replay {
     asked: [Option<(u64, Request)>; MAX_REQUESTS],
     /// The answers to all but the last of them.
     answers: [u32; MAX_REQUESTS],
+    /// For each answer, how many cycles after its request it came: 0 unless
+    /// the peripheral held the access, as the external memory interface
+    /// does.
+    waited: [u64; MAX_REQUESTS],
     answered: usize,
 }
 
@@ -552,6 +548,7 @@ impl Replay {
             entry,
             asked: [None; MAX_REQUESTS],
             answers: [0; MAX_REQUESTS],
+            waited: [0; MAX_REQUESTS],
             answered: 0,
         }
     }
@@ -562,26 +559,64 @@ impl Replay {
         *slot.expect("an instruction makes at most four requests") = Some((cycle, request));
     }
 
-    /// The chip answered what it waits for.
-    fn answer(&mut self, answer: u32) {
+    /// The chip answered what it waits for, `waited` cycles after it
+    /// asked.
+    fn answer(&mut self, answer: u32, waited: u64) {
         self.answers[self.answered] = answer;
+        self.waited[self.answered] = waited;
         self.answered += 1;
     }
 }
 
 /// What an instruction reaches: SRAM and flash at once, and the I/O
-/// registers through requests, which the chip performs while the
-/// instruction waits.
+/// registers and external memory through requests, which the chip performs
+/// while the instruction waits.
 struct InstructionBus<'a> {
     mem: &'a mut Memory,
     io: &'a Io,
     /// The cycle the instruction, or interrupt entry, started at.
     start: u64,
-    /// The requests it made before it was done again, and their answers.
+    /// The requests it made before it was done again, their answers, and
+    /// how long each answer took.
     asked: &'a [Option<(u64, Request)>],
     answers: &'a [u32],
+    waited: &'a [u64],
     /// How many of those it has made again.
     made: usize,
+    /// Its accesses to external memory so far.
+    external: External,
+}
+
+/// The accesses of one instruction to external memory, above SRAM.
+///
+/// Each takes a bus cycle of the external memory interface, which starts
+/// in T1 and lasts until the interface answers. DS40002211A figure 9-3: T1
+/// is the cycle before the one in which an access to SRAM is made. The
+/// bus cycles of one instruction follow each other.
+///
+/// The instruction takes as long as with SRAM, less one cycle more than it
+/// has external accesses, plus their bus cycles. That is what an ATmega2560
+/// does: with bus cycles of 3 + n cycles for n wait states, LDS, STS, PUSH
+/// and POP take 1 + n cycles more than with SRAM, and RCALL and an
+/// interrupt with the stack in external memory 5 + 3n. Microchip's
+/// simulator core does the same. Section 8.2 has the first, but gives the
+/// second as 3, 5, 7 and 9: the hardware disagrees. The hardware test is
+/// `tests/firmware/xmem-timing.c`.
+#[derive(Clone, Copy, Default)]
+struct External {
+    /// How many there were.
+    count: u64,
+    /// Their bus cycles together.
+    cycles: u64,
+    /// The cycle the last one ended at.
+    end: u64,
+}
+
+impl External {
+    /// How much longer the accesses make the instruction than with SRAM.
+    fn lengthens(self) -> u64 {
+        if self.count == 0 { 0 } else { self.cycles.saturating_sub(self.count + 1) }
+    }
 }
 
 impl InstructionBus<'_> {
@@ -599,6 +634,18 @@ impl InstructionBus<'_> {
         Ok(answer)
     }
 
+    /// Make `access` to external memory, whose access to SRAM would be in
+    /// `cycle` of the instruction.
+    fn external(&mut self, access: IoAccess, cycle: Cycles) -> Result<u32, Stopped> {
+        let t1 = (self.start + u64::from(cycle)).saturating_sub(1).max(self.external.end);
+        let answer = self.request(t1, Request::Access(access))?;
+        let waited = self.waited[self.made - 1];
+        self.external.count += 1;
+        self.external.cycles += waited;
+        self.external.end = t1 + waited;
+        Ok(answer)
+    }
+
     /// The core has entered the handler for `vector` at `cycle`.
     fn acknowledge(&mut self, cycle: u64, vector: u32) -> Result<(), Stopped> {
         self.request(cycle, Request::Acknowledge(vector)).map(|_| ())
@@ -613,22 +660,29 @@ impl Bus for InstructionBus<'_> {
     }
 
     fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Stopped> {
-        if addr >= self.mem.device.ram_start {
-            return Ok(self.mem.check(addr).map(|index| self.mem.data[index])?);
-        }
         let access = IoAccess::Read(u32::from(addr), Size::Byte);
+        if addr > self.mem.device.ram_end {
+            return self.external(access, cycle).map(|value| value as u8);
+        }
+        if addr >= self.mem.device.ram_start {
+            return Ok(self.mem.data[usize::from(addr)]);
+        }
         self.request(self.start + u64::from(cycle), Request::Access(access))
             .map(|value| value as u8)
     }
 
     fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Stopped> {
+        let access = IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value));
+        if addr > self.mem.device.ram_end {
+            return self.external(access, cycle).map(|_| ());
+        }
         if addr >= self.mem.device.ram_start {
-            return Ok(self.mem.check(addr).map(|index| self.mem.data[index] = value)?);
+            self.mem.data[usize::from(addr)] = value;
+            return Ok(());
         }
         // The write takes effect at the edge that ends its cycle. Events at
         // that same edge still see the old value.
         let edge = self.start + u64::from(cycle) + 1;
-        let access = IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value));
         self.request(edge, Request::Access(access)).map(|_| ())
     }
 
@@ -660,7 +714,7 @@ impl Cpu {
     /// Enter the handler for `entry`, or else execute one instruction.
     fn perform(&mut self, entry: Option<u32>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(vector) = entry else {
-            self.cycles += u64::from(self.step(bus)?);
+            self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens();
             return Ok(());
         };
         // An interrupt that wakes the CPU takes its response's cycles again
@@ -676,7 +730,8 @@ impl Cpu {
             self.cycles += u64::from(self.interrupt_cycles());
         }
         bus.start = self.cycles;
-        self.cycles += u64::from(self.interrupt(bus, vector * 2)?) - UNSEEN;
+        self.cycles += u64::from(self.interrupt(bus, vector * 2)?) + bus.external.lengthens();
+        self.cycles -= UNSEEN;
         // The CPU has entered the handler.
         bus.acknowledge(self.cycles, vector)
     }
@@ -906,6 +961,66 @@ fn jtag_pins(
     })
 }
 
+/// The external memory interface's wires, if the chip has one, and the
+/// port pins it takes over.
+///
+/// DS40002211A tables 13-4 to 13-23: SRE makes AD7:0 the interface's, to
+/// drive or let go, and A15:8, ALE, RD and WR outputs that it drives. XMM
+/// gives high address lines back to the port, which the interface does by
+/// letting their nets go.
+fn xmem_pins(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<xmem::Wires> {
+    let Model::Xmem { ad, a, ale, rd, wr, .. } =
+        &device.models.iter().find(|planned| matches!(planned.model, Model::Xmem { .. }))?.model
+    else {
+        unreachable!("found above");
+    };
+    let net = |sim: &mut Builder, name: &str| {
+        let net = sim.add_net(format!("XMEM_{name}"));
+        (net, sim.add_driver(net, INTERNAL))
+    };
+    let (sre, enabled) = net(sim, "SRE");
+    let mut output = |sim: &mut Builder, pin: &Pin, name: &str| {
+        let (net, driver) = net(sim, name);
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::Output(net));
+        driver
+    };
+    let a = std::array::from_fn(|bit| output(sim, &a[bit], &format!("A{}", bit + 8)));
+    let [ale, rd, wr] =
+        [(ale, "ALE"), (rd, "RD"), (wr, "WR")].map(|(pin, name)| output(sim, pin, name));
+    let mut ad_drivers = Vec::new();
+    let mut ad_in = Vec::new();
+    let mut keepers = Vec::new();
+    for (bit, pin) in ad.iter().enumerate() {
+        let (value, driver) = net(sim, &format!("AD{bit}"));
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::Bus { enabled: sre, value });
+        ad_drivers.push(driver);
+        ad_in.push(port.input(pin.bit));
+        // The bus keeper is on the pin itself, as it keeps whatever drove
+        // it last: section 9.4.2.
+        keepers.push(sim.add_driver(port.net(pin.bit), ELECTRICAL));
+    }
+    let (settled, settle) = net(sim, "SETTLED");
+    let eight = "AD0 to AD7";
+    Some(xmem::Wires {
+        settled,
+        settle,
+        enabled,
+        ad: ad_drivers.try_into().expect(eight),
+        ad_in: ad_in.try_into().expect(eight),
+        keepers: keepers.try_into().expect(eight),
+        a,
+        ale,
+        rd,
+        wr,
+    })
+}
+
 /// What the models are wired to besides their registers.
 struct Wiring<'a> {
     /// The inputs of each port's pins, where the chip has them.
@@ -918,6 +1033,8 @@ struct Wiring<'a> {
     vbus: Option<NetId>,
     /// The driver of JTAG_ENABLED, if the JTAG interface is enabled.
     jtag_enabled: Option<DriverId>,
+    /// See [`xmem_pins`].
+    xmem: Option<xmem::Wires>,
 }
 
 impl Wiring<'_> {
@@ -976,6 +1093,10 @@ fn add_model(
             peripherals.push(name, system)
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+        Model::Xmem { layout, external, .. } => {
+            let wires = wiring.xmem.expect("the interface is wired");
+            peripherals.push(name, xmem::placed(wires, layout.clone(), *external))
+        }
         Model::Eeprom { layout, vector, size, eear_bits } => {
             let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
@@ -1032,6 +1153,7 @@ impl Core for Cpu {
         let usarts = usart_pins(device, sim, &mut pins);
         let timer_outputs = timer_outputs(device, sim, &mut pins);
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
+        let xmem = xmem_pins(device, sim, &mut pins);
 
         let input = |port: &Pins, bit: u8| port.has_pin(bit).then(|| port.input(bit));
         let mut pin_inputs: BTreeMap<char, [Option<InputId>; 8]> = pins
@@ -1056,10 +1178,14 @@ impl Core for Cpu {
             timer_outputs,
             vbus: vbus_net,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
+            xmem,
         };
         for planned in &device.models {
             let id = add_model(&mut peripherals, planned, device, &wiring, clock, fused);
             claim(&mut planned.addresses.iter().copied(), id);
+            if let Model::Xmem { external, .. } = planned.model {
+                claim(&mut (external..=0xFFFF), id);
+            }
         }
 
         // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
@@ -1119,7 +1245,16 @@ impl Core for Cpu {
         };
         let before = self.snapshot();
         let (pc, sp, start) = (self.pc, self.sp, self.cycles);
-        let mut bus = InstructionBus { mem, io, start, asked: &[], answers: &[], made: 0 };
+        let mut bus = InstructionBus {
+            mem,
+            io,
+            start,
+            asked: &[],
+            answers: &[],
+            waited: &[],
+            made: 0,
+            external: External::default(),
+        };
         let result = self.perform(entry, &mut bus);
         if result.is_err() {
             return self.performed(result, Replay::new(before, entry));
@@ -1145,15 +1280,20 @@ impl Core for Cpu {
     ) -> Result<Step, ComponentFault> {
         let io = &chip.io;
         let mut replay = self.waiting.take().expect("the core waits for the chip");
+        // The chip has moved the core on by as long as the answer took.
+        let moved_on = self.cycles;
         self.restore(replay.before);
-        replay.answer(answer?);
+        let waited = moved_on - self.cycles;
+        replay.answer(answer?, waited);
         let mut bus = InstructionBus {
             mem,
             io,
             start: self.cycles,
             asked: &replay.asked,
             answers: &replay.answers[..replay.answered],
+            waited: &replay.waited[..replay.answered],
             made: 0,
+            external: External::default(),
         };
         let result = self.perform(replay.entry, &mut bus);
         self.performed(result, replay)

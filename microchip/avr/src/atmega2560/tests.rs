@@ -9,7 +9,7 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::{ComponentFault, Fault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off, so that PF7 to PF4 are the firmware's: the low power crystal
@@ -126,13 +126,22 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Eeprom { vector, size, eear_bits, .. } => {
                 assert_eq!((*vector, *size, *eear_bits), (30, 4096, 0x0FFF));
             }
+            // Tables 13-3, 13-9 and 13-21: AD0 to AD7 on port A, A8 to A15
+            // on port C, and WR, RD and ALE on PG0 to PG2. Section 9.1:
+            // external memory follows SRAM, from 0x2200.
+            Model::Xmem { ad, a, ale, rd, wr, external, .. } => {
+                assert_eq!(*ad, std::array::from_fn(|bit| pin('A', bit as u8)));
+                assert_eq!(*a, std::array::from_fn(|bit| pin('C', bit as u8)));
+                assert_eq!((*wr, *rd, *ale), (pin('G', 0), pin('G', 1), pin('G', 2)));
+                assert_eq!(*external, 0x2200);
+            }
             Model::System { .. } | Model::Gpior { .. } => {}
             other => panic!("{other:?}"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
-        "EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1", "USART2",
+        "XMEM", "EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1", "USART2",
         "USART3", "SYSTEM", "GPIOR",
     ];
     assert_eq!(names, expected);
@@ -426,23 +435,23 @@ fn a_call_pushes_three_bytes() {
     assert_eq!(mcu.cpu.sp, RAM_END);
 }
 
-/// What the model does not have faults, naming the register: here XMCRA,
-/// the external memory interface's (section 9.4.1), ASSR, Timer/Counter2's
-/// (section 20.10.6), and OSCCAL, the RC oscillator's calibration (section
-/// 10.13.1).
+/// What the model does not have faults, naming the register: here ASSR,
+/// Timer/Counter2's (section 20.10.6), and OSCCAL, the RC oscillator's
+/// calibration (section 10.13.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0x74, Size::Byte), unmodelled("XMCRA"));
     assert_eq!(mcu.read(0xB6, Size::Byte), unmodelled("ASSR"));
     assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
 }
 
 /// Section 8.2: past the internal SRAM, at 0x2200, is the external memory
-/// interface's, which is not modelled. A load there faults.
+/// interface's. Section 9.1.1: while SRE is clear, that space "is not
+/// mapped into the internal SRAM", and the datasheet does not say what an
+/// access there does. So a load there faults.
 #[test]
-fn a_load_past_the_internal_sram_faults() {
+fn a_load_past_the_internal_sram_with_the_interface_off_faults() {
     let program = avr_asm!(
         mcu = "atmega2560",
         "
@@ -452,7 +461,9 @@ fn a_load_past_the_internal_sram_faults() {
         "
     );
     let mut mcu = load_elf_for(board(), program);
-    let fault = ComponentFault::BadDataAddress { addr: 0x2200 };
+    let what = "an access above SRAM while the external memory interface is off (SRE)";
+    let fault = PeripheralFault::Undefined { what };
+    let fault = ComponentFault::Peripheral { peripheral: "XMEM".to_owned(), fault };
     assert_eq!(mcu.run(100), Err(in_atmega2560(fault)));
 }
 
