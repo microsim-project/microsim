@@ -20,25 +20,21 @@ full = [
   "msp430",
   "rp",
   "wdc",
-  "chipdesc",
   "devices",
   "logic",
   "parts",
   "board",
 ]
-avr = ["chipdesc", "dep:microsim-avr"]
+avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
 riscv = ["dep:microsim-riscv"]
-stm8 = ["chipdesc", "dep:microsim-stm8"]
+stm8 = ["dep:microsim-stm8"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
-stm32 = ["arm", "chipdesc", "dep:microsim-stm32"]
-msp430 = ["chipdesc", "dep:microsim-msp430"]
+stm32 = ["arm", "dep:microsim-stm32"]
+msp430 = ["dep:microsim-msp430"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
 rp = ["arm", "dep:microsim-rp"]
 wdc = ["dep:microsim-wdc"]
-# Chip descriptions, and the registry of parts by name. The chip families
-# that are built from descriptions bring it along.
-chipdesc = ["dep:microsim-chipdesc"]
 devices = ["dep:microsim-devices"]
 logic = ["dep:microsim-logic"]
 parts = ["dep:microsim-parts"]
@@ -48,7 +44,7 @@ board = ["parts", "dep:microsim-board"]
 [dependencies]
 microsim-core.workspace = true
 microsim-loader.workspace = true
-microsim-chipdesc = { workspace = true, optional = true }
+microsim-chipdesc.workspace = true
 microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
