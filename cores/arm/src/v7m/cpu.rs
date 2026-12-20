@@ -95,6 +95,8 @@ pub struct Config {
     /// Whether the core has the floating-point extension, FPv4-SP, as the
     /// Cortex-M4F does: S0 to S31, FPSCR, CONTROL.FPCA, and CP10 and CP11.
     pub fpu: bool,
+    /// Whether the core has the Cortex-M4's MPU, with 8 regions.
+    pub mpu: bool,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -108,7 +110,8 @@ impl Config {
     /// (RM0316 rev 10 section 14.1.1). 32 interrupts and no SysTick
     /// reference clock until a chip says otherwise.
     ///
-    /// With the DSP extension and the FPU.
+    /// With the DSP extension, the FPU and the MPU, which the STM32F303xD/E
+    /// has (DocID026415 rev 5 section 3.2).
     pub fn cortex_m4f() -> Config {
         Config {
             irq_count: 32,
@@ -119,6 +122,7 @@ impl Config {
             systick_calib: 0xC000_0000,
             dsp: true,
             fpu: true,
+            mpu: true,
             stop_on_hard_fault: false,
         }
     }
@@ -292,7 +296,7 @@ fn wide(op: u16) -> bool {
 
 /// Whether `addr` is Device or Strongly-ordered memory in the default
 /// memory map (DDI 0403E.e table B3-1): the Peripheral, Device and System
-/// regions. The MPU, which can change that, is not modelled.
+/// regions. The MPU could change that, but enabling it is not modelled.
 fn device(addr: u32) -> bool {
     matches!(addr >> 29, 2 | 5 | 6 | 7)
 }
@@ -965,9 +969,9 @@ impl Cpu {
                 "an unprivileged access to the System Control Space",
             ));
         }
-        if size != Size::Word && !scs::takes_bytes(offset) {
+        if !scs::takes(offset, size) {
             return Err(self.unpredictable(
-                "a byte or halfword access to a System Control Space register that takes words",
+                "an access to a System Control Space register of a size it does not take",
             ));
         }
         Ok(offset)

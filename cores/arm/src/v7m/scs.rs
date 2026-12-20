@@ -5,12 +5,13 @@
 //! Sources: ARMv7-M Architecture Reference Manual (DDI 0403E.e), B1.5 "Armv7-M
 //! exception model", B3.2 "System Control Space (SCS)", B3.3 "The system timer,
 //! SysTick" and B3.4 "Nested Vectored Interrupt Controller, NVIC"; and the
-//! Cortex-M4 TRM (100166 0001-04) tables 4-1 and 7-4.
+//! Cortex-M4 TRM (100166 0001-04) tables 4-1, 5-1 and 7-4.
 //!
 //! Registers that belong to features not modelled yet fault when touched:
-//! debug (DFSR, DEMCR) and the MPU. So do the NVIC registers past the
-//! interrupts the chip has, which are reserved, and the registers of the
-//! FPU on a core without one.
+//! debug (DFSR, DEMCR). So does enabling the MPU, whose registers keep what
+//! is written. So do the NVIC registers past the interrupts the chip has,
+//! which are reserved, and the registers of the FPU or the MPU on a core
+//! without one.
 
 use microsim_core::ComponentFault;
 
@@ -79,6 +80,11 @@ mod reg {
     pub const BFAR: u32 = 0xD38;
     pub const AFSR: u32 = 0xD3C;
     pub const CPACR: u32 = 0xD88;
+    pub const MPU_TYPE: u32 = 0xD90;
+    pub const MPU_CTRL: u32 = 0xD94;
+    pub const MPU_RNR: u32 = 0xD98;
+    pub const MPU_RBAR: u32 = 0xD9C;
+    pub const MPU_RASR_A3: u32 = 0xDB8;
     pub const STIR: u32 = 0xF00;
     pub const FPCCR: u32 = 0xF34;
     pub const FPCAR: u32 = 0xF38;
@@ -307,9 +313,34 @@ const SYSTEM_PRIORITIES: [u32; 7] = [4, 5, 6, SVCALL, 12, PENDSV, SYSTICK];
 /// Whether the register at `offset` takes byte and halfword accesses, as
 /// the priority registers and CFSR do. The others take words only (DDI
 /// 0403E.e B3.1.1, B3.2.10 to B3.2.12, B3.2.15 and B3.4.9).
-pub fn takes_bytes(offset: u32) -> bool {
-    matches!(offset, reg::NVIC_IPR0..=0x5EF | reg::SHPR1..=0xD23 | reg::CFSR..=0xD2B)
+pub fn takes(offset: u32, size: Size) -> bool {
+    size == Size::Word
+        || matches!(offset, reg::NVIC_IPR0..=0x5EF | reg::SHPR1..=0xD23 | reg::CFSR..=0xD2B)
+        // "MPU_RASR is accessible using word or halfword accesses" (PM0214
+        // rev 10 section 4.2.9), and so are its aliases.
+        || size == Size::Half && rasr(offset & !3)
 }
+
+/// Whether `offset` is MPU_RASR or one of its aliases (DDI 0403E.e
+/// B3.5.10).
+fn rasr(offset: u32) -> bool {
+    (reg::MPU_RBAR..=reg::MPU_RASR_A3).contains(&offset) && (offset - reg::MPU_RBAR) % 8 == 4
+}
+
+/// What MPU_TYPE reads as with the MPU: 8 regions, unified (100166 0001-04
+/// table 5-1).
+const MPU_TYPE: u32 = 0x0000_0800;
+/// The regions of the Cortex-M4's MPU.
+const MPU_REGIONS: u32 = 8;
+/// MPU_CTRL's fields: PRIVDEFENA, HFNMIENA and ENABLE (DDI 0403E.e
+/// B3.5.6).
+const MPU_ENABLE: u32 = 1 << 0;
+const HFNMIENA: u32 = 1 << 1;
+const MPU_CTRL_FIELDS: u32 = 0x7;
+/// MPU_RBAR.VALID (B3.5.8).
+const RBAR_VALID: u32 = 1 << 4;
+/// MPU_RASR's fields: XN, AP, TEX, S, C, B, SRD, SIZE and ENABLE (B3.5.9).
+const RASR_FIELDS: u32 = 0x173F_FF3F;
 
 /// The offset of FPCCR.
 pub const FPCCR: u32 = reg::FPCCR;
@@ -335,6 +366,37 @@ pub const FPDSCR_FIELDS: u32 = 0x07C0_0000;
 /// 7-4).
 const MVFR0: u32 = 0x1011_0021;
 const MVFR1: u32 = 0x1100_0011;
+
+/// MPU_CTRL as written, checked. The reserved bits are "forced by hardware
+/// to 0" (PM0214 rev 10 section 4.2.6).
+fn checked_mpu_ctrl(value: u32, pc: u32) -> Result<u32, ComponentFault> {
+    let value = value & MPU_CTRL_FIELDS;
+    if value & MPU_ENABLE != 0 {
+        return Err(ComponentFault::Unmodelled { what: "the MPU (MPU_CTRL.ENABLE)" });
+    }
+    // "If HFNMIENA is set to 1 when ENABLE is set to 0, behavior is
+    // UNPREDICTABLE" (DDI 0403E.e B3.5.6).
+    if value & HFNMIENA != 0 {
+        return Err(ComponentFault::Unpredictable {
+            pc,
+            what: "MPU_CTRL.HFNMIENA with the MPU disabled",
+        });
+    }
+    Ok(value)
+}
+
+/// A region number for MPU_RNR, checked: "the effect of writing a value of
+/// N or greater to the REGION field is UNPREDICTABLE" (DDI 0403E.e B3.5.7
+/// and B3.5.8).
+fn checked_region(region: u32, pc: u32) -> Result<u32, ComponentFault> {
+    if region >= MPU_REGIONS {
+        return Err(ComponentFault::Unpredictable {
+            pc,
+            what: "an MPU region number past the MPU's 8 regions",
+        });
+    }
+    Ok(region)
+}
 
 /// What a register write asks of the core, besides changing state here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -395,6 +457,14 @@ pub struct Scs {
     fpcar: u32,
     /// FPDSCR: the fields FPSCR takes for a new floating-point context.
     fpdscr: u32,
+    /// MPU_CTRL, MPU_RNR, and MPU_RBAR and MPU_RASR of each region, with
+    /// MPU_RBAR's ADDR field only. All are zero at reset, as 100166 0001-04
+    /// table 5-1 and PM0214 rev 10 section 4.2 give, where DDI 0403E.e table
+    /// B3-11 leaves all but MPU_CTRL unknown.
+    mpu_ctrl: u32,
+    mpu_rnr: u32,
+    rbar: [u32; MPU_REGIONS as usize],
+    rasr: [u32; MPU_REGIONS as usize],
     systick: SysTick,
 }
 
@@ -431,6 +501,10 @@ impl Scs {
             fpccr: ASPEN | LSPEN,
             fpcar: 0,
             fpdscr: 0,
+            mpu_ctrl: 0,
+            mpu_rnr: 0,
+            rbar: [0; MPU_REGIONS as usize],
+            rasr: [0; MPU_REGIONS as usize],
             systick: SysTick::new(config.systick_divider, config.systick_calib),
         }
     }
@@ -727,7 +801,7 @@ impl Scs {
     // ---- registers ----
 
     /// Read `size` at `offset`, of a register that takes it: see
-    /// [`takes_bytes`]. `ipsr` is the core's, for ICSR.
+    /// [`takes`]. `ipsr` is the core's, for ICSR.
     pub fn read(
         &mut self,
         offset: u32,
@@ -740,7 +814,7 @@ impl Scs {
     }
 
     /// Write `size` at `offset`, of a register that takes it: see
-    /// [`takes_bytes`]. A byte or halfword changes only its own fields.
+    /// [`takes`]. A byte or halfword changes only its own fields.
     pub fn write(
         &mut self,
         offset: u32,
@@ -843,6 +917,7 @@ impl Scs {
             reg::FPDSCR if self.config.fpu => self.fpdscr,
             reg::MVFR0 if self.config.fpu => MVFR0,
             reg::MVFR1 if self.config.fpu => MVFR1,
+            reg::MPU_TYPE..=reg::MPU_RASR_A3 => self.read_mpu(offset)?,
             // STIR is write-only (DDI 0403E.e table B3-6).
             reg::STIR => {
                 return Err(ComponentFault::Unmodelled {
@@ -875,6 +950,7 @@ impl Scs {
                 return Err(ComponentFault::Unmodelled { what: "ACTLR's disable bits" });
             }
             reg::ICTR | reg::ACTLR | reg::CPUID => {}
+            reg::MPU_TYPE..=reg::MPU_RASR_A3 => self.write_mpu(offset, value, pc)?,
             reg::NVIC_ISER0..=reg::NVIC_ICPR15 => {
                 let first = offset & !0x7F;
                 let start = self.bank(offset, first).ok_or(UNMODELLED)?;
@@ -1016,6 +1092,92 @@ impl Scs {
         .into_iter()
         .filter(|&(set, _)| set)
         .fold(0, |ccr, (_, bit)| ccr | bit)
+    }
+
+    // ---- the MPU ----
+
+    /// Read an MPU register. Without an MPU, MPU_TYPE reads as zero,
+    /// MPU_CTRL is RAZ/WI and the other registers are reserved (DDI 0403E.e
+    /// B3.5.4).
+    fn read_mpu(&self, offset: u32) -> Result<u32, ComponentFault> {
+        Ok(match offset {
+            reg::MPU_TYPE if self.config.mpu => MPU_TYPE,
+            reg::MPU_TYPE => 0,
+            reg::MPU_CTRL => self.mpu_ctrl,
+            _ if !self.config.mpu => return Err(UNMODELLED),
+            reg::MPU_RNR => self.mpu_rnr,
+            _ => self.read_region(offset)?,
+        })
+    }
+
+    /// Write an MPU register. MPU_TYPE is read-only.
+    fn write_mpu(&mut self, offset: u32, value: u32, pc: u32) -> Result<(), ComponentFault> {
+        match offset {
+            reg::MPU_CTRL if self.config.mpu => self.mpu_ctrl = checked_mpu_ctrl(value, pc)?,
+            reg::MPU_TYPE | reg::MPU_CTRL => {}
+            _ if !self.config.mpu => return Err(UNMODELLED),
+            reg::MPU_RNR => self.mpu_rnr = checked_region(value & 0xFF, pc)?,
+            _ => self.write_region(offset, value, pc)?,
+        }
+        Ok(())
+    }
+
+    /// Read MPU_RBAR or MPU_RASR of the region MPU_RNR selects, or one of
+    /// their aliases (DDI 0403E.e B3.5.10).
+    fn read_region(&self, offset: u32) -> Result<u32, ComponentFault> {
+        let region = self.mpu_rnr as usize;
+        if rasr(offset) {
+            return Ok(self.rasr[region]);
+        }
+        // "Bits N-1:5 Reserved, forced by hardware to 0", N being the
+        // region's size (PM0214 rev 10 section 4.2.8). DDI 0403E.e B3.5.8
+        // instead finds the smallest region the MPU supports by writing ones
+        // to ADDR and reading them back, which needs them kept whatever the
+        // size. No hardware test settles it.
+        let addr = self.rbar[region];
+        let size = self.rasr[region] >> 1 & 0x1F;
+        let below = ((2u64 << size) - 1) as u32 & !0x1F;
+        if size >= 4 && addr & below != 0 {
+            return Err(ComponentFault::Unmodelled {
+                what: "MPU_RBAR with address bits below its region's size",
+            });
+        }
+        // VALID reads as zero, and REGION as MPU_RNR's low bits (B3.5.8).
+        Ok(addr | self.mpu_rnr & 0xF)
+    }
+
+    /// Write MPU_RBAR or MPU_RASR, or one of their aliases.
+    fn write_region(&mut self, offset: u32, value: u32, pc: u32) -> Result<(), ComponentFault> {
+        if !rasr(offset) {
+            if value & RBAR_VALID != 0 {
+                self.mpu_rnr = checked_region(value & 0xF, pc)?;
+            }
+            self.rbar[self.mpu_rnr as usize] = value & !0x1F;
+            return Ok(());
+        }
+        // The reserved bits are "forced by hardware to 0" (PM0214 rev 10
+        // section 4.2.9).
+        let value = value & RASR_FIELDS;
+        let size = value >> 1 & 0x1F;
+        // "SIZE field values less than 4 are reserved" (B3.5.9). It is
+        // still written as zero, as it is at reset, to clear a region, so
+        // only an enabled region with one is refused.
+        if value & 1 != 0 && size < 4 {
+            return Err(ComponentFault::Unpredictable {
+                pc,
+                what: "an enabled MPU region smaller than 32 bytes",
+            });
+        }
+        // "For region sizes of 32, 64, and 128 bytes, the effect of setting
+        // one or more bits of the SRD field to 1 is UNPREDICTABLE" (B3.5.9).
+        if size < 7 && value & 0xFF00 != 0 {
+            return Err(ComponentFault::Unpredictable {
+                pc,
+                what: "MPU_RASR.SRD for a region smaller than 256 bytes",
+            });
+        }
+        self.rasr[self.mpu_rnr as usize] = value;
+        Ok(())
     }
 
     /// Write SHCSR: the enables, and the pending and active states of the

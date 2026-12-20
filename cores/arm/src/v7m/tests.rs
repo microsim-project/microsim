@@ -36,6 +36,7 @@ type M4 = Machine<Cpu>;
 mod dsp;
 mod faults;
 mod fp;
+mod mpu;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute
@@ -902,7 +903,7 @@ fn priority_registers_take_bytes_and_halfwords() {
     assert_eq!(m.cpu.r[3..6], [0xF000, 0xF0F0_0000, 0xF0]);
     let ldrb = code(thumb_asm!(cpu = "cortex-m4", "ldrb r0, [r1]"));
     let fault = fault(&ldrb, |m| m.cpu.r[1] = CPUID);
-    let what = "a byte or halfword access to a System Control Space register that takes words";
+    let what = "an access to a System Control Space register of a size it does not take";
     assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
 }
 
