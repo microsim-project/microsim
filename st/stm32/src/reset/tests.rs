@@ -11,14 +11,14 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::Description;
-use crate::stm32c031::{Config, DATASHEET, Standalone, Stop, device};
+use crate::stm32c031::{Config, Standalone, Stop, device};
 use crate::testing::in_u1;
 
-/// The STM32C031's tRSTTEMPO, typical.
-const TYPICAL: Time = DATASHEET.temporization.typical;
+/// The STM32C031's tRSTTEMPO, typical: DS13867 rev 4 table 26.
+const TYPICAL: Time = Time::from_us(270);
 
-/// The STM32C031's tRSTTEMPO, at most.
-const MAXIMUM: Time = DATASHEET.temporization.maximum;
+/// The STM32C031's tRSTTEMPO, at most: DS13867 rev 4 table 26.
+const MAXIMUM: Time = Time::from_us(500);
 
 /// Enables GPIOA, drives PA5 high and spins.
 const PA5_ON: &[u8] = thumb_asm!(
@@ -271,7 +271,7 @@ fn the_maximum_temporization_is_500_us() {
 #[test]
 fn the_temporization_is_the_chips_datasheets() {
     let mut other = device().clone();
-    other.datasheet.temporization = Temporization { typical: us(123), maximum: us(456) };
+    other.temporization = Temporization { typical: us(123), maximum: us(456) };
     let other: &'static Description = Box::leak(Box::new(other));
     for (start_up, tempo) in [(StartUp::Typical, us(123)), (StartUp::Maximum, us(456))] {
         let mcu = chip(Config::new(other).start_up(start_up));

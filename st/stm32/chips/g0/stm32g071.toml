@@ -1347,3 +1347,11 @@ BORF_LEV = "12:11"
 BORR_LEV = "10:9"
 BOR_EN = 8
 RDP = "7:0"
+
+# DS12232 rev 5 table 23: the POR temporization when VDD crosses VPOR.
+[parameter.tRSTTEMPO]
+type = "time"
+typical = "250 us"
+maximum = "400 us"
+conditions = "VDD rising"
+checked = true

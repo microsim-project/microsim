@@ -7,10 +7,10 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::stm32c031::{DATASHEET, Standalone, device};
+use microsim_stm32::stm32c031::{Standalone, device};
 
-/// The STM32C031's tRSTTEMPO, typical.
-const TYPICAL: Time = DATASHEET.temporization.typical;
+/// The STM32C031's tRSTTEMPO, typical: DS13867 rev 4 table 26.
+const TYPICAL: Time = Time::from_us(270);
 
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/{firmware}", env!("CARGO_MANIFEST_DIR"));

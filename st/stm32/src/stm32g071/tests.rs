@@ -1,7 +1,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Sim;
+use microsim_core::sim::{Sim, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -30,6 +30,14 @@ fn every_part_with_numbered_pins_is_described() {
     for name in parts.map(|part| format!("STM32G071{part}")) {
         assert!(part(&name).is_ok(), "{name}");
     }
+}
+
+/// DS12232 rev 5 table 23: tRSTTEMPO, the "POR temporization when VDD
+/// crosses VPOR", is 250 µs typical and 400 µs at most.
+#[test]
+fn the_temporization_is_250_us_typical_and_400_us_at_most() {
+    let tempo = device().temporization;
+    assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(250), Time::from_us(400)));
 }
 
 #[test]

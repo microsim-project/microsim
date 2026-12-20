@@ -61,11 +61,8 @@ pub fn stm32g071() -> Result<Chip, Error> {
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::sim::Time;
-
     use super::*;
-    use crate::reset::Temporization;
-    use crate::{Config, Datasheet, Description, Family, Standalone, lse};
+    use crate::{Config, Description, Family, Standalone, lse};
 
     /// A chip of the series with what a test needs: an Arm core, the
     /// memories, the option that building a chip reads, the LSE's pins and
@@ -122,17 +119,16 @@ PC15 = { functions = ["OSC32_OUT"], checked = true }
 
 [package]
 PKG4 = { pins = { 1 = "PC14", 2 = "PC15" } }
-"#;
 
-    const DATASHEET: Datasheet = Datasheet {
-        temporization: Temporization { typical: Time::from_us(1), maximum: Time::from_us(2) },
-    };
+[parameter]
+tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+"#;
 
     fn sample() -> &'static Description {
         let global = "interrupts = [\"global\"]";
         let kinds = [("port", ""), ("first", global), ("second", global)];
         let chip = microsim_chipdesc::load(FAMILY, &kinds, CHIP).unwrap();
-        let description = Description::new(Family::G0, &chip, "SAMPLE0B", DATASHEET).unwrap();
+        let description = Description::new(Family::G0, &chip, "SAMPLE0B").unwrap();
         Box::leak(Box::new(description))
     }
 

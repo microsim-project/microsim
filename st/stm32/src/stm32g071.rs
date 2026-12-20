@@ -5,10 +5,7 @@
 
 use std::sync::OnceLock;
 
-use microsim_core::sim::Time;
-
-use crate::reset::Temporization;
-use crate::{Datasheet, Description, Error, Family};
+use crate::{Description, Error, Family};
 
 pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 
@@ -16,16 +13,9 @@ pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 /// LQFP64, as on the NUCLEO-G071RB.
 pub const PART: &str = "STM32G071RBT";
 
-/// What the STM32G071's datasheet, DS12232 rev 5, gives that its
-/// description files do not.
-pub const DATASHEET: Datasheet = Datasheet {
-    // Table 23: tRSTTEMPO 250 µs typical, 400 µs at most.
-    temporization: Temporization { typical: Time::from_us(250), maximum: Time::from_us(400) },
-};
-
 /// A part of the STM32G071, such as `"STM32G071KBU"`.
 pub fn part(name: &str) -> Result<Description, Error> {
-    Description::new(Family::G0, &crate::g0::stm32g071()?, name, DATASHEET)
+    Description::new(Family::G0, &crate::g0::stm32g071()?, name)
 }
 
 /// The STM32G071 as [`PART`].

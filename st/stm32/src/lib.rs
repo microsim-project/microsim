@@ -7,8 +7,7 @@
 //! touching it stops the run with a fault naming the register.
 //!
 //! A description is built from a chip's description files, in the format of
-//! [`microsim_chipdesc`], and what its datasheet gives that they do not, a
-//! [`Datasheet`]. [`c0`] has the STM32C0 series' files and [`g0`] the
+//! [`microsim_chipdesc`]. [`c0`] has the STM32C0 series' files and [`g0`] the
 //! STM32G0 series'.
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
@@ -217,7 +216,8 @@ pub struct Description {
     pub hse_pins: Option<[String; 2]>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
-    pub datasheet: Datasheet,
+    /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
+    pub temporization: reset::Temporization,
 }
 
 impl Description {
@@ -227,13 +227,6 @@ impl Description {
         let others = group.into_iter().flatten().map(String::as_str);
         std::iter::once(pad).chain(others.filter(move |&other| other != pad))
     }
-}
-
-/// What a chip's datasheet gives that its description files do not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Datasheet {
-    /// tRSTTEMPO: see [`reset`].
-    pub temporization: reset::Temporization,
 }
 
 /// An RCC clock enable bit.
@@ -383,15 +376,25 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
     Err(Error { message: message.into() })
 }
 
+/// tRSTTEMPO as `chip`'s description gives it: its checked parameter of that
+/// name, a time with a typical and a maximum value.
+fn temporization(chip: &Chip) -> Result<reset::Temporization, Error> {
+    let limits = chip
+        .parameter("tRSTTEMPO")
+        .filter(|parameter| parameter.checked)
+        .and_then(microsim_chipdesc::Parameter::time);
+    match limits.map(|limits| (limits.typical, limits.maximum)) {
+        Some((Some(typical), Some(maximum))) => Ok(reset::Temporization { typical, maximum }),
+        _ => error(format!(
+            "{} needs a checked parameter tRSTTEMPO, a time with a typical and a maximum",
+            chip.name
+        )),
+    }
+}
+
 impl Description {
-    /// The description of `part`, one of `chip`'s, in `family`, with what
-    /// the chip's datasheet gives.
-    pub fn new(
-        family: Family,
-        chip: &Chip,
-        part: &str,
-        datasheet: Datasheet,
-    ) -> Result<Description, Error> {
+    /// The description of `part`, one of `chip`'s, in `family`.
+    pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
         let Core::Arm(core) = &chip.core else {
             return error(format!("{} does not have an Arm core", chip.name));
         };
@@ -464,7 +467,7 @@ impl Description {
             lse_pins: crystal_pins(family.lse_signals(), chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals(), chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
-            datasheet,
+            temporization: temporization(chip)?,
             pins,
             bonds,
             peripherals,
@@ -1217,7 +1220,7 @@ fn describe(
     }
     let shared = cx.shared;
     builder.shared(shared);
-    let temporization = reset::temporization(start_up, chip.datasheet.temporization);
+    let temporization = reset::temporization(start_up, chip.temporization);
     reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }
@@ -1312,7 +1315,7 @@ impl Peripheral for Unmodelled {
 #[cfg(test)]
 mod tests {
     use microsim_asm::thumb_asm;
-    use microsim_core::sim::Sim;
+    use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault};
     use microsim_loader::{EM_ARM, parse_elf};
 
@@ -1430,13 +1433,16 @@ PA2 = { af = { 1 = "USART1.TX", 2 = "USART1.CK", 7 = "EVENTOUT" } }
 
 [package]
 TSSOP20 = { pins = {} }
+
+[parameter]
+tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
 "#;
 
     /// The sample chip, with `edit` applied to its files.
     fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
         let kinds = [("clocks", &edit(RCC)[..]), ("port", &edit(GPIO)), ("usart", &edit(&usart()))];
         let chip = microsim_chipdesc::load(FAMILY, &kinds, &edit(CHIP))?;
-        Description::new(Family::C0, &chip, "SAMPLE32F6", stm32c031::DATASHEET)
+        Description::new(Family::C0, &chip, "SAMPLE32F6")
     }
 
     fn unchanged(text: &str) -> String {
@@ -1457,6 +1463,29 @@ TSSOP20 = { pins = {} }
             (usart.base, usart.size, &usart.interrupts[..]),
             (0x4001_3800, 0x400, &[27][..])
         );
+    }
+
+    #[test]
+    fn the_temporization_is_the_chips_checked_parameter_trsttempo() {
+        let chip = sample(unchanged).unwrap();
+        let tempo = chip.temporization;
+        assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(1), Time::from_us(2)));
+        let needs = "SAMPLE32 needs a checked parameter tRSTTEMPO, a time with a typical and a \
+                     maximum";
+        let unchecked =
+            |text: &str| text.replace("maximum = \"2 us\", checked = true", "maximum = \"2 us\"");
+        assert_eq!(sample(unchecked).unwrap_err().message, needs);
+        let no_maximum = |text: &str| text.replace(", maximum = \"2 us\"", "");
+        assert_eq!(sample(no_maximum).unwrap_err().message, needs);
+        let voltage = |text: &str| {
+            text.replace(
+                "type = \"time\", typical = \"1 us\", maximum = \"2 us\"",
+                "type = \"voltage\", typical = \"1 V\", maximum = \"2 V\"",
+            )
+        };
+        assert_eq!(sample(voltage).unwrap_err().message, needs);
+        let none = |text: &str| text.replace("[parameter]\ntRSTTEMPO", "[parameter]\ntRSTTEMP");
+        assert_eq!(sample(none).unwrap_err().message, needs);
     }
 
     #[test]
@@ -1697,7 +1726,7 @@ TSSOP20 = { pins = {} }
                 text.replacen(r#"2 = "PC14""#, r#"2 = ["PC14", "PB10"]"#, 1)
             };
             let chip = c0::stm32c031_edited(edit).unwrap();
-            Description::new(Family::C0, &chip, "STM32C031F6P", stm32c031::DATASHEET).unwrap()
+            Description::new(Family::C0, &chip, "STM32C031F6P").unwrap()
         })
     }
 
@@ -1747,7 +1776,7 @@ TSSOP20 = { pins = {} }
         let mut sim = Sim::new();
         let rails = sim.add_rails("VCC", "GND");
         let wire = sim.add_net("WIRE");
-        let lse = lse::Lse { start_up: sim::Time::from_ms(1) };
+        let lse = lse::Lse { start_up: Time::from_ms(1) };
         let chip = Mcu::builder("U1", skip(bonded()).lse(lse)).connect("PB10", wire);
         let Err(BuildError::Config { why, .. }) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");

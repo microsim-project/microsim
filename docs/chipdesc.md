@@ -46,9 +46,10 @@ STM32, `Description::new` picks a part, and for each peripheral asks
 implements, with their offsets and reset values. If the description disagrees
 with any of them, building fails, so a chip that is built runs as described.
 The same step works out the clock gates, the pins of the part's package and
-the routes from pads to the signals that the models use. What the chip's
-datasheet gives that the files do not, such as the reset temporization, comes
-with it from the chip's module, as a `Datasheet`.
+the routes from pads to the signals that the models use. What differs from
+one chip to the next within the datasheet's limits, such as the reset
+temporization tRSTTEMPO, is a parameter of the description: a time, a
+frequency or a voltage with the datasheet's minimum, typical and maximum.
 
 A register that the description has and no model implements is still there.
 Touching it faults, naming the peripheral and the register.

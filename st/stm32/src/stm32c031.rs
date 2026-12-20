@@ -2,10 +2,7 @@
 
 use std::sync::OnceLock;
 
-use microsim_core::sim::Time;
-
-use crate::reset::Temporization;
-use crate::{Datasheet, Description, Error, Family};
+use crate::{Description, Error, Family};
 
 pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 
@@ -13,16 +10,9 @@ pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 /// 12 KiB of RAM in an LQFP48, whose pins carry every pad.
 pub const PART: &str = "STM32C031C6T";
 
-/// What the STM32C031's datasheet, DS13867 rev 4, gives that its
-/// description files do not.
-pub const DATASHEET: Datasheet = Datasheet {
-    // Table 26: tRSTTEMPO 270 µs typical, 500 µs at most.
-    temporization: Temporization { typical: Time::from_us(270), maximum: Time::from_us(500) },
-};
-
 /// A part of the STM32C031, such as `"STM32C031F6P"`.
 pub fn part(name: &str) -> Result<Description, Error> {
-    Description::new(Family::C0, &crate::c0::stm32c031()?, name, DATASHEET)
+    Description::new(Family::C0, &crate::c0::stm32c031()?, name)
 }
 
 /// The STM32C031 as [`PART`].
@@ -76,6 +66,14 @@ mod tests {
         }
         let [optr] = &device().options[..] else { panic!("one word of options") };
         assert_eq!(optr.shipped & !(1 << 20), 0x3FEF_FEAA);
+    }
+
+    /// DS13867 rev 4 table 26: tRSTTEMPO, the "POR temporization when VDD
+    /// crosses VPOR", is 270 µs typical and 500 µs at most.
+    #[test]
+    fn the_temporization_is_270_us_typical_and_500_us_at_most() {
+        let tempo = device().temporization;
+        assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(270), Time::from_us(500)));
     }
 
     #[test]

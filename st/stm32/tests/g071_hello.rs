@@ -5,10 +5,10 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::stm32g071::{DATASHEET, Standalone, device};
+use microsim_stm32::stm32g071::{Standalone, device};
 
-/// The STM32G071's tRSTTEMPO, typical.
-const TYPICAL: Time = DATASHEET.temporization.typical;
+/// The STM32G071's tRSTTEMPO, typical: DS12232 rev 5 table 23.
+const TYPICAL: Time = Time::from_us(250);
 
 /// The firmware prints its line at 115 200 Bd on PA2, the Nucleo-64's
 /// virtual COM port, then toggles PA5, the Nucleo-64's LED, every 100 ms.

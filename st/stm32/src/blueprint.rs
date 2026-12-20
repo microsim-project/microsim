@@ -13,7 +13,7 @@ use microsim_loader::{EM_ARM, Segment};
 
 use crate::hse::Hse;
 use crate::lse::Lse;
-use crate::{Config, Datasheet, Description, Error, Family, stm32c031, stm32g071};
+use crate::{Config, Description, Error, Family};
 
 /// The part `part` of `chip`, such as `"STM32C031F4P"`, as it is shipped.
 /// `chip` is one of [`CHIPS`](crate::CHIPS).
@@ -21,12 +21,11 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
     Ok(Box::new(Stm32(Config::new(description(chip, part)?))))
 }
 
-/// What a chip's description files do not give: its family and what its
-/// datasheet says.
-fn beside(chip: &Chip) -> Result<(Family, Datasheet), Error> {
+/// What a chip's description files do not give: its family.
+fn family(chip: &Chip) -> Result<Family, Error> {
     match &chip.name[..] {
-        "STM32C031" => Ok((Family::C0, stm32c031::DATASHEET)),
-        "STM32G071" => Ok((Family::G0, stm32g071::DATASHEET)),
+        "STM32C031" => Ok(Family::C0),
+        "STM32G071" => Ok(Family::G0),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }
 }
@@ -41,8 +40,7 @@ fn description(chip: &Chip, part: &str) -> Result<&'static Description, Error> {
     if let Some(&description) = parts.get(&key) {
         return Ok(description);
     }
-    let (family, datasheet) = beside(chip)?;
-    let description = Description::new(family, chip, part, datasheet)?;
+    let description = Description::new(family(chip)?, chip, part)?;
     let description: &'static Description = Box::leak(Box::new(description));
     parts.insert(key, description);
     Ok(description)
