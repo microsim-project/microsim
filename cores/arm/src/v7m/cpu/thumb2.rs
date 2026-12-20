@@ -5,8 +5,9 @@
 //! Each takes one cycle, multiplications included, a division up to 12,
 //! and a taken branch 1+P (100166 0001-04 table 3-1).
 
-use super::{Cpu, Cycles, Exec, PC, REFILL, SP};
+use super::{Cpu, Cycles, Exec, PC, REFILL, SP, Trap};
 use crate::alu::{add_with_carry, condition, flag, sign_extend};
+use crate::v7m::scs::Fault;
 
 /// The cycles of SDIV and UDIV: "2 to 12", and the division "terminate[s]
 /// when the divide calculation completes, with the number of cycles required
@@ -497,8 +498,8 @@ impl Cpu {
         );
         match (op1 >> 4 & 7, op2 >> 4 & 0xF) {
             // SDIV and UDIV, with Rd where RdHi is, and (1) bits where RdLo
-            // is. Division by zero gives 0, as CCR.DIV_0_TRP stays clear
-            // (A7.7.111).
+            // is. Division by zero gives 0, or with CCR.DIV_0_TRP set raises
+            // a DIVBYZERO UsageFault (A7.7.111 and B3.2.8).
             (op @ (1 | 3), 0xF) => {
                 if lo != 0xF {
                     return Err(self.unpredictable("SDIV or UDIV with a (1) bit clear"));
@@ -507,6 +508,12 @@ impl Cpu {
                     return Err(self.unpredictable("a divide with SP or PC"));
                 }
                 let (x, y) = (self.r[n], self.r[m]);
+                if y == 0 && self.scs.div_0_trp {
+                    return Err(Trap::Raise(
+                        Fault::DivideByZero,
+                        "a divide by zero with CCR.DIV_0_TRP set",
+                    ));
+                }
                 self.r[hi] = match (y, op) {
                     (0, _) => 0,
                     (_, 1) => (x as i32).wrapping_div(y as i32) as u32,

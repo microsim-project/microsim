@@ -6,6 +6,7 @@
 //! plus P where it loads the PC.
 
 use super::{Access, Cpu, Exec, LOAD_REFILL, PC, SP, Split, Then, Trap};
+use crate::v7m::scs::Fault;
 use crate::{Bus, Cycles, Size};
 
 /// The cycles of a store with an immediate offset. Table 3-1 gives 2, but
@@ -201,10 +202,10 @@ impl Cpu {
             return Err(self.unpredictable("STREX with its status in SP, PC, Rn or Rt"));
         }
         let addr = self.reg(n).wrapping_add(offset);
-        // Exclusives must be aligned, or raise an UNALIGNED UsageFault, which
-        // escalates (A3.2.1).
+        // Exclusives must be aligned, or raise an UNALIGNED UsageFault
+        // (A3.2.1).
         if !addr.is_multiple_of(size.bytes()) {
-            return Err(Trap::HardFault("an unaligned exclusive load or store"));
+            return Err(Trap::Raise(Fault::Unaligned, "an unaligned exclusive load or store"));
         }
         // "The Cortex-M4 processor does not support exclusive accesses to
         // bit-band regions" (100166 0001-04 section 3.6).

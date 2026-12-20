@@ -9,9 +9,8 @@
 //! What the architecture calls UNPREDICTABLE is a fault here, not a guess.
 //! So is every instruction and feature not modelled yet: it faults, naming
 //! what it is, rather than running as if it were something else. A fault
-//! that the architecture raises as a UsageFault, BusFault or MemManage
-//! fault escalates to a HardFault, as it does while those are disabled,
-//! which they are at reset and stay until configurable faults are modelled.
+//! that the architecture raises is raised as a UsageFault, BusFault or
+//! MemManage fault, or escalates to a HardFault (DDI 0403E.e B1.5.4).
 //
 // TODO: measure on hardware: P, the cycles of a pipeline refill. Table 3-1
 // gives 1 to 3, "depending on the alignment and width of the target
@@ -32,7 +31,7 @@ use std::convert::Infallible;
 mod load_store;
 mod thumb2;
 
-use super::scs::{self, Masks, Scs, exception};
+use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::{Answer, Bus, ComponentFault, Cycles, Size};
@@ -68,8 +67,9 @@ pub struct Config {
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
-    /// HardFault handler. For machines without a vector table, and for
-    /// finding the cause of a HardFault.
+    /// HardFault handler, including for a fault that escalates to it. For
+    /// machines without a vector table, and for finding the cause of a
+    /// HardFault.
     pub stop_on_hard_fault: bool,
 }
 
@@ -130,9 +130,8 @@ const PPB_LAST: u32 = 0xE00F_FFFF;
 enum Trap {
     /// Stop the run.
     Fault(ComponentFault),
-    /// The architecture raises a HardFault, or a fault that escalates to
-    /// one.
-    HardFault(&'static str),
+    /// The architecture raises a fault, for the reason given.
+    Raise(Fault, &'static str),
     /// SVC: a supervisor call.
     Svc,
 }
@@ -175,7 +174,7 @@ pub struct Cpu {
     /// The number of the exception being handled; 0 in Thread mode.
     pub ipsr: u32,
     /// EPSR.T: clear after a branch to an address without bit 0, which
-    /// makes the next instruction raise a HardFault.
+    /// makes the next instruction raise an INVSTATE UsageFault.
     thumb: bool,
     /// ITSTATE: the condition and the length of the IT block being run, 0
     /// outside one (DDI 0403E.e A7.3.3).
@@ -254,6 +253,24 @@ fn wide(op: u16) -> bool {
 /// regions. The MPU, which can change that, is not modelled.
 fn device(addr: u32) -> bool {
     matches!(addr >> 29, 2 | 5 | 6 | 7)
+}
+
+/// Whether `addr` is Execute Never in the default memory map (DDI 0403E.e
+/// table B3-1): the same regions as [`device`]. A fetch from one is a
+/// MemManage fault (B3.1).
+fn execute_never(addr: u32) -> bool {
+    device(addr)
+}
+
+/// A halfword of an instruction may be fetched from `addr` unless that is
+/// Execute Never, which raises an IACCVIOL MemManage fault (DDI 0403E.e
+/// B1.5.14). The fault comes only once the instruction would run, so only
+/// for the halfwords it has.
+fn check_fetch(addr: u32) -> Result<(), Trap> {
+    if execute_never(addr) {
+        return Err(Trap::Raise(Fault::ExecuteNever, "a fetch from an Execute Never region"));
+    }
+    Ok(())
 }
 
 /// The memory access of an instruction, or what is left of it.
@@ -422,6 +439,18 @@ enum Return {
     Chain(u32),
     /// Unstack the registers from `frame`.
     Unstack { frame: u32, to_handler: bool, use_psp: bool },
+    /// The return fails an integrity check: raise an INVPC UsageFault,
+    /// with the frame left on the stack.
+    Invalid(&'static str),
+}
+
+/// How an exception return ends once the frame is unstacked.
+enum Unstacked {
+    /// Carry on, after these cycles.
+    Done(Cycles),
+    /// The unstacked IPSR does not match the mode returned to: stack the
+    /// registers again on the stack named, and raise an INVPC UsageFault.
+    Inconsistent { use_psp: bool, why: &'static str },
 }
 
 /// The slow part of a step: what [`Cpu::begin`] could not finish.
@@ -462,9 +491,13 @@ impl<Io> Cx<Cpu, Io> {
     /// whoever runs the core, and run it.
     async fn fetched(&self) -> Exec {
         let at = self.with(|cpu, _| cpu.at);
+        check_fetch(at)?;
         let op = self.fetch(at).await?;
         let op2 = match wide(op) {
-            true => Some(self.fetch(at.wrapping_add(2)).await?),
+            true => {
+                check_fetch(at.wrapping_add(2))?;
+                Some(self.fetch(at.wrapping_add(2)).await?)
+            }
             false => None,
         };
         self.with(|cpu, bus| cpu.execute(bus, op, op2))
@@ -486,7 +519,7 @@ impl<Io> Cx<Cpu, Io> {
     }
 
     /// What an instruction's result comes to: an exception return, a
-    /// HardFault, an SVC, or just its cycles.
+    /// fault, an SVC, or just its cycles.
     async fn outcome(&self, result: Exec) -> Finished {
         match result {
             Ok(cycles) => match self.with(|cpu, _| cpu.exc_return.take()) {
@@ -494,7 +527,7 @@ impl<Io> Cx<Cpu, Io> {
                 None => Ok(cycles),
             },
             Err(Trap::Fault(fault)) => Err(fault),
-            Err(Trap::HardFault(why)) => self.hard_fault(why).await,
+            Err(Trap::Raise(fault, why)) => self.raise(Some(fault), why).await,
             Err(Trap::Svc) => {
                 // SVC must preempt at once; if it cannot, it escalates
                 // (DDI 0403E.e B1.5.4).
@@ -503,7 +536,7 @@ impl<Io> Cx<Cpu, Io> {
                     self.take_exception(exception::SVCALL, pc).await?;
                     Ok(ENTRY_CYCLES)
                 } else {
-                    self.hard_fault("SVC where its priority cannot preempt").await
+                    self.raise(None, "SVC where its priority cannot preempt").await
                 }
             }
         }
@@ -512,12 +545,21 @@ impl<Io> Cx<Cpu, Io> {
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on.
     async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
-        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address));
+        let use_psp = self.with(|cpu, _| cpu.uses_psp());
+        self.push_stack(return_address, use_psp).await?;
+        self.enter_handler(number).await
+    }
+
+    /// Stack the registers on the process stack if `use_psp`, else on the
+    /// main stack. `return_address` is where the interrupted code carries
+    /// on.
+    async fn push_stack(&self, return_address: u32, use_psp: bool) -> Result<(), ComponentFault> {
+        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address, use_psp));
         for (i, word) in words.into_iter().enumerate() {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
-        self.with(|cpu, _| cpu.stacked(frame));
-        self.enter_handler(number).await
+        self.with(|cpu, _| cpu.stacked(frame, use_psp));
+        Ok(())
     }
 
     /// Switch to Handler mode and branch to the vector. The registers are
@@ -542,15 +584,47 @@ impl<Io> Cx<Cpu, Io> {
                 for (i, word) in words.iter_mut().enumerate() {
                     *word = self.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
                 }
-                self.with(|cpu, _| cpu.unstacked(words, frame, to_handler, use_psp))
+                match self.with(|cpu, _| cpu.unstacked(words, frame, to_handler, use_psp))? {
+                    Unstacked::Done(cycles) => Ok(cycles),
+                    Unstacked::Inconsistent { use_psp, why } => {
+                        // PushStack "to negate PopStack()" (DDI 0403E.e
+                        // B1.5.8, ExceptionReturn()).
+                        let pc = self.with(|cpu, _| cpu.pc);
+                        self.push_stack(pc, use_psp).await?;
+                        self.invalid_return(exc_return, why).await?;
+                        Ok(RETURN_CYCLES + ENTRY_CYCLES)
+                    }
+                }
+            }
+            Return::Invalid(why) => {
+                self.invalid_return(exc_return, why).await?;
+                Ok(TAIL_CHAIN_CYCLES)
             }
         }
     }
 
-    /// Raise a HardFault for the instruction at `self.at`, or stop.
-    async fn hard_fault(&self, why: &'static str) -> Finished {
-        let at = self.with(|cpu, _| cpu.can_take_hard_fault(why).map(|()| cpu.at))?;
-        self.take_exception(exception::HARD_FAULT, at).await?;
+    /// An exception return that fails an integrity check raises an INVPC
+    /// UsageFault, with LR set to the EXC_RETURN value and the frame on the
+    /// stack (DDI 0403E.e B1.5.8, ExceptionReturn()).
+    async fn invalid_return(
+        &self,
+        exc_return: u32,
+        why: &'static str,
+    ) -> Result<(), ComponentFault> {
+        let number = self.with(|cpu, _| {
+            let number = cpu.fault_handler(Some(Fault::InvalidPc), why)?;
+            cpu.lr = exc_return;
+            Ok::<_, ComponentFault>(number)
+        })?;
+        self.enter_handler(number).await
+    }
+
+    /// Raise `fault` for the instruction at `self.at`, or with `None`
+    /// escalate an SVC. Stops the run where the HardFault cannot be taken.
+    async fn raise(&self, fault: Option<Fault>, why: &'static str) -> Finished {
+        let (number, at) =
+            self.with(|cpu, _| cpu.fault_handler(fault, why).map(|n| (n, cpu.at)))?;
+        self.take_exception(number, at).await?;
         Ok(ENTRY_CYCLES)
     }
 }
@@ -603,7 +677,7 @@ impl Cpu {
         };
         self.msp = read(bus, 0)? & !3;
         let entry = read(bus, 4)?;
-        // Without bit 0, the first instruction raises a HardFault.
+        // Without bit 0, the first instruction raises an INVSTATE UsageFault.
         self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
         Ok(())
@@ -726,7 +800,7 @@ impl Cpu {
 
     /// BX, BLX and POP into PC. In Handler mode, an address starting with
     /// 0xF returns from the exception. Bit 0 becomes the T bit: without it
-    /// the next instruction raises a HardFault.
+    /// the next instruction raises an INVSTATE UsageFault.
     fn bx_write_pc(&mut self, addr: u32) {
         if self.ipsr != 0 && addr >> 28 == 0xF {
             self.exc_return = Some(addr);
@@ -740,7 +814,7 @@ impl Cpu {
 
     /// The rules for an unaligned single load or store, of LDR, LDRH, STR,
     /// STRH, their T forms and TBH. It traps with CCR.UNALIGN_TRP set, as
-    /// an UNALIGNED UsageFault that escalates (DDI 0403E.e A3.2.1). To
+    /// an UNALIGNED UsageFault (DDI 0403E.e A3.2.1). To
     /// Device or Strongly-ordered memory, or across a boundary between
     /// regions, it is UNPREDICTABLE (A3.5.7 and 100166 0001-04 section
     /// 3.4.3).
@@ -749,7 +823,10 @@ impl Cpu {
             return Ok(());
         }
         if self.scs.unalign_trp {
-            return Err(Trap::HardFault("an unaligned access with CCR.UNALIGN_TRP set"));
+            return Err(Trap::Raise(
+                Fault::Unaligned,
+                "an unaligned access with CCR.UNALIGN_TRP set",
+            ));
         }
         let last = addr.wrapping_add(size.bytes() - 1);
         if device(addr) || device(last) {
@@ -768,11 +845,6 @@ impl Cpu {
     /// into the System Control Space.
     /// `user` for an access made as unprivileged code makes it.
     fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<u32, Trap> {
-        // An unprivileged access is a BusFault (DDI 0403E.e B3.1.1), which
-        // escalates while BusFaults are disabled.
-        if user || !self.privileged() {
-            return Err(Trap::HardFault("an unprivileged access to the System Control Space"));
-        }
         if !(scs::BASE..=scs::LAST).contains(&addr) {
             return Err(ComponentFault::Unmodelled {
                 what: "the private peripheral bus outside the System Control Space",
@@ -780,6 +852,14 @@ impl Cpu {
             .into());
         }
         let offset = addr - scs::BASE;
+        // "Unprivileged access to the PPB causes BusFault errors unless
+        // otherwise stated" (DDI 0403E.e B3.1.1).
+        if (user || !self.privileged()) && !self.scs.unprivileged_may_access(offset) {
+            return Err(Trap::Raise(
+                Fault::PreciseBusError(addr),
+                "an unprivileged access to the System Control Space",
+            ));
+        }
         if size != Size::Word && !scs::takes_bytes(offset) {
             return Err(self.unpredictable(
                 "a byte or halfword access to a System Control Space register that takes words",
@@ -838,11 +918,12 @@ impl Cpu {
     /// Where exception entry stacks the registers, and the words it
     /// stacks. `return_address` is where the interrupted code carries on.
     /// DDI 0403E.e B1.5.6, "Exception entry behavior".
-    fn exception_frame(&self, return_address: u32) -> (u32, [u32; 8]) {
+    /// `use_psp` names the stack.
+    fn exception_frame(&self, return_address: u32, use_psp: bool) -> (u32, [u32; 8]) {
         // CCR.STKALIGN is set at reset and stays set, so the frame is 8-byte
         // aligned; bit 9 of the stacked xPSR says whether a padding word was
         // added (B1.5.7).
-        let sp = self.sp();
+        let sp = if use_psp { self.psp } else { self.msp };
         let padded = sp & 4 != 0;
         let frame = sp.wrapping_sub(0x20) & !7;
         let xpsr = self.xpsr() | u32::from(padded) << 9;
@@ -851,15 +932,21 @@ impl Cpu {
         (frame, words)
     }
 
-    /// The registers are stacked at `frame`: point SP at them, and set LR
-    /// to the EXC_RETURN value that returns to the interrupted code, for
-    /// a frame without floating-point state (B1.5.8 table B1-9).
-    fn stacked(&mut self, frame: u32) {
-        self.set_sp(frame);
-        self.lr = match (self.ipsr != 0, self.spsel) {
-            (true, _) => 0xFFFF_FFF1,
+    /// The registers are stacked at `frame`, on the process stack if
+    /// `use_psp`: point that stack at them, and set LR to the EXC_RETURN
+    /// value that returns to the interrupted code, for a frame without
+    /// floating-point state (B1.5.8 table B1-9).
+    fn stacked(&mut self, frame: u32, use_psp: bool) {
+        // Bits [1:0] of SP are RAZ/WI (B1.4.1).
+        if use_psp {
+            self.psp = frame & !3;
+        } else {
+            self.msp = frame & !3;
+        }
+        self.lr = match (use_psp, self.ipsr != 0) {
+            (true, _) => 0xFFFF_FFFD,
+            (false, true) => 0xFFFF_FFF1,
             (false, false) => 0xFFFF_FFF9,
-            (false, true) => 0xFFFF_FFFD,
         };
     }
 
@@ -886,32 +973,51 @@ impl Cpu {
     }
 
     /// The first part of an exception return: check EXC_RETURN, and leave
-    /// the handler. Then the next handler runs at once, or the frame is
-    /// unstacked. DDI 0403E.e B1.5.8, "Exception return behavior".
+    /// the handler. Then the next handler runs at once, the frame is
+    /// unstacked, or the return raises an INVPC UsageFault. DDI 0403E.e
+    /// B1.5.8, "Exception return behavior" and ExceptionReturn().
     fn leave_handler(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
-        let (to_handler, use_psp) = match exc_return {
-            0xFFFF_FFF1 => (true, false),
-            0xFFFF_FFF9 => (false, false),
-            0xFFFF_FFFD => (false, true),
-            _ => return Err(self.invalid_return("an exception return with an invalid EXC_RETURN")),
-        };
+        // With the FP extension, bits [27:5] must be ones (ExceptionReturn()).
+        if exc_return & 0x0FFF_FFE0 != 0x0FFF_FFE0 {
+            return Err(self.unpredictable_fault("an EXC_RETURN with a bit of [27:5] clear"));
+        }
+        if exc_return & 0x10 == 0 {
+            return Err(ComponentFault::Unsupported {
+                pc: self.at,
+                what: "an exception return to a frame with floating-point state",
+            });
+        }
         let returning = self.ipsr;
-        let last = self.scs.active_count() == 1;
-        // Exception return clears the local monitor, and FAULTMASK unless
-        // it returns from NMI (DDI 0403E.e B1.5.8).
+        let inactive = !self.scs.is_active(returning);
+        let nested = self.scs.active_count();
+        // Exception return clears the local monitor, and DeActivate() clears
+        // FAULTMASK unless it returns from NMI.
         self.exclusive = None;
+        self.scs.deactivate(returning);
         if returning != exception::NMI {
             self.faultmask = false;
         }
-        if to_handler == last {
-            return Err(self.invalid_return(
-                "an exception return whose EXC_RETURN does not match the active exceptions",
-            ));
-        }
+        // CCR.NONBASETHRDENA stays clear: Thread mode may not be returned
+        // to with other exceptions active.
+        let target = match exc_return & 0xF {
+            0b0001 => Ok((true, false)),
+            0b1001 if nested == 1 => Ok((false, false)),
+            0b1101 if nested == 1 => Ok((false, true)),
+            0b1001 | 0b1101 => {
+                Err("an exception return to Thread mode with other exceptions active")
+            }
+            _ => Err("an exception return with a reserved EXC_RETURN"),
+        };
+        let (to_handler, use_psp) = match (inactive, target) {
+            (true, _) => {
+                return Ok(Return::Invalid("an exception return from an inactive handler"));
+            }
+            (false, Err(why)) => return Ok(Return::Invalid(why)),
+            (false, Ok(target)) => target,
+        };
 
         // A line still high makes its interrupt pending again as the
         // handler returns.
-        self.scs.deactivate(returning);
         self.event |= self.scs.latch().event;
 
         // Tail-chaining: the frame stays on the stack for the next handler.
@@ -931,17 +1037,13 @@ impl Cpu {
         frame: u32,
         to_handler: bool,
         use_psp: bool,
-    ) -> Finished {
+    ) -> Result<Unstacked, ComponentFault> {
         let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
+        // PopStack(): "UNPREDICTABLE if the new PC not halfword aligned".
         if pc & 1 != 0 {
-            return Err(self.invalid_return("an exception return to an odd address"));
+            return Err(self.unpredictable_fault("an exception return to an odd address"));
         }
         let ipsr = xpsr & 0x1FF;
-        if to_handler != (ipsr != 0) {
-            return Err(self.invalid_return(
-                "an exception return whose stacked IPSR does not match EXC_RETURN",
-            ));
-        }
         let itstate = (xpsr >> 25 & 3 | (xpsr >> 10 & 0x3F) << 2) as u8;
         // ICI bits, as an interrupted LDM or STM leaves them, read as IT bits
         // with IT[3:0] clear and IT[7:4] not (B1.4.2 table B1-2). The model
@@ -974,11 +1076,17 @@ impl Cpu {
             self.msp = top;
         }
         self.spsel = use_psp;
+        if to_handler != (ipsr != 0) {
+            return Ok(Unstacked::Inconsistent {
+                use_psp,
+                why: "an exception return whose stacked IPSR does not match EXC_RETURN",
+            });
+        }
         self.event = true;
         if !to_handler && self.scs.sleep_on_exit {
             self.go_to_sleep(Sleep::Interrupt)?;
         }
-        Ok(RETURN_CYCLES)
+        Ok(Unstacked::Done(RETURN_CYCLES))
     }
 
     /// Sleep, unless SCR.SLEEPDEEP selects deep sleep, which is not
@@ -991,11 +1099,29 @@ impl Cpu {
         Ok(())
     }
 
-    /// An exception return that fails the integrity checks. ARMv7-M raises
-    /// an INVPC UsageFault for it (DDI 0403E.e B1.5.8), which is not
-    /// modelled yet.
-    fn invalid_return(&self, what: &'static str) -> ComponentFault {
-        ComponentFault::Unsupported { pc: self.at, what }
+    /// The fault for UNPREDICTABLE behaviour of the instruction at
+    /// `self.at`, outside an instruction's own checks.
+    fn unpredictable_fault(&self, what: &'static str) -> ComponentFault {
+        ComponentFault::Unpredictable { pc: self.at, what }
+    }
+
+    /// The exception that handles `fault`, or with `None` an SVC that
+    /// cannot preempt, which escalates. Stops the run where that is a
+    /// HardFault that cannot be taken.
+    fn fault_handler(
+        &mut self,
+        fault: Option<Fault>,
+        why: &'static str,
+    ) -> Result<u32, ComponentFault> {
+        let masks = self.masks();
+        let number = match fault {
+            Some(fault) => self.scs.raise(fault, masks),
+            None => self.scs.escalate(),
+        };
+        if number == exception::HARD_FAULT {
+            self.can_take_hard_fault(why)?;
+        }
+        Ok(number)
     }
 
     /// Whether a HardFault for the instruction at `self.at` can be taken.
@@ -1004,8 +1130,8 @@ impl Cpu {
         if self.config.stop_on_hard_fault {
             return Err(ComponentFault::HardFault { pc: self.at, why });
         }
-        // In the HardFault or NMI handler, no handler can run: lockup
-        // (DDI 0403E.e B1.5.15).
+        // At priority -1 or higher, in the HardFault or NMI handler or with
+        // FAULTMASK set, no handler can run: lockup (DDI 0403E.e B1.5.15).
         if self.scs.execution_priority(self.masks()) <= self.scs.priority(exception::HARD_FAULT) {
             return Err(ComponentFault::Lockup { pc: self.at, why });
         }
@@ -1028,6 +1154,12 @@ impl Cpu {
     /// IRQ 64i + n. A line that is high keeps its interrupt pending.
     pub fn set_irq_lines(&mut self, lines: &[u64]) {
         self.event |= self.scs.set_lines(lines).event;
+    }
+
+    /// Latch the AUXFAULT inputs that are high into AFSR (100166 0001-04
+    /// section 4.4). They raise no exception.
+    pub fn aux_fault(&mut self, inputs: u32) {
+        self.scs.aux_fault(inputs);
     }
 
     /// Whether WFI or WFE has stopped the core.
@@ -1133,8 +1265,8 @@ impl Cpu {
                 }
             }
         } else {
-            // An INVSTATE UsageFault (DDI 0403E.e A3.2), which escalates.
-            Err(Trap::HardFault("execution without the Thumb bit"))
+            // An INVSTATE UsageFault (DDI 0403E.e A3.2).
+            Err(Trap::Raise(Fault::InvalidState, "execution without the Thumb bit"))
         };
         match result {
             Ok(cycles) if self.access.is_none() && self.exc_return.is_none() => {
@@ -1294,19 +1426,24 @@ impl Cpu {
     /// `None` if the bus leaves a halfword of it to whoever runs the
     /// core. Nothing has happened then.
     fn decode(&mut self, bus: &mut impl Bus) -> Option<Exec> {
-        let fetch = |bus: &mut _, addr| match Bus::fetch(bus, addr) {
-            Ok(Answer::Now(half)) => Some(Ok(half)),
-            Ok(Answer::Io(_)) => None,
-            Err(fault) => Some(Err(fault)),
+        let fetch = |bus: &mut _, addr| {
+            if let Err(trap) = check_fetch(addr) {
+                return Some(Err(trap));
+            }
+            match Bus::fetch(bus, addr) {
+                Ok(Answer::Now(half)) => Some(Ok(half)),
+                Ok(Answer::Io(_)) => None,
+                Err(fault) => Some(Err(Trap::from(fault))),
+            }
         };
         let op = match fetch(bus, self.at)? {
             Ok(op) => op,
-            Err(fault) => return Some(Err(fault.into())),
+            Err(trap) => return Some(Err(trap)),
         };
         let op2 = match wide(op) {
             true => match fetch(bus, self.at.wrapping_add(2))? {
                 Ok(op2) => Some(op2),
-                Err(fault) => return Some(Err(fault.into())),
+                Err(trap) => return Some(Err(trap)),
             },
             false => None,
         };
@@ -1399,9 +1536,25 @@ impl Cpu {
     }
 
     /// An UNDEFINED encoding raises an UNDEFINSTR UsageFault (DDI 0403E.e
-    /// B1.5.14), which escalates.
+    /// B1.5.14).
     fn undefined(&self) -> Trap {
-        Trap::HardFault("an undefined instruction")
+        Trap::Raise(Fault::Undefined, "an undefined instruction")
+    }
+
+    /// An instruction in the coprocessor space, `op1` its first halfword
+    /// (DDI 0403E.e A5.3.18). Of the coprocessors, the Cortex-M4 has only
+    /// the FPU, CP10 and CP11, which CPACR enables, and CPACR is not
+    /// modelled: it stays at its reset value, which disables them (B3.2.20).
+    /// So every allocated encoding raises a NOCP UsageFault (A5.3.18,
+    /// "Note"), and the rest are UNDEFINED.
+    fn coprocessor(&self, op1: u32) -> Trap {
+        match op1 >> 4 & 0x3F {
+            0b00_0000 | 0b00_0001 | 0b11_0000..=0b11_1111 => self.undefined(),
+            _ => Trap::Raise(
+                Fault::NoCoprocessor,
+                "a coprocessor instruction while CPACR disables it",
+            ),
+        }
     }
 
     /// Do an instruction's memory access as far as the bus can at once,
@@ -1608,10 +1761,13 @@ impl Cpu {
     }
 
     /// LDM, STM, PUSH, POP, LDRD and STRD must be word aligned, or raise
-    /// an UNALIGNED UsageFault (DDI 0403E.e A3.2.1), which escalates.
+    /// an UNALIGNED UsageFault (DDI 0403E.e A3.2.1).
     fn check_multiple(&self, addr: u32) -> Result<(), Trap> {
         if addr & 3 != 0 {
-            return Err(Trap::HardFault("an unaligned load or store multiple or dual"));
+            return Err(Trap::Raise(
+                Fault::Unaligned,
+                "an unaligned load or store multiple or dual",
+            ));
         }
         Ok(())
     }
@@ -1845,8 +2001,8 @@ impl Cpu {
                 )
             }
             // Without a debugger attached, BKPT escalates to a HardFault
-            // (DDI 0403E.e C1.4).
-            0b1110 => Err(Trap::HardFault("BKPT without a debugger")),
+            // (DDI 0403E.e B1.5.14 and C1.4).
+            0b1110 => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
             // IT, which is not modelled yet.
             // IT (DDI 0403E.e A7.7.38). One cycle, unless it folds onto the
             // instruction before (100166 0001-04 table 3-1). TODO: folding.
@@ -1908,7 +2064,7 @@ impl Cpu {
             0b01 if class >> 5 == 0b01 => self.shifted_register(op1, op2),
             0b01 if class & 0b110_0100 == 0 => self.multiple(bus, op1, op2),
             0b01 if class >> 5 == 0 => self.dual_or_table(bus, op1, op2),
-            0b01 => Err(self.unsupported("a coprocessor or floating-point instruction")),
+            0b01 => Err(self.coprocessor(op1)),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
             0b10 if class & 0b10_0000 == 0 => self.modified_immediate(op1, op2),
             0b10 => self.plain_immediate(op1, op2),
@@ -1920,7 +2076,7 @@ impl Cpu {
                 0b010_0000..=0b010_1111 => self.register(op1, op2),
                 0b011_0000..=0b011_0111 => self.multiply(op1, op2),
                 0b011_1000..=0b011_1111 => self.long_multiply_or_divide(op1, op2),
-                _ => Err(self.unsupported("a coprocessor or floating-point instruction")),
+                _ => Err(self.coprocessor(op1)),
             },
         }
     }

@@ -8,9 +8,8 @@
 //! Cortex-M4 TRM (100166 0001-04) table 4-1.
 //!
 //! Registers that belong to features not modelled yet fault when touched:
-//! the configurable faults (SHCSR, CFSR, HFSR, MMFAR, BFAR), the FPU
-//! (CPACR, FPCCR) and the MPU. So do the NVIC registers past the interrupts
-//! the chip has, which are reserved.
+//! debug (DFSR, DEMCR), the FPU (CPACR, FPCCR) and the MPU. So do the NVIC
+//! registers past the interrupts the chip has, which are reserved.
 
 use microsim_core::ComponentFault;
 
@@ -34,7 +33,11 @@ pub const LAST: u32 = 0xE000_EFFF;
 pub mod exception {
     pub const NMI: u32 = 2;
     pub const HARD_FAULT: u32 = 3;
+    pub const MEM_MANAGE: u32 = 4;
+    pub const BUS_FAULT: u32 = 5;
+    pub const USAGE_FAULT: u32 = 6;
     pub const SVCALL: u32 = 11;
+    pub const DEBUG_MONITOR: u32 = 12;
     pub const PENDSV: u32 = 14;
     pub const SYSTICK: u32 = 15;
     /// The exception number of external interrupt 0.
@@ -68,18 +71,135 @@ mod reg {
     pub const CCR: u32 = 0xD14;
     pub const SHPR1: u32 = 0xD18;
     pub const SHPR3: u32 = 0xD20;
+    pub const SHCSR: u32 = 0xD24;
     pub const CFSR: u32 = 0xD28;
+    pub const HFSR: u32 = 0xD2C;
+    pub const MMFAR: u32 = 0xD34;
+    pub const BFAR: u32 = 0xD38;
+    pub const AFSR: u32 = 0xD3C;
     pub const STIR: u32 = 0xF00;
 }
 
 /// CCR at reset: STKALIGN set, everything else clear (100166 0001-04 table
-/// 4-1). Of the other values it can take, only UNALIGN_TRP is modelled: the
-/// rest need configurable faults or a different stack alignment.
+/// 4-1). Of the other values it can take, only the bits in [`CCR_MODELLED`]
+/// are modelled.
 const CCR_RESET: u32 = 0x200;
 
-/// CCR.UNALIGN_TRP: trap unaligned word and halfword accesses (DDI 0403E.e
-/// B3.2.8).
+/// CCR.USERSETMPEND: let unprivileged code write STIR (DDI 0403E.e B3.2.8).
+const USERSETMPEND: u32 = 1 << 1;
+/// CCR.UNALIGN_TRP: trap unaligned word and halfword accesses (B3.2.8).
 const UNALIGN_TRP: u32 = 1 << 3;
+/// CCR.DIV_0_TRP: trap SDIV and UDIV by zero (B3.2.8).
+const DIV_0_TRP: u32 = 1 << 4;
+/// The CCR bits that may differ from their reset value. NONBASETHRDENA,
+/// BFHFNMIGN and STKALIGN may not.
+const CCR_MODELLED: u32 = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP;
+
+/// SHCSR's enable bits: MEMFAULTENA, BUSFAULTENA and USGFAULTENA (DDI
+/// 0403E.e B3.2.13).
+const SHCSR_ENABLES: u32 = 0x7_0000;
+
+/// The state bits of SHCSR (DDI 0403E.e B3.2.13): bit, exception and
+/// whether the bit is the exception's pending state rather than its active
+/// state.
+const SHCSR_STATE: [(u32, u32, bool); 11] = [
+    (15, SVCALL, true),
+    (14, BUS_FAULT, true),
+    (13, MEM_MANAGE, true),
+    (12, USAGE_FAULT, true),
+    (11, SYSTICK, false),
+    (10, PENDSV, false),
+    (8, DEBUG_MONITOR, false),
+    (7, SVCALL, false),
+    (3, USAGE_FAULT, false),
+    (1, BUS_FAULT, false),
+    (0, MEM_MANAGE, false),
+];
+
+/// The bits of HFSR that the core sets: FORCED and DEBUGEVT (DDI 0403E.e
+/// B3.2.16). VECTTBL needs a bus error on a vector read, which stops the
+/// run.
+mod hfsr {
+    pub const FORCED: u32 = 1 << 30;
+    pub const DEBUGEVT: u32 = 1 << 31;
+}
+
+/// The bits of CFSR (DDI 0403E.e B3.2.15).
+mod cfsr {
+    pub const IACCVIOL: u32 = 1 << 0;
+    pub const PRECISERR: u32 = 1 << 9;
+    pub const BFARVALID: u32 = 1 << 15;
+    pub const MMARVALID: u32 = 1 << 7;
+    pub const UNDEFINSTR: u32 = 1 << 16;
+    pub const INVSTATE: u32 = 1 << 17;
+    pub const INVPC: u32 = 1 << 18;
+    pub const NOCP: u32 = 1 << 19;
+    pub const UNALIGNED: u32 = 1 << 24;
+    pub const DIVBYZERO: u32 = 1 << 25;
+}
+
+/// A fault that the core raises, of those DDI 0403E.e B1.5.14 lists.
+///
+/// Bus errors other than the core's own stop the run as
+/// [`ComponentFault::BadDataAddress`] and the like, as on ARMv6-M, rather
+/// than raise BusFaults: whether an error is precise is up to the bus
+/// (B3.2.15), and the chips' models do not say. So the faults on stacking,
+/// unstacking and the vector read are not here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// UNDEFINSTR: an undefined instruction.
+    Undefined,
+    /// INVSTATE: execution with EPSR.T clear.
+    InvalidState,
+    /// INVPC: an exception return that fails the integrity checks.
+    InvalidPc,
+    /// UNALIGNED: an unaligned load or store multiple, dual or exclusive,
+    /// or any unaligned access with CCR.UNALIGN_TRP set.
+    Unaligned,
+    /// DIVBYZERO: SDIV or UDIV by zero with CCR.DIV_0_TRP set.
+    DivideByZero,
+    /// NOCP: a coprocessor that is absent or disabled.
+    NoCoprocessor,
+    /// PRECISERR: a precise bus error on a data access, at this address.
+    PreciseBusError(u32),
+    /// IACCVIOL: a fetch from an Execute Never region.
+    ExecuteNever,
+    /// BKPT, which escalates to a HardFault with DEBUGEVT: without a
+    /// debugger, DEMCR.MON_EN is clear and DebugMonitor is disabled.
+    Breakpoint,
+}
+
+impl Fault {
+    /// The exception that handles the fault, unless it escalates.
+    fn exception(self) -> u32 {
+        match self {
+            Fault::Undefined
+            | Fault::InvalidState
+            | Fault::InvalidPc
+            | Fault::Unaligned
+            | Fault::DivideByZero
+            | Fault::NoCoprocessor => USAGE_FAULT,
+            Fault::PreciseBusError(_) => BUS_FAULT,
+            Fault::ExecuteNever => MEM_MANAGE,
+            Fault::Breakpoint => DEBUG_MONITOR,
+        }
+    }
+
+    /// The bit the fault sets in CFSR, or for a breakpoint in HFSR.
+    fn status(self) -> u32 {
+        match self {
+            Fault::Undefined => cfsr::UNDEFINSTR,
+            Fault::InvalidState => cfsr::INVSTATE,
+            Fault::InvalidPc => cfsr::INVPC,
+            Fault::Unaligned => cfsr::UNALIGNED,
+            Fault::DivideByZero => cfsr::DIVBYZERO,
+            Fault::NoCoprocessor => cfsr::NOCP,
+            Fault::PreciseBusError(_) => cfsr::PRECISERR | cfsr::BFARVALID,
+            Fault::ExecuteNever => cfsr::IACCVIOL,
+            Fault::Breakpoint => hfsr::DEBUGEVT,
+        }
+    }
+}
 
 /// The most external interrupts a Cortex-M4 can have: "The processor
 /// supports a maximum of 240 external interrupts" (100166 0001-04 section
@@ -213,6 +333,20 @@ pub struct Scs {
     sev_on_pend: bool,
     /// CCR.UNALIGN_TRP.
     pub unalign_trp: bool,
+    /// CCR.DIV_0_TRP.
+    pub div_0_trp: bool,
+    /// CCR.USERSETMPEND.
+    user_set_mpend: bool,
+    /// SHCSR's enable bits, in their place.
+    fault_enables: u32,
+    cfsr: u32,
+    hfsr: u32,
+    /// MMFAR and BFAR, which are one register on the Cortex-M4: "BFAR and
+    /// MMFAR are the same physical register" (100166 0001-04 table 4-1).
+    /// `None` while unknown, as at reset.
+    fault_address: Option<u32>,
+    /// AFSR: the AUXFAULT inputs, latched.
+    afsr: u32,
     systick: SysTick,
 }
 
@@ -237,6 +371,13 @@ impl Scs {
             sleep_deep: false,
             sev_on_pend: false,
             unalign_trp: false,
+            div_0_trp: false,
+            user_set_mpend: false,
+            fault_enables: 0,
+            cfsr: 0,
+            hfsr: 0,
+            fault_address: None,
+            afsr: 0,
             systick: SysTick::new(config.systick_divider, config.systick_calib),
         }
     }
@@ -333,6 +474,63 @@ impl Scs {
     /// The handler returns.
     pub fn deactivate(&mut self, number: u32) {
         self.active.remove(number);
+    }
+
+    /// Whether unprivileged code may access the register at `offset` (DDI
+    /// 0403E.e B3.1.1): only STIR, and only with CCR.USERSETMPEND set.
+    /// Elsewhere such an access is a BusFault.
+    pub fn unprivileged_may_access(&self, offset: u32) -> bool {
+        offset == reg::STIR && self.user_set_mpend
+    }
+
+    /// Record that `fault` happened, and give the exception that handles
+    /// it: its own if that is enabled and its group priority preempts the
+    /// execution priority, or else HardFault, to which it escalates with
+    /// HFSR.FORCED (DDI 0403E.e B1.5.4, "Priority escalation").
+    pub fn raise(&mut self, fault: Fault, masks: Masks) -> u32 {
+        if fault == Fault::Breakpoint {
+            self.hfsr |= fault.status();
+            return HARD_FAULT;
+        }
+        let number = fault.exception();
+        self.cfsr |= fault.status();
+        if let Fault::PreciseBusError(address) = fault {
+            // MMFAR and BFAR are one register, so "the BFARVALID and
+            // MMFARVALID bits are mutually exclusive" (100166 0001-04 table
+            // 4-1).
+            self.cfsr &= !cfsr::MMARVALID;
+            self.fault_address = Some(address);
+        }
+        if self.fault_enabled(number)
+            && self.group_priority(number) < self.execution_priority(masks)
+        {
+            number
+        } else {
+            self.escalate()
+        }
+    }
+
+    /// An exception that cannot be taken escalates to HardFault, and sets
+    /// HFSR.FORCED (DDI 0403E.e B1.5.4).
+    pub fn escalate(&mut self) -> u32 {
+        self.hfsr |= hfsr::FORCED;
+        HARD_FAULT
+    }
+
+    /// Whether SHCSR enables the configurable fault exception `number`.
+    fn fault_enabled(&self, number: u32) -> bool {
+        match number {
+            MEM_MANAGE => self.fault_enables & 1 << 16 != 0,
+            BUS_FAULT => self.fault_enables & 1 << 17 != 0,
+            USAGE_FAULT => self.fault_enables & 1 << 18 != 0,
+            _ => false,
+        }
+    }
+
+    /// Latch AUXFAULT inputs that are high into AFSR (100166 0001-04
+    /// section 4.4).
+    pub fn aux_fault(&mut self, inputs: u32) {
+        self.afsr |= inputs;
     }
 
     /// The interrupt request lines from the chip: bit n of word i for IRQ
@@ -432,6 +630,11 @@ impl Scs {
             return self.write_word(offset, value, cycle, pc);
         }
         let shift = 8 * (offset & 3);
+        // CFSR's bits are cleared by writing ones: the other bytes are
+        // written as zeros, and stay as they are.
+        if offset & !3 == reg::CFSR {
+            return self.write_word(reg::CFSR, (value & mask(size)) << shift, cycle, pc);
+        }
         let old = self.read_word(offset & !3, cycle, 0)?;
         let new = old & !(mask(size) << shift) | (value & mask(size)) << shift;
         self.write_word(offset & !3, new, cycle, pc)
@@ -490,13 +693,31 @@ impl Scs {
                     | u32::from(self.sleep_deep) << 2
                     | u32::from(self.sev_on_pend) << 4
             }
-            reg::CCR => CCR_RESET | if self.unalign_trp { UNALIGN_TRP } else { 0 },
+            reg::CCR => {
+                CCR_RESET
+                    | if self.user_set_mpend { USERSETMPEND } else { 0 }
+                    | if self.unalign_trp { UNALIGN_TRP } else { 0 }
+                    | if self.div_0_trp { DIV_0_TRP } else { 0 }
+            }
             reg::SHPR1..=reg::SHPR3 => {
                 let first = (offset - reg::SHPR1) + 4;
                 (0..4)
                     .map(|i| u32::from(self.system_priority[(first + i) as usize]) << (8 * i))
                     .sum()
             }
+            reg::SHCSR => {
+                SHCSR_STATE.iter().fold(self.fault_enables, |shcsr, &(bit, n, pending)| {
+                    let set = if pending { self.is_pending(n) } else { self.is_active(n) };
+                    shcsr | u32::from(set) << bit
+                })
+            }
+            reg::CFSR => self.cfsr,
+            reg::HFSR => self.hfsr,
+            reg::MMFAR | reg::BFAR => self.fault_address.ok_or(ComponentFault::Unmodelled {
+                what: "MMFAR and BFAR before a fault or a write sets them, as they are unknown \
+                       at reset",
+            })?,
+            reg::AFSR => self.afsr,
             // STIR is write-only (DDI 0403E.e table B3-6).
             reg::STIR => {
                 return Err(ComponentFault::Unmodelled {
@@ -583,12 +804,25 @@ impl Scs {
                 self.sleep_deep = value & 4 != 0;
                 self.sev_on_pend = value & 16 != 0;
             }
-            reg::CCR if value & !UNALIGN_TRP != CCR_RESET => {
+            reg::CCR if value & !CCR_MODELLED != CCR_RESET => {
                 return Err(ComponentFault::Unmodelled {
-                    what: "CCR other than its reset value, apart from UNALIGN_TRP",
+                    what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP \
+                           and DIV_0_TRP",
                 });
             }
-            reg::CCR => self.unalign_trp = value & UNALIGN_TRP != 0,
+            reg::CCR => {
+                self.user_set_mpend = value & USERSETMPEND != 0;
+                self.unalign_trp = value & UNALIGN_TRP != 0;
+                self.div_0_trp = value & DIV_0_TRP != 0;
+            }
+            reg::SHCSR => self.write_shcsr(value)?,
+            // Write one to clear (B3.2.15 and B3.2.16).
+            reg::CFSR => self.cfsr &= !value,
+            reg::HFSR => self.hfsr &= !value,
+            reg::MMFAR | reg::BFAR => self.fault_address = Some(value),
+            // "The bit can only be cleared by writing a one to the
+            // corresponding AFSR bit" (100166 0001-04 section 4.4).
+            reg::AFSR => self.afsr &= !value,
             // PRI_12, DebugMonitor's priority (B3.2.12).
             reg::SHPR3 if value & 0xFF != 0 => {
                 return Err(ComponentFault::Unmodelled { what: "DebugMonitor (SHPR3 PRI_12)" });
@@ -613,6 +847,33 @@ impl Scs {
             _ => return Err(UNMODELLED),
         }
         Ok(requests)
+    }
+
+    /// Write SHCSR: the enables, and the pending and active states of the
+    /// system exceptions (DDI 0403E.e B3.2.13).
+    ///
+    /// A configurable fault that is pending while disabled faults as
+    /// unmodelled: the architecture says what a disabled fault does when it
+    /// happens, not what one that is already pending does.
+    fn write_shcsr(&mut self, value: u32) -> Result<(), ComponentFault> {
+        let enables = value & SHCSR_ENABLES;
+        for (enable, pended) in [(16, 13), (17, 14), (18, 12)] {
+            if value >> pended & 1 != 0 && enables >> enable & 1 == 0 {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a MemManage, BusFault or UsageFault pending while disabled",
+                });
+            }
+        }
+        self.fault_enables = enables;
+        for (bit, n, pending) in SHCSR_STATE {
+            let set = if pending { &mut self.pending } else { &mut self.active };
+            if value >> bit & 1 != 0 {
+                set.insert(n);
+            } else {
+                set.remove(n);
+            }
+        }
+        Ok(())
     }
 
     /// What a write makes VTOR.

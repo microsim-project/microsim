@@ -12,7 +12,7 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::Cpu;
 use super::scs::exception::*;
-use super::scs::{Masks, Scs};
+use super::scs::{self, Masks, Scs};
 use crate::Size;
 use crate::alu::flag;
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE};
@@ -32,6 +32,8 @@ const SHCSR: u32 = 0xE000_ED24;
 const STIR: u32 = 0xE000_EF00;
 
 type M4 = Machine<Cpu>;
+
+mod faults;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute
@@ -347,14 +349,10 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 3] = [
+    let cases: [(&[u8], &str); 2] = [
         // LDRH.W pc, [r0].
         (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf8b0f000"), "an unallocated memory hint"),
         (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf3af8005"), "an unallocated hint"),
-        (
-            thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
-            "a coprocessor or floating-point instruction",
-        ),
     ];
     for (elf, what) in cases {
         assert_eq!(unsupported(&code(elf)), what);
@@ -784,9 +782,9 @@ fn ictr_counts_the_interrupt_lines() {
     assert_eq!(read(ICTR), 0);
 }
 
-/// CCR resets with STKALIGN set, and takes no other value than with
-/// UNALIGN_TRP while the features its other bits control are not modelled.
-/// ACTLR reads as zero and takes no disable bit.
+/// CCR resets with STKALIGN set, and keeps USERSETMPEND, UNALIGN_TRP and
+/// DIV_0_TRP. It takes no other value while the features its other bits
+/// control are not modelled. ACTLR reads as zero and takes no disable bit.
 ///
 /// 100166 0001-04 table 4-1: CCR resets to 0x0000_0200. DDI 0403E.e B3.2.8.
 #[test]
@@ -795,13 +793,13 @@ fn ccr_and_actlr_keep_their_reset_values() {
     assert!(write(CCR, 0x200).is_ok());
     let code = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]"));
     let m = run(&code, |m| {
-        m.cpu.r[0] = 0x208;
+        m.cpu.r[0] = 0x21A;
         m.cpu.r[1] = CCR;
     });
-    assert_eq!(m.cpu.r[2], 0x208);
-    let what = "CCR other than its reset value, apart from UNALIGN_TRP";
+    assert_eq!(m.cpu.r[2], 0x21A);
+    let what = "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP and DIV_0_TRP";
     let unmodelled = ComponentFault::Unmodelled { what };
-    assert_eq!(write(CCR, 0x210).err(), Some(unmodelled));
+    assert_eq!(write(CCR, 0x201).err(), Some(unmodelled));
     assert_eq!(read(ACTLR), 0);
     let unmodelled = ComponentFault::Unmodelled { what: "ACTLR's disable bits" };
     assert_eq!(write(ACTLR, 1).err(), Some(unmodelled));
@@ -872,13 +870,6 @@ fn shpr3_keeps_the_implemented_priority_bits() {
     assert_eq!((m.cpu.scs.priority(SYSTICK), m.cpu.scs.priority(PENDSV)), (0xF0, 0xF0));
     let what = "DebugMonitor (SHPR3 PRI_12)";
     assert_eq!(write(SHPR3, 0x10).err(), Some(ComponentFault::Unmodelled { what }));
-}
-
-/// The registers of the configurable faults are not modelled yet.
-#[test]
-fn shcsr_is_unmodelled() {
-    let what = "this System Control Space register";
-    assert_eq!(write(SHCSR, 0).err(), Some(ComponentFault::Unmodelled { what }));
 }
 
 /// The priority registers take bytes and halfwords, which change only
