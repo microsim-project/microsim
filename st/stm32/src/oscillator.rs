@@ -16,6 +16,8 @@ pub enum Requester {
     Iwdg,
     /// The RTC, while RCC_CSR1 gives it the oscillator and enables its clock.
     Rtc,
+    /// RCC, while the oscillator is the system clock.
+    SysClk,
 }
 
 /// An oscillator, in what an STM32's peripherals share.
@@ -29,6 +31,7 @@ pub struct Oscillator {
     by_rcc: bool,
     by_iwdg: bool,
     by_rtc: bool,
+    by_sysclk: bool,
     /// When it last started, while it runs.
     started: Option<Time>,
     /// Until when the ready flag stays set after it last stopped.
@@ -47,6 +50,7 @@ impl Oscillator {
             by_rcc: false,
             by_iwdg: false,
             by_rtc: false,
+            by_sysclk: false,
             started: None,
             ready_until: Time::ZERO,
         }
@@ -62,8 +66,9 @@ impl Oscillator {
             Requester::Rcc => self.by_rcc = on,
             Requester::Iwdg => self.by_iwdg = on,
             Requester::Rtc => self.by_rtc = on,
+            Requester::SysClk => self.by_sysclk = on,
         }
-        let wanted = self.by_rcc || self.by_iwdg || self.by_rtc;
+        let wanted = self.by_rcc || self.by_iwdg || self.by_rtc || self.by_sysclk;
         match (self.started, wanted) {
             (None, true) => self.started = Some(now),
             (Some(_), false) => {

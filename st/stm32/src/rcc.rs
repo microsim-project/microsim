@@ -73,21 +73,21 @@
 //! either. The PLL locks tLOCK after PLLON, or after HSERDY if that is
 //! later. RM0444 table 36 limits the HSE to 16 MHz in range 2.
 //!
+//! The LSI and the LSE can be the system clock too. While one is, it runs
+//! whatever else asks for it, and LSION or LSEON may not be cleared.
+//!
 //! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE on a
 //! board without a crystal, setting HSEON again before HSERDY drops,
 //! clearing HSION while the HSI is neither the system clock nor the PLL's
-//! input, system clocks other than HSISYS, HSE and PLLRCLK, PLLRCLK as the
-//! system clock with
-//! PLLREN clear, the LSI's, LSE's, HSI's and PLL's ready interrupts, the
-//! clock
-//! security system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from
-//! HSE/32, the LSE on a board without a crystal, setting LSEON again before
-//! LSERDY drops, an RTC domain reset while the LSE runs or LSERDY is set, a
-//! write to RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a
-//! USART1 or I2C1 kernel clock other
-//! than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV ×
-//! AHB prescaler above 1024), and every register not mentioned here, among them
-//! the peripheral reset registers.
+//! input, PLLRCLK as the system clock with PLLREN clear, the LSI's, LSE's,
+//! HSI's and PLL's ready interrupts, the clock security system, the clock
+//! outputs MCO, MCO2 and LSCO, RTCCLK from HSE/32, the LSE on a board
+//! without a crystal, setting LSEON again before LSERDY drops, an RTC domain
+//! reset while the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits
+//! while RTCRST holds the domain in reset, a USART1 or I2C1 kernel clock
+//! other than PCLK, an HCLK that is not a whole number of hertz (such as
+//! HSIDIV × AHB prescaler above 1024), reserved values, and every register
+//! not mentioned here, among them the peripheral reset registers.
 //! HSIKERDIV and the kernel clock selections of I2S1 and the ADC are kept,
 //! for when those have models.
 
@@ -135,6 +135,9 @@ const SW_HSISYS: u32 = 0b000;
 /// SW's and SWS's value for the HSE.
 const SW_HSE: u32 = 0b001;
 const SW_PLLRCLK: u32 = 0b010;
+/// SW's and SWS's values for the LSI and the LSE.
+const SW_LSI: u32 = 0b011;
+const SW_LSE: u32 = 0b100;
 const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
 const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE;
@@ -426,6 +429,8 @@ pub struct Rcc {
     /// The LSE, on a board with a crystal, as RCC_CSR1 runs it. RCC puts it
     /// back into what the peripherals share after a system reset.
     lse: Option<Oscillator>,
+    /// The LSI's frequency on this chip.
+    lsi_hz: u64,
     /// When the RTC domain was last reset.
     rtc_reset_at: Time,
     /// When the LSI started, while the RTC asks for it.
@@ -458,6 +463,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let mut rcc = Rcc::new(description, chip.family, cx.shared.clocks.hclk(), enables);
     rcc.lse.clone_from(&cx.shared.lse);
     rcc.hse.clone_from(&cx.shared.hse);
+    rcc.lsi_hz = cx.shared.lsi.hz();
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -542,6 +548,8 @@ impl Rcc {
             csr2: flags(Reset::PowerOn),
             csr1: 0,
             lse: None,
+            // `add` sets the chip's.
+            lsi_hz: crate::lsi::Lsi::TYPICAL.hz,
             rtc_reset_at: Time::ZERO,
             lsi_since: None,
             enables,
@@ -568,6 +576,8 @@ impl Rcc {
     fn sysclk(&self, cr: u32, source: u32) -> (u64, u64) {
         match source {
             SW_HSE => (self.hse_hz(), 1),
+            SW_LSI => (self.lsi_hz, 1),
+            SW_LSE => (crate::lse::Lse::HZ, 1),
             SW_PLLRCLK => pll::r(self.pllcfgr, self.pll_input(self.pllcfgr)),
             _ => (self.layout.hsi, hsidiv(cr)),
         }
@@ -592,20 +602,39 @@ impl Rcc {
         Some(since.max(input) + PLL_LOCK)
     }
 
-    /// When the system clock `source` is ready, while it runs. HSISYS
-    /// always is: HSION stays set while it is the system clock or the PLL's
-    /// input.
-    fn ready_at(&self, source: u32) -> Option<Time> {
+    /// When the system clock `source` is ready, while it runs, with the LSI
+    /// as in `shared`. HSISYS always is: HSION stays set while it is the
+    /// system clock or the PLL's input.
+    fn ready_at(&self, source: u32, shared: &Shared) -> Option<Time> {
         match source {
             SW_HSE => self.hse.as_ref()?.ready_at(),
             SW_PLLRCLK => self.pll_ready_at(),
+            SW_LSI => shared.lsi.ready_at(),
+            SW_LSE => self.lse.as_ref()?.ready_at(),
             _ => Some(Time::ZERO),
         }
     }
 
     /// Whether the system clock `source` is ready at `now`.
-    fn ready(&self, source: u32, now: Time) -> bool {
-        self.ready_at(source).is_some_and(|at| now >= at)
+    fn ready(&self, source: u32, now: Time, shared: &Shared) -> bool {
+        self.ready_at(source, shared).is_some_and(|at| now >= at)
+    }
+
+    /// Ask for the LSI or the LSE to run while it is the system clock
+    /// `source`, or no longer ask, at `now`. RM0444 rev 6 section 5.2.7:
+    /// "When a clock source is used directly or through the PLL as a system
+    /// clock, it is not possible to stop it."
+    fn hold(&mut self, source: u32, on: bool, now: Time, shared: &mut Shared) {
+        match source {
+            SW_LSI => shared.lsi.request(Requester::SysClk, on, now),
+            SW_LSE => {
+                if let Some(lse) = &mut self.lse {
+                    lse.request(Requester::SysClk, on, now);
+                    shared.lse.clone_from(&self.lse);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// HSERDY at `now`.
@@ -620,10 +649,11 @@ impl Rcc {
             return Ok(());
         }
         let now = cx.clock.time_of_edge(cx.cycle);
-        if self.ready(self.sw, now) {
+        if self.ready(self.sw, now, cx.shared::<Shared>()) {
             return self.switch(self.cr, self.sw, self.cfgr, cx);
         }
-        if let (Some(at), Some(waker)) = (self.ready_at(self.sw), &self.waker) {
+        let at = self.ready_at(self.sw, cx.shared::<Shared>());
+        if let (Some(at), Some(waker)) = (at, &self.waker) {
             let cycle = cx.clock.edge_at_or_after(at);
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
@@ -778,11 +808,8 @@ impl Rcc {
                     what: "PLLRCLK as the system clock with PLLREN clear",
                 });
             }
-        } else if sw != SW_HSISYS && sw != SW_HSE {
-            return Err(self.refused(
-                "a system clock other than HSISYS and HSE (RCC_CFGR SW)",
-                "a system clock other than HSISYS, HSE and PLLRCLK (RCC_CFGR SW)",
-            ));
+        } else if ![SW_HSISYS, SW_HSE, SW_LSI, SW_LSE].contains(&sw) {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved SW value in RCC_CFGR" });
         }
         if value & self.layout.mco != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -822,6 +849,12 @@ impl Rcc {
                 return Err(fault);
             }
             cx.set_frequency(cx.cycle, hz);
+        }
+        if source != self.sws {
+            let now = cx.clock.time_of_edge(cx.cycle);
+            let shared = cx.shared_mut::<Shared>();
+            self.hold(self.sws, false, now, shared);
+            self.hold(source, true, now, shared);
         }
         (self.cr, self.sws, self.cfgr) = (cr, source, cfgr);
         Ok(())
@@ -958,6 +991,14 @@ impl Rcc {
                 "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)",
             ));
         }
+        // RM0444 rev 6 section 5.2.7: the system clock cannot be stopped.
+        // The manuals do not say whether LSEON then reads as written.
+        if self.csr1 & !value & LSEON != 0 && self.sws == SW_LSE {
+            return Err(self.refused(
+                "clearing RCC_CSR1's LSEON while the LSE clocks SYSCLK",
+                "clearing RCC_BDCR's LSEON while the LSE clocks SYSCLK",
+            ));
+        }
         if value & LSEON != 0 && self.lse.is_none() {
             return Err(self.refused(
                 "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
@@ -1034,6 +1075,13 @@ impl Rcc {
             return Err(RESERVED);
         }
         if mask & LSION != 0 {
+            // RM0444 rev 6 section 5.2.7: the system clock cannot be stopped.
+            // The manuals do not say whether LSION then reads as written.
+            if self.csr2 & !value & LSION != 0 && self.sws == SW_LSI {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "clearing LSION while the LSI clocks SYSCLK",
+                });
+            }
             self.csr2 = self.csr2 & !LSION | value & LSION;
             let now = cx.clock.time_of_edge(cx.cycle);
             cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, value & LSION != 0, now);
@@ -1144,7 +1192,7 @@ impl MemoryMapped for Rcc {
         let offset = addr - self.base;
         if offset & !3 == CR && size != Size::Byte {
             let now = cx.clock.time_of_edge(cx.cycle);
-            let pllrdy = if self.ready(SW_PLLRCLK, now) { PLLRDY } else { 0 };
+            let pllrdy = if self.ready(SW_PLLRCLK, now, cx.shared()) { PLLRDY } else { 0 };
             let hserdy = if self.hse_ready(now) { HSERDY } else { 0 };
             let (mask, shift) = lanes(offset, size);
             let cr = self.register(CR)? | pllrdy | hserdy;
@@ -1209,6 +1257,11 @@ impl Peripheral for Rcc {
             if let Some(started) = self.lsi_since {
                 cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
             }
+            // The reset makes HSISYS the system clock, so the LSE runs on
+            // only if LSEON or the RTC asks for it.
+            if let Some(lse) = &mut self.lse {
+                lse.request(Requester::SysClk, false, cx.clock.time_of_edge(cx.cycle));
+            }
             cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
@@ -1245,6 +1298,7 @@ mod tests {
 
     mod g0;
     mod hse;
+    mod low_speed;
 
     /// RCC refusing something it does not model.
     fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -1658,9 +1712,10 @@ mod tests {
         assert_eq!(b.write(CR, Size::Word, 0x0008_1540), refusal);
         // SYSDIV is reserved on the C031.
         assert_eq!(b.write(CR, Size::Word, 0x0000_1544), reserved);
-        // SYSCLK from the LSI.
-        let refusal = refused("a system clock other than HSISYS and HSE (RCC_CFGR SW)");
-        assert_eq!(b.write(CFGR, Size::Word, 0b011), refusal);
+        // SW 010, HSIUSB48, is reserved on the C031, and 101 on every C0.
+        let refusal = refused("a reserved SW value in RCC_CFGR");
+        assert_eq!(b.write(CFGR, Size::Word, 0b010), refusal);
+        assert_eq!(b.write(CFGR, Size::Word, 0b101), refusal);
         let refusal = refused("the clock outputs MCO and MCO2 (RCC_CFGR)");
         assert_eq!(b.write(CFGR, Size::Word, 1 << 24), refusal);
         assert_eq!(b.write(CFGR, Size::Word, 1 << 15), reserved);

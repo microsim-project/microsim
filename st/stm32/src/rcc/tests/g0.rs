@@ -105,8 +105,8 @@ fn what_the_g0_model_does_not_do_is_refused() {
     assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 30), refusal, "ADCSEL 11");
     // RNGSEL: the G071 has no RNG.
     assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 26), reserved);
-    let refusal = refused("a system clock other than HSISYS, HSE and PLLRCLK (RCC_CFGR SW)");
-    assert_eq!(b.write(CFGR, Size::Word, 0b011), refusal, "LSI");
+    let refusal = refused("a reserved SW value in RCC_CFGR");
+    assert_eq!(b.write(CFGR, Size::Word, 0b101), refusal);
     b.shared.dbp = true;
     let refusal = refused("the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)");
     assert_eq!(b.write(BDCR, Size::Word, LSEBYP), refusal);

@@ -614,3 +614,21 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
     let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);
     assert_eq!(period, Time::from_us(1));
 }
+
+/// With the LSI as the system clock the chip runs at 32 kHz, the LSI's
+/// typical frequency.
+///
+/// RM0444 rev 6 section 5.4.3: SW = 011 selects the LSI. Section 5.4.24:
+/// RCC_CSR's LSION starts it.
+#[test]
+fn the_chip_runs_from_the_lsi() {
+    let mut mcu = sleeping();
+    mcu.write(RCC_CSR, Size::Word, 1).unwrap();
+    mcu.write(RCC_CFGR, Size::Word, 0b011).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b011_011));
+    let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
+    let period = mcu.time_of_cycle(cycle + 32) - mcu.time_of_cycle(cycle);
+    assert_eq!(period, Time::from_ms(1));
+}
