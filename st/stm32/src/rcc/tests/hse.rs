@@ -91,9 +91,7 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
 }
 
 /// RM0444 rev 6 section 5.4.1, HSEON: "This bit cannot be reset if the HSE
-/// oscillator is used directly or indirectly as the system clock". HSION is
-/// forced on only "when it is used directly or indirectly as system clock",
-/// so clearing it then would stop HSI16, which the model refuses.
+/// oscillator is used directly or indirectly as the system clock".
 #[test]
 fn hseon_stays_set_while_the_hse_is_the_system_clock() {
     let mut b = g0(CRYSTAL);
@@ -102,8 +100,6 @@ fn hseon_stays_set_while_the_hse_is_the_system_clock() {
     b.write(CFGR, Size::Word, 0b001).unwrap();
     let refusal = refused("clearing HSEON while the HSE clocks SYSCLK or the PLL");
     assert_eq!(b.write(CR, Size::Word, cr(0)), refusal);
-    let refusal = refused("stopping the HSI oscillator (RCC_CR HSION)");
-    assert_eq!(b.write(CR, Size::Word, HSEON), refusal);
     b.write(CFGR, Size::Word, 0).unwrap();
     assert_eq!((b.switched, b.read(CFGR, Size::Word)), (Some(16_000_000), Ok(0)));
     assert_eq!(b.write(CR, Size::Word, cr(0)), Ok(()));

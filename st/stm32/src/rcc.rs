@@ -73,23 +73,27 @@
 //! either. The PLL locks tLOCK after PLLON, or after HSERDY if that is
 //! later. RM0444 table 36 limits the HSE to 16 MHz in range 2.
 //!
+//! HSION stays set while the HSI clocks SYSCLK, directly or through the
+//! PLL. Otherwise clearing it stops the oscillator: HSIRDY drops six of its
+//! cycles later, and rises again tsu after HSION is set. A switch back to
+//! HSISYS waits for it.
+//!
 //! The LSI and the LSE can be the system clock too. While one is, it runs
 //! whatever else asks for it, and LSION or LSEON may not be cleared.
 //!
 //! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE on a
-//! board without a crystal, setting HSEON again before HSERDY drops,
-//! clearing HSION while the HSI is neither the system clock nor the PLL's
-//! input, PLLRCLK as the system clock with PLLREN clear, the LSI's, LSE's,
-//! HSI's and PLL's ready interrupts, the clock security system, the clock
-//! outputs MCO, MCO2 and LSCO, RTCCLK from HSE/32, the LSE on a board
-//! without a crystal, setting LSEON again before LSERDY drops, an RTC domain
-//! reset while the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits
-//! while RTCRST holds the domain in reset, a USART1 or I2C1 kernel clock
-//! other than PCLK, an HCLK that is not a whole number of hertz (such as
-//! HSIDIV × AHB prescaler above 1024), reserved values, and every register
-//! not mentioned here, among them the peripheral reset registers.
-//! HSIKERDIV and the kernel clock selections of I2S1 and the ADC are kept,
-//! for when those have models.
+//! board without a crystal, setting HSEON or HSION again before HSERDY or
+//! HSIRDY drops, the PLL running from HSI16 with HSION clear, PLLRCLK as the
+//! system clock with PLLREN clear, the LSI's, LSE's, HSI's and PLL's ready
+//! interrupts, the clock security system, the clock outputs MCO, MCO2 and LSCO,
+//! RTCCLK from HSE/32, the LSE on a board without a crystal, setting LSEON
+//! again before LSERDY drops, an RTC domain reset while the LSE runs or LSERDY
+//! is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain in
+//! reset, a USART1 or I2C1 kernel clock other than PCLK, an HCLK that is not a
+//! whole number of hertz (such as HSIDIV × AHB prescaler above 1024), reserved
+//! values, and every register not mentioned here, among them the peripheral
+//! reset registers. HSIKERDIV and the kernel clock selections of I2S1 and the
+//! ADC are kept, for when those have models.
 
 use std::task::Waker;
 
@@ -205,6 +209,8 @@ const RESERVED_SELECTION: &str = "a reserved kernel clock selection in RCC_CCIPR
 struct Layout {
     /// The oscillator HSIDIV divides.
     hsi: u64,
+    /// tsu, from HSION to HSIRDY.
+    hsi_start_up: Time,
     /// RCC_CR after a power-on reset.
     cr_reset: u32,
     /// RCC_CR's bits, of those that exist on the chips of the family.
@@ -231,6 +237,8 @@ struct Layout {
 /// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
 const C0: Layout = Layout {
     hsi: 48_000_000,
+    // DS13867 rev 4 table 41: tsu(HSI48) 1.4 µs, typical.
+    hsi_start_up: Time::from_ns(1_400),
     // HSI48 on and ready, HSIDIV = 4, HSIKERDIV = 3.
     cr_reset: 0x0000_1540,
     // SYSDIV and the HSIUSB48 bits are reserved on the C031.
@@ -263,6 +271,8 @@ const C0: Layout = Layout {
 /// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
 const G0: Layout = Layout {
     hsi: 16_000_000,
+    // DS12232 rev 5 table 41: tsu(HSI16) 0.8 µs, typical.
+    hsi_start_up: Time::from_ns(800),
     // HSI16 on and ready, HSIDIV = 1.
     cr_reset: 0x0000_0500,
     // HSI48ON and HSI48RDY are reserved on chips without the HSI48, which
@@ -420,6 +430,10 @@ pub struct Rcc {
     /// The HSE, on a board with a crystal, as RCC_CR runs it. A system reset
     /// stops it.
     hse: Option<Oscillator>,
+    /// When the HSI is ready, while HSION is set.
+    hsi_ready_at: Option<Time>,
+    /// Until when HSIRDY stays set after HSION was last cleared.
+    hsi_ready_until: Time,
     ccipr: u32,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
@@ -544,6 +558,8 @@ impl Rcc {
             pll_since: None,
             waker: None,
             hse: None,
+            hsi_ready_at: Some(Time::ZERO),
+            hsi_ready_until: Time::ZERO,
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
             csr1: 0,
@@ -597,7 +613,7 @@ impl Rcc {
         let since = self.pll_since?;
         let input = match self.pllcfgr & pll::PLLSRC {
             pll::PLLSRC_HSE => self.hse.as_ref()?.ready_at()?,
-            _ => since,
+            _ => self.hsi_ready_at?,
         };
         Some(since.max(input) + PLL_LOCK)
     }
@@ -611,7 +627,7 @@ impl Rcc {
             SW_PLLRCLK => self.pll_ready_at(),
             SW_LSI => shared.lsi.ready_at(),
             SW_LSE => self.lse.as_ref()?.ready_at(),
-            _ => Some(Time::ZERO),
+            _ => self.hsi_ready_at,
         }
     }
 
@@ -634,6 +650,14 @@ impl Rcc {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// HSIRDY at `now`.
+    fn hsi_ready(&self, now: Time) -> bool {
+        match self.hsi_ready_at {
+            Some(at) => now >= at,
+            None => now < self.hsi_ready_until,
         }
     }
 
@@ -663,7 +687,7 @@ impl Rcc {
 
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         match offset {
-            CR => Ok(self.cr | HSION | HSIRDY),
+            CR => Ok(self.cr),
             CFGR => Ok(self.cfgr | self.sw | self.sws << 3),
             PLLCFGR if self.layout.pll => Ok(self.pllcfgr),
             CCIPR => Ok(self.ccipr),
@@ -695,14 +719,25 @@ impl Rcc {
         // with a clock derived from HSI48". RM0444 rev 6 section 5.4.1 has
         // the same of HSI16 used "directly or indirectly as system clock".
         // Otherwise clearing it stops the oscillator.
-        let cr = value & (self.layout.cr_kept | PLLON);
-        let hsi_pll = cr & PLLON != 0 && self.pllcfgr & pll::PLLSRC == pll::PLLSRC_HSI16;
-        if value & HSION == 0 && self.sws != SW_HSISYS && !hsi_pll {
+        let hsi16 = self.pllcfgr & pll::PLLSRC == pll::PLLSRC_HSI16;
+        let forced = self.sws == SW_HSISYS || (self.sws == SW_PLLRCLK && hsi16);
+        let mut cr = value & (self.layout.cr_kept | PLLON | HSION);
+        if forced {
+            cr |= HSION;
+        }
+        if cr & PLLON != 0 && hsi16 && cr & HSION == 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "stopping the HSI oscillator (RCC_CR HSION)",
+                what: "the PLL running from HSI16 with HSION clear",
             });
         }
         let now = cx.clock.time_of_edge(cx.cycle);
+        if cr & !self.cr & HSION != 0 && self.hsi_ready(now) {
+            // TODO: measure on hardware: whether the oscillator starts again
+            // from the beginning when HSION is set before HSIRDY drops.
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting RCC_CR's HSION again before HSIRDY drops",
+            });
+        }
         self.check_hse(cr, now, cx.shared::<Shared>().clocks.range())?;
         let (starts, stops) = (cr & !self.cr & PLLON != 0, self.cr & !cr & PLLON != 0);
         let range = cx.shared::<Shared>().clocks.range();
@@ -722,6 +757,7 @@ impl Rcc {
             });
         }
         let hse_changes = (cr ^ self.cr) & HSEON != 0;
+        let old = self.cr;
         self.switch(cr, self.sws, self.cfgr, cx)?;
         if starts {
             self.pll_since = Some(now);
@@ -730,6 +766,15 @@ impl Rcc {
         }
         if hse_changes && let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, cr & HSEON != 0, now);
+        }
+        if cr & !old & HSION != 0 {
+            self.hsi_ready_at = Some(now + self.layout.hsi_start_up);
+        } else if old & !cr & HSION != 0 {
+            if self.hsi_ready(now) {
+                // "HSIRDY goes low after 6 HSI16 clock cycles."
+                self.hsi_ready_until = now + Time::from_ps(6_000_000_000_000 / self.layout.hsi);
+            }
+            self.hsi_ready_at = None;
         }
         self.follow_sw(cx)
     }
@@ -1194,6 +1239,7 @@ impl MemoryMapped for Rcc {
             let now = cx.clock.time_of_edge(cx.cycle);
             let pllrdy = if self.ready(SW_PLLRCLK, now, cx.shared()) { PLLRDY } else { 0 };
             let hserdy = if self.hse_ready(now) { HSERDY } else { 0 };
+            let hserdy = hserdy | if self.hsi_ready(now) { HSIRDY } else { 0 };
             let (mask, shift) = lanes(offset, size);
             let cr = self.register(CR)? | pllrdy | hserdy;
             return Ok((cr & mask) >> shift);
@@ -1269,6 +1315,8 @@ impl Peripheral for Rcc {
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY, 0, 0);
         (self.sw, self.sws, self.pllcfgr, self.pll_since) =
             (SW_HSISYS, SW_HSISYS, pll::RESET, None);
+        // The reset waits for HSI, which it switches on.
+        (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
@@ -1298,6 +1346,7 @@ mod tests {
 
     mod g0;
     mod hse;
+    mod hsi;
     mod low_speed;
 
     /// RCC refusing something it does not model.
