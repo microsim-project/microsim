@@ -83,6 +83,13 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
                 expected.extend((0..8).map(|bit| (16 + bit, pin('K', bit as u8))));
                 assert_eq!(*pcint, expected);
             }
+            // Table 14-1: SPI, STC is vector 25, counted from 1. Table 13-6:
+            // SS, SCK, MOSI and MISO are PB0 to PB3.
+            Model::Spi { vector, ss, sck, mosi, miso, .. } => {
+                assert_eq!(*vector, 24);
+                let pb = |bit| pin('B', bit);
+                assert_eq!([*ss, *sck, *mosi, *miso], [pb(0), pb(1), pb(2), pb(3)]);
+            }
             // Chapter 33 has the registers, and tables 13-12, 13-15, 13-24
             // and 13-27 RXDn and TXDn on PE0 and PE1, PD2 and PD3, PH0 and
             // PH1, and PJ0 and PJ1.
@@ -142,7 +149,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "XMEM", "EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1", "USART2",
-        "USART3", "SYSTEM", "GPIOR",
+        "USART3", "SPI", "SYSTEM", "GPIOR",
     ];
     assert_eq!(names, expected);
 }

@@ -247,6 +247,7 @@ kind = "spi"
 interrupts = { STC = 25 }
 gate = { register = "CPU.PRR0", bit = 2, off_when = 1, reset = true }
 at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+checked = true
 
 [peripheral.WDT]
 kind = "wdt"

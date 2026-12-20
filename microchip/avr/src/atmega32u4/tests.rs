@@ -74,6 +74,12 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 let expected: Vec<_> = (0..8).map(|bit| (bit, pin('B', bit as u8))).collect();
                 assert_eq!(*pcint, expected);
             }
+            // Table 9-1: SPI (STC) is vector 25, counted from 1. Table 10-3:
+            // SS, SCK, MOSI and MISO are PB0 to PB3.
+            Model::Spi { vector, ss, sck, mosi, miso, .. } => {
+                let pins = [0, 1, 2, 3].map(|bit| pin('B', bit));
+                assert_eq!((*vector, [*ss, *sck, *mosi, *miso]), (24, pins));
+            }
             // The model names its registers by the USART's number: UCSR1A
             // to UDR1, section 18.11.
             Model::Usart { vectors, txd, rxd, .. } => {
@@ -134,8 +140,19 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    let expected =
-        ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "USART1", "USB_DEVICE", "SYSTEM", "GPIOR"];
+    let expected = [
+        "EXINT",
+        "EEPROM",
+        "TC0",
+        "TC1",
+        "TC3",
+        "TC4",
+        "USART1",
+        "SPI",
+        "USB_DEVICE",
+        "SYSTEM",
+        "GPIOR",
+    ];
     assert_eq!(names, expected);
 }
 

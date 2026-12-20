@@ -29,7 +29,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, timer0, timer10, timer16, usart, usb, xmem};
+use super::{jtag, reset, spi, timer0, timer10, timer16, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
@@ -932,6 +932,47 @@ fn usart_pins<'a>(
     usarts
 }
 
+/// The wires of the SPI, if the chip has one, and the port pins it takes
+/// over.
+///
+/// DS40002061B tables 14-4 and 14-5: as master the SPI overrides the port
+/// values of SCK and MOSI and makes MISO an input, and as slave it makes
+/// SCK, MOSI and SS inputs and overrides MISO's port value. Section 19.3.2:
+/// the SPI needs to know whether SS is an input, which the port reports.
+fn spi_pins(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<spi::Wires> {
+    let Model::Spi { ss, sck, mosi, miso, .. } =
+        &device.models.iter().find(|planned| matches!(planned.model, Model::Spi { .. }))?.model
+    else {
+        unreachable!("found above");
+    };
+    let net = |sim: &mut Builder, name: &str| {
+        let net = sim.add_net(format!("SPI_{name}"));
+        (net, sim.add_driver(net, INTERNAL))
+    };
+    let (master_net, master) = net(sim, "MASTER");
+    let (slave_net, slave) = net(sim, "SLAVE");
+    let (ss_output, ss_direction) = net(sim, "SS_OUTPUT");
+    let mut wire = |sim: &mut Builder, pin: &Pin, name: &str, input: NetId| {
+        let (value, driver) = net(sim, name);
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::Input(input));
+        port.take_over(pin.bit, Takeover::PortValue(value));
+        (driver, port.input(pin.bit))
+    };
+    let (sck, sck_in) = wire(sim, sck, "SCK", slave_net);
+    let (mosi, mosi_in) = wire(sim, mosi, "MOSI", slave_net);
+    let (miso, miso_in) = wire(sim, miso, "MISO", master_net);
+    let port = pins.get_mut(&ss.port).expect("a pin is on a port");
+    port.take_over(ss.bit, Takeover::Input(slave_net));
+    port.report_direction(ss.bit, ss_direction);
+    let ss_in = port.input(ss.bit);
+    Some(spi::Wires { sck, mosi, miso, master, slave, sck_in, mosi_in, miso_in, ss_in, ss_output })
+}
+
 /// The drivers of each timer's compare outputs, `None` for an output without
 /// a pin.
 ///
@@ -1075,6 +1116,8 @@ struct Wiring<'a> {
     jtag_enabled: Option<DriverId>,
     /// See [`xmem_pins`].
     xmem: Option<xmem::Wires>,
+    /// See [`spi_pins`].
+    spi: Option<spi::Wires>,
 }
 
 impl Wiring<'_> {
@@ -1142,6 +1185,10 @@ fn add_model(
         Model::Usb { kind, layout, vectors, dpram, .. } => {
             let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, wiring.vbus);
             peripherals.push(name, usb)
+        }
+        Model::Spi { layout, vector, .. } => {
+            let wires = wiring.spi.expect("the SPI is wired");
+            peripherals.push(name, spi::placed(wires, layout.clone(), *vector))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];
@@ -1219,6 +1266,7 @@ impl Core for Cpu {
         let timer_outputs = timer_outputs(device, sim, &mut pins);
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let xmem = xmem_pins(device, sim, &mut pins);
+        let spi = spi_pins(device, sim, &mut pins);
 
         let input = |port: &Pins, bit: u8| port.has_pin(bit).then(|| port.input(bit));
         let mut pin_inputs: BTreeMap<char, [Option<InputId>; 8]> = pins
@@ -1244,6 +1292,7 @@ impl Core for Cpu {
             vbus: vbus_net,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             xmem,
+            spi,
         };
         let xmem = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

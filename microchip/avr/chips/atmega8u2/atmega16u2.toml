@@ -166,6 +166,7 @@ kind = "spi"
 interrupts = { STC = 23 }
 gate = { register = "CPU.PRR0", bit = 2, off_when = 1, reset = true }
 at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+checked = true
 
 [peripheral.WDT]
 kind = "wdt"
@@ -248,7 +249,7 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1"], checked = true }
 # leave out on PC2 and PD4 to PD7.
 [pad]
 PB0 = { functions = ["SPI.SS", "EXINT.PCINT0"], checked = true }
-PB1 = { functions = ["SPI.SCLK", "EXINT.PCINT1"], checked = true }
+PB1 = { functions = ["SPI.SCK", "EXINT.PCINT1"], checked = true }
 PB2 = { functions = ["SPI.PDI", "SPI.MOSI", "EXINT.PCINT2"], checked = true }
 PB3 = { functions = ["SPI.PDO", "SPI.MISO", "EXINT.PCINT3"], checked = true }
 PB4 = { functions = ["TC1.T", "EXINT.PCINT4"], checked = true }

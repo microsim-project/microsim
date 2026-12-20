@@ -1000,8 +1000,8 @@ fn unmodelled_io_registers_are_faults() {
         "
     ));
     assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "ADCSRA" })));
-    let mut mcu = load_elf(avr_asm!("in r16, SPCR ; through the I/O space"));
-    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "SPCR" })));
+    let mut mcu = load_elf(avr_asm!("in r16, ACSR ; through the I/O space"));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "ACSR" })));
     let mut mcu = load_elf(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
     let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };
     assert_eq!(mcu.run(100), Err(in_atmega328p(reserved)));

@@ -7,7 +7,7 @@ use crate::{ComponentFault, atmega168p, cpu, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
@@ -55,6 +55,13 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::Timer10 { .. } => panic!("the ATmega328P has no 10-bit timer"),
             Model::Usb { .. } => panic!("the ATmega328P has no USB controller"),
             Model::Xmem { .. } => panic!("the ATmega328P has no external memory interface"),
+            // Table 12-6: SPI, STC is vector 18, counted from 1. Table 14-3:
+            // SS, MOSI, MISO and SCK are PB2 to PB5.
+            Model::Spi { layout, vector, ss, sck, mosi, miso } => {
+                assert_eq!((layout, *vector), (&Layout::default(), 17));
+                let pb = |bit| Pin { port: 'B', bit };
+                assert_eq!([*ss, *mosi, *miso, *sck], [pb(2), pb(3), pb(4), pb(5)]);
+            }
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
@@ -84,7 +91,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SPI", "SYSTEM", "GPIOR"]);
 }
 
 /// The names in faults are those of the datasheet's register summary
@@ -121,7 +128,7 @@ fn the_atmega168p_has_half_the_memory() {
     });
     assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SPI", "SYSTEM", "GPIOR"]);
 }
 
 /// The pins of the three ports that the TQFP has, and no others: ADC6 and
@@ -446,8 +453,11 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it() {
 }
 
 /// Change every modelled register that takes a write, the first of a few
-/// values that it takes, and let the chip run with them.
+/// values that it takes, and let the chip run with them. That leaves the
+/// SPI a master with no byte sent yet, whose MOSI no document gives a level,
+/// and the pin change interrupt reads it.
 fn change_every_register(mcu: &mut Standalone, device: &Device) {
+    mcu.sim.allow(FindingKind::UnknownInput);
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
     for address in ports.chain(models) {

@@ -26,6 +26,9 @@ fn the_16u2_differs_from_its_atdf_only_where_the_datasheet_says_so() {
         // them.
         "DM: USB_DEVICE.DM, not in the ATDF",
         "DP: USB_DEVICE.DP, not in the ATDF",
+        // Table 12-3 and the ATDF name PB1 SCLK. Chapter 17 and table 12-5
+        // name it SCK, as the description does for every chip.
+        "PB1: SPI.SCK, not in the ATDF",
         // Table 12-3: PB2 is PDI and PB3 PDO in serial programming.
         "PB2: SPI.PDI, not in the ATDF",
         "PB3: SPI.PDO, not in the ATDF",
@@ -42,6 +45,8 @@ fn the_16u2_differs_from_its_atdf_only_where_the_datasheet_says_so() {
         // Section 2.2.13: XTAL1 is the oscillator's input, on a pin of its
         // own.
         "XTAL1: CPU.XTAL1, not in the ATDF",
+        // PB1, as above.
+        "PB1: the ATDF's SPI.SCLK, not ours",
         // Figure 1-1 and sections 2.2.7 and 2.2.8 name pins 30 and 29 D-
         // and D+, as the ATDF does. The description names them DM and DP,
         // as the ATmega32U4's does, whose ATDF has those names.
@@ -303,6 +308,6 @@ fn there_is_no_rcctrl() {
 /// are drafted from the ATDF.
 #[test]
 fn only_the_peripherals_no_model_takes_are_unchecked() {
-    let expected = ["AC", "SPI", "WDT"].map(|name| format!("peripheral {name}"));
+    let expected = ["AC", "WDT"].map(|name| format!("peripheral {name}"));
     assert_eq!(atmega16u2().unchecked(), expected);
 }

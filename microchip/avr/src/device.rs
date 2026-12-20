@@ -27,7 +27,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::system::System;
-use crate::{exint, timer0, timer10, timer16, usart, usb, xmem};
+use crate::{exint, spi, timer0, timer10, timer16, usart, usb, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -194,6 +194,15 @@ pub(crate) enum Model {
         txd: Pin,
         rxd: Pin,
     },
+    Spi {
+        layout: Layout,
+        vector: u32,
+        /// The pins of SS, SCK, MOSI and MISO.
+        ss: Pin,
+        sck: Pin,
+        mosi: Pin,
+        miso: Pin,
+    },
     System {
         layout: Layout,
         /// Whether the chip has a clock switch, whose registers the layout
@@ -303,7 +312,7 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 14] = [
+const MODELS: [(&str, Plan); 15] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
@@ -313,6 +322,7 @@ const MODELS: [(&str, Plan); 14] = [
     ("tc16", plan_timer16),
     ("tc10", plan_timer10),
     ("usart", plan_usart),
+    ("spi", plan_spi),
     ("usb_device", plan_usb),
     ("usb_controller", plan_usb_controller),
     ("pll", plan_pll),
@@ -516,6 +526,18 @@ fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
     let vectors = usart::Vectors { rx: rx?, udre: udre?, tx: tx? };
     let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
     let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd? };
+    planner.add(name, addresses, model);
+    Ok(())
+}
+
+/// The SPI, with its four pins.
+fn plan_spi(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &spi::REGISTERS)?;
+    let vector = planner.vector(peripheral, "STC")?;
+    let [ss, sck, mosi, miso] =
+        ["SS", "SCK", "MOSI", "MISO"].map(|signal| planner.signal(peripheral, signal));
+    let model = Model::Spi { layout, vector, ss: ss?, sck: sck?, mosi: mosi?, miso: miso? };
     planner.add(name, addresses, model);
     Ok(())
 }

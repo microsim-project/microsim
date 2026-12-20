@@ -42,6 +42,7 @@ pub mod layout;
 pub mod mega;
 pub mod pll;
 pub mod reset;
+pub mod spi;
 pub mod system;
 pub mod timer0;
 pub mod timer10;

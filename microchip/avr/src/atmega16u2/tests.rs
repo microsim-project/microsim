@@ -82,6 +82,13 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 expected.push((12, pin('D', 5)));
                 assert_eq!(*pcint, expected);
             }
+            // Table 11-1: SPI, STC is vector 23, counted from 1. Table 12-3:
+            // SS, SCLK, MOSI and MISO are PB0 to PB3.
+            Model::Spi { vector, ss, sck, mosi, miso, .. } => {
+                assert_eq!(*vector, 22);
+                let pb = |bit| pin('B', bit);
+                assert_eq!([*ss, *sck, *mosi, *miso], [pb(0), pb(1), pb(2), pb(3)]);
+            }
             // The model names its registers by the USART's number: UCSR1A
             // to UDR1, section 18.11.
             Model::Usart { vectors, txd, rxd, .. } => {
@@ -126,7 +133,8 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    let expected = ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "USB_DEVICE", "SYSTEM", "GPIOR"];
+    let expected =
+        ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "SPI", "USB_DEVICE", "SYSTEM", "GPIOR"];
     assert_eq!(names, expected);
 }
 
@@ -288,13 +296,13 @@ fn port_c_has_no_pc3() {
 }
 
 /// What the model does not have faults, naming the register: here the
-/// watchdog's WDTCSR (section 10.5.2), SPCR (section 17.5.1), ACSR (section
-/// 22.2.1) and UCSR1D, the USART's flow control (section 18.11.5).
+/// watchdog's WDTCSR (section 10.5.2), ACSR (section 22.2.1) and UCSR1D, the
+/// USART's flow control (section 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in [(0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")] {
+    for (addr, name) in [(0x60, "WDTCSR"), (0x50, "ACSR"), (0xCB, "UCSR1D")] {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
 }
