@@ -1,0 +1,737 @@
+//! The basic clock module+, BCS+. SLAU144K chapter 5.
+//!
+//! It makes three clocks from three oscillators: MCLK, which the CPU runs
+//! on and which is the chip's clock, SMCLK and ACLK, which peripherals
+//! count. The oscillators are the DCO, LFXT1 with a 32768 Hz watch crystal,
+//! and the VLO. The MSP430G2553 has no XT2, and its LFXT1 has no HF mode
+//! (SLAU144K table 5-3, note 1).
+//!
+//! # The DCO
+//!
+//! RSELx, DCOx and MODx select the DCO's frequency. Its value at each
+//! setting differs from chip to chip, and SLAS735J "DCO Frequency" gives
+//! most only as a range, or as a typical value. So the chip is built with
+//! fDCO(7,3), the frequency after a PUC, and with the frequency of any
+//! other setting that a test cares about, such as those of the calibration
+//! constants in segment A: see [`Dco`]. A setting without one of its own
+//! takes the typical steps of SLAS735J, SRSEL = 1.35 from one RSELx to the
+//! next and SDCO = 1.08 from one DCOx to the next, from fDCO(7,3), so that
+//! the settings that firmware passes through on its way to a calibrated
+//! one, as in SLAU144K section 5.2.5.2, do not fault. Where SLAS735J gives
+//! a range for the setting and the steps lead outside it, the model faults.
+//!
+//! The modulator mixes fDCO and fDCO+1 over 32 DCOCLK cycles. The model
+//! runs the DCO at their average, SLAS735J "DCO Frequency": the error of
+//! the effective frequency "is zero every 32 DCOCLK cycles", SLAU144K
+//! section 5.2.6, and the model has no error in between. With DCOx = 7,
+//! MODx has no effect, section 5.2.5.2.
+//!
+//! # LFXT1 and the VLO
+//!
+//! With LFXT1Sx = 00 LFXT1 runs a crystal, which is a part of the board:
+//! see [`Crystal`]. Without one, it never oscillates. With 10 it is off,
+//! and the VLO gives the low-frequency clock, at the frequency a test
+//! chooses within SLAS735J's 4 to 20 kHz. LFXT1 or the VLO runs while ACLK
+//! needs it, which is unless OSCOFF is set, or while MCLK or SMCLK runs from
+//! it, SLAU144K section 5.2.3 and figure 5-3. An oscillator that is switched
+//! on starts again: the crystal's edges come after its start-up time.
+//!
+//! LFXT1OF is set while the crystal runs and has not started, or is
+//! missing, section 5.2.7. Each time OFIFG is clear then, it is set again,
+//! as figure 5-8 has LFXT1OF set it. While OFIFG is set, MCLK runs from the
+//! DCO, whatever SELMx selects.
+//!
+//! # The clocks
+//!
+//! MCLK is the DCO or the low-frequency oscillator, by SELMx, divided by
+//! DIVMx. SMCLK is the DCO or the low-frequency oscillator, by SELS,
+//! divided by DIVSx. ACLK is the low-frequency oscillator divided by DIVAx.
+//! A change of MCLK takes effect from the cycle of the write, at the next
+//! edge of the oscillator switched to, section 5.2.8. SMCLK and ACLK are in
+//! what the peripherals share, as [`Clocks`]. The peripherals that count
+//! them hear of the low-power modes themselves: SCG1 turns SMCLK off,
+//! SLAU144K section 2.3.
+//!
+//! # Resets
+//!
+//! A POR resets every register. A PUC leaves XT2OFF, XTS and DIVAx alone,
+//! SLAU144K table 5-1, and the crystal oscillator keeps running, as
+//! LFXT1OF is reset only by a POR, figure 5-13.
+//!
+//! # Not modelled
+//!
+//! A fault: an external clock on XIN (LFXT1Sx = 11), the external resistor
+//! DCOR, which SLAS735J does not give the MSP430G2553, reading LFXT1OF while
+//! OSCOFF has turned the crystal off, and changing SMCLK or ACLK while a
+//! peripheral counts it. LFXT1Sx = 01, which is reserved, and XTS, which
+//! the MSP430G2xx3 does not support, are undefined. The supply voltage is
+//! not modelled, so neither is its limit on RSELx = 14 and 15 nor on
+//! fSYSTEM. XCAPx has no effect, as the crystal's frequency is given. The
+//! DCO stays on with SCG0, which only saves power.
+
+// TODO: measure on an MSP430G2553 how soon OFIFG is set again after a write
+// clears it while LFXT1OF is set. The model sets it at once.
+
+use microsim_chipdesc::Peripheral as Description;
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::{Clock, Time};
+
+use crate::sfr::{IFG1, Shared, ifg1};
+
+/// The bits of DCOCTL. SLAU144K section 5.3.1.
+pub mod dcoctl {
+    pub const DCO: u8 = 0xE0;
+    pub const MOD: u8 = 0x1F;
+}
+
+/// The bits of BCSCTL1. SLAU144K section 5.3.2.
+pub mod bcsctl1 {
+    pub const XT2OFF: u8 = 0x80;
+    pub const XTS: u8 = 0x40;
+    pub const DIVA: u8 = 0x30;
+    pub const RSEL: u8 = 0x0F;
+}
+
+/// The bits of BCSCTL2. SLAU144K section 5.3.3.
+pub mod bcsctl2 {
+    pub const SELM: u8 = 0xC0;
+    /// The bit of SELMx that selects LFXT1CLK or VLOCLK, on a chip
+    /// without XT2.
+    pub const SELM1: u8 = 0x80;
+    pub const DIVM: u8 = 0x30;
+    pub const SELS: u8 = 0x08;
+    pub const DIVS: u8 = 0x06;
+    pub const DCOR: u8 = 0x01;
+}
+
+/// The bits of BCSCTL3. SLAU144K section 5.3.4.
+pub mod bcsctl3 {
+    pub const XT2S: u8 = 0xC0;
+    pub const LFXT1S: u8 = 0x30;
+    pub const XCAP: u8 = 0x0C;
+    pub const XT2OF: u8 = 0x02;
+    pub const LFXT1OF: u8 = 0x01;
+}
+
+/// The bits of the low-power mode, SR's bits 7:4 shifted down, see
+/// [`crate::chip`].
+mod mode {
+    pub const CPUOFF: u32 = 0b0001;
+    pub const OSCOFF: u32 = 0b0010;
+    pub const SCG1: u32 = 0b1000;
+}
+
+/// The offsets of the registers from the module's base. SLAU144K table
+/// 5-1.
+const BCSCTL3: u32 = 0;
+const DCOCTL: u32 = 3;
+const BCSCTL1: u32 = 4;
+const BCSCTL2: u32 = 5;
+
+/// What DCOCTL, BCSCTL1, BCSCTL2 and BCSCTL3 are after a POR, SLAU144K
+/// table 5-1, without LFXT1OF, which is worked out.
+const RESET: [u8; 4] = [0x60, 0x87, 0x00, 0x04];
+
+/// The bits of BCSCTL1 that only a POR resets. SLAU144K section 5.3.2.
+const BCSCTL1_POR_ONLY: u8 = bcsctl1::XT2OFF | bcsctl1::XTS | bcsctl1::DIVA;
+
+/// fDCO(RSELx, DCOx) with MODx = 0 where SLAS735J "DCO Frequency" gives a
+/// minimum and a maximum, in Hz.
+const RANGES: [(u8, u8, u64, u64); 9] = [
+    (0, 0, 60_000, 140_000),
+    (0, 3, 70_000, 170_000),
+    (6, 3, 540_000, 1_060_000),
+    (7, 3, 800_000, 1_500_000),
+    (12, 3, 4_300_000, 7_300_000),
+    (13, 3, 6_000_000, 9_600_000),
+    (14, 3, 8_600_000, 13_900_000),
+    (15, 3, 12_000_000, 18_500_000),
+    (15, 7, 16_000_000, 26_000_000),
+];
+
+/// The typical SRSEL, 1.35, and SDCO, 1.08, as fractions. SLAS735J "DCO
+/// Frequency".
+const SRSEL: (u128, u128) = (27, 20);
+const SDCO: (u128, u128) = (27, 25);
+
+/// The DCO's frequencies, as a chip is built with them.
+#[derive(Clone, Debug)]
+pub struct Dco {
+    /// fDCO(7,3), after a PUC.
+    reset: u64,
+    /// The settings given a frequency of their own: RSELx, DCOCTL and the
+    /// frequency.
+    given: Vec<(u8, u8, u64)>,
+}
+
+impl Dco {
+    /// A DCO that runs at `reset` Hz after a PUC, which is fDCO(7,3).
+    pub fn new(reset: u64) -> Result<Dco, String> {
+        let dco = Dco { reset, given: Vec::new() };
+        dco.check(7, 3, reset)?;
+        Ok(dco)
+    }
+
+    /// fDCO(7,3).
+    pub fn reset_hz(&self) -> u64 {
+        self.reset
+    }
+
+    /// Run at `hz` with RSELx = `rsel` and DCOCTL = `dcoctl`.
+    pub fn give(&mut self, rsel: u8, dcoctl: u8, hz: u64) -> Result<(), String> {
+        if rsel > bcsctl1::RSEL {
+            return Err(format!("RSELx has four bits, not {rsel:#x}"));
+        }
+        let dco = dcoctl >> 5;
+        if rsel == 7 && dco == 3 && (dcoctl & dcoctl::MOD == 0) {
+            if hz == self.reset {
+                return Ok(());
+            }
+            return Err("fDCO(7,3) is the DCO's frequency after a PUC, see Config::dco".to_owned());
+        }
+        if dcoctl & dcoctl::MOD == 0 || dco == 7 {
+            self.check(rsel, dco, hz)?;
+        }
+        match self.given.iter().find(|&&(r, d, _)| r == rsel && d == dcoctl) {
+            Some(&(_, _, known)) if known != hz => Err(format!(
+                "the DCO cannot run at both {known} and {hz} Hz with RSELx = {rsel} and DCOCTL = \
+                 {dcoctl:#04x}"
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.given.push((rsel, dcoctl, hz));
+                Ok(())
+            }
+        }
+    }
+
+    /// Why SLAS735J rules out `hz` for fDCO(`rsel`, `dco`), if it does.
+    fn check(&self, rsel: u8, dco: u8, hz: u64) -> Result<(), String> {
+        match RANGES.iter().find(|&&(r, d, _, _)| r == rsel && d == dco) {
+            Some(&(_, _, min, max)) if !(min..=max).contains(&hz) => Err(format!(
+                "a DCO of {hz} Hz with RSELx = {rsel} and DCOx = {dco}, outside the {min} to \
+                 {max} Hz of fDCO({rsel},{dco})"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The frequency with RSELx = `rsel` and DCOCTL = `dcoctl`.
+    fn hz(&self, rsel: u8, dcoctl: u8) -> Result<u64, PeripheralFault> {
+        if let Some(&(_, _, hz)) = self.given.iter().find(|&&(r, d, _)| r == rsel && d == dcoctl) {
+            return Ok(hz);
+        }
+        let (dco, modulation) = (dcoctl >> 5, u128::from(dcoctl & dcoctl::MOD));
+        let low = self.tap(rsel, dco)?;
+        if dco == 7 || modulation == 0 {
+            return Ok(low);
+        }
+        let (low, high) = (u128::from(low), u128::from(self.tap(rsel, dco + 1)?));
+        let average = 32 * low * high / (modulation * low + (32 - modulation) * high);
+        Ok(average as u64)
+    }
+
+    /// fDCO(`rsel`, `dco`) with MODx = 0, by the typical steps from
+    /// fDCO(7,3).
+    fn tap(&self, rsel: u8, dco: u8) -> Result<u64, PeripheralFault> {
+        if rsel == 7 && dco == 3 {
+            return Ok(self.reset);
+        }
+        if let Some(&(_, _, hz)) = self.given.iter().find(|&&(r, d, _)| r == rsel && d == dco << 5)
+        {
+            return Ok(hz);
+        }
+        let (mut num, mut den) = (u128::from(self.reset), 1u128);
+        let mut step = |from: u8, to: u8, (up, down): (u128, u128)| {
+            let (n, d) = if to > from { (up, down) } else { (down, up) };
+            for _ in 0..from.abs_diff(to) {
+                num *= n;
+                den *= d;
+            }
+        };
+        step(7, rsel, SRSEL);
+        step(3, dco, SDCO);
+        let hz = ((num + den / 2) / den) as u64;
+        if self.check(rsel, dco, hz).is_err() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a DCO setting that the chip was not given a frequency for, where the \
+                       typical steps SRSEL and SDCO lead outside SLAS735J's range for it: give \
+                       it one with Config::dco_at",
+            });
+        }
+        Ok(hz)
+    }
+}
+
+/// The DCO settings calibrated in segment A, by frequency. SLAS735J
+/// "Calibration Data Stored in Information Memory Segment A".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Calibrated {
+    Mhz1,
+    Mhz8,
+    Mhz12,
+    Mhz16,
+}
+
+impl Calibrated {
+    /// The frequency the setting is calibrated to, in Hz.
+    pub fn nominal(self) -> u64 {
+        match self {
+            Calibrated::Mhz1 => 1_000_000,
+            Calibrated::Mhz8 => 8_000_000,
+            Calibrated::Mhz12 => 12_000_000,
+            Calibrated::Mhz16 => 16_000_000,
+        }
+    }
+
+    /// The address of CALBC1_xMHZ. CALDCO_xMHZ is at the one below. They
+    /// are 9 and 8, 7 and 6, 5 and 4, and 3 and 2 bytes above TAG_DCO_30,
+    /// at 010F6h.
+    pub fn address(self) -> u32 {
+        0x10F6
+            + match self {
+                Calibrated::Mhz1 => 9,
+                Calibrated::Mhz8 => 7,
+                Calibrated::Mhz12 => 5,
+                Calibrated::Mhz16 => 3,
+            }
+    }
+
+    /// Why SLAS735J rules out a calibration of BCSCTL1 = `bcsctl1` that
+    /// gives `hz`, if it does: the "tolerance overall" of SLAS735J
+    /// "Calibrated DCO Frequencies, Tolerance" is ±6 %, and the calibrated
+    /// settings "clear all other bits, except XT2OFF which remains set",
+    /// SLAU144K section 5.2.5.2.
+    pub fn check(self, bcsctl1: u8, hz: u64) -> Result<(), String> {
+        let nominal = self.nominal();
+        let (min, max) = (nominal / 100 * 94, nominal / 100 * 106);
+        if !(min..=max).contains(&hz) {
+            return Err(format!(
+                "a DCO calibrated to {nominal} Hz that runs at {hz} Hz, outside the ±6 % of \
+                 SLAS735J"
+            ));
+        }
+        if bcsctl1 & !bcsctl1::RSEL != bcsctl1::XT2OFF {
+            return Err(format!(
+                "a CALBC1 of {bcsctl1:#04x}, where a calibrated setting has only RSELx and \
+                 XT2OFF set"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The watch crystal on XIN and XOUT, a part of the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crystal {
+    pub hz: u64,
+    /// From LFXT1 being switched on to its first stable edge. "Low-frequency
+    /// crystals often require hundreds of milliseconds to start up,
+    /// depending on the crystal", SLAU144K section 5.2.3.
+    pub start_up: Time,
+}
+
+impl Crystal {
+    /// fLFXT1,LF, SLAS735J "Crystal Oscillator, XT1, Low-Frequency Mode".
+    pub const HZ: u64 = 32_768;
+
+    /// A 32768 Hz crystal that starts up in `start_up`.
+    pub fn new(start_up: Time) -> Crystal {
+        Crystal { hz: Crystal::HZ, start_up }
+    }
+
+    /// Why SLAS735J rules this crystal out, if it does: below fFault,LF's
+    /// 10 kHz it may set the fault flag, and fLFXT1,LF,logic goes up to 50
+    /// kHz.
+    pub fn check(self) -> Result<(), String> {
+        if !(10_001..=50_000).contains(&self.hz) {
+            return Err(format!(
+                "a crystal of {} Hz, outside the 10 to 50 kHz that SLAS735J's LF mode works at",
+                self.hz
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// fVLO, the VLO's frequency: typically 12 kHz, and 4 to 20 kHz, SLAS735J
+/// "Internal Very-Low-Power Low-Frequency Oscillator (VLO)".
+pub mod vlo {
+    pub const TYPICAL: u64 = 12_000;
+    pub const MIN: u64 = 4_000;
+    pub const MAX: u64 = 20_000;
+}
+
+/// A clock that peripherals count: edges at `phase` and whole periods of
+/// `hz` from it, and none before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tick {
+    pub hz: u64,
+    pub phase: Time,
+}
+
+impl Tick {
+    fn clock(self) -> Clock {
+        Clock::starting(self.hz, self.phase)
+    }
+
+    /// The clock divided by `divider`, from the same phase.
+    fn divided(self, divider: u64) -> Tick {
+        Tick { hz: self.hz / divider, phase: self.phase }
+    }
+
+    /// The edges at or before `time`.
+    pub fn edges_through(self, time: Time) -> u64 {
+        if time < self.phase {
+            return 0;
+        }
+        self.clock().edge_at_or_after(time + Time::from_ps(1))
+    }
+
+    /// The edges after `from`, up to `to`.
+    pub fn edges_between(self, from: Time, to: Time) -> u64 {
+        self.edges_through(to) - self.edges_through(from)
+    }
+
+    /// The time of the `n`th edge after `from`, counting from 1.
+    pub fn nth_after(self, from: Time, n: u64) -> Time {
+        self.clock().time_of_edge(self.edges_through(from) + n - 1)
+    }
+}
+
+/// A clock that the BCS+ gives the peripherals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Smclk,
+    Aclk,
+}
+
+/// SMCLK and ACLK, in what the peripherals share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clocks {
+    /// SMCLK, unless it has no oscillator, whether or not SCG1 turns it off.
+    pub smclk: Option<Tick>,
+    /// ACLK, unless it has no oscillator.
+    pub aclk: Option<Tick>,
+    /// The peripherals that count a clock, which may not change then.
+    counted: Vec<(Line, &'static str)>,
+}
+
+impl Clocks {
+    /// As at power-on: SMCLK from the DCO at `dco` Hz, and no ACLK until
+    /// the BCS+ starts LFXT1.
+    pub fn new(dco: u64) -> Clocks {
+        Clocks { smclk: Some(Tick { hz: dco, phase: Time::ZERO }), aclk: None, counted: Vec::new() }
+    }
+
+    pub fn get(&self, line: Line) -> Option<Tick> {
+        match line {
+            Line::Smclk => self.smclk,
+            Line::Aclk => self.aclk,
+        }
+    }
+
+    /// The clock that `who` counts, if any.
+    pub fn counted_by(&self, who: &str) -> Option<Line> {
+        self.counted.iter().find(|&&(_, by)| by == who).map(|&(line, _)| line)
+    }
+
+    /// Have `who` count `line`, or nothing.
+    pub fn count(&mut self, who: &'static str, line: Option<Line>) {
+        self.counted.retain(|&(_, by)| by != who);
+        if let Some(line) = line {
+            self.counted.push((line, who));
+        }
+    }
+
+    fn counted(&self, line: Line) -> bool {
+        self.counted.iter().any(|&(counted, _)| counted == line)
+    }
+}
+
+/// What MCLK runs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mclk {
+    /// The DCO, divided, at this frequency.
+    Dco(u64),
+    /// LFXT1 or the VLO, divided.
+    Low(Tick),
+}
+
+/// SMCLK's source, to tell whether it changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmclkFrom {
+    /// The DCO, divided, at this frequency.
+    Dco(u64),
+    Low(Option<Tick>),
+}
+
+/// The BCS+.
+#[derive(Clone, Debug)]
+pub struct Bcs {
+    base: u32,
+    dcoctl: u8,
+    bcsctl1: u8,
+    bcsctl2: u8,
+    /// Without LFXT1OF and XT2OF, which are worked out.
+    bcsctl3: u8,
+    dco: Dco,
+    crystal: Option<Crystal>,
+    vlo: u64,
+    /// The low-power mode, see [`mode`].
+    mode: u32,
+    /// When LFXT1 was switched on, while it runs a crystal.
+    lfxt1_on: Option<Time>,
+    /// When the VLO was switched on, while it runs.
+    vlo_on: Option<Time>,
+    mclk: Mclk,
+    /// SMCLK's source as the peripherals last heard of it.
+    smclk: Option<SmclkFrom>,
+}
+
+impl Bcs {
+    /// The BCS+ of the description, with its oscillators, as at power-on.
+    pub fn new(
+        description: &Description,
+        dco: Dco,
+        crystal: Option<Crystal>,
+        vlo: u64,
+    ) -> Result<Bcs, String> {
+        if let Some(crystal) = crystal {
+            crystal.check()?;
+        }
+        if !(vlo::MIN..=vlo::MAX).contains(&vlo) {
+            return Err(format!(
+                "a VLO of {vlo} Hz, outside the {} to {} Hz of SLAS735J",
+                vlo::MIN,
+                vlo::MAX
+            ));
+        }
+        let Some(base) = description.base else {
+            return Err(format!("{} has no base address", description.name));
+        };
+        let [dcoctl, bcsctl1, bcsctl2, bcsctl3] = RESET;
+        Ok(Bcs {
+            base,
+            dcoctl,
+            bcsctl1,
+            bcsctl2,
+            bcsctl3,
+            mclk: Mclk::Dco(dco.reset_hz()),
+            dco,
+            crystal,
+            vlo,
+            mode: 0,
+            lfxt1_on: None,
+            vlo_on: None,
+            smclk: None,
+        })
+    }
+
+    /// LFXT1OF at `now`: the crystal oscillator runs, and has no crystal or
+    /// has not started.
+    fn lfxt1_fault(&self, now: Time) -> bool {
+        self.lfxt1_on.is_some_and(|on| match self.crystal {
+            Some(crystal) => now < on + crystal.start_up,
+            None => true,
+        })
+    }
+
+    /// The DCO's frequency as the registers set it.
+    fn dco_hz(&self) -> Result<u64, PeripheralFault> {
+        self.dco.hz(self.bcsctl1 & bcsctl1::RSEL, self.dcoctl)
+    }
+
+    /// Switch the oscillators on and off, set OFIFG for a fault, and give
+    /// the clocks, as the registers and the low-power mode select them.
+    /// `fresh` gives the peripherals SMCLK and ACLK even if they have not
+    /// changed, as after a reset.
+    fn update(&mut self, cx: &mut BusCx, fresh: bool) -> Result<(), PeripheralFault> {
+        let now = cx.time();
+        let mclk_low = self.bcsctl2 & bcsctl2::SELM1 != 0;
+        let smclk_low = self.bcsctl2 & bcsctl2::SELS != 0;
+        let requested = self.mode & mode::OSCOFF == 0
+            || mclk_low && self.mode & mode::CPUOFF == 0
+            || smclk_low && self.mode & mode::SCG1 == 0;
+        let lfxt1s = (self.bcsctl3 & bcsctl3::LFXT1S) >> 4;
+        let switch = |on: &mut Option<Time>, wanted: bool| match (*on, wanted) {
+            (None, true) => *on = Some(now),
+            (Some(_), false) => *on = None,
+            _ => {}
+        };
+        switch(&mut self.lfxt1_on, requested && lfxt1s == 0);
+        switch(&mut self.vlo_on, requested && lfxt1s == 2);
+        let low = match (self.lfxt1_on, self.vlo_on) {
+            (Some(on), _) => self.crystal.map(|c| Tick { hz: c.hz, phase: on + c.start_up }),
+            (_, Some(on)) => Some(Tick { hz: self.vlo, phase: on }),
+            _ => None,
+        };
+
+        if self.lfxt1_fault(now) && cx.shared::<Shared>().sfr[IFG1] & ifg1::OFIFG == 0 {
+            cx.shared_mut::<Shared>().sfr[IFG1] |= ifg1::OFIFG;
+        }
+        let fault = cx.shared::<Shared>().sfr[IFG1] & ifg1::OFIFG != 0;
+
+        let divider = |bits: u8, shift: u32| 1u64 << ((bits >> shift) & 3);
+        let divm = divider(self.bcsctl2 & bcsctl2::DIVM, 4);
+        let mclk = match low {
+            Some(low) if mclk_low && !fault => Mclk::Low(low.divided(divm)),
+            // A stopped low-frequency oscillator stops MCLK only while
+            // CPUOFF is set, so MCLK is left as it is.
+            None if mclk_low && !fault => self.mclk,
+            _ => Mclk::Dco(self.dco_hz()? / divm),
+        };
+        if mclk != self.mclk {
+            self.mclk = mclk;
+            match mclk {
+                Mclk::Dco(hz) => cx.set_frequency(cx.cycle, hz),
+                Mclk::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
+            }
+        }
+
+        let divs = divider(self.bcsctl2 & bcsctl2::DIVS, 1);
+        let smclk_from = match smclk_low {
+            true => SmclkFrom::Low(low.map(|low| low.divided(divs))),
+            false => SmclkFrom::Dco(self.dco_hz()? / divs),
+        };
+        let diva = divider(self.bcsctl1 & bcsctl1::DIVA, 4);
+        let aclk = low.map(|low| low.divided(diva));
+
+        let clocks = &cx.shared::<Shared>().clocks;
+        let smclk = match smclk_from {
+            _ if !fresh && self.smclk == Some(smclk_from) => clocks.smclk,
+            SmclkFrom::Dco(hz) => Some(Tick { hz, phase: now }),
+            SmclkFrom::Low(tick) => tick,
+        };
+        let changed = |line, tick| fresh || clocks.get(line) != tick;
+        let (smclk_changed, aclk_changed) =
+            (changed(Line::Smclk, smclk), changed(Line::Aclk, aclk));
+        if smclk_changed && clocks.counted(Line::Smclk) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of SMCLK while a peripheral counts it",
+            });
+        }
+        if aclk_changed && clocks.counted(Line::Aclk) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts \
+                       ACLK",
+            });
+        }
+        self.smclk = Some(smclk_from);
+        if smclk_changed || aclk_changed {
+            let clocks = &mut cx.shared_mut::<Shared>().clocks;
+            clocks.smclk = smclk;
+            clocks.aclk = aclk;
+        }
+        Ok(())
+    }
+
+    /// The register at `addr`, if the access may be made.
+    fn offset(&self, addr: u32, size: Size) -> Result<u32, PeripheralFault> {
+        if size != Size::Byte {
+            return Err(PeripheralFault::Undefined {
+                what: "a word access to the basic clock module's byte registers",
+            });
+        }
+        match addr.wrapping_sub(self.base) {
+            offset @ (BCSCTL3 | DCOCTL | BCSCTL1 | BCSCTL2) => Ok(offset),
+            _ => Err(PeripheralFault::BadDataAddress { addr }),
+        }
+    }
+}
+
+impl MemoryMapped for Bcs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let value = match self.offset(addr, size)? {
+            DCOCTL => self.dcoctl,
+            BCSCTL1 => self.bcsctl1,
+            BCSCTL2 => self.bcsctl2,
+            _ => {
+                if self.bcsctl3 & bcsctl3::LFXT1S == 0 && self.lfxt1_on.is_none() {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "LFXT1OF while OSCOFF has turned LFXT1 off",
+                    });
+                }
+                self.bcsctl3 | u8::from(self.lfxt1_fault(cx.time()))
+            }
+        };
+        Ok(u32::from(value))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let value = value as u8;
+        match self.offset(addr, size)? {
+            DCOCTL => self.dcoctl = value,
+            BCSCTL1 if value & bcsctl1::XTS != 0 => {
+                return Err(PeripheralFault::Undefined {
+                    what: "XTS, LFXT1's HF mode, which SLAU144K table 5-3 says the MSP430G2xx \
+                           does not support",
+                });
+            }
+            BCSCTL1 => self.bcsctl1 = value,
+            BCSCTL2 if value & bcsctl2::DCOR != 0 => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "DCOR, the DCO's external resistor, which SLAS735J does not give the \
+                           chip",
+                });
+            }
+            BCSCTL2 => self.bcsctl2 = value,
+            _ => match (value & bcsctl3::LFXT1S) >> 4 {
+                1 => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "LFXT1Sx = 01, which SLAU144K table 5-5 reserves",
+                    });
+                }
+                3 => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "an external clock on XIN, LFXT1Sx = 11",
+                    });
+                }
+                _ => self.bcsctl3 = value & !(bcsctl3::XT2OF | bcsctl3::LFXT1OF),
+            },
+        }
+        self.update(cx, false)
+    }
+}
+
+impl Peripheral for Bcs {
+    /// Follow OFIFG, which firmware clears in IFG1.
+    fn poll(&mut self, cx: &mut BusCx) {
+        if let Err(fault) = self.update(cx, false) {
+            cx.fault(fault);
+        }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.mode = mode.unwrap_or(0);
+        self.update(cx, false)
+    }
+
+    /// The chip has put its clock back to fDCO(7,3).
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let [dcoctl, bcsctl1, bcsctl2, bcsctl3] = RESET;
+        if cause == Reset::PowerOn {
+            self.bcsctl1 = bcsctl1;
+            self.lfxt1_on = None;
+        } else {
+            self.bcsctl1 = self.bcsctl1 & BCSCTL1_POR_ONLY | bcsctl1 & !BCSCTL1_POR_ONLY;
+        }
+        self.dcoctl = dcoctl;
+        self.bcsctl2 = bcsctl2;
+        self.bcsctl3 = bcsctl3;
+        self.mode = 0;
+        self.vlo_on = None;
+        self.mclk = Mclk::Dco(self.dco.reset_hz());
+        self.update(cx, true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

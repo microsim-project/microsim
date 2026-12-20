@@ -308,7 +308,7 @@ fn the_core_runs_at_the_dco_s_frequency() {
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let mut mcu = Standalone::new(config()).unwrap();
-    let unmodelled = |p: &&Peripheral| !["sfr", "wdt_plus"].contains(&&p.kind[..]);
+    let unmodelled = |p: &&Peripheral| !["sfr", "bcs_plus", "wdt_plus"].contains(&&p.kind[..]);
     for peripheral in device().peripherals.iter().filter(unmodelled) {
         for register in &peripheral.registers {
             let size = if register.size == 16 { Size::Half } else { Size::Byte };
@@ -347,16 +347,16 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
 fn an_sfr_faults_on_a_flag_or_a_change_of_a_peripheral_without_a_model() {
     let unmodelled = |what| named("SFR", PeripheralFault::Unmodelled { what });
     assert_eq!(
-        fault(msp430_asm!("bis.b #2, &0x0000\n jmp .")),
-        unmodelled("IE1.OFIE, the basic clock module's oscillator fault interrupt enable")
+        fault(msp430_asm!("bis.b #0x20, &0x0000\n jmp .")),
+        unmodelled("IE1.ACCVIE, the flash controller's access violation interrupt enable")
     );
     assert_eq!(
         fault(msp430_asm!("mov.b #1, &0x0001\n jmp .")),
         unmodelled("IE2.UCA0RXIE, USCI_A0's receive interrupt enable")
     );
     assert_eq!(
-        fault(msp430_asm!("bic.b #1, &0x0002\n jmp .")),
-        unmodelled("IFG1.OFIFG, the basic clock module's oscillator fault flag")
+        fault(msp430_asm!("mov.b #0x0b, &0x0003\n jmp .")),
+        unmodelled("IFG2.UCA0RXIFG, USCI_A0's receive interrupt flag")
     );
     assert_eq!(
         fault(msp430_asm!("mov.b &0x0003, r5\n jmp .")),

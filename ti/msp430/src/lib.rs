@@ -7,6 +7,7 @@
 
 mod alu;
 pub mod bare;
+pub mod bcs;
 pub mod chip;
 pub mod cpu;
 mod decode;

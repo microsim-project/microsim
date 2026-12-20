@@ -10,7 +10,8 @@
 //! PUC, whatever the mode (section 10.2). The PUC sets WDTIFG, SLAS735J
 //! table 7, as the reset is the watchdog's.
 //!
-//! WDTCNT counts the clock that WDTSSEL selects. The interval is 32768,
+//! WDTCNT counts the clock that WDTSSEL selects, SMCLK or ACLK, as the
+//! basic clock module gives it (see [`crate::bcs`]). The interval is 32768,
 //! 8192, 512 or 64 of its cycles, as WDTISx selects, and ends each time the
 //! counter reaches a multiple of it. In watchdog mode the end of the
 //! interval causes a PUC that sets WDTIFG. In interval timer mode it sets
@@ -19,15 +20,20 @@
 //! After a PUC the WDT+ counts SMCLK, from DCOCLK, in watchdog mode with an
 //! interval of 32768, from when the chip runs (section 10.2.2).
 //!
-//! SMCLK is MCLK, the chip's clock, as after a PUC: the basic clock module
-//! has no model, so firmware cannot change it. SCG1 turns SMCLK off,
-//! SLAU144K section 2.3, which stops the counter in interval timer mode. In
-//! watchdog mode the clock fail-safe keeps it running, section 10.2.5.
+//! SCG1 turns SMCLK off, SLAU144K section 2.3, which stops the counter in
+//! interval timer mode. In watchdog mode the clock fail-safe keeps it
+//! running, section 10.2.5. A clock with no oscillator, such as ACLK
+//! without a crystal, has no edges, so the counter does not count in
+//! interval timer mode, "there is no fail-safe feature for the clock
+//! source".
 //!
-//! Not modelled, and a fault: counting ACLK, and the NMI function of the
-//! RST/NMI pin, WDTNMI. Changing the interval without WDTCNTCL while the
-//! counter is not 0 faults too, as section 10.2.3 warns that it may cause
-//! "an unexpected immediate PUC or interrupt".
+//! Not modelled, and a fault: the fail-safe's switch to MCLK in watchdog
+//! mode for a clock with no oscillator, counting a clock while its crystal
+//! starts, and the NMI function of the RST/NMI pin, WDTNMI. The basic clock
+//! module faults when the clock that the counter counts changes. Changing
+//! the interval without WDTCNTCL while the counter is not 0 faults too, as
+//! section 10.2.3 warns that it may cause "an unexpected immediate PUC or
+//! interrupt".
 
 // TODO: measure on an MSP430G2553 at which cycle of SMCLK after the write
 // that clears it WDTCNT starts to count, and how many cycles after the
@@ -36,8 +42,9 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::first;
+use microsim_core::sim::{Time, first};
 
+use crate::bcs::{Line, Tick};
 use crate::sfr::{IFG1, Shared, ifg1};
 
 /// WDTCTL's bits. SLAU144K section 10.3.1, table 10-2.
@@ -55,18 +62,23 @@ pub mod ctl {
     pub const WDTIS: u8 = 0x03;
 }
 
+/// What the WDT+ is named as among those that count a clock.
+const WHO: &str = "the WDT+";
+
 /// WDTCTL and the counter.
 #[derive(Clone, Debug, Default)]
 pub struct Regs {
     /// WDTCTL's lower byte, without WDTCNTCL, which reads as 0.
     ctl: u8,
-    /// The counter's value at a cycle, from which it counts a cycle of
-    /// SMCLK each cycle while it counts. None until the chip runs.
-    from: Option<(u64, u64)>,
+    /// The counter's value at a time, from which it counts the edges of
+    /// `clock` while it counts. None until the chip runs.
+    from: Option<(Time, u64)>,
+    /// The clock it counts, unless that has no oscillator.
+    clock: Option<Tick>,
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
-    /// The cycle of the last interval's end that the model saw to.
-    ended: Option<u64>,
+    /// The count at which the interval ends next.
+    next: u64,
 }
 
 pub type Wdt = Async<Regs>;
@@ -77,13 +89,14 @@ pub fn new() -> Wdt {
 }
 
 /// Start counting once the chip runs, and see to the end of each interval.
-/// Wake for that, after a write, and after the core sleeps or wakes.
+/// Wake for that, after a write, after the core sleeps or wakes, and after
+/// MCLK changes, which moves the cycle at which the interval ends.
 async fn behaviour(cx: Cx<Regs>) {
     cx.running().await;
-    cx.access(|regs, bus| regs.from = Some((bus.cycle, 0)));
+    cx.access(Regs::start);
     loop {
         let wake = cx.access(Regs::step);
-        let waits = [cx.written()].into_iter();
+        let waits = [cx.written(), cx.clock_changed()].into_iter();
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -98,37 +111,87 @@ impl Regs {
         self.ctl & ctl::WDTTMSEL != 0
     }
 
+    fn line(&self) -> Line {
+        match self.ctl & ctl::WDTSSEL {
+            0 => Line::Smclk,
+            _ => Line::Aclk,
+        }
+    }
+
     /// Whether the counter counts: not held, and with its clock on.
     fn counting(&self) -> bool {
-        self.ctl & ctl::WDTHOLD == 0 && !(self.interval_mode() && self.smclk_off)
+        let stopped = self.interval_mode() && self.smclk_off && self.line() == Line::Smclk;
+        self.ctl & ctl::WDTHOLD == 0 && !stopped
     }
 
-    /// The counter at `cycle`.
-    fn count_at(&self, cycle: u64) -> u64 {
-        match self.from {
-            Some((from, count)) if self.counting() => count + cycle.saturating_sub(from),
-            Some((_, count)) => count,
-            None => 0,
+    /// The counter at `time`.
+    fn count_at(&self, time: Time) -> u64 {
+        match (self.from, self.clock) {
+            (Some((from, count)), Some(clock)) if self.counting() => {
+                count + clock.edges_between(from, time)
+            }
+            (Some((_, count)), _) => count,
+            (None, _) => 0,
         }
     }
 
-    /// Note the counter as it is at `cycle`, before what counts changes.
-    fn anchor(&mut self, cycle: u64) {
+    /// Note the counter as it is at `time`, before what counts changes.
+    fn anchor(&mut self, time: Time) {
         if self.from.is_some() {
-            self.from = Some((cycle, self.count_at(cycle)));
+            self.from = Some((time, self.count_at(time)));
         }
+    }
+
+    /// Start counting from 0, as the chip starts to run.
+    fn start(&mut self, cx: &mut BusCx) {
+        self.from = Some((cx.time(), 0));
+        self.next = self.interval();
+        if let Err(fault) = self.follow(cx) {
+            cx.fault(fault);
+        }
+    }
+
+    /// Take the clock that WDTSSEL selects, and have the basic clock module
+    /// keep it while the counter counts it.
+    fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let held = self.ctl & ctl::WDTHOLD != 0;
+        let line = self.line();
+        let clocks = &cx.shared::<Shared>().clocks;
+        self.clock = clocks.get(line);
+        if !held {
+            match self.clock {
+                Some(clock) if clock.phase > cx.time() => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the WDT+ counting a clock whose crystal is starting",
+                    });
+                }
+                None if !self.interval_mode() => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the WDT+'s fail-safe, which counts MCLK in watchdog mode in \
+                               place of a clock that has no oscillator",
+                    });
+                }
+                _ => {}
+            }
+        }
+        let counted = (!held).then_some(line);
+        if clocks.counted_by(WHO) != counted {
+            cx.shared_mut::<Shared>().clocks.count(WHO, counted);
+        }
+        Ok(())
     }
 
     /// See to an interval that ends at the cycle being processed, and give
     /// the cycle at which the next ends, if the counter counts.
     fn step(&mut self, cx: &mut BusCx) -> Option<u64> {
-        if self.from.is_none() || !self.counting() {
+        let (Some((from, count_from)), Some(clock)) = (self.from, self.clock) else { return None };
+        if !self.counting() {
             return None;
         }
-        let (now, interval) = (cx.cycle, self.interval());
-        let count = self.count_at(now);
-        if count > 0 && count.is_multiple_of(interval) && self.ended != Some(now) {
-            self.ended = Some(now);
+        let interval = self.interval();
+        let count = self.count_at(cx.time());
+        if count >= self.next {
+            self.next = (count / interval + 1) * interval;
             if self.interval_mode() {
                 cx.shared_mut::<Shared>().sfr[IFG1] |= ifg1::WDTIFG;
             } else {
@@ -136,7 +199,7 @@ impl Regs {
                 return None;
             }
         }
-        Some(now + interval - count % interval)
+        Some(cx.clock.edge_at_or_after(clock.nth_after(from, self.next - count_from)))
     }
 
     /// Check an access, which has to be a word.
@@ -175,14 +238,10 @@ impl MemoryMapped for Regs {
                 what: "the NMI function of the RST/NMI pin (WDTNMI)",
             });
         }
-        if value & (ctl::WDTSSEL | ctl::WDTHOLD) == ctl::WDTSSEL {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the WDT+ counting ACLK (WDTSSEL), which the basic clock module gives",
-            });
-        }
-        let now = cx.cycle;
+        let now = cx.time();
         let clear = value & ctl::WDTCNTCL != 0;
-        if (value ^ self.ctl) & ctl::WDTIS != 0 && !clear && self.count_at(now) != 0 {
+        let new_interval = (value ^ self.ctl) & ctl::WDTIS != 0;
+        if new_interval && !clear && self.count_at(now) != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "changing the WDT+ interval without WDTCNTCL, which SLAU144K section \
                        10.2.3 says may cause an immediate PUC or interrupt",
@@ -193,6 +252,10 @@ impl MemoryMapped for Regs {
             *count = 0;
         }
         self.ctl = value & !ctl::WDTCNTCL;
+        if clear || new_interval {
+            self.next = self.interval();
+        }
+        self.follow(cx)?;
         let interval = self.interval_mode();
         if cx.shared::<Shared>().wdt_interval != interval {
             cx.shared_mut::<Shared>().wdt_interval = interval;
@@ -208,7 +271,7 @@ impl Registers for Regs {
         if smclk_off == self.smclk_off {
             return Ok(false);
         }
-        self.anchor(cx.cycle);
+        self.anchor(cx.time());
         self.smclk_off = smclk_off;
         Ok(true)
     }

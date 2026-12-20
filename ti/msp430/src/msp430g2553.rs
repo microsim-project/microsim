@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use microsim_chipdesc::Chip;
 
+pub use crate::bcs::{Calibrated, Crystal};
 pub use crate::chip::{Config, Mcu, Standalone};
 pub use microsim_core::chip::StartUp;
 pub use microsim_core::sim::Stop;

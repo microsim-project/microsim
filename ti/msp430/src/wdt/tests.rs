@@ -213,7 +213,8 @@ fn interval_mode_counts_in_lpm0_and_stops_in_lpm3() {
     assert!(lpm3.cpu.cpu.sleeping());
 }
 
-/// The RST/NMI pin and ACLK are not modelled. SLAU144K section 10.2.3:
+/// The RST/NMI pin is not modelled, nor the fail-safe that counts MCLK in
+/// place of ACLK without a crystal, section 10.2.5. SLAU144K section 10.2.3:
 /// "The WDT+ interval should be changed together with WDTCNTCL = 1 in a
 /// single instruction to avoid an unexpected immediate PUC or interrupt."
 #[test]
@@ -223,7 +224,10 @@ fn what_the_model_does_not_settle_faults() {
         fault(msp430_asm!("mov #0x5aa0, &0x0120\n jmp .")),
         unmodelled("the NMI function of the RST/NMI pin (WDTNMI)")
     );
-    let aclk = unmodelled("the WDT+ counting ACLK (WDTSSEL), which the basic clock module gives");
+    let aclk = unmodelled(
+        "the WDT+'s fail-safe, which counts MCLK in watchdog mode in place of a clock that has no \
+         oscillator",
+    );
     assert_eq!(fault(msp430_asm!("mov #0x5a84, &0x0120\n mov #0x5a04, &0x0120\n jmp .")), aclk);
     let ComponentFault::Peripheral { fault: PeripheralFault::Undefined { what }, .. } =
         fault(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x5a83, &0x0120\n jmp ."))

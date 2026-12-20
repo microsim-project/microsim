@@ -38,6 +38,8 @@ use microsim_chipdesc::{Chip, Peripheral as Description};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
+use crate::bcs::Clocks;
+
 /// IE1's index among the SFRs, which is its address.
 pub const IE1: usize = 0;
 /// IE2's index among the SFRs, which is its address.
@@ -73,19 +75,21 @@ pub mod ie1 {
     pub const ACCVIE: u8 = 0x20;
 }
 
-/// What the peripherals of an MSP430G2xx share: the SFRs, by address, and
-/// what decides whether their flags request an interrupt.
+/// What the peripherals of an MSP430G2xx share: the SFRs, by address,
+/// what decides whether their flags request an interrupt, and the clocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shared {
     pub sfr: [u8; 4],
     /// The WDT+ is in interval timer mode, WDTTMSEL set.
     pub wdt_interval: bool,
+    /// SMCLK and ACLK, see [`crate::bcs`].
+    pub clocks: Clocks,
 }
 
 impl Shared {
     /// The SFRs as the description's reset values give them, which are
-    /// those after power-on.
-    pub fn new(description: &Description) -> Result<Shared, String> {
+    /// those after power-on, and the clocks `clocks`.
+    pub fn new(description: &Description, clocks: Clocks) -> Result<Shared, String> {
         let mut sfr = [0; 4];
         for (value, name) in sfr.iter_mut().zip(NAMES) {
             let register = description.registers.iter().find(|r| r.name == name);
@@ -97,7 +101,7 @@ impl Shared {
             }
             *value = register.reset.value as u8;
         }
-        Ok(Shared { sfr, wdt_interval: false })
+        Ok(Shared { sfr, wdt_interval: false, clocks })
     }
 }
 
@@ -350,7 +354,9 @@ pub struct Sfr {
     /// The SFRs as they were when last polled, as the chip puts back what
     /// the peripherals share before it resets them, and the interrupts they
     /// requested.
-    seen: Shared,
+    seen: [u8; 4],
+    /// The WDT+ was in interval timer mode when last polled.
+    seen_interval: bool,
     lines: u64,
 }
 
@@ -374,7 +380,8 @@ impl Sfr {
             unmodelled: [0; 4],
             sources: Vec::new(),
             wdt_interval: None,
-            seen: Shared { sfr: [0; 4], wdt_interval: false },
+            seen: [0; 4],
+            seen_interval: false,
             lines: 0,
         };
         for bit in BITS.iter().filter(|bit| present.contains(&bit.owner)) {
@@ -453,8 +460,9 @@ impl Peripheral for Sfr {
     /// Take what the peripherals share as it is now, and the interrupts it
     /// requests.
     fn poll(&mut self, cx: &mut BusCx) {
-        self.seen = cx.shared::<Shared>().clone();
-        let Shared { sfr, wdt_interval } = &self.seen;
+        let shared = cx.shared::<Shared>();
+        (self.seen, self.seen_interval) = (shared.sfr, shared.wdt_interval);
+        let (sfr, wdt_interval) = (&self.seen, &self.seen_interval);
         let requests = |&&(source, _): &&(&Source, u32)| {
             let (enable, flag) = (source.enable, source.flag);
             sfr[enable.0] & enable.1 != 0
@@ -501,7 +509,7 @@ impl Peripheral for Sfr {
             }
         };
         if puc {
-            let (kept, por_only) = (self.seen.sfr, self.por_only);
+            let (kept, por_only) = (self.seen, self.por_only);
             let sfr = &mut cx.shared_mut::<Shared>().sfr;
             for register in 0..4 {
                 sfr[register] =

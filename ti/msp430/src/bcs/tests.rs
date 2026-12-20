@@ -1,0 +1,578 @@
+//! The basic clock module+ of the MSP430G2553, through firmware. SLAU144K
+//! chapter 5.
+//!
+//! The registers are BCSCTL3 at 053h, DCOCTL at 056h, BCSCTL1 at 057h and
+//! BCSCTL2 at 058h, SLAU144K table 5-1. The programs stop the watchdog
+//! first, unless a test needs it, as it counts SMCLK.
+
+use microsim_asm::msp430_asm;
+use microsim_core::chip::BuildError;
+use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_loader::{EM_MSP430, parse_elf};
+
+use super::{Calibrated, Crystal};
+use crate::chip::tests::{MAX_CYCLES, config, finish, named, of_u1, r};
+use crate::chip::{Config, Standalone};
+use crate::sfr::{IFG1, Shared, ifg1};
+
+/// The chip built from `config`, with `elf` loaded.
+fn built(config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu
+}
+
+/// The chip built from `config` after it ran `elf` to its end.
+fn ran(config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = built(config, elf);
+    finish(&mut mcu);
+    mcu
+}
+
+/// The fault that the program `elf` stops with, on the chip `config`.
+fn fault_with(config: Config, elf: &[u8]) -> ComponentFault {
+    of_u1(built(config, elf).run(MAX_CYCLES).unwrap_err())
+}
+
+/// The basic clock module's fault, `what` it starts with.
+fn bcs(fault: ComponentFault) -> PeripheralFault {
+    let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
+    assert_eq!(peripheral, "BCS");
+    fault
+}
+
+/// MCLK's frequency, which is the chip's clock's, in Hz.
+fn mclk(mcu: &Standalone) -> u64 {
+    mcu.chip.clock().hz()
+}
+
+fn ofifg(mcu: &Standalone) -> bool {
+    mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::OFIFG != 0
+}
+
+/// Why the chip `config` cannot be built.
+fn refused(config: Config) -> String {
+    match Standalone::new(config) {
+        Err(BuildError::Config { why, .. }) => why,
+        Err(error) => panic!("{error:?}"),
+        Ok(_) => panic!("built"),
+    }
+}
+
+/// "DCOCTL 60h with PUC", "BCSCTL1 87h with POR", "BCSCTL2 00h with PUC"
+/// and "BCSCTL3 05h with PUC": without a crystal, LFXT1OF, bit 0, is set.
+/// SLAU144K table 5-1 and section 5.3.4.
+#[test]
+fn the_registers_read_as_after_reset() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b &0x0056, r4
+             mov.b &0x0057, r5
+             mov.b &0x0058, r6
+             mov.b &0x0053, r7
+             jmp ."
+        ),
+    );
+    assert_eq!([4, 5, 6, 7].map(|n| r(&mcu, n)), [0x60, 0x87, 0x00, 0x05]);
+    assert_eq!(mclk(&mcu), 1_000_000);
+}
+
+/// "To use the calibrated settings, the information is copied into the
+/// DCOCTL and BCSCTL1 registers", as in SLAU144K section 5.2.5.2's example,
+/// from CALBC1_xMHZ and CALDCO_xMHZ in segment A, SLAS735J table 11.
+fn calibrates(at: Calibrated, bcsctl1: u8, dcoctl: u8, hz: u64, elf: &[u8]) {
+    let config = config().calibrated(at, bcsctl1, dcoctl, hz);
+    let mcu = ran(config, elf);
+    assert_eq!(mclk(&mcu), hz);
+    assert_eq!((r(&mcu, 5), r(&mcu, 6)), (u16::from(bcsctl1), u16::from(dcoctl)));
+}
+
+#[test]
+fn the_dco_runs_at_1_mhz_from_its_calibration() {
+    calibrates(
+        Calibrated::Mhz1,
+        0x86,
+        0xC1,
+        1_003_000,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             clr.b &0x0056
+             mov.b &0x10ff, &0x0057
+             mov.b &0x10fe, &0x0056
+             mov.b &0x0057, r5
+             mov.b &0x0056, r6
+             jmp ."
+        ),
+    );
+}
+
+#[test]
+fn the_dco_runs_at_8_mhz_from_its_calibration() {
+    calibrates(
+        Calibrated::Mhz8,
+        0x8D,
+        0x8B,
+        7_990_000,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             clr.b &0x0056
+             mov.b &0x10fd, &0x0057
+             mov.b &0x10fc, &0x0056
+             mov.b &0x0057, r5
+             mov.b &0x0056, r6
+             jmp ."
+        ),
+    );
+}
+
+#[test]
+fn the_dco_runs_at_12_mhz_from_its_calibration() {
+    calibrates(
+        Calibrated::Mhz12,
+        0x8E,
+        0x8F,
+        12_040_000,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             clr.b &0x0056
+             mov.b &0x10fb, &0x0057
+             mov.b &0x10fa, &0x0056
+             mov.b &0x0057, r5
+             mov.b &0x0056, r6
+             jmp ."
+        ),
+    );
+}
+
+#[test]
+fn the_dco_runs_at_16_mhz_from_its_calibration() {
+    calibrates(
+        Calibrated::Mhz16,
+        0x8F,
+        0x91,
+        15_970_000,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             clr.b &0x0056
+             mov.b &0x10f9, &0x0057
+             mov.b &0x10f8, &0x0056
+             mov.b &0x0057, r5
+             mov.b &0x0056, r6
+             jmp ."
+        ),
+    );
+}
+
+/// "1-MHz tolerance overall" is -6 to +6 %, and "the calibrated settings
+/// affect the DCOx, MODx, and RSELx bits, and clear all other bits, except
+/// XT2OFF which remains set". SLAS735J "Calibrated DCO Frequencies,
+/// Tolerance", SLAU144K section 5.2.5.2.
+#[test]
+fn a_calibration_outside_the_datasheets_tolerance_is_refused() {
+    let why = refused(config().calibrated(Calibrated::Mhz1, 0x86, 0xC1, 1_070_000));
+    assert!(why.contains("outside the ±6 %"), "{why}");
+    let why = refused(config().calibrated(Calibrated::Mhz1, 0x96, 0xC1, 1_000_000));
+    assert!(why.contains("only RSELx and XT2OFF"), "{why}");
+}
+
+/// SRSEL = fDCO(RSEL+1,DCO)/fDCO(RSEL,DCO) is typically 1.35, SDCO =
+/// fDCO(RSEL,DCO+1)/fDCO(RSEL,DCO) 1.08, and with MODx the average is 32 ×
+/// fDCO(RSEL,DCO) × fDCO(RSEL,DCO+1) / (MOD × fDCO(RSEL,DCO) + (32 – MOD) ×
+/// fDCO(RSEL,DCO+1)). SLAS735J "DCO Frequency".
+#[test]
+fn a_dco_setting_without_a_frequency_of_its_own_takes_the_typical_steps() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x88, &0x0057
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 1_350_000);
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x80, &0x0056
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 1_080_000);
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x70, &0x0056
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 32 * 1_080_000_000_000 / (16 * 1_000_000 + 16 * 1_080_000));
+}
+
+/// "When DCOx = 07h, the MODx bits have no effect". SLAU144K section
+/// 5.2.5.2.
+#[test]
+fn modx_has_no_effect_with_dcox_7() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0xe0, &0x0056
+             mov.b &0x0056, r5
+             mov.b #0xf0, &0x0056
+             jmp ."
+        ),
+    );
+    assert_eq!(r(&mcu, 5), 0xE0);
+    assert_eq!(mclk(&mcu), 1_360_489);
+}
+
+/// A setting given its own frequency runs at it.
+#[test]
+fn a_dco_setting_given_a_frequency_runs_at_it() {
+    let mcu = ran(
+        config().dco_at(13, 0x60, 7_800_000),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x8d, &0x0057
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 7_800_000);
+}
+
+/// fDCO(15,3) is 12.0 to 18.5 MHz, SLAS735J "DCO Frequency". From an
+/// fDCO(7,3) of 0.80 MHz, the typical steps give 8.83 MHz.
+#[test]
+fn a_dco_setting_whose_steps_leave_the_datasheets_range_faults() {
+    let fault = fault_with(
+        config().dco(800_000),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x8f, &0x0057
+             jmp ."
+        ),
+    );
+    assert!(matches!(bcs(fault), PeripheralFault::Unmodelled { what }
+        if what.contains("Config::dco_at")));
+}
+
+/// fDCO(15,7) is 16 to 26 MHz. SLAS735J "DCO Frequency".
+#[test]
+fn a_dco_frequency_outside_the_datasheets_range_is_refused() {
+    let why = refused(config().dco_at(15, 0xE0, 30_000_000));
+    assert!(why.contains("outside the 16000000 to 26000000 Hz"), "{why}");
+}
+
+/// DIVMx: "Divider for MCLK", 11b = /8. SLAU144K section 5.3.3.
+#[test]
+fn divm_divides_mclk() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x30, &0x0058
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 125_000);
+}
+
+/// "The crystal oscillator fault bits LFXT1OF, and XT2OF are set if the
+/// corresponding crystal oscillator is turned on and not operating
+/// properly. The fault bits remain set as long as the fault condition
+/// exists", and the OFIFG flag "is set and latched at POR or when an
+/// oscillator fault (LFXT1OF, or XT2OF) is detected". After a PUC, LFXT1
+/// runs a crystal, LFXT1Sx = 00. SLAU144K section 5.2.7 and table 5-5.
+#[test]
+fn a_missing_crystal_sets_the_oscillator_fault_flag() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b &0x0002, r4
+             bic.b #2, &0x0002
+             mov.b &0x0002, r5
+             mov.b &0x0053, r6
+             jmp ."
+        ),
+    );
+    assert_eq!(r(&mcu, 4) & 0x02, 0x02, "OFIFG after POR");
+    assert_eq!(r(&mcu, 5) & 0x02, 0x02, "OFIFG again after it was cleared");
+    assert_eq!(r(&mcu, 6) & 0x01, 0x01, "LFXT1OF");
+}
+
+/// The sequence of SLAU144K section 5.2.7.1: "Clear the OFIFG flag", "Test
+/// OFIFG, and repeat steps 2 through 4 until OFIFG remains cleared". The
+/// fault bit is "automatically cleared if the enabled oscillators function
+/// normally", section 5.2.7: once the crystal has started.
+#[test]
+fn the_fault_flag_stays_clear_once_the_crystal_has_started() {
+    let crystal = Crystal::new(Time::from_ms(5));
+    let mut mcu = built(
+        config().crystal(crystal),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             again: bic.b #2, &0x0002
+             bit.b #2, &0x0002
+             jnz again
+             mov.b &0x0053, r6
+             jmp ."
+        ),
+    );
+    assert_eq!(mcu.run_to(Time::from_ms(4)), Ok(Stop::Deadline));
+    assert!(ofifg(&mcu), "OFIFG while the crystal starts");
+    finish(&mut mcu);
+    assert!(!ofifg(&mcu));
+    assert_eq!(r(&mcu, 6) & 0x01, 0, "LFXT1OF");
+    assert!(mcu.cycles() >= 5_000, "{}", mcu.cycles());
+}
+
+/// "When OFIFG is set, MCLK is sourced from the DCO". With SELMx = 11 it is
+/// LFXT1CLK otherwise. SLAU144K sections 5.2.7 and 5.3.3.
+#[test]
+fn mclk_runs_from_the_crystal_only_without_a_fault() {
+    let program = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0058
+         again: bic.b #2, &0x0002
+         bit.b #2, &0x0002
+         jnz again
+         jmp ."
+    );
+    let crystal = Crystal::new(Time::from_ms(1));
+    let mut mcu = built(config().crystal(crystal), program);
+    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert_eq!(mclk(&mcu), 1_000_000);
+    let stop = mcu.run_to(Time::from_ms(3));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    assert_eq!(mclk(&mcu), 32_768);
+}
+
+/// With "LFXT1Sx = 10" the VLO gives the low-frequency clock and "the
+/// LFXT1 crystal oscillators are disabled", so there is no crystal to fail.
+/// SLAU144K section 5.2.2.
+#[test]
+fn selecting_the_vlo_clears_the_crystals_fault() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0x20, &0x0053
+             bic.b #2, &0x0002
+             mov.b &0x0002, r5
+             mov.b &0x0053, r6
+             jmp ."
+        ),
+    );
+    assert_eq!((r(&mcu, 5) & 0x02, r(&mcu, 6)), (0, 0x24));
+}
+
+/// "If OFIE is set, the OFIFG requests an NMI interrupt. When the interrupt
+/// is granted, the OFIE is reset automatically." The NMI's vector is at
+/// 0FFFCh. SLAU144K section 5.2.7, SLAS735J table 5.
+#[test]
+fn an_oscillator_fault_requests_the_nmi() {
+    let mcu = ran(
+        config(),
+        msp430_asm!(
+            "mov #0x0400, sp
+             mov #0x5a80, &0x0120
+             bis.b #2, &0x0000
+             jmp .
+         nmi:
+             mov.b &0x0000, r5
+             mov #1, r15
+             reti
+             .section .vectors, \"a\"
+             .space 2 * 30
+             .word nmi
+             "
+        ),
+    );
+    assert_eq!((r(&mcu, 15), r(&mcu, 5) & 0x02), (1, 0));
+}
+
+/// The WDT+ in interval timer mode with WDTSSEL counts ACLK, here the VLO
+/// at 12 kHz: 64 of its cycles are 5333 µs. SLAU144K sections 5.2.2 and
+/// 10.3.1.
+#[test]
+fn the_watchdog_counts_aclk_from_the_vlo() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0x20, &0x0053
+             mov #0x5a1f, &0x0120
+             jmp ."
+        ),
+    );
+    let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
+    assert_eq!(mcu.run_to(Time::from_us(5_300)), Ok(Stop::Deadline));
+    assert!(!flag(&mcu));
+    assert_eq!(mcu.run_to(Time::from_us(5_400)), Ok(Stop::Deadline));
+    assert!(flag(&mcu));
+}
+
+/// DIVSx: "Divider for SMCLK", 01b = /2: the WDT+'s 64 cycles of SMCLK are
+/// 128 of MCLK. SLAU144K section 5.3.3.
+#[test]
+fn divs_divides_smclk() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x02, &0x0058
+             mov #0x5a1b, &0x0120
+             jmp ."
+        ),
+    );
+    let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
+    let at = |mcu: &Standalone, cycle| mcu.time_of_cycle(cycle);
+    assert_eq!(mcu.run_to(at(&mcu, 100)), Ok(Stop::Deadline));
+    assert!(!flag(&mcu));
+    assert_eq!(mcu.run_to(at(&mcu, 200)), Ok(Stop::Deadline));
+    assert!(flag(&mcu));
+}
+
+/// The WDT+ counts SMCLK after a PUC, and the model cannot change a clock
+/// that a peripheral counts.
+#[test]
+fn changing_smclk_while_the_watchdog_counts_it_faults() {
+    let fault = of_u1(
+        built(config(), msp430_asm!("mov.b #0x80, &0x0056\n jmp .")).run(MAX_CYCLES).unwrap_err(),
+    );
+    assert_eq!(
+        fault,
+        named(
+            "BCS",
+            PeripheralFault::Unmodelled { what: "a change of SMCLK while a peripheral counts it" }
+        )
+    );
+}
+
+/// "BCSCTL1 87h with POR": XT2OFF, XTS and DIVAx are rw-(0) and rw-(1),
+/// which a PUC leaves alone, and RSELx is rw-1. A write without the
+/// watchdog's password causes a PUC. SLAU144K sections 5.3.2 and 10.2.
+#[test]
+fn a_puc_keeps_the_aclk_divider() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b &0x0057, r5
+             cmp.b #0xb7, r5
+             jeq done
+             mov.b #0xb0, &0x0057
+             mov #0, &0x0120
+         done:
+             jmp ."
+        ),
+    );
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 0xB7);
+}
+
+/// "XTS = 1 is not supported in MSP430x20xx and MSP430G2xx devices", and
+/// LFXT1Sx = 01 is "Reserved". SLAU144K tables 5-3 and 5-5.
+#[test]
+fn xts_and_the_reserved_lfxt1_setting_are_undefined() {
+    let undefined =
+        |elf| matches!(bcs(fault_with(config(), elf)), PeripheralFault::Undefined { .. });
+    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n mov.b #0xc7, &0x0057\n jmp .")));
+    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n mov.b #0x14, &0x0053\n jmp .")));
+}
+
+/// An external clock on XIN takes the port's pin, and the DCO's external
+/// resistor is not one the MSP430G2553 has.
+#[test]
+fn an_external_clock_and_dcor_are_unmodelled() {
+    let unmodelled =
+        |elf| matches!(bcs(fault_with(config(), elf)), PeripheralFault::Unmodelled { .. });
+    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov.b #0x30, &0x0053\n jmp .")));
+    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov.b #0x01, &0x0058\n jmp .")));
+}
+
+/// The registers are bytes.
+#[test]
+fn a_word_access_to_the_registers_faults() {
+    let fault = bcs(fault_with(config(), msp430_asm!("mov &0x0056, r5\n jmp .")));
+    assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
+}
+
+/// OSCOFF turns LFXT1 off when it sources neither MCLK nor SMCLK, SLAU144K
+/// section 5.2.3, and what LFXT1OF reads then is not documented.
+#[test]
+fn reading_lfxt1of_while_oscoff_stops_the_crystal_faults() {
+    let fault = bcs(fault_with(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis #0x20, sr
+             mov.b &0x0053, r5
+             jmp ."
+        ),
+    ));
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+}
+
+/// fFault,LF is 10 Hz to 10 kHz, fLFXT1,LF,logic up to 50 kHz, and fVLO 4
+/// to 20 kHz. SLAS735J "Crystal Oscillator, XT1, Low-Frequency Mode" and
+/// "Internal Very-Low-Power Low-Frequency Oscillator (VLO)".
+#[test]
+fn a_crystal_or_vlo_outside_the_datasheets_range_is_refused() {
+    let crystal = Crystal { hz: 8_000, start_up: Time::from_ms(1) };
+    assert!(refused(config().crystal(crystal)).contains("a crystal of 8000 Hz"));
+    assert!(refused(config().vlo(25_000)).contains("a VLO of 25000 Hz"));
+}
+
+/// "Software can disable LFXT1 by setting OSCOFF, if LFXT1CLK does not
+/// source SMCLK or MCLK", and LFXT1OF is set while the crystal oscillator
+/// is "turned on and not operating properly": switched on again, the
+/// crystal starts again. SLAU144K sections 5.2.3 and 5.2.7.
+#[test]
+fn the_crystal_starts_again_after_oscoff() {
+    let crystal = Crystal::new(Time::from_ms(1));
+    let mcu = ran(
+        config().crystal(crystal),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             again: bic.b #2, &0x0002
+             bit.b #2, &0x0002
+             jnz again
+             bis #0x20, sr
+             bic #0x20, sr
+             mov.b &0x0002, r5
+             mov.b &0x0053, r6
+             jmp ."
+        ),
+    );
+    assert_eq!((r(&mcu, 5) & 0x02, r(&mcu, 6) & 0x01), (0x02, 0x01));
+}
+
+/// LFXT1OF is r-(1), which only a POR resets, SLAU144K section 5.3.4: a
+/// PUC leaves the crystal running.
+#[test]
+fn a_puc_leaves_the_crystal_running() {
+    let crystal = Crystal::new(Time::from_ms(1));
+    let mcu = ran(
+        config().crystal(crystal),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b &0x0053, r6
+             bit.b #1, r6
+             jz done
+             again: bic.b #2, &0x0002
+             bit.b #2, &0x0002
+             jnz again
+             mov #0, &0x0120
+         done:
+             jmp ."
+        ),
+    );
+    assert_eq!(r(&mcu, 6), 0x04);
+}

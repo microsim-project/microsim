@@ -23,7 +23,8 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The WDT+ has a model, see [`crate::wdt`].
+//! [`crate::sfr`]. The basic clock module+ and the WDT+ have models, see
+//! [`crate::bcs`] and [`crate::wdt`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -40,10 +41,11 @@
 //!
 //! # Clock and reset
 //!
-//! MCLK starts from the DCO at fDCO(7,3), which SLAS735J gives only as 0.80
-//! to 1.50 MHz, with no typical value: a chip is built with its DCO's
-//! frequency, see [`Config::dco`]. The chip stays in reset for td(BOR)
-//! after power-on, see [`crate::reset`].
+//! The chip's clock is MCLK, see [`crate::bcs`]. It starts from the DCO at
+//! fDCO(7,3), which SLAS735J gives only as 0.80 to 1.50 MHz, with no typical
+//! value: a chip is built with its DCO's frequency, see [`Config::dco`], and
+//! with its crystal, if the board has one, see [`Config::crystal`]. The
+//! chip stays in reset for td(BOR) after power-on, see [`crate::reset`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Range, RangeInclusive};
@@ -58,6 +60,7 @@ use microsim_core::sim::Builder;
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{LoadError, Segment};
 
+use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
 use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, reset, wdt};
@@ -69,7 +72,7 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// The owners of SFR bits that have models.
-const MODELLED: &[Owner] = &[Owner::Wdt];
+const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
@@ -107,26 +110,74 @@ const UNWRITTEN_READ: ComponentFault =
     ComponentFault::Undefined { what: "a read of RAM that nothing has written" };
 
 /// What an MSP430G2xx chip is built from: the chip, as its description gives
-/// it, how long it stays in reset after power-on, and its DCO's frequency
-/// after reset.
+/// it, how long it stays in reset after power-on, and its oscillators.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
     start_up: StartUp,
     dco: Option<u64>,
+    /// DCO settings with a frequency of their own: RSELx, DCOCTL and the
+    /// frequency.
+    settings: Vec<(u8, u8, u64)>,
+    /// The calibration constants in segment A, with what they give.
+    calibrated: Vec<(Calibrated, u8, u8, u64)>,
+    crystal: Option<Crystal>,
+    vlo: u64,
 }
 
 impl Config {
     /// The chip `device`, staying in reset for the typical td(BOR) after
-    /// power-on. Building it fails until it is given its DCO's frequency.
+    /// power-on, with no crystal and the VLO at its typical 12 kHz.
+    /// Building it fails until it is given its DCO's frequency.
     pub fn new(device: &'static Description) -> Config {
-        Config { device, start_up: StartUp::Typical, dco: None }
+        Config {
+            device,
+            start_up: StartUp::Typical,
+            dco: None,
+            settings: Vec::new(),
+            calibrated: Vec::new(),
+            crystal: None,
+            vlo: vlo::TYPICAL,
+        }
     }
 
     /// The DCO's frequency after reset, in Hz, which is fDCO(7,3). Building
     /// the chip fails if it is outside [`DCO_RESET`].
     pub fn dco(mut self, hz: u64) -> Config {
         self.dco = Some(hz);
+        self
+    }
+
+    /// The DCO's frequency with RSELx = `rsel` and DCOCTL = `dcoctl`, in Hz,
+    /// in place of the one that the typical steps give, see [`crate::bcs`].
+    /// Building the chip fails if SLAS735J gives a range for the setting
+    /// that `hz` is outside.
+    pub fn dco_at(mut self, rsel: u8, dcoctl: u8, hz: u64) -> Config {
+        self.settings.push((rsel, dcoctl, hz));
+        self
+    }
+
+    /// The calibration constants CALBC1_xMHZ = `bcsctl1` and CALDCO_xMHZ =
+    /// `dcoctl` in segment A, which make the DCO run at `hz`. Building the
+    /// chip fails if `hz` is outside SLAS735J's tolerance of the
+    /// calibration. A firmware image that has segment A puts its own
+    /// constants there, which the DCO's frequencies do not follow.
+    pub fn calibrated(mut self, at: Calibrated, bcsctl1: u8, dcoctl: u8, hz: u64) -> Config {
+        self.calibrated.push((at, bcsctl1, dcoctl, hz));
+        self
+    }
+
+    /// The watch crystal on XIN and XOUT. Without one, LFXT1 never
+    /// oscillates.
+    pub fn crystal(mut self, crystal: Crystal) -> Config {
+        self.crystal = Some(crystal);
+        self
+    }
+
+    /// The VLO's frequency, in Hz. Building the chip fails if it is outside
+    /// SLAS735J's 4 to 20 kHz.
+    pub fn vlo(mut self, hz: u64) -> Config {
+        self.vlo = hz;
         self
     }
 
@@ -465,7 +516,7 @@ impl Core for Processor {
 
     /// The chip has no pins yet: its ports have no model.
     fn build(_: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, start_up, dco } = config;
+        let Config { device, start_up, dco, settings, calibrated, crystal, vlo } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;
         let Some(hz) = dco else {
@@ -480,6 +531,14 @@ impl Core for Processor {
                 "its DCO runs at {hz} Hz after reset, outside fDCO(7,3), 0.80 to 1.50 MHz"
             )));
         }
+        let mut dco = Dco::new(hz).map_err(refuse)?;
+        for &(rsel, dcoctl, hz) in &settings {
+            dco.give(rsel, dcoctl, hz).map_err(refuse)?;
+        }
+        for &(at, calbc1, caldco, hz) in &calibrated {
+            at.check(calbc1, hz).map_err(refuse)?;
+            dco.give(calbc1 & bcsctl1::RSEL, caldco, hz).map_err(refuse)?;
+        }
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -488,8 +547,13 @@ impl Core for Processor {
             let name = &peripheral.name;
             let id = match &peripheral.kind[..] {
                 "sfr" => {
-                    shared = Some(Shared::new(peripheral).map_err(refuse)?);
+                    let clocks = Clocks::new(hz);
+                    shared = Some(Shared::new(peripheral, clocks).map_err(refuse)?);
                     peripherals.push(name, Sfr::new(device, MODELLED).map_err(refuse)?)
+                }
+                "bcs_plus" => {
+                    let bcs = Bcs::new(peripheral, dco.clone(), crystal, vlo).map_err(refuse)?;
+                    peripherals.push(name, bcs)
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
@@ -504,7 +568,14 @@ impl Core for Processor {
         };
 
         let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
-        let memory = Memory::new(device).map_err(refuse)?;
+        let mut memory = Memory::new(device).map_err(refuse)?;
+        for &(at, bcsctl1, dcoctl, _) in &calibrated {
+            let (bcsctl1, dcoctl) = (u32::from(bcsctl1), u32::from(dcoctl));
+            let written = memory.debug_write(at.address() - 1, Size::Half, dcoctl | bcsctl1 << 8);
+            if written.is_none() {
+                return Err(refuse("it has no segment A for the calibration".to_owned()));
+            }
+        }
         Ok(Machine::new(device.name.clone(), Processor::new(), memory, chip, BTreeMap::new()))
     }
 
