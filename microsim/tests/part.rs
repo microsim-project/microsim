@@ -88,14 +88,65 @@ fn a_part_the_registry_lacks_is_refused() {
     assert_eq!(error.close.len(), 7);
 }
 
-/// The registry lists the MSP430's parts, but nothing builds them by name.
+/// Flash for an MSP430G2553, from C000h, that stops the watchdog, makes
+/// P1.0 an output, low, and toggles it, every 6 cycles, for ever.
+/// SLAS735J tables 14 and 15: WDTCTL is at 0120h, P1OUT at 021h and P1DIR
+/// at 022h. Its section "Interrupt Vector Addresses": the reset vector is at
+/// FFFEh.
+fn toggler() -> Vec<u8> {
+    let code: [u16; 12] = [
+        0x40B2, 0x5A80, 0x0120, // mov.w #WDTPW|WDTHOLD, &WDTCTL
+        0x43C2, 0x0021, // mov.b #0, &P1OUT
+        0xD3D2, 0x0022, // bis.b #1, &P1DIR
+        0xE3D2, 0x0021, // xor.b #1, &P1OUT
+        0x3FFD, // jmp to the xor.b
+        0xFFFF, 0xFFFF,
+    ];
+    let mut flash = vec![0xFF; 0x4000];
+    for (word, bytes) in code.iter().zip(flash.chunks_mut(2)) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    flash[0x3FFE..].copy_from_slice(&0xC000_u16.to_le_bytes());
+    flash
+}
+
 #[test]
-fn a_part_of_a_family_without_a_blueprint_is_refused() {
-    let error = refused(part("MSP430G2553IN20"));
-    assert_eq!(
-        error.to_string(),
-        "cannot build the MSP430G2553IN20: Msp430 parts cannot be built by name yet"
-    );
+fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {
+    let (mut sim, rails, led) = board();
+    let u1 = part("msp430g2553in20")
+        .and_then(|part| part.pad("P1.0", led))
+        .and_then(|part| part.memory("flash", &toggler()))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.name(), "MSP430G2553");
+    assert_eq!(u1.pin("P1.0"), Ok(led));
+
+    assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    let levels = levels(&sim, led);
+    assert_eq!(levels[..4], [Level::Low, Level::High, Level::Low, Level::High]);
+}
+
+/// SLAS735J table 2: XIN and XOUT are on P2.6 and P2.7. Its memory map has
+/// flash and information memory to program.
+#[test]
+fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
+    let n20 = || part("MSP430G2553IN20").unwrap();
+    assert!(n20().memory("info", &[0xFF; 0x100]).is_ok());
+    let error = refused(n20().memory("ram", &[0]));
+    let PartError::Memory { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "ram is not a memory to program: those are flash, info");
+
+    let error = refused(n20().fuse("BSLSKEY", 0));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "the MSP430G2553 has no fuse BSLSKEY");
+
+    let error = refused(n20().crystal("P2.6", "P2.7", 32_768));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "a crystal by name: its start-up time is the crystal's, which is not given");
+
+    let elf = firmware("microchip/avr/tests/firmware/blink.elf");
+    let error = refused(n20().firmware(&elf));
+    assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
 
 /// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and its pin 4 is a

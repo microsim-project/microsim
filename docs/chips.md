@@ -113,8 +113,9 @@ not chosen, the simulation chooses: anywhere between the limits, as its seed
 decides, unless `Sim::set_params` says otherwise.
 
 A family takes part through a `Blueprint`: its configuration, with what the
-builder asks of it, such as setting a fuse or taking a crystal. AVR, STM32 and
-STM8 parts have one.
+builder asks of it, such as setting a fuse or taking a crystal. Every family
+has one. A family refuses what it does not model, such as a crystal on an
+MSP430, whose start-up time a frequency alone does not give.
 
 ## Faults
 

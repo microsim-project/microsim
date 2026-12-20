@@ -60,8 +60,8 @@ use std::ops::Range;
 
 use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
-    Step as CoreStep, Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
+    SharedState, Step as CoreStep, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
@@ -386,16 +386,27 @@ fn package<'a>(
     Ok(&package.pins)
 }
 
-/// A net for each pad of a port that `package` bonds to a pin, by the
-/// pad's name.
+/// The net of each pad of a port that `package` bonds to a pin, by the
+/// pad's name: the board's, where `board` puts it on one, or else one of
+/// its own. A pin of the board's that is no such pad is refused.
 fn pin_nets(
     device: &Description,
     package: &[(u32, Vec<String>)],
+    board: BTreeMap<String, NetId>,
     sim: &mut Builder,
-) -> BTreeMap<String, NetId> {
+) -> Result<BTreeMap<String, NetId>, NoSuchPin> {
     let bonded = |pad: &String| package.iter().any(|(_, pads)| pads.contains(pad));
     let pads = device.pads.iter().filter(|pad| pad.port.is_some() && bonded(&pad.name));
-    pads.map(|pad| (pad.name.clone(), sim.add_net(&pad.name))).collect()
+    let names: Vec<String> = pads.map(|pad| pad.name.clone()).collect();
+    if let Some(pin) = board.keys().find(|pin| !names.contains(pin)) {
+        let (chip, pin, pins) = (device.name.clone(), pin.clone(), names);
+        return Err(NoSuchPin { chip, pin, pins });
+    }
+    let mut pins = board;
+    for name in names {
+        pins.entry(name).or_insert_with_key(|name| sim.add_net(name));
+    }
+    Ok(pins)
 }
 
 /// The functions of the pins that models have: the outputs, each on a net
@@ -647,13 +658,14 @@ impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
 
-    /// The chip adds a net to `sim` for each pin of a port, named like
-    /// `P1.3`.
-    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
+    /// The chip adds a net to `sim` for each pin of a port that `wiring`
+    /// does not put on a net of the board, named like `P1.3`.
+    fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, part, params, skip_start_up, settings, calibrated, crystal, vlo } =
             config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        let pins = pin_nets(device, package(device, part.as_deref()).map_err(refuse)?, sim);
+        let package = package(device, part.as_deref()).map_err(refuse)?;
+        let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
         let delay = match skip_start_up {
             true => None,
             false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),

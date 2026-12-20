@@ -8,11 +8,11 @@ use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 
-use super::{Config, Standalone};
+use super::{Config, Mcu, Standalone};
 use microsim_chipdesc::{Limits, Peripheral};
 use microsim_core::units::Frequency;
 
@@ -518,4 +518,27 @@ fn the_cpu_sleeps_with_cpuoff_set() {
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Deadline));
     assert!(mcu.cpu.cpu.sleeping());
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0xC004);
+}
+
+// ---- pins ----
+
+/// A pin that the wiring names is on the board's net, and the others on
+/// nets of their own. SLAS735J table 2: the N20 package has P1.0 and P2.6,
+/// and no P3.0.
+#[test]
+fn a_chip_takes_its_pins_from_the_boards_wiring() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (led, xin) = (sim.add_net("LED"), sim.add_net("XIN"));
+    let chip = || Mcu::builder("U1", config()).rails(rails);
+    let id = chip().connect("P1.0", led).connect("P2.6", xin).build(&mut sim).unwrap();
+    let mcu = sim.get(id);
+    assert_eq!((mcu.pin("P1.0"), mcu.pin("P2.6")), (Ok(led), Ok(xin)));
+    assert!(mcu.pin("P1.1").is_ok_and(|net| net != led && net != xin));
+
+    let Err(BuildError::NoSuchPin(error)) = chip().connect("P3.0", led).build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!((&error.chip[..], &error.pin[..]), ("MSP430G2553", "P3.0"));
+    assert!(error.pins.contains(&"P1.0".to_owned()) && error.pins.contains(&"P2.7".to_owned()));
 }
