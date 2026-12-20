@@ -269,18 +269,29 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             also: &[],
             flags: vec![
                 format!("-mcpu={cpu}"),
+                // Tests change GIE on purpose, without the NOPs that gas
+                // asks for after it.
+                "-Wa,-mY".into(),
                 // For the link only. gcc ignores them when it assembles.
                 "-Wl,--fatal-warnings".into(),
                 // Without page alignment, which would pad the file.
                 "-Wl,--nmagic".into(),
-                format!("-Wl,-Ttext={base:#x}"),
-                format!("-Wl,--section-start=.vectors={MSP430_VECTORS:#x}"),
-                format!("-Wl,--section-start=.resetvec={MSP430_RESET_VECTOR:#x}"),
                 format!("-Wl,-e,{base:#x}"),
             ],
             prelude: "\t.section .resetvec, \"a\"\n\t.word __msp430_asm_start\n\
                       \t.text\n__msp430_asm_start:\n",
-            link: Link::Gcc,
+            // The default script's regions would refuse a base below 8000h
+            // and vectors below 0FFE0h.
+            link: Link::GccScript {
+                script: format!(
+                    "SECTIONS {{\n\
+                     \t.text {base:#x} : {{ *(.text .text.*) }}\n\
+                     \t.rodata : {{ *(.rodata .rodata.*) }}\n\
+                     \t.vectors {MSP430_VECTORS:#x} : {{ *(.vectors) }}\n\
+                     \t.resetvec {MSP430_RESET_VECTOR:#x} : {{ *(.resetvec) }}\n\
+                     }}\n"
+                ),
+            },
         };
         expand(&toolchain, &input.source)
     });
@@ -699,6 +710,8 @@ struct Toolchain {
 enum Link {
     /// By the same gcc, into an ELF file.
     Gcc,
+    /// By the same gcc with this linker script, into an ELF file.
+    GccScript { script: String },
     /// By ld65 with this configuration, into Intel HEX.
     Ld65 { config: String },
     /// By sdldstm8, with the area `CODE` at `base`, into Intel HEX.
@@ -715,7 +728,7 @@ impl Toolchain {
         parts.extend(self.flags.iter().map(String::as_str));
         match &self.link {
             Link::Gcc | Link::Pioasm => {}
-            Link::Ld65 { config } => parts.push(config),
+            Link::Ld65 { config } | Link::GccScript { script: config } => parts.push(config),
             Link::Sdld { base: addr } => {
                 base = format!("{addr:#x}");
                 parts.push(&base);
@@ -731,13 +744,13 @@ impl Toolchain {
 
     /// Whether it gives text, Intel HEX or JSON, rather than an ELF file.
     fn gives_text(&self) -> bool {
-        !matches!(self.link, Link::Gcc)
+        !matches!(self.link, Link::Gcc | Link::GccScript { .. })
     }
 
     /// The extension of its cache files.
     fn extension(&self) -> &'static str {
         match self.link {
-            Link::Gcc => "elf",
+            Link::Gcc | Link::GccScript { .. } => "elf",
             Link::Ld65 { .. } | Link::Sdld { .. } => "hex",
             Link::Pioasm => "json",
         }
@@ -768,19 +781,30 @@ impl Toolchain {
 
     fn assemble_in(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
         match &self.link {
-            Link::Gcc => self.assemble_with_gcc(dir, source),
+            Link::Gcc => self.assemble_with_gcc(dir, source, None),
+            Link::GccScript { script } => self.assemble_with_gcc(dir, source, Some(script)),
             Link::Ld65 { config } => self.assemble_with_cc65(dir, source, config),
             Link::Sdld { base } => self.assemble_with_sdas(dir, source, *base),
             Link::Pioasm => self.assemble_with_pioasm(dir, source),
         }
     }
 
-    fn assemble_with_gcc(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
+    fn assemble_with_gcc(
+        &self,
+        dir: &Path,
+        source: &str,
+        script: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         let text = format!("{}#line 1 \"{}\"\n{source}\n", self.prelude, self.name);
         fs::write(dir.join("prog.S"), text).map_err(|e| e.to_string())?;
         let gcc = |args: &[&str]| run(dir, &self.programs(), &self.flags, args).map(drop);
         gcc(&["-x", "assembler-with-cpp", "-Wa,--fatal-warnings", "-c", "-o", "prog.o", "prog.S"])?;
-        gcc(&["-nostartfiles", "-nostdlib", "-o", "prog.elf", "prog.o"])?;
+        let mut link = vec!["-nostartfiles", "-nostdlib", "-o", "prog.elf", "prog.o"];
+        if let Some(script) = script {
+            fs::write(dir.join("prog.ld"), script).map_err(|e| e.to_string())?;
+            link.extend(["-T", "prog.ld"]);
+        }
+        gcc(&link)?;
         fs::read(dir.join("prog.elf")).map_err(|e| e.to_string())
     }
 

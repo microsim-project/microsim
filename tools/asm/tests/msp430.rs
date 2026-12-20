@@ -82,3 +82,35 @@ fn the_vectors_section_starts_at_vector_0() {
     assert_eq!(words_at(elf, 0xC000), [0x3FFF, 0x1300]);
     assert_eq!(word(elf, 0xFFF4), 0xC002);
 }
+
+/// The base can be anywhere below the vectors, such as at 4000h, where the
+/// largest MSP430G2xx's flash starts.
+#[test]
+fn msp430_asm_takes_a_base_low_in_memory() {
+    let elf = msp430_asm!(base = "0x4000", "jmp .");
+    assert_eq!(words_at(elf, 0x4000), [0x3FFF]);
+    assert_eq!(words_at(elf, 0xFFFE), [0x4000]);
+}
+
+/// `.org` reaches vector 0, at 0FFC0h. SLAU144K section 2.2.4, table 2-1.
+#[test]
+fn the_vectors_section_reaches_vector_0() {
+    let elf = msp430_asm!(
+        "
+        jmp .
+    handler:
+        reti
+        .section .vectors, \"a\"
+        .word handler
+        "
+    );
+    assert_eq!(word(elf, 0xFFC0), 0xC002);
+}
+
+/// gas does not ask for a NOP after EINT: tests change GIE on purpose.
+#[test]
+fn eint_needs_no_nop_after_it() {
+    let elf = msp430_asm!("eint\n jmp .");
+    // EINT is BIS #8,SR: D232h. SLAU144K section 3.4.6.20.
+    assert_eq!(words_at(elf, 0xC000), [0xD232, 0x3FFF]);
+}
