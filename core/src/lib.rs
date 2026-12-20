@@ -13,7 +13,8 @@
 //! deadline, a fault or nothing is left to do.
 //!
 //! A [`Time`](sim::Time) is a point on the timeline, which starts at zero. A
-//! [`Clock`](sim::Clock) turns a chip's cycles into times.
+//! [`Clock`](sim::Clock) turns a chip's cycles into times. A [`Frequency`]
+//! and a [`Voltage`] are exact too, as datasheets give them.
 //!
 //! ## Nets
 //!
@@ -75,8 +76,10 @@ pub mod finding;
 pub mod part;
 pub mod peripheral;
 pub mod sim;
+pub mod units;
 pub mod vcd;
 
 pub use fault::{ComponentFault, Fault, PeripheralFault};
 pub use finding::{Component, ComponentId, Finding, FindingKind};
 pub use part::Part;
+pub use units::{Frequency, Voltage};
