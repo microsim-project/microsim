@@ -13,6 +13,7 @@ const TIMERS: &[(&str, &Capabilities, &[ModelledRegister])] = &[
     ("G0 TIM3", &g0::TIM3, G0_TIM3_REGISTERS),
     ("G0 TIM6", &g0::TIM6, G0_TIM6_REGISTERS),
     ("G0 TIM14", &g0::TIM14, TIM14_REGISTERS),
+    ("G0 TIM15", &g0::TIM15, G0_TIM15_REGISTERS),
     ("G0 TIM16", &g0::TIM16, TIM16_REGISTERS),
     ("G0 TIM17", &g0::TIM17, TIM16_REGISTERS),
 ];
@@ -27,7 +28,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
     for &(name, caps, registers) in TIMERS {
         let has = |offset| reset(registers, offset).is_some();
         assert_eq!(has(reg::CR2), caps.cr2 != 0, "{name} CR2");
-        assert_eq!(has(reg::SMCR), caps.slave, "{name} SMCR");
+        assert_eq!(has(reg::SMCR), caps.slave(), "{name} SMCR");
         assert_eq!(has(reg::DCR), caps.burst, "{name} DCR");
         assert_eq!(has(reg::DMAR), caps.burst, "{name} DMAR");
         assert_eq!(has(reg::OR1), caps.or1, "{name} OR1");

@@ -234,10 +234,10 @@ const DIFFERENCES: &[&str] = &[
 ///
 /// RM0444 rev 6 table 209 maps SPI's registers as 16 bits, table 126 those of
 /// TIM6 and TIM7 but CNT, and table 128 TIM14's but CCMR1 and CNT. Tables
-/// 121, 125 and 134 map most of those of TIM1, TIM2, TIM3, TIM16 and TIM17 as
-/// 16 bits.
+/// 121, 125, 132 and 134 map most of those of TIM1, TIM2, TIM3, TIM15, TIM16
+/// and TIM17 as 16 bits.
 const SIXTEEN_BITS: &[&str] =
-    &["SPI1", "SPI2", "TIM1", "TIM14", "TIM16", "TIM17", "TIM2", "TIM3", "TIM6", "TIM7"];
+    &["SPI1", "SPI2", "TIM1", "TIM14", "TIM15", "TIM16", "TIM17", "TIM2", "TIM3", "TIM6", "TIM7"];
 
 /// Whether `difference` is only that the SVD gives a register of
 /// [`SIXTEEN_BITS`] 32 bits: its width, or a reset value whose 16 bits agree.

@@ -1,5 +1,7 @@
-//! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20, and the STM32G0's, with TIM2, TIM6 and TIM7, RM0444 rev 6 chapters
+//! The timers of the STM32C0 and the STM32G0.
+//!
+//! The C0's TIM1, TIM3, TIM14, TIM16 and TIM17 follow RM0490 rev 6 chapters 17
+//! to 20, and the G0's, with TIM2, TIM6, TIM7 and TIM15, RM0444 rev 6 chapters
 //! 21 to 25 (see [`g0`]). The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
@@ -12,9 +14,11 @@
 //! TIM3 and TIM16 have, on four channels, and channels 5 and 6, which compare
 //! but have no pin, with two interrupt lines. The G0's TIM2 is TIM3 with a
 //! 32-bit counter, ARR and CCRx. Its TIM6 and TIM7 count up and have no
-//! channels, their update requesting the interrupt and the DMA. All are the
-//! one model, which takes the registers and settings its [`Capabilities`]
-//! name.
+//! channels, their update requesting the interrupt and the DMA. Its TIM15
+//! counts up and has two channels, which capture, the first with a
+//! complementary output, with the repetition counter, the break and the slave
+//! mode controller. All are the one model, which takes the registers and
+//! settings its [`Capabilities`] name.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which count and capture in [`Regs::catch_up`]
@@ -331,6 +335,9 @@ pub const fn oisn(n: usize) -> u32 {
 // TIMx_SMCR, section 18.4.3.
 /// `SMS[2:0]`. `SMS[3]` is [`SMS_3`].
 pub const SMS: u32 = 0b111;
+pub const MSM: u32 = 1 << 7;
+/// TS\[2:0\] and TS\[4:3\].
+pub const TS: u32 = 0b111 << 4 | 0b11 << 20;
 pub const SMS_3: u32 = 1 << 16;
 pub const ECE: u32 = 1 << 14;
 
@@ -545,15 +552,17 @@ pub struct Capabilities {
     pub up_down: bool,
     /// TIMx_CR1.
     pub cr1: u32,
-    /// Whether it has TIMx_SMCR, the trigger, and capture from the
+    /// TIMx_SMCR. With it come the trigger, and capture from the
     /// neighbouring input and from TRC (CCxS 10 and 11).
-    pub slave: bool,
+    pub smcr: u32,
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
     pub retriggerable: bool,
-    /// Whether OCxM has the combined and asymmetric PWM modes, 1100 to 1111.
+    /// Whether OCxM has the combined PWM modes, 1100 and 1101.
     pub combined: bool,
+    /// Whether OCxM has the asymmetric PWM modes, 1110 and 1111.
+    pub asymmetric: bool,
     /// TIMx_CR2.
     pub cr2: u32,
     /// TIMx_DIER.
@@ -609,10 +618,12 @@ pub mod c0 {
         captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
-        slave: true,
+        // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
+        smcr: 0xFFFF | TS | SMS_3,
         ocref_clear: true,
         retriggerable: true,
         combined: true,
+        asymmetric: true,
         // Section 17.4.2.
         cr2: CCPC
             | CCUS
@@ -693,10 +704,12 @@ pub mod c0 {
         captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
-        slave: true,
+        // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
+        smcr: 0xFFFF | TS | SMS_3,
         ocref_clear: true,
         retriggerable: true,
         combined: true,
+        asymmetric: true,
         // Section 18.4.2.
         cr2: CCDS | MMS | TI1S,
         // Section 18.4.4.
@@ -740,10 +753,11 @@ pub mod c0 {
         captures: false,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
-        slave: false,
+        smcr: 0,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
+        asymmetric: false,
         cr2: 0,
         // Section 19.4.2.
         dier: UIE | ccie(1),
@@ -775,10 +789,11 @@ pub mod c0 {
         captures: true,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
-        slave: false,
+        smcr: 0,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
+        asymmetric: false,
         // Section 20.6.2.
         cr2: CCPC | CCUS | CCDS | ois(1) | oisn(1),
         // Section 20.6.3.
@@ -878,10 +893,11 @@ pub mod g0 {
         up_down: false,
         // Section 23.4.1.
         cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
-        slave: false,
+        smcr: 0,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
+        asymmetric: false,
         // Section 23.4.2. Its TRGO goes to the DAC and the ADC, which have no
         // models, so MMS is refused.
         cr2: MMS,
@@ -903,6 +919,61 @@ pub mod g0 {
         tisel: Tisel::Absent,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
+        // half-words (16-bit) or words (32-bit)."
+        bytes: false,
+    };
+
+    /// TIM15 (chapter 25): two channels counting up, of which the first has
+    /// a complementary output, with the repetition counter, the break, the
+    /// slave mode controller without ETR, and DMA.
+    pub const TIM15: Capabilities = Capabilities {
+        counter: 0xFFFF,
+        channels: 2,
+        pins: 2,
+        complementary: 1,
+        captures: true,
+        up_down: false,
+        // Section 25.5.1.
+        cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
+        // Section 25.5.3.
+        smcr: SMS | SMS_3 | TS | MSM,
+        // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
+        ocref_clear: false,
+        retriggerable: true,
+        combined: true,
+        asymmetric: false,
+        // Section 25.5.2.
+        cr2: CCPC | CCUS | CCDS | MMS | TI1S | ois(1) | oisn(1) | ois(2),
+        // Section 25.5.4: CC1DE, but no CC2DE.
+        dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
+        // Section 25.5.6.
+        egr: UG | ccg(1) | ccg(2) | COMG | TG | BG,
+        dma: true,
+        burst: true,
+        // Section 25.5.13.
+        rcr: 0xFF,
+        // Section 25.5.16.
+        bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID,
+        break_inputs: 1,
+        // Section 25.5.19. BKCMP3E and BKCMP3P are on the G0B1 and G0C1 only.
+        af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
+        af2: 0,
+        etr_sources: &[],
+        break_comparators: BKCMPE,
+        or1: false,
+        // Section 25.5.20.
+        tisel: Tisel::Named(&[
+            &[
+                (0b0001, "TIM2's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)"),
+                (0b0010, "TIM3's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)"),
+            ],
+            &[
+                (0b0001, "TIM2's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)"),
+                (0b0010, "TIM3's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)"),
+            ],
+        ]),
+        interrupts: 1,
+        // Section 25.5: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
         bytes: false,
     };
@@ -933,6 +1004,11 @@ pub mod g0 {
 }
 
 impl Capabilities {
+    /// Whether it has the slave mode controller and TIMx_SMCR.
+    fn slave(&self) -> bool {
+        self.smcr != 0
+    }
+
     /// Whether it has the break and dead-time register, the main output
     /// enable and the output idle states.
     fn breaks(&self) -> bool {
@@ -1107,6 +1183,30 @@ pub const G0_TIM6_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
 ];
 
+/// The registers of the G0's TIM15, with the reset values of RM0444 rev 6
+/// section 25.5.
+pub const G0_TIM15_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(1) },
+    ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
 /// The registers of the G0's TIM2: TIM3's, but for ARR's reset value
 /// (RM0444 rev 6 section 22.4.15).
 pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
@@ -1162,6 +1262,11 @@ pub fn add_tim2(description: &PeripheralDescription, _chip: &Description, cx: &m
 /// Add the G0's TIM6 or TIM7, which have no signals but their DMA request's.
 pub fn add_tim6(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(&g0::TIM6, description, cx);
+}
+
+/// Add the G0's TIM15, with its CH1, CH2, CH1N and BKIN signals.
+pub fn add_tim15(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add(&g0::TIM15, description, cx);
 }
 
 /// Add TIM3, with its CH1 to CH4 signals.
@@ -2176,7 +2281,7 @@ impl Regs {
             reg::CR1 => self.cr1 | bit(self.down, DIR),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
             // The model refuses all but the reset value of TIMx_SMCR.
-            reg::SMCR if caps.slave => 0,
+            reg::SMCR if caps.slave() => 0,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
             reg::OR1 if caps.or1 => self.or1,
@@ -2223,7 +2328,7 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if caps.cr2 != 0 => self.write_cr2(value)?,
-            reg::SMCR if caps.slave => self.write_smcr(value)?,
+            reg::SMCR if caps.slave() => self.write_smcr(value)?,
             reg::DIER => self.write_dier(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
@@ -2337,7 +2442,7 @@ impl Regs {
     /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings
     /// are refused.
     fn write_smcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        reserved(value, 0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
+        reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
         let sms = value & SMS | (value & SMS_3) >> 13;
         if (1..=3).contains(&sms) {
             return Err(PeripheralFault::Unmodelled { what: "timer encoder mode (SMS)" });
@@ -2760,6 +2865,21 @@ impl Regs {
         self.compare();
     }
 
+    /// Refuse an output compare mode OCxM, `mode`, that is not modelled or
+    /// that the timer does not have.
+    fn check_mode(&self, mode: u32) -> Result<(), PeripheralFault> {
+        let what = match mode {
+            0b0000..=0b0111 => return Ok(()),
+            0b1000 | 0b1001 if self.caps.retriggerable => {
+                "timer retriggerable one-pulse mode (OCxM)"
+            }
+            0b1100 | 0b1101 if self.caps.combined => "timer combined PWM (OCxM)",
+            0b1110 | 0b1111 if self.caps.asymmetric => "timer asymmetric PWM (OCxM)",
+            _ => "a reserved TIMx_CCMRx OCxM value",
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
     /// TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2 TIM1_CCMR3.
     fn write_ccmr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
         let caps = self.caps;
@@ -2804,24 +2924,7 @@ impl Regs {
                 return Err(PeripheralFault::Unmodelled { what: "timer OCREF clear (OCxCE)" });
             }
             let ccmr = value >> ccmr_shift(n);
-            match (ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13 {
-                0b0000..=0b0111 => {}
-                0b1000 | 0b1001 if caps.retriggerable => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "timer retriggerable one-pulse mode (OCxM)",
-                    });
-                }
-                0b1100..=0b1111 if caps.combined => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "timer combined and asymmetric PWM (OCxM)",
-                    });
-                }
-                _ => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved TIMx_CCMRx OCxM value",
-                    });
-                }
-            }
+            self.check_mode((ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13)?;
         }
         let old: Vec<u32> = channels.clone().map(|index| self.mode(index)).collect();
         self.ccmr[index] = value;
@@ -2871,7 +2974,7 @@ impl Regs {
                     "TIMx_CCER CCxNE on a channel that captures"
                 }
                 // Section 20.6.6: CC1S 10 and 11 are reserved.
-                0b10 | 0b11 if !self.caps.slave => "a reserved TIMx_CCMR1 CC1S value",
+                0b10 | 0b11 if !self.caps.slave() => "a reserved TIMx_CCMR1 CC1S value",
                 0b11 => "timer input capture from TRC (CCxS = 11)",
                 // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is
                 // reserved".

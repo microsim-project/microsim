@@ -4,7 +4,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -16,6 +16,7 @@ const TIM2: u32 = 0x4000_0000;
 const TIM3: u32 = 0x4000_0400;
 const TIM6: u32 = 0x4000_1000;
 const TIM7: u32 = 0x4000_1400;
+const TIM15: u32 = 0x4001_4000;
 const TIM16: u32 = 0x4001_4400;
 const TIM17: u32 = 0x4001_4800;
 
@@ -25,9 +26,9 @@ const IOPENR: u32 = 0x4002_1034;
 const APBENR1: u32 = 0x4002_103C;
 const APBENR2: u32 = 0x4002_1040;
 
-/// A G071 with TIM1, TIM2, TIM3, TIM6, TIM7, TIM16 and TIM17 clocked,
-/// APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11, 17 and 18, sleeping in
-/// a WFI loop.
+/// A G071 with TIM1, TIM2, TIM3, TIM6, TIM7, TIM15, TIM16 and TIM17
+/// clocked, APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11 and 16 to 18,
+/// sleeping in a WFI loop.
 fn chip() -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     let elf = thumb_asm!(
@@ -41,7 +42,7 @@ fn chip() -> Standalone {
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(APBENR1, Size::Word, 0b11_0011).unwrap();
-    mcu.write(APBENR2, Size::Word, 1 << 11 | 1 << 17 | 1 << 18).unwrap();
+    mcu.write(APBENR2, Size::Word, 1 << 11 | 0b111 << 16).unwrap();
     mcu
 }
 
@@ -405,4 +406,101 @@ fn the_basic_timers_master_mode_is_refused() {
     assert_eq!(write(&mut mcu, TIM6 + 0x04, 0b010 << 4), refusal);
     let reserved = refused("TIM6", "a reserved bit of TIMx_CR2");
     assert_eq!(write(&mut mcu, TIM6 + 0x04, 1 << 7), reserved);
+}
+
+// ---- TIM15 ----
+
+/// The times after `start` at which `net` went high, and low.
+fn edges(mcu: &Standalone, net: NetId, start: Time) -> (Vec<Time>, Vec<Time>) {
+    let after = mcu.nets().history(net).iter().filter(|&&(t, _)| t > start);
+    let (high, low): (Vec<_>, Vec<_>) = after.partition(|&&(_, level)| level == Level::High);
+    (high.iter().map(|&&(t, _)| t).collect(), low.iter().map(|&&(t, _)| t).collect())
+}
+
+/// TIM15 drives PWM on its two channels and the complementary output of the
+/// first.
+///
+/// RM0444 rev 6 section 25.4.10: in PWM mode 1 a channel is high while the
+/// counter is below CCRx. Section 25.4.12 and table 131: with CC1E, CC1NE
+/// and MOE set and no dead-time, OC1N is the inverse of OC1. DS12232 rev 5
+/// table 13: PA1's, PA2's and PA3's AF5 are TIM15_CH1N, TIM15_CH1 and
+/// TIM15_CH2.
+#[test]
+fn tim15_drives_pwm_on_both_channels_and_the_complementary_output() {
+    let mut mcu = chip();
+    let [ch1n, ch1, ch2] = ["PA1", "PA2", "PA3"].map(|pin| mcu.pin(pin).unwrap());
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    // GPIOA_AFRL's AF5 on PA1 to PA3, and MODER's alternate function mode.
+    mcu.write(0x5000_0020, Size::Word, 0x5550).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFAB).unwrap();
+    // OC1M and OC2M 0110, PWM mode 1 (section 25.5.8).
+    write(&mut mcu, TIM15 + 0x18, 0b110 << 4 | 0b110 << 12).unwrap();
+    // CC1E, CC1NE and CC2E (section 25.5.9), and MOE (section 25.5.16).
+    write(&mut mcu, TIM15 + 0x20, 1 | 1 << 2 | 1 << 4).unwrap();
+    write(&mut mcu, TIM15 + 0x44, 1 << 15).unwrap();
+    write(&mut mcu, TIM15 + 0x2C, 15).unwrap();
+    write(&mut mcu, TIM15 + 0x34, 4).unwrap();
+    write(&mut mcu, TIM15 + 0x38, 8).unwrap();
+    write(&mut mcu, TIM15, 1).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_us(3)), Ok(Stop::Deadline));
+    // 16 counts of 62.5 ns at 16 MHz: CH1 high for 4 of them, CH2 for 8.
+    let (rises, falls) = edges(&mcu, ch1, start);
+    assert_eq!(rises[1] - rises[0], Time::from_us(1));
+    let fall = falls.iter().find(|&&t| t > rises[0]).unwrap();
+    assert_eq!(*fall - rises[0], Time::from_ns(250));
+    let (n_rises, n_falls) = edges(&mcu, ch1n, start);
+    assert!(n_falls.contains(&rises[0]), "{n_falls:?}");
+    assert!(n_rises.contains(fall), "{n_rises:?}");
+    let (rises, falls) = edges(&mcu, ch2, start);
+    assert_eq!(rises[1] - rises[0], Time::from_us(1));
+    let fall = falls.iter().find(|&&t| t > rises[0]).unwrap();
+    assert_eq!(*fall - rises[0], Time::from_ns(500));
+}
+
+/// RM0444 rev 6 section 25.5.8: TIM15's OCxM has the combined PWM modes,
+/// 1100 and 1101, which the model refuses, and no asymmetric ones: 1110 and
+/// 1111 are reserved. Nor has it OCxCE: bit 7 is reserved.
+#[test]
+fn tim15_has_combined_but_not_asymmetric_pwm() {
+    let mut mcu = chip();
+    let ocm = |mode: u32| (mode & 0b111) << 4 | (mode >> 3) << 16;
+    let combined = refused("TIM15", "timer combined PWM (OCxM)");
+    assert_eq!(write(&mut mcu, TIM15 + 0x18, ocm(0b1100)), combined);
+    let reserved = refused("TIM15", "a reserved TIMx_CCMRx OCxM value");
+    assert_eq!(write(&mut mcu, TIM15 + 0x18, ocm(0b1110)), reserved);
+    let reserved = refused("TIM15", "a reserved bit of TIMx_CCMRx");
+    assert_eq!(write(&mut mcu, TIM15 + 0x18, 1 << 7), reserved);
+}
+
+/// RM0444 rev 6 section 25.5.4: TIM15_DIER has CC1DE but no CC2DE. Section
+/// 25.5.3: TIM15_SMCR has SMS, TS and MSM, but no ETR settings.
+#[test]
+fn tim15_has_no_cc2de_and_no_etr() {
+    let mut mcu = chip();
+    let reserved = refused("TIM15", "a reserved bit of TIMx_DIER");
+    assert_eq!(write(&mut mcu, TIM15 + 0x0C, 1 << 10), reserved);
+    assert_eq!(write(&mut mcu, TIM15 + 0x0C, 1 << 9), Ok(()));
+    let reserved = refused("TIM15", "a reserved bit of TIMx_SMCR");
+    for bit in [3, 8, 14, 15] {
+        assert_eq!(write(&mut mcu, TIM15 + 0x08, 1 << bit), reserved, "{bit}");
+    }
+    let slave = refused("TIM15", "the timer slave modes (SMS)");
+    assert_eq!(write(&mut mcu, TIM15 + 0x08, 0b100), slave);
+}
+
+/// RM0444 rev 6 section 25.5.20: TIM15's TI1SEL selects TIM2's or TIM3's
+/// IC1, and TI2SEL their IC2. Section 25.5.19: BKCMP1E and BKCMP2E let the
+/// comparators break the outputs.
+#[test]
+fn tim15_names_its_other_inputs() {
+    let mut mcu = chip();
+    let tim2 = refused("TIM15", "TIM2's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)");
+    assert_eq!(write(&mut mcu, TIM15 + 0x68, 0b0001), tim2);
+    let tim3 = refused("TIM15", "TIM3's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)");
+    assert_eq!(write(&mut mcu, TIM15 + 0x68, 0b0010 << 8), tim3);
+    let reserved = refused("TIM15", "a reserved TIMx_TISEL value");
+    assert_eq!(write(&mut mcu, TIM15 + 0x68, 0b0011), reserved);
+    let comparators = refused("TIM15", "COMP1 or COMP2 as a timer break input (BKCMPxE, BK2CMPxE)");
+    assert_eq!(write(&mut mcu, TIM15 + 0x60, 1 | 1 << 1), comparators);
 }
