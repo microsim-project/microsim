@@ -8,10 +8,13 @@
 use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::Size;
 
+mod alu;
 pub mod bare;
 pub mod cpu;
 pub mod mcu;
 pub mod scs;
+mod step;
+mod systick;
 
 #[cfg(test)]
 mod exception_tests;

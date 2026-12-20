@@ -22,17 +22,13 @@
 // same handlers in the same order, but one more stack frame and more
 // cycles.
 
-use std::any::TypeId;
 use std::convert::Infallible;
-use std::marker::PhantomData;
-use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll, Waker};
-
-use microsim_core::sim::LoanMut;
 
 use super::{Answer, Bus, ComponentFault, Size};
+pub use crate::alu::flag;
+use crate::alu::{add_with_carry, sign_extend};
 use crate::scs::{self, Scs, exception};
+use crate::step::{self, Cx, Finished, Slowly, Stepping, Waiting};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
@@ -47,14 +43,6 @@ const RETURN_CYCLES: Cycles = 13;
 /// From the returning instruction to the first instruction of the next
 /// handler, when the core goes straight there.
 const TAIL_CHAIN_CYCLES: Cycles = 6;
-
-/// The bit positions of the condition flags in APSR.
-pub mod flag {
-    pub const N: u32 = 31;
-    pub const Z: u32 = 30;
-    pub const C: u32 = 29;
-    pub const V: u32 = 28;
-}
 
 /// Options a chip vendor chooses when it builds a Cortex-M0+, and how the
 /// emulator should treat it.
@@ -210,34 +198,20 @@ pub struct Cpu {
     id: u64,
 }
 
-/// The slow part of a step that waits for an access, and the type of the
-/// bus's requests it was started with.
-struct Waiting {
-    future: Pin<Box<dyn Future<Output = Result<Cycles, ComponentFault>> + Send>>,
-    io: TypeId,
-}
-
-impl std::fmt::Debug for Waiting {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Waiting")
+impl Stepping for Cpu {
+    fn id(&self) -> u64 {
+        self.id
     }
-}
 
-/// How the slow part of a step went.
-pub(crate) enum Slowly<Io> {
-    Done(Result<Cycles, ComponentFault>),
-    /// It waits for this access, which the bus left to whoever runs the
-    /// core. [`Cpu::resume`] carries on with the result.
-    Waiting(Io),
+    fn waiting(&mut self) -> &mut Option<Waiting> {
+        &mut self.waiting
+    }
 }
 
 /// Whether `op` is the first halfword of a 32-bit instruction.
 fn wide(op: u16) -> bool {
     op >> 11 >= 0b11101
 }
-
-/// The ids of cores.
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The memory access of an instruction, or what is left of it.
 #[derive(Clone, Copy, Debug)]
@@ -296,99 +270,10 @@ enum Return {
     Unstack { frame: u32, to_handler: bool, use_psp: bool },
 }
 
-/// Between the slow part of a step and whoever runs it: the access it
-/// waits for, then what that came to.
-enum Exchange<Io> {
-    Idle,
-    Asked(Io),
-    Answered(Result<u32, ComponentFault>),
-}
-
-/// What the slow part of a step is lent while it runs.
-struct Parts<'a, Io> {
-    cpu: &'a mut Cpu,
-    bus: &'a mut dyn Bus<Io = Io>,
-    exchange: &'a mut Exchange<Io>,
-}
-
-thread_local! {
-    /// The [`Parts`] of the step being polled, with its core's id.
-    static PARTS: LoanMut = const { LoanMut::new() };
-}
-
-const OUTSIDE: &str = "a step's context only works while the step runs, \
-                       and not while it is already in use";
-const ELSEWHERE: &str = "a step's context only works for its own core";
-
-/// The slow part of a step's handle to its core and its bus.
-///
-/// The slow part of a step is a future that may wait for an access while
-/// the rest of the simulation runs, so it cannot hold a borrow of the core
-/// or the bus. It holds this instead, which reaches them only while it is
-/// polled, and only within a call that cannot `await`.
-struct Cx<Io> {
-    /// The core's id.
-    owner: u64,
-    _io: PhantomData<fn() -> Io>,
-}
-
-impl<Io> Cx<Io> {
-    fn new(owner: u64) -> Self {
-        Cx { owner, _io: PhantomData }
-    }
-
-    /// Use what is lent. Panics outside a poll, inside another use, and
-    /// for another core's step.
-    #[expect(unsafe_code, reason = "the core's step borrows the core and bus through a loan")]
-    fn parts<R>(&self, use_them: impl FnOnce(&mut Parts<'_, Io>) -> R) -> R {
-        let (pointer, _taken) = LoanMut::take(&PARTS, self.owner, OUTSIDE, ELSEWHERE);
-        // SAFETY: `Cpu::poll_slow` lends a pointer to its `Parts<'_, Io>`
-        // for the duration of the poll, with the core's id. The core's
-        // step was made with the same `Io` as the bus it is polled with,
-        // as `Cpu::carry_on` checks. The pointer is out of the loan until
-        // `_taken` drops, so this is the only reference to it. The closure
-        // must accept references of any lifetime, so it cannot keep them,
-        // and its result's type is chosen before those lifetimes exist.
-        use_them(unsafe { &mut *pointer.cast::<Parts<'_, Io>>() })
-    }
-
-    /// Use the core and the bus.
-    fn with<R>(&self, use_them: impl FnOnce(&mut Cpu, &mut dyn Bus<Io = Io>) -> R) -> R {
-        self.parts(|parts| use_them(parts.cpu, parts.bus))
-    }
-
-    /// Wait for whoever runs the core to perform `io`, and take its result.
-    async fn ask(&self, io: Io) -> Result<u32, ComponentFault> {
-        self.parts(|parts| *parts.exchange = Exchange::Asked(io));
-        Suspend(false).await;
-        self.parts(|parts| match std::mem::replace(parts.exchange, Exchange::Idle) {
-            Exchange::Answered(answer) => answer,
-            _ => unreachable!("a step carried on without the result of its access"),
-        })
-    }
-
-    async fn read(&self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, ComponentFault> {
-        match self.with(|_, bus| bus.read(addr, size, cycle))? {
-            Answer::Now(value) => Ok(value),
-            Answer::Io(io) => self.ask(io).await,
-        }
-    }
-
-    async fn write(
-        &self,
-        addr: u32,
-        size: Size,
-        value: u32,
-        cycle: Cycles,
-    ) -> Result<(), ComponentFault> {
-        match self.with(|_, bus| bus.write(addr, size, value, cycle))? {
-            Answer::Now(()) => Ok(()),
-            Answer::Io(io) => self.ask(io).await.map(|_| ()),
-        }
-    }
-
+/// The slow part of a step: what [`Cpu::begin`] could not finish.
+impl<Io> Cx<Cpu, Io> {
     /// The slow part of a step: what [`Cpu::begin`] left.
-    async fn finish(self) -> Result<Cycles, ComponentFault> {
+    async fn finish(self) -> Finished {
         let slow = self.with(|cpu, _| cpu.slow.take().expect("begin left something to finish"));
         let cycles = match slow {
             Slow::Exception(number) => {
@@ -430,22 +315,6 @@ impl<Io> Cx<Io> {
             false => None,
         };
         self.with(|cpu, bus| cpu.execute(bus, op, op2))
-    }
-
-    /// Fetch one halfword of an instruction.
-    async fn fetch(&self, addr: u32) -> Result<u16, ComponentFault> {
-        let io = match self.with(|_, bus| bus.fetch(addr))? {
-            Answer::Now(half) => return Ok(half),
-            Answer::Io(io) => io,
-        };
-        match self.ask(io).await {
-            Ok(half) => Ok(half as u16),
-            // Nothing is at the address: say that it was a fetch.
-            Err(ComponentFault::BadDataAddress { addr: bad }) if bad == addr => {
-                Err(ComponentFault::BadProgramAddress { word_addr: addr })
-            }
-            Err(fault) => Err(fault),
-        }
     }
 
     /// Do what is left of an instruction's memory access, waiting where
@@ -535,30 +404,6 @@ impl<Io> Cx<Io> {
     }
 }
 
-/// Suspends once.
-struct Suspend(bool);
-
-impl Future for Suspend {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        if std::mem::replace(&mut self.0, true) { Poll::Ready(()) } else { Poll::Pending }
-    }
-}
-
-fn sign_extend(value: u32, bits: u32) -> u32 {
-    let shift = 32 - bits;
-    (((value << shift) as i32) >> shift) as u32
-}
-
-/// `x + y + carry`, with the carry and overflow flags.
-fn add_with_carry(x: u32, y: u32, carry: bool) -> (u32, bool, bool) {
-    let unsigned = u64::from(x) + u64::from(y) + u64::from(carry);
-    let signed = i64::from(x as i32) + i64::from(y as i32) + i64::from(carry);
-    let result = unsigned as u32;
-    (result, unsigned >> 32 != 0, i64::from(result as i32) != signed)
-}
-
 impl Cpu {
     /// A core whose registers are all zero. On hardware, everything but
     /// the stack pointer, PC and the special registers is unknown at reset.
@@ -586,7 +431,7 @@ impl Cpu {
             access: None,
             slow: None,
             waiting: None,
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: step::next_id(),
         }
     }
 
@@ -698,19 +543,7 @@ impl Cpu {
     }
 
     fn condition(&self, cond: u32) -> bool {
-        let (n, z, c, v) =
-            (self.flag(flag::N), self.flag(flag::Z), self.flag(flag::C), self.flag(flag::V));
-        let result = match cond >> 1 {
-            0 => z,
-            1 => c,
-            2 => n,
-            3 => v,
-            4 => c && !z,
-            5 => n == v,
-            6 => !z && n == v,
-            _ => true,
-        };
-        if cond & 1 != 0 && cond != 0b1111 { !result } else { result }
+        crate::alu::condition(self.apsr, cond)
     }
 
     // ---- branches ----
@@ -1032,15 +865,8 @@ impl Cpu {
     /// weigh on every step.
     #[cold]
     #[inline(never)]
-    fn finish_at_once(
-        &mut self,
-        bus: &mut impl Bus<Io = Infallible>,
-    ) -> Result<Cycles, ComponentFault> {
-        let future = pin!(Cx::<Infallible>::new(self.id).finish());
-        match self.poll_slow(future, bus, &mut Exchange::Idle) {
-            Poll::Ready(result) => result,
-            Poll::Pending => unreachable!("a step waited on a bus that never leaves an access"),
-        }
+    fn finish_at_once(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Finished {
+        step::finish_at_once(self, bus, Cx::finish)
     }
 
     /// The slow part of a step that [`Cpu::begin`] could not finish. It
@@ -1050,9 +876,7 @@ impl Cpu {
     where
         B::Io: Send + 'static,
     {
-        let future = Box::pin(Cx::<B::Io>::new(self.id).finish());
-        self.waiting = Some(Waiting { future, io: TypeId::of::<B::Io>() });
-        self.carry_on(bus, Exchange::Idle)
+        step::finish(self, bus, Cx::finish)
     }
 
     /// Carry on with the step that waits, now that its access came to
@@ -1065,40 +889,7 @@ impl Cpu {
     where
         B::Io: 'static,
     {
-        self.carry_on(bus, Exchange::Answered(answer))
-    }
-
-    fn carry_on<B: Bus>(&mut self, bus: &mut B, mut exchange: Exchange<B::Io>) -> Slowly<B::Io>
-    where
-        B::Io: 'static,
-    {
-        let mut waiting = self.waiting.take().expect("a step waits");
-        assert_eq!(waiting.io, TypeId::of::<B::Io>(), "a step resumed on another kind of bus");
-        match self.poll_slow(waiting.future.as_mut(), bus, &mut exchange) {
-            Poll::Ready(result) => Slowly::Done(result),
-            Poll::Pending => {
-                self.waiting = Some(waiting);
-                match exchange {
-                    Exchange::Asked(io) => Slowly::Waiting(io),
-                    _ => unreachable!("a step waited for nothing"),
-                }
-            }
-        }
-    }
-
-    /// Poll the slow part of a step, with the core, `bus` and `exchange`
-    /// lent to it.
-    fn poll_slow<F: Future + ?Sized, Io>(
-        &mut self,
-        future: Pin<&mut F>,
-        bus: &mut dyn Bus<Io = Io>,
-        exchange: &mut Exchange<Io>,
-    ) -> Poll<F::Output> {
-        let owner = self.id;
-        let mut parts = Parts { cpu: self, bus, exchange };
-        LoanMut::lend(&PARTS, owner, (&raw mut parts).cast(), || {
-            future.poll(&mut Context::from_waker(Waker::noop()))
-        })
+        step::resume(self, bus, answer)
     }
 
     /// The part of a step that cannot suspend. Most steps finish here,

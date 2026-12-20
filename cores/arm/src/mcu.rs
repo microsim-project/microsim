@@ -24,7 +24,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
 
-use crate::cpu::Slowly;
+use crate::step::Slowly;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
 
 pub use microsim_core::chip::{Chip, Io};

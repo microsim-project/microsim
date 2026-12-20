@@ -1,0 +1,283 @@
+//! SysTick, the system timer of the ARMv6-M and ARMv7-M architectures.
+//!
+//! Sources: ARMv6-M Architecture Reference Manual (DDI 0419E) section B3.3,
+//! and ARMv7-M Architecture Reference Manual (DDI 0403E.e) section B3.3,
+//! which define it the same way.
+//
+// SysTick lives in the core rather than as a peripheral on the chip's bus:
+// its counter is plain arithmetic on the core's cycle count, and reaching
+// zero sets a bit in ICSR, which belongs to the core.
+
+/// Register offsets from the System Control Space's base.
+pub(crate) mod reg {
+    pub const SYST_CSR: u32 = 0x010;
+    pub const SYST_RVR: u32 = 0x014;
+    pub const SYST_CVR: u32 = 0x018;
+    pub const SYST_CALIB: u32 = 0x01C;
+}
+
+/// The system timer: a 24-bit counter that counts down to zero and
+/// reloads.
+///
+/// Its value is computed from the tick count since the last register
+/// write, so it needs no work per cycle.
+#[derive(Clone, Debug)]
+pub(crate) struct SysTick {
+    enable: bool,
+    tickint: bool,
+    /// Count the core clock rather than the reference clock.
+    core_clock: bool,
+    reload: u32,
+    /// The counter value at cycle `anchor`.
+    value: u32,
+    anchor: u64,
+    countflag: bool,
+    /// Zero crossings up to this cycle have been counted.
+    synced: u64,
+    /// The reference clock as a divider of the core clock, if the chip
+    /// has one.
+    // TODO: on hardware, check how the reference clock's edges line up
+    // with the core clock's. The model assumes every `divider`-th cycle,
+    // counting from power-on.
+    divider: Option<u32>,
+    /// What SYST_CALIB reads as.
+    calib: u32,
+}
+
+impl SysTick {
+    /// A disabled SysTick. `divider` is the reference clock as a divider of
+    /// the core clock, if the chip has one, and SYST_CALIB reads as
+    /// `calib`.
+    pub(crate) fn new(divider: Option<u32>, calib: u32) -> SysTick {
+        SysTick {
+            enable: false,
+            tickint: false,
+            core_clock: divider.is_none(),
+            reload: 0,
+            value: 0,
+            anchor: 0,
+            countflag: false,
+            synced: 0,
+            divider,
+            calib,
+        }
+    }
+
+    /// Bring SysTick up to `cycle`. Returns whether it reached zero with
+    /// TICKINT set, which pends the SysTick exception.
+    pub(crate) fn pends(&mut self, cycle: u64) -> bool {
+        self.sync(cycle) && self.tickint
+    }
+
+    /// The next cycle at which SysTick will pend its exception, for a core
+    /// that sleeps until then.
+    pub(crate) fn next_event(&self) -> Option<u64> {
+        if self.tickint { self.next_crossing_cycle() } else { None }
+    }
+
+    /// Read the register at `offset` at `cycle`, after [`SysTick::pends`].
+    /// `None` if it is not one of SysTick's.
+    pub(crate) fn read(&mut self, offset: u32, cycle: u64) -> Option<u32> {
+        Some(match offset {
+            reg::SYST_CSR => {
+                let value = u32::from(self.enable)
+                    | u32::from(self.tickint) << 1
+                    | u32::from(self.core_clock) << 2
+                    | u32::from(self.countflag) << 16;
+                self.countflag = false;
+                value
+            }
+            reg::SYST_RVR => self.reload,
+            reg::SYST_CVR => self.value_at(cycle),
+            reg::SYST_CALIB => self.calib,
+            _ => return None,
+        })
+    }
+
+    /// Write the register at `offset` at `cycle`, after [`SysTick::pends`].
+    /// `false` if it is not one of SysTick's.
+    pub(crate) fn write(&mut self, offset: u32, value: u32, cycle: u64) -> bool {
+        match offset {
+            reg::SYST_CSR => {
+                self.reanchor(cycle);
+                self.enable = value & 1 != 0;
+                self.tickint = value & 2 != 0;
+                // Without a reference clock, CLKSOURCE reads as one.
+                self.core_clock = value & 4 != 0 || self.divider.is_none();
+            }
+            reg::SYST_RVR => {
+                self.reanchor(cycle);
+                self.reload = value & 0x00FF_FFFF;
+            }
+            reg::SYST_CVR => {
+                // Any write clears the counter and COUNTFLAG, without an
+                // exception.
+                self.reanchor(cycle);
+                self.value = 0;
+                self.countflag = false;
+            }
+            // SYST_CALIB is read-only.
+            reg::SYST_CALIB => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Clock ticks in the cycles `(from, to]`.
+    fn ticks(&self, from: u64, to: u64) -> u64 {
+        match (self.core_clock, self.divider) {
+            (false, Some(d)) => to / u64::from(d) - from / u64::from(d),
+            _ => to - from,
+        }
+    }
+
+    /// The cycle of the `t`-th tick after the anchor.
+    fn cycle_of_tick(&self, t: u64) -> u64 {
+        match (self.core_clock, self.divider) {
+            (false, Some(d)) => (self.anchor / u64::from(d) + t) * u64::from(d),
+            _ => self.anchor + t,
+        }
+    }
+
+    /// The counter `t` ticks after the anchor. At zero, the next tick
+    /// reloads; the tick after the reload counts down.
+    fn value_after(&self, t: u64) -> u32 {
+        let (v, r) = (u64::from(self.value), u64::from(self.reload));
+        if t <= v { (v - t) as u32 } else { (r - (t - v - 1) % (r + 1)) as u32 }
+    }
+
+    /// How many times the counter has gone from 1 to 0 in the first `t`
+    /// ticks after the anchor.
+    fn crossings(&self, t: u64) -> u64 {
+        let (v, r) = (u64::from(self.value), u64::from(self.reload));
+        let first = u64::from(v >= 1 && t >= v);
+        let later = if r >= 1 && t > v { (t - v) / (r + 1) } else { 0 };
+        first + later
+    }
+
+    /// The tick after `t` at which the counter next goes from 1 to 0.
+    fn next_crossing(&self, t: u64) -> Option<u64> {
+        let (v, r) = (u64::from(self.value), u64::from(self.reload));
+        if v >= 1 && t < v {
+            Some(v)
+        } else if r >= 1 {
+            Some(v + ((t.max(v) - v) / (r + 1) + 1) * (r + 1))
+        } else {
+            None
+        }
+    }
+
+    fn value_at(&self, cycle: u64) -> u32 {
+        if self.enable { self.value_after(self.ticks(self.anchor, cycle)) } else { self.value }
+    }
+
+    /// Count the zero crossings up to `cycle`. Returns whether there were
+    /// any.
+    fn sync(&mut self, cycle: u64) -> bool {
+        let crossed = self.enable
+            && self.crossings(self.ticks(self.anchor, cycle))
+                > self.crossings(self.ticks(self.anchor, self.synced));
+        self.countflag |= crossed;
+        self.synced = self.synced.max(cycle);
+        crossed
+    }
+
+    /// Start counting afresh from the value at `cycle`, before a change.
+    fn reanchor(&mut self, cycle: u64) {
+        self.value = self.value_at(cycle);
+        self.anchor = cycle;
+    }
+
+    /// The cycle at which the counter next goes from 1 to 0.
+    fn next_crossing_cycle(&self) -> Option<u64> {
+        if !self.enable {
+            return None;
+        }
+        let t = self.next_crossing(self.ticks(self.anchor, self.synced))?;
+        Some(self.cycle_of_tick(t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn systick(value: u32, reload: u32) -> SysTick {
+        SysTick {
+            enable: true,
+            tickint: true,
+            core_clock: true,
+            reload,
+            value,
+            anchor: 0,
+            countflag: false,
+            synced: 0,
+            divider: None,
+            calib: 0,
+        }
+    }
+
+    /// The counter tick by tick, as B3.3.1 "SysTick operation"
+    /// describes it: at zero, the next tick reloads; otherwise it counts
+    /// down, and going from 1 to 0 is the event.
+    fn naive(value: u32, reload: u32, ticks: u64) -> (Vec<u32>, Vec<u64>) {
+        let (mut v, mut values, mut crossings) = (value, vec![value], vec![]);
+        for t in 1..=ticks {
+            if v == 0 {
+                v = reload;
+            } else {
+                v -= 1;
+                if v == 0 {
+                    crossings.push(t);
+                }
+            }
+            values.push(v);
+        }
+        (values, crossings)
+    }
+
+    /// SysTick's closed-form arithmetic gives the same values and zero
+    /// crossings as counting tick by tick.
+    #[test]
+    fn systick_arithmetic_matches_counting_tick_by_tick() {
+        for value in 0..6 {
+            for reload in 0..6 {
+                let st = systick(value, reload);
+                let (values, crossings) = naive(value, reload, 40);
+                for t in 0..=40u64 {
+                    assert_eq!(
+                        st.value_after(t),
+                        values[t as usize],
+                        "value {value} reload {reload} tick {t}"
+                    );
+                    let expected = crossings.iter().filter(|&&c| c <= t).count() as u64;
+                    assert_eq!(st.crossings(t), expected, "value {value} reload {reload} tick {t}");
+                    let next = crossings.iter().copied().find(|&c| c > t);
+                    if t < 30 {
+                        assert_eq!(
+                            st.next_crossing(t),
+                            next,
+                            "value {value} reload {reload} tick {t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// On the reference clock, SysTick counts once every divider cycles.
+    ///
+    /// DDI 0419E section B3.3.3: CLKSOURCE = 0 selects the external reference
+    /// clock.
+    #[test]
+    fn the_reference_clock_ticks_every_divider_cycles() {
+        let mut st = systick(3, 9);
+        st.core_clock = false;
+        st.divider = Some(8);
+        st.anchor = 5;
+        // Ticks at cycles 8, 16 and 24: the counter is 0 from cycle 24.
+        assert_eq!(st.value_at(23), 1);
+        assert_eq!(st.value_at(24), 0);
+        assert_eq!(st.next_crossing_cycle(), Some(24));
+    }
+}
