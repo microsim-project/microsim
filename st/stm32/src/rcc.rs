@@ -23,6 +23,10 @@
 //! so changing HSIDIV or the AHB prescaler changes its frequency, from the
 //! edge at which the write takes effect. See [`crate::clocks`] for PCLK,
 //! and for what the flash wait states allow.
+// TODO: for when Stop is modelled (the core refuses deep sleep): ES0418 rev
+// 6 section 2.2.6, on every G071 revision, with HSIDIV other than 000 a G0
+// whose SYSCLK is the HSE fails to enter Stop, and peripherals with clock
+// requests fail to wake it from Stop.
 // TODO: on hardware, how many cycles pass before a new HSIDIV or
 // prescaler takes effect, and the wait states on RCC_CFGR accesses while
 // it does ("between zero and 15 wait states upon updating APB or AHB
