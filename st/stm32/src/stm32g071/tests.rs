@@ -75,10 +75,10 @@ fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> 
     Err(Fault::Component { component, fault })
 }
 
-/// RM0444 rev 6 section 5.4.1: RCC_CR is at offset 0.
+/// RM0444 rev 6 section 4.4.1: PWR_CR1 is at offset 0.
 #[test]
 fn a_peripheral_without_a_model_names_the_register() {
-    assert_eq!(load_from(0x4002_1000), no_model("RCC", "CR", 0));
+    assert_eq!(load_from(0x4000_7000), no_model("PWR", "CR1", 0));
 }
 
 /// RM0444 rev 6 table 6: SYSCFG, VREFBUF and COMP share a block, SYSCFG's

@@ -136,6 +136,13 @@ const DIFFERENCES: &[&str] = &[
     "LPUART1: interrupts [29], SVD []",
     // RM0444 rev 6 table 61: the PVD reaches vector 1 through EXTI.
     "PWR: interrupts [], SVD [1]",
+    // RM0444 rev 6 section 5.4.19: APBSMENR1's bits of peripherals the chip
+    // lacks reset to 0. Table 1 gives the G071 none of TIM4, LPUART2,
+    // USART5, USART6, FDCAN, USB, SPI3, CRS and I2C3.
+    "RCC.APBSMENR1: reset 0xFF7E4C33/0xFFFFFFFF, SVD 0xFFFFFFB7/0xFFFFFFFF",
+    // RM0444 rev 6 section 5.4.5: RCC_CRRCR "applies to STM32G0B1xx and
+    // STM32G0C1xx only".
+    "RCC: SVD has RCC_CRRCR at 0x14",
     "SYSCFG: size None, SVD Some(100)",
     "TAMP: interrupts [2], SVD []",
     // RM0444 rev 6 table 61: vector 16 is TIM3's.

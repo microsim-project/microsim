@@ -1,7 +1,13 @@
-//! Reset and clock control, as on the STM32C0: RM0490 rev 6 section 6.
+//! Reset and clock control, as on the STM32C0 and the STM32G0.
 //!
-//! The system clock is HSISYS: the 48 MHz HSI48 oscillator divided by
-//! HSIDIV (RCC_CR), 4 after reset. HCLK is SYSCLK divided by the AHB
+//! RM0490 rev 6 section 6 has the C0's, RM0444 rev 6 section 5 the G0's.
+//! Where they differ, a table of each family's says how. The text below
+//! cites RM0490, and RM0444 where the G0 differs.
+//!
+//! The system clock is HSISYS: the HSI oscillator divided by HSIDIV
+//! (RCC_CR). On the C0 that is the 48 MHz HSI48, divided by 4 after reset.
+//! On the G0 it is the 16 MHz HSI16, divided by 1 (RM0444 section 5.4.1).
+//! HCLK is SYSCLK divided by the AHB
 //! prescaler and PCLK is HCLK divided by the APB prescaler (RCC_CFGR).
 //! HCLK is the chip's clock, which the core and every peripheral count,
 //! so changing HSIDIV or the AHB prescaler changes its frequency, from the
@@ -26,6 +32,11 @@
 // states on successive accesses to RCC_CSR2 ("Up to three wait states are
 // inserted"). The model reads RMVF back as written, as the register map has
 // it read-write, and inserts no wait states.
+//!
+//! On the G0, RCC_CSR2 is RCC_CSR, RCC_CSR1 is RCC_BDCR and RTCRST is BDRST,
+//! with the same bits, but for LSEDRV, which has two (RM0444 sections 5.4.23
+//! and 5.4.24). RCC_BDCR takes writes only while PWR_CR1's DBP allows them,
+//! and ignores them otherwise (section 5.4.23): see [`Shared::dbp`].
 //!
 //! RCC_CSR1 selects and enables the RTC's clock, RTCCLK, and resets the RTC
 //! domain: the LSE oscillator, the RTC and RCC_CSR1 (section 6.1.3). Only a
@@ -62,10 +73,10 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use crate::Shared;
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Family, Shared};
 use microsim_core::sim::Time;
 
 const CR: u32 = 0x00;
@@ -73,8 +84,6 @@ const CFGR: u32 = 0x08;
 const CCIPR: u32 = 0x54;
 const CSR1: u32 = 0x5C;
 const CSR2: u32 = 0x60;
-
-const HSI48: u64 = 48_000_000;
 
 // RCC_CR (RM0490 rev 6 section 6.4.1).
 const HSIKERDIV: u32 = 0b111 << 5;
@@ -86,32 +95,35 @@ const HSEON: u32 = 1 << 16;
 const HSERDY: u32 = 1 << 17;
 const HSEBYP: u32 = 1 << 18;
 const CSSON: u32 = 1 << 19;
-/// After a power-on reset: HSI48 on and ready, HSIDIV = 4, HSIKERDIV = 3.
-const CR_RESET: u32 = 0x0000_1540;
-/// The bits of RCC_CR on the C031. SYSDIV and the HSIUSB48 bits are
-/// reserved on it.
-const CR_BITS: u32 =
-    HSIKERDIV | HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON;
+/// RM0444 rev 6 section 5.4.1.
+const PLLON: u32 = 1 << 24;
+const PLLRDY: u32 = 1 << 25;
 
 // RCC_CFGR (RM0490 rev 6 section 6.4.3).
 const SW: u32 = 0b111;
 const SWS: u32 = 0b111 << 3;
 const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
-const MCO: u32 = 0xFFFF_0000;
-const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE | MCO;
+const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE;
 
-// RCC_CCIPR (RM0490 rev 6 section 6.4.20). FDCAN1SEL is reserved on the C031.
+// RCC_CCIPR (RM0490 rev 6 section 6.4.20, RM0444 rev 6 section 5.4.21).
 const USART1SEL: u32 = 0b11;
+const USART2SEL: u32 = 0b11 << 2;
+const CECSEL: u32 = 1 << 6;
+const LPUART1SEL: u32 = 0b11 << 10;
 const I2C1SEL: u32 = 0b11 << 12;
 const I2S1SEL: u32 = 0b11 << 14;
+const LPTIM1SEL: u32 = 0b11 << 18;
+const LPTIM2SEL: u32 = 0b11 << 20;
+const TIM1SEL: u32 = 1 << 22;
+const TIM15SEL: u32 = 1 << 24;
 const ADCSEL: u32 = 0b11 << 30;
-const CCIPR_BITS: u32 = USART1SEL | I2C1SEL | I2S1SEL | ADCSEL;
 
 // RCC_CSR1 (RM0490 rev 6 section 6.4.22).
 const LSEON: u32 = 1 << 0;
 const LSERDY: u32 = 1 << 1;
 const LSEBYP: u32 = 1 << 2;
+/// LSEDRV on the C0. The G0's has two bits, [`Layout::lsedrv`].
 const LSEDRV: u32 = 1 << 3;
 const LSECSSON: u32 = 1 << 5;
 const LSECSSD: u32 = 1 << 6;
@@ -122,17 +134,9 @@ const RTCEN: u32 = 1 << 15;
 const RTCRST: u32 = 1 << 16;
 const LSCOEN: u32 = 1 << 24;
 const LSCOSEL: u32 = 1 << 25;
-const CSR1_BITS: u32 = LSEON
-    | LSERDY
-    | LSEBYP
-    | LSEDRV
-    | LSECSSON
-    | LSECSSD
-    | RTCSEL
-    | RTCEN
-    | RTCRST
-    | LSCOEN
-    | LSCOSEL;
+/// RCC_CSR1's bits but LSEDRV.
+const CSR1_BITS: u32 =
+    LSEON | LSERDY | LSEBYP | LSECSSON | LSECSSD | RTCSEL | RTCEN | RTCRST | LSCOEN | LSCOSEL;
 
 // RCC_CSR2 (RM0490 rev 6 section 6.4.23).
 const LSION: u32 = 1 << 0;
@@ -150,7 +154,139 @@ const CSR2_BITS: u32 = RESET_FLAGS | RMVF | LSIRDY | LSION;
 const RESERVED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "setting a reserved bit in an RCC register" };
 
-/// HSI48 divided by HSIDIV.
+/// A kernel clock selection in RCC_CCIPR, and the values of it that are
+/// refused.
+struct Selection {
+    field: u32,
+    refused: &'static [u32],
+    what: &'static str,
+}
+
+/// What "a reserved kernel clock selection" refuses.
+const RESERVED_SELECTION: &str = "a reserved kernel clock selection in RCC_CCIPR";
+
+/// How a family's RCC differs from the others'.
+struct Layout {
+    /// The oscillator HSIDIV divides.
+    hsi: u64,
+    /// RCC_CR after a power-on reset.
+    cr_reset: u32,
+    /// RCC_CR's bits, of those that exist on the chips of the family.
+    cr_bits: u32,
+    /// RCC_CR's bits that the model keeps as written.
+    cr_kept: u32,
+    /// RCC_CFGR's clock output fields.
+    mco: u32,
+    /// RCC_CCIPR's bits.
+    ccipr_bits: u32,
+    /// The selections of RCC_CCIPR that are refused: kernel clocks other
+    /// than PCLK for peripherals with models, which count PCLK, and the
+    /// reserved values. The other selections are kept, for when their
+    /// peripherals have models.
+    ccipr: &'static [Selection],
+    /// RCC_CSR1's LSEDRV.
+    lsedrv: u32,
+    /// RCC_CSR1 takes writes only while [`Shared::dbp`] is set.
+    dbp: bool,
+}
+
+/// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
+const C0: Layout = Layout {
+    hsi: 48_000_000,
+    // HSI48 on and ready, HSIDIV = 4, HSIKERDIV = 3.
+    cr_reset: 0x0000_1540,
+    // SYSDIV and the HSIUSB48 bits are reserved on the C031.
+    cr_bits: HSIKERDIV | HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON,
+    cr_kept: HSIKERDIV | HSIKERON | HSIDIV,
+    // MCOPRE, MCOSEL, MCO2PRE and MCO2SEL.
+    mco: 0xFFFF_0000,
+    // FDCAN1SEL is reserved on the C031.
+    ccipr_bits: USART1SEL | I2C1SEL | I2S1SEL | ADCSEL,
+    ccipr: &[
+        Selection {
+            field: USART1SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)",
+        },
+        Selection {
+            field: I2C1SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
+        },
+        // "Reserved".
+        Selection { field: ADCSEL, refused: &[0b01, 0b11], what: RESERVED_SELECTION },
+        Selection { field: I2S1SEL, refused: &[0b01], what: RESERVED_SELECTION },
+    ],
+    lsedrv: LSEDRV,
+    dbp: false,
+};
+
+/// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
+const G0: Layout = Layout {
+    hsi: 16_000_000,
+    // HSI16 on and ready, HSIDIV = 1.
+    cr_reset: 0x0000_0500,
+    // HSI48ON and HSI48RDY are reserved on chips without the HSI48, which
+    // table 1 gives only the G0B1 and G0C1.
+    cr_bits: HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY,
+    cr_kept: HSIKERON | HSIDIV,
+    // MCOPRE and MCOSEL. MCOPRE[3], MCO2PRE and MCO2SEL are on the G0B1
+    // and G0C1 only.
+    mco: 0x7F00_0000,
+    // RNGDIV and RNGSEL are on chips with an RNG, LPUART2SEL and USART3SEL
+    // on chips whose LPUART2 and USART3 have kernel clocks: table 1 and
+    // section 33.4 give the G071 none of them.
+    ccipr_bits: USART1SEL
+        | USART2SEL
+        | CECSEL
+        | LPUART1SEL
+        | I2C1SEL
+        | I2S1SEL
+        | LPTIM1SEL
+        | LPTIM2SEL
+        | TIM1SEL
+        | TIM15SEL
+        | ADCSEL,
+    ccipr: &[
+        Selection {
+            field: USART1SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)",
+        },
+        Selection {
+            field: USART2SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "a USART2 kernel clock other than PCLK (RCC_CCIPR USART2SEL)",
+        },
+        Selection {
+            field: I2C1SEL,
+            refused: &[0b01, 0b10],
+            what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
+        },
+        Selection {
+            field: TIM1SEL,
+            refused: &[0b1],
+            what: "a TIM1 clock other than TIMPCLK (RCC_CCIPR TIM1SEL)",
+        },
+        // "Reserved". I2C2I2S1SEL's 11 is I2S_CKIN on chips whose I2S1 it
+        // selects for.
+        Selection { field: I2C1SEL, refused: &[0b11], what: RESERVED_SELECTION },
+        Selection { field: ADCSEL, refused: &[0b11], what: RESERVED_SELECTION },
+    ],
+    lsedrv: 0b11 << 3,
+    dbp: true,
+};
+
+impl Layout {
+    fn of(family: Family) -> &'static Layout {
+        match family {
+            Family::C0 => &C0,
+            Family::G0 => &G0,
+        }
+    }
+}
+
+/// HSIDIV's division factor.
 fn hsidiv(cr: u32) -> u64 {
     1 << ((cr & HSIDIV) >> 11)
 }
@@ -172,15 +308,15 @@ fn ppre(cfgr: u32) -> u64 {
     }
 }
 
-/// HCLK's frequency.
-fn hclk(cr: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
+/// HCLK's frequency, from the oscillator at `hsi`.
+fn hclk(hsi: u64, cr: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
     let divider = hsidiv(cr) * hpre(cfgr);
-    if !HSI48.is_multiple_of(divider) {
+    if !hsi.is_multiple_of(divider) {
         return Err(PeripheralFault::Unmodelled {
             what: "an HCLK frequency that is not a whole number of hertz (HSIDIV × HPRE above 1024)",
         });
     }
-    Ok(HSI48 / divider)
+    Ok(hsi / divider)
 }
 
 /// The RTC's clock, RTCCLK, as RCC_CSR1's RTCSEL selects it.
@@ -218,6 +354,8 @@ struct Enable {
 pub struct Rcc {
     base: u32,
     names: Names,
+    family: Family,
+    layout: &'static Layout,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
     /// HPRE and PPRE; SW is always HSISYS.
@@ -238,17 +376,28 @@ pub struct Rcc {
     enables: Vec<Enable>,
 }
 
-/// The registers of the clock tree. The enable registers are the gates'.
+/// The registers of the clock tree on the C0. The enable registers are the
+/// gates'.
 pub const REGISTERS: &[ModelledRegister] = &[
-    ModelledRegister { name: "CR", offset: CR, reset: Some(CR_RESET) },
+    ModelledRegister { name: "CR", offset: CR, reset: Some(C0.cr_reset) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "CSR1", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR2", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
 ];
 
+/// The registers of the clock tree on the G0, as [`REGISTERS`] on the C0.
+pub const G0_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR", offset: CR, reset: Some(G0.cr_reset) },
+    ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
+    ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
+    ModelledRegister { name: "BDCR", offset: CSR1, reset: Some(0) },
+    ModelledRegister { name: "CSR", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
+];
+
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let mut rcc = Rcc::new(description, cx.shared.clocks.hclk(), enables(chip, cx));
+    let enables = enables(chip, cx);
+    let mut rcc = Rcc::new(description, chip.family, cx.shared.clocks.hclk(), enables);
     rcc.lse.clone_from(&cx.shared.lse);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
@@ -310,11 +459,19 @@ pub(crate) fn lanes(offset: u32, size: Size) -> (u32, u32) {
 
 impl Rcc {
     /// RCC as after reset, with the chip's clock at `reset_hz`.
-    fn new(description: &PeripheralDescription, reset_hz: u64, enables: Vec<Enable>) -> Self {
+    fn new(
+        description: &PeripheralDescription,
+        family: Family,
+        reset_hz: u64,
+        enables: Vec<Enable>,
+    ) -> Self {
+        let layout = Layout::of(family);
         let rcc = Rcc {
             base: description.base,
             names: Names::new(description),
-            cr: CR_RESET & !HSIRDY,
+            family,
+            layout,
+            cr: layout.cr_reset & !HSIRDY,
             cfgr: 0,
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
@@ -324,7 +481,8 @@ impl Rcc {
             lsi_since: None,
             enables,
         };
-        assert_eq!(hclk(rcc.cr, rcc.cfgr), Ok(reset_hz), "the chip starts at the reset clock");
+        let hz = hclk(layout.hsi, rcc.cr, rcc.cfgr);
+        assert_eq!(hz, Ok(reset_hz), "the chip starts at the reset clock");
         rcc
     }
 
@@ -344,7 +502,7 @@ impl Rcc {
     }
 
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !CR_BITS != 0 {
+        if value & !self.layout.cr_bits != 0 {
             return Err(RESERVED);
         }
         if value & (HSEON | HSEBYP) != 0 {
@@ -357,14 +515,18 @@ impl Rcc {
                 what: "the clock security system (RCC_CR CSSON)",
             });
         }
+        if value & PLLON != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "the PLL (RCC_CR PLLON)" });
+        }
         // HSION is "kept high by hardware as long as the system is clocked
-        // with a clock derived from HSI48", which it always is here.
-        let cr = value & (HSIKERDIV | HSIKERON | HSIDIV);
+        // with a clock derived from HSI48", which it always is here. RM0444
+        // rev 6 section 5.4.1 has the same of HSI16.
+        let cr = value & self.layout.cr_kept;
         self.switch(cr, self.cfgr, cx)
     }
 
     fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !CFGR_BITS != 0 {
+        if value & !(CFGR_BITS | self.layout.mco) != 0 {
             return Err(RESERVED);
         }
         if value & SW != 0 {
@@ -372,9 +534,12 @@ impl Rcc {
                 what: "a system clock other than HSISYS (RCC_CFGR SW)",
             });
         }
-        if value & MCO != 0 {
+        if value & self.layout.mco != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "the clock outputs MCO and MCO2 (RCC_CFGR)",
+                what: match self.family {
+                    Family::C0 => "the clock outputs MCO and MCO2 (RCC_CFGR)",
+                    Family::G0 => "the clock output MCO (RCC_CFGR)",
+                },
             });
         }
         self.switch(self.cr, value & (HPRE | PPRE), cx)
@@ -383,7 +548,7 @@ impl Rcc {
     /// Take a new RCC_CR and RCC_CFGR, with the clocks they give, or
     /// refuse them and change nothing.
     fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let hz = hclk(cr, cfgr)?;
+        let hz = hclk(self.layout.hsi, cr, cfgr)?;
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
@@ -399,25 +564,14 @@ impl Rcc {
     }
 
     fn write_ccipr(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & !CCIPR_BITS != 0 {
+        if value & !self.layout.ccipr_bits != 0 {
             return Err(RESERVED);
         }
-        if value & USART1SEL != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)",
-            });
-        }
-        if value & I2C1SEL != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
-            });
-        }
-        let field = |mask: u32| (value & mask) >> mask.trailing_zeros();
-        // "Reserved" selections: ADCSEL 01 and 11, I2S1SEL 01.
-        if matches!(field(ADCSEL), 0b01 | 0b11) || field(I2S1SEL) == 0b01 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a reserved kernel clock selection in RCC_CCIPR",
-            });
+        for selection in self.layout.ccipr {
+            let field = (value & selection.field) >> selection.field.trailing_zeros();
+            if selection.refused.contains(&field) {
+                return Err(PeripheralFault::Unmodelled { what: selection.what });
+            }
         }
         self.ccipr = value;
         Ok(())
@@ -427,28 +581,37 @@ impl Rcc {
     ///
     /// RM0490 rev 6 section 6.4.22: LSERDY and LSECSSD are read-only, and
     /// RTCSEL "cannot be changed anymore unless the RTC domain is reset".
+    ///
+    /// On the G0, RCC_BDCR ignores writes while DBP is clear (RM0444 rev 6
+    /// section 5.4.23).
     fn write_csr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !CSR1_BITS != 0 {
+        if self.layout.dbp && !cx.shared::<Shared>().dbp {
+            return Ok(());
+        }
+        if value & !(CSR1_BITS | self.layout.lsedrv) != 0 {
             return Err(RESERVED);
         }
         let value = value & !(LSERDY | LSECSSD);
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_lse(value, now)?;
         if value & LSECSSON != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the clock security system on LSE (RCC_CSR1 LSECSSON)",
-            });
+            return Err(self.refused(
+                "the clock security system on LSE (RCC_CSR1 LSECSSON)",
+                "the clock security system on LSE (RCC_BDCR LSECSSON)",
+            ));
         }
         if value & LSCOEN != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the clock output LSCO (RCC_CSR1 LSCOEN)",
-            });
+            return Err(self.refused(
+                "the clock output LSCO (RCC_CSR1 LSCOEN)",
+                "the clock output LSCO (RCC_BDCR LSCOEN)",
+            ));
         }
         if value & RTCRST != 0 {
-            if value & (RTCSEL | RTCEN | LSEDRV | LSEON) != 0 {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a write to RCC_CSR1's RTC domain bits while RTCRST holds it in reset",
-                });
+            if value & (RTCSEL | RTCEN | self.layout.lsedrv | LSEON) != 0 {
+                return Err(self.refused(
+                    "a write to RCC_CSR1's RTC domain bits while RTCRST holds it in reset",
+                    "a write to RCC_BDCR's RTC domain bits while BDRST holds it in reset",
+                ));
             }
             if self.csr1 & LSEON != 0 || self.lse_ready(now) {
                 return Err(PeripheralFault::Unmodelled {
@@ -459,27 +622,7 @@ impl Rcc {
                 self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             }
         } else {
-            let old = self.csr1 & RTCSEL;
-            if old != 0 && value & RTCSEL != old {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain reset \
-                           allows",
-                });
-            }
-            match value & RTCSEL {
-                RTCSEL_LSE if self.lse.is_none() => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "the LSE as the RTC clock on a board without an LSE crystal \
-                               (RCC_CSR1 RTCSEL)",
-                    });
-                }
-                RTCSEL => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
-                    });
-                }
-                _ => {}
-            }
+            self.check_rtcsel(value)?;
         }
         let old = self.csr1;
         self.csr1 = value;
@@ -494,9 +637,10 @@ impl Rcc {
             && clock(shared.rtc, old) != clock(self.rtc_domain(), value)
         {
             self.csr1 = old;
-            return Err(PeripheralFault::Unmodelled {
-                what: "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
-            });
+            return Err(self.refused(
+                "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
+                "a change of RTCCLK in RCC_BDCR while the RTC needs its edges",
+            ));
         }
         if (old ^ value) & LSEON != 0
             && let Some(lse) = &mut self.lse
@@ -512,38 +656,76 @@ impl Rcc {
         Ok(())
     }
 
+    /// Refuse an RTCSEL in RCC_CSR1 `value` that the domain or the model does
+    /// not allow.
+    fn check_rtcsel(&self, value: u32) -> Result<(), PeripheralFault> {
+        let old = self.csr1 & RTCSEL;
+        if old != 0 && value & RTCSEL != old {
+            return Err(self.refused(
+                "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain reset allows",
+                "a change of RCC_BDCR's RTCSEL once set, which only an RTC domain reset allows",
+            ));
+        }
+        match value & RTCSEL {
+            RTCSEL_LSE if self.lse.is_none() => Err(self.refused(
+                "the LSE as the RTC clock on a board without an LSE crystal (RCC_CSR1 RTCSEL)",
+                "the LSE as the RTC clock on a board without an LSE crystal (RCC_BDCR RTCSEL)",
+            )),
+            RTCSEL => Err(self.refused(
+                "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
+                "HSE/32 as the RTC clock (RCC_BDCR RTCSEL)",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Refuse what RCC_CSR1 `value` asks of the LSE that the model or the
     /// board does not allow, at `now`.
     ///
     /// RM0490 rev 6 section 6.2.4: the LSE "drive can be decreased to the
     /// lower drive capability (LSEDRV cleared) when the LSE is ON. However,
     /// once LSEDRV is selected, the drive capability can not be increased if
-    /// LSEON is set."
+    /// LSEON is set." RM0444 rev 6 section 5.2.5 says the same of LSEDRV's
+    /// two bits.
     fn check_lse(&self, value: u32, now: Time) -> Result<(), PeripheralFault> {
         if value & LSEBYP != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the LSE bypass, a clock on OSCX_IN (RCC_CSR1 LSEBYP)",
-            });
+            return Err(self.refused(
+                "the LSE bypass, a clock on OSCX_IN (RCC_CSR1 LSEBYP)",
+                "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)",
+            ));
         }
         if value & LSEON != 0 && self.lse.is_none() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
-            });
+            return Err(self.refused(
+                "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
+                "the LSE on a board without an LSE crystal (RCC_BDCR LSEON)",
+            ));
         }
-        if self.csr1 & value & LSEON != 0 && !self.csr1 & value & LSEDRV != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "raising RCC_CSR1's LSEDRV while LSEON is set, which section 6.2.4 rules \
-                       out",
-            });
+        let lsedrv = self.layout.lsedrv;
+        if self.csr1 & value & LSEON != 0 && value & lsedrv > self.csr1 & lsedrv {
+            return Err(self.refused(
+                "raising RCC_CSR1's LSEDRV while LSEON is set, which section 6.2.4 rules out",
+                "raising RCC_BDCR's LSEDRV while LSEON is set, which section 5.2.5 rules out",
+            ));
         }
         if value & LSEON != 0 && self.csr1 & LSEON == 0 && self.lse_ready(now) {
             // TODO: measure on hardware: whether the oscillator starts again
             // from the beginning when LSEON is set before LSERDY drops.
-            return Err(PeripheralFault::Unmodelled {
-                what: "setting RCC_CSR1's LSEON again before LSERDY drops",
-            });
+            return Err(self.refused(
+                "setting RCC_CSR1's LSEON again before LSERDY drops",
+                "setting RCC_BDCR's LSEON again before LSERDY drops",
+            ));
         }
         Ok(())
+    }
+
+    /// The refusal of something the model does not do, as the C0 or the G0
+    /// names its register.
+    fn refused(&self, c0: &'static str, g0: &'static str) -> PeripheralFault {
+        let what = match self.family {
+            Family::C0 => c0,
+            Family::G0 => g0,
+        };
+        PeripheralFault::Unmodelled { what }
     }
 
     /// LSERDY at `now`.
@@ -749,7 +931,7 @@ impl Peripheral for Rcc {
             cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
-        (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
+        (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY, 0, 0);
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
@@ -775,6 +957,8 @@ mod tests {
     use crate::clocks::TOO_FAST;
     use crate::stm32c031::device;
 
+    mod g0;
+
     /// RCC refusing something it does not model.
     fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what })
@@ -797,18 +981,25 @@ mod tests {
         cycle: u64,
     }
 
+    /// RCC of the STM32C031.
     fn bench() -> Bench {
+        bench_of(device())
+    }
+
+    /// RCC of `device`.
+    fn bench_of(device: &'static Description) -> Bench {
+        let hz = device.reset_hz;
         let mut sim = Sim::new();
         let rails = sim.add_rails("VCC", "GND");
-        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 12_000_000);
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         let mut chip = sim.build_component("U1", None).on(rails);
-        let cx = Context::new(&mut chip, &mut builder, &device().gates);
+        let cx = Context::new(&mut chip, &mut builder, &device.gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
-        let description = device().peripheral("RCC").unwrap();
-        let rcc = Rcc::new(description, 12_000_000, enables(device(), &cx));
+        let description = device.peripheral("RCC").unwrap();
+        let rcc = Rcc::new(description, device.family, hz, enables(device, &cx));
         let shared = cx.shared;
-        let clock = Clock::new(12_000_000);
+        let clock = Clock::new(hz);
         Bench { sim, rcc, clock, shared, gates, switched: None, cycle: 1 }
     }
 

@@ -96,6 +96,9 @@ pub struct Shared {
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
+    /// PWR_CR1's DBP on the G0: RCC_BDCR takes writes (RM0444 rev 6 section
+    /// 5.4.23). Clear after reset.
+    pub dbp: bool,
 }
 
 impl Shared {
@@ -111,6 +114,7 @@ impl Shared {
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
+            dbp: false,
         }
     }
 }
@@ -772,6 +776,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
+        (Family::G0, "rcc") => (rcc::add, rcc::G0_REGISTERS, &[]),
         // The timestamp, the reference clock and the outputs are refused.
         (Family::C0, "rtc") => (rtc::add, rtc::REGISTERS, &[]),
         // The I2S signals are I2S mode's, which the model refuses, and NSS is

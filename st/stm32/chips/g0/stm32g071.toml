@@ -1105,12 +1105,15 @@ size = 0x400
 gate = { register = "RCC.APBENR1", bit = 28 }
 checked = true
 
-# Table 61: RCC/CRS. The G071 has no CRS.
+# Table 61: RCC/CRS. The G071 has no CRS. Section 5.4.19: APBSMENR1's bits
+# of the peripherals the G071 lacks reset to 0. Table 1: those are TIM4,
+# LPUART2, USART5, USART6, FDCAN, USB, SPI3, CRS and I2C3.
 [peripheral.RCC]
 kind = "rcc"
 base = 0x4002_1000
 size = 0x400
 interrupts = { global = 4 }
+reset = { APBSMENR1 = 0xFF7E_4C33 }
 checked = true
 
 # Table 61: RTC/TAMP. Section 5.4.15: RTCAPBEN clocks the RTC's registers.
