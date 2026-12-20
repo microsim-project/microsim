@@ -1,5 +1,5 @@
-//! The 32-bit loads and stores: single, dual and multiple, and the table
-//! branches (DDI 0403E.e A5.3.5 to A5.3.10).
+//! The 32-bit loads and stores: single, dual, multiple and exclusive, and
+//! the table branches (DDI 0403E.e A5.3.5 to A5.3.10).
 //!
 //! Cycles follow 100166 0001-04 table 3-1 and section 3.3.3: a load takes
 //! 2, a load into the PC 2+P, a dual access 1+N and a multiple one 1+N,
@@ -164,13 +164,78 @@ impl Cpu {
         op1: u32,
         op2: u32,
     ) -> Exec {
-        let exclusive = "an exclusive load or store, which is not modelled yet";
         match (op1 >> 7 & 3, op1 >> 4 & 3) {
-            (0b00, 0b00 | 0b01) => Err(self.unsupported(exclusive)),
+            (0b00, 0b00 | 0b01) => self.exclusive(bus, op1, op2),
             (0b01, 0b01) if op2 >> 4 & 0xE == 0 => self.table_branch(bus, op1, op2),
-            (0b01, 0b00 | 0b01) if op2 >> 4 & 0xE == 0b0100 => Err(self.unsupported(exclusive)),
+            (0b01, 0b00 | 0b01) if op2 >> 4 & 0xE == 0b0100 => self.exclusive(bus, op1, op2),
             (0b01, 0b00 | 0b01) => Err(self.undefined()),
             _ => self.dual(bus, op1, op2),
+        }
+    }
+
+    /// LDREX, STREX and their byte and halfword forms (DDI 0403E.e A3.4.1,
+    /// A7.7.52 to A7.7.54 and A7.7.167 to A7.7.169). Each takes 2 cycles
+    /// (100166 0001-04 table 3-1).
+    fn exclusive(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
+        let load = op1 & 0x10 != 0;
+        let (n, t) = ((op1 & 0xF) as usize, (op2 >> 12) as usize);
+        // The word forms have an offset, the others a (1) field in its place.
+        let (size, offset, d, ones) = match op1 & 0x80 == 0 {
+            true => (Size::Word, (op2 & 0xFF) << 2, (op2 >> 8 & 0xF) as usize, 0xF00),
+            false if op2 & 0x10 != 0 => (Size::Half, 0, (op2 & 0xF) as usize, 0xF00),
+            false => (Size::Byte, 0, (op2 & 0xF) as usize, 0xF00),
+        };
+        let ones = match (load, size) {
+            (true, Size::Word) => ones,
+            (true, _) => ones | 0xF,
+            (false, Size::Word) => 0,
+            (false, _) => ones,
+        };
+        if op2 & ones != ones {
+            return Err(self.unpredictable("an exclusive load or store with a (1) bit clear"));
+        }
+        if t == SP || t == PC || n == PC {
+            return Err(self.unpredictable("an exclusive load or store with SP or PC"));
+        }
+        if !load && (d == SP || d == PC || d == n || d == t) {
+            return Err(self.unpredictable("STREX with its status in SP, PC, Rn or Rt"));
+        }
+        let addr = self.reg(n).wrapping_add(offset);
+        // Exclusives must be aligned, or raise an UNALIGNED UsageFault, which
+        // escalates (A3.2.1).
+        if !addr.is_multiple_of(size.bytes()) {
+            return Err(Trap::HardFault("an unaligned exclusive load or store"));
+        }
+        // "The Cortex-M4 processor does not support exclusive accesses to
+        // bit-band regions" (100166 0001-04 section 3.6).
+        if (0x2200_0000..0x2400_0000).contains(&addr) || (0x4200_0000..0x4400_0000).contains(&addr)
+        {
+            return Err(self.unpredictable("an exclusive load or store to a bit-band alias"));
+        }
+        if load {
+            self.exclusive = Some(size);
+            return self.leave(bus, Access::load(t, addr, size, None), 2);
+        }
+        // The monitor holds no address, so any STREX matches the last LDREX.
+        // A different size "can be UNPREDICTABLE" (A3.4.5).
+        //
+        // Whether other stores clear the monitor is IMPLEMENTATION DEFINED
+        // (A3.4.1), and the TRM does not say. The model leaves it as it is.
+        // TODO: measure on hardware.
+        match self.exclusive.take() {
+            Some(tagged) if tagged != size => {
+                Err(self.unpredictable("STREX of another size than the LDREX before it"))
+            }
+            Some(_) => {
+                let value = self.reg(t);
+                let then = Then::SetReg(d, 0);
+                let split = Split::default();
+                self.leave(bus, Access::Store { addr, size, value, user: false, then, split }, 2)
+            }
+            None => {
+                self.set_reg(d, 1);
+                Ok(2)
+            }
         }
     }
 

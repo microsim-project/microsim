@@ -135,9 +135,9 @@ impl Scs {
         if self.config.irq_count >= 32 { u32::MAX } else { (1 << self.config.irq_count) - 1 }
     }
 
-    /// Keep the priority bits the core implements; the rest read as zero
-    /// (DDI 0403E.e B1.5.4).
-    fn priority_bits(&self, value: u32) -> u8 {
+    /// Keep the bits of a priority, or of BASEPRI, that the NVIC
+    /// implements. The rest read as zero (DDI 0403E.e B1.5.4).
+    pub fn priority_bits(&self, value: u32) -> u8 {
         (value & (0xFF << (8 - self.config.priority_bits)) & 0xFF) as u8
     }
 

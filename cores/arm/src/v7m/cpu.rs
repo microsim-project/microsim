@@ -181,6 +181,14 @@ pub struct Cpu {
     /// outside one (DDI 0403E.e A7.3.3).
     itstate: u8,
     pub primask: bool,
+    /// BASEPRI, with its unimplemented low bits clear. Only 0 is modelled.
+    basepri: u8,
+    /// FAULTMASK. Only clear is modelled.
+    faultmask: bool,
+    /// The local exclusive monitor: the size of the last LDREX while it is
+    /// in its Exclusive Access state. It holds no address (100166 0001-04
+    /// section 3.6).
+    exclusive: Option<Size>,
     /// CONTROL.SPSEL: Thread mode uses the process stack.
     spsel: bool,
     /// CONTROL.nPRIV: Thread mode is unprivileged.
@@ -563,6 +571,9 @@ impl Cpu {
             thumb: true,
             itstate: 0,
             primask: false,
+            basepri: 0,
+            faultmask: false,
+            exclusive: None,
             spsel: false,
             npriv: false,
             sleep: None,
@@ -856,6 +867,8 @@ impl Cpu {
     /// Switch to Handler mode for exception `number`. Returns the address
     /// of its vector, to branch to with [`Cpu::vectored`].
     fn activate(&mut self, number: u32) -> u32 {
+        // Exception entry clears the local monitor (DDI 0403E.e B1.5.6).
+        self.exclusive = None;
         self.ipsr = number;
         self.spsel = false;
         self.itstate = 0;
@@ -885,6 +898,12 @@ impl Cpu {
         };
         let returning = self.ipsr;
         let last = self.scs.active_count() == 1;
+        // Exception return clears the local monitor, and FAULTMASK unless
+        // it returns from NMI (DDI 0403E.e B1.5.8).
+        self.exclusive = None;
+        if returning != exception::NMI {
+            self.faultmask = false;
+        }
         if to_handler == last {
             return Err(self.invalid_return(
                 "an exception return whose EXC_RETURN does not match the active exceptions",
@@ -1776,16 +1795,19 @@ impl Cpu {
                     1 + count,
                 )
             }
-            // CPSIE i and CPSID i. CPS with F changes FAULTMASK, which is not
-            // modelled yet.
-            0b0110 if op & 0xEF == 0x62 => {
-                if self.privileged() {
-                    self.primask = op & 0x10 != 0;
+            // CPS (DDI 0403E.e B5.2.1). Unprivileged, it does nothing.
+            0b0110 if op & 0xEC == 0x60 && op & 3 != 0 => {
+                if !self.privileged() {
+                    return Ok(1);
+                }
+                let disable = op & 0x10 != 0;
+                if op & 1 != 0 {
+                    self.set_faultmask(disable)?;
+                }
+                if op & 2 != 0 {
+                    self.primask = disable;
                 }
                 Ok(1)
-            }
-            0b0110 if op & 0xEC == 0x60 && op & 3 != 0 => {
-                Err(self.unsupported("CPS with F, as FAULTMASK is not modelled yet"))
             }
             // REV, REV16, REVSH.
             0b1010 if op >> 6 & 3 != 2 => {
@@ -1829,27 +1851,49 @@ impl Cpu {
                 Ok(1)
             }
             // Hints (table A5-7).
-            0b1111 => match op >> 4 & 0xF {
-                0 | 1 => Ok(1), // NOP, YIELD
-                2 => {
-                    // WFE: sleep unless an event is pending.
-                    if !std::mem::take(&mut self.event) {
-                        self.go_to_sleep(Sleep::Event)?;
-                    }
-                    Ok(1)
-                }
-                3 => {
-                    self.go_to_sleep(Sleep::Interrupt)?;
-                    Ok(1)
-                }
-                4 => {
-                    self.event = true;
-                    Ok(1)
-                }
-                _ => Err(self.unsupported("an unallocated hint")),
-            },
+            0b1111 => self.hint(op >> 4 & 0xF),
             _ => Err(self.undefined()),
         }
+    }
+
+    /// The hint numbered `number`, of the 16-bit hints (DDI 0403E.e table
+    /// A5-7) or the 32-bit ones (table A5-14). Each takes 1 cycle.
+    fn hint(&mut self, number: u32) -> Exec {
+        match number {
+            // NOP, YIELD, CSDB, which has no speculation to stop here, and
+            // DBG, a hint to a debugger, of which there is none.
+            0 | 1 | 0x14 | 0xF0..=0xFF => Ok(1),
+            2 => {
+                // WFE: sleep unless an event is pending.
+                if !std::mem::take(&mut self.event) {
+                    self.go_to_sleep(Sleep::Event)?;
+                }
+                Ok(1)
+            }
+            3 => {
+                self.go_to_sleep(Sleep::Interrupt)?;
+                Ok(1)
+            }
+            4 => {
+                self.event = true;
+                Ok(1)
+            }
+            _ => Err(self.unsupported("an unallocated hint")),
+        }
+    }
+
+    /// Set or clear FAULTMASK, as CPS and MSR do once they find the core
+    /// privileged. It cannot be set at priority -1 or -2, where it is left
+    /// as it is (DDI 0403E.e B5.2.1 and B5.2.3).
+    fn set_faultmask(&mut self, set: bool) -> Result<(), Trap> {
+        if !set {
+            self.faultmask = false;
+        } else if self.scs.execution_priority(self.primask) > -1 {
+            return Err(self.unsupported(
+                "setting FAULTMASK, which does not change the execution priority yet",
+            ));
+        }
+        Ok(())
     }
 
     /// The 32-bit instructions (DDI 0403E.e A5.3). Each class of table A5-9
@@ -1898,13 +1942,25 @@ impl Cpu {
             0b000 if op & 0b011_1000 != 0b011_1000 => self.wide_branch(op1, op2),
             0b000 => match op {
                 0b011_1000 | 0b011_1001 => self.msr(op1, op2),
-                0b011_1010 => Err(self.unsupported("a 32-bit hint, which is not modelled yet")),
+                0b011_1010 => self.hint32(op1, op2),
                 0b011_1011 => self.misc_control(op2),
                 0b011_1110 | 0b011_1111 => self.mrs(op2),
                 _ => Err(self.undefined()),
             },
             _ => Err(self.undefined()),
         }
+    }
+
+    /// The 32-bit hints (DDI 0403E.e A5.3.4 table A5-14). Their op1 field
+    /// makes CPS on other profiles, and is UNDEFINED here.
+    fn hint32(&mut self, op1: u32, op2: u32) -> Exec {
+        if op2 >> 8 & 7 != 0 {
+            return Err(self.undefined());
+        }
+        if op1 & 0xF != 0xF || op2 & 0x2000 != 0 {
+            return Err(self.unpredictable("a 32-bit hint with a (1) bit clear or a (0) bit set"));
+        }
+        self.hint(op2 & 0xFF)
     }
 
     /// Miscellaneous control instructions (DDI 0403E.e A5.3.4 table A5-15).
@@ -1917,7 +1973,11 @@ impl Cpu {
             // ISB: "the minimum number of cycles is equivalent to the number
             // required for a pipeline refill".
             0b0110 => Ok(1 + REFILL),
-            0b0010 => Err(self.unsupported("CLREX, which is not modelled yet")),
+            // CLREX.
+            0b0010 => {
+                self.exclusive = None;
+                Ok(1)
+            }
             _ => Err(self.undefined()),
         }
     }
@@ -1957,8 +2017,18 @@ impl Cpu {
                 self.primask = value & 1 != 0;
                 Ok(1)
             }
-            sysm::BASEPRI | sysm::BASEPRI_MAX | sysm::FAULTMASK => {
-                Err(self.unsupported("BASEPRI or FAULTMASK, which are not modelled yet"))
+            sysm::BASEPRI => self.set_basepri(value),
+            // BASEPRI_MAX only raises the priority it masks to.
+            sysm::BASEPRI_MAX => {
+                let new = self.scs.priority_bits(value);
+                if new != 0 && (new < self.basepri || self.basepri == 0) {
+                    self.set_basepri(value)?;
+                }
+                Ok(1)
+            }
+            sysm::FAULTMASK => {
+                self.set_faultmask(value & 1 != 0)?;
+                Ok(1)
             }
             sysm::CONTROL => {
                 if value & 4 != 0 {
@@ -1972,6 +2042,20 @@ impl Cpu {
             }
             _ => Err(self.unpredictable("MSR of an unknown register")),
         }
+    }
+
+    /// Write BASEPRI, as MSR does once it finds the core privileged. Its
+    /// low bits are those of a priority that the NVIC does not implement
+    /// (DDI 0403E.e B1.4.3).
+    fn set_basepri(&mut self, value: u32) -> Exec {
+        let basepri = self.scs.priority_bits(value);
+        if basepri != 0 {
+            return Err(self.unsupported(
+                "a non-zero BASEPRI, which does not change the execution priority yet",
+            ));
+        }
+        self.basepri = basepri;
+        Ok(1)
     }
 
     /// MRS (DDI 0403E.e A7.7.82, B5.2.2).
@@ -1994,12 +2078,14 @@ impl Cpu {
                 }
                 value
             }
-            // An unprivileged read of a stack pointer returns 0 (B5.2.2).
-            sysm::MSP if self.privileged() => self.msp,
-            sysm::PSP if self.privileged() => self.psp,
+            // An unprivileged read of a stack pointer or a mask returns 0
+            // (B5.2.2).
+            sysm::MSP..=sysm::FAULTMASK if !self.privileged() => 0,
+            sysm::MSP => self.msp,
+            sysm::PSP => self.psp,
             sysm::PRIMASK => u32::from(self.primask),
-            // BASEPRI and FAULTMASK are never set yet: MSR of them faults.
-            sysm::MSP | sysm::PSP | sysm::BASEPRI | sysm::BASEPRI_MAX | sysm::FAULTMASK => 0,
+            sysm::BASEPRI | sysm::BASEPRI_MAX => u32::from(self.basepri),
+            sysm::FAULTMASK => u32::from(self.faultmask),
             sysm::CONTROL => self.control(),
             _ => return Err(self.unpredictable("MRS of an unknown register")),
         };

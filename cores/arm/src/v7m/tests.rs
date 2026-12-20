@@ -344,39 +344,188 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 4] = [
-        (
-            thumb_asm!(cpu = "cortex-m4", "ldrex r0, [r1]"),
-            "an exclusive load or store, which is not modelled yet",
-        ),
+    let cases: [(&[u8], &str); 3] = [
         // LDRH.W pc, [r0].
         (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf8b0f000"), "an unallocated memory hint"),
+        (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf3af8005"), "an unallocated hint"),
         (
             thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
             "a coprocessor or floating-point instruction",
         ),
-        (thumb_asm!(cpu = "cortex-m4", "nop.w"), "a 32-bit hint, which is not modelled yet"),
     ];
     for (elf, what) in cases {
         assert_eq!(unsupported(&code(elf)), what);
     }
 }
 
-/// CLREX stops the run while exclusives are not modelled.
+/// The 32-bit hints take 1 cycle. SEV.W sets the event that WFE.W then
+/// takes instead of sleeping. CSDB and DBG do nothing here.
+///
+/// DDI 0403E.e table A5-14.
 #[test]
-fn clrex_stops_the_run() {
-    let clrex = code(thumb_asm!(cpu = "cortex-m4", "clrex"));
-    assert_eq!(unsupported(&clrex), "CLREX, which is not modelled yet");
+fn wide_hints_take_one_cycle() {
+    let code =
+        code(thumb_asm!(cpu = "cortex-m4", "nop.w\n yield.w\n sev.w\n wfe.w\n csdb\n dbg #3"));
+    let mut m = machine(&code);
+    for _ in 0..6 {
+        assert_eq!(m.step().unwrap(), 1);
+    }
+    assert!(!m.cpu.sleeping());
 }
 
-/// BASEPRI and FAULTMASK stop the run while they are not modelled, and so
-/// does CPS with F.
+/// STREX stores, and writes 0 to its status register, only after a
+/// Load-Exclusive, and leaves the monitor open: a second one writes 1 and
+/// stores nothing, and so does one after CLREX. Each takes 2 cycles, CLREX
+/// 1.
+///
+/// DDI 0403E.e A3.4.1, A7.7.35, A7.7.52 to A7.7.54 and A7.7.167 to
+/// A7.7.169. 100166 0001-04 table 3-1.
 #[test]
-fn basepri_and_faultmask_stop_the_run() {
-    let basepri = code(thumb_asm!(cpu = "cortex-m4", "msr basepri, r0"));
-    assert_eq!(unsupported(&basepri), "BASEPRI or FAULTMASK, which are not modelled yet");
+fn strex_stores_only_after_a_load_exclusive() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        ldrex r2, [r1]
+        strex r3, r4, [r1]
+        strex r5, r6, [r1]
+        ldrexb r7, [r1]
+        clrex
+        strexb r8, r6, [r1]
+        ldrexh r9, [r1]
+        strexh r10, r6, [r1]
+        "
+    ));
+    let setup = |m: &mut M4| {
+        m.cpu.r[1] = RAM_BASE;
+        m.cpu.r[4] = 0x1122_3344;
+        m.cpu.r[6] = 0x5566;
+        for r in [3, 5, 8, 10] {
+            m.cpu.r[r] = 7;
+        }
+    };
+    let m = run(&code, setup);
+    assert_eq!((m.cpu.r[2], m.cpu.r[7], m.cpu.r[9]), (0, 0x44, 0x3344));
+    assert_eq!([m.cpu.r[3], m.cpu.r[5], m.cpu.r[8], m.cpu.r[10]], [0, 1, 1, 0]);
+    assert_eq!(m.mem.peek(RAM_BASE, Size::Word), Some(0x1122_5566));
+    assert_eq!(cycles(&code, setup), [2, 2, 2, 2, 1, 2, 2, 2]);
+}
+
+/// The Cortex-M4's monitor holds no address: STREX to any address matches
+/// the last LDREX.
+///
+/// 100166 0001-04 section 3.6: "treats any access as matching the address
+/// of the previous LDREX".
+#[test]
+fn strex_to_another_address_matches_the_last_ldrex() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldrex r2, [r1]\n strex r3, r4, [r1, #8]"));
+    let m = run(&code, |m| {
+        m.cpu.r[1] = RAM_BASE;
+        m.cpu.r[4] = 9;
+    });
+    assert_eq!(m.cpu.r[3], 0);
+    assert_eq!(m.mem.peek(RAM_BASE + 8, Size::Word), Some(9));
+}
+
+/// STREX of another size than the Load-Exclusive before it is
+/// UNPREDICTABLE, and an unaligned exclusive access raises an UNALIGNED
+/// UsageFault, which escalates, whatever CCR.UNALIGN_TRP says.
+///
+/// DDI 0403E.e A3.4.5 and A3.2.1.
+#[test]
+fn mismatched_or_unaligned_exclusives_fault() {
+    let mismatched = code(thumb_asm!(cpu = "cortex-m4", "ldrexb r2, [r1]\n strex r3, r4, [r1]"));
+    let fault = fault(&mismatched, |m| m.cpu.r[1] = RAM_BASE);
+    let what = "STREX of another size than the LDREX before it";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE + 4, what });
+    let unaligned = code(thumb_asm!(cpu = "cortex-m4", "ldrexh r0, [r1]"));
+    let why = hard_fault(&unaligned, |m| m.cpu.r[1] = RAM_BASE + 1);
+    assert_eq!(why, "an unaligned exclusive load or store");
+}
+
+/// Exception entry clears the local monitor, so a STREX after an
+/// interrupting handler fails.
+///
+/// DDI 0403E.e B1.5.6, ExceptionTaken(), and B1.5.8.
+#[test]
+fn exception_entry_clears_the_monitor() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            ldrex r2, [r1]
+            svc #0
+            strex r3, r4, [r1]
+            b .
+            .thumb_func
+        svc:
+            bx lr
+        "
+    );
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    m.cpu.r[1] = RAM_BASE;
+    for _ in 0..4 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.cpu.r[3], 1);
+}
+
+/// BASEPRI keeps only the priority bits the NVIC implements, four on the
+/// STM32F303, and MRS reads it back. A non-zero BASEPRI stops the run while
+/// it does not change the execution priority, as does BASEPRI_MAX, which
+/// would write it.
+///
+/// DDI 0403E.e B1.4.3, B5.2.2 and B5.2.3. PM0214 rev 10 section 2.1.3.
+#[test]
+fn basepri_keeps_the_implemented_bits_and_stops_the_run_when_set() {
+    let msr = code(thumb_asm!(cpu = "cortex-m4", "msr basepri, r0\n mrs r1, basepri"));
+    let m = run(&msr, |m| {
+        m.cpu.r[0] = 0x0F;
+        m.cpu.r[1] = 7;
+    });
+    assert_eq!(m.cpu.r[1], 0);
+    let what = "a non-zero BASEPRI, which does not change the execution priority yet";
+    let unsupported = ComponentFault::Unsupported { pc: CODE, what };
+    assert_eq!(fault(&msr, |m| m.cpu.r[0] = 0x10), unsupported);
+    let basepri_max = code(thumb_asm!(cpu = "cortex-m4", "msr basepri_max, r0"));
+    assert_eq!(fault(&basepri_max, |m| m.cpu.r[0] = 0x20), unsupported);
+}
+
+/// CPSIE f and MSR clear FAULTMASK. Setting it stops the run while it does
+/// not change the execution priority.
+///
+/// DDI 0403E.e B5.2.1 and B5.2.3.
+#[test]
+fn faultmask_clears_and_stops_the_run_when_set() {
+    let clear =
+        code(thumb_asm!(cpu = "cortex-m4", "cpsie f\n msr faultmask, r0\n mrs r1, faultmask"));
+    let m = run(&clear, |m| m.cpu.r[1] = 7);
+    assert_eq!(m.cpu.r[1], 0);
+    let what = "setting FAULTMASK, which does not change the execution priority yet";
     let cpsid_f = code(thumb_asm!(cpu = "cortex-m4", "cpsid f"));
-    assert_eq!(unsupported(&cpsid_f), "CPS with F, as FAULTMASK is not modelled yet");
+    assert_eq!(unsupported(&cpsid_f), what);
+    let cpsid_if = code(thumb_asm!(cpu = "cortex-m4", "cpsid if"));
+    assert_eq!(unsupported(&cpsid_if), what);
+}
+
+/// Unprivileged, CPS does nothing and MRS reads the masks as zero.
+///
+/// DDI 0403E.e B5.2.1 and B5.2.2.
+#[test]
+fn unprivileged_code_cannot_see_or_change_the_masks() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "cpsid i\n movs r0, #1\n msr control, r0\n cpsid f\n cpsie i\n mrs r1, primask"
+    ));
+    let m = run(&code, |m| m.cpu.r[1] = 7);
+    assert_eq!(m.cpu.r[1], 0);
+    assert!(m.cpu.primask);
 }
 
 /// UDF, in either width, and BKPT without a debugger raise a HardFault: an

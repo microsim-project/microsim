@@ -671,6 +671,44 @@ fn random_load_store(rng: &mut Rng) -> Item {
     }
 }
 
+/// A random exclusive load or store through r6, CLREX, a 32-bit hint, or
+/// an instruction that reads or clears BASEPRI or FAULTMASK, of those in
+/// DDI 0403E.e tables A5-14, A5-15, A5-17 and B5-1.
+fn random_exclusive_or_hint(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    let clrex = [0xF3BF, 0x8F2F];
+    // LDREX, LDREXB or LDREXH into r0 to r5, and the STREX of the same
+    // size, with its status in another of them.
+    let size = rng.below(3);
+    let ldrex = |t: u16, imm: u16| match size {
+        0 => [0xE856, t << 12 | 0xF00 | imm],
+        _ => [0xE8D6, t << 12 | 0xF4F | (size - 1) << 4],
+    };
+    let strex = |d: u16, t: u16, imm: u16| match size {
+        0 => [0xE846, t << 12 | d << 8 | imm],
+        _ => [0xE8C6, t << 12 | 0xF40 | (size - 1) << 4 | d],
+    };
+    let other = |rng: &mut Rng| (d + 1 + rng.below(5)) % 6;
+    let (t, u) = (other(rng), other(rng));
+    let imm = rng.below(16);
+    match rng.below(6) {
+        // A pair that succeeds, or a STREX after CLREX that fails, or an
+        // LDREX that CLREX abandons: each leaves the monitor open.
+        0 => Item::Code([ldrex(t, imm), strex(d, u, imm)].concat()),
+        1 => Item::Code([clrex, strex(d, t, imm)].concat()),
+        2 => Item::Code([ldrex(d, imm), clrex].concat()),
+        // NOP.W and SEV.W.
+        3 => Item::Code(vec![0xF3AF, 0x8000 | [0, 4][rng.below(2) as usize]]),
+        // MRS of BASEPRI, BASEPRI_MAX and FAULTMASK.
+        4 => Item::Code(vec![0xF3EF, 0x8000 | d << 8 | (17 + rng.below(3))]),
+        // CPSIE f, and MSR of zero to BASEPRI and FAULTMASK.
+        _ => match rng.below(3) {
+            0 => Item::Code(vec![0xB661]),
+            n => Item::Code(vec![0x2000 | d << 8, 0xF380 | d, 0x8800 | (16 + 2 * n - 1)]),
+        },
+    }
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -683,8 +721,8 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 }
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
-/// CBZ and CBNZ, 32-bit data processing, loads and stores, and wide
-/// branches among the instructions.
+/// CBZ and CBNZ, 32-bit data processing, loads and stores, exclusives,
+/// hints, and wide branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
@@ -692,6 +730,7 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
         9..=12 => random_register(rng),
         13 => random_multiply(rng),
         14..=17 => random_load_store(rng),
+        18 => random_exclusive_or_hint(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,
