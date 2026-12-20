@@ -1339,4 +1339,10 @@ fn a_time_parameter_has_the_value_its_settings_choose() {
     assert_eq!(tempo.time_in(&params, &sim, u1), Ok(Time::from_us(500)));
     let error = chip.parameter("VPOR").unwrap().time_in(&params, &sim, u1);
     assert_eq!(error, Err("parameter VPOR is not a time".into()));
+    let hsi = chip.parameter("fHSI48").unwrap().frequency_in(&params, &sim, u1);
+    assert_eq!(hsi, Ok(Frequency::from_khz(48_080)));
+    assert_eq!(
+        tempo.frequency_in(&params, &sim, u1),
+        Err("parameter tRSTTEMPO is not a frequency".into())
+    );
 }

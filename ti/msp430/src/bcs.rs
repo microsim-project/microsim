@@ -193,7 +193,8 @@ impl Dco {
             if hz == self.reset {
                 return Ok(());
             }
-            return Err("fDCO(7,3) is the DCO's frequency after a PUC, see Config::dco".to_owned());
+            return Err("fDCO(7,3) is the DCO's frequency after a PUC, the parameter of that name"
+                .to_owned());
         }
         if dcoctl & dcoctl::MOD == 0 || dco == 7 {
             self.check(rsel, dco, hz)?;

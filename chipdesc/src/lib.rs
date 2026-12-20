@@ -106,6 +106,22 @@ impl Parameter {
         result.map_err(|why| format!("parameter {symbol}: {why}"))
     }
 
+    /// Its value for `component` in `sim`, if it is a frequency, as
+    /// `params` choose it. See [`Params::value`].
+    pub fn frequency_in(
+        &self,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Frequency, String> {
+        let Some(limits) = self.frequency() else {
+            return Err(format!("parameter {} is not a frequency", self.symbol));
+        };
+        params
+            .value(&self.symbol, &limits, sim, component)
+            .map_err(|error| format!("parameter {}: {error}", self.symbol))
+    }
+
     /// Its value for `component` in `sim`, if it is a time, as `params`
     /// choose it. See [`Params::value`].
     pub fn time_in(

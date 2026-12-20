@@ -66,7 +66,7 @@ fn a_chip_is_built_with_one_of_its_parts() {
         Err(BuildError::Config { why, .. }) => why,
         other => panic!("{:?}", other.err()),
     };
-    let without = why(Config::new(device()).dco(1_000_000));
+    let without = why(Config::new(device()));
     assert!(without.contains("Config::part, one of MSP430G2553IN20"), "{without}");
     assert_eq!(why(config().part("MSP430G2553")), "it has no part MSP430G2553");
 }

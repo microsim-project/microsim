@@ -370,3 +370,12 @@ checked = true
 type = "time"
 typical = "2000 us"
 checked = true
+
+# SLAS735J, "DCO Frequency": the DCO's frequency with RSELx = 7, DCOx = 3 and
+# MODx = 0, as BCSCTL1 and DCOCTL reset to them (SLAU144K table 5-1).
+[parameter."fDCO(7,3)"]
+type = "frequency"
+minimum = "0.80 MHz"
+maximum = "1.50 MHz"
+conditions = "RSELx = 7, DCOx = 3, MODx = 0, VCC = 3 V"
+checked = true

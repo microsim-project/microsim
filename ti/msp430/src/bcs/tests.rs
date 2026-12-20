@@ -250,7 +250,7 @@ fn a_dco_setting_given_a_frequency_runs_at_it() {
 #[test]
 fn a_dco_setting_whose_steps_leave_the_datasheets_range_faults() {
     let fault = fault_with(
-        config().dco(800_000),
+        config().param("fDCO(7,3)", "800 kHz").unwrap(),
         msp430_asm!(
             "mov #0x5a80, &0x0120
              mov.b #0x8f, &0x0057

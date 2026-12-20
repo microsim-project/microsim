@@ -12,8 +12,9 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 
-use super::{Config, DCO_RESET, Standalone};
+use super::{Config, Standalone};
 use microsim_chipdesc::{Limits, Peripheral};
+use microsim_core::units::Frequency;
 
 use crate::msp430g2553::device;
 use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};
@@ -27,9 +28,12 @@ pub(crate) const PART: &str = "MSP430G2553IN20";
 /// The DCO's frequency after reset that the tests build the chip with.
 const HZ: u64 = 1_000_000;
 
+/// The symbol of the DCO's frequency after reset.
+const FDCO: &str = "fDCO(7,3)";
+
 /// The G2553, running its first instruction at power-on.
 pub(crate) fn config() -> Config {
-    Config::new(device()).part(PART).dco(HZ).skip_start_up()
+    Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap().skip_start_up()
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
@@ -241,7 +245,7 @@ fn a_fetch_from_the_peripherals_or_an_unused_address_resets_the_chip() {
 /// td(BOR)", 2000 µs typically. SLAS735J "POR, BOR", note 2.
 #[test]
 fn the_chip_starts_td_bor_after_power_on() {
-    let config = Config::new(device()).part(PART).dco(HZ);
+    let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_us(1999)), Ok(Stop::Deadline));
@@ -262,7 +266,11 @@ fn td_bor_is_not_set_to_a_maximum() {
 /// td(BOR), the only value SLAS735J gives.
 #[test]
 fn td_bor_is_typical_whatever_the_part_chooses_for_all() {
-    let config = Config::new(device()).part(PART).dco(HZ).params(Param::Maximum);
+    let config = Config::new(device())
+        .part(PART)
+        .param(FDCO, Frequency::from_hz(HZ))
+        .unwrap()
+        .params(Param::Maximum);
     starts_after(config, Time::from_us(2000));
 }
 
@@ -270,7 +278,7 @@ fn td_bor_is_typical_whatever_the_part_chooses_for_all() {
 /// a value without a unit of time is refused.
 #[test]
 fn td_bor_can_be_given_a_value_of_its_own() {
-    let config = Config::new(device()).part(PART).dco(HZ);
+    let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
     starts_after(config.clone().param("td(BOR)", "1.5 ms").unwrap(), Time::from_us(1500));
     let error = config.param("td(BOR)", "1.5 V").unwrap_err();
     assert_eq!(error, "parameter td(BOR): \"V\" is not a unit of time: use ps, ns, us, ms or s");
@@ -296,15 +304,22 @@ fn td_bor_is_2000_us_typically() {
     assert_eq!(limits, Limits { minimum: None, typical, maximum: None });
 }
 
-#[test]
-fn a_chip_needs_a_checked_td_bor() {
+/// The chip built with its parameter `symbol` unchecked, and why it is not.
+fn unchecked(symbol: &str) -> String {
     let mut chip = device().clone();
-    chip.parameters[0].checked = false;
-    let config = Config::new(Box::leak(Box::new(chip))).part(PART).dco(HZ);
+    let parameter = chip.parameters.iter_mut().find(|parameter| parameter.symbol == symbol);
+    parameter.unwrap().checked = false;
+    let config = Config::new(Box::leak(Box::new(chip))).part(PART);
     let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
         panic!("built");
     };
-    assert_eq!(why, "its description needs a checked parameter td(BOR), a time");
+    why
+}
+
+#[test]
+fn a_chip_needs_a_checked_td_bor_and_fdco() {
+    assert_eq!(unchecked("td(BOR)"), "its description needs a checked parameter td(BOR), a time");
+    assert_eq!(unchecked(FDCO), "its description needs a checked parameter fDCO(7,3), a frequency");
 }
 
 /// "If the reset vector (located at address 0FFFEh) contains 0FFFFh (for
@@ -327,25 +342,47 @@ fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
 /// fDCO(7,3) is 0.80 to 1.50 MHz, with no typical value. SLAS735J "DCO
 /// Frequency".
 #[test]
-fn a_chip_is_built_with_its_dco_frequency_within_the_datasheet_s() {
-    let built = |config: Config| Standalone::new(config.skip_start_up());
-    let Err(BuildError::Config { why, .. }) = built(Config::new(device()).part(PART)) else {
-        panic!("built without its DCO's frequency");
-    };
-    assert!(why.contains("fDCO(7,3)"), "{why}");
-    assert_eq!((*DCO_RESET.start(), *DCO_RESET.end()), (800_000, 1_500_000));
-    for hz in [799_999, 1_500_001] {
-        assert!(built(Config::new(device()).part(PART).dco(hz)).is_err(), "{hz}");
+fn the_dco_after_reset_is_within_the_datasheet_s_range() {
+    let limits = device().parameter(FDCO).unwrap().frequency().unwrap();
+    let (minimum, maximum) = (Some(Frequency::from_khz(800)), Some(Frequency::from_khz(1_500)));
+    assert_eq!(limits, Limits { minimum, typical: None, maximum });
+    let config = || Config::new(device()).part(PART);
+    for text in ["799.999 kHz", "1.500001 MHz"] {
+        let error = config().param(FDCO, text).unwrap_err();
+        assert!(error.contains("outside the datasheet's limits, 800 kHz to 1.5 MHz"), "{error}");
     }
-    for hz in [800_000, 1_500_000] {
-        assert!(built(Config::new(device()).part(PART).dco(hz)).is_ok(), "{hz}");
+    for (text, cycles) in [("800 kHz", 800), ("1.5 MHz", 1500)] {
+        let mut mcu = Standalone::new(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
+        mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
+        assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.cycles(), cycles, "{text}");
     }
+}
+
+/// Unless set, the DCO runs anywhere in fDCO(7,3), as the simulation's seed
+/// chooses, and its typical value, which SLAS735J does not give, is the
+/// middle of the range.
+#[test]
+fn the_dco_after_reset_is_as_the_simulation_chooses() {
+    let mcu = Standalone::new(Config::new(device()).part(PART).skip_start_up()).unwrap();
+    let limits = device().parameter(FDCO).unwrap().frequency().unwrap();
+    let draw = microsim_core::param::draw(mcu.sim.seed(), "U1", FDCO);
+    let hz = limits.nearest(Param::Random, draw).unwrap().as_hz();
+    assert_eq!(mcu.time_of_cycle(hz), Time::from_ms(1000), "the core runs at {hz} Hz");
+    let typical = Config::new(device()).part(PART).params(Param::Typical).skip_start_up();
+    let mcu = Standalone::new(typical).unwrap();
+    assert_eq!(mcu.time_of_cycle(1_150), Time::from_ms(1));
+    let error = Config::new(device()).param(FDCO, Param::Typical).unwrap_err();
+    assert_eq!(
+        error,
+        "parameter fDCO(7,3): the datasheet gives no typical, only a minimum and a maximum"
+    );
 }
 
 /// MCLK runs from the DCO after reset. SLAU144K section 5.2.
 #[test]
 fn the_core_runs_at_the_dco_s_frequency() {
-    let mut mcu = Standalone::new(config().dco(1_500_000)).unwrap();
+    let mut mcu = Standalone::new(config().param(FDCO, "1.5 MHz").unwrap()).unwrap();
     assert_eq!(mcu.time_of_cycle(3), Time::from_us(2));
     mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));

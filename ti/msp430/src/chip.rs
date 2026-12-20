@@ -50,12 +50,13 @@
 //!
 //! The chip's clock is MCLK, see [`crate::bcs`]. It starts from the DCO at
 //! fDCO(7,3), which SLAS735J gives only as 0.80 to 1.50 MHz, with no typical
-//! value: a chip is built with its DCO's frequency, see [`Config::dco`], and
-//! with its crystal, if the board has one, see [`Config::crystal`]. The
+//! value. It is the parameter fDCO(7,3) of the chip's description, so it
+//! lies anywhere in that range unless set, see [`Config::param`]. A chip is
+//! built with its crystal, if the board has one, see [`Config::crystal`]. The
 //! chip stays in reset for td(BOR) after power-on, see [`crate::reset`].
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 
 use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_core::chip::{
@@ -64,9 +65,9 @@ use microsim_core::chip::{
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Electrical, NetId};
-use microsim_core::{ComponentFault, FindingKind};
+use microsim_core::sim::{Builder, Sim};
+use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_loader::{LoadError, Segment};
 
 use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
@@ -88,11 +89,6 @@ const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
-
-/// fDCO(7,3), the DCO's frequency after a PUC, in Hz: BCSCTL1 resets to
-/// 87h and DCOCTL to 60h, SLAU144K table 5-1, which are RSELx = 7, DCOx =
-/// 3 and MODx = 0. SLAS735J "DCO Frequency".
-pub const DCO_RESET: RangeInclusive<u64> = 800_000..=1_500_000;
 
 /// The vector of the NMI, the oscillator fault and the flash access
 /// violation, which GIE does not mask. SLAU144K table 2-1.
@@ -134,7 +130,6 @@ pub struct Config {
     part: Option<String>,
     params: Params,
     skip_start_up: bool,
-    dco: Option<u64>,
     /// DCO settings with a frequency of their own: RSELx, DCOCTL and the
     /// frequency.
     settings: Vec<(u8, u8, u64)>,
@@ -155,7 +150,6 @@ impl Config {
             part: None,
             params: Params::default(),
             skip_start_up: false,
-            dco: None,
             settings: Vec::new(),
             calibrated: Vec::new(),
             crystal: None,
@@ -168,13 +162,6 @@ impl Config {
     /// description has no such part.
     pub fn part(mut self, part: &str) -> Config {
         self.part = Some(part.to_owned());
-        self
-    }
-
-    /// The DCO's frequency after reset, in Hz, which is fDCO(7,3). Building
-    /// the chip fails if it is outside [`DCO_RESET`].
-    pub fn dco(mut self, hz: u64) -> Config {
-        self.dco = Some(hz);
         self
     }
 
@@ -639,6 +626,23 @@ impl Bus for ChipBus<'_> {
     }
 }
 
+/// fDCO(7,3), the DCO's frequency after a PUC, in Hz, as `params` choose it
+/// for `device`, the component `component` of `sim`: its description's
+/// checked parameter of that name. BCSCTL1 resets to 87h and DCOCTL to 60h,
+/// SLAU144K table 5-1, which are RSELx = 7, DCOx = 3 and MODx = 0.
+fn dco_reset(
+    device: &Description,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<u64, String> {
+    let parameter = device.parameter("fDCO(7,3)").filter(|parameter| parameter.checked);
+    let Some(parameter) = parameter.filter(|parameter| parameter.frequency().is_some()) else {
+        return Err("its description needs a checked parameter fDCO(7,3), a frequency".to_owned());
+    };
+    Ok(parameter.frequency_in(params, sim, component)?.as_hz())
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
@@ -646,29 +650,15 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `P1.3`.
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, params, skip_start_up, dco, settings, calibrated, crystal, vlo } =
+        let Config { device, part, params, skip_start_up, settings, calibrated, crystal, vlo } =
             config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let pins = pin_nets(device, package(device, part.as_deref()).map_err(refuse)?, sim);
         let delay = match skip_start_up {
             true => None,
-            false => {
-                let component = sim.component();
-                Some(reset::delay(device, &params, sim, component).map_err(refuse)?)
-            }
+            false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
         };
-        let Some(hz) = dco else {
-            return Err(refuse(
-                "the datasheet gives fDCO(7,3), the DCO's frequency after reset, no typical \
-                 value, only 0.80 to 1.50 MHz: give it with Config::dco"
-                    .to_owned(),
-            ));
-        };
-        if !DCO_RESET.contains(&hz) {
-            return Err(refuse(format!(
-                "its DCO runs at {hz} Hz after reset, outside fDCO(7,3), 0.80 to 1.50 MHz"
-            )));
-        }
+        let hz = dco_reset(device, &params, sim, sim.component()).map_err(refuse)?;
         let mut dco = Dco::new(hz).map_err(refuse)?;
         for &(rsel, dcoctl, hz) in &settings {
             dco.give(rsel, dcoctl, hz).map_err(refuse)?;
