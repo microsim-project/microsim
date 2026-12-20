@@ -27,7 +27,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::system::System;
-use crate::{exint, spi, timer0, timer10, timer16, usart, usb, xmem};
+use crate::{exint, spi, timer8, timer10, timer16, usart, usb, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -159,9 +159,14 @@ pub(crate) struct Planned {
 
 #[derive(Debug)]
 pub(crate) enum Model {
-    Timer0 {
+    Timer8 {
         layout: Layout,
-        vectors: timer0::Vectors,
+        vectors: timer8::Vectors,
+        /// The external clock input, Tn, where the timer has one.
+        t: Option<Pin>,
+        /// The pins of the compare units' outputs, OCnA and OCnB, where
+        /// they have one.
+        outputs: [Option<Pin>; 2],
     },
     Timer16 {
         layout: Layout,
@@ -325,7 +330,7 @@ const MODELS: [(&str, Plan); 15] = [
     ("xmem", plan_xmem),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
-    ("tc8", plan_timer0),
+    ("tc8", plan_timer8),
     ("tc16", plan_timer16),
     ("tc10", plan_timer10),
     ("usart", plan_usart),
@@ -469,13 +474,17 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resu
     Ok(())
 }
 
-fn plan_timer0(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+/// An 8-bit timer.
+fn plan_timer8(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &timer0::REGISTERS)?;
+    let (layout, addresses) = planner.layout(peripheral, name, &timer8::REGISTERS)?;
     let [compa, compb, ovf] =
-        timer0::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
-    let vectors = timer0::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
-    planner.add(name, addresses, Model::Timer0 { layout, vectors });
+        timer8::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
+    let vectors = timer8::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
+    let t = planner.optional_pin(peripheral, "T")?;
+    let outputs =
+        [planner.optional_pin(peripheral, "OCA")?, planner.optional_pin(peripheral, "OCB")?];
+    planner.add(name, addresses, Model::Timer8 { layout, vectors, t, outputs });
     Ok(())
 }
 

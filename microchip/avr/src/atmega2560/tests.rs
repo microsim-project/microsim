@@ -105,8 +105,12 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
                 assert_eq!((vectors.rx, vectors.udre, vectors.tx), (first, first + 1, first + 2));
                 assert_eq!((*txd, *rxd), (tx, rx), "{}", planned.name);
             }
-            Model::Timer0 { vectors, .. } => {
+            // Tables 13-6, 13-12 and 13-21: OC0A on PB7, T0 on PD7 and OC0B
+            // on PG5.
+            Model::Timer8 { vectors, t, outputs, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
+                assert_eq!(*t, Some(pin('D', 7)));
+                assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('G', 5))]);
             }
             // Tables 13-6, 13-12, 13-15, 13-24 and 13-33: ICPn, Tn and OCnA
             // to OCnC of each timer, which has three compare units, section

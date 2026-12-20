@@ -86,7 +86,7 @@ impl Bench {
     /// at each cycle it wakes for.
     fn run_to(&mut self, cycle: u64) {
         loop {
-            let synced = self.timer.synced;
+            let synced = self.timer.base.synced;
             let wake = self.at(synced, |timer, cx| timer.next_wake(synced, cx));
             match wake {
                 Some(wake) if wake <= cycle => {
@@ -868,7 +868,7 @@ fn a_pwm_counter_wrapping_past_top_is_undefined() {
     bench.icr_top(14, 9);
     bench.write16(TCNT1L, 0xFFFE, 0).unwrap();
     bench.mode(14, 0, 1, 0);
-    let what = "a 16-bit timer's PWM counter wrapping from MAX past TOP";
+    let what = "a timer's PWM counter wrapping from MAX past TOP";
     let caught = bench.at(5, |timer, cx| timer.catch_up(5, cx));
     assert_eq!(caught, Err(PeripheralFault::Undefined { what }));
 }
@@ -885,7 +885,7 @@ fn a_dual_slope_counter_with_top_at_bottom_is_undefined() {
     bench.mode(3, 0, 0, 0);
     bench.write16(OCR1AL, 0x11, 0).unwrap();
     bench.mode(11, 0, 1, 0);
-    let what = "a 16-bit timer counting up and down with TOP at 0";
+    let what = "a timer counting up and down with TOP at 0";
     let caught = bench.at(1, |timer, cx| timer.catch_up(1, cx));
     assert_eq!(caught, Err(PeripheralFault::Undefined { what }));
 }
@@ -1257,7 +1257,7 @@ fn switching_from_t1_with_a_count_on_its_way_faults() {
     bench.start(7, 0, 0);
     bench.t1(Drive::High, bench.clock.time_of_edge(100));
     bench.run_to(101);
-    let what = "switching a 16-bit timer from Tn while a count from it is on its way";
+    let what = "switching a timer from Tn while a count from it is on its way";
     assert_eq!(bench.write(TCCR1B, 1, 101), Err(PeripheralFault::Undefined { what }));
 }
 

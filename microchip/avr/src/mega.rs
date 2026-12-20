@@ -29,7 +29,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, timer0, timer10, timer16, usart, usb, xmem};
+use super::{jtag, reset, spi, timer8, timer10, timer16, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
@@ -990,6 +990,7 @@ fn timer_outputs<'a>(
     let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
     for planned in &device.models {
         let outputs = match &planned.model {
+            Model::Timer8 { outputs, .. } => &outputs[..],
             Model::Timer16 { outputs, .. } => &outputs[..],
             Model::Timer10 { outputs, .. } => &outputs[..],
             _ => continue,
@@ -1168,8 +1169,10 @@ fn add_model(
 ) -> PeripheralId {
     let name = &planned.name[..];
     match &planned.model {
-        Model::Timer0 { layout, vectors } => {
-            peripherals.push(name, timer0::placed(layout.clone(), *vectors))
+        Model::Timer8 { layout, vectors, t, .. } => {
+            let tn = t.as_ref().map(|pin| wiring.input(pin));
+            let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
+            peripherals.push(name, timer8::placed(layout.clone(), *vectors, tn, outputs))
         }
         Model::Timer16 { layout, vectors, channels, icp, t, .. } => {
             let icp = wiring.input(icp);

@@ -443,7 +443,7 @@ impl Exint {
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
-    /// `cycle`, as a bit mask of vector numbers. As for Timer0, a flag
+    /// `cycle`, as a bit mask of vector numbers. As for the timers, a flag
     /// raised at one clock edge requests its interrupt from the next edge
     /// on, and so does a low level.
     pub fn interrupts(&self, cycle: u64) -> u64 {

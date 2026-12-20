@@ -40,8 +40,12 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     assert_eq!((device.ram_start, device.ram_end), (RAM_START, RAM_END));
     for planned in &device.models {
         match &planned.model {
-            Model::Timer0 { layout, vectors } => {
-                assert_eq!((layout, vectors), (&Layout::default(), &timer0::Vectors::default()));
+            // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
+            Model::Timer8 { layout, vectors, t, outputs } => {
+                let expected = timer8::Vectors::as_on_the_atmega328p();
+                assert_eq!((layout, vectors), (&Layout::default(), &expected));
+                let pd = |bit| Some(Pin { port: 'D', bit });
+                assert_eq!((*t, *outputs), (pd(4), [pd(6), pd(5)]));
             }
             // DS40002061B table 12-6 has the vectors, table 14-3 ICP1 on
             // PB0, OC1A on PB1 and OC1B on PB2, and table 14-9 T1 on PD5.
@@ -241,12 +245,12 @@ fn a_model_works_where_the_device_has_its_registers() {
     );
     let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFA, "OCR0A matched, OCR0B did not");
+    assert_eq!(mcu.cpu.r[20] & 0b110, timer8::OCFA, "OCR0A matched, OCR0B did not");
 
     // The same program on the ATmega328P sets the top to 200 instead.
     let mut mcu = load_elf_for(crystal_for(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFB);
+    assert_eq!(mcu.cpu.r[20] & 0b110, timer8::OCFB);
 }
 
 #[test]
@@ -383,8 +387,8 @@ fn two_models_cannot_claim_one_register() {
     let chip = chip(ATMEGA328P);
     let mut planner = Planner::new(&chip, PART).unwrap();
     let tc0 = peripheral(&chip, "TC0");
-    planner.layout(tc0, "TC0", &timer0::REGISTERS).unwrap();
-    let Err(Error::Unsupported(why)) = planner.layout(tc0, "another", &timer0::REGISTERS) else {
+    planner.layout(tc0, "TC0", &timer8::REGISTERS).unwrap();
+    let Err(Error::Unsupported(why)) = planner.layout(tc0, "another", &timer8::REGISTERS) else {
         panic!("claimed twice");
     };
     assert_eq!(why, "both TC0 and another claim TIFR0 at 0x35");

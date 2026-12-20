@@ -26,7 +26,7 @@
 //! of the stop bit. A stop bit that votes low sets FE0. A byte that arrives
 //! while two are already waiting is dropped and sets DOR0.
 //!
-//! As for Timer0, a flag raised at one clock edge requests its interrupt
+//! As for the timers, a flag raised at one clock edge requests its interrupt
 //! from the next edge on.
 // TODO: measure on hardware: the phase of the bit clock relative to a UDR0
 // write, and whether TXC0 is raised at the end of the stop bit.

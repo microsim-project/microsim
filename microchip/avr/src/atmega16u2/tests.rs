@@ -96,8 +96,11 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 assert_eq!((vectors.rx, vectors.udre, vectors.tx), (23, 24, 25));
                 assert_eq!((*txd, *rxd), (pin('D', 3), pin('D', 2)));
             }
-            Model::Timer0 { vectors, .. } => {
+            // Tables 12-3 and 12-9: OC0A on PB7, OC0B on PD0 and T0 on PD7.
+            Model::Timer8 { vectors, t, outputs, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (19, 20, 21));
+                assert_eq!(*t, Some(pin('D', 7)));
+                assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('D', 0))]);
             }
             // Section 16.1: three compare units. ICP1 is on PC7, and OC1A,
             // OC1B and OC1C on PC6, PC5 and PB7.

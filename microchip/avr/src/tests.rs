@@ -14,7 +14,7 @@ use super::testing::{
     build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
     load_elf, load_elf_for, mcu_with, read_pd2, run_to_halt, step_to,
 };
-use super::timer0::Timer0;
+use super::timer8::Timer8;
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
@@ -1157,7 +1157,7 @@ fn run_stops_at_the_cycle_limit() {
 // ---- interrupts, Timer0 and sleep ----
 //
 // The expected cycle numbers below are worked out by hand from the timing
-// rules stated in timer0.rs. They check that the machine applies those rules
+// rules stated in timer.rs. They check that the machine applies those rules
 // consistently, not that the rules match silicon.
 
 // The programs with interrupts leave the vectors they do not use erased,
@@ -1204,9 +1204,9 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     let cycles = mcu.cycles();
     let peripherals = &mcu.chip.io.peripherals;
     let timer0 = peripherals.find("TC0").unwrap();
-    let timer0 = peripherals.typed::<Async<Timer0>>(timer0);
-    let tifr0 = timer0.regs(|timer| timer.clone().read(0x35, cycles));
-    assert_eq!(tifr0 & 1, 0, "taking the vector clears the flag");
+    let timer0 = peripherals.typed::<Async<Timer8>>(timer0);
+    let requests = timer0.regs(|timer| timer.interrupts(cycles + 1));
+    assert_eq!(requests, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
@@ -1400,14 +1400,15 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
 }
 
 #[test]
-fn unmodelled_timer_modes_stop_the_run() {
+fn reserved_timer_modes_stop_the_run() {
     let mut mcu = load_elf(avr_asm!(
         "
-            ldi r16, (1 << WGM01) | (1 << WGM00)
-            out TCCR0A, r16         ; fast PWM
+            ldi r16, 1 << WGM02
+            out TCCR0B, r16         ; mode 4, reserved
         "
     ));
-    let fault = PeripheralFault::Unmodelled { what: "Timer0 PWM modes" };
+    let what = "a reserved waveform generation mode of an 8-bit timer (WGMn2:0)";
+    let fault = PeripheralFault::Undefined { what };
     assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("TC0", fault))));
     assert_eq!(mcu.cpu.pc, 1);
 }
