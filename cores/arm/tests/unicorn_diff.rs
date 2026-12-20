@@ -11,8 +11,8 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use microsim_arm::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
-use microsim_arm::{Cpu, Size};
+use microsim_arm::bare::{BareCore, FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
+use microsim_arm::{Cpu, Size, v7m};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -42,34 +42,77 @@ struct State {
     control: u32,
 }
 
-impl State {
-    fn of(cpu: &Cpu) -> State {
+/// A core that Unicorn can be compared against.
+trait Traced: BareCore {
+    /// The tracer's option for Unicorn's model of the core.
+    const UNICORN: &[&str];
+
+    fn machine() -> Machine<Self>
+    where
+        Self: Sized;
+
+    fn state(&self) -> State;
+}
+
+impl Traced for Cpu {
+    const UNICORN: &[&str] = &[];
+
+    fn machine() -> Machine<Cpu> {
+        Machine::new()
+    }
+
+    fn state(&self) -> State {
         let mut r = [0; 16];
-        r[..13].copy_from_slice(&cpu.r);
-        r[13] = cpu.sp();
-        r[14] = cpu.lr;
-        r[15] = cpu.pc;
+        r[..13].copy_from_slice(&self.r);
+        r[13] = self.sp();
+        r[14] = self.lr;
+        r[15] = self.pc;
         State {
             r,
-            flags: cpu.apsr,
-            msp: cpu.msp(),
-            psp: cpu.psp(),
-            primask: u32::from(cpu.primask),
-            control: cpu.control(),
+            flags: self.apsr,
+            msp: self.msp(),
+            psp: self.psp(),
+            primask: u32::from(self.primask),
+            control: self.control(),
         }
     }
 }
 
-/// Run a flash image in Unicorn and on the bare machine side by side.
-/// Returns the number of instructions compared.
-fn compare(name: &str, image: &[u8]) -> u64 {
+impl Traced for v7m::Cpu {
+    const UNICORN: &[&str] = &["--cortex-m4"];
+
+    fn machine() -> Machine<v7m::Cpu> {
+        Machine::cortex_m4()
+    }
+
+    fn state(&self) -> State {
+        let mut r = [0; 16];
+        r[..13].copy_from_slice(&self.r);
+        r[13] = self.sp();
+        r[14] = self.lr;
+        r[15] = self.pc;
+        State {
+            r,
+            flags: self.apsr,
+            msp: self.msp(),
+            psp: self.psp(),
+            primask: u32::from(self.primask),
+            control: self.control(),
+        }
+    }
+}
+
+/// Run a flash image in Unicorn and on the bare machine side by side, on
+/// core `C`. Returns the number of instructions compared.
+fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.bin"));
     std::fs::write(&path, image).unwrap();
-    let mut machine = Machine::new();
+    let mut machine = C::machine();
     machine.load(&[Segment { addr: FLASH_BASE, data: image.to_vec() }]).unwrap();
     machine.reset().unwrap();
 
     let mut child = Command::new(tracer())
+        .args(C::UNICORN)
         .arg(&path)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -100,7 +143,7 @@ fn compare(name: &str, image: &[u8]) -> u64 {
         let xpsr = word();
         let want = State {
             r,
-            flags: xpsr & 0xF000_0000,
+            flags: xpsr & 0xF800_0000,
             msp: word(),
             psp: word(),
             primask: word(),
@@ -112,15 +155,15 @@ fn compare(name: &str, image: &[u8]) -> u64 {
             "{name}: step {steps}: Unicorn left Thread mode or Thumb state"
         );
 
-        let pc = machine.cpu.pc;
+        let pc = machine.cpu.pc();
         let opcode = machine.mem.peek(pc, Size::Half).unwrap();
-        let before = State::of(&machine.cpu);
+        let before = machine.cpu.state();
         if let Err(fault) = machine.step() {
             panic!(
                 "{name}: step {steps}: microsim faulted where Unicorn continued: {fault}\nbefore: {before:08x?}"
             );
         }
-        let got = State::of(&machine.cpu);
+        let got = machine.cpu.state();
         assert!(
             got == want,
             "{name}: step {steps}: opcode {opcode:#06x} at {pc:#010x} disagrees\n\
@@ -159,25 +202,25 @@ fn flash_image(name: &str) -> Vec<u8> {
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 fn every_instruction_form_runs_as_on_unicorn() {
-    assert!(compare("instr", &flash_image("instr.elf")) > 300);
+    assert!(compare::<Cpu>("instr", &flash_image("instr.elf")) > 300);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 fn the_unoptimised_arithmetic_program_runs_as_on_unicorn() {
-    assert!(compare("arith-O0", &flash_image("arith-O0.elf")) > 1_000_000);
+    assert!(compare::<Cpu>("arith-O0", &flash_image("arith-O0.elf")) > 1_000_000);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 fn the_arithmetic_program_optimised_for_size_runs_as_on_unicorn() {
-    assert!(compare("arith-Os", &flash_image("arith-Os.elf")) > 500_000);
+    assert!(compare::<Cpu>("arith-Os", &flash_image("arith-Os.elf")) > 500_000);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 fn the_arithmetic_program_optimised_for_speed_runs_as_on_unicorn() {
-    assert!(compare("arith-O2", &flash_image("arith-O2.elf")) > 1_000_000);
+    assert!(compare::<Cpu>("arith-O2", &flash_image("arith-O2.elf")) > 1_000_000);
 }
 
 // ---- random instruction streams ----
@@ -413,7 +456,37 @@ fn random_instruction_streams_run_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {
         let image = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
-        let steps = compare(&format!("random-{seed}"), &image);
+        let steps = compare::<Cpu>(&format!("random-{seed}"), &image);
+        assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
+        total += steps;
+    }
+    println!("compared {total} random instructions");
+}
+
+// ---- the ARMv7-M core, on the ARMv6-M programs ----
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn every_armv6m_instruction_form_runs_on_armv7m_as_on_unicorn() {
+    assert!(compare::<v7m::Cpu>("instr-m4", &flash_image("instr.elf")) > 300);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn the_armv6m_arithmetic_programs_run_on_armv7m_as_on_unicorn() {
+    assert!(compare::<v7m::Cpu>("arith-O0-m4", &flash_image("arith-O0.elf")) > 1_000_000);
+    assert!(compare::<v7m::Cpu>("arith-Os-m4", &flash_image("arith-Os.elf")) > 500_000);
+    assert!(compare::<v7m::Cpu>("arith-O2-m4", &flash_image("arith-O2.elf")) > 1_000_000);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
+fn random_armv6m_instruction_streams_run_on_armv7m_as_on_unicorn() {
+    let mut total = 0;
+    for seed in 1..=40u64 {
+        let image = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
+        let steps = compare::<v7m::Cpu>(&format!("random-m4-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
         total += steps;
     }

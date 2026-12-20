@@ -1,7 +1,8 @@
-// Single-step a flash image on Unicorn's Cortex-M0 and write the CPU state
-// after every instruction to stdout, for comparison against Microsim.
+// Single-step a flash image on Unicorn's Cortex-M0, or its Cortex-M4, and
+// write the CPU state after every instruction to stdout, for comparison
+// against Microsim.
 //
-// Usage: unicorn-trace <flash.bin> [max-instructions]
+// Usage: unicorn-trace [--cortex-m4] <flash.bin> [max-instructions]
 //
 // The image is placed at 0x08000000 and also seen at address 0, like flash
 // on an STM32C031; 12 KiB of RAM sit at 0x20000000. The stack pointer and
@@ -46,8 +47,14 @@ static void check(uc_err err, const char *what) {
 }
 
 int main(int argc, char **argv) {
+    const char *program = argv[0];
+    int m4 = argc > 1 && strcmp(argv[1], "--cortex-m4") == 0;
+    if (m4) {
+        argc--;
+        argv++;
+    }
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <flash.bin> [max-instructions]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--cortex-m4] <flash.bin> [max-instructions]\n", program);
         return 2;
     }
     uint64_t max_steps = argc > 2 ? strtoull(argv[2], NULL, 0) : UINT64_MAX;
@@ -68,7 +75,7 @@ int main(int argc, char **argv) {
 
     uc_engine *uc;
     check(uc_open(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS, &uc), "uc_open");
-    check(uc_ctl_set_cpu_model(uc, UC_CPU_ARM_CORTEX_M0), "set CPU model");
+    check(uc_ctl_set_cpu_model(uc, m4 ? UC_CPU_ARM_CORTEX_M4 : UC_CPU_ARM_CORTEX_M0), "set CPU model");
     check(uc_mem_map(uc, 0, FLASH_SIZE, UC_PROT_READ | UC_PROT_EXEC), "map flash alias");
     check(uc_mem_map(uc, FLASH_BASE, FLASH_SIZE, UC_PROT_READ | UC_PROT_EXEC), "map flash");
     check(uc_mem_map(uc, RAM_BASE, RAM_SIZE, UC_PROT_READ | UC_PROT_WRITE), "map RAM");
@@ -102,7 +109,7 @@ int main(int argc, char **argv) {
 
         // ARMv6-M has no Q flag, but Unicorn's Cortex-M0 lets MSR set it.
         uint32_t psr = reg(uc, UC_ARM_REG_XPSR);
-        if (psr & (1u << 27)) {
+        if (!m4 && psr & (1u << 27)) {
             psr &= ~(1u << 27);
             uc_reg_write(uc, UC_ARM_REG_XPSR, &psr);
         }

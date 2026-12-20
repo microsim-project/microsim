@@ -1,0 +1,636 @@
+//! Unit tests of the ARMv7-M core: cycle counts, the System Control Space,
+//! and the instructions and features that must stop the run while they
+//! are not modelled.
+//!
+//! Cycle counts cite the Cortex-M4 Technical Reference Manual, 100166
+//! 0001-04, and the rest the ARMv7-M Architecture Reference Manual,
+//! DDI 0403E.e.
+
+use microsim_asm::thumb_asm;
+use microsim_core::ComponentFault;
+use microsim_loader::{EM_ARM, Segment, parse_elf};
+
+use super::Cpu;
+use super::scs::exception::*;
+use crate::Size;
+use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE};
+
+const STACK_TOP: u32 = RAM_BASE + RAM_SIZE;
+const CODE: u32 = FLASH_BASE + 8;
+
+const ICTR: u32 = 0xE000_E004;
+const ACTLR: u32 = 0xE000_E008;
+const CPUID: u32 = 0xE000_ED00;
+const VTOR: u32 = 0xE000_ED08;
+const AIRCR: u32 = 0xE000_ED0C;
+const CCR: u32 = 0xE000_ED14;
+const SHPR3: u32 = 0xE000_ED20;
+const SHCSR: u32 = 0xE000_ED24;
+
+type M4 = Machine<Cpu>;
+
+/// The halfwords of a program from `thumb_asm!`. It is linked at the start
+/// of flash and runs at [`CODE`], so it must not use its own absolute
+/// addresses.
+fn code(elf: &[u8]) -> Vec<u16> {
+    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let [segment] = &segments[..] else { panic!("one segment of code") };
+    assert_eq!(segment.addr, FLASH_BASE);
+    segment.data.chunks(2).map(|h| u16::from_le_bytes([h[0], h[1]])).collect()
+}
+
+/// A machine with `code` right after the vector table, reset and ready.
+fn machine(code: &[u16]) -> M4 {
+    let mut image = Vec::new();
+    image.extend(STACK_TOP.to_le_bytes());
+    image.extend((CODE | 1).to_le_bytes());
+    image.extend(code.iter().flat_map(|h| h.to_le_bytes()));
+    // Halt after the code.
+    image.extend(0xE7FEu16.to_le_bytes());
+    let mut machine = Machine::cortex_m4();
+    machine.load(&[Segment { addr: FLASH_BASE, data: image }]).unwrap();
+    machine.reset().unwrap();
+    machine
+}
+
+/// The end of `code`, where the machine halts.
+fn end(code: &[u16]) -> u32 {
+    CODE + 2 * code.len() as u32
+}
+
+/// The cycles each instruction of `code` takes, run in order.
+fn cycles(code: &[u16], setup: impl FnOnce(&mut M4)) -> Vec<u32> {
+    let mut machine = machine(code);
+    setup(&mut machine);
+    let mut result = Vec::new();
+    while machine.cpu.pc != end(code) {
+        let before = machine.cycles();
+        machine.step().unwrap();
+        result.push((machine.cycles() - before) as u32);
+    }
+    result
+}
+
+/// Run `code` after `setup` to its end.
+fn run(code: &[u16], setup: impl FnOnce(&mut M4)) -> M4 {
+    let mut machine = machine(code);
+    setup(&mut machine);
+    while machine.cpu.pc != end(code) {
+        machine.step().unwrap();
+    }
+    machine
+}
+
+fn fault(code: &[u16], setup: impl FnOnce(&mut M4)) -> ComponentFault {
+    let mut machine = machine(code);
+    setup(&mut machine);
+    loop {
+        if let Err(fault) = machine.step() {
+            return fault;
+        }
+        assert_ne!(machine.cpu.pc, end(code), "the code ran without a fault");
+    }
+}
+
+/// What an unmodelled instruction's fault says it is.
+fn unsupported(code: &[u16]) -> &'static str {
+    match fault(code, |_| {}) {
+        ComponentFault::Unsupported { pc, what } => {
+            assert_eq!(pc, CODE);
+            what
+        }
+        other => panic!("{other:?} is not an unsupported instruction"),
+    }
+}
+
+/// Why the HardFault was raised that stopped the run.
+fn hard_fault(code: &[u16], setup: impl FnOnce(&mut M4)) -> &'static str {
+    match fault(code, setup) {
+        ComponentFault::HardFault { why, .. } => why,
+        other => panic!("{other:?} is not a HardFault"),
+    }
+}
+
+/// Load the word at `addr` into r0.
+fn read(addr: u32) -> u32 {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]"));
+    run(&code, |m| m.cpu.r[1] = addr).cpu.r[0]
+}
+
+/// What storing `value` at `addr` does.
+fn write(addr: u32, value: u32) -> Result<M4, ComponentFault> {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]"));
+    let mut machine = machine(&code);
+    machine.cpu.r[0] = value;
+    machine.cpu.r[1] = addr;
+    machine.step().map(|_| machine)
+}
+
+/// Reset takes the main stack pointer from word 0 of the vector table and the
+/// entry point from word 1.
+///
+/// DDI 0403E.e B1.5.5, TakeReset().
+#[test]
+fn reset_takes_the_stack_pointer_and_entry_from_the_vector_table() {
+    let machine = machine(&[]);
+    assert_eq!(machine.cpu.sp(), STACK_TOP);
+    assert_eq!(machine.cpu.msp(), STACK_TOP);
+    assert_eq!(machine.cpu.pc, CODE);
+}
+
+/// The 16-bit instructions of ARMv6-M work as they do there.
+#[test]
+fn the_armv6m_instructions_run() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        movs r0, #200
+        lsls r0, r0, #4
+        subs r1, r0, #1
+        muls r1, r0, r1
+        push {r0, r1}
+        pop {r2, r3}
+        rev r4, r2
+        sxtb r5, r0
+        "
+    ));
+    let m = run(&code, |_| {});
+    assert_eq!(m.cpu.r[..6], [3200, 3200 * 3199, 3200, 3200 * 3199, 0x800C_0000, 0xFFFF_FF80]);
+    assert_eq!(m.cpu.sp(), STACK_TOP);
+}
+
+/// Data processing, multiplication, ADR, ADD SP, NOP and CPS take one cycle
+/// each.
+///
+/// 100166 0001-04 table 3-1. CPS takes "1 or 2"; the model takes 1.
+#[test]
+fn data_processing_takes_one_cycle() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        movs r0, #1
+        adds r0, r0, r1
+        lsls r0, r0, #3
+        muls r0, r1, r0
+        mov r8, r0
+        cmp r0, r8
+        add r2, pc, #0      @ ADR
+        add sp, #8
+        nop
+        cpsid i
+        cpsie i
+        "
+    ));
+    assert_eq!(cycles(&code, |_| {}), [1; 11]);
+}
+
+/// Loads take two cycles, and so do stores with a register offset. A store
+/// with an immediate offset takes one.
+///
+/// 100166 0001-04 table 3-1 gives 2 for both, but section 3.3.3 says
+/// "STR Rx,[Ry,#imm] is always one cycle". No hardware test settles it yet.
+#[test]
+fn loads_take_two_cycles_and_stores_with_an_immediate_offset_one() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        ldr r0, [r1, #0]
+        ldrb r0, [r1, r2]
+        str r0, [r1, #4]
+        strh r0, [r1, #4]
+        str r0, [r1, r2]
+        str r0, [sp, #0]
+        ldr r0, [sp, #0]
+        "
+    ));
+    let setup = |m: &mut M4| {
+        m.cpu.r[1] = RAM_BASE;
+        m.cpu.r[2] = 8;
+        m.cpu.set_sp(STACK_TOP - 8);
+    };
+    assert_eq!(cycles(&code, setup), [2, 2, 1, 1, 2, 1, 2]);
+}
+
+/// PUSH and POP take one cycle plus one per register, and three more for
+/// the pipeline reload when POP loads the PC.
+///
+/// 100166 0001-04 table 3-1 gives 1+N, and 1+N+P with the PC. P is 1 to 3;
+/// section 3.3.3 gives "three cycles for the pipeline reload" for LDR PC.
+#[test]
+fn push_and_pop_take_one_cycle_per_register() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        push {r0-r2, lr}
+        pop {r0-r2}
+        pop {pc}
+        "
+    ));
+    let setup = |m: &mut M4| m.cpu.lr = end(&code) | 1;
+    assert_eq!(cycles(&code, setup), [5, 4, 5]);
+}
+
+/// Taken branches take 1+P cycles, with P taken as 1. A conditional branch
+/// not taken takes one.
+///
+/// 100166 0001-04 table 3-1: B, BL and BX take 1+P, B<cc> "1 or 1 + P".
+#[test]
+fn taken_branches_take_two_cycles() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            b 1f
+        1:  bl 2f
+        2:  cmp r0, r0
+            beq 3f
+        3:  bne 3b
+            mov r0, pc
+            adds r0, #5
+            bx r0
+            udf #0
+        "
+    ));
+    assert_eq!(cycles(&code, |_| {}), [2, 2, 1, 2, 1, 1, 1, 2]);
+}
+
+/// BL takes a 25-bit offset either way, and leaves the return address with
+/// bit 0 set in LR.
+///
+/// DDI 0403E.e A7.7.18.
+#[test]
+fn bl_branches_and_links() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            bl 1f
+            udf #0
+        1:  bl 2f
+            b 3f
+        2:  bx lr
+        3:
+        "
+    ));
+    let m = run(&code, |_| {});
+    assert_eq!(m.cpu.lr, (CODE + 10) | 1);
+}
+
+/// DSB and DMB take one cycle, with nothing to wait for. ISB takes one
+/// plus a pipeline refill. MRS and MSR take one.
+///
+/// 100166 0001-04 table 3-1: barriers take 1+B, where "for DSB and DMB, the
+/// minimum number of cycles is zero. For ISB, the minimum number of cycles
+/// is equivalent to the number required for a pipeline refill". MRS and MSR
+/// take "1 or 2"; the model takes 1.
+#[test]
+fn barriers_and_special_registers_take_their_cycles() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        dsb
+        dmb
+        isb
+        mrs r0, primask
+        msr primask, r0
+        "
+    ));
+    assert_eq!(cycles(&code, |_| {}), [1, 1, 2, 1, 1]);
+}
+
+/// MRS of the PSR views gives the flags with APSR, the 9-bit exception
+/// number with IPSR, and neither from EPSR.
+///
+/// DDI 0403E.e B5.2.2.
+#[test]
+fn mrs_reads_the_psr_views() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        mrs r0, apsr
+        mrs r1, ipsr
+        mrs r2, xpsr
+        mrs r3, epsr
+        mrs r4, control
+        "
+    ));
+    let m = run(&code, |m| {
+        m.cpu.apsr = 0xA000_0000;
+        m.cpu.ipsr = 0x123;
+    });
+    assert_eq!(m.cpu.r[..5], [0xA000_0000, 0x123, 0xA000_0123, 0, 0]);
+}
+
+/// MSR to CONTROL sets the process stack for Thread mode, and an
+/// unprivileged MSR to PRIMASK is ignored.
+///
+/// DDI 0403E.e B5.2.3.
+#[test]
+fn msr_writes_control_and_ignores_unprivileged_writes() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        msr psp, r1
+        movs r0, #3
+        msr control, r0
+        isb
+        msr primask, r0
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[1] = RAM_BASE + 0x100);
+    assert_eq!((m.cpu.control(), m.cpu.sp(), m.cpu.primask), (3, RAM_BASE + 0x100, false));
+}
+
+/// Each class of 32-bit instruction not modelled yet stops the run, naming
+/// the class of DDI 0403E.e table A5-9.
+#[test]
+fn unmodelled_32_bit_instructions_name_their_class() {
+    let cases: [(&[u8], &str); 13] = [
+        (
+            thumb_asm!(cpu = "cortex-m4", "movw r0, #1"),
+            "a 32-bit data-processing instruction (plain binary immediate)",
+        ),
+        (
+            thumb_asm!(cpu = "cortex-m4", "add.w r0, r1, #1"),
+            "a 32-bit data-processing instruction (modified immediate)",
+        ),
+        (
+            thumb_asm!(cpu = "cortex-m4", "add.w r0, r1, r2"),
+            "a 32-bit data-processing instruction (shifted register)",
+        ),
+        (
+            thumb_asm!(cpu = "cortex-m4", "lsl.w r0, r1, r2"),
+            "a 32-bit data-processing instruction (register)",
+        ),
+        (thumb_asm!(cpu = "cortex-m4", "ldr.w r0, [r1, #4]"), "a 32-bit load or store"),
+        (thumb_asm!(cpu = "cortex-m4", "ldmia.w r0, {r1, r8}"), "a 32-bit load or store multiple"),
+        (
+            thumb_asm!(cpu = "cortex-m4", "ldrd r0, r1, [r2]"),
+            "a 32-bit load or store dual or exclusive, or a table branch",
+        ),
+        (thumb_asm!(cpu = "cortex-m4", "mul r0, r1, r2"), "a 32-bit multiply"),
+        (thumb_asm!(cpu = "cortex-m4", "sdiv r0, r1, r2"), "a 32-bit long multiply or divide"),
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
+            "a coprocessor or floating-point instruction",
+        ),
+        (thumb_asm!(cpu = "cortex-m4", "b.w ."), "B.W, which is not modelled yet"),
+        (
+            thumb_asm!(cpu = "cortex-m4", "beq.w ."),
+            "a 32-bit conditional branch, which is not modelled yet",
+        ),
+        (thumb_asm!(cpu = "cortex-m4", "nop.w"), "a 32-bit hint, which is not modelled yet"),
+    ];
+    for (elf, what) in cases {
+        assert_eq!(unsupported(&code(elf)), what);
+    }
+}
+
+/// CBZ, CBNZ, IT and CLREX stop the run while they are not modelled.
+#[test]
+fn unmodelled_thumb2_control_instructions_stop_the_run() {
+    let cbz = code(thumb_asm!(cpu = "cortex-m4", "cbz r0, 1f\n nop\n 1:"));
+    assert_eq!(unsupported(&cbz), "CBZ or CBNZ, which are not modelled yet");
+    let it = code(thumb_asm!(cpu = "cortex-m4", "it eq\n moveq r0, r1"));
+    assert_eq!(unsupported(&it), "IT, which is not modelled yet");
+    let clrex = code(thumb_asm!(cpu = "cortex-m4", "clrex"));
+    assert_eq!(unsupported(&clrex), "CLREX, which is not modelled yet");
+}
+
+/// BASEPRI and FAULTMASK stop the run while they are not modelled, and so
+/// does CPS with F.
+#[test]
+fn basepri_and_faultmask_stop_the_run() {
+    let basepri = code(thumb_asm!(cpu = "cortex-m4", "msr basepri, r0"));
+    assert_eq!(unsupported(&basepri), "BASEPRI or FAULTMASK, which are not modelled yet");
+    let cpsid_f = code(thumb_asm!(cpu = "cortex-m4", "cpsid f"));
+    assert_eq!(unsupported(&cpsid_f), "CPS with F, as FAULTMASK is not modelled yet");
+}
+
+/// UDF, in either width, and BKPT without a debugger raise a HardFault: an
+/// UNDEFINSTR UsageFault or a debug event that escalates, as UsageFaults are
+/// disabled at reset.
+///
+/// DDI 0403E.e table A5-9, A7.7.194, B1.5.14 and C1.4.
+#[test]
+fn undefined_instructions_and_bkpt_raise_a_hard_fault() {
+    let udf = code(thumb_asm!(cpu = "cortex-m4", "udf #0"));
+    assert_eq!(hard_fault(&udf, |_| {}), "an undefined instruction");
+    let udf_w = code(thumb_asm!(cpu = "cortex-m4", "udf.w #0"));
+    assert_eq!(hard_fault(&udf_w, |_| {}), "an undefined instruction");
+    // Table A5-9 leaves op1 11, op2 001xxx0 unallocated.
+    let unallocated = code(thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf9000000"));
+    assert_eq!(hard_fault(&unallocated, |_| {}), "an undefined instruction");
+    let bkpt = code(thumb_asm!(cpu = "cortex-m4", "bkpt #0"));
+    assert_eq!(hard_fault(&bkpt, |_| {}), "BKPT without a debugger");
+}
+
+/// An unaligned load multiple raises a HardFault, an UNALIGNED UsageFault
+/// that escalates. An unaligned LDR is allowed, but not modelled yet.
+///
+/// DDI 0403E.e A3.2.1.
+#[test]
+fn unaligned_accesses_fault() {
+    let ldm = code(thumb_asm!(cpu = "cortex-m4", "ldmia r1!, {r0, r2}"));
+    let why = hard_fault(&ldm, |m| m.cpu.r[1] = RAM_BASE + 2);
+    assert_eq!(why, "an unaligned load or store multiple");
+    let ldr = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]"));
+    let fault = fault(&ldr, |m| m.cpu.r[1] = RAM_BASE + 1);
+    let what = "an unaligned load or store, which ARMv7-M allows";
+    assert_eq!(fault, ComponentFault::Unsupported { pc: CODE, what });
+}
+
+/// CPUID reads as a Cortex-M4 r0p1.
+///
+/// PM0214 rev 10 section 4.4.2: reset value 0x410F C241.
+#[test]
+fn cpuid_reads_as_a_cortex_m4_r0p1() {
+    assert_eq!(read(CPUID), 0x410F_C241);
+}
+
+/// ICTR gives the interrupt lines in groups of 32, less one.
+///
+/// DDI 0403E.e B3.2.24.
+#[test]
+fn ictr_counts_the_interrupt_lines() {
+    assert_eq!(read(ICTR), 0);
+}
+
+/// CCR resets with STKALIGN set, and takes no other value while the
+/// features its other bits control are not modelled. ACTLR reads as zero
+/// and takes no disable bit.
+///
+/// 100166 0001-04 table 4-1: CCR resets to 0x0000_0200.
+#[test]
+fn ccr_and_actlr_keep_their_reset_values() {
+    assert_eq!(read(CCR), 0x200);
+    assert!(write(CCR, 0x200).is_ok());
+    let unmodelled = ComponentFault::Unmodelled { what: "CCR other than its reset value" };
+    assert_eq!(write(CCR, 0x210).err(), Some(unmodelled));
+    assert_eq!(read(ACTLR), 0);
+    let unmodelled = ComponentFault::Unmodelled { what: "ACTLR's disable bits" };
+    assert_eq!(write(ACTLR, 1).err(), Some(unmodelled));
+}
+
+/// VTOR takes a table offset aligned to the table's size. With 48
+/// exceptions, that is 256 bytes.
+///
+/// DDI 0403E.e B1.5.3: "naturally aligned to a power of two whose alignment
+/// value is greater than or equal to (Number of Exceptions supported x 4),
+/// with a minimum alignment of 128 bytes".
+#[test]
+fn vtor_takes_an_offset_aligned_to_the_table() {
+    let m = write(VTOR, 0x2000_0100).unwrap();
+    assert_eq!(m.cpu.scs.vtor, 0x2000_0100);
+    let fault = write(VTOR, 0x2000_0080).err().unwrap();
+    assert!(matches!(fault, ComponentFault::Unpredictable { .. }), "{fault:?}");
+}
+
+/// DDI 0403E.e B3.2.5 lets one or two of TBLOFF's high-order bits be RAZ/WI,
+/// and PM0214 rev 10 section 4.4.4 reserves bits [31:30] on ST's Cortex-M4.
+/// Until a test on hardware settles which, setting them faults.
+#[test]
+fn vtor_bits_31_and_30_are_unmodelled() {
+    let what = "VTOR bits [31:30], which DDI 0403 and PM0214 disagree on";
+    assert_eq!(write(VTOR, 0x4000_0000).err(), Some(ComponentFault::Unmodelled { what }));
+}
+
+/// AIRCR keeps PRIGROUP. With four priority bits, PRIGROUP 0 to 3 put them
+/// all in the group priority, so grouping changes nothing; a higher value
+/// splits off a subpriority, which is not modelled yet.
+///
+/// DDI 0403E.e B3.2.6 and B1.5.4 table B1-7.
+#[test]
+fn aircr_keeps_prigroup_while_it_changes_nothing() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]"));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = 0x05FA_0300;
+        m.cpu.r[1] = AIRCR;
+    });
+    assert_eq!(m.cpu.r[2], 0xFA05_0300);
+    let what = "priority grouping with a subpriority (AIRCR PRIGROUP)";
+    assert_eq!(write(AIRCR, 0x05FA_0400).err(), Some(ComponentFault::Unmodelled { what }));
+}
+
+/// A write to AIRCR without the key 0x05FA is ignored.
+///
+/// DDI 0403E.e B3.2.6.
+#[test]
+fn aircr_ignores_writes_without_the_key() {
+    let m = write(AIRCR, 0x0000_0404).unwrap();
+    assert!(!m.cpu.reset_requested);
+}
+
+/// SYSRESETREQ asks the chip for a reset.
+///
+/// DDI 0403E.e B3.2.6.
+#[test]
+fn sysresetreq_asks_for_a_reset() {
+    let m = write(AIRCR, 0x05FA_0004).unwrap();
+    assert!(m.cpu.reset_requested);
+}
+
+/// SHPR3 keeps SysTick's and PendSV's priorities, with the bits a Cortex-M4
+/// in an STM32F3 does not implement reading as zero. PRI_12, DebugMonitor's,
+/// is not modelled.
+///
+/// DDI 0403E.e B3.2.12. RM0316 rev 10 section 14.1.1 gives the 4 bits.
+#[test]
+fn shpr3_keeps_the_implemented_priority_bits() {
+    let m = write(SHPR3, 0xFFFF_0000).unwrap();
+    assert_eq!((m.cpu.scs.priority(SYSTICK), m.cpu.scs.priority(PENDSV)), (0xF0, 0xF0));
+    let what = "DebugMonitor (SHPR3 PRI_12)";
+    assert_eq!(write(SHPR3, 0x10).err(), Some(ComponentFault::Unmodelled { what }));
+}
+
+/// The registers of the configurable faults are not modelled yet.
+#[test]
+fn shcsr_is_unmodelled() {
+    let what = "this System Control Space register";
+    assert_eq!(write(SHCSR, 0).err(), Some(ComponentFault::Unmodelled { what }));
+}
+
+/// A byte access to the System Control Space stops the run while it is not
+/// modelled.
+#[test]
+fn byte_accesses_to_the_scs_stop_the_run() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "ldrb r0, [r1]"));
+    let fault = fault(&code, |m| m.cpu.r[1] = SHPR3);
+    let what = "a byte or halfword access to the System Control Space";
+    assert_eq!(fault, ComponentFault::Unsupported { pc: CODE, what });
+}
+
+/// An unprivileged access to the System Control Space raises a HardFault: a
+/// BusFault, which escalates while BusFaults are disabled.
+///
+/// DDI 0403E.e B3.1.1.
+#[test]
+fn unprivileged_access_to_the_scs_raises_a_hard_fault() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "movs r0, #1\n msr control, r0\n ldr r0, [r1]"));
+    let why = hard_fault(&code, |m| m.cpu.r[1] = CPUID);
+    assert_eq!(why, "an unprivileged access to the System Control Space");
+}
+
+/// SVC stacks the registers in 12 cycles, the handler returns in 10, and an
+/// exception that waits as it returns is entered by tail-chaining in 6.
+///
+/// 100166 0001-04 section 3.9.2. DDI 0403E.e B1.5.6 and B1.5.8 for the frame
+/// and EXC_RETURN.
+#[test]
+fn exception_entry_return_and_tail_chaining_take_their_cycles() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 14
+            .word pendsv
+            .org 4 * 48
+            .thumb_func
+        main:
+            movs r0, #1
+            svc #0
+            b .
+            .thumb_func
+        svc:
+            str r2, [r1]
+            bx lr
+            .thumb_func
+        pendsv:
+            bx lr
+        "
+    );
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    // ICSR.PENDSVSET, from the SVC handler.
+    m.cpu.r[1] = 0xE000_ED04;
+    m.cpu.r[2] = 1 << 28;
+    m.step().unwrap();
+    assert_eq!(m.step().unwrap(), 12, "entry");
+    assert_eq!((m.cpu.ipsr, m.cpu.lr), (SVCALL, 0xFFFF_FFF9));
+    assert_eq!(m.mem.peek(STACK_TOP - 0x20, Size::Word), Some(1));
+    m.step().unwrap();
+    assert_eq!(m.step().unwrap(), 6, "tail-chain");
+    assert_eq!(m.cpu.ipsr, PENDSV);
+    assert_eq!(m.step().unwrap(), 10, "return");
+    assert_eq!((m.cpu.ipsr, m.cpu.sp()), (0, STACK_TOP));
+}
+
+/// MSR to APSR sets the flags and Q, the sticky saturation flag, which MRS
+/// reads back.
+///
+/// DDI 0403E.e A2.3.2 and B5.2.3.
+#[test]
+fn msr_apsr_sets_the_flags_and_q() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "msr apsr_nzcvq, r0\n mrs r1, apsr"));
+    let m = run(&code, |m| m.cpu.r[0] = 0xFFFF_FFFF);
+    assert_eq!((m.cpu.apsr, m.cpu.r[1]), (0xF800_0000, 0xF800_0000));
+}
+
+/// MSR to the GE bits stops the run while the DSP extension's flags are not
+/// modelled.
+#[test]
+fn msr_of_the_ge_bits_stops_the_run() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "msr apsr_g, r0"));
+    assert_eq!(unsupported(&code), "MSR of the GE bits, which are not modelled yet");
+}

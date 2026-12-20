@@ -54,7 +54,7 @@ flowchart TD
     end
 
     subgraph cores [Cores]
-        arm["cores/arm<br>Cortex-M0+"]
+        arm["cores/arm<br>Cortex-M0+, Cortex-M4"]
         riscv["cores/riscv<br>Hazard3"]
         stm8["st/stm8<br>STM8"]
     end
@@ -154,7 +154,9 @@ is in `cores`, and the others stay with their vendor.
 
 - `microsim-arm` (`cores/arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
-  and `microsim-rp` fill in.
+  and `microsim-rp` fill in. It also has the ARMv7-M core of the
+  [Cortex-M4][cortex-m4], a type of its own, which so far runs on a bare
+  machine with only flash and RAM.
 - `microsim-riscv` (`cores/riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
@@ -237,6 +239,7 @@ not depend on them.
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [cortex-m0plus]: https://developer.arm.com/Processors/Cortex-M0-Plus
+[cortex-m4]: https://developer.arm.com/Processors/Cortex-M4
 [hazard3]: https://github.com/Wren6991/Hazard3
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [w65c22]: https://www.westerndesigncenter.com/wdc/w65c22-chip.php

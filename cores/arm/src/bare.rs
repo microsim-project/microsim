@@ -1,5 +1,5 @@
-//! A bare machine: a Cortex-M0+ with flash and RAM and nothing else, laid
-//! out like an STM32C031: 32 KiB of flash at 0x0800_0000, also visible at
+//! A bare machine: a core with flash and RAM and nothing else, laid out
+//! like an STM32C031: 32 KiB of flash at 0x0800_0000, also visible at
 //! address 0, and 12 KiB of RAM at 0x2000_0000.
 //!
 //! For running programs and comparing the core against other emulators.
@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: u32 = 32 * 1024;
@@ -116,8 +116,81 @@ pub enum Stop {
     Asleep,
 }
 
-pub struct Machine {
-    pub cpu: Cpu,
+/// What a bare machine needs of its core.
+pub trait BareCore {
+    /// Cycles since power-on.
+    fn now(&self) -> u64;
+    /// The address of the next instruction.
+    fn pc(&self) -> u32;
+    fn reset(&mut self, mem: &mut Memory) -> Result<(), ComponentFault>;
+    fn step(&mut self, mem: &mut Memory) -> Result<Cycles, ComponentFault>;
+    fn sleeping(&self) -> bool;
+    fn next_event(&self) -> Option<u64>;
+    fn skip_until(&mut self, cycle: u64);
+}
+
+impl BareCore for Cpu {
+    fn now(&self) -> u64 {
+        Cpu::now(self)
+    }
+
+    fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    fn reset(&mut self, mem: &mut Memory) -> Result<(), ComponentFault> {
+        Cpu::reset(self, mem)
+    }
+
+    fn step(&mut self, mem: &mut Memory) -> Result<Cycles, ComponentFault> {
+        Cpu::step(self, mem)
+    }
+
+    fn sleeping(&self) -> bool {
+        Cpu::sleeping(self)
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        Cpu::next_event(self)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        Cpu::skip_until(self, cycle);
+    }
+}
+
+impl BareCore for v7m::Cpu {
+    fn now(&self) -> u64 {
+        v7m::Cpu::now(self)
+    }
+
+    fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    fn reset(&mut self, mem: &mut Memory) -> Result<(), ComponentFault> {
+        v7m::Cpu::reset(self, mem)
+    }
+
+    fn step(&mut self, mem: &mut Memory) -> Result<Cycles, ComponentFault> {
+        v7m::Cpu::step(self, mem)
+    }
+
+    fn sleeping(&self) -> bool {
+        v7m::Cpu::sleeping(self)
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        v7m::Cpu::next_event(self)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        v7m::Cpu::skip_until(self, cycle);
+    }
+}
+
+pub struct Machine<C = Cpu> {
+    pub cpu: C,
     pub mem: Memory,
 }
 
@@ -133,7 +206,22 @@ impl Machine {
     pub fn with_config(config: Config) -> Self {
         Machine { cpu: Cpu::new(config), mem: Memory::new() }
     }
+}
 
+impl Machine<v7m::Cpu> {
+    /// A machine with a Cortex-M4 as ST builds it into the STM32F303, that
+    /// stops on a HardFault: test programs have no vector table beyond the
+    /// reset vector.
+    pub fn cortex_m4() -> Self {
+        Self::with_v7m_config(v7m::Config { stop_on_hard_fault: true, ..v7m::Config::cortex_m4f() })
+    }
+
+    pub fn with_v7m_config(config: v7m::Config) -> Self {
+        Machine { cpu: v7m::Cpu::new(config), mem: Memory::new() }
+    }
+}
+
+impl<C: BareCore> Machine<C> {
     /// CPU cycles since reset.
     pub fn cycles(&self) -> u64 {
         self.cpu.now()
@@ -176,7 +264,7 @@ impl Machine {
     /// exceptions have run. A sleeping core sleeps until SysTick wakes it.
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
-            let at = self.cpu.pc;
+            let at = self.cpu.pc();
             if self.step()? == 0 {
                 match self.cpu.next_event() {
                     Some(cycle) => self.cpu.skip_until(cycle),
@@ -184,7 +272,7 @@ impl Machine {
                 }
                 continue;
             }
-            if self.cpu.pc == at && !self.cpu.sleeping() {
+            if self.cpu.pc() == at && !self.cpu.sleeping() {
                 return Ok(Stop::Halted);
             }
         }

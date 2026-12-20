@@ -1,9 +1,9 @@
-//! ARM Cortex-M0+ support for Microsim: the CPU core (ARMv6-M, Thumb
-//! instruction set), and a bare machine with only flash and RAM for
-//! running programs without a chip around them.
+//! ARM Cortex-M support for Microsim: the ARMv6-M core of the Cortex-M0+,
+//! the ARMv7-M core of the Cortex-M4 in [`v7m`], and a bare machine with
+//! only flash and RAM for running programs without a chip around them.
 //!
-//! The core includes its own registers at 0xE000_E000: the NVIC, SysTick
-//! and the System Control Block, in [`scs`].
+//! Each core includes its own registers at 0xE000_E000: the NVIC, SysTick
+//! and the System Control Block, in [`scs`] and [`v7m::scs`].
 
 use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::Size;
@@ -15,6 +15,7 @@ pub mod mcu;
 pub mod scs;
 mod step;
 mod systick;
+pub mod v7m;
 
 #[cfg(test)]
 mod exception_tests;
