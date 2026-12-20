@@ -1,4 +1,5 @@
 use microsim_asm::thumb_asm;
+use microsim_core::peripheral::Size;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -212,4 +213,38 @@ fn every_part_has_nrst_and_the_lse_pins() {
         assert_eq!(part.nrst.as_deref(), Some("PF2"), "{name}");
         assert_eq!(part.lse_pins, Some(["PC14".into(), "PC15".into()]), "{name}");
     }
+}
+
+/// RCC_IOPENR, RM0444 rev 6 section 5.4.13.
+const IOPENR: u32 = 0x4002_1034;
+
+/// A GPIO port drives its pins. RM0444 rev 6 section 5.4.13: IOPENR's bit 0
+/// clocks port A. Sections 7.5.1 and 7.5.6: MODER's 01 makes a pin an output
+/// and ODR sets its level. Section 7.5.1: port A's MODER resets to
+/// 0xEBFF_FFFF.
+#[test]
+fn a_port_drives_its_pins() {
+    use microsim_core::sim::net::Level;
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let pa5 = mcu.pin("PA5").unwrap();
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    mcu.write(0x5000_0014, Size::Word, 1 << 5).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_F7FF).unwrap();
+    assert_eq!(mcu.nets().level(pa5), Level::High);
+}
+
+/// DS12232 rev 5 table 12: on the UFQFPN28, pin 10 carries PA4 and PC13,
+/// whose pads are bonded to it. What PC13 drives, PA4's pin carries.
+/// RM0444 rev 6 section 5.4.13: IOPENR's bit 2 clocks port C.
+#[test]
+fn bonded_pads_drive_one_pin() {
+    use microsim_core::sim::net::Level;
+    let ufqfpn28: &'static Description = Box::leak(Box::new(part("STM32G071GBU").unwrap()));
+    let mut mcu = Standalone::new(Config::new(ufqfpn28).start_up(StartUp::Skip)).unwrap();
+    let pin = mcu.pin("PA4").unwrap();
+    assert_eq!(mcu.pin("PC13"), Ok(pin));
+    mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
+    mcu.write(0x5000_0814, Size::Word, 1 << 13).unwrap();
+    mcu.write(0x5000_0800, Size::Word, 0xF7FF_FFFF).unwrap();
+    assert_eq!(mcu.nets().level(pin), Level::High);
 }

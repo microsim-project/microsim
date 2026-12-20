@@ -131,6 +131,13 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 13.5.13: EMR1 is at 0x84. The SVD makes it an
     // alternate of IMR1, at 0x80.
     "EXTI.EMR1: not in the SVD",
+    // RM0444 rev 6 section 7.5.5: IDR resets to 0x0000_XXXX, its low half the
+    // pins' levels. The SVD gives 0.
+    "GPIOA.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    "GPIOB.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    "GPIOC.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    "GPIOD.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    "GPIOF.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
     "LPTIM1: interrupts [17], SVD []",
     "LPTIM2: interrupts [18], SVD []",
     "LPUART1: interrupts [29], SVD []",

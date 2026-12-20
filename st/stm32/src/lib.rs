@@ -770,7 +770,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "dmamux") => (dmamux::add, dmamux::REGISTERS, &[]),
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
-        (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
