@@ -16,8 +16,14 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn what_the_firmware_sends_is_printed() {
-    let output =
-        microsim(&["run", "--chip", "atmega328p", "tests/firmware/hello.elf", "--uart", "38400"]);
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "ATmega328P-AU",
+        "tests/firmware/hello.elf",
+        "--uart",
+        "38400",
+    ]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the ATmega328P!\n");
     // The firmware sleeps with interrupts off once it is done, 7.1 ms after
@@ -30,11 +36,13 @@ fn what_the_firmware_sends_is_printed() {
 /// ATmega16U2 on USART1, PD2 and PD3, their only one.
 #[test]
 fn the_other_avrs_print_on_their_first_usart() {
-    for (chip, name) in
-        [("atmega2560", "ATmega2560"), ("atmega32u4", "ATmega32U4"), ("atmega16u2", "ATmega16U2")]
-    {
+    for (chip, part, name) in [
+        ("atmega2560", "ATmega2560-16AU", "ATmega2560"),
+        ("atmega32u4", "ATmega32U4-AU", "ATmega32U4"),
+        ("atmega16u2", "ATmega16U2-AU", "ATmega16U2"),
+    ] {
         let firmware = format!("tests/firmware/hello-{chip}.elf");
-        let output = microsim(&["run", "--chip", chip, &firmware, "--uart", "38400"]);
+        let output = microsim(&["run", "--chip", part, &firmware, "--uart", "38400"]);
         assert!(output.status.success(), "{chip}: {}", stderr(&output));
         let greeting = format!("Hello from the {name}!\n");
         assert_eq!(String::from_utf8_lossy(&output.stdout), greeting);
@@ -45,7 +53,7 @@ fn the_other_avrs_print_on_their_first_usart() {
 #[test]
 fn a_serial_port_at_the_wrong_baud_rate_gets_a_warning() {
     let output =
-        microsim(&["run", "--chip", "atmega328p", "tests/firmware/hello.elf", "--uart", "9600"]);
+        microsim(&["run", "--chip", "ATmega328P-AU", "tests/firmware/hello.elf", "--uart", "9600"]);
     assert!(output.status.success());
     assert!(stderr(&output).contains("framing errors. Is the baud rate 9600?"));
 }
@@ -55,7 +63,7 @@ fn a_run_ends_at_the_time_limit() {
     let output = microsim(&[
         "run",
         "--chip",
-        "atmega328p",
+        "ATmega328P-AU",
         "../microchip/avr/tests/firmware/blink.elf",
         "--for",
         "20ms",
@@ -70,7 +78,7 @@ fn the_pins_are_written_as_a_waveform() {
     let output = microsim(&[
         "run",
         "--chip",
-        "atmega328p",
+        "ATmega328P-AU",
         "../microchip/avr/tests/firmware/blink-sleep.elf",
         "--for",
         "1s",
@@ -92,7 +100,7 @@ fn a_fault_ends_the_run_with_its_message() {
     let output = microsim(&[
         "run",
         "--chip",
-        "stm32c031",
+        "STM32C031C6T",
         "../st/stm32/tests/firmware/echo-no-wait-state.elf",
     ]);
     assert_eq!(output.status.code(), Some(1));
@@ -101,7 +109,7 @@ fn a_fault_ends_the_run_with_its_message() {
 
 #[test]
 fn firmware_for_another_architecture_is_refused() {
-    let output = microsim(&["run", "--chip", "stm32c031", "tests/firmware/hello.elf"]);
+    let output = microsim(&["run", "--chip", "stm32c031c6t", "tests/firmware/hello.elf"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("different CPU architecture"), "{}", stderr(&output));
 }
@@ -111,7 +119,7 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
     let output = microsim(&[
         "run",
         "--chip",
-        "atmega328p",
+        "ATmega328P-AU",
         "tests/firmware/hello.elf",
         "--vcd",
         "unused.vcd",
@@ -122,49 +130,30 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
     assert!(stderr(&output).contains("no pin PZ9. Its pins are PB0, PB1,"), "{}", stderr(&output));
 }
 
+/// A chip's name alone is not a part, as it does not say which package.
 #[test]
-fn the_w65c02s_board_runs_intel_hex() {
-    let vcd = std::env::temp_dir().join(format!("microsim-cli-sbc-{}.vcd", std::process::id()));
-    let output = microsim(&[
-        "run",
-        "--chip",
-        "w65c02s-sbc",
-        "../wdc/tests/firmware/blink.hex",
-        "--for",
-        "200ms",
-        "--vcd",
-        vcd.to_str().unwrap(),
-        "--trace",
-        "VIA.PB0",
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(stderr(&output), "stopped at the time limit, after 200.0 ms (200000 cycles)\n");
-    let text = std::fs::read_to_string(&vcd).unwrap();
-    std::fs::remove_file(&vcd).unwrap();
-    // The board's clock is 1 MHz: PB0 toggles 50 ms apart.
-    assert!(text.contains("#50065000000\n1!\n#100065000000\n0!\n"), "{text}");
-}
-
-#[test]
-fn the_w65c02s_board_takes_no_elf() {
-    let output = microsim(&["run", "--chip", "w65c02s-sbc", "tests/firmware/hello.elf"]);
+fn a_chips_name_is_refused_with_its_parts() {
+    let output = microsim(&["run", "--chip", "atmega2560", "tests/firmware/hello.elf"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("the chip takes Intel HEX"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no part is called atmega2560. Close to it: ATmega2560-16AU"),
+        "{}",
+        stderr(&output)
+    );
 }
 
+/// The STM32C031's USART1 has RX on several pads, so the pins have to be
+/// given: PA3 and PA2 carry USART2's RX and TX, DS13867 rev 4 tables 13 to
+/// 20.
 #[test]
-fn what_the_w65c02s_board_sends_is_printed() {
-    let output = microsim(&[
-        "run",
-        "--chip",
-        "w65c02s-sbc",
-        "../wdc/tests/firmware/echo.hex",
-        "--uart",
-        "19200",
-    ]);
+fn a_usart_on_several_pads_needs_its_pins_given() {
+    let echo = "../st/stm32/tests/firmware/echo.elf";
+    let output = microsim(&["run", "--chip", "STM32C031C6T", echo, "--uart", "115200"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("give the pins with --uart-pins"), "{}", stderr(&output));
+
+    let pins = ["--uart-pins", "PA3,PA2", "--for", "10ms"];
+    let args = ["run", "--chip", "STM32C031C6T", echo, "--uart", "115200"];
+    let output = microsim(&[&args[..], &pins[..]].concat());
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the W65C02S!\n");
-    // 24 bytes of about 555 µs each, and then the firmware waits in WAI
-    // for a byte that never comes.
-    assert_eq!(stderr(&output), "halted after 13.4 ms (13428 cycles): nothing more can happen\n");
 }

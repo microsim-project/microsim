@@ -76,11 +76,11 @@ flowchart TD
 ### Command-line Interface
 
 The Microsim command-line interface, in `microsim-cli`, is currently a stub.
-`microsim run` runs firmware on a single chip with nothing connected to it: an
-ATmega328P, ATmega168P, ATmega2560, ATmega32U4 or ATmega16U2, an STM32C031 or
-the W65C02S board. It can attach a serial port to the chip's serial pins and
-print what the firmware sends, and write the waveforms of the chip's pins to a
-[VCD][vcd] file.
+`microsim run` runs firmware on a single part with nothing connected to it:
+any AVR or STM32 part of the registry, by its ordering code, such as
+`ATmega328P-PU` or `STM32C031C6T`. It can attach a serial port to the part's
+serial pins and print what the firmware sends, and write the waveforms of the
+part's pins to a [VCD][vcd] file.
 
 ### Microsim crate
 

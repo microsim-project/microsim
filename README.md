@@ -76,7 +76,7 @@ See [docs](docs/README.md) for the design.
 With Nix, run the command line tool straight from the repository:
 
 ```
-nix run .# -- run --chip atmega328p firmware.elf --uart 38400
+nix run .# -- run --chip ATmega328P-PU firmware.elf --uart 38400
 ```
 
 `nix develop` opens a shell with everything for working on Microsim: the

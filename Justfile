@@ -61,7 +61,7 @@ firmware dir:
 submodules:
   git submodule update --init resources vendor
 
-# Run the command-line frontend, such as `just run run --chip stm32c031 firmware.elf`
+# Run the command-line frontend, such as `just run run --chip STM32C031C6T firmware.elf`
 run *args:
   cargo run -p microsim-cli -- {{args}}
 
