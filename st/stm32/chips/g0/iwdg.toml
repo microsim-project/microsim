@@ -1,13 +1,13 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From IWDG. Nothing is checked.
+# IWDG, the independent watchdog of the STM32G0 series. RM0444 rev 6 chapter
+# 28. The SVD's HWCFGR, VERR, IPIDR and SIDR are not in the manual.
+
+# Section 28.4: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit)."
+widths = [16, 32]
 
 [register]
-KR = { offset = 0x00, reset = 0x0000_0000 }
-PR = { offset = 0x04, reset = 0x0000_0000 }
-RLR = { offset = 0x08, reset = 0x0000_0FFF }
-SR = { offset = 0x0C, reset = 0x0000_0000 }
-WINR = { offset = 0x10, reset = 0x0000_0FFF }
-HWCFGR = { offset = 0x3F0, reset = 0x0000_0071 }
-VERR = { offset = 0x3F4, reset = 0x0000_0023 }
-IPIDR = { offset = 0x3F8, reset = 0x0012_0041 }
-SIDR = { offset = 0x3FC, reset = 0xA3C5_DD01 }
+KR = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 28.4.1
+PR = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 28.4.2
+RLR = { offset = 0x08, reset = 0x0000_0FFF, checked = true }  # 28.4.3
+SR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 28.4.4
+WINR = { offset = 0x10, reset = 0x0000_0FFF, checked = true } # 28.4.5

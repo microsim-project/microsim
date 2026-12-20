@@ -138,6 +138,11 @@ const DIFFERENCES: &[&str] = &[
     "GPIOC.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
     "GPIOD.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
     "GPIOF.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 section 28.4 has no IWDG registers past WINR.
+    "IWDG: SVD has HWCFGR at 0x3F0",
+    "IWDG: SVD has VERR at 0x3F4",
+    "IWDG: SVD has IPIDR at 0x3F8",
+    "IWDG: SVD has SIDR at 0x3FC",
     "LPTIM1: interrupts [17], SVD []",
     "LPTIM2: interrupts [18], SVD []",
     "LPUART1: interrupts [29], SVD []",

@@ -248,3 +248,66 @@ fn bonded_pads_drive_one_pin() {
     mcu.write(0x5000_0800, Size::Word, 0xF7FF_FFFF).unwrap();
     assert_eq!(mcu.nets().level(pin), Level::High);
 }
+
+/// RCC_CSR, RM0444 rev 6 section 5.4.24, and its IWDGRSTF and WWDGRSTF.
+const RCC_CSR: u32 = 0x4002_1060;
+const IWDGRSTF: u32 = 1 << 29;
+const WWDGRSTF: u32 = 1 << 30;
+
+/// A G071 that sleeps in a WFI loop.
+fn sleeping() -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let elf = thumb_asm!(
+        "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        wfi
+        b main
+    "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// RM0444 rev 6 section 14.2: the CRC unit computes CRC-32 with the
+/// polynomial 0x04C1_1DB7 from the initial value 0xFFFF_FFFF, its reset
+/// values (sections 14.4.4 and 14.4.5). Section 5.4.14: AHBENR's bit 12
+/// clocks it, bit 8 the flash memory.
+#[test]
+fn crc_computes_the_crc_32_of_a_word() {
+    let mut mcu = sleeping();
+    mcu.write(0x4002_1038, Size::Word, 1 << 12 | 1 << 8).unwrap();
+    mcu.write(0x4002_3000, Size::Word, 0x1234_5678).unwrap();
+    assert_eq!(mcu.run_to(Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(0x4002_3000, Size::Word), Ok(0xDF8A_8A2B));
+}
+
+/// RM0444 rev 6 section 28.3.1: started, the watchdog counts down from
+/// 0xFFF, and at 0 resets the chip. Section 28.4.1: 0xCCCC starts it.
+/// DS12232 rev 5 table 69: PR = 0 (/4) and RL = 0xFFF give 512 ms at 32 kHz.
+/// RM0444 section 5.4.24: IWDGRSTF shows the reset.
+#[test]
+fn the_independent_watchdog_resets_the_chip() {
+    let mut mcu = sleeping();
+    mcu.write(0x4000_3000, Size::Word, 0xCCCC).unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & IWDGRSTF, 0);
+    assert_eq!(mcu.run_to(Time::from_ms(520)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & IWDGRSTF, IWDGRSTF);
+}
+
+/// RM0444 rev 6 section 29.3.4: with T = 0x40 the window watchdog resets
+/// the chip after one step of 4096 PCLK cycles, 256 µs at 16 MHz. Section
+/// 29.5.1: WDGA starts it. Section 5.4.15: APBENR1's bit 11 clocks it.
+/// Section 5.4.24: WWDGRSTF shows the reset.
+#[test]
+fn the_window_watchdog_resets_the_chip() {
+    let mut mcu = sleeping();
+    mcu.write(0x4002_103C, Size::Word, 1 << 11).unwrap();
+    mcu.write(0x4000_2C00, Size::Word, 0xC0).unwrap();
+    assert_eq!(mcu.run_to(Time::from_us(250)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & WWDGRSTF, 0);
+    assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & WWDGRSTF, WWDGRSTF);
+}

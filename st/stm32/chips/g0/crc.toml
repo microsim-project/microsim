@@ -1,9 +1,19 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From CRC. Nothing is checked.
+# CRC, the cyclic redundancy check calculation unit of the STM32G0 series.
+# RM0444 rev 6 chapter 14.
 
+# Section 14.4: "The CRC_DR register can be accessed by words, right-aligned
+# half-words and right-aligned bytes. For the other registers only 32-bit
+# accesses are allowed."
+widths = [32]
+
+# Sections 14.4.1 to 14.4.5.
 [register]
-DR = { offset = 0x00, reset = 0xFFFF_FFFF }
-IDR = { offset = 0x04, reset = 0x0000_0000 }
-CR = { offset = 0x08, reset = 0x0000_0000 }
-INIT = { offset = 0x10, reset = 0xFFFF_FFFF }
-POL = { offset = 0x14, reset = 0x04C1_1DB7 }
+DR = { offset = 0x00, widths = [
+  8,
+  16,
+  32,
+], reset = 0xFFFF_FFFF, checked = true }
+IDR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+INIT = { offset = 0x10, reset = 0xFFFF_FFFF, checked = true }
+POL = { offset = 0x14, reset = 0x04C1_1DB7, checked = true }

@@ -762,7 +762,7 @@ pub struct ModelledRegister {
 pub fn model(family: Family, kind: &str) -> Option<Model> {
     use Direction::{Both, In, Out};
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
-        (Family::C0, "crc") => (crc::add, crc::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "crc") => (crc::add, crc::REGISTERS, &[]),
         (Family::C0, "dbg") => (dbg::add, dbg::REGISTERS, &[]),
         // The peripherals' DMA requests reach the DMA through the DMAMUX, and
         // no pin.
@@ -773,7 +773,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0 | Family::G0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
-        (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
         (Family::G0, "rcc") => (rcc::add, rcc::G0_REGISTERS, &[]),
@@ -822,7 +822,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0 | Family::G0, "usart") => {
             (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)])
         }
-        (Family::C0, "wwdg") => (wwdg::add, wwdg::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "wwdg") => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals })
