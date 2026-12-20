@@ -6,6 +6,7 @@ use microsim_desc::Chip;
 
 pub use crate::bcs::{Calibrated, Crystal};
 pub use crate::chip::{Config, Mcu, Standalone};
+pub use crate::tlv::Adc10Calibration;
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
 

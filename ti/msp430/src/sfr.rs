@@ -12,7 +12,8 @@
 //! PORIFG and RSTIFG are the reset logic's, which the SFRs set themselves.
 //!
 //! A flag whose enable is set requests its owner's interrupt, which the
-//! description numbers. WDTIFG does only in the WDT+'s interval timer
+//! description numbers, and so does the flash controller's ACCVIFG, which
+//! is in FCTL3. WDTIFG does only in the WDT+'s interval timer
 //! mode, and is cleared as the core enters its handler then, SLAU144K
 //! section 10.2.3. Entering the NMI's handler clears NMIIE, OFIE and
 //! ACCVIE, section 2.2.1. GIE masks all but the NMI's, see
@@ -99,6 +100,9 @@ pub struct Shared {
     pub i2c: bool,
     /// USCI_B0's I2C state change flags request its receive interrupt.
     pub i2c_state: bool,
+    /// The flash controller's ACCVIFG, in FCTL3, which requests the NMI
+    /// with ACCVIE set: see [`crate::flash`].
+    pub accvifg: bool,
 }
 
 impl Shared {
@@ -125,6 +129,7 @@ impl Shared {
             undefined: [0; 4],
             i2c: false,
             i2c_state: false,
+            accvifg: false,
         })
     }
 }
@@ -387,6 +392,9 @@ pub struct Sfr {
     i2c_state: Option<u32>,
     /// The WDT+'s interval timer interrupt's vector, if it is modelled.
     wdt_interval: Option<u32>,
+    /// The vector of the flash controller's access violation, if it is
+    /// modelled.
+    access_violation: Option<u32>,
     /// The SFRs as they were when last polled, as the chip puts back what
     /// the peripherals share before it resets them, and the interrupts they
     /// requested.
@@ -417,6 +425,7 @@ impl Sfr {
             sources: Vec::new(),
             i2c_state: None,
             wdt_interval: None,
+            access_violation: None,
             seen: [0; 4],
             seen_interval: false,
             lines: 0,
@@ -438,6 +447,9 @@ impl Sfr {
         };
         if modelled(Owner::UsciB0) {
             sfr.i2c_state = Some(find(Owner::UsciB0, "rx")?);
+        }
+        if modelled(Owner::Flash) {
+            sfr.access_violation = Some(find(Owner::Flash, "access_violation")?);
         }
         for source in SOURCES.iter().filter(|source| modelled(source.owner)) {
             let i2c = source.i2c.map(|interrupt| find(source.owner, interrupt)).transpose()?;
@@ -465,7 +477,7 @@ impl Sfr {
     }
 
     /// The fault for the first of `bits` of `register`.
-    fn unmodelled(register: usize, bits: u8) -> Result<(), PeripheralFault> {
+    pub(crate) fn unmodelled(register: usize, bits: u8) -> Result<(), PeripheralFault> {
         match BITS.iter().find(|bit| bit.register == register && bit.mask & bits != 0) {
             Some(bit) => Err(PeripheralFault::Unmodelled { what: bit.what }),
             None => Ok(()),
@@ -531,7 +543,10 @@ impl Peripheral for Sfr {
             .filter(requests)
             .map(|&(_, vector, i2c)| i2c.filter(|_| shared.i2c).unwrap_or(vector));
         let state = self.i2c_state.filter(|_| shared.i2c && shared.i2c_state);
-        self.lines = vectors.chain(state).fold(0, |lines, vector| lines | 1 << vector);
+        let accvie = sfr[IE1] & ie1::ACCVIE != 0;
+        let violation = self.access_violation.filter(|_| accvie && shared.accvifg);
+        let vectors = vectors.chain(state).chain(violation);
+        self.lines = vectors.fold(0, |lines, vector| lines | 1 << vector);
     }
 
     fn interrupts(&self, _: u64) -> u64 {

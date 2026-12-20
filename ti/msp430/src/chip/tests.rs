@@ -17,7 +17,7 @@ use microsim_core::units::Frequency;
 use microsim_desc::{Limits, Peripheral};
 
 use crate::msp430g2553::device;
-use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};
+use crate::sfr::{IE1, IE2, IFG1, IFG2, Sfr, Shared, ifg1};
 
 /// The most cycles a test program runs.
 pub(crate) const MAX_CYCLES: u64 = 10_000;
@@ -153,15 +153,6 @@ fn flash_that_firmware_does_not_fill_is_erased() {
     assert_eq!((r(&mcu, 5), r(&mcu, 6)), (0xFFFF, 0x00FF));
 }
 
-/// The flash controller programs flash, SLAU144K section 7.3.
-#[test]
-fn a_write_to_flash_or_information_memory_faults() {
-    let what = "a write to flash or information memory, which the flash controller programs";
-    let unmodelled = ComponentFault::Unmodelled { what };
-    assert_eq!(fault(msp430_asm!("mov #0, &0xc100\n jmp .")), unmodelled);
-    assert_eq!(fault(msp430_asm!("mov.b #0, &0x1040\n jmp .")), unmodelled);
-}
-
 /// 256 bytes of information memory from 1000h, SLAS735J table 8. Segment
 /// A holds each chip's calibration data, SLAS735J "Flash Memory".
 #[test]
@@ -193,9 +184,19 @@ fn a_debugger_reads_known_memory_and_faults_on_the_rest() {
     let mut mcu = run(msp430_asm!("mov #0x1234, &0x0200\n jmp ."));
     assert_eq!(mcu.read(0x0200, Size::Half), Ok(0x1234));
     assert_eq!(mcu.read(0xC000, Size::Half), Ok(0x40B2));
+    // The flash controller has the information memory's addresses, as it
+    // writes it, so a debugger's read that memory does not answer goes to
+    // it.
     let mut undefined = |addr, size| {
         let fault = of_u1(mcu.read(addr, size).unwrap_err());
-        assert!(matches!(fault, ComponentFault::Undefined { .. }), "{addr:#x}: {fault}");
+        let undefined = match &fault {
+            ComponentFault::Undefined { .. } => true,
+            ComponentFault::Peripheral { peripheral, fault } => {
+                peripheral == "FLASH" && matches!(fault, PeripheralFault::Undefined { .. })
+            }
+            _ => false,
+        };
+        assert!(undefined, "{addr:#x}: {fault}");
     };
     undefined(0x0202, Size::Byte);
     undefined(0x1000, Size::Half);
@@ -396,7 +397,8 @@ fn the_core_runs_at_the_dco_s_frequency() {
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let mut mcu = Standalone::new(config()).unwrap();
     let unmodelled = |p: &&Peripheral| {
-        let modelled = ["sfr", "bcs_plus", "wdt_plus", "port", "port_no_interrupt", "timer_a3"];
+        let modelled =
+            ["sfr", "bcs_plus", "wdt_plus", "flash", "port", "port_no_interrupt", "timer_a3"];
         !modelled.contains(&&p.kind[..]) && !p.name.starts_with("USCI_")
     };
     for peripheral in device().peripherals.iter().filter(unmodelled) {
@@ -415,7 +417,7 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     }
 }
 
-/// CACTL2 is at 5Ah, and FCTL1 at 128h. SLAS735J tables 14 and 15.
+/// CACTL2 is at 5Ah, and ADC10CTL0 at 1B0h. SLAS735J tables 14 and 15.
 #[test]
 fn firmware_that_touches_a_peripheral_without_a_model_faults() {
     let no_model = |register: &str, offset| PeripheralFault::NoModel {
@@ -423,8 +425,8 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
         offset,
     };
     assert_eq!(
-        fault(msp430_asm!("mov #0xa500, &0x0128\n jmp .")),
-        named("FLASH", no_model("FCTL1", 0))
+        fault(msp430_asm!("mov #0x0010, &0x01b0\n jmp .")),
+        named("ADC10", no_model("ADC10CTL0", 0))
     );
     assert_eq!(
         fault(msp430_asm!("bis.b #1, &0x005a\n jmp .")),
@@ -435,14 +437,12 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
 // ---- SFRs ----
 
 /// A change of an enable of an owner without a model would enable what is
-/// not modelled.
+/// not modelled. Every owner of the G2553's SFR bits has a model.
 #[test]
 fn an_sfr_faults_on_a_change_of_a_bit_of_a_peripheral_without_a_model() {
-    let unmodelled = |what| named("SFR", PeripheralFault::Unmodelled { what });
-    assert_eq!(
-        fault(msp430_asm!("bis.b #0x20, &0x0000\n jmp .")),
-        unmodelled("IE1.ACCVIE, the flash controller's access violation interrupt enable")
-    );
+    let what = "IE1.ACCVIE, the flash controller's access violation interrupt enable";
+    assert_eq!(Sfr::unmodelled(IE1, 0x20), Err(PeripheralFault::Unmodelled { what }));
+    assert_eq!(Sfr::unmodelled(IE1, 0x40), Ok(()));
 }
 
 /// An enable holds what was written. WDTIE and NMIIE are the WDT+'s, which

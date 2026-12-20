@@ -9,10 +9,14 @@
 //! is a fetch from it a fault. Main flash is erased, and erased flash reads
 //! as 0FFh, SLAU144K section 7.3.2. The information memory holds what each
 //! chip was shipped with: segment A its own calibration data, SLAS735J
-//! "Flash Memory", and segments B to D what SLAS735J does not say. So a
-//! read of it faults until firmware is loaded there. A firmware image goes
-//! into flash and the information memory, as a programmer puts it. A write
-//! by the core to either faults, as it takes the flash controller.
+//! "Flash Memory", which the chip is built with, see [`crate::tlv`], and
+//! segments B to D what SLAS735J does not say. So a read of what it is not
+//! built with faults until firmware is loaded or written there. A firmware
+//! image goes into flash and the information memory, as a programmer puts
+//! it. The core's writes to either go to the flash controller, which
+//! writes and erases them, see [`crate::flash`]. While its BUSY is set, an
+//! instruction fetched from either is 3FFFh, JMP $, a read faults, and
+//! interrupts are held off, SLAU144K section 7.3.4.
 //!
 //! An instruction fetch from an address with nothing there causes a PUC, as
 //! one from the peripherals' addresses does, SLAS735J table 5, note 1.
@@ -29,10 +33,11 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, Timer_A,
-//! USCI_A0 in UART and SPI mode and USCI_B0 in SPI and I2C mode have models,
-//! see [`crate::port`], [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`],
-//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`] and [`crate::i2c`].
+//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, the flash
+//! controller, Timer_A, USCI_A0 in UART and SPI mode and USCI_B0 in SPI and
+//! I2C mode have models, see [`crate::port`], [`crate::bcs`],
+//! [`crate::wdt`], [`crate::flash`], [`crate::timer_a`], [`crate::usci_a`],
+//! [`crate::usci_b`], [`crate::spi`] and [`crate::i2c`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -64,7 +69,7 @@ use microsim_core::chip::{
     SharedState, Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
-use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
@@ -74,9 +79,10 @@ use microsim_loader::{LoadError, Segment};
 use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
 use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
+use crate::tlv::{self, Adc10Calibration};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, i2c, port, reset, spi,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, flash, i2c, port, reset, spi,
     timer_a, usci_a, usci_b, wdt,
 };
 
@@ -87,7 +93,7 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// The owners of SFR bits that have models.
-const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt, Owner::UsciA0, Owner::UsciB0];
+const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt, Owner::Flash, Owner::UsciA0, Owner::UsciB0];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
@@ -114,6 +120,22 @@ const UNKNOWN_INFO: ComponentFault = ComponentFault::Undefined {
            was shipped with",
 };
 
+/// What the flash gives for an instruction fetch while BUSY: JMP $.
+/// SLAU144K table 7-3.
+const JMP_SELF: u16 = 0x3FFF;
+
+/// What a read of flash while BUSY faults with.
+const BUSY_READ: ComponentFault = ComponentFault::Undefined {
+    what: "a read of flash while BUSY, which SLAU144K table 7-3 says reads 3FFFh and section \
+           7.3.4 says has an unpredictable result",
+};
+
+/// What an instruction fetch from flash during a block write faults with.
+const BLOCK_FETCH: ComponentFault = ComponentFault::Undefined {
+    what: "an instruction fetched from flash during a block write, for which SLAU144K table \
+           7-3 gives no instruction",
+};
+
 /// What a fetch from RAM that nothing has written faults with.
 const UNWRITTEN_FETCH: ComponentFault =
     ComponentFault::Undefined { what: "an instruction fetched from RAM that nothing has written" };
@@ -137,6 +159,8 @@ pub struct Config {
     settings: Vec<(u8, u8, u64)>,
     /// The calibration constants in segment A, with what they give.
     calibrated: Vec<(Calibrated, u8, u8, u64)>,
+    /// The ADC10's calibration in segment A.
+    adc10: Option<Adc10Calibration>,
     crystal: Option<Crystal>,
     vlo: u64,
 }
@@ -154,6 +178,7 @@ impl Config {
             skip_start_up: false,
             settings: Vec::new(),
             calibrated: Vec::new(),
+            adc10: None,
             crystal: None,
             vlo: vlo::TYPICAL,
         }
@@ -183,6 +208,13 @@ impl Config {
     /// constants there, which the DCO's frequencies do not follow.
     pub fn calibrated(mut self, at: Calibrated, bcsctl1: u8, dcoctl: u8, hz: u64) -> Config {
         self.calibrated.push((at, bcsctl1, dcoctl, hz));
+        self
+    }
+
+    /// The ADC10's calibration in segment A, SLAS735J table 11. A firmware
+    /// image that has segment A puts its own there.
+    pub fn adc10_calibrated(mut self, calibration: Adc10Calibration) -> Config {
+        self.adc10 = Some(calibration);
         self
     }
 
@@ -260,6 +292,11 @@ pub struct Processor {
     then: CoreStep,
     /// SR's low-power bits as the peripherals last heard of them.
     low_power: u16,
+    /// The flash controller.
+    flash: Option<PeripheralId>,
+    /// What the flash controller kept the core from as the instruction in
+    /// progress started, which its replay after an access sees again.
+    busy: Option<flash::Busy>,
 }
 
 /// What a step of the core waits for.
@@ -275,14 +312,22 @@ enum Waiting {
 }
 
 impl Processor {
-    fn new() -> Processor {
+    fn new(flash: Option<PeripheralId>) -> Processor {
         Processor {
             cpu: Cpu::new(),
             waiting: None,
             tell: VecDeque::new(),
             then: CoreStep::Running,
             low_power: 0,
+            flash,
+            busy: None,
         }
+    }
+
+    /// What the flash controller keeps the core from, if the chip has one.
+    fn busy(&self, chip: &Chip) -> Option<flash::Busy> {
+        let id = self.flash?;
+        Some(chip.io.peripherals.typed::<flash::Flash>(id).regs(flash::Regs::busy))
     }
 
     /// What a step of the core comes to for the chip. `before` is the
@@ -472,6 +517,41 @@ fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Dri
     spi::Drivers { clk, simo, somi }
 }
 
+/// The drivers of the I2C outputs of the USCI `name`, on their nets in
+/// `functions`.
+fn i2c_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> i2c::Drivers {
+    let net = |signal| functions.outputs[&format!("{name}.{signal}")];
+    let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+    i2c::Drivers { scl, sda }
+}
+
+/// Gives the flash controller `id` the memories of `device` other than
+/// RAM in `map`, as the core's writes to them go to it.
+fn claim_memories(device: &Description, map: &mut AddressMap, id: PeripheralId) {
+    for memory in device.memories.iter().filter(|memory| memory.name != "ram") {
+        let size = memory.size.unwrap_or(0);
+        map.claim(memory.start, memory.start + size - 1, id);
+    }
+}
+
+/// Writes segment A of `memory` with the DCO's `calibrated` settings and
+/// the ADC10's calibration `adc10`, see [`tlv::segment_a`].
+fn write_segment_a(
+    memory: &mut Memory,
+    calibrated: &[(Calibrated, u8, u8, u64)],
+    adc10: Option<Adc10Calibration>,
+) -> Result<(), String> {
+    let dco = calibrated.iter().map(|&(at, bcsctl1, dcoctl, _)| (at, bcsctl1, dcoctl));
+    let segment_a = tlv::segment_a(&dco.collect::<Vec<_>>(), adc10);
+    for (addr, byte) in (tlv::SEGMENT_A..).zip(segment_a) {
+        let Some(byte) = byte else { continue };
+        if memory.debug_write(addr, Size::Byte, byte.into()).is_none() {
+            return Err("it has no segment A for the calibration data".to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
 /// `functions` and reads the pins in `pins`.
 fn new_timer(
@@ -622,6 +702,34 @@ impl CoreMemory for Memory {
         Some(Ok(()))
     }
 
+    /// The flash controller reads flash and the information memory, which
+    /// it programs.
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
+        let span = self.span(addr, size)?;
+        if self.is_ram(addr) {
+            return Some(Err(ComponentFault::Unmodelled { what: "a bus master's access to RAM" }));
+        }
+        Some(self.value(span).ok_or(ComponentFault::Undefined {
+            what: "a write to information memory that nothing has written, which holds what \
+                   the chip was shipped with",
+        }))
+    }
+
+    /// The flash controller writes flash and the information memory, as it
+    /// programs and erases them.
+    fn master_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        self.span(addr, size)?;
+        if self.is_ram(addr) {
+            return Some(Err(ComponentFault::Unmodelled { what: "a bus master's access to RAM" }));
+        }
+        self.debug_write(addr, size, value)
+    }
+
     /// An access to memory reaches here only where it holds no known
     /// value.
     fn unclaimed(&mut self, access: IoAccess) -> Result<u32, ComponentFault> {
@@ -634,14 +742,30 @@ impl CoreMemory for Memory {
 }
 
 /// The core's bus on the chip: memory answers at once, and the rest is
-/// left to the chip.
+/// left to the chip. A write to flash or the information memory is the
+/// flash controller's.
 struct ChipBus<'a> {
     mem: &'a mut Memory,
+    /// What the flash controller keeps the core from, if the chip has one.
+    busy: Option<flash::Busy>,
+}
+
+impl ChipBus<'_> {
+    /// Whether the flash controller's BUSY is set.
+    fn busy(&self) -> bool {
+        self.busy.is_some_and(|busy| busy.busy)
+    }
 }
 
 impl Bus for ChipBus<'_> {
     fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
         let Some((region, _)) = self.mem.find(addr) else { return Ok(None) };
+        if region.kind != Kind::Ram && self.busy() {
+            return match self.busy.is_some_and(|busy| busy.block) {
+                true => Err(BLOCK_FETCH),
+                false => Ok(Some(JMP_SELF)),
+            };
+        }
         match self.mem.value(addr..addr + 2) {
             Some(word) => Ok(Some(word as u16)),
             None if region.kind == Kind::Ram => Err(UNWRITTEN_FETCH),
@@ -653,6 +777,9 @@ impl Bus for ChipBus<'_> {
     /// [`Processor::wait`] reports it.
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {
         let Some((region, _)) = self.mem.find(addr) else { return Ok(Answer::Io) };
+        if region.kind != Kind::Ram && self.busy() {
+            return Err(BUSY_READ);
+        }
         let bytes = match width {
             Width::Byte => 1,
             Width::Word => 2,
@@ -666,6 +793,9 @@ impl Bus for ChipBus<'_> {
 
     fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault> {
         let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
+        if region.kind != Kind::Ram && self.busy.is_some() {
+            return Ok(Answer::Io);
+        }
         if region.kind != Kind::Ram {
             return Err(ComponentFault::Unmodelled {
                 what: "a write to flash or information memory, which the flash controller \
@@ -715,8 +845,17 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port that `wiring`
     /// does not put on a net of the board, named like `P1.3`.
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, params, skip_start_up, settings, calibrated, crystal, vlo } =
-            config;
+        let Config {
+            device,
+            part,
+            params,
+            skip_start_up,
+            settings,
+            calibrated,
+            crystal,
+            vlo,
+            adc10,
+        } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let package = package(device, part.as_deref()).map_err(refuse)?;
         let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
@@ -730,7 +869,7 @@ impl Core for Processor {
         let functions = functions(device, sim);
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        let mut shared = None;
+        let (mut shared, mut flash_id) = (None, None);
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
             let id = match &peripheral.kind[..] {
@@ -744,6 +883,12 @@ impl Core for Processor {
                     peripherals.push(name, bcs)
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),
+                "flash" => {
+                    let new = flash::new(device, peripheral).map_err(refuse)?;
+                    let id = peripherals.push(name, new);
+                    claim_memories(device, &mut map, id);
+                    *flash_id.insert(id)
+                }
                 "port" | "port_no_interrupt" => {
                     let new = port::new(device, peripheral, &pins, &functions, sim);
                     peripherals.push(name, new.map_err(refuse)?)
@@ -761,10 +906,7 @@ impl Core for Processor {
                 }
                 "usci_b" if usci(peripheral) => {
                     let drivers = spi_drivers(name, &functions, sim);
-                    let net = |signal| functions.outputs[&format!("{name}.{signal}")];
-                    let [scl, sda] =
-                        ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
-                    let i2c = i2c::Drivers { scl, sda };
+                    let i2c = i2c_drivers(name, &functions, sim);
                     let new = usci_b::new(device, peripheral, &pins, drivers, i2c);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
@@ -781,14 +923,9 @@ impl Core for Processor {
 
         let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
         let mut memory = Memory::new(device).map_err(refuse)?;
-        for &(at, bcsctl1, dcoctl, _) in &calibrated {
-            let (bcsctl1, dcoctl) = (u32::from(bcsctl1), u32::from(dcoctl));
-            let written = memory.debug_write(at.address() - 1, Size::Half, dcoctl | bcsctl1 << 8);
-            if written.is_none() {
-                return Err(refuse("it has no segment A for the calibration".to_owned()));
-            }
-        }
-        Ok(Machine::new(device.name.clone(), Processor::new(), memory, chip, pins))
+        write_segment_a(&mut memory, &calibrated, adc10).map_err(refuse)?;
+        let processor = Processor::new(flash_id);
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
 
     fn now(&self) -> u64 {
@@ -808,11 +945,16 @@ impl Core for Processor {
         &mut self,
         lines: u64,
         mem: &mut Memory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        let busy = self.busy(chip);
+        self.busy = busy;
+        // SLAU144K section 7.3.4: "Interrupts are automatically disabled
+        // during any flash operation" on the MSP430G2xx.
+        let lines = if busy.is_some_and(|busy| busy.busy) { 0 } else { lines };
         self.cpu.set_requests(requests(lines));
         let before = self.cpu.registers();
-        let step = self.cpu.step(&mut ChipBus { mem })?;
+        let step = self.cpu.step(&mut ChipBus { mem, busy })?;
         self.stepped(step, Some(before), mem)
     }
 
@@ -822,6 +964,7 @@ impl Core for Processor {
         mem: &mut Memory,
         _: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        let busy = self.busy;
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Told => return answer.map(|_| self.next()),
             Waiting::Cpu => answer.map(|value| value as u16),
@@ -834,7 +977,7 @@ impl Core for Processor {
                 (0..bytes).fold(0, |value, n| value | u16::from(at(addr + n)) << (8 * n))
             }),
         };
-        let step = self.cpu.resume(&mut ChipBus { mem }, answer)?;
+        let step = self.cpu.resume(&mut ChipBus { mem, busy }, answer)?;
         self.stepped(step, None, mem)
     }
 
