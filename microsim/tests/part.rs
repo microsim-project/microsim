@@ -78,7 +78,7 @@ fn an_stm32_wired_by_pin_number_runs_its_firmware() {
 fn a_builder_tells_its_parts_name_package_and_pins() {
     let builder = part("stm32c031f4p").unwrap();
     assert_eq!((builder.name(), builder.package()), ("STM32C031F4P", "TSSOP20"));
-    assert_eq!(builder.pins().next(), Some((1, &["PB7".to_owned()][..])));
+    assert_eq!(builder.pins().next(), Some(("1", &["PB7".to_owned()][..])));
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn a_pad_or_a_pin_the_package_lacks_is_refused() {
     assert_eq!((&pad[..], &pads[0][..]), ("PB10", "PB7"));
     assert!(error.to_string().starts_with("the STM32C031F4P has no pad PB10. Its pads are PB7, "));
 
-    let error = refused(part("STM32C031F4P").unwrap().pin(4, net));
+    let error = refused(part("STM32C031F4P").unwrap().pin("4", net));
     assert_eq!(
         error.to_string(),
         "the STM32C031F4P's package, TSSOP20, has no pin 4 that carries a pad"
@@ -172,7 +172,7 @@ fn a_pad_goes_on_one_net_only() {
     let other = sim.add_net("OTHER");
     let builder = part("ATmega328P-PU").unwrap().pad("PB5", net).unwrap();
     // PB5 is on pin 19 of the 28P3: DS40002061B figure 1-1.
-    let builder = builder.pin(19, net).expect("the pin's pad is on the net already");
+    let builder = builder.pin("19", net).expect("the pin's pad is on the net already");
     let error = refused(builder.pad("PB5", other));
     assert_eq!(error.to_string(), "the ATmega328P-PU's pad PB5 is on another net already");
 }

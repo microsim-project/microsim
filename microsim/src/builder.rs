@@ -103,10 +103,11 @@ impl PartBuilder {
         &self.package.name
     }
 
-    /// The package's pins that carry pads, by number, each with its pads.
-    /// A pin with several pads has them bonded together.
-    pub fn pins(&self) -> impl Iterator<Item = (u32, &'static [String])> {
-        self.package.pins.iter().map(|(pin, pads)| (*pin, &pads[..]))
+    /// The package's pins that carry pads, by name, such as `"19"` or a
+    /// grid array's `"A1"`, each with its pads. A pin with several pads has
+    /// them bonded together.
+    pub fn pins(&self) -> impl Iterator<Item = (&'static str, &'static [String])> {
+        self.package.pins.iter().map(|(pin, pads)| (&pin[..], &pads[..]))
     }
 
     /// Put the pad called `pad`, such as `"PB5"`, on a net of the board.
@@ -127,13 +128,13 @@ impl PartBuilder {
         Err(PartError::NoSuchPad { part: self.name().into(), pad: pad.into(), pads })
     }
 
-    /// Put pin `pin` of the package on a net of the board, with every pad
-    /// the pin carries. The pin must carry a pad: the supply pins are
-    /// powered by [`PartBuilder::rails`].
-    pub fn pin(mut self, pin: u32, net: NetId) -> Result<Self, PartError> {
-        let Some((_, pads)) = self.pins().find(|&(number, _)| number == pin) else {
+    /// Put pin `pin` of the package, such as `"19"`, on a net of the board,
+    /// with every pad the pin carries. The pin must carry a pad: the supply
+    /// pins are powered by [`PartBuilder::rails`].
+    pub fn pin(mut self, pin: &str, net: NetId) -> Result<Self, PartError> {
+        let Some(pads) = self.package.pin(pin) else {
             let (part, package) = (self.name().into(), self.package().into());
-            return Err(PartError::NoSuchPin { part, package, pin });
+            return Err(PartError::NoSuchPin { part, package, pin: pin.into() });
         };
         for pad in pads {
             self.connect(pad, net)?;
@@ -293,7 +294,7 @@ pub enum PartError {
         pads: Vec<String>,
     },
     /// The part's package has no pin of the number that carries a pad.
-    NoSuchPin { part: String, package: String, pin: u32 },
+    NoSuchPin { part: String, package: String, pin: String },
     /// The pad is on another net already.
     Connected { part: String, pad: String },
     /// The crystal cannot be where it was put.

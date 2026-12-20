@@ -240,10 +240,12 @@ PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 
-# The packages: which pads each pin carries. Pins that carry no pad, such as
-# supplies, are left out. A pin with several pads has them bonded together, as
-# pin 1 of the STM32C091's TSSOP20 has PB7 and PB8. A pad that is a port's bit
-# needs no entry of its own under [pad].
+# The packages: which pads each pin carries. A pin is named as the datasheet
+# names it: by its number, or by letters and a number, as a grid array's A1,
+# or by letters alone, as EP for an exposed pad. Pins that carry no pad, such
+# as supplies, are left out. A pin with several pads has them bonded together,
+# as pin 1 of the STM32C091's TSSOP20 has PB7 and PB8. A pad that is a port's
+# bit needs no entry of its own under [pad].
 [package.TSSOP20]
 pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15" }
 checked = true

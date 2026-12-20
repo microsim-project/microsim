@@ -468,9 +468,20 @@ pub enum Direction {
 pub struct Package {
     /// Such as `"TSSOP20"`.
     pub name: String,
-    /// Each pin by number, with the pads it carries, in the order of the pins.
-    pub pins: Vec<(u32, Vec<String>)>,
+    /// Each pin by its name, with the pads it carries, in the order of the
+    /// pins: those with a number by their number, such as `"1"`, and then
+    /// the others, such as a grid array's `"A1"`, by their letters and then
+    /// their number.
+    pub pins: Vec<(String, Vec<String>)>,
     pub checked: bool,
+}
+
+impl Package {
+    /// The pads that the pin called `pin` carries, such as `"19"`, if the
+    /// package has such a pin with a pad.
+    pub fn pin(&self, pin: &str) -> Option<&[String]> {
+        self.pins.iter().find(|(name, _)| name == pin).map(|(_, pads)| &pads[..])
+    }
 }
 
 /// A fuse byte, or word: settings that the chip reads when it starts and that
@@ -1518,18 +1529,45 @@ impl Loader<'_> {
         let mut packages = Vec::new();
         for (name, package) in &chip.package {
             let mut pins = Vec::new();
-            for (&pin, pads) in &package.pins {
+            for (pin, pads) in &package.pins {
+                if !pin_name(pin) {
+                    let what = format!("package {name} has a pin {pin:?}");
+                    return invalid(CHIP, format!("{what}: a pin is a number, or letters and one"));
+                }
                 for pad in pads.names() {
                     if !chip.pad.contains_key(pad) {
                         self.port(chip, pad)?;
                     }
                 }
-                pins.push((pin, pads.names().to_vec()));
+                pins.push((pin.clone(), pads.names().to_vec()));
             }
+            pins.sort_by_cached_key(|(pin, _)| pin_order(pin));
             packages.push(Package { name: name.clone(), pins, checked: package.checked });
         }
         Ok(packages)
     }
+}
+
+/// Whether `pin` names a pin as a package does: a number without leading
+/// zeros, such as `"12"`, letters and such a number, such as a grid array's
+/// `"A1"`, or letters alone, such as `"EP"` for an exposed pad. Each pin then
+/// has one spelling.
+fn pin_name(pin: &str) -> bool {
+    let (letters, number) = pin_order(pin);
+    let spelled = match number {
+        0 => letters.clone(),
+        number => format!("{letters}{number}"),
+    };
+    !pin.is_empty() && spelled == pin && letters.chars().all(|c| c.is_ascii_uppercase())
+}
+
+/// What the pins of a package are ordered by: the letters a pin's name starts
+/// with, and then its number, so that 2 is before 10 and every numbered pin
+/// before A1. A name without a number counts as 0.
+fn pin_order(pin: &str) -> (String, u64) {
+    let digits = pin.find(|c: char| c.is_ascii_digit()).unwrap_or(pin.len());
+    let (letters, number) = pin.split_at(digits);
+    (letters.to_owned(), number.parse().unwrap_or(0))
 }
 
 /// Refuse gates in registers the chip does not have.

@@ -254,21 +254,21 @@ fn the_packages_are_those_of_table_2() {
     let chip = chip();
     let pin = |package: &str, pad: &str| {
         let package = chip.packages.iter().find(|p| p.name == package).unwrap();
-        package.pins.iter().find(|(_, pads)| pads == &[pad]).map(|(pin, _)| *pin)
+        package.pins.iter().find(|(_, pads)| pads == &[pad]).map(|(pin, _)| &pin[..])
     };
     for package in ["N20", "PW20"] {
-        assert_eq!(pin(package, "P1.0"), Some(2));
-        assert_eq!(pin(package, "P1.6"), Some(14));
-        assert_eq!(pin(package, "P2.6"), Some(19));
-        assert_eq!(pin(package, "RST"), Some(16));
+        assert_eq!(pin(package, "P1.0"), Some("2"));
+        assert_eq!(pin(package, "P1.6"), Some("14"));
+        assert_eq!(pin(package, "P2.6"), Some("19"));
+        assert_eq!(pin(package, "RST"), Some("16"));
         assert_eq!(pin(package, "P3.0"), None);
     }
-    assert_eq!(pin("PW28", "P3.1"), Some(8));
-    assert_eq!(pin("PW28", "P3.7"), Some(21));
-    assert_eq!(pin("PW28", "TEST"), Some(25));
-    assert_eq!(pin("RHB32", "P1.0"), Some(31));
-    assert_eq!(pin("RHB32", "P1.1"), Some(1));
-    assert_eq!(pin("RHB32", "P2.7"), Some(25));
+    assert_eq!(pin("PW28", "P3.1"), Some("8"));
+    assert_eq!(pin("PW28", "P3.7"), Some("21"));
+    assert_eq!(pin("PW28", "TEST"), Some("25"));
+    assert_eq!(pin("RHB32", "P1.0"), Some("31"));
+    assert_eq!(pin("RHB32", "P1.1"), Some("1"));
+    assert_eq!(pin("RHB32", "P2.7"), Some("25"));
     let pins = |package: &str| chip.packages.iter().find(|p| p.name == package).unwrap().pins.len();
     assert_eq!((pins("N20"), pins("PW20"), pins("PW28"), pins("RHB32")), (18, 18, 26, 26));
 }

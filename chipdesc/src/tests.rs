@@ -604,7 +604,10 @@ fn a_package_maps_pins_to_one_pad_or_several() {
     assert_eq!(package.name, "TSSOP20");
     assert_eq!(
         package.pins,
-        [(1, vec!["PB7".to_owned(), "PA2".to_owned()]), (3, vec!["PA2".to_owned()])]
+        [
+            ("1".to_owned(), vec!["PB7".to_owned(), "PA2".to_owned()]),
+            ("3".to_owned(), vec!["PA2".to_owned()])
+        ]
     );
 }
 
@@ -901,15 +904,39 @@ fn an_msp430_s_interrupts_are_its_vectors_below_reset() {
     assert!(error.message.contains("USART2's global is 31"), "{}", error.message);
 }
 
+/// A pin's name is a string, as not every package numbers its pins: a
+/// grid array has A1, and an exposed pad may have only a name.
+#[test]
+fn pins_are_in_the_order_of_their_numbers_and_then_of_their_letters() {
+    let pins =
+        r#"pins = { 10 = "PA2", EP = "PA2", A10 = "PA2", 2 = "PA2", A2 = "PA2", B1 = "PA2" }"#;
+    let text = with(ARM_CHIP, r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }"#, pins);
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    let package = &chip.packages[0];
+    let names: Vec<&str> = package.pins.iter().map(|(pin, _)| &pin[..]).collect();
+    assert_eq!(names, ["2", "10", "A2", "A10", "B1", "EP"]);
+    assert_eq!(package.pin("A10"), Some(&["PA2".to_owned()][..]));
+    assert_eq!(package.pin("3"), None);
+}
+
+/// Each pin has one spelling, so that 1 and 01 are not two pins.
+#[test]
+fn a_pin_is_a_number_or_letters_and_a_number() {
+    for pin in ["01", "0", "a1", "1A", "A01", "\"P 1\"", "\"\""] {
+        let message = arm_error("3 = \"PA2\" }", &format!("{pin} = \"PA2\" }}"));
+        assert!(message.contains("a pin is a number, or letters and one"), "{pin}: {message}");
+    }
+}
+
 #[test]
 fn a_pad_of_no_port_says_so_and_a_package_may_carry_it() {
     let chip = avr();
     let adc6 = chip.pad("ADC6").unwrap();
     assert_eq!(adc6.port, None);
     let package = &chip.packages[0];
-    assert_eq!(package.pins[0], (19, vec!["ADC6".to_owned()]));
+    assert_eq!(package.pins[0], ("19".to_owned(), vec!["ADC6".to_owned()]));
     // PD1 has no entry of its own, and is a port's bit.
-    assert_eq!(package.pins[2], (31, vec!["PD1".to_owned()]));
+    assert_eq!(package.pins[2], ("31".to_owned(), vec!["PD1".to_owned()]));
     let message = avr_error("ADC6 = {", "PD7 = {");
     assert!(message.contains("pad PD7 is a port's bit, but says it is not"), "{message}");
     let message = avr_error("19 = \"ADC6\"", "19 = \"ADC5\"");

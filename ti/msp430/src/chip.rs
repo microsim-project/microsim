@@ -368,7 +368,7 @@ fn requests(lines: u64) -> Requests {
 fn package<'a>(
     device: &'a Description,
     part: Option<&str>,
-) -> Result<&'a [(u32, Vec<String>)], String> {
+) -> Result<&'a [(String, Vec<String>)], String> {
     let Some(part) = part else {
         let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
         return Err(format!(
@@ -391,7 +391,7 @@ fn package<'a>(
 /// its own. A pin of the board's that is no such pad is refused.
 fn pin_nets(
     device: &Description,
-    package: &[(u32, Vec<String>)],
+    package: &[(String, Vec<String>)],
     board: BTreeMap<String, NetId>,
     sim: &mut Builder,
 ) -> Result<BTreeMap<String, NetId>, NoSuchPin> {

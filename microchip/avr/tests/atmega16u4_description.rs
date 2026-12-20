@@ -223,9 +223,7 @@ fn both_packages_carry_every_pad() {
 fn pins_carry_the_pads_figure_1_1_gives_them() {
     let chip = atmega32u4();
     let package = chip.packages.iter().find(|p| p.name == "44ML").unwrap();
-    let pin = |number: u32| {
-        package.pins.iter().find(|(pin, _)| *pin == number).map(|(_, pads)| &pads[0][..])
-    };
+    let pin = |number: u32| package.pin(&number.to_string()).map(|pads| &pads[0][..]);
     assert_eq!(pin(1), Some("PE6"));
     assert_eq!(pin(2), None, "UVCC");
     assert_eq!(pin(3), Some("DM"));

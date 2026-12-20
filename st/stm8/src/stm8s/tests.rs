@@ -241,12 +241,14 @@ fn the_20_pin_packages_carry_the_same_pads() {
     for (_, chip) in chips() {
         let package = |name: &str| chip.packages.iter().find(|p| p.name == name).unwrap();
         for (pin, pads) in &package("TSSOP20").pins {
-            assert_eq!(pads, &[tssop[*pin as usize - 1]], "pin {pin}");
+            let number: usize = pin.parse().unwrap();
+            assert_eq!(pads, &[tssop[number - 1]], "pin {pin}");
         }
         assert_eq!(package("TSSOP20").pins.len(), 17);
         // The UFQFPN20's pin n carries what the TSSOP20's pin n + 3 does.
         for (pin, pads) in &package("UFQFPN20").pins {
-            assert_eq!(pads, &[tssop[(*pin as usize + 2) % 20]], "pin {pin}");
+            let number: usize = pin.parse().unwrap();
+            assert_eq!(pads, &[tssop[(number + 2) % 20]], "pin {pin}");
         }
         assert_eq!(package("UFQFPN20").pins.len(), 17);
     }
@@ -316,7 +318,7 @@ fn functions(chip: &Chip, pad: &str) -> Vec<String> {
 }
 
 /// The pads of `package`, by pin.
-fn pins<'a>(chip: &'a Chip, package: &str) -> &'a [(u32, Vec<String>)] {
+fn pins<'a>(chip: &'a Chip, package: &str) -> &'a [(String, Vec<String>)] {
     &chip.packages.iter().find(|candidate| candidate.name == package).unwrap().pins
 }
 
@@ -533,8 +535,8 @@ fn the_stm8s105s_packages_carry_the_ports_table_1_counts() {
     }
     assert_eq!(pins(&chip, "LQFP32"), pins(&chip, "UFQFPN32"));
     let pin = |package, pin: u32| {
-        let pins = pins(&chip, package);
-        pins.iter().find(|(number, _)| *number == pin).map(|(_, pads)| pads[0].clone())
+        let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
+        package.pin(&pin.to_string()).map(|pads| pads[0].clone())
     };
     assert_eq!(pin("LQFP48", 9).as_deref(), Some("PA3"));
     assert_eq!(pin("LQFP48", 48).as_deref(), Some("PD7"));
@@ -790,8 +792,8 @@ fn the_stm8s207s_packages_carry_the_ports_table_2_counts() {
         assert!(pins.iter().any(|(_, pads)| pads == &["NRST"]), "{package}");
     }
     let pin = |package, pin: u32| {
-        let pins = pins(&chip, package);
-        pins.iter().find(|(number, _)| *number == pin).map(|(_, pads)| pads[0].clone())
+        let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
+        package.pin(&pin.to_string()).map(|pads| pads[0].clone())
     };
     assert_eq!(pin("LQFP80", 13).as_deref(), Some("PH0"));
     assert_eq!(pin("LQFP80", 72).as_deref(), Some("PI7"));

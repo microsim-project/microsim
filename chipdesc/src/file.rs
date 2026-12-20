@@ -377,7 +377,7 @@ impl OneOrMore {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Package {
-    pub pins: BTreeMap<u32, OneOrMore>,
+    pub pins: BTreeMap<String, OneOrMore>,
     #[serde(default)]
     pub checked: bool,
 }

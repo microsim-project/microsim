@@ -497,8 +497,7 @@ fn pins_carry_the_pads_table_12_gives_them() {
     let chip = description();
     let pin = |package: &str, number: u32| {
         let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
-        let (_, pads) = package.pins.iter().find(|(pin, _)| *pin == number).unwrap();
-        pads.join(",")
+        package.pin(&number.to_string()).unwrap().join(",")
     };
     assert_eq!(pin("TSSOP20", 1), "PB7");
     assert_eq!(pin("TSSOP20", 16), "PA11");

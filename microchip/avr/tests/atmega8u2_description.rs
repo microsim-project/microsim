@@ -187,9 +187,7 @@ fn both_packages_carry_every_pad() {
 fn pins_carry_the_pads_figure_1_1_gives_them() {
     let chip = atmega16u2();
     let package = chip.packages.iter().find(|p| p.name == "32A").unwrap();
-    let pin = |number: u32| {
-        package.pins.iter().find(|(pin, _)| *pin == number).map(|(_, pads)| &pads[0][..])
-    };
+    let pin = |number: u32| package.pin(&number.to_string()).map(|pads| &pads[0][..]);
     assert_eq!(pin(1), Some("XTAL1"));
     assert_eq!(pin(2), Some("PC0"));
     assert_eq!(pin(4), None, "VCC");

@@ -206,9 +206,7 @@ fn the_package_carries_every_pad() {
 fn pins_carry_the_pads_figure_1_1_gives_them() {
     let chip = atmega2560();
     let package = chip.packages.iter().find(|p| p.name == "100A").unwrap();
-    let pin = |number: u32| {
-        package.pins.iter().find(|(pin, _)| *pin == number).map(|(_, pads)| &pads[0][..])
-    };
+    let pin = |number: u32| package.pin(&number.to_string()).map(|pads| &pads[0][..]);
     assert_eq!(pin(1), Some("PG5"));
     assert_eq!(pin(10), None, "VCC");
     assert_eq!(pin(27), Some("PH7"));

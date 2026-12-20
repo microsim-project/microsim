@@ -155,12 +155,15 @@ fn packages(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<Str
                 differences.push(format!("ATDF has package {}", pinout.name));
                 continue;
             };
-            let theirs: Vec<(u32, Vec<String>)> = pinout
+            let mut theirs: Vec<(u32, Vec<String>)> = pinout
                 .pins
                 .iter()
                 .filter(|(_, pad)| !UNDESCRIBED.contains(&&pad[..]))
                 .map(|(pin, pad)| (pin.parse().unwrap(), vec![pad.clone()]))
                 .collect();
+            theirs.sort();
+            let theirs: Vec<_> =
+                theirs.into_iter().map(|(pin, pads)| (pin.to_string(), pads)).collect();
             if package.pins != theirs {
                 differences.push(format!("package {name}: pins differ from the ATDF's"));
             }

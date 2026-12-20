@@ -153,7 +153,7 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
     let chip = description("atmega328p");
     let pin = |package: &str, number: u32| {
         let package = chip.packages.iter().find(|p| p.name == package).unwrap();
-        package.pins.iter().find(|(pin, _)| *pin == number).map(|(_, pads)| pads[0].clone())
+        package.pin(&number.to_string()).map(|pads| pads[0].clone())
     };
     assert_eq!(pin("28P3", 1).as_deref(), Some("PC6"));
     assert_eq!(pin("28P3", 7), None, "VCC");
