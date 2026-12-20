@@ -18,7 +18,8 @@
 //! accessed.
 //!
 //! Not modelled, and a fault when used: attaching to the bus (UDCON
-//! DETACH), low speed (LSM) and remote wake-up (RMWKUP).
+//! DETACH), low speed (LSM), remote wake-up (RMWKUP), and on the ATmega16U2
+//! direct drive of D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -70,6 +71,22 @@ pub const REGCR: u16 = 0x63;
 
 /// REGCR's REGDIS, which disables the regulator. Bits 7 to 1 are reserved.
 const REGCR_REGDIS: u8 = 1;
+
+/// UPOE, the direct drive of D+ and D-, which the ATmega32U4 does not have:
+/// the model knows it at the ATmega16U2's address, Atmel-7799E section
+/// 20.10.2.
+pub const UPOE: u16 = 0xFB;
+
+// Bits of UPOE, Atmel-7799E section 20.10.2: UPWE, the direct drive mode,
+// and UPDRV, the levels it drives. Bits 3 and 2 are reserved, and DPI and
+// DMI, bits 1 and 0, are read-only.
+const UPOE_UPWE: u8 = 0b11 << 6;
+const UPOE_UPDRV: u8 = 0b11 << 4;
+const UPOE_DPI_DMI: u8 = 0b11;
+/// UPWE of table 20-2's "Direct drive of DP/DM (UPDRV[1:0] values)". 00
+/// disables direct drive, and 01 and 11 are reserved.
+const UPOE_UPWE_DIRECT: u8 = 0b10 << 6;
+const STOPPED_UPOE: &str = "UPOE while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
 
 /// UHWCON's UVREGE, the USB pad regulator enable, section 21.13.1. The
 /// other bits are reserved.
@@ -144,8 +161,9 @@ pub const REGISTERS: [ModelledRegister; 23] = [
 ];
 
 /// The registers of a controller of [`Kind::WithoutVbus`], Atmel-7799E
-/// sections 20.10 and 21.18. UPOE is not modelled.
-pub const REGISTERS_WITHOUT_VBUS: [ModelledRegister; 20] = [
+/// sections 20.10 and 21.18. UPOE's DPI and DMI read the pins, so it has no
+/// reset value of its own.
+pub const REGISTERS_WITHOUT_VBUS: [ModelledRegister; 21] = [
     ModelledRegister { name: "REGCR", bytes: &[REGCR], reset: Some(0) },
     ModelledRegister { name: "USBCON", bytes: &[USBCON], reset: Some(USBCON_RESET as u32) },
     ModelledRegister { name: "UDCON", bytes: &[UDCON], reset: Some(UDCON_RESET as u32) },
@@ -166,6 +184,7 @@ pub const REGISTERS_WITHOUT_VBUS: [ModelledRegister; 20] = [
     ModelledRegister { name: "UEDATX", bytes: &[UEDATX], reset: Some(0) },
     ModelledRegister { name: "UEBCLX", bytes: &[UEBCLX], reset: Some(0) },
     ModelledRegister { name: "UEINT", bytes: &[UEINT], reset: Some(0) },
+    ModelledRegister { name: "UPOE", bytes: &[UPOE], reset: None },
 ];
 
 /// Which USB controller a chip has.
@@ -368,6 +387,12 @@ impl Usb {
         self.catch_up(cx);
         Ok(match self.layout.model(addr) {
             REGCR => self.regcr,
+            // Atmel-7799E section 20.10.2: DPI and DMI reflect the D+ and D-
+            // pins. The datasheet gives no input levels for the USB pads.
+            UPOE => {
+                let what = "reading D+ and D- (UPOE DPI, DMI)";
+                return Err(PeripheralFault::Unmodelled { what });
+            }
             UHWCON => self.uhwcon,
             USBCON => self.usbcon,
             USBSTA => USBSTA_ID | if self.vbus { USBSTA_VBUS } else { 0 },
@@ -420,6 +445,10 @@ impl Usb {
                 reserved(REGCR_REGDIS, "setting a reserved bit of REGCR")?;
                 self.regcr = value;
             }
+            // Atmel-7799E section 20.8: "The USB controller has to be enabled
+            // to write a value", and section 20.5.3 does not list UPOE among
+            // the registers that FRZCLK leaves accessible.
+            UPOE => self.write_upoe(value & !UPOE_DPI_DMI)?,
             UHWCON => {
                 reserved(UHWCON_UVREGE, "setting a reserved bit of UHWCON")?;
                 self.uhwcon = value;
@@ -543,6 +572,28 @@ impl Usb {
     /// The controller has started a handler. Its flags are cleared only by
     /// software (sections 21.13.1 and 22.18.1), so nothing changes.
     pub fn acknowledge(&mut self, _: u32) {}
+
+    /// Write UPOE, whose DPI and DMI are read-only, Atmel-7799E section
+    /// 20.10.2. With direct drive disabled, UPDRV is "relevant only when
+    /// one of the direct drive modes for USB is enable", and reads of the
+    /// register fault, so the model keeps nothing. Direct drive itself
+    /// faults: the datasheet gives no levels for the USB pads.
+    fn write_upoe(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        self.needs_clock(STOPPED_UPOE)?;
+        if value & !(UPOE_UPWE | UPOE_UPDRV) != 0 {
+            return Err(PeripheralFault::Undefined { what: "setting a reserved bit of UPOE" });
+        }
+        match value & UPOE_UPWE {
+            0 => Ok(()),
+            UPOE_UPWE_DIRECT => {
+                let what = "driving D+ and D- directly (UPOE UPWE)";
+                Err(PeripheralFault::Unmodelled { what })
+            }
+            _ => Err(PeripheralFault::Undefined {
+                what: "a reserved USB direct drive mode (UPOE UPWE)",
+            }),
+        }
+    }
 }
 
 /// The USB controller of `kind` with its registers and vectors where a

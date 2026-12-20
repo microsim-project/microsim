@@ -402,4 +402,50 @@ fn without_vbus_udcon_has_rstcpu_at_bit_2_and_no_low_speed() {
     assert_eq!(bench.read(UDCON, 2), Ok(UDCON_DETACH));
 }
 
+/// Atmel-7799E section 20.10.2 and table 20-2: UPWE 00 disables direct
+/// drive, and 01 and 11 are reserved. Bits 3 and 2 are reserved too.
+/// Setting a reserved bit or mode faults. DPI and DMI are read-only, and
+/// writing them does nothing.
+#[test]
+fn upoe_takes_direct_drive_off_and_its_reserved_settings_fault() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    for value in [0, 0b0011_0000, 0b0000_0011] {
+        assert_eq!(bench.write(UPOE, value, 0), Ok(()), "{value:#010b}");
+    }
+    let mode =
+        Err(PeripheralFault::Undefined { what: "a reserved USB direct drive mode (UPOE UPWE)" });
+    assert_eq!(bench.write(UPOE, 0b01 << 6, 0), mode);
+    assert_eq!(bench.write(UPOE, 0b11 << 6, 0), mode);
+    for bit in [3, 2] {
+        let fault = Err(PeripheralFault::Undefined { what: "setting a reserved bit of UPOE" });
+        assert_eq!(bench.write(UPOE, 1 << bit, 0), fault, "bit {bit}");
+    }
+}
+
+/// Atmel-7799E section 20.8: "The USB controller has to be enabled to write
+/// a value". Section 20.5.3 does not list UPOE among the registers that
+/// FRZCLK leaves accessible. Writing it with the clock stopped faults.
+#[test]
+fn writing_upoe_with_the_clock_stopped_faults() {
+    let what = "UPOE while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
+    for usbcon in [USBCON_USBE | USBCON_FRZCLK, USBCON_FRZCLK, 0] {
+        let mut bench = bench_of(Kind::WithoutVbus);
+        bench.write(USBCON, usbcon, 0).unwrap();
+        let fault = Err(PeripheralFault::Undefined { what });
+        assert_eq!(bench.write(UPOE, 0, 0), fault, "{usbcon:#x}");
+    }
+}
+
+/// Direct drive of D+ and D- (Atmel-7799E table 20-2) and reading them
+/// (section 20.10.2) fault, naming UPOE's bits: the datasheet gives no
+/// output or input levels for the USB pads.
+#[test]
+fn direct_drive_and_reading_d_plus_and_d_minus_fault() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    let drive = PeripheralFault::Unmodelled { what: "driving D+ and D- directly (UPOE UPWE)" };
+    assert_eq!(bench.write(UPOE, 0b10 << 6, 0), Err(drive));
+    let read = PeripheralFault::Unmodelled { what: "reading D+ and D- (UPOE DPI, DMI)" };
+    assert_eq!(bench.read(UPOE, 0), Err(read));
+}
+
 mod endpoints;

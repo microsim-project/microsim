@@ -10,7 +10,7 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Electrical, Level};
-use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
 /// entry off.
@@ -286,17 +286,14 @@ fn port_c_has_no_pc3() {
     assert!(mcu.pin("PC3").is_err());
 }
 
-/// What the model does not have faults, naming the register: here UPOE, the
-/// USB controller's direct drive (section 20.10.2), the watchdog's WDTCSR
-/// (section 10.5.2), SPCR (section 17.5.1), ACSR (section 22.2.1) and
-/// UCSR1D, the USART's flow control (section 18.11.5).
+/// What the model does not have faults, naming the register: here the
+/// watchdog's WDTCSR (section 10.5.2), SPCR (section 17.5.1), ACSR (section
+/// 22.2.1) and UCSR1D, the USART's flow control (section 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in
-        [(0xFB, "UPOE"), (0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")]
-    {
+    for (addr, name) in [(0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")] {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
 }
@@ -330,4 +327,18 @@ fn a_pin_reads_low_up_to_0v8_and_high_from_2v0() {
 fn below_2v7_a_driven_pin_is_a_finding() {
     let read = read_pd2(board(), 2.5, 2.5);
     assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
+}
+
+/// Section 20.10.2: UPOE at 0xFB is the USB controller's. DPI and DMI read
+/// the D+ and D- pins, for which the datasheet gives no input levels, so
+/// reading it faults, naming the bits.
+#[test]
+fn reading_upoe_faults_as_unmodelled() {
+    let mut mcu = Standalone::new(board()).unwrap();
+    let what = "reading D+ and D- (UPOE DPI, DMI)";
+    let fault = ComponentFault::Peripheral {
+        peripheral: "USB_DEVICE".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    };
+    assert_eq!(mcu.read(0xFB, Size::Byte), Err(in_atmega16u2(fault)));
 }
