@@ -101,3 +101,15 @@ fn a_peripheral_without_a_block_answers_only_at_its_registers() {
     let fault = ComponentFault::BadDataAddress { addr: 0x4001_0004 };
     assert_eq!(load_from(0x4001_0004), Err(Fault::Component { component, fault }));
 }
+
+/// RM0444 rev 6 table 7: 36 Kbytes of SRAM with the parity check off, as
+/// shipped, and 32 Kbytes with it on. The smaller RAM is not modelled, so
+/// RAM_PARITY_CHECK at 0, parity on (section 3.7.8), is refused.
+#[test]
+fn the_ram_parity_check_is_refused() {
+    let error = Standalone::new(Config::new(device()).option("RAM_PARITY_CHECK", 0)).err();
+    let why =
+        "option RAM_PARITY_CHECK is 0b0, not 0b1 as shipped, and what it does is not modelled";
+    let refused = microsim_core::chip::BuildError::Config { chip: PART.into(), why: why.into() };
+    assert_eq!(error, Some(refused));
+}

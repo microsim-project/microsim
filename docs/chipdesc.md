@@ -20,6 +20,7 @@ The files are with the crates that model each family:
 | Directory                      | Chips                             |
 | ------------------------------ | --------------------------------- |
 | `st/stm32/chips/c0`            | STM32C031                         |
+| `st/stm32/chips/g0`            | STM32G071                         |
 | `st/stm8/chips/stm8s`          | STM8S103, STM8S003, STM8S105      |
 | `microchip/avr/chips/atmega48` | ATmega328P, ATmega168P            |
 | `rp/chips/rp2040`              | RP2040                            |
@@ -47,6 +48,24 @@ with it from the chip's module, as a `Datasheet`.
 
 A register that the description has and no model implements is still there.
 Touching it faults, naming the peripheral and the register.
+
+### What differs between packages and parts
+
+A part differs from the chip's other parts only in its package, the sizes of
+its memories and the values its fuses are shipped with. What else a datasheet
+gives by package or part is written in those terms:
+
+- **A function only some packages have** is that of a second pad, bonded to
+  the same pin. On the STM32G071's packages of 25 to 32 pins, PC14's pin
+  carries OSC_IN too, as PF0 shares it (DS12232 rev 5 table 12). Where the
+  datasheet does not say whether the die has two pads or switches one, a
+  comment says so, and a test on hardware settles it.
+- **A peripheral only some parts have** is described for every part, when
+  the parts share the die. Its model refuses what needs a pin the part's
+  package lacks, such as a voltage reference without its VREF+ pin.
+- **A memory whose size an option sets** has the size of the options as
+  shipped. The family's crate refuses other values of that option until it
+  models them, as the STM32 crate does for RAM_PARITY_CHECK.
 
 ## Writing a description
 
