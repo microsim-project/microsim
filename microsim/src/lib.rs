@@ -19,10 +19,14 @@
 //! | `msp430`  | `msp430`    | the MSP430 core and a bare machine            |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
+//! | `chipdesc` | `chipdesc`, `registry` | chip descriptions, and the parts of the enabled families by name |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | pins, gates and other building blocks of parts |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
 //! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
+//!
+//! The families built from descriptions, `avr`, `stm32`, `stm8` and
+//! `msp430`, turn on `chipdesc` as well.
 //!
 //! `devices`, `logic`, `parts` and `board` are on by default. The architectures
 //! are not, so a build compiles only the chips it needs. `full` turns
@@ -99,6 +103,13 @@ pub use microsim_rp as rp;
 /// ```
 #[cfg(feature = "wdc")]
 pub use microsim_wdc as wdc;
+
+/// The file format that describes chips. See [`microsim_chipdesc`].
+#[cfg(feature = "chipdesc")]
+pub use microsim_chipdesc as chipdesc;
+
+#[cfg(feature = "chipdesc")]
+pub mod registry;
 
 /// Things that connect to a chip's pins from outside. See
 /// [`microsim_devices`].

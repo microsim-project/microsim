@@ -59,6 +59,11 @@ pub mod wwdg;
 #[cfg(test)]
 mod tests;
 
+/// The descriptions of the chips this crate models, for a registry of
+/// parts by name. Each has the chip's parts, by ordering code.
+pub const CHIPS: &[fn() -> Result<microsim_chipdesc::Chip, microsim_chipdesc::Error>] =
+    &[stm8s::stm8s103, stm8s::stm8s003, stm8s::stm8s105, stm8s::stm8s207];
+
 pub use cpu::{Access, Config, Cpu, Registers, Requests, Sleep, Step, flag};
 pub use description::{Description, Error};
 

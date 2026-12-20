@@ -70,6 +70,10 @@ pub mod wwdg;
 #[cfg(test)]
 mod testing;
 
+/// The descriptions of the chips this crate models, for a registry of
+/// parts by name. Each has the chip's parts, by ordering code.
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[c0::stm32c031, g0::stm32g071];
+
 pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::chip::StartUp;
 pub use microsim_core::sim::Stop;

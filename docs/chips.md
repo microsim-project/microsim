@@ -27,6 +27,19 @@ such as clock gates, reset values and pins. Our files are written from the
 datasheet and the reference manual, and cite them by document, revision and
 section.
 
+### Parts
+
+A chip is sold as parts: the chip in a package, with the memory sizes and
+shipped fuses of that part. A part's name is its ordering code as the chip
+file has it, such as "STM32C031F4P" or "ATmega328P-AU", so it fixes the
+package. A longer code, with a temperature grade or a packing, is not a name.
+
+`microsim::registry` lists the parts of every chip that the enabled families
+describe, and finds one by name, in any case. Each family's crate has a table
+of its chips, `CHIPS`, which the registry reads. A name that is not a part,
+such as "ATmega328P", is an error that lists the parts close to it with their
+packages.
+
 ### Checked entries
 
 An entry that someone has compared with the document it cites says
@@ -61,6 +74,13 @@ Chip-wide state that several peripherals depend on, such as the STM32's clock
 tree and clock gates, is owned by the chip and shared with the peripherals
 through their bus context. Peripherals hear of each other only through it and
 through nets.
+
+## Parts in a simulation
+
+A `Part` is the outside view of what was placed in a simulation, the same for
+a chip of any core: its component, its name and the nets of its pins. A part
+that runs code has its CPU as an `Id<dyn Cpu>`, which `Sim::cpu` hands back
+to ask how far it has run. `MachineBuilder::build_part` builds a chip as one.
 
 ## Faults
 

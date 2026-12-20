@@ -251,6 +251,7 @@ dependencies = [
  "microsim-arm",
  "microsim-avr",
  "microsim-board",
+ "microsim-chipdesc",
  "microsim-core",
  "microsim-devices",
  "microsim-loader",
