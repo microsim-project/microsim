@@ -33,6 +33,10 @@ microsim-avr.workspace = true
 microsim-loader.workspace = true
 
 [[test]]
+name = "avr_24lc256"
+required-features = ["memory"]
+
+[[test]]
 name = "avr_hc595"
 required-features = ["logic"]
 

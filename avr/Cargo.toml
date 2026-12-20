@@ -17,6 +17,7 @@ microsim-loader.workspace = true
 microsim-asm.workspace = true
 microsim-atdf.workspace = true
 microsim-devices.workspace = true
+microsim-logic.workspace = true
 
 [lints]
 workspace = true

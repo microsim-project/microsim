@@ -1,13 +1,16 @@
 # The 2-wire serial interface. Atmel-7766J chapter 20.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
 
+# Table 9-1.
 interrupts = ["TWI"]
+
+# Table 10-10: SDA and SCL are the bus's data and clock lines, which any
+# device on the bus drives.
 signals = { SDA = "inout", SCL = "inout" }
 
 [register]
-TWBR = { reset = "0xXX" }
-TWSR = { reset = "0xXX" }
-TWAR = { reset = "0xXX" }
-TWDR = { reset = "0xXX" }
-TWCR = { reset = "0xXX" }
-TWAMR = { reset = "0xXX" }
+TWBR = { reset = 0x00, checked = true }  # 20.9.1
+TWSR = { reset = 0xF8, checked = true }  # 20.9.3
+TWAR = { reset = 0xFE, checked = true }  # 20.9.5
+TWDR = { reset = 0xFF, checked = true }  # 20.9.4
+TWCR = { reset = 0x00, checked = true }  # 20.9.2
+TWAMR = { reset = 0x00, checked = true } # 20.9.6

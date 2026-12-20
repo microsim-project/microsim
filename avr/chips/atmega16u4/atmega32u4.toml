@@ -94,6 +94,7 @@ UDR1 = 0xCE
 kind = "twi"
 interrupts = { TWI = 37 }
 gate = { register = "CPU.PRR0", bit = 7, off_when = 1, reset = true }
+checked = true
 
 [peripheral.TWI.at]
 TWBR = 0xB8

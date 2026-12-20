@@ -74,6 +74,13 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 let pb = |bit| Pin { port: 'B', bit };
                 assert_eq!([*ss, *mosi, *miso, *sck], [pb(2), pb(3), pb(4), pb(5)]);
             }
+            // Table 12-6: TWI is vector 25, counted from 1. Table 14-6: SDA
+            // and SCL are PC4 and PC5.
+            Model::Twi { layout, vector, scl, sda } => {
+                assert_eq!((layout, *vector), (&Layout::default(), 24));
+                let pc = |bit| Pin { port: 'C', bit };
+                assert_eq!([*sda, *scl], [pc(4), pc(5)]);
+            }
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
@@ -103,7 +110,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    let expected = ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "SYSTEM", "GPIOR"];
+    let expected =
+        ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "SYSTEM", "GPIOR"];
     assert_eq!(names, expected);
 }
 
@@ -141,7 +149,8 @@ fn the_atmega168p_has_half_the_memory() {
     });
     assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    let expected = ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "SYSTEM", "GPIOR"];
+    let expected =
+        ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "SYSTEM", "GPIOR"];
     assert_eq!(names, expected);
 }
 

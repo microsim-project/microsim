@@ -5,10 +5,11 @@
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
 //! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
 //! USARTs and SPI modelled. The ATmega328P and ATmega168P have Timer/Counter2
-//! too, in synchronous operation. The ATmega32U4 has Timer/Counter3 and 4, its
-//! PLL, USB controller and JTAG pins too, the ATmega2560 Timer/Counter2, 3, 4
-//! and 5, its external memory interface and JTAG pins, and the ATmega16U2 its
-//! PLL and USB controller. Their other peripherals fault when the firmware
+//! too, in synchronous operation, and the TWI as master. The ATmega32U4 has
+//! Timer/Counter3 and 4, the TWI as master, its PLL, USB controller and JTAG
+//! pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI as master,
+//! its external memory interface and JTAG pins, and the ATmega16U2 its PLL
+//! and USB controller. Their other peripherals fault when the firmware
 //! touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
@@ -50,6 +51,7 @@ mod timer;
 pub mod timer10;
 pub mod timer16;
 pub mod timer8;
+pub mod twi;
 pub mod usart;
 pub mod usb;
 pub mod xmem;

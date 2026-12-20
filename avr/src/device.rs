@@ -28,7 +28,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::system::System;
-use crate::{exint, spi, timer8, timer10, timer16, usart, usb, xmem};
+use crate::{exint, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -215,6 +215,13 @@ pub(crate) enum Model {
         mosi: Pin,
         miso: Pin,
     },
+    Twi {
+        layout: Layout,
+        vector: u32,
+        /// The pins of SCL and SDA.
+        scl: Pin,
+        sda: Pin,
+    },
     System {
         layout: Layout,
         /// Whether the chip has a clock switch, whose registers the layout
@@ -329,7 +336,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 16] = [
+const MODELS: [(&str, Plan); 17] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
@@ -341,6 +348,7 @@ const MODELS: [(&str, Plan); 16] = [
     ("tc10", plan_timer10),
     ("usart", plan_usart),
     ("spi", plan_spi),
+    ("twi", plan_twi),
     ("usb_device", plan_usb),
     ("usb_controller", plan_usb_controller),
     ("pll", plan_pll),
@@ -579,6 +587,15 @@ fn plan_spi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ["SS", "SCK", "MOSI", "MISO"].map(|signal| planner.signal(peripheral, signal));
     let model = Model::Spi { layout, vector, ss: ss?, sck: sck?, mosi: mosi?, miso: miso? };
     planner.add(name, addresses, model);
+    Ok(())
+}
+
+fn plan_twi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &twi::REGISTERS)?;
+    let vector = planner.vector(peripheral, "TWI")?;
+    let [scl, sda] = ["SCL", "SDA"].map(|signal| planner.signal(peripheral, signal));
+    planner.add(name, addresses, Model::Twi { layout, vector, scl: scl?, sda: sda? });
     Ok(())
 }
 

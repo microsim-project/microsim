@@ -53,9 +53,8 @@ fn every_part_of_the_atmega32u4_is_built_from_its_description() {
 }
 
 /// Atmel-7766J table 9-1 has the vectors, counted from 0 here as the core
-/// counts them, and tables 10-3, 10-6, 10-9 and 10-12 the pins.
+/// counts them, and tables 10-3, 10-6, 10-9, 10-10 and 10-12 the pins.
 #[test]
-#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn the_models_have_the_atmega32u4s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
@@ -141,8 +140,18 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             Model::System { .. } | Model::Gpior { .. } => {}
             Model::Xmem { .. } => panic!("the ATmega32U4 has no external memory interface"),
+            // Table 9-1: TWI is vector 37, counted from 1. Table 10-10: SCL
+            // and SDA are PD0 and PD1.
+            Model::Twi { vector, scl, sda, .. } => {
+                assert_eq!((*vector, *scl, *sda), (36, pin('D', 0), pin('D', 1)));
+            }
         }
     }
+}
+
+/// The models the ATmega32U4 has, in the order the description has them.
+#[test]
+fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "EXINT",
@@ -153,6 +162,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
         "TC4",
         "USART1",
         "SPI",
+        "TWI",
         "USB_DEVICE",
         "SYSTEM",
         "GPIOR",

@@ -155,6 +155,11 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
                 assert_eq!((*wr, *rd, *ale), (pin('G', 0), pin('G', 1), pin('G', 2)));
                 assert_eq!(*external, 0x2200);
             }
+            // Table 14-1: TWI is vector 40, counted from 1. Table 13-12: SCL
+            // and SDA are PD0 and PD1.
+            Model::Twi { vector, scl, sda, .. } => {
+                assert_eq!((*vector, *scl, *sda), (39, pin('D', 0), pin('D', 1)));
+            }
             Model::System { .. } | Model::Gpior { .. } => {}
             other => panic!("{other:?}"),
         }
@@ -162,7 +167,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "XMEM", "EXINT", "EEPROM", "TC0", "TC2", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1",
-        "USART2", "USART3", "SPI", "SYSTEM", "GPIOR",
+        "USART2", "USART3", "SPI", "TWI", "SYSTEM", "GPIOR",
     ];
     assert_eq!(names, expected);
 }

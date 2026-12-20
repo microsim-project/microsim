@@ -29,7 +29,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, timer8, timer10, timer16, usart, usb, xmem};
+use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 use microsim_core::chip::{
@@ -969,6 +969,36 @@ fn spi_pins(
     Some(spi::Wires { sck, mosi, miso, master, slave, sck_in, mosi_in, miso_in, ss_in, ss_output })
 }
 
+/// The TWI's wires: a net of the chip's own that says the TWI has SCL and
+/// SDA, and one for each that it pulls low or lets go. Both pins are then the
+/// TWI's whatever DDRx says, with their pull-ups as PORTx says (DS40002061B
+/// table 14-7).
+fn twi_pins(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<twi::Wires> {
+    let Model::Twi { scl, sda, .. } =
+        &device.models.iter().find(|planned| matches!(planned.model, Model::Twi { .. }))?.model
+    else {
+        unreachable!("found above");
+    };
+    let net = |sim: &mut Builder, name: &str| {
+        let net = sim.add_net(format!("TWI_{name}"));
+        (net, sim.add_driver(net, INTERNAL))
+    };
+    let (enabled_net, enabled) = net(sim, "ENABLED");
+    let mut wire = |sim: &mut Builder, pin: &Pin, name: &str| {
+        let (value, driver) = net(sim, name);
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::Bus { enabled: enabled_net, value });
+        (driver, port.input(pin.bit))
+    };
+    let (scl, scl_in) = wire(sim, scl, "SCL");
+    let (sda, sda_in) = wire(sim, sda, "SDA");
+    Some(twi::Wires { enabled, scl, sda, scl_in, sda_in })
+}
+
 /// The drivers of each timer's compare outputs, `None` for an output without
 /// a pin.
 ///
@@ -1115,6 +1145,8 @@ struct Wiring<'a> {
     xmem: Option<xmem::Wires>,
     /// See [`spi_pins`].
     spi: Option<spi::Wires>,
+    /// See [`twi_pins`].
+    twi: Option<twi::Wires>,
 }
 
 impl Wiring<'_> {
@@ -1190,6 +1222,10 @@ fn add_model(
         Model::Spi { layout, vector, .. } => {
             let wires = wiring.spi.expect("the SPI is wired");
             peripherals.push(name, spi::placed(wires, layout.clone(), *vector))
+        }
+        Model::Twi { layout, vector, .. } => {
+            let wires = wiring.twi.expect("the TWI is wired");
+            peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];
@@ -1272,6 +1308,7 @@ impl Core for Cpu {
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let xmem = xmem_pins(device, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
+        let twi = twi_pins(device, sim, &mut pins);
 
         let input = |port: &Pins, bit: u8| port.has_pin(bit).then(|| port.input(bit));
         let mut pin_inputs: BTreeMap<char, [Option<InputId>; 8]> = pins
@@ -1298,6 +1335,7 @@ impl Core for Cpu {
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             xmem,
             spi,
+            twi,
         };
         let xmem = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
