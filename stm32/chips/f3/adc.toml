@@ -1,0 +1,35 @@
+# The ADC of the STM32F3 series. RM0316 rev 10 chapter 15.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000 }
+IER = { offset = 0x04, reset = 0x0000_0000 }
+CR = { offset = 0x08, reset = 0x0000_0000 }
+CFGR = { offset = 0x0C, reset = 0x0000_0000 }
+SMPR1 = { offset = 0x14, reset = 0x0000_0000 }
+SMPR2 = { offset = 0x18, reset = 0x0000_0000 }
+TR1 = { offset = 0x20, reset = 0x0FFF_0000 }
+TR2 = { offset = 0x24, reset = 0x0FFF_0000 }
+TR3 = { offset = 0x28, reset = 0x0FFF_0000 }
+SQR1 = { offset = 0x30, reset = 0x0000_0000 }
+SQR2 = { offset = 0x34, reset = 0x0000_0000 }
+SQR3 = { offset = 0x38, reset = 0x0000_0000 }
+SQR4 = { offset = 0x3C, reset = 0x0000_0000 }
+DR = { offset = 0x40, reset = 0x0000_0000 }
+JSQR = { offset = 0x4C, reset = 0x0000_0000 }
+OFR1 = { offset = 0x60, reset = 0x0000_0000 }
+OFR2 = { offset = 0x64, reset = 0x0000_0000 }
+OFR3 = { offset = 0x68, reset = 0x0000_0000 }
+OFR4 = { offset = 0x6C, reset = 0x0000_0000 }
+JDR1 = { offset = 0x80, reset = 0x0000_0000 }
+JDR2 = { offset = 0x84, reset = 0x0000_0000 }
+JDR3 = { offset = 0x88, reset = 0x0000_0000 }
+JDR4 = { offset = 0x8C, reset = 0x0000_0000 }
+AWD2CR = { offset = 0xA0, reset = 0x0000_0000 }
+AWD3CR = { offset = 0xA4, reset = 0x0000_0000 }
+DIFSEL = { offset = 0xB0, reset = 0x0000_0000 }
+CALFACT = { offset = 0xB4, reset = 0x0000_0000 }

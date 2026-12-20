@@ -1,0 +1,35 @@
+# The EXTI of the STM32F3 series. RM0316 rev 10 chapter 14.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# The PVD and the comparators reach the core through EXTI lines 16, 21, 22
+# and 29 to 33, so EXTI has their vectors. EXTI2_TSC is shared with the TSC.
+
+# RM0316 rev 10 table 82.
+interrupts = [
+  "PVD",
+  "EXTI0",
+  "EXTI1",
+  "EXTI2_TSC",
+  "EXTI3",
+  "EXTI4",
+  "EXTI9_5",
+  "EXTI15_10",
+  "COMP1_2_3",
+  "COMP4_5_6",
+  "COMP7",
+]
+
+[register]
+IMR1 = { offset = 0x00, reset = 0x1F80_0000 }
+EMR1 = { offset = 0x04, reset = 0x0000_0000 }
+RTSR1 = { offset = 0x08, reset = 0x0000_0000 }
+FTSR1 = { offset = 0x0C, reset = 0x0000_0000 }
+SWIER1 = { offset = 0x10, reset = 0x0000_0000 }
+PR1 = { offset = 0x14, reset = 0x0000_0000 }
+IMR2 = { offset = 0x18, reset = 0xFFFF_FFFC }
+EMR2 = { offset = 0x1C, reset = 0x0000_0000 }
+RTSR2 = { offset = 0x20, reset = 0x0000_0000 }
+FTSR2 = { offset = 0x24, reset = 0x0000_0000 }
+SWIER2 = { offset = 0x28, reset = 0x0000_0000 }
+PR2 = { offset = 0x2C, reset = 0x0000_0000 }

@@ -1,0 +1,22 @@
+# The GPIO ports of the STM32F3 series. RM0316 rev 10 section 11.4.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them, except for the reset
+# values that differ by port.
+
+[register]
+# 11.4.1: 0xA800_0000 for port A, 0x0000_0280 for port B, 0 for the others.
+# The chip file gives ports A and B theirs.
+MODER = { offset = 0x00, reset = 0x0000_0000 }
+OTYPER = { offset = 0x04, reset = 0x0000_0000 }
+# 11.4.3: 0x0C00_0000 for port A, 0x0000_00C0 for port B, 0 for the others.
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000 }
+# 11.4.4: 0x6400_0000 for port A, 0x0000_0100 for port B, 0 for the others.
+PUPDR = { offset = 0x0C, reset = 0x0000_0000 }
+# 11.4.5: the pins' levels.
+IDR = { offset = 0x10, reset = "0x0000_XXXX" }
+ODR = { offset = 0x14, reset = 0x0000_0000 }
+BSRR = { offset = 0x18, reset = 0x0000_0000 }
+LCKR = { offset = 0x1C, reset = 0x0000_0000 }
+AFRL = { offset = 0x20, reset = 0x0000_0000 }
+AFRH = { offset = 0x24, reset = 0x0000_0000 }
+BRR = { offset = 0x28, reset = 0x0000_0000 }

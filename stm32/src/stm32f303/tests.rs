@@ -1,0 +1,156 @@
+use microsim_asm::thumb_asm;
+use microsim_core::sim::Time;
+use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use super::*;
+use crate::CoreConfig;
+
+/// RM0316 rev 10 table 3: flash memory from 0x0800_0000 and 64 Kbytes of
+/// SRAM from 0x2000_0000. DocID026415 rev 5 table 2: 512 Kbytes of flash on
+/// the xE parts.
+#[test]
+fn the_part_has_the_flash_and_sram_of_its_size() {
+    assert_eq!(device().flash, (0x0800_0000, 0x8_0000));
+    assert_eq!(device().ram, (0x2000_0000, 0x1_0000));
+}
+
+#[test]
+fn a_part_the_chip_does_not_have_is_refused() {
+    let error = part("STM32F303RCT").unwrap_err();
+    assert_eq!(error.message, "STM32F303xE has no part STM32F303RCT");
+}
+
+/// RM0316 rev 10 section 9.2.6: "After a system reset, the HSI oscillator
+/// is selected as system clock", and section 9.2.2: the HSI is 8 MHz.
+#[test]
+fn the_core_starts_at_8_mhz() {
+    assert_eq!(device().reset_hz, 8_000_000);
+}
+
+/// RM0316 rev 10 section 14.1.1: "4 bits of interrupt priority are used",
+/// and table 82 numbers the vectors up to 84, SPI4's. DocID026415 rev 5
+/// section 3.2: the core has the FPU and the MPU.
+#[test]
+fn the_core_is_a_cortex_m4_with_85_interrupts_and_16_priorities() {
+    let CoreConfig::Armv7m(core) = device().core else { panic!("not an ARMv7-M core") };
+    assert_eq!((core.irq_count, core.priority_bits), (85, 4));
+    assert_eq!((core.dsp, core.fpu, core.mpu), (true, true, true));
+    assert_eq!(device().peripheral("SPI4").unwrap().interrupts, [84]);
+}
+
+/// RM0316 rev 10 section 4.5.7: read protection level 0, RDP 0xAA with its
+/// complement 0x55, is the "ST production set up".
+#[test]
+fn the_option_bytes_are_shipped_without_read_protection() {
+    let [user] = &device().options[..] else { panic!("one word of options") };
+    assert_eq!(user.shipped & 0xFFFF, 0x55AA);
+}
+
+/// DocID026415 rev 5 table 2: the LQFP64 parts have 26 normal I/Os and 25
+/// 5-volt tolerant ones. Table 13: PA5 on pin 21 and PB9 on pin 62.
+#[test]
+fn the_lqfp64_has_51_gpio_pins() {
+    let ports = device().pins.iter().filter(|pin| pin.starts_with('P'));
+    assert_eq!(ports.count(), 51);
+    let pins = &device().pins;
+    assert!(["PA5", "PB9"].iter().all(|pad| pins.iter().any(|pin| pin == pad)));
+    assert!(!pins.iter().any(|pin| pin == "PE2"));
+}
+
+/// DocID026415 rev 5 table 13: PC14-OSC32_IN, PC15-OSC32_OUT, PF0-OSC_IN
+/// and PF1-OSC_OUT.
+#[test]
+fn the_crystals_go_on_pc14_and_pc15_and_pf0_and_pf1() {
+    assert_eq!(device().lse_pins, Some(["PC14".into(), "PC15".into()]));
+    assert_eq!(device().hse_pins, Some(["PF0".into(), "PF1".into()]));
+}
+
+/// DocID026415 rev 5 table 13: NRST is pin 7, a pin of its own and no
+/// port's, which nothing models.
+#[test]
+fn no_port_pin_carries_nrst() {
+    assert_eq!(device().nrst, None);
+}
+
+/// DocID026415 rev 5 table 13: VBAT on pin 1, VSSA on 12, VDDA on 13, and
+/// VSS and VDD on 18 and 19, 31 and 32, 47 and 48, and 63 and 64.
+#[test]
+fn the_lqfp64_has_11_supply_pins() {
+    let supplies = &device().supplies;
+    assert_eq!(supplies.len(), 11, "{supplies:?}");
+}
+
+/// DocID026415 rev 5 table 21 gives no tRSTTEMPO, so the chip takes the
+/// STM32F303xB/C's, DS9118 rev 14 table 26: 1.5 ms at least, 2.5 ms
+/// typical and 4.5 ms at most. No hardware test settles the F303xE's.
+#[test]
+fn the_temporization_is_the_stm32f303xbcs() {
+    let (minimum, typical, maximum) =
+        (Some(Time::from_us(1500)), Some(Time::from_us(2500)), Some(Time::from_us(4500)));
+    assert_eq!(device().temporization, microsim_desc::Limits { minimum, typical, maximum });
+}
+
+#[test]
+fn the_chip_starts_up_after_its_temporization() {
+    assert!(Standalone::new(Config::new(device())).is_ok());
+}
+
+/// Run a program that loads a word from `addr`.
+fn load_from(addr: u32) -> Result<(), Fault> {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r1, [r0]
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[0] = addr;
+    mcu.step()
+}
+
+/// The fault of `peripheral`, which has no model, at `register`.
+fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> {
+    let fault = PeripheralFault::NoModel { register: Some(register.into()), offset };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
+    Err(Fault::Component { component, fault })
+}
+
+/// RM0316 rev 10 section 7.4.1: PWR_CR is at offset 0.
+#[test]
+fn a_peripheral_without_a_model_names_the_register() {
+    assert_eq!(load_from(0x4000_7000), no_model("PWR", "CR", 0));
+}
+
+/// RM0316 rev 10 table 3: SYSCFG, COMP and OPAMP share a block. Sections
+/// 17.5.1 and 18.4.1: COMP1_CSR at 0x1C and OPAMP1_CSR at 0x38 in it.
+#[test]
+fn peripherals_that_share_a_block_each_name_their_registers() {
+    assert_eq!(load_from(0x4001_0000), no_model("SYSCFG", "CFGR1", 0));
+    assert_eq!(load_from(0x4001_001C), no_model("COMP", "COMP1_CSR", 0));
+    assert_eq!(load_from(0x4001_0038), no_model("OPAMP", "OPAMP1_CSR", 0));
+    assert_eq!(load_from(0x4001_0050), no_model("SYSCFG", "CFGR3", 0x50));
+}
+
+/// RM0316 rev 10 table 74: SYSCFG has no register between CFGR4 at 0x48
+/// and CFGR3 at 0x50. Without a block of its own, it answers only at its
+/// registers, and an access between them reaches nothing.
+#[test]
+fn a_peripheral_without_a_block_answers_only_at_its_registers() {
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::BadDataAddress { addr: 0x4001_004C };
+    assert_eq!(load_from(0x4001_004C), Err(Fault::Component { component, fault }));
+}
+
+/// RM0316 rev 10 table 3: SPI4 at 0x4001_3C00, whose vector, 84 in table
+/// 82, is past the lines a chip reaches. A peripheral without a model raises
+/// nothing, so the chip builds, and SPI_CR1 is at offset 0 (section 30.9.1).
+#[test]
+fn a_peripheral_past_irq63_without_a_model_names_the_register() {
+    assert_eq!(load_from(0x4001_3C00), no_model("SPI4", "CR1", 0));
+}

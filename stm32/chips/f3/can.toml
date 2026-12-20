@@ -1,0 +1,72 @@
+# The bxCAN of the STM32F3 series. RM0316 rev 10 chapter 31.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# Section 31.2: "14 filter banks for single CAN", F0R1 to F13R2. The SVD
+# gives 28.
+
+# RM0316 rev 10 table 82.
+interrupts = ["TX", "RX0", "RX1", "SCE"]
+
+[register]
+MCR = { offset = 0x00, reset = 0x0001_0002 }
+MSR = { offset = 0x04, reset = 0x0000_0C02 }
+TSR = { offset = 0x08, reset = 0x1C00_0000 }
+RF0R = { offset = 0x0C, reset = 0x0000_0000 }
+RF1R = { offset = 0x10, reset = 0x0000_0000 }
+IER = { offset = 0x14, reset = 0x0000_0000 }
+ESR = { offset = 0x18, reset = 0x0000_0000 }
+BTR = { offset = 0x1C, reset = 0x0123_0000 }
+TI0R = { offset = 0x180, reset = 0x0000_0000 }
+TDT0R = { offset = 0x184, reset = 0x0000_0000 }
+TDL0R = { offset = 0x188, reset = 0x0000_0000 }
+TDH0R = { offset = 0x18C, reset = 0x0000_0000 }
+TI1R = { offset = 0x190, reset = 0x0000_0000 }
+TDT1R = { offset = 0x194, reset = 0x0000_0000 }
+TDL1R = { offset = 0x198, reset = 0x0000_0000 }
+TDH1R = { offset = 0x19C, reset = 0x0000_0000 }
+TI2R = { offset = 0x1A0, reset = 0x0000_0000 }
+TDT2R = { offset = 0x1A4, reset = 0x0000_0000 }
+TDL2R = { offset = 0x1A8, reset = 0x0000_0000 }
+TDH2R = { offset = 0x1AC, reset = 0x0000_0000 }
+RI0R = { offset = 0x1B0, reset = 0x0000_0000 }
+RDT0R = { offset = 0x1B4, reset = 0x0000_0000 }
+RDL0R = { offset = 0x1B8, reset = 0x0000_0000 }
+RDH0R = { offset = 0x1BC, reset = 0x0000_0000 }
+RI1R = { offset = 0x1C0, reset = 0x0000_0000 }
+RDT1R = { offset = 0x1C4, reset = 0x0000_0000 }
+RDL1R = { offset = 0x1C8, reset = 0x0000_0000 }
+RDH1R = { offset = 0x1CC, reset = 0x0000_0000 }
+FMR = { offset = 0x200, reset = 0x2A1C_0E01 }
+FM1R = { offset = 0x204, reset = 0x0000_0000 }
+FS1R = { offset = 0x20C, reset = 0x0000_0000 }
+FFA1R = { offset = 0x214, reset = 0x0000_0000 }
+FA1R = { offset = 0x21C, reset = 0x0000_0000 }
+F0R1 = { offset = 0x240, reset = 0x0000_0000 }
+F0R2 = { offset = 0x244, reset = 0x0000_0000 }
+F1R1 = { offset = 0x248, reset = 0x0000_0000 }
+F1R2 = { offset = 0x24C, reset = 0x0000_0000 }
+F2R1 = { offset = 0x250, reset = 0x0000_0000 }
+F2R2 = { offset = 0x254, reset = 0x0000_0000 }
+F3R1 = { offset = 0x258, reset = 0x0000_0000 }
+F3R2 = { offset = 0x25C, reset = 0x0000_0000 }
+F4R1 = { offset = 0x260, reset = 0x0000_0000 }
+F4R2 = { offset = 0x264, reset = 0x0000_0000 }
+F5R1 = { offset = 0x268, reset = 0x0000_0000 }
+F5R2 = { offset = 0x26C, reset = 0x0000_0000 }
+F6R1 = { offset = 0x270, reset = 0x0000_0000 }
+F6R2 = { offset = 0x274, reset = 0x0000_0000 }
+F7R1 = { offset = 0x278, reset = 0x0000_0000 }
+F7R2 = { offset = 0x27C, reset = 0x0000_0000 }
+F8R1 = { offset = 0x280, reset = 0x0000_0000 }
+F8R2 = { offset = 0x284, reset = 0x0000_0000 }
+F9R1 = { offset = 0x288, reset = 0x0000_0000 }
+F9R2 = { offset = 0x28C, reset = 0x0000_0000 }
+F10R1 = { offset = 0x290, reset = 0x0000_0000 }
+F10R2 = { offset = 0x294, reset = 0x0000_0000 }
+F11R1 = { offset = 0x298, reset = 0x0000_0000 }
+F11R2 = { offset = 0x29C, reset = 0x0000_0000 }
+F12R1 = { offset = 0x2A0, reset = 0x0000_0000 }
+F12R2 = { offset = 0x2A4, reset = 0x0000_0000 }
+F13R1 = { offset = 0x2A8, reset = 0x0000_0000 }
+F13R2 = { offset = 0x2AC, reset = 0x0000_0000 }

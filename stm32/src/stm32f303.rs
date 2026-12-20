@@ -1,0 +1,31 @@
+//! The STM32F303xD/E, built from its description in `chips/f3`.
+//!
+//! A peripheral without a model stops the run when touched, naming the
+//! register. None of the series' peripherals has a model yet.
+//!
+//! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
+
+use std::sync::OnceLock;
+
+use crate::{Description, Error, Family};
+
+pub use crate::{Config, Param, Stop};
+pub use microsim_arm::v7m::{Mcu, Standalone};
+
+/// The part that [`device`] is: the STM32F303 with 512 KiB of flash in an
+/// LQFP64, as on the NUCLEO-F303RE.
+pub const PART: &str = "STM32F303RET";
+
+/// A part of the STM32F303xD/E, such as `"STM32F303RET"`.
+pub fn part(name: &str) -> Result<Description, Error> {
+    Description::new(Family::F3, &crate::f3::stm32f303xe()?, name)
+}
+
+/// The STM32F303xD/E as [`PART`].
+pub fn device() -> &'static Description {
+    static DEVICE: OnceLock<Description> = OnceLock::new();
+    DEVICE.get_or_init(|| part(PART).unwrap_or_else(|error| panic!("{error}")))
+}
+
+#[cfg(test)]
+mod tests;

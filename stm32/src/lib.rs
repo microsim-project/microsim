@@ -22,9 +22,10 @@
 //! assert!(mcu.pin("PA5").is_ok());
 //! ```
 //!
-//! Sources: the reference manuals RM0490 (STM32C0 series, revision 6) and
-//! RM0444 (STM32G0x1, revision 6), and the datasheets DS13867 (STM32C031,
-//! revision 4) and DS12232 (STM32G071, revision 5).
+//! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
+//! RM0444 (STM32G0x1, revision 6) and RM0316 (STM32F303 and others, revision
+//! 10), and the datasheets DS13867 (STM32C031, revision 4), DS12232
+//! (STM32G071, revision 5) and DocID026415 (STM32F303xD/E, revision 5).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -66,6 +67,7 @@ pub mod reset;
 pub mod rtc;
 pub mod spi;
 pub mod stm32c031;
+pub mod stm32f303;
 pub mod stm32g071;
 pub mod syscfg;
 pub mod timer;
@@ -485,7 +487,7 @@ impl Description {
             reset_hz,
             flash: memory("flash")?,
             ram: memory("sram")?,
-            gates: gates(chip, &peripherals)?,
+            gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
             lse_pins: crystal_pins(family.lse_signals(), chip, &pins)?,
@@ -573,6 +575,7 @@ fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) ->
 
 /// The clock enable bits of `chip`'s peripherals, which are all in RCC.
 fn gates(
+    family: Family,
     chip: &Chip,
     peripherals: &[PeripheralDescription],
 ) -> Result<Vec<GateDescription>, Error> {
@@ -597,17 +600,25 @@ fn gates(
         });
     }
     // The model's enable registers have only the gates' bits, so the
-    // description's reset values have to be those of the gates.
+    // description's reset values have to be those of the gates. Without a
+    // model, only the gates' bits have to be: others may be set, as the F3's
+    // SRAMEN is.
     if let Some(rcc) = peripherals.iter().find(|rcc| rcc.name == "RCC") {
+        let modelled = model(family, &rcc.kind).is_some();
         for register in &rcc.registers {
             let offset = register.address - rcc.base;
-            let mut ours = gates.iter().filter(|gate| gate.register == offset).peekable();
-            if ours.peek().is_none() {
+            let ours: Vec<_> = gates.iter().filter(|gate| gate.register == offset).collect();
+            if ours.is_empty() {
                 continue;
             }
-            let value: u32 = ours.filter(|gate| gate.reset).map(|gate| 1 << gate.bit).sum();
+            let bits = |gates: &mut dyn Iterator<Item = &&GateDescription>| {
+                gates.fold(0u32, |bits, gate| bits | 1 << gate.bit)
+            };
+            let value = bits(&mut ours.iter().filter(|gate| gate.reset));
+            let all = bits(&mut ours.iter());
             let reset = register.reset;
-            if (value ^ reset.value) & reset.defined != 0 {
+            let compared = if modelled { reset.defined } else { reset.defined & all };
+            if (value ^ reset.value) & compared != 0 {
                 return error(format!(
                     "RCC.{} resets to {:#010x}, but its gates to {value:#010x}",
                     register.name, reset.value
@@ -1814,6 +1825,20 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
                 "APBENR2 = { offset = 0x40, reset = 0x4000 }",
             )
             .replace("bit = 14 }", "bit = 14, reset = true }")
+        });
+        assert!(chip.is_ok(), "{chip:?}");
+    }
+
+    /// Without a model of RCC, an enable bit that gates no peripheral may be
+    /// set at reset, as the STM32F303's SRAMEN is (RM0316 rev 10 section
+    /// 9.4.6).
+    #[test]
+    fn an_enable_bit_that_gates_nothing_may_be_set_at_reset_without_a_model_of_rcc() {
+        let chip = sample(|text| {
+            text.replace(
+                "APBENR2 = { offset = 0x40, reset = 0 }",
+                "APBENR2 = { offset = 0x40, reset = 0x0004 }",
+            )
         });
         assert!(chip.is_ok(), "{chip:?}");
     }

@@ -1,0 +1,24 @@
+# The USB device of the STM32F3 series. RM0316 rev 10 chapter 32.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# Table 82: HP and LP share the bxCAN's TX and RX0 vectors, and SYSCFG_CFGR1's
+# USB_IT_RMP moves the three to the _RMP vectors.
+
+# RM0316 rev 10 table 82.
+interrupts = ["HP", "LP", "WKUP", "HP_RMP", "LP_RMP", "WKUP_RMP"]
+
+[register]
+USB_EP0R = { offset = 0x00, reset = 0x0000_0000 }
+USB_EP1R = { offset = 0x04, reset = 0x0000_0000 }
+USB_EP2R = { offset = 0x08, reset = 0x0000_0000 }
+USB_EP3R = { offset = 0x0C, reset = 0x0000_0000 }
+USB_EP4R = { offset = 0x10, reset = 0x0000_0000 }
+USB_EP5R = { offset = 0x14, reset = 0x0000_0000 }
+USB_EP6R = { offset = 0x18, reset = 0x0000_0000 }
+USB_EP7R = { offset = 0x1C, reset = 0x0000_0000 }
+USB_CNTR = { offset = 0x40, reset = 0x0000_0003 }
+ISTR = { offset = 0x44, reset = 0x0000_0000 }
+FNR = { offset = 0x48, reset = 0x0000_0000 }
+DADDR = { offset = 0x4C, reset = 0x0000_0000 }
+BTABLE = { offset = 0x50, reset = 0x0000_0000 }

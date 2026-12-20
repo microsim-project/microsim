@@ -1,0 +1,27 @@
+# The TSC of the STM32F3 series. RM0316 rev 10 chapter 19.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# Table 82: the TSC's vector is shared with EXTI line 2.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+IER = { offset = 0x04, reset = 0x0000_0000 }
+ICR = { offset = 0x08, reset = 0x0000_0000 }
+ISR = { offset = 0x0C, reset = 0x0000_0000 }
+IOHCR = { offset = 0x10, reset = 0xFFFF_FFFF }
+IOASCR = { offset = 0x18, reset = 0x0000_0000 }
+IOSCR = { offset = 0x20, reset = 0x0000_0000 }
+IOCCR = { offset = 0x28, reset = 0x0000_0000 }
+IOGCSR = { offset = 0x30, reset = 0x0000_0000 }
+IOG1CR = { offset = 0x34, reset = 0x0000_0000 }
+IOG2CR = { offset = 0x38, reset = 0x0000_0000 }
+IOG3CR = { offset = 0x3C, reset = 0x0000_0000 }
+IOG4CR = { offset = 0x40, reset = 0x0000_0000 }
+IOG5CR = { offset = 0x44, reset = 0x0000_0000 }
+IOG6CR = { offset = 0x48, reset = 0x0000_0000 }
+IOG7CR = { offset = 0x4C, reset = 0x0000_0000 }
+IOG8CR = { offset = 0x50, reset = 0x0000_0000 }

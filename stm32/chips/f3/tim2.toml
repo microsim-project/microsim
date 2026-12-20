@@ -1,0 +1,31 @@
+# The general-purpose timers TIM2 to TIM4 of the STM32F3 series. RM0316 rev 10
+# chapter 21.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+SMCR = { offset = 0x08, reset = 0x0000_0000 }
+DIER = { offset = 0x0C, reset = 0x0000_0000 }
+SR = { offset = 0x10, reset = 0x0000_0000 }
+EGR = { offset = 0x14, reset = 0x0000_0000 }
+# The SVD also gives the view CCMR1_Input,
+# which resets to 0x0000_0000.
+CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
+# The SVD also gives the view CCMR2_Input,
+# which resets to 0x0000_0000.
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
+CCER = { offset = 0x20, reset = 0x0000_0000 }
+CNT = { offset = 0x24, reset = 0x0000_0000 }
+PSC = { offset = 0x28, reset = 0x0000_0000 }
+ARR = { offset = 0x2C, reset = 0x0000_0000 }
+CCR1 = { offset = 0x34, reset = 0x0000_0000 }
+CCR2 = { offset = 0x38, reset = 0x0000_0000 }
+CCR3 = { offset = 0x3C, reset = 0x0000_0000 }
+CCR4 = { offset = 0x40, reset = 0x0000_0000 }
+DCR = { offset = 0x48, reset = 0x0000_0000 }
+DMAR = { offset = 0x4C, reset = 0x0000_0000 }

@@ -1,0 +1,35 @@
+# The FMC of the STM32F3 series. RM0316 rev 10 chapter 10.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+BCR1 = { offset = 0x00, reset = 0x0000_30D0 }
+BTR1 = { offset = 0x04, reset = 0xFFFF_FFFF }
+BCR2 = { offset = 0x08, reset = 0x0000_30D0 }
+BTR2 = { offset = 0x0C, reset = 0xFFFF_FFFF }
+BCR3 = { offset = 0x10, reset = 0x0000_30D0 }
+BTR3 = { offset = 0x14, reset = 0xFFFF_FFFF }
+BCR4 = { offset = 0x18, reset = 0x0000_30D0 }
+BTR4 = { offset = 0x1C, reset = 0xFFFF_FFFF }
+PCR2 = { offset = 0x60, reset = 0x0000_0018 }
+SR2 = { offset = 0x64, reset = 0x0000_0040 }
+PMEM2 = { offset = 0x68, reset = 0xFCFC_FCFC }
+PATT2 = { offset = 0x6C, reset = 0xFCFC_FCFC }
+ECCR2 = { offset = 0x74, reset = 0x0000_0000 }
+PCR3 = { offset = 0x80, reset = 0x0000_0018 }
+SR3 = { offset = 0x84, reset = 0x0000_0040 }
+PMEM3 = { offset = 0x88, reset = 0xFCFC_FCFC }
+PATT3 = { offset = 0x8C, reset = 0xFCFC_FCFC }
+ECCR3 = { offset = 0x94, reset = 0x0000_0000 }
+PCR4 = { offset = 0xA0, reset = 0x0000_0018 }
+SR4 = { offset = 0xA4, reset = 0x0000_0040 }
+PMEM4 = { offset = 0xA8, reset = 0xFCFC_FCFC }
+PATT4 = { offset = 0xAC, reset = 0xFCFC_FCFC }
+PIO4 = { offset = 0xB0, reset = 0xFCFC_FCFC }
+BWTR1 = { offset = 0x104, reset = 0x0FFF_FFFF }
+BWTR2 = { offset = 0x10C, reset = 0x0FFF_FFFF }
+BWTR3 = { offset = 0x114, reset = 0x0FFF_FFFF }
+BWTR4 = { offset = 0x11C, reset = 0x0FFF_FFFF }

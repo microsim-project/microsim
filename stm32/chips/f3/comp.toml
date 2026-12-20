@@ -1,0 +1,12 @@
+# The comparators of the STM32F3 series. RM0316 rev 10 chapter 17.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+[register]
+COMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
+COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }
+COMP3_CSR = { offset = 0x08, reset = 0x0000_0000 }
+COMP4_CSR = { offset = 0x0C, reset = 0x0000_0000 }
+COMP5_CSR = { offset = 0x10, reset = 0x0000_0000 }
+COMP6_CSR = { offset = 0x14, reset = 0x0000_0000 }
+COMP7_CSR = { offset = 0x18, reset = 0x0000_0000 }

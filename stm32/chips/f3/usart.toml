@@ -1,0 +1,21 @@
+# The USART of the STM32F3 series. RM0316 rev 10 chapter 29.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# Table 82: each vector is shared with an EXTI line.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+CR3 = { offset = 0x08, reset = 0x0000_0000 }
+BRR = { offset = 0x0C, reset = 0x0000_0000 }
+GTPR = { offset = 0x10, reset = 0x0000_0000 }
+RTOR = { offset = 0x14, reset = 0x0000_0000 }
+RQR = { offset = 0x18, reset = 0x0000_0000 }
+ISR = { offset = 0x1C, reset = 0x0000_00C0 }
+ICR = { offset = 0x20, reset = 0x0000_0000 }
+RDR = { offset = 0x24, reset = 0x0000_0000 }
+TDR = { offset = 0x28, reset = 0x0000_0000 }

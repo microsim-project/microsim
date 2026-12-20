@@ -1,0 +1,10 @@
+# The IWDG of the STM32F3 series. RM0316 rev 10 chapter 25.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+[register]
+KR = { offset = 0x00, reset = 0x0000_0000 }
+PR = { offset = 0x04, reset = 0x0000_0000 }
+RLR = { offset = 0x08, reset = 0x0000_0FFF }
+SR = { offset = 0x0C, reset = 0x0000_0000 }
+WINR = { offset = 0x10, reset = 0x0000_0FFF }

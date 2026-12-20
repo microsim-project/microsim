@@ -1,0 +1,26 @@
+# The RCC of the STM32F3 series. RM0316 rev 10 chapter 9.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0083 }
+CFGR = { offset = 0x04, reset = 0x0000_0000 }
+CIR = { offset = 0x08, reset = 0x0000_0000 }
+APB2RSTR = { offset = 0x0C, reset = 0x0000_0000 }
+APB1RSTR = { offset = 0x10, reset = 0x0000_0000 }
+AHBENR = { offset = 0x14, reset = 0x0000_0014 }
+APB2ENR = { offset = 0x18, reset = 0x0000_0000 }
+APB1ENR = { offset = 0x1C, reset = 0x0000_0000 }
+BDCR = { offset = 0x20, reset = 0x0000_0000 }
+CSR = { offset = 0x24, reset = 0x0C00_0000 }
+AHBRSTR = { offset = 0x28, reset = 0x0000_0000 }
+CFGR2 = { offset = 0x2C, reset = 0x0000_0000 }
+CFGR3 = { offset = 0x30, reset = 0x0000_0000 }
+
+# Section 9.1.2: the reset sources "act on the NRST pin", and the reset "is
+# output on the NRST pin".
+[signals]
+NRST = "inout"

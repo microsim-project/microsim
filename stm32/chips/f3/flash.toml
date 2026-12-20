@@ -1,0 +1,16 @@
+# The flash interface of the STM32F3 series. RM0316 rev 10 chapter 4.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+[register]
+ACR = { offset = 0x00, reset = 0x0000_0030 }
+KEYR = { offset = 0x04, reset = 0x0000_0000 }
+OPTKEYR = { offset = 0x08, reset = 0x0000_0000 }
+SR = { offset = 0x0C, reset = 0x0000_0000 }
+CR = { offset = 0x10, reset = 0x0000_0080 }
+AR = { offset = 0x14, reset = 0x0000_0000 }
+OBR = { offset = 0x1C, reset = 0xFFFF_FF02 }
+WRPR = { offset = 0x20, reset = 0xFFFF_FFFF }

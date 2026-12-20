@@ -1,0 +1,9 @@
+# The operational amplifiers of the STM32F3 series. RM0316 rev 10 chapter 18.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+[register]
+OPAMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
+OPAMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }
+OPAMP3_CSR = { offset = 0x08, reset = 0x0000_0000 }
+OPAMP4_CSR = { offset = 0x0C, reset = 0x0000_0000 }

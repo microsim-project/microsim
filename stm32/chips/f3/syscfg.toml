@@ -1,0 +1,20 @@
+# The SYSCFG of the STM32F3 series. RM0316 rev 10 section 12.1.
+# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
+# version 1.8, and unchecked until a model uses them.
+
+# SYSCFG_CFGR1's FPU_IE bits enable the FPU's exception flags onto the FPU
+# vector (section 12.1.1), so SYSCFG has it.
+
+# RM0316 rev 10 table 82.
+interrupts = ["FPU"]
+
+[register]
+CFGR1 = { offset = 0x00, reset = 0x0000_0000 }
+RCR = { offset = 0x04, reset = 0x0000_0000 }
+EXTICR1 = { offset = 0x08, reset = 0x0000_0000 }
+EXTICR2 = { offset = 0x0C, reset = 0x0000_0000 }
+EXTICR3 = { offset = 0x10, reset = 0x0000_0000 }
+EXTICR4 = { offset = 0x14, reset = 0x0000_0000 }
+CFGR2 = { offset = 0x18, reset = 0x0000_0000 }
+CFGR4 = { offset = 0x48, reset = 0x0000_0000 }
+CFGR3 = { offset = 0x50, reset = 0x0000_0000 }
