@@ -1,7 +1,7 @@
 //! The STM32G071, built from its description in `chips/g0`.
 //!
-//! No peripheral of the G071 has a model yet: touching one stops the run,
-//! naming the register.
+//! A peripheral without a model stops the run when touched, naming the
+//! register.
 
 use std::sync::OnceLock;
 
