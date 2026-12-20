@@ -156,7 +156,14 @@ const DIFFERENCES: &[&str] = &[
     "TIM2: interrupts [15], SVD [15, 16]",
     "TIM3: interrupts [16], SVD []",
     "UCPD2: interrupts [8], SVD []",
+    // RM0444 rev 6 sections 33.8.9 and 33.8.10: ISR resets to 0x0X80_00C0
+    // with the FIFO on and to 0x0000_00C0 with it off, so the bits on which
+    // they differ are undefined.
+    "USART1.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x000000C0/0xFFFFFFFF",
+    "USART2.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x000000C0/0xFFFFFFFF",
+    "USART3.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x000000C0/0xFFFFFFFF",
     "USART4: interrupts [29], SVD []",
+    "USART4.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x000000C0/0xFFFFFFFF",
     "VREFBUF: size None, SVD Some(8)",
 ];
 
@@ -174,8 +181,25 @@ fn what_is_unchecked_is_known() {
         .into_iter()
         .filter(|entry| !entry.starts_with("register ") || modelled(&chip, entry))
         .collect();
-    // PM0223 is not at hand to give VTOR and the multiplier.
-    assert_eq!(unchecked, ["core"]);
+    assert_eq!(
+        unchecked,
+        [
+            // PM0223 is not at hand to give VTOR and the multiplier.
+            "core",
+            // RM0444 rev 6 sections 33.8.9 and 33.8.10 give two reset values.
+            "register USART1.ISR",
+            // RM0444 rev 6 table 184 gives full USARTs a prescaler, but
+            // section 33.8.14 does not say whether basic ones have the
+            // register.
+            "register USART1.PRESC",
+            "register USART2.ISR",
+            "register USART2.PRESC",
+            "register USART3.ISR",
+            "register USART3.PRESC",
+            "register USART4.ISR",
+            "register USART4.PRESC",
+        ]
+    );
 }
 
 /// Whether an unchecked register belongs to a peripheral that Microsim

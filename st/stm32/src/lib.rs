@@ -819,7 +819,9 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             timer::TIM16_REGISTERS,
             &[("CH1", Both), ("CH1N", Out), ("BKIN", In)],
         ),
-        (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
+        (Family::C0 | Family::G0, "usart") => {
+            (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)])
+        }
         (Family::C0, "wwdg") => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
