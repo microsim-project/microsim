@@ -211,7 +211,10 @@ impl Cpu {
                     return Err(self.unpredictable("MOVW or MOVT with SP or PC"));
                 }
                 let imm16 = (n as u32) << 12 | f.imm12;
-                self.r[d] = if f.op == 0b00100 { imm16 } else { imm16 << 16 | self.r[d] & 0xFFFF };
+                self.set_reg(
+                    d,
+                    if f.op == 0b00100 { imm16 } else { imm16 << 16 | self.r[d] & 0xFFFF },
+                );
             }
             _ => return self.bit_field_or_saturate(op1, op2, &f),
         }
@@ -283,7 +286,7 @@ impl Cpu {
                 self.r[d] & !mask | (x << imm5) & mask
             }
         };
-        self.r[d] = result;
+        self.set_reg(d, result);
         Ok(1)
     }
 
@@ -403,7 +406,7 @@ impl Cpu {
                 let amount = self.r[m] & 0xFF;
                 let (result, carry) =
                     shift_by_register_c(self.r[n], a >> 1, amount, self.flag(flag::C));
-                self.r[d] = result;
+                self.set_reg(d, result);
                 if a & 1 != 0 {
                     self.set_nz(result);
                     self.set_flag(flag::C, carry);
@@ -415,12 +418,15 @@ impl Cpu {
                     return Err(self.unpredictable("an extend with SP, PC or a (0) bit set"));
                 }
                 let value = self.r[m].rotate_right(8 * (b & 3));
-                self.r[d] = match a {
-                    0b0000 => sign_extend(value & 0xFFFF, 16),
-                    0b0001 => value & 0xFFFF,
-                    0b0100 => sign_extend(value & 0xFF, 8),
-                    _ => value & 0xFF,
-                };
+                self.set_reg(
+                    d,
+                    match a {
+                        0b0000 => sign_extend(value & 0xFFFF, 16),
+                        0b0001 => value & 0xFFFF,
+                        0b0100 => sign_extend(value & 0xFF, 8),
+                        _ => value & 0xFF,
+                    },
+                );
             }
             // The extends that add, and those of two bytes.
             (0..=5, 8..=15) => {
@@ -447,13 +453,16 @@ impl Cpu {
                     return Err(self.unpredictable("a miscellaneous operation with SP or PC"));
                 }
                 let x = self.r[m];
-                self.r[d] = match op {
-                    (1, 0) => x.swap_bytes(),
-                    (1, 1) => (x & 0xFF00_FF00) >> 8 | (x & 0x00FF_00FF) << 8,
-                    (1, 2) => x.reverse_bits(),
-                    (1, _) => sign_extend((x & 0xFF) << 8 | x >> 8 & 0xFF, 16),
-                    _ => x.leading_zeros(),
-                };
+                self.set_reg(
+                    d,
+                    match op {
+                        (1, 0) => x.swap_bytes(),
+                        (1, 1) => (x & 0xFF00_FF00) >> 8 | (x & 0x00FF_00FF) << 8,
+                        (1, 2) => x.reverse_bits(),
+                        (1, _) => sign_extend((x & 0xFF) << 8 | x >> 8 & 0xFF, 16),
+                        _ => x.leading_zeros(),
+                    },
+                );
             }
             _ => return Err(self.undefined()),
         }
@@ -481,11 +490,14 @@ impl Cpu {
                     return Err(self.unpredictable("a multiply with SP or PC"));
                 }
                 let product = self.r[n].wrapping_mul(self.r[m]);
-                self.r[d] = match (mul, mls) {
-                    (true, _) => product,
-                    (_, true) => self.r[a].wrapping_sub(product),
-                    _ => self.r[a].wrapping_add(product),
-                };
+                self.set_reg(
+                    d,
+                    match (mul, mls) {
+                        (true, _) => product,
+                        (_, true) => self.r[a].wrapping_sub(product),
+                        _ => self.r[a].wrapping_add(product),
+                    },
+                );
                 Ok(1)
             }
             (0b111, 0) => self.sum_of_differences(d, n, m, a),
@@ -521,11 +533,14 @@ impl Cpu {
                         "a divide by zero with CCR.DIV_0_TRP set",
                     ));
                 }
-                self.r[hi] = match (y, op) {
-                    (0, _) => 0,
-                    (_, 1) => (x as i32).wrapping_div(y as i32) as u32,
-                    _ => x / y,
-                };
+                self.set_reg(
+                    hi,
+                    match (y, op) {
+                        (0, _) => 0,
+                        (_, 1) => (x as i32).wrapping_div(y as i32) as u32,
+                        _ => x / y,
+                    },
+                );
                 Ok(DIVIDE_CYCLES)
             }
             // SMULL, UMULL, SMLAL and UMLAL.
@@ -541,8 +556,8 @@ impl Cpu {
                 };
                 let accumulator = u64::from(self.r[hi]) << 32 | u64::from(self.r[lo]);
                 let result = if op & 4 != 0 { product.wrapping_add(accumulator) } else { product };
-                self.r[lo] = result as u32;
-                self.r[hi] = (result >> 32) as u32;
+                self.set_reg(lo, result as u32);
+                self.set_reg(hi, (result >> 32) as u32);
                 Ok(1)
             }
             (op @ 4, op2 @ 0b1000..=0b1101)

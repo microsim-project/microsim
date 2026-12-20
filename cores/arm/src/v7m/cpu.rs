@@ -24,9 +24,6 @@
 // TODO: measure on hardware: MRS, MSR and CPS take "1 or 2" cycles (table
 // 3-1). The model takes 1.
 //
-// TODO: neighbouring loads and stores pipeline (section 3.3.3), saving a
-// cycle each. The model does not pipeline them.
-//
 // TODO: late arrival, as on the ARMv6-M core. DDI 0403E.e B1.5.11 leaves
 // "what conditions, if any, cause late arrival preemption" IMPLEMENTATION
 // DEFINED, and 100166 0001-04 section 3.9.2 does not say up to which cycle
@@ -40,8 +37,10 @@ use std::convert::Infallible;
 mod dsp;
 mod fp;
 mod load_store;
+pub(super) mod pipeline;
 mod thumb2;
 
+use self::pipeline::Pipeline;
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
@@ -255,6 +254,10 @@ pub struct Cpu {
     /// What is left of the memory access of the instruction being
     /// executed, starting with one the bus could not do at once.
     access: Option<Access>,
+    /// What the instruction being executed leaves for the next one's
+    /// timing, and the core registers it wrote, as a bit each.
+    pipeline: Pipeline,
+    written: u16,
     /// What the slow part of a step has to do, when [`Cpu::begin`] could
     /// not finish it.
     slow: Option<Slow>,
@@ -761,6 +764,8 @@ impl Cpu {
             at: 0,
             exc_return: None,
             access: None,
+            pipeline: Pipeline::Empty,
+            written: 0,
             slow: None,
             waiting: None,
             id: step::next_id(),
@@ -849,6 +854,7 @@ impl Cpu {
     }
 
     pub(crate) fn set_sp(&mut self, value: u32) {
+        self.written |= 1 << SP;
         // Bits [1:0] of SP are RAZ/WI (DDI 0403E.e B1.4.1).
         if self.uses_psp() {
             self.psp = value & !3;
@@ -874,6 +880,7 @@ impl Cpu {
 
     /// Write r0 to r14. PC is written by the branch functions.
     fn set_reg(&mut self, n: usize, value: u32) {
+        self.written |= 1 << n;
         match n {
             0..=12 => self.r[n] = value,
             SP => self.set_sp(value),
@@ -905,6 +912,7 @@ impl Cpu {
 
     fn branch_to(&mut self, addr: u32) {
         self.pc = addr & !1;
+        self.pipeline = Pipeline::Empty;
     }
 
     /// BX, BLX and POP into PC. In Handler mode, an address starting with
@@ -1651,11 +1659,14 @@ impl Cpu {
     /// under the condition of the IT block it is in, if any.
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
+        let before = (std::mem::take(&mut self.pipeline), std::mem::take(&mut self.written));
+        self.pipeline = Pipeline::Wrote;
         if !self.in_it_block() {
-            return match op2 {
+            let result = match op2 {
                 Some(op2) => self.execute32(bus, op, op2),
                 None => self.execute16(bus, op),
             };
+            return self.timed(before, op, op2, result);
         }
         self.check_in_it_block(op, op2)?;
         let cond = u32::from(self.itstate >> 4);
@@ -1671,7 +1682,7 @@ impl Cpu {
             // takes 1.
             Ok(1)
         } else {
-            match op2 {
+            let result = match op2 {
                 Some(op2) => self.execute32(bus, op, op2),
                 None => {
                     // 16-bit data processing does not set the flags in an IT
@@ -1683,7 +1694,8 @@ impl Cpu {
                     }
                     result
                 }
-            }
+            };
+            self.timed(before, op, op2, result)
         };
         // An instruction that completes, or SVC, moves the block on. One that
         // faults is returned to with ITSTATE as it was (B1.5.6).
@@ -1691,6 +1703,23 @@ impl Cpu {
             self.it_advance();
         }
         result
+    }
+
+    /// The cycles of an instruction that ran, given what the one before
+    /// left: `before`. Records what it leaves for the next.
+    fn timed(&mut self, before: (Pipeline, u16), op: u16, op2: Option<u16>, result: Exec) -> Exec {
+        let address = pipeline::address_use(op, op2);
+        // A branch has emptied the pipeline already.
+        if self.pipeline == Pipeline::Wrote
+            && let Some(address) = address
+        {
+            self.pipeline = address.leaves;
+        }
+        let cycles = result?;
+        Ok(match address {
+            Some(address) => pipeline::pipelined(before.0, before.1, address, cycles),
+            None => cycles,
+        })
     }
 
     /// Check the rules for an instruction in an IT block: some are not
@@ -1782,7 +1811,7 @@ impl Cpu {
                         (((value as i32) >> n.min(31)) as u32, ((value as i32) >> (n - 1)) & 1 != 0)
                     }
                 };
-                self.r[rd] = result;
+                self.set_reg(rd, result);
                 self.set_nz(result);
                 self.set_flag(flag::C, carry);
                 Ok(1)
@@ -1796,7 +1825,7 @@ impl Cpu {
                 } else {
                     add_with_carry(x, !y, true)
                 };
-                self.r[rd] = result;
+                self.set_reg(rd, result);
                 self.set_nzcv(result, c, v);
                 Ok(1)
             }
@@ -1806,7 +1835,7 @@ impl Cpu {
                 let imm = op & 0xFF;
                 match op >> 11 & 3 {
                     0 => {
-                        self.r[d] = imm;
+                        self.set_reg(d, imm);
                         self.set_nz(imm);
                     }
                     1 => {
@@ -1815,12 +1844,12 @@ impl Cpu {
                     }
                     2 => {
                         let (result, c, v) = add_with_carry(self.r[d], imm, false);
-                        self.r[d] = result;
+                        self.set_reg(d, result);
                         self.set_nzcv(result, c, v);
                     }
                     _ => {
                         let (result, c, v) = add_with_carry(self.r[d], !imm, true);
-                        self.r[d] = result;
+                        self.set_reg(d, result);
                         self.set_nzcv(result, c, v);
                     }
                 }
@@ -1884,11 +1913,11 @@ impl Cpu {
             }
             // ADR, and ADD Rd, SP, #imm.
             0b10100 => {
-                self.r[low(8)] = (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4);
+                self.set_reg(low(8), (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4));
                 Ok(1)
             }
             0b10101 => {
-                self.r[low(8)] = self.sp().wrapping_add((op & 0xFF) * 4);
+                self.set_reg(low(8), self.sp().wrapping_add((op & 0xFF) * 4));
                 Ok(1)
             }
             0b10110 | 0b10111 => self.miscellaneous(bus, op),
@@ -1973,7 +2002,7 @@ impl Cpu {
                     0xE => x & !y,
                     _ => !y,
                 };
-                self.r[d] = result;
+                self.set_reg(d, result);
                 self.set_nz(result);
             }
             0x2 => match amount {
@@ -2015,7 +2044,7 @@ impl Cpu {
                 };
                 let (result, c, v) = add_with_carry(a, b, c);
                 if !matches!(op >> 6 & 0xF, 0xA | 0xB) {
-                    self.r[d] = result;
+                    self.set_reg(d, result);
                 }
                 self.set_nzcv(result, c, v);
             }
@@ -2024,7 +2053,7 @@ impl Cpu {
                 // MULS Rdm, Rn, Rdm: C and V are left as they are. One cycle
                 // (100166 0001-04 table 3-1).
                 let result = x.wrapping_mul(y);
-                self.r[d] = result;
+                self.set_reg(d, result);
                 self.set_nz(result);
             }
         }
@@ -2074,7 +2103,7 @@ impl Cpu {
                     if m == PC {
                         return Err(self.unpredictable("BLX PC"));
                     }
-                    self.lr = self.at.wrapping_add(2) | 1;
+                    self.set_reg(LR, self.at.wrapping_add(2) | 1);
                 }
                 self.bx_write_pc(target);
                 Ok(1 + REFILL)
@@ -2116,12 +2145,15 @@ impl Cpu {
             // SXTH, SXTB, UXTH, UXTB.
             0b0010 => {
                 let value = self.r[m];
-                self.r[d] = match op >> 6 & 3 {
-                    0 => sign_extend(value & 0xFFFF, 16),
-                    1 => sign_extend(value & 0xFF, 8),
-                    2 => value & 0xFFFF,
-                    _ => value & 0xFF,
-                };
+                self.set_reg(
+                    d,
+                    match op >> 6 & 3 {
+                        0 => sign_extend(value & 0xFFFF, 16),
+                        1 => sign_extend(value & 0xFF, 8),
+                        2 => value & 0xFFFF,
+                        _ => value & 0xFF,
+                    },
+                );
                 Ok(1)
             }
             // PUSH.
@@ -2157,11 +2189,14 @@ impl Cpu {
             // REV, REV16, REVSH.
             0b1010 if op >> 6 & 3 != 2 => {
                 let value = self.r[m];
-                self.r[d] = match op >> 6 & 3 {
-                    0 => value.swap_bytes(),
-                    1 => (value & 0xFF00_FF00) >> 8 | (value & 0x00FF_00FF) << 8,
-                    _ => sign_extend((value & 0xFF) << 8 | (value >> 8 & 0xFF), 16),
-                };
+                self.set_reg(
+                    d,
+                    match op >> 6 & 3 {
+                        0 => value.swap_bytes(),
+                        1 => (value & 0xFF00_FF00) >> 8 | (value & 0x00FF_00FF) << 8,
+                        _ => sign_extend((value & 0xFF) << 8 | (value >> 8 & 0xFF), 16),
+                    },
+                );
                 Ok(1)
             }
             // POP.
@@ -2272,7 +2307,7 @@ impl Cpu {
                 let i1 = !(op2 >> 13 ^ s) & 1;
                 let i2 = !(op2 >> 11 ^ s) & 1;
                 let imm = s << 24 | i1 << 23 | i2 << 22 | (op1 & 0x3FF) << 12 | (op2 & 0x7FF) << 1;
-                self.lr = self.pc | 1;
+                self.set_reg(LR, self.pc | 1);
                 self.branch_to(self.pc.wrapping_add(sign_extend(imm, 25)));
                 Ok(1 + REFILL)
             }

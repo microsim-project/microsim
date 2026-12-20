@@ -5,6 +5,10 @@
 //! run.
 //!
 //! Cycles are those of 100166 0001-04 table 7-1.
+//
+// TODO: with the data processing, the cycle an instruction waits for the
+// result of the one before, and VDIV and VSQRT completing while later
+// instructions run (100166 0001-04 table 7-1 and section 7.2.3).
 
 use super::{Access, Cpu, Exec, PC, PPB_FIRST, PPB_LAST, PRESERVE_CYCLES, SP, Then, Trap};
 use crate::Bus;

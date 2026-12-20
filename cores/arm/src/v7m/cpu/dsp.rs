@@ -109,7 +109,7 @@ impl Cpu {
                 ge |= ((1 << ge_bits) - 1) << (ge_bits * i);
             }
         }
-        self.r[d] = result;
+        self.set_reg(d, result);
         if kind == Kind::Plain {
             self.apsr = self.apsr & !GE | ge << 16;
         }
@@ -137,7 +137,8 @@ impl Cpu {
             y = saturate(self, 2 * y);
         }
         let result = if op & 2 != 0 { x - y } else { x + y };
-        self.r[d] = saturate(self, result) as u32;
+        let result = saturate(self, result) as u32;
+        self.set_reg(d, result);
         Ok(1)
     }
 
@@ -150,7 +151,7 @@ impl Cpu {
         }
         let ge = self.apsr >> 16;
         let mask = (0..4).filter(|i| ge >> i & 1 != 0).fold(0, |mask, i| mask | 0xFF << (8 * i));
-        self.r[d] = self.r[n] & mask | self.r[m] & !mask;
+        self.set_reg(d, self.r[n] & mask | self.r[m] & !mask);
         Ok(1)
     }
 
@@ -171,20 +172,23 @@ impl Cpu {
         }
         let value = self.r[m].rotate_right(8 * rotation);
         let base = if n == PC { 0 } else { self.r[n] };
-        self.r[d] = match a {
-            0b0000 => base.wrapping_add(sign_extend(value & 0xFFFF, 16)),
-            0b0001 => base.wrapping_add(value & 0xFFFF),
-            0b0100 => base.wrapping_add(sign_extend(value & 0xFF, 8)),
-            0b0101 => base.wrapping_add(value & 0xFF),
-            // Two bytes, each extended to a halfword and added to the
-            // halfword of Rn.
-            _ => {
-                let extend = |byte: u32| if a == 0b0010 { sign_extend(byte, 8) } else { byte };
-                let low = base.wrapping_add(extend(value & 0xFF)) & 0xFFFF;
-                let high = (base >> 16).wrapping_add(extend(value >> 16 & 0xFF)) & 0xFFFF;
-                high << 16 | low
-            }
-        };
+        self.set_reg(
+            d,
+            match a {
+                0b0000 => base.wrapping_add(sign_extend(value & 0xFFFF, 16)),
+                0b0001 => base.wrapping_add(value & 0xFFFF),
+                0b0100 => base.wrapping_add(sign_extend(value & 0xFF, 8)),
+                0b0101 => base.wrapping_add(value & 0xFF),
+                // Two bytes, each extended to a halfword and added to the
+                // halfword of Rn.
+                _ => {
+                    let extend = |byte: u32| if a == 0b0010 { sign_extend(byte, 8) } else { byte };
+                    let low = base.wrapping_add(extend(value & 0xFF)) & 0xFFFF;
+                    let high = (base >> 16).wrapping_add(extend(value >> 16 & 0xFF)) & 0xFFFF;
+                    high << 16 | low
+                }
+            },
+        );
         Ok(1)
     }
 
@@ -205,11 +209,14 @@ impl Cpu {
         let imm5 = (op2 >> 12 & 7) << 2 | op2 >> 6 & 3;
         // LSL, or for PKHTB ASR, with ASR #0 meaning ASR #32.
         let (shifted, _) = shift_by_immediate_c(self.r[m], u32::from(top) << 1, imm5, false);
-        self.r[d] = if top {
-            self.r[n] & 0xFFFF_0000 | shifted & 0xFFFF
-        } else {
-            shifted & 0xFFFF_0000 | self.r[n] & 0xFFFF
-        };
+        self.set_reg(
+            d,
+            if top {
+                self.r[n] & 0xFFFF_0000 | shifted & 0xFFFF
+            } else {
+                shifted & 0xFFFF_0000 | self.r[n] & 0xFFFF
+            },
+        );
         Ok(1)
     }
 
@@ -234,7 +241,7 @@ impl Cpu {
             }
             result |= (saturated as u32 & 0xFFFF) << (16 * i);
         }
-        self.r[d] = result;
+        self.set_reg(d, result);
         Ok(1)
     }
 
@@ -248,7 +255,7 @@ impl Cpu {
         }
         let byte = |value: u32, i: u32| value >> (8 * i) & 0xFF;
         let sum: u32 = (0..4).map(|i| byte(self.r[n], i).abs_diff(byte(self.r[m], i))).sum();
-        self.r[d] = if a == PC { sum } else { self.r[a].wrapping_add(sum) };
+        self.set_reg(d, if a == PC { sum } else { self.r[a].wrapping_add(sum) });
         Ok(1)
     }
 
@@ -310,7 +317,7 @@ impl Cpu {
                 ((result >> 32) as u32, false)
             }
         };
-        self.r[d] = result;
+        self.set_reg(d, result);
         if overflow {
             self.apsr |= Q;
         }
@@ -350,8 +357,8 @@ impl Cpu {
             // UMAAL, which cannot overflow 64 bits.
             _ => u64::from(x) * u64::from(y) + u64::from(self.r[hi]) + u64::from(self.r[lo]),
         };
-        self.r[lo] = result as u32;
-        self.r[hi] = (result >> 32) as u32;
+        self.set_reg(lo, result as u32);
+        self.set_reg(hi, (result >> 32) as u32);
         Ok(1)
     }
 }

@@ -37,6 +37,7 @@ mod dsp;
 mod faults;
 mod fp;
 mod mpu;
+mod pipeline;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute
@@ -204,7 +205,9 @@ fn loads_take_two_cycles_and_stores_with_an_immediate_offset_one() {
         cpu = "cortex-m4",
         "
         ldr r0, [r1, #0]
+        nop
         ldrb r0, [r1, r2]
+        nop
         str r0, [r1, #4]
         strh r0, [r1, #4]
         str r0, [r1, r2]
@@ -217,7 +220,8 @@ fn loads_take_two_cycles_and_stores_with_an_immediate_offset_one() {
         m.cpu.r[2] = 8;
         m.cpu.set_sp(STACK_TOP - 8);
     };
-    assert_eq!(cycles(&code, setup), [2, 2, 1, 1, 2, 1, 2]);
+    // The NOPs keep the loads from pipelining with what follows them.
+    assert_eq!(cycles(&code, setup), [2, 1, 2, 1, 1, 1, 2, 1, 2]);
 }
 
 /// PUSH and POP take one cycle plus one per register, and three more for
@@ -390,12 +394,17 @@ fn strex_stores_only_after_a_load_exclusive() {
         cpu = "cortex-m4",
         "
         ldrex r2, [r1]
+        nop
         strex r3, r4, [r1]
+        nop
         strex r5, r6, [r1]
+        nop
         ldrexb r7, [r1]
         clrex
         strexb r8, r6, [r1]
+        nop
         ldrexh r9, [r1]
+        nop
         strexh r10, r6, [r1]
         "
     ));
@@ -411,7 +420,8 @@ fn strex_stores_only_after_a_load_exclusive() {
     assert_eq!((m.cpu.r[2], m.cpu.r[7], m.cpu.r[9]), (0, 0x44, 0x3344));
     assert_eq!([m.cpu.r[3], m.cpu.r[5], m.cpu.r[8], m.cpu.r[10]], [0, 1, 1, 0]);
     assert_eq!(m.mem.peek(RAM_BASE, Size::Word), Some(0x1122_5566));
-    assert_eq!(cycles(&code, setup), [2, 2, 2, 2, 1, 2, 2, 2]);
+    // The NOPs keep each from pipelining with the one before.
+    assert_eq!(cycles(&code, setup), [2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]);
 }
 
 /// The Cortex-M4's monitor holds no address: STREX to any address matches
@@ -694,8 +704,11 @@ fn unaligned_loads_and_stores_take_a_cycle_per_extra_part() {
         strh r3, [r1, #7]
         str r4, [r1, #10]
         ldr r5, [r1, #1]
+        nop
         ldrsh.w r6, [r1, #7]
+        nop
         ldr r7, [r1, #10]
+        nop
         ldrh r0, [r1, #3]
         "
     ));
@@ -712,7 +725,8 @@ fn unaligned_loads_and_stores_take_a_cycle_per_extra_part() {
     );
     assert_eq!(m.cpu.r[5..8], [0x4433_2211, 0xFFFF_8866, 0xDDCC_BBAA]);
     assert_eq!(m.cpu.r[0], 0x4433);
-    assert_eq!(cycles(&code, setup), [3, 2, 2, 4, 3, 3, 3]);
+    // The NOPs keep the loads from pipelining.
+    assert_eq!(cycles(&code, setup), [3, 2, 2, 4, 1, 3, 1, 3, 1, 3]);
 }
 
 /// TBH may read an unaligned table entry.
@@ -1769,13 +1783,21 @@ fn wide_loads_take_every_addressing_mode_in_two_cycles() {
         cpu = "cortex-m4",
         "
         adr r0, data
+        nop
         ldrsb.w r1, [r0]
+        nop
         ldrsh.w r2, [r0, #2]
+        nop
         ldrb.w r3, [r0, #1]
+        nop
         ldr r4, [r0, #4]!
+        nop
         ldrh r5, [r0, #-4]
+        nop
         ldr r6, [r0], #-4
+        nop
         ldr.w r7, [r0, r8, lsl #2]
+        nop
         ldr.w r9, data + 4
         b 1f
         .align 2
@@ -1789,7 +1811,10 @@ fn wide_loads_take_every_addressing_mode_in_two_cycles() {
     assert_eq!(m.cpu.r[1..4], [0xFFFF_FF80, 0xFFFF_8000, 0xFF]);
     assert_eq!(m.cpu.r[4..8], [0x1234_5678, 0xFF80, 0x1234_5678, 0x1234_5678]);
     assert_eq!(m.cpu.r[9], 0x1234_5678);
-    assert_eq!(cycles(&code, |m| m.cpu.r[8] = 1), [1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    // The NOPs keep the loads from pipelining, and from waiting for the
+    // register bank.
+    let alone = [1, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 2];
+    assert_eq!(cycles(&code, |m| m.cpu.r[8] = 1), alone);
 }
 
 /// The 32-bit stores take 1 cycle with an immediate offset and 2 with a
