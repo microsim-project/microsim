@@ -9,7 +9,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const CRC: u32 = 0x4002_3000;
@@ -43,7 +43,7 @@ struct Bench {
 
 /// A C031 running `program`, with the CRC clocked.
 fn bench_with(program: &[u8]) -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
     // RCC_AHBENR: CRC, and FLASH as after reset. RM0490 rev 6 section 6.4.13.

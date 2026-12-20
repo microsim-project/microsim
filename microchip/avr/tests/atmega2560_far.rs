@@ -8,7 +8,7 @@
 //! the handler saw. UBRR0 = 25 makes a bit 416 cycles, 26 us at 16 MHz:
 //! 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
-use microsim_avr::atmega2560::{Config, Standalone, StartUp, Stop, device};
+use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::SerialPort;
@@ -25,7 +25,7 @@ fn board() -> Config {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 /// The firmware's code and table are where `build.sh` links them: past the

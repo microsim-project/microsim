@@ -4,7 +4,6 @@
 //! the core sleeps, and watch its channels at the pins.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -64,7 +63,7 @@ const CYCLE: Time = Time::from_ns(500);
 
 /// A chip of `device` running `hex` from power-on.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    let config = Config::new(device).start_up(StartUp::Skip);
+    let config = Config::new(device).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu

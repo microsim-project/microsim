@@ -17,7 +17,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 use crate::{dma, exti, i2c, rtc, spi, timer, usart, wwdg};
 
@@ -64,7 +64,7 @@ struct Bench {
 /// TIM1, SPI1, USART1, TIM14, TIM16 and TIM17 in RCC_APBENR2 (RM0490 rev 6
 /// sections 6.4.13 to 6.4.15).
 fn bench() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.set(RCC_AHBENR, 1);

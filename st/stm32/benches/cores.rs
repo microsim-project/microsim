@@ -28,7 +28,7 @@ use microsim_arm::bare;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
-use microsim_stm32::stm32c031::{Config, Standalone, StartUp, device};
+use microsim_stm32::stm32c031::{Config, Standalone, device};
 
 const RUNS: usize = 5;
 
@@ -43,7 +43,7 @@ fn firmware(path: &str) -> Vec<Segment> {
 /// The chip running `segments` from power-on: what is measured is the
 /// firmware, not the wait for tRSTTEMPO.
 fn chip(segments: &[Segment]) -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(segments).unwrap();
     mcu
 }

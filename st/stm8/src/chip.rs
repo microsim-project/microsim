@@ -61,9 +61,10 @@ use std::ops::Range;
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, StartUp, Step as CoreStep, Wiring,
+    SharedState, Step as CoreStep, Wiring,
 };
 use microsim_core::finding::FindingKind;
+use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Electrical, NetId};
@@ -71,6 +72,8 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::{Clk, Crystal};
+use microsim_chipdesc::set_param;
+
 use crate::description::{Description, MemoryKind, OptionBit, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
@@ -110,17 +113,18 @@ pub type Standalone = microsim_core::chip::Standalone<Processor>;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
-    start_up: StartUp,
+    params: Params,
+    skip_start_up: bool,
     lsi: Lsi,
     crystal: Option<Crystal>,
 }
 
 impl Config {
-    /// The part `device`, staying in reset for the longest tTEMP after
-    /// power-on, as the datasheet gives no typical value, with a typical
-    /// LSI, on a board without an HSE crystal.
+    /// The part `device`, with its parameters as the simulation chooses
+    /// them, a typical LSI, on a board without an HSE crystal.
     pub fn new(device: &'static Description) -> Config {
-        Config { device, start_up: StartUp::Maximum, lsi: Lsi::TYPICAL, crystal: None }
+        let params = Params::default();
+        Config { device, params, skip_start_up: false, lsi: Lsi::TYPICAL, crystal: None }
     }
 
     /// The HSE crystal on OSCIN and OSCOUT. Building the chip fails if its
@@ -136,11 +140,45 @@ impl Config {
         self
     }
 
-    /// How long the chip stays in reset after power-on. See
+    /// Run the first instruction at power-on, without the wait of tTEMP,
+    /// as hardware never does: for tests that count cycles from power-on,
+    /// and for comparisons with simulators that start at once. See
     /// [`crate::reset`].
-    pub fn start_up(mut self, start_up: StartUp) -> Config {
-        self.start_up = start_up;
+    pub fn skip_start_up(mut self) -> Config {
+        self.skip_start_up = true;
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"tTEMP"`, to one of the datasheet's values or to a value of its own
+    /// within the datasheet's limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, String> {
+        let device = self.device;
+        set_param(&device.chip, &device.parameters, &mut self.params, symbol, value, force)?;
+        Ok(self)
     }
 }
 
@@ -901,9 +939,17 @@ impl Core for Processor {
     /// put on a net of the board, named like `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, start_up, lsi, crystal } = config;
+        let Config { device, params, skip_start_up, lsi, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        let delay = reset::delay(start_up, device.t_temp).map_err(refuse)?;
+        let component = sim.component();
+        let delay = match skip_start_up {
+            true => None,
+            false => Some(
+                params
+                    .value("tTEMP", &device.t_temp, sim, component)
+                    .map_err(|error| refuse(format!("parameter tTEMP: {error}")))?,
+            ),
+        };
         lsi.check().map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);

@@ -15,11 +15,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
 /// entry off.
 fn board() -> Config {
-    Config::new(device())
-        .crystal(16_000_000)
-        .unprogram("CKDIV8")
-        .unprogram("HWBE")
-        .start_up(StartUp::Skip)
+    Config::new(device()).crystal(16_000_000).unprogram("CKDIV8").unprogram("HWBE").skip_start_up()
 }
 
 /// The fault a run stops with where U1, the ATmega16U2 under test, faults

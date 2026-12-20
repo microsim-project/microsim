@@ -2,7 +2,6 @@
 //! with programs from 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -13,6 +12,7 @@ use super::PULSE;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::of_u1;
 use crate::stm8s103;
+use microsim_core::param::Param;
 
 /// The STM8S103's tTEMP, at most: DS6120 rev 15 table 20.
 const MAXIMUM: Time = Time::from_us(1700);
@@ -37,7 +37,7 @@ const ILLEGAL_ONCE: &str = stm8_asm!(
 /// An STM8S103F3 with `hex` loaded, starting at once, with its count of
 /// runs cleared.
 fn chip(hex: &str) -> Standalone {
-    chip_with(Config::new(stm8s103::device()).start_up(StartUp::Skip), hex)
+    chip_with(Config::new(stm8s103::device()).skip_start_up(), hex)
 }
 
 /// A chip from `config` with `hex` loaded, with its count of runs cleared.
@@ -96,6 +96,27 @@ fn the_chip_holds_nrst_low_for_t_temp_after_power_on() {
     assert_eq!(mcu.run_to(MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
     assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(MAXIMUM, Level::High)]);
     assert_eq!(count(&mcu), Some(1));
+}
+
+/// tTEMP is 1.7 ms whatever the simulation or the part chooses, as it is
+/// the only value the datasheet gives, unless it is given one of its own,
+/// such as one measured on hardware, which has to be within 1.7 ms unless it
+/// is forced.
+#[test]
+fn t_temp_is_the_datasheets_maximum_unless_given_a_value_of_its_own() {
+    let config = || Config::new(stm8s103::device());
+    for (config, released) in [
+        (config().params(Param::Minimum), MAXIMUM),
+        (config().params(Param::Typical), MAXIMUM),
+        (config().param("tTEMP", "1.2 ms").unwrap(), Time::from_us(1200)),
+        (config().param_force("tTEMP", "2 ms").unwrap(), Time::from_ms(2)),
+    ] {
+        let mut mcu = chip_with(config, COUNTS);
+        assert_eq!(mcu.run_to(released + Time::from_us(50)), Ok(Stop::Deadline));
+        assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(released, Level::High)]);
+    }
+    let error = config().param("tTEMP", "2 ms").unwrap_err();
+    assert_eq!(error, "parameter tTEMP: 2 ms is outside the datasheet's limits, at most 1.7 ms");
 }
 
 /// RM0016 rev 14 section 8.2: "The low pulse of duration tINFP(NRST) on the

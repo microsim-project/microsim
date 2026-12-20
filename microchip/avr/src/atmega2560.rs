@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use super::device::{Device, Error};
 
-pub use super::mega::{Config, Image, Mcu, Mega, Memory, Standalone, StartUp, Stop};
+pub use super::mega::{Config, Image, Mcu, Mega, Memory, Standalone, Stop};
 
 /// Flash size in 16-bit words (256 KiB).
 pub const FLASH_WORDS: usize = 0x2_0000;

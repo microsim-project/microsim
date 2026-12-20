@@ -5,7 +5,8 @@
 //! start of the G2553's flash, and points the reset vector there.
 
 use microsim_asm::msp430_asm;
-use microsim_core::chip::{BuildError, StartUp};
+use microsim_core::chip::BuildError;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
@@ -28,7 +29,7 @@ const HZ: u64 = 1_000_000;
 
 /// The G2553, running its first instruction at power-on.
 pub(crate) fn config() -> Config {
-    Config::new(device()).part(PART).dco(HZ).start_up(StartUp::Skip)
+    Config::new(device()).part(PART).dco(HZ).skip_start_up()
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
@@ -250,14 +251,40 @@ fn the_chip_starts_td_bor_after_power_on() {
     assert!(mcu.now() >= Time::from_us(2000));
 }
 
-/// SLAS735J gives td(BOR) no maximum.
+/// SLAS735J gives td(BOR) no maximum, so it cannot be set to one.
 #[test]
-fn a_chip_is_not_built_to_wait_the_longest_td_bor() {
-    let config = Config::new(device()).part(PART).dco(HZ).start_up(StartUp::Maximum);
-    let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
-        panic!("built");
-    };
-    assert_eq!(why, "the datasheet gives td(BOR) no maximum value");
+fn td_bor_is_not_set_to_a_maximum() {
+    let error = Config::new(device()).param("td(BOR)", Param::Maximum).unwrap_err();
+    assert_eq!(error, "parameter td(BOR): the datasheet gives no maximum, only a typical");
+}
+
+/// A chip whose every parameter takes its maximum takes the typical
+/// td(BOR), the only value SLAS735J gives.
+#[test]
+fn td_bor_is_typical_whatever_the_part_chooses_for_all() {
+    let config = Config::new(device()).part(PART).dco(HZ).params(Param::Maximum);
+    starts_after(config, Time::from_us(2000));
+}
+
+/// A td(BOR) measured on hardware takes the place of the datasheet's, and
+/// a value without a unit of time is refused.
+#[test]
+fn td_bor_can_be_given_a_value_of_its_own() {
+    let config = Config::new(device()).part(PART).dco(HZ);
+    starts_after(config.clone().param("td(BOR)", "1.5 ms").unwrap(), Time::from_us(1500));
+    let error = config.param("td(BOR)", "1.5 V").unwrap_err();
+    assert_eq!(error, "parameter td(BOR): \"V\" is not a unit of time: use ps, ns, us, ms or s");
+}
+
+/// Assert that a chip built from `config` stays in reset until `delay`
+/// after power-on, and runs soon after.
+fn starts_after(config: Config, delay: Time) {
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
+    assert_eq!(mcu.run_to(delay - Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
+    assert_eq!(mcu.run_to(delay + Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(r(&mcu, 5), 0x1234);
 }
 
 /// SLAS735J, "POR, BOR": td(BOR) is 2000 µs typically, with no minimum and
@@ -301,7 +328,7 @@ fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
 /// Frequency".
 #[test]
 fn a_chip_is_built_with_its_dco_frequency_within_the_datasheet_s() {
-    let built = |config: Config| Standalone::new(config.start_up(StartUp::Skip));
+    let built = |config: Config| Standalone::new(config.skip_start_up());
     let Err(BuildError::Config { why, .. }) = built(Config::new(device()).part(PART)) else {
         panic!("built without its DCO's frequency");
     };

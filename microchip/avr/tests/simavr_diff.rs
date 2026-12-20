@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use microsim_asm::avr_asm;
-use microsim_avr::atmega328p::{Config, Standalone, StartUp, device};
+use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_avr::atmega2560;
 use microsim_loader::{EM_AVR, parse_elf};
 
@@ -240,7 +240,7 @@ fn atmega2560_board() -> Config {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 // ---- random instruction streams ----
@@ -389,5 +389,5 @@ fn crystal_16mhz() -> Config {
         .crystal(16_000_000)
         .fuse("CKSEL", 0b0111)
         .unprogram("CKDIV8")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }

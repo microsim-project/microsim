@@ -5,7 +5,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_core::{ComponentFault, Fault};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const DMAMUX: u32 = 0x4002_0800;
@@ -25,7 +25,7 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
 
 /// A C031 with the DMAMUX clocked.
 fn bench() -> Standalone {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
     mcu

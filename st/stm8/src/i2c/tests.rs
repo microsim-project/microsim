@@ -6,7 +6,6 @@
 //! 21.7.11 and 21.7.13). Some have a PCF8574 on the bus at address 0x20.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -106,7 +105,7 @@ struct Bench {
 /// An STM8S103F3 running `hex` until its core sleeps in WFI, with SCL and
 /// SDA pulled up, and a PCF8574 on the bus at 0x20 if `pcf`.
 fn board(hex: &str, pcf: bool) -> Bench {
-    let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s103::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB4").unwrap(), mcu.pin("PB5").unwrap());

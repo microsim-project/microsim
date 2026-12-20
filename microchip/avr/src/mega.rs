@@ -32,7 +32,6 @@ use super::{Bus, ComponentFault, Cycles};
 use super::{jtag, reset, spi, timer8, timer10, timer16, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
-pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, SharedState, Step,
 };
@@ -86,8 +85,8 @@ pub struct Config {
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
     board: fuses::Board,
-    /// How long the chip stays in reset after power-on.
-    start_up: StartUp,
+    /// Whether the chip runs at once after power-on.
+    skip_start_up: bool,
 }
 
 impl Config {
@@ -97,18 +96,17 @@ impl Config {
             device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             board: fuses::Board::default(),
-            start_up: StartUp::Typical,
+            skip_start_up: false,
         }
     }
 
-    /// How long the chip stays in reset after power-on: the start-up time
-    /// that the fuses select (DS40002061B section 11.3), with its time-out
-    /// as table 9-2 gives it typically at 5 V, unless skipped. The datasheet
-    /// gives no maximum, and the time-out follows the supply voltage, which
-    /// is not modelled, so a chip is not built with [`StartUp::Maximum`] or
-    /// [`StartUp::Exactly`].
-    pub fn start_up(mut self, start_up: StartUp) -> Self {
-        self.start_up = start_up;
+    /// Run the first instruction at power-on, without the start-up time
+    /// that the fuses select (DS40002061B section 11.3), as hardware never
+    /// does: for tests that count cycles from power-on, and for comparisons
+    /// with simulators that start at once. Unless skipped, the start-up
+    /// time has its time-out as table 9-2 gives it typically at 5 V.
+    pub fn skip_start_up(mut self) -> Self {
+        self.skip_start_up = true;
         self
     }
 
@@ -208,22 +206,6 @@ impl Config {
     /// for a clock source of `source_hz`.
     pub(crate) fn delay(&self, source_hz: u64) -> Result<fuses::Delay, String> {
         fuses::delay(self.device, &self.fuses, source_hz)
-    }
-
-    /// Whether the chip stays in reset for its start-up time after
-    /// power-on, or why it cannot.
-    fn power_on(&self) -> Result<bool, String> {
-        match self.start_up {
-            StartUp::Skip => Ok(false),
-            StartUp::Typical => Ok(true),
-            StartUp::Maximum => {
-                Err("DS40002061B gives no maximum for the start-up time-out tTOUT".into())
-            }
-            StartUp::Exactly(_) => {
-                Err("the start-up time-out tTOUT follows the supply voltage, which is not modelled"
-                    .into())
-            }
-        }
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -1262,7 +1244,7 @@ impl Core for Cpu {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let clock = config.system_clock().map_err(refused)?;
         let delay = config.delay(clock.source_hz).map_err(refused)?;
-        let power_on = config.power_on().map_err(refused)?;
+        let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);

@@ -6,7 +6,6 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -74,7 +73,7 @@ const MAX_CYCLES: u64 = 10_000;
 /// An STM8S105 whose core sleeps in WFI, so that it can stop at any cycle,
 /// with PC1 to PC4 push-pull.
 fn idle() -> Standalone {
-    let config = Config::new(stm8s105::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s105::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));

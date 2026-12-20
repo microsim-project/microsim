@@ -22,7 +22,7 @@ fn board() -> Config {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 /// The fault a run stops with where U1, the ATmega2560 under test, faults

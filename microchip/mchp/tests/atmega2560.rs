@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use microsim_avr::atmega2560::{Config, Standalone, StartUp, device};
+use microsim_avr::atmega2560::{Config, Standalone, device};
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_mchp::{Model, Space};
 
@@ -54,7 +54,7 @@ fn compare(name: &str) -> u64 {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip);
+        .skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&segments).unwrap();
     let mut model = Model::atmega2560().unwrap();

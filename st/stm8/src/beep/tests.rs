@@ -2,7 +2,6 @@
 //! PD_CR1 makes push-pull. DS6120 rev 15 table 6.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
@@ -23,7 +22,7 @@ const CYCLE: Time = Time::from_ns(500);
 
 /// A chip from `config`, starting at once, running `hex`.
 fn chip_with(config: Config, hex: &str) -> Standalone {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
 }

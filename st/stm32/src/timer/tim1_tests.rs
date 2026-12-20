@@ -16,7 +16,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::device;
+use crate::stm32c031::{Config, Param, device};
 use crate::testing::in_u1;
 
 const TIM1: u32 = 0x4001_2C00;
@@ -541,7 +541,7 @@ const CENTRE_ALIGNED_WITH_TWO_INTERRUPTS: &[u8] = thumb_asm!(
 /// counting down, and table 56 for the two interrupt lines.
 #[test]
 fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
-    let mut mcu = Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pin(pin).unwrap());
     assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));

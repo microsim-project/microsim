@@ -3,7 +3,7 @@ use crate::asm::Asm;
 use crate::atmega48;
 use crate::atmega168p;
 use crate::atmega328p::{self, PART};
-use crate::mega::{Config, Standalone, StartUp, Stop};
+use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::crystal;
 use microsim_core::peripheral::{Reset, Size};
@@ -12,7 +12,7 @@ use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 /// A chip with the fuses it is shipped with, which runs its first
 /// instruction at power-on.
 fn shipped() -> Config {
-    Config::new(atmega328p::device()).start_up(StartUp::Skip)
+    Config::new(atmega328p::device()).skip_start_up()
 }
 
 fn clock(config: &Config) -> Result<u64, String> {
@@ -383,7 +383,7 @@ fn bootrst_programmed_starts_the_atmega328p_at_the_boot_reset_address() {
 /// extended fuse byte.
 #[test]
 fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
-    let shipped = || Config::new(atmega168p::device()).start_up(StartUp::Skip);
+    let shipped = || Config::new(atmega168p::device()).skip_start_up();
     for (bootsz, address) in [(0b11, 0x1F80), (0b10, 0x1F00), (0b01, 0x1E00), (0b00, 0x1C00)] {
         assert_eq!(start(shipped().program("BOOTRST").fuse("BOOTSZ", bootsz)), address);
     }

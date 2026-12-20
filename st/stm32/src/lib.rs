@@ -29,12 +29,13 @@ use std::fmt;
 
 use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
-use microsim_chipdesc::{Chip, Core, Field, Fuse, Register};
+use microsim_chipdesc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 use microsim_core::PeripheralFault;
 use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
+use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim;
 use microsim_core::sim::net::NetId;
+use microsim_core::sim::{self, Time};
 
 pub mod apb;
 pub mod blueprint;
@@ -75,7 +76,7 @@ mod testing;
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[c0::stm32c031, g0::stm32g071];
 
 pub use microsim_arm::mcu::{Mcu, Standalone};
-pub use microsim_core::chip::StartUp;
+pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
 
 use clocks::Clocks;
@@ -217,7 +218,11 @@ pub struct Description {
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
-    pub temporization: reset::Temporization,
+    pub temporization: Limits<Time>,
+    /// The chip's name, such as `"STM32C031"`.
+    pub chip: String,
+    /// The parameters of the chip's datasheet that are checked.
+    pub parameters: Vec<Parameter>,
 }
 
 impl Description {
@@ -377,18 +382,12 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
 }
 
 /// tRSTTEMPO as `chip`'s description gives it: its checked parameter of that
-/// name, a time with a typical and a maximum value.
-fn temporization(chip: &Chip) -> Result<reset::Temporization, Error> {
-    let limits = chip
-        .parameter("tRSTTEMPO")
-        .filter(|parameter| parameter.checked)
-        .and_then(microsim_chipdesc::Parameter::time);
-    match limits.map(|limits| (limits.typical, limits.maximum)) {
-        Some((Some(typical), Some(maximum))) => Ok(reset::Temporization { typical, maximum }),
-        _ => error(format!(
-            "{} needs a checked parameter tRSTTEMPO, a time with a typical and a maximum",
-            chip.name
-        )),
+/// name, a time.
+fn temporization(chip: &Chip) -> Result<Limits<Time>, Error> {
+    let parameter = chip.parameter("tRSTTEMPO").filter(|parameter| parameter.checked);
+    match parameter.and_then(Parameter::time) {
+        Some(limits) => Ok(limits),
+        None => error(format!("{} needs a checked parameter tRSTTEMPO, a time", chip.name)),
     }
 }
 
@@ -468,6 +467,8 @@ impl Description {
             hse_pins: crystal_pins(family.hse_signals(), chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: temporization(chip)?,
+            chip: chip.name.clone(),
+            parameters: chip.checked_parameters(),
             pins,
             bonds,
             peripherals,
@@ -894,7 +895,8 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
-    start_up: StartUp,
+    params: Params,
+    skip_start_up: bool,
     lsi: lsi::Lsi,
     lse: Option<lse::Lse>,
     hse: Option<hse::Hse>,
@@ -909,13 +911,13 @@ const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "IWDG_SW"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
-    /// of their own and its option bytes as shipped. It waits the typical
-    /// tRSTTEMPO after power-on, has a typical LSI and no LSE or HSE
-    /// crystal.
+    /// of their own and its option bytes as shipped. Its parameters, such
+    /// as tRSTTEMPO, are as the simulation chooses them. It has a typical
+    /// LSI and no LSE or HSE crystal.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        let (start_up, lsi) = (StartUp::Typical, lsi::Lsi::TYPICAL);
-        Config { device, start_up, lsi, lse: None, hse: None, options }
+        let (params, lsi) = (Params::default(), lsi::Lsi::TYPICAL);
+        Config { device, params, skip_start_up: false, lsi, lse: None, hse: None, options }
     }
 
     /// The LSI's frequency and start-up time, which differ from chip to chip:
@@ -1026,11 +1028,45 @@ impl Config {
         }
     }
 
-    /// How long the chip stays in reset after power-on: tRSTTEMPO, see
+    /// Run the first instruction at power-on, without the wait of
+    /// tRSTTEMPO, as hardware never does: for tests that count cycles from
+    /// power-on, and for comparisons with simulators that start at once. See
     /// [`reset`].
-    pub fn start_up(mut self, start_up: StartUp) -> Self {
-        self.start_up = start_up;
+    pub fn skip_start_up(mut self) -> Self {
+        self.skip_start_up = true;
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"tRSTTEMPO"`, to one of the datasheet's values or to a value of its
+    /// own within the datasheet's limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl param::Parameter) -> Result<Self, String> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl param::Parameter) -> Result<Self, String> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Self {
+        self.params.all(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn param::Parameter,
+        force: bool,
+    ) -> Result<Self, String> {
+        let device = self.device;
+        set_param(&device.chip, &device.parameters, &mut self.params, symbol, value, force)?;
+        Ok(self)
     }
 }
 
@@ -1070,10 +1106,19 @@ impl Describe for Config {
         if let Some(hse) = self.hse {
             hse.check().map_err(refused)?;
         }
-        let Config { device, start_up, lsi, lse, hse, .. } = *self;
+        let Config { device, params, skip_start_up, lsi, lse, hse, .. } = *self;
+        let component = sim.component();
+        let temporization = match skip_start_up {
+            true => None,
+            false => Some(
+                params
+                    .value("tRSTTEMPO", &device.temporization, sim, component)
+                    .map_err(|error| refused(format!("parameter tRSTTEMPO: {error}")))?,
+            ),
+        };
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
         let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse };
-        describe(sim, device, wiring.pins, start_up, options)
+        describe(sim, device, wiring.pins, temporization, options)
     }
 }
 
@@ -1156,7 +1201,7 @@ fn describe(
     sim: &mut sim::Builder,
     chip: &Description,
     board: BTreeMap<String, NetId>,
-    start_up: StartUp,
+    temporization: Option<Time>,
     options: Options,
 ) -> Result<Builder, BuildError> {
     let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse } = options;
@@ -1220,7 +1265,6 @@ fn describe(
     }
     let shared = cx.shared;
     builder.shared(shared);
-    let temporization = reset::temporization(start_up, chip.temporization);
     reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }
@@ -1326,7 +1370,7 @@ mod tests {
     /// `device`, running its first instruction at power-on, for tests that
     /// step instruction by instruction.
     fn skip(device: &'static Description) -> Config {
-        Config::new(device).start_up(StartUp::Skip)
+        Config::new(device).skip_start_up()
     }
 
     /// Load a program from `thumb_asm!` and reset the core.
@@ -1468,15 +1512,12 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn the_temporization_is_the_chips_checked_parameter_trsttempo() {
         let chip = sample(unchanged).unwrap();
-        let tempo = chip.temporization;
-        assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(1), Time::from_us(2)));
-        let needs = "SAMPLE32 needs a checked parameter tRSTTEMPO, a time with a typical and a \
-                     maximum";
+        let (typical, maximum) = (Some(Time::from_us(1)), Some(Time::from_us(2)));
+        assert_eq!(chip.temporization, Limits { minimum: None, typical, maximum });
+        let needs = "SAMPLE32 needs a checked parameter tRSTTEMPO, a time";
         let unchecked =
             |text: &str| text.replace("maximum = \"2 us\", checked = true", "maximum = \"2 us\"");
         assert_eq!(sample(unchecked).unwrap_err().message, needs);
-        let no_maximum = |text: &str| text.replace(", maximum = \"2 us\"", "");
-        assert_eq!(sample(no_maximum).unwrap_err().message, needs);
         let voltage = |text: &str| {
             text.replace(
                 "type = \"time\", typical = \"1 us\", maximum = \"2 us\"",
@@ -1486,6 +1527,9 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         assert_eq!(sample(voltage).unwrap_err().message, needs);
         let none = |text: &str| text.replace("[parameter]\ntRSTTEMPO", "[parameter]\ntRSTTEMP");
         assert_eq!(sample(none).unwrap_err().message, needs);
+        let no_maximum = |text: &str| text.replace(", maximum = \"2 us\"", "");
+        let maximum = sample(no_maximum).unwrap().temporization.maximum;
+        assert_eq!(maximum, None, "the model takes the nearest value there is");
     }
 
     #[test]

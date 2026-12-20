@@ -12,7 +12,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const RCC: u32 = 0x4002_1000;
@@ -43,7 +43,7 @@ struct Bench {
 }
 
 fn bench() -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }

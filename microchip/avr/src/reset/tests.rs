@@ -2,7 +2,7 @@
 //! RESET pin, DS40002061B sections 11.1, 11.3, 11.4 and 14.3.2.
 
 use super::*;
-use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
+use crate::atmega328p::{self, Config, Standalone, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
@@ -190,8 +190,7 @@ fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
 /// 65.002 ms after the rise.
 #[test]
 fn a_shipped_chip_stays_in_reset_for_65_ms_after_reset_rises() {
-    let (mut mcu, pb5, button, start) =
-        chip(Config::new(atmega328p::device()).start_up(StartUp::Skip));
+    let (mut mcu, pb5, button, start) = chip(Config::new(atmega328p::device()).skip_start_up());
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(40 + 65_001)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
@@ -208,7 +207,7 @@ fn a_shipped_chip_stays_in_reset_for_65_ms_after_reset_rises() {
 #[test]
 fn reset_low_again_during_the_start_up_time_starts_it_over() {
     // 14 CK and 4.1 ms, DS40002061B table 9-12.
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b01).start_up(StartUp::Skip);
+    let config = Config::new(atmega328p::device()).fuse("SUT", 0b01).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
     press(&mut mcu, button, us(1_000), us(1_010));
@@ -249,7 +248,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table
     // 9-12.
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).start_up(StartUp::Skip);
+    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
@@ -337,14 +336,14 @@ fn pb5_starts(config: Config) -> Option<Time> {
 /// How much later the first instruction runs on a chip of `config` than
 /// at power-on.
 fn start_up(config: Config) -> Time {
-    let at_once = pb5_starts(config.clone().start_up(StartUp::Skip)).unwrap();
+    let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
     pb5_starts(config).unwrap() - at_once
 }
 
 /// The same, in cycles of a clock of `hz`.
 fn start_up_cycles(config: Config, hz: u64) -> u64 {
     let clock = Clock::new(hz);
-    let at_once = pb5_starts(config.clone().start_up(StartUp::Skip)).unwrap();
+    let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
     clock.edge_at_or_after(pb5_starts(config).unwrap()) - clock.edge_at_or_after(at_once)
 }
 
@@ -461,7 +460,7 @@ fn rstdisbl_programmed_makes_the_internal_oscillators_wait_4_1_ms_at_least() {
 fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     // 14 CK and 4.1 ms on a 16 MHz crystal, table 9-6.
     let config = || undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b10);
-    let at_once = pb5_starts(config().start_up(StartUp::Skip)).unwrap();
+    let at_once = pb5_starts(config().skip_start_up()).unwrap();
     let mut mcu = load_elf_for(config(), PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
@@ -481,22 +480,8 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
 /// With the start-up time skipped, the first instruction runs at power-on.
 #[test]
 fn a_chip_that_skips_the_start_up_time_runs_at_once() {
-    let mut mcu = load_elf_for(undivided().crystal(16_000_000).start_up(StartUp::Skip), PB5_ON);
+    let mut mcu = load_elf_for(undivided().crystal(16_000_000).skip_start_up(), PB5_ON);
     assert!(!mcu.chip.held_in_reset());
     assert_eq!(mcu.step(), Ok(()));
     assert_eq!(mcu.cpu.pc, 1);
-}
-
-/// The ATmega328P's datasheet gives tTOUT only as typical values (DS40002061B
-/// table 9-2), which depend on the supply voltage (section 9.2.2). A chip is
-/// not built with a maximum, or a measured value, that the model cannot
-/// place.
-#[test]
-fn a_start_up_time_the_datasheet_does_not_give_is_refused() {
-    for start_up in [StartUp::Maximum, StartUp::Exactly(Time::from_ms(70))] {
-        let Err(error) = Standalone::new(undivided().start_up(start_up)) else {
-            panic!("the chip was built with {start_up:?}");
-        };
-        assert!(error.to_string().contains("tTOUT"), "{error}");
-    }
 }

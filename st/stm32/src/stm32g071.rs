@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use crate::{Description, Error, Family};
 
-pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
+pub use crate::{Config, Mcu, Param, Standalone, Stop};
 
 /// The part that [`device`] is: the STM32G071 with 128 KiB of flash in an
 /// LQFP64, as on the NUCLEO-G071RB.

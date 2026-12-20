@@ -8,7 +8,7 @@ use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 use crate::asm::Asm;
 use crate::atmega328p;
 use crate::device::Device;
-use crate::mega::{Config, Standalone, StartUp, Stop};
+use crate::mega::{Config, Standalone, Stop};
 
 /// The fault a run stops with where U1, the chip under test named `chip`,
 /// faults with `fault`.
@@ -34,11 +34,7 @@ pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault
 /// and CKDIV8 unprogrammed. It runs its first instruction at power-on, so
 /// that tests count cycles from there.
 pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
-    Config::new(device)
-        .crystal(hz)
-        .fuse("CKSEL", 0b0111)
-        .unprogram("CKDIV8")
-        .start_up(StartUp::Skip)
+    Config::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up()
 }
 
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in

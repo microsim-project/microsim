@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use crate::{Description, Error, Family};
 
-pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
+pub use crate::{Config, Mcu, Param, Standalone, Stop};
 
 /// The part that [`device`] is: the STM32C031 with 32 KiB of flash and
 /// 12 KiB of RAM in an LQFP48, whose pins carry every pad.
@@ -73,7 +73,8 @@ mod tests {
     #[test]
     fn the_temporization_is_270_us_typical_and_500_us_at_most() {
         let tempo = device().temporization;
-        assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(270), Time::from_us(500)));
+        let (typical, maximum) = (Some(Time::from_us(270)), Some(Time::from_us(500)));
+        assert_eq!(tempo, microsim_chipdesc::Limits { minimum: None, typical, maximum });
     }
 
     #[test]
@@ -114,7 +115,7 @@ mod tests {
     /// registers.
     #[test]
     fn a_reset_starts_the_firmware_again() {
-        let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+        let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
         let pa5 = mcu.pin("PA5").unwrap();
         assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));

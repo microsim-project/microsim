@@ -458,27 +458,6 @@ pub trait Memory: Send + 'static {
 /// with.
 const MASTER: &str = "a bus master's access to memory";
 
-/// How long a chip stays in reset after power-on, from the values its
-/// datasheet gives.
-///
-/// Hardware always waits. A chip is not built with a choice its datasheet
-/// gives no value for, and says which.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartUp {
-    /// Run the first instruction at power-on. For tests that count cycles
-    /// from power-on, and for comparisons with simulators that start at
-    /// once.
-    Skip,
-    /// The datasheet's typical value.
-    #[default]
-    Typical,
-    /// The datasheet's maximum: the longest a chip may wait.
-    Maximum,
-    /// A value measured on hardware, of what the datasheet gives a typical
-    /// and a maximum for.
-    Exactly(Time),
-}
-
 /// Why a chip cannot be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildError {

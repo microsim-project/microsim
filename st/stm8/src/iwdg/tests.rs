@@ -2,7 +2,6 @@
 //! debugger while the core loops, and watched at NRST.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -41,7 +40,7 @@ fn chip_with(config: Config) -> Standalone {
 /// A chip from `config` with the option bytes `options`, each with its
 /// address, as a programmer writes them, as [`chip_with`].
 fn chip_with_options(config: Config, options: &[(u32, u8)]) -> Standalone {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {
         mcu.write(addr, Size::Byte, value.into()).unwrap();

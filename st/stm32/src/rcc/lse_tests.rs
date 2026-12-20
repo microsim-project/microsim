@@ -13,7 +13,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::lse::Lse;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const RCC: u32 = 0x4002_1000;
@@ -48,7 +48,7 @@ const SLEEP: &[u8] = thumb_asm!(
 
 /// A board with an LSE crystal that starts in 1 ms.
 fn crystal() -> Config {
-    Config::new(device()).start_up(StartUp::Skip).lse(Lse { start_up: Time::from_ms(1) })
+    Config::new(device()).skip_start_up().lse(Lse { start_up: Time::from_ms(1) })
 }
 
 struct Bench {
@@ -89,7 +89,7 @@ impl Bench {
 /// ceramic resonator."
 #[test]
 fn the_lse_is_refused_on_a_board_without_a_crystal() {
-    let mut b = bench(Config::new(device()).start_up(StartUp::Skip));
+    let mut b = bench(Config::new(device()).skip_start_up());
     let refusal = refused("the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)");
     assert_eq!(b.write(LSEON), refusal);
     assert_eq!(
@@ -261,7 +261,7 @@ fn the_hse_and_the_lse_crystal_share_the_c031s_pins() {
     };
     assert_eq!(why, "an LSE and an HSE crystal both on PC14");
     assert_eq!(device().hse_pins, Some(["PC14".into(), "PC15".into()]));
-    let hse = Config::new(device()).start_up(StartUp::Skip).hse(crate::hse::Hse::TYPICAL);
+    let hse = Config::new(device()).skip_start_up().hse(crate::hse::Hse::TYPICAL);
     let mut b = bench(hse);
     b.mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
     let moder = b.mcu.read(GPIOC_MODER, Size::Word).unwrap();

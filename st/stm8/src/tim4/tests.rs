@@ -3,7 +3,6 @@
 //! cycle, while the core sleeps.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
@@ -35,7 +34,7 @@ const MAX_CYCLES: u64 = 10_000;
 
 /// An STM8S103F3 running `hex` from power-on.
 fn chip(hex: &str) -> Standalone {
-    let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s103::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -281,7 +280,7 @@ fn what_is_not_modelled_faults() {
 
 /// An STM8S105C6, whose TIM4 is in the compact layout, sleeping in WFI.
 fn idle_stm8s105() -> Standalone {
-    let config = Config::new(stm8s105::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s105::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));

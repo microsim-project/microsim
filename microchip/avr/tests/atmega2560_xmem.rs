@@ -6,7 +6,7 @@
 //! 9600 Bd. Nothing is on the bus. On an Arduino Mega 2560 it wrote the
 //! table below, which the source records.
 
-use microsim_avr::atmega2560::{Config, Standalone, StartUp, Stop, device};
+use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_devices::serial::SerialPort;
@@ -56,7 +56,7 @@ fn board() -> Config {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 #[test]

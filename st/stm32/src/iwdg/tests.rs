@@ -15,7 +15,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::lsi::Lsi;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const IWDG: u32 = 0x4000_3000;
@@ -62,7 +62,7 @@ struct Bench {
 
 /// A C031 built as `config`, sleeping in a WFI loop.
 fn bench_with(config: Config) -> Bench {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
@@ -467,7 +467,7 @@ const STARVED: &[u8] = thumb_asm!(
 /// Section 6.4.23: IWDGRSTF and PINRSTF.
 #[test]
 fn firmware_that_starves_the_watchdog_is_reset() {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(STARVED, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let shown = (0..7).fold(0, |flags, n| {

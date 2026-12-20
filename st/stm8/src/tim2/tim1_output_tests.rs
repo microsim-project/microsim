@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -77,7 +76,7 @@ const MAX_CYCLES: u64 = 10_000;
 /// An STM8S207MB whose core sleeps in WFI, so that it can stop at any cycle,
 /// with PC1 and PH7 push-pull while outputs and pulled up while inputs.
 fn idle() -> Standalone {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -429,7 +428,7 @@ const COMPLEMENTARY_PWM: &str = stm8_asm!(
 /// 17.5.8.
 #[test]
 fn firmware_drives_complementary_pwm_that_a_break_stops() {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COMPLEMENTARY_PWM).unwrap()).unwrap();
     let pe3 = mcu.pin("PE3").unwrap();

@@ -14,7 +14,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 use crate::timer::{self, CC1G, CCDS, CEN, UDE, UG, UIF, URS, ccde};
 
@@ -45,7 +45,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with DMA1, TIM1, TIM3, TIM16 and TIM17
 /// clocked.
 fn bench() -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "

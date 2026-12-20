@@ -2,7 +2,9 @@
 //! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
+use microsim_chipdesc::Limits;
 use microsim_core::chip::BuildError;
+use microsim_core::param::{self, Param};
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -171,13 +173,13 @@ fn pa5_high(mut mcu: Standalone) -> Time {
 
 /// How long the firmware takes from its start to PA5 going high.
 fn to_pa5() -> Time {
-    pa5_high(chip(Config::new(device()).start_up(StartUp::Skip)))
+    pa5_high(chip(Config::new(device()).skip_start_up()))
 }
 
 /// What PA5 does from the start of [`PA5_ON`], low and then high, at
 /// cycles from the start.
 fn pa5_start() -> [(u64, Level); 2] {
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
     let clock = mcu.chip.clock();
     let pa5 = mcu.pin("PA5").unwrap();
@@ -242,7 +244,7 @@ fn pa5_since(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
 /// end of tRSTTEMPO", and NRST is driven low until then.
 #[test]
 fn a_chip_stays_in_reset_until_the_option_bytes_load_after_270_us() {
-    let mcu = chip(Config::new(device()));
+    let mcu = chip(Config::new(device()).params(Param::Typical));
     let release = loaded(&mcu, TYPICAL);
     assert_eq!(release.as_ps(), 270_333_333);
     held_until(mcu, release);
@@ -252,7 +254,7 @@ fn a_chip_stays_in_reset_until_the_option_bytes_load_after_270_us() {
 /// PA5 goes high.
 #[test]
 fn the_firmware_starts_after_the_temporization() {
-    let high = pa5_high(chip(Config::new(device())));
+    let high = pa5_high(chip(Config::new(device()).params(Param::Typical)));
     assert!(high > TYPICAL && high < TYPICAL + us(2), "PA5 high at {high}");
 }
 
@@ -261,7 +263,7 @@ fn the_firmware_starts_after_the_temporization() {
 /// DS13867 rev 4 table 26.
 #[test]
 fn the_maximum_temporization_is_500_us() {
-    let mcu = chip(Config::new(device()).start_up(StartUp::Maximum));
+    let mcu = chip(Config::new(device()).param("tRSTTEMPO", Param::Maximum).unwrap());
     let release = loaded(&mcu, MAXIMUM);
     held_until(mcu, release);
 }
@@ -271,29 +273,61 @@ fn the_maximum_temporization_is_500_us() {
 #[test]
 fn the_temporization_is_the_chips_datasheets() {
     let mut other = device().clone();
-    other.temporization = Temporization { typical: us(123), maximum: us(456) };
+    other.temporization = Limits { minimum: None, typical: Some(us(123)), maximum: Some(us(456)) };
     let other: &'static Description = Box::leak(Box::new(other));
-    for (start_up, tempo) in [(StartUp::Typical, us(123)), (StartUp::Maximum, us(456))] {
-        let mcu = chip(Config::new(other).start_up(start_up));
+    for (param, tempo) in [(Param::Typical, us(123)), (Param::Maximum, us(456))] {
+        let mcu = chip(Config::new(other).params(param));
         let release = loaded(&mcu, tempo);
         held_until(mcu, release);
     }
 }
 
 /// A temporization measured on hardware takes the place of the
-/// datasheet's.
+/// datasheet's. One longer than the datasheet's maximum is refused, unless
+/// it is forced, as for a chip out of its specification.
 #[test]
 fn a_measured_temporization_replaces_the_datasheets() {
     let measured = us(312);
-    let mcu = chip(Config::new(device()).start_up(StartUp::Exactly(measured)));
+    let mcu = chip(Config::new(device()).param("tRSTTEMPO", measured).unwrap());
     let release = loaded(&mcu, measured);
     held_until(mcu, release);
+    let error = Config::new(device()).param("tRSTTEMPO", "600 us").unwrap_err();
+    assert_eq!(
+        error,
+        "parameter tRSTTEMPO: 600 µs is outside the datasheet's limits, at most 500 µs"
+    );
+    let mcu = chip(Config::new(device()).param_force("tRSTTEMPO", "600 us").unwrap());
+    let release = loaded(&mcu, us(600));
+    held_until(mcu, release);
+}
+
+/// Unless told otherwise, the temporization is anywhere from the typical
+/// 270 µs to the maximum 500 µs, as the simulation's seed and the chip's
+/// reference choose, as DS13867 rev 4 table 26 gives no minimum.
+#[test]
+fn the_temporization_is_random_between_the_typical_and_the_maximum() {
+    let mcu = chip(Config::new(device()));
+    let draw = param::draw(mcu.sim.seed(), "U1", "tRSTTEMPO");
+    let tempo = device().temporization.nearest(Param::Random, draw).unwrap();
+    assert!(tempo > TYPICAL && tempo < MAXIMUM, "{tempo}");
+    let release = loaded(&mcu, tempo);
+    held_until(mcu, release);
+}
+
+/// The temporization has no minimum, so it cannot be set to one.
+#[test]
+fn the_temporization_is_not_set_to_a_minimum() {
+    let error = Config::new(device()).param("tRSTTEMPO", Param::Minimum).unwrap_err();
+    assert_eq!(
+        error,
+        "parameter tRSTTEMPO: the datasheet gives no minimum, only a typical and a maximum"
+    );
 }
 
 /// Skipping the wait runs the first instruction at power-on.
 #[test]
 fn a_chip_that_skips_the_wait_runs_at_once() {
-    let high = pa5_high(chip(Config::new(device()).start_up(StartUp::Skip)));
+    let high = pa5_high(chip(Config::new(device()).skip_start_up()));
     assert!(high < us(2), "PA5 high at {high}");
 }
 
@@ -304,7 +338,7 @@ fn a_chip_that_skips_the_wait_runs_at_once() {
 #[test]
 fn a_reset_after_power_on_does_not_wait_again() {
     let at_once = to_pa5();
-    let mut mcu = chip(Config::new(device()));
+    let mut mcu = chip(Config::new(device()).params(Param::Typical));
     let reset = Time::from_ms(1);
     assert_eq!(mcu.run_to(reset), Ok(Stop::Deadline));
     mcu.reset(Reset::External).unwrap();
@@ -324,7 +358,7 @@ fn a_reset_after_power_on_does_not_wait_again() {
 /// pull-up resistor, RPU".
 #[test]
 fn nrst_is_driven_low_after_power_on_and_pulled_up_after() {
-    let mut mcu = chip(Config::new(device()));
+    let mut mcu = chip(Config::new(device()).params(Param::Typical));
     let release = loaded(&mcu, TYPICAL);
     assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
     let nrst = mcu.pin("PF2").unwrap();
@@ -338,7 +372,7 @@ fn nrst_is_driven_low_after_power_on_and_pulled_up_after() {
 /// NRST (external reset)", and "sets all registers to their reset values".
 #[test]
 fn a_low_level_on_nrst_resets_the_chip_and_holds_it() {
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
@@ -387,7 +421,7 @@ fn in_gpio_mode_nrst_held_low_at_power_on_keeps_the_chip_in_reset() {
 /// generates system reset".
 #[test]
 fn in_reset_input_mode_a_low_level_on_nrst_resets_the_chip() {
-    let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b01).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b01).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
@@ -416,7 +450,8 @@ fn in_gpio_mode_a_low_level_on_pf2_resets_nothing() {
 /// own.
 #[test]
 fn in_gpio_mode_pf2_is_a_gpio_pin() {
-    let mut mcu = with(Config::new(device()).option("NRST_MODE", 0b10), PA5_ON);
+    let mut mcu =
+        with(Config::new(device()).option("NRST_MODE", 0b10).params(Param::Typical), PA5_ON);
     let release = loaded(&mcu, TYPICAL);
     assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
     let pf2 = mcu.pin("PF2").unwrap();
@@ -455,7 +490,7 @@ fn as_the_reset_pin_pf2_is_no_gpio_pin() {
 /// not reset.
 #[test]
 fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     let rose = us(20) + Time::from_ns(349);
     press(&mut mcu, button, us(20), rose);
@@ -467,7 +502,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
     };
     assert_eq!(mcu.run_to(us(100)), Err(in_u1(fault)));
 
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(20) + MIN_PULSE);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
@@ -477,7 +512,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
 /// for a cycle, and is a finding once.
 #[test]
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     let (nrst, button) = nrst_button(&mut mcu);
     mcu.sim.allow(FindingKind::PulseDuration);
     // Cycles of 83.3 ns, at 20 µs and 20.083 µs.
@@ -496,7 +531,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
 /// It may or may not reset the chip.
 #[test]
 fn nrst_at_a_level_nobody_knows_is_a_finding() {
-    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let mut mcu = chip(Config::new(device()).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     mcu.schedule_drive(button, Drive::Unknown, us(20));
     let fault = ComponentFault::Finding {
@@ -548,7 +583,7 @@ fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
 /// Returns the chip and when it was reset: when PA5 let go, after the
 /// firmware drove it high.
 fn reset_by_firmware(config: Config) -> (Standalone, Time) {
-    let mut mcu = with(config.start_up(StartUp::Skip), PA5_ON_THEN_RESET);
+    let mut mcu = with(config.skip_start_up(), PA5_ON_THEN_RESET);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     let pa5 = mcu.pin("PA5").unwrap();
     let history = mcu.nets().history(pa5);
@@ -622,10 +657,8 @@ fn in_the_other_modes_a_software_reset_does_not_show_on_nrst() {
 fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
     let let_go = us(50);
     for irhen in [1, 0] {
-        let mut mcu = with(
-            Config::new(device()).option("IRHEN", irhen).start_up(StartUp::Skip),
-            PA5_ON_THEN_RESET,
-        );
+        let mut mcu =
+            with(Config::new(device()).option("IRHEN", irhen).skip_start_up(), PA5_ON_THEN_RESET);
         mcu.sim.allow(FindingKind::UnknownInput);
         let (_, board) = nrst_button(&mut mcu);
         mcu.drive(board, Drive::Unknown);
@@ -651,7 +684,7 @@ fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
 /// them.
 #[test]
 fn firmware_reads_the_cause_of_each_reset_in_rcc_csr2() {
-    let mut mcu = with(Config::new(device()).start_up(StartUp::Skip), RESET_FLAGS_ON_PA);
+    let mut mcu = with(Config::new(device()).skip_start_up(), RESET_FLAGS_ON_PA);
     let (_, button) = nrst_button(&mut mcu);
     assert_eq!(mcu.run_to(us(2)), Ok(Stop::Deadline));
     assert_eq!(flags_on_pa(&mcu), PWRRSTF | PINRSTF, "after power-on");

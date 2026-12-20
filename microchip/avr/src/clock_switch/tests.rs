@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::atmega32u4;
-use crate::mega::{Config, Standalone, StartUp, Stop};
+use crate::mega::{Config, Standalone, Stop};
 use crate::testing::build_for;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
@@ -51,7 +51,7 @@ fn chip(cksel: u8, program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
         .unprogram("HWBE")
-        .start_up(StartUp::Skip);
+        .skip_start_up();
     build_for(config, program)
 }
 

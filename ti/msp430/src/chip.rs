@@ -57,11 +57,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Range, RangeInclusive};
 
-use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription};
+use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
-    StartUp, Step as CoreStep, Wiring,
+    Step as CoreStep, Wiring,
 };
+use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Electrical, NetId};
@@ -131,7 +132,8 @@ pub struct Config {
     pub device: &'static Description,
     /// The part, which decides the package.
     part: Option<String>,
-    start_up: StartUp,
+    params: Params,
+    skip_start_up: bool,
     dco: Option<u64>,
     /// DCO settings with a frequency of their own: RSELx, DCOCTL and the
     /// frequency.
@@ -151,7 +153,8 @@ impl Config {
         Config {
             device,
             part: None,
-            start_up: StartUp::Typical,
+            params: Params::default(),
+            skip_start_up: false,
             dco: None,
             settings: Vec::new(),
             calibrated: Vec::new(),
@@ -208,11 +211,45 @@ impl Config {
         self
     }
 
-    /// How long the chip stays in reset after power-on. See
+    /// Run the first instruction at power-on, without the wait of td(BOR),
+    /// as hardware never does: for tests that count cycles from power-on,
+    /// and for comparisons with simulators that start at once. See
     /// [`crate::reset`].
-    pub fn start_up(mut self, start_up: StartUp) -> Config {
-        self.start_up = start_up;
+    pub fn skip_start_up(mut self) -> Config {
+        self.skip_start_up = true;
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"td(BOR)"`, to one of the datasheet's values or to a value of its
+    /// own within the datasheet's limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, String> {
+        let device = self.device;
+        set_param(&device.name, &device.parameters, &mut self.params, symbol, value, force)?;
+        Ok(self)
     }
 }
 
@@ -609,10 +646,17 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `P1.3`.
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, start_up, dco, settings, calibrated, crystal, vlo } = config;
+        let Config { device, part, params, skip_start_up, dco, settings, calibrated, crystal, vlo } =
+            config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let pins = pin_nets(device, package(device, part.as_deref()).map_err(refuse)?, sim);
-        let delay = reset::delay(start_up, device).map_err(refuse)?;
+        let delay = match skip_start_up {
+            true => None,
+            false => {
+                let component = sim.component();
+                Some(reset::delay(device, &params, sim, component).map_err(refuse)?)
+            }
+        };
         let Some(hz) = dco else {
             return Err(refuse(
                 "the datasheet gives fDCO(7,3), the DCO's frequency after reset, no typical \

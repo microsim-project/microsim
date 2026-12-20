@@ -5,7 +5,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::stm32g071::{Standalone, device};
+use microsim_stm32::stm32g071::{Config, Param, Standalone, device};
 
 /// The STM32G071's tRSTTEMPO, typical: DS12232 rev 5 table 23.
 const TYPICAL: Time = Time::from_us(250);
@@ -20,7 +20,7 @@ const TYPICAL: Time = Time::from_us(250);
 #[test]
 fn the_firmware_says_hello_and_blinks() {
     let path = format!("{}/tests/firmware/g071/hello.elf", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     let (pa2, pa5) = (mcu.pin("PA2").unwrap(), mcu.pin("PA5").unwrap());
     let unused = mcu.sim.add_net("adapter TX");

@@ -15,7 +15,7 @@ use microsim_logic::{In, Out};
 use microsim_parts::memory::w25q16jv::{self, Part};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const SPI1: u32 = 0x4001_3000;
@@ -65,7 +65,7 @@ struct Bench {
 
 /// The board, running `firmware`, with nothing on SPI1's pins.
 fn board(firmware: &[u8]) -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);

@@ -13,7 +13,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const DMA: u32 = 0x4002_0000;
@@ -73,7 +73,7 @@ struct Bench {
 
 /// A C031 sleeping in a WFI loop, with DMA1 clocked.
 fn bench() -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
@@ -820,7 +820,7 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
             .byte 0x11, 0x22, 0x33, 0xA5
         "
     );
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));

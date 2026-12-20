@@ -9,7 +9,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
-use crate::stm32g071::{Config, StartUp, device};
+use crate::stm32g071::{Config, device};
 
 const TIM1: u32 = 0x4001_2C00;
 const TIM2: u32 = 0x4000_0000;
@@ -30,7 +30,7 @@ const APBENR2: u32 = 0x4002_1040;
 /// clocked, APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11 and 16 to 18,
 /// sleeping in a WFI loop.
 fn chip() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
         .word 0x20001000, main

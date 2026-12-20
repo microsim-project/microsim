@@ -5,7 +5,6 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
@@ -32,7 +31,7 @@ const STABILISATION: Time = Time::from_us(256);
 
 /// A chip built from `config`, running `hex`, starting at once.
 fn chip_with(config: Config, hex: &str) -> Standalone {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
 }

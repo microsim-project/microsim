@@ -5,7 +5,8 @@
 
 use microsim_asm::stm8_asm;
 use microsim_chipdesc::Limits;
-use microsim_core::chip::{BuildError, Core, StartUp};
+use microsim_core::chip::{BuildError, Core};
+use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -23,7 +24,7 @@ const MAX_CYCLES: u64 = 10_000;
 
 /// `device` with `hex` loaded, running its first instruction at power-on.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    let config = Config::new(device).start_up(StartUp::Skip);
+    let config = Config::new(device).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -870,12 +871,14 @@ fn the_first_instruction_runs_after_t_temp() {
     assert_eq!(mcu.mem.peek(0x0000), Some(0x42));
 }
 
-/// DS6120 rev 15 table 20 gives tTEMP no typical value.
+/// DS6120 rev 15 table 20 gives tTEMP no typical value, so it cannot be
+/// set to one.
 #[test]
-fn a_chip_is_not_built_with_a_typical_t_temp() {
-    let config = Config::new(stm8s103::device()).start_up(StartUp::Typical);
-    let error = Standalone::new(config).err().unwrap();
-    assert!(error.to_string().contains("no typical value"), "{error}");
+fn t_temp_is_not_set_to_a_typical_value() {
+    let error = Config::new(stm8s103::device()).param("tTEMP", Param::Typical).unwrap_err();
+    assert_eq!(error, "parameter tTEMP: the datasheet gives no typical, only a maximum");
+    let error = Config::new(stm8s103::device()).param("tTEMPO", Param::Typical).unwrap_err();
+    assert_eq!(error, "the STM8S103 has no parameter tTEMPO");
 }
 
 // ---- the clock controller ----

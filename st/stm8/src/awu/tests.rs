@@ -10,7 +10,6 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::ComponentFault;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
@@ -71,7 +70,7 @@ const LSI_PERIOD: Time = Time::from_ps(7_812_500);
 /// A chip from `config`, starting at once, running [`PROGRAM`] with
 /// `settings`.
 fn chip_with(config: Config, settings: Settings) -> Standalone {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_ihex(PROGRAM).unwrap()).unwrap();
     let Settings { ickr, flash_cr1, apr, tbr, gcr, csr } = settings;
     for (offset, value) in [ickr, flash_cr1, apr, tbr, gcr, csr].into_iter().enumerate() {
@@ -87,7 +86,7 @@ fn chip(settings: Settings) -> Standalone {
 
 /// An STM8S103F3 running `hex`, starting at once.
 fn running(hex: &str) -> Standalone {
-    let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s103::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu

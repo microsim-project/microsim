@@ -21,7 +21,7 @@ fn board() -> Config {
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
         .unprogram("HWBE")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 /// The fault a run stops with where U1, the ATmega32U4 under test, faults
@@ -778,8 +778,12 @@ const BOOTS: &[u8] = avr_asm!(
 /// otherwise. SUT = 10 has it start 14 CK after a reset (table 6-4), so
 /// that a reset is over within a microsecond.
 fn hwbe() -> Config {
-    let config = Config::new(device()).crystal(16_000_000);
-    config.fuse("SUT", 0b10).start_up(StartUp::Skip)
+    powered_hwbe().skip_start_up()
+}
+
+/// As [`hwbe`], but waiting out the start-up time after power-on.
+fn powered_hwbe() -> Config {
+    Config::new(device()).crystal(16_000_000).fuse("SUT", 0b10)
 }
 
 /// A chip of `config` running [`BOOTS`], with drivers on RESET and HWB.
@@ -965,7 +969,7 @@ fn hwb_reads_low_up_to_0v2_of_vcc_less_0v1() {
 /// RESET high, takes a low HWB for the boot loader. The model faults.
 #[test]
 fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
-    let config = hwbe().start_up(StartUp::Typical);
+    let config = powered_hwbe();
     let (mut mcu, _, hwb) = with_buttons(config);
     mcu.drive(hwb, Drive::Low);
     let what = "a low HWB as a power-on reset ends";

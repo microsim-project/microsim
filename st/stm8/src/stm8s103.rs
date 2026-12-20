@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use crate::{Description, Error};
 
 pub use crate::chip::{Config, Mcu, Standalone};
-pub use microsim_core::chip::StartUp;
+pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
 
 /// The part that [`device`] is: the STM8S103F3 with 8 KiB of flash in a

@@ -7,14 +7,14 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::stm32c031::{Standalone, device};
+use microsim_stm32::stm32c031::{Config, Param, Standalone, device};
 
 /// The STM32C031's tRSTTEMPO, typical: DS13867 rev 4 table 26.
 const TYPICAL: Time = Time::from_us(270);
 
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/{firmware}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }

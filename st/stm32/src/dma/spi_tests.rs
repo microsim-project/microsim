@@ -16,7 +16,7 @@ use microsim_logic::{In, Out};
 
 use super::*;
 use crate::spi;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 use microsim_core::sim::net::Electrical;
 
@@ -54,7 +54,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA, SPI1 and DMA1 clocked, SPI1
 /// on its pins, and MOSI looped back to MISO.
 fn bench() -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "

@@ -4,7 +4,7 @@ use super::*;
 use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
 use crate::fuses::{Board, RC_HZ};
-use crate::mega::{Config, Standalone, StartUp, Stop};
+use crate::mega::{Config, Standalone, Stop};
 use crate::testing::{build_for, in_peripheral, in_u1};
 use microsim_core::peripheral::{Reset, Size};
 
@@ -230,7 +230,7 @@ fn chip(program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
         .unprogram("HWBE")
-        .start_up(StartUp::Skip);
+        .skip_start_up();
     build_for(config, program)
 }
 

@@ -22,30 +22,27 @@
 // TODO: model the RST/NMI pin, which holds the chip in a POR while it is low
 // in reset mode, and which the WDT+ switches to NMI mode.
 
-use microsim_chipdesc::{Chip, Parameter};
-use microsim_core::PeripheralFault;
-use microsim_core::chip::StartUp;
+use microsim_chipdesc::Chip;
+use microsim_core::param::Params;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::Time;
+use microsim_core::sim::{Sim, Time};
+use microsim_core::{ComponentId, PeripheralFault};
 
-/// How long `chip` stays in reset after power-on, if at all: td(BOR), its
-/// description's checked parameter of that name. Or why `start_up` gives no
-/// time.
-pub fn delay(start_up: StartUp, chip: &Chip) -> Result<Option<Time>, String> {
+/// How long `chip`, the component `component` of `sim`, stays in reset
+/// after power-on: td(BOR), its description's checked parameter of that
+/// name, as `params` choose its value.
+pub fn delay(
+    chip: &Chip,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<Time, String> {
     let parameter = chip.parameter("td(BOR)").filter(|parameter| parameter.checked);
-    let Some(limits) = parameter.and_then(Parameter::time) else {
+    let Some(parameter) = parameter.filter(|parameter| parameter.time().is_some()) else {
         return Err("its description needs a checked parameter td(BOR), a time".to_owned());
     };
-    let given = |value: Option<Time>, which: &str| {
-        value.map(Some).ok_or_else(|| format!("the datasheet gives td(BOR) no {which} value"))
-    };
-    match start_up {
-        StartUp::Skip => Ok(None),
-        StartUp::Typical => given(limits.typical, "typical"),
-        StartUp::Maximum => given(limits.maximum, "maximum"),
-        StartUp::Exactly(time) => Ok(Some(time)),
-    }
+    parameter.time_in(params, sim, component)
 }
 
 /// The reset logic: how long the chip stays in reset after power-on, if at

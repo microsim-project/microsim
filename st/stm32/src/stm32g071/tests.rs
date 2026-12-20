@@ -37,7 +37,8 @@ fn every_part_with_numbered_pins_is_described() {
 #[test]
 fn the_temporization_is_250_us_typical_and_400_us_at_most() {
     let tempo = device().temporization;
-    assert_eq!((tempo.typical, tempo.maximum), (Time::from_us(250), Time::from_us(400)));
+    let (typical, maximum) = (Some(Time::from_us(250)), Some(Time::from_us(400)));
+    assert_eq!(tempo, microsim_chipdesc::Limits { minimum: None, typical, maximum });
 }
 
 #[test]
@@ -64,7 +65,7 @@ fn the_core_starts_at_16_mhz() {
 
 /// Run a program that loads a word from `addr`.
 fn load_from(addr: u32) -> Result<(), Fault> {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -244,7 +245,7 @@ const IOPENR: u32 = 0x4002_1034;
 #[test]
 fn a_port_drives_its_pins() {
     use microsim_core::sim::net::Level;
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let pa5 = mcu.pin("PA5").unwrap();
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     mcu.write(0x5000_0014, Size::Word, 1 << 5).unwrap();
@@ -259,7 +260,7 @@ fn a_port_drives_its_pins() {
 fn bonded_pads_drive_one_pin() {
     use microsim_core::sim::net::Level;
     let ufqfpn28: &'static Description = Box::leak(Box::new(part("STM32G071GBU").unwrap()));
-    let mut mcu = Standalone::new(Config::new(ufqfpn28).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(ufqfpn28).skip_start_up()).unwrap();
     let pin = mcu.pin("PA4").unwrap();
     assert_eq!(mcu.pin("PC13"), Ok(pin));
     mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
@@ -281,7 +282,7 @@ fn sleeping() -> Standalone {
 /// The chip `config` describes, sleeping in a WFI loop from the end of its
 /// reset.
 fn sleeping_as(config: Config) -> Standalone {
-    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
         .word 0x20001000, main

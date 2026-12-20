@@ -15,7 +15,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::lse::Lse;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const RTC: u32 = 0x4000_2800;
@@ -89,7 +89,7 @@ fn bench() -> Bench {
 
 /// As [`bench`], but without RTCCLK.
 fn unclocked() -> Bench {
-    on(Config::new(device()).start_up(StartUp::Skip))
+    on(Config::new(device()).skip_start_up())
 }
 
 /// The LSE's edge `k`, after its start-up of 1 ms, in cycles: the first at or
@@ -104,7 +104,7 @@ fn lse_edge(k: u64) -> u64 {
 /// with the LSE as RTCCLK from cycle 0.
 fn lse_bench() -> Bench {
     let lse = Lse { start_up: Time::from_ms(1) };
-    let mut b = on(Config::new(device()).start_up(StartUp::Skip).lse(lse));
+    let mut b = on(Config::new(device()).skip_start_up().lse(lse));
     b.mcu.write(RCC_CSR1, Size::Word, LSEON | RTCSEL_LSE | RTCEN).unwrap();
     b
 }

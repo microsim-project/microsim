@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Limits, Register};
+use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
 use microsim_core::sim::Time;
 
 use crate::gate::Gate;
@@ -37,6 +37,10 @@ pub struct Description {
     /// tTEMP, the reset release delay after power-on, as the chip's
     /// parameter of that name gives it: see [`crate::reset`].
     pub t_temp: Limits<Time>,
+    /// The chip's name, such as `"STM8S103"`.
+    pub chip: String,
+    /// The parameters of the chip's datasheet that are checked.
+    pub parameters: Vec<Parameter>,
 }
 
 /// An option byte: a setting the chip loads at reset, which a programmer
@@ -231,10 +235,40 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
 /// name, a time.
 fn t_temp(chip: &Chip) -> Result<Limits<Time>, Error> {
     let parameter = chip.parameter("tTEMP").filter(|parameter| parameter.checked);
-    match parameter.and_then(microsim_chipdesc::Parameter::time) {
+    match parameter.and_then(Parameter::time) {
         Some(limits) => Ok(limits),
         None => error(format!("{} needs a checked parameter tTEMP, a time", chip.name)),
     }
+}
+
+/// The memories of `part`, one of `chip`'s, each with a model and
+/// checked: one of RAM and one of flash, where reset goes.
+fn memories(chip: &Chip, part: &Part) -> Result<Vec<MemoryDescription>, Error> {
+    let name = &chip.name;
+    let mut memories = Vec::new();
+    for memory in &chip.memories {
+        let Some(kind) = MemoryKind::of(&memory.name) else {
+            return error(format!("memory {} has no model", memory.name));
+        };
+        if !memory.checked {
+            return error(format!("memory {} is not checked", memory.name));
+        }
+        let Some(size) = part.memory.get(&memory.name).copied().or(memory.size) else {
+            return error(format!("{} gives no size for its {}", part.name, memory.name));
+        };
+        let start = memory.start;
+        memories.push(MemoryDescription { name: memory.name.clone(), kind, start, size });
+    }
+    for kind in [MemoryKind::Ram, MemoryKind::Flash] {
+        if memories.iter().filter(|memory| memory.kind == kind).count() != 1 {
+            return error(format!("{name} has to have one memory of kind {kind:?}"));
+        }
+    }
+    let flash = memories.iter().find(|memory| memory.kind == MemoryKind::Flash);
+    if flash.is_none_or(|flash| flash.start != VECTORS) {
+        return error(format!("{name}'s flash does not start at {VECTORS:#x}"));
+    }
+    Ok(memories)
 }
 
 impl Description {
@@ -257,29 +291,7 @@ impl Description {
         if !part.checked {
             return error(format!("part {} is not checked", part.name));
         }
-        let mut memories = Vec::new();
-        for memory in &chip.memories {
-            let Some(kind) = MemoryKind::of(&memory.name) else {
-                return error(format!("memory {} has no model", memory.name));
-            };
-            if !memory.checked {
-                return error(format!("memory {} is not checked", memory.name));
-            }
-            let Some(size) = part.memory.get(&memory.name).copied().or(memory.size) else {
-                return error(format!("{} gives no size for its {}", part.name, memory.name));
-            };
-            let start = memory.start;
-            memories.push(MemoryDescription { name: memory.name.clone(), kind, start, size });
-        }
-        for kind in [MemoryKind::Ram, MemoryKind::Flash] {
-            if memories.iter().filter(|memory| memory.kind == kind).count() != 1 {
-                return error(format!("{name} has to have one memory of kind {kind:?}"));
-            }
-        }
-        let flash = memories.iter().find(|memory| memory.kind == MemoryKind::Flash);
-        if flash.is_none_or(|flash| flash.start != VECTORS) {
-            return error(format!("{name}'s flash does not start at {VECTORS:#x}"));
-        }
+        let memories = memories(chip, part)?;
         let mut peripherals = Vec::new();
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
@@ -322,6 +334,8 @@ impl Description {
             nrst,
             options,
             t_temp: t_temp(chip)?,
+            chip: chip.name.clone(),
+            parameters: chip.checked_parameters(),
         };
         description.check_overlaps()?;
         Ok(description)

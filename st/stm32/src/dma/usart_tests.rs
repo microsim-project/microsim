@@ -17,7 +17,7 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 use crate::usart;
 
@@ -64,7 +64,7 @@ struct Bench {
 /// PA2 and PA3 on USART2, and PCLK at HCLK divided by `apb`. The sender
 /// holds PA3 high.
 fn bench_with(apb: u32) -> Bench {
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "
@@ -543,7 +543,7 @@ fn firmware_sends_a_string_with_the_dma() {
             .ascii \"Hi!\"
         "
     );
-    let config = Config::new(device()).start_up(StartUp::Skip);
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let tx = mcu.pin("PA2").unwrap();

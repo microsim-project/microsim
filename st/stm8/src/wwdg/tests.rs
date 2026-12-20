@@ -4,7 +4,6 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -42,7 +41,7 @@ fn chip() -> Standalone {
 /// An STM8S103F3 with the option bytes `options`, each with its address,
 /// as a programmer writes them, as [`chip`].
 fn chip_with_options(options: &[(u32, u8)]) -> Standalone {
-    let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
+    let config = Config::new(stm8s103::device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {

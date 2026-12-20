@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::atmega2560::{Config, Standalone, StartUp, Stop, device};
+use crate::atmega2560::{Config, Standalone, Stop, device};
 use crate::testing::load_elf_for;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
@@ -23,7 +23,7 @@ fn board() -> Config {
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .start_up(StartUp::Skip)
+        .skip_start_up()
 }
 
 fn net(mcu: &Standalone, name: &str) -> NetId {

@@ -18,7 +18,7 @@ use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
 use super::*;
 use crate::dma;
-use crate::stm32c031::{Config, StartUp, device};
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const I2C1: u32 = 0x4000_5400;
@@ -69,7 +69,7 @@ struct Bench {
 /// The board, running `firmware`, with I2C1's clock and pins set up if
 /// `set_up`.
 fn board(firmware: &[u8], set_up: bool) -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB6").unwrap(), mcu.pin("PB7").unwrap());
     let rails = mcu.rails;
