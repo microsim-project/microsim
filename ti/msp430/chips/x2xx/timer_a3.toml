@@ -1,0 +1,33 @@
+# Timer_A with three capture/compare registers. SLAU144K chapter 12, table
+# 12-3. TAxIV is not next to the others, and the chip places it.
+#
+# TACCR0 has an interrupt of its own. The others and the timer's overflow
+# share one, whose source TAxIV gives. Section 12.2.6.
+#
+# The capture inputs CCIxA and CCIxB, and the outputs OUTx. Section 12.2.4.
+
+widths = [16]
+interrupts = ["ccr0", "taiv"]
+
+[signals]
+CLK = "in"
+CCI0A = "in"
+CCI0B = "in"
+CCI1A = "in"
+CCI1B = "in"
+CCI2A = "in"
+CCI2B = "in"
+OUT0 = "out"
+OUT1 = "out"
+OUT2 = "out"
+
+[register]
+"TA{n}CTL" = { offset = 0x00, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCTL0" = { offset = 0x02, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCTL1" = { offset = 0x04, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCTL2" = { offset = 0x06, size = 16, reset = 0x0000, checked = true }
+"TA{n}R" = { offset = 0x10, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCR0" = { offset = 0x12, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCR1" = { offset = 0x14, size = 16, reset = 0x0000, checked = true }
+"TA{n}CCR2" = { offset = 0x16, size = 16, reset = 0x0000, checked = true }
+"TA{n}IV" = { size = 16, reset = 0x0000, checked = true }

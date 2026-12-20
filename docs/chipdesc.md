@@ -27,6 +27,7 @@ The files are with the crates that model each family:
 | `microchip/avr/chips/atmega640`  | ATmega2560                        |
 | `microchip/avr/chips/atmega8u2`  | ATmega16U2                        |
 | `rp/chips/rp2040`                | RP2040                            |
+| `ti/msp430/chips/x2xx`         | MSP430G2553                       |
 | `wdc/boards/sbc`                 | the W65C02S single-board computer |
 
 A board is described the same way as a chip: the W65C02S board's file is its

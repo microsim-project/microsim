@@ -1,0 +1,12 @@
+# The watchdog timer+. SLAU144K chapter 10, table 10-1. Its password byte
+# "Always reads as 069h", section 10.3.1.
+#
+# A watchdog reset is not an interrupt. In interval timer mode, the watchdog
+# interrupts, section 10.2.4. WDTCTL also makes the RST/NMI pin an NMI, which
+# interrupts as one, section 2.2.1.1.
+
+widths = [16]
+interrupts = ["interval", "nmi"]
+
+[register]
+WDTCTL = { offset = 0x00, size = 16, reset = 0x6900, checked = true }

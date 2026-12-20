@@ -1,0 +1,20 @@
+# The MSP430x2xx family. SLAU144K.
+
+# One address space for code, data and peripherals. SLAU144K section 1.4.
+spaces = ["main"]
+registers_in = "main"
+
+# The 8-bit peripherals are at 010h to 0FFh and "should be accessed with byte
+# instructions", and the SFRs "must be accessed using byte instructions only".
+# The 16-bit peripherals, at 0100h to 01FFh, say so in their kind files.
+# SLAU144K sections 1.4.3 and 1.4.4.
+register_size = 8
+widths = [8]
+
+# Interrupts by the priority of their vector, as the data sheets' interrupt
+# tables give them: vector n is at 0FFC0h + 2n, and 31, the highest, is reset.
+# SLAU144K section 2.2.4, table 2-1.
+interrupt_base = 0
+
+# Px*, x = 1 to 8. The pads are P1.0 and so on. SLAU144K section 8.3.
+port = "P{port}"

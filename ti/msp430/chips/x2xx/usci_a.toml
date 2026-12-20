@@ -1,0 +1,21 @@
+# The universal serial communication interface A: UART and SPI. SLAU144K
+# chapters 15 and 16, table 15-6.
+#
+# Its interrupt enables and flags are in the SFRs, IE2 and IFG2 on a chip with
+# one USCI_A, section 15.4.12.
+
+interrupts = ["rx", "tx"]
+signals = { RXD = "in", TXD = "out", SOMI = "inout", SIMO = "inout", CLK = "inout", STE = "in" }
+
+[register]
+"UCA{n}ABCTL" = { offset = 0x00, reset = 0x00, checked = true }
+"UCA{n}IRTCTL" = { offset = 0x01, reset = 0x00, checked = true }
+"UCA{n}IRRCTL" = { offset = 0x02, reset = 0x00, checked = true }
+"UCA{n}CTL0" = { offset = 0x03, reset = 0x00, checked = true }
+"UCA{n}CTL1" = { offset = 0x04, reset = 0x01, checked = true }
+"UCA{n}BR0" = { offset = 0x05, reset = 0x00, checked = true }
+"UCA{n}BR1" = { offset = 0x06, reset = 0x00, checked = true }
+"UCA{n}MCTL" = { offset = 0x07, reset = 0x00, checked = true }
+"UCA{n}STAT" = { offset = 0x08, reset = 0x00, checked = true }
+"UCA{n}RXBUF" = { offset = 0x09, reset = 0x00, checked = true }
+"UCA{n}TXBUF" = { offset = 0x0A, reset = 0x00, checked = true }

@@ -1,0 +1,8 @@
+# The special function registers: interrupt enables and flags. Which bits
+# they have is the chip's. SLAU144K section 1.4.4.
+
+[register]
+IE1 = { offset = 0x00, reset = 0x00, checked = true }
+IE2 = { offset = 0x01, reset = 0x00, checked = true }
+IFG1 = { offset = 0x02, reset = 0x00, checked = true }
+IFG2 = { offset = 0x03, reset = 0x00, checked = true }

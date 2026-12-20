@@ -15,11 +15,11 @@ A description is a set of TOML files in our own format, which
 - a **chip file** for each chip: its core, memories, which peripheral of which
   kind sits where, its pads and packages, and its fuses
 
-The descriptions are with the crates that model the families:
-`stm32/chips/c0`, `st/stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
-`microchip/avr/chips/atmega16u4` and `microchip/avr/chips/atmega8u2`. A board
-is described the same way, with its memories and peripherals where it decodes
-them: `wdc/boards/sbc`.
+The descriptions are with the crates that model the families: `stm32/chips/c0`,
+`st/stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
+`microchip/avr/chips/atmega16u4`, `microchip/avr/chips/atmega8u2` and
+`to/msp430/chips/x2xx`. A board is described the same way, with its memories
+and peripherals where it decodes them: `wdc/boards/sbc`.
 
 The format is ours, not a vendor's, because the vendors' files are not the
 datasheet. They have mistakes, and they leave out what a simulation needs,

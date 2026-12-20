@@ -1,0 +1,406 @@
+# The MSP430G2553. SLAS735J and SLAU144K.
+#
+# The other MSP430G2x53 and MSP430G2x13 of the same data sheet are not
+# described.
+
+name = "MSP430G2553"
+
+# Signals of no peripheral: reset and NMI, Spy-Bi-Wire and JTAG. SLAS735J
+# table 2.
+signals = [
+  "RST",
+  "NMI",
+  "SBWTDIO",
+  "SBWTCK",
+  "TEST",
+  "TCK",
+  "TMS",
+  "TDI",
+  "TCLK",
+  "TDO",
+]
+
+[core.msp430]
+checked = true
+
+# SLAS735J table 8.
+[memory]
+info = { start = 0x1000, size = 0x100, checked = true }
+ram = { start = 0x0200, size = 0x200, checked = true }
+flash = { start = 0xC000, size = 0x4000, checked = true }
+
+# SLAS735J table 1.
+[part]
+MSP430G2553IN20 = { package = "N20", checked = true }
+MSP430G2553IPW20 = { package = "PW20", checked = true }
+MSP430G2553IPW28 = { package = "PW28", checked = true }
+MSP430G2553IRHB32 = { package = "RHB32", checked = true }
+
+# The registers' addresses are from SLAS735J tables 14 and 15, which name
+# UCB0I2COA, UCB0I2CSA and UCB0I2CIE UCB0OA, UCB0SA and UCB0CIE, and the
+# interrupts from table 5.
+
+# PORIFG and OFIFG are set after power-on, SLAS735J table 7, and UCA0TXIFG
+# and UCB0TXIFG after a reset.
+[peripheral.SFR]
+kind = "sfr"
+base = 0x0000
+reset = { IFG1 = 0x06, IFG2 = 0x0A }
+checked = true
+
+[peripheral.P1]
+kind = "port"
+n = 1
+base = 0x0020
+at = { P1SEL2 = 0x0041 }
+interrupts = { global = 18 }
+checked = true
+
+# P2.6 and P2.7 are XIN and XOUT after a reset: SLAU144K table 8-2, note 1.
+[peripheral.P2]
+kind = "port"
+n = 2
+base = 0x0028
+at = { P2SEL2 = 0x0042 }
+interrupts = { global = 19 }
+reset = { P2SEL = 0xC0 }
+checked = true
+
+[peripheral.P3]
+kind = "port_no_interrupt"
+n = 3
+base = 0x0018
+at = { P3REN = 0x0010, P3SEL2 = 0x0043 }
+checked = true
+
+[peripheral.BCS]
+kind = "bcs_plus"
+base = 0x0053
+interrupts = { oscillator_fault = 30 }
+checked = true
+
+[peripheral.COMP_A]
+kind = "comparator_a_plus"
+base = 0x0059
+interrupts = { global = 27 }
+checked = true
+
+[peripheral.USCI_A0]
+kind = "usci_a"
+n = 0
+base = 0x005D
+interrupts = { rx = 23, tx = 22 }
+checked = true
+
+[peripheral.USCI_B0]
+kind = "usci_b"
+n = 0
+base = 0x0068
+at = { UCB0I2COA = 0x0118, UCB0I2CSA = 0x011A }
+interrupts = { rx = 23, tx = 22 }
+checked = true
+
+[peripheral.WDT]
+kind = "wdt_plus"
+base = 0x0120
+interrupts = { interval = 26, nmi = 30 }
+checked = true
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x0128
+interrupts = { access_violation = 30 }
+checked = true
+
+[peripheral.TA0]
+kind = "timer_a3"
+n = 0
+base = 0x0160
+at = { TA0IV = 0x012E }
+interrupts = { ccr0 = 25, taiv = 24 }
+checked = true
+
+[peripheral.TA1]
+kind = "timer_a3"
+n = 1
+base = 0x0180
+at = { TA1IV = 0x011E }
+interrupts = { ccr0 = 29, taiv = 28 }
+checked = true
+
+[peripheral.ADC10]
+kind = "adc10"
+base = 0x01B0
+at = { ADC10DTC0 = 0x0048, ADC10DTC1 = 0x0049, ADC10AE0 = 0x004A, ADC10AE1 = 0x004B }
+interrupts = { global = 21 }
+checked = true
+
+# What each pad carries besides its port. SLAS735J table 2. Which of them
+# PxSEL and PxSEL2 select is in tables 16 to 23.
+[pad."P1.0"]
+functions = ["TA0.CLK", "BCS.ACLK", "ADC10.A0", "COMP_A.CA0"]
+checked = true
+
+[pad."P1.1"]
+functions = [
+  "TA0.CCI0A",
+  "TA0.OUT0",
+  "USCI_A0.RXD",
+  "USCI_A0.SOMI",
+  "ADC10.A1",
+  "COMP_A.CA1",
+]
+checked = true
+
+[pad."P1.2"]
+functions = [
+  "TA0.CCI1A",
+  "TA0.OUT1",
+  "USCI_A0.TXD",
+  "USCI_A0.SIMO",
+  "ADC10.A2",
+  "COMP_A.CA2",
+]
+checked = true
+
+[pad."P1.3"]
+functions = [
+  "ADC10.ADC10CLK",
+  "ADC10.A3",
+  "ADC10.VREF-",
+  "ADC10.VEREF-",
+  "COMP_A.CA3",
+  "COMP_A.CAOUT",
+]
+checked = true
+
+[pad."P1.4"]
+functions = [
+  "BCS.SMCLK",
+  "USCI_B0.STE",
+  "USCI_A0.CLK",
+  "ADC10.A4",
+  "ADC10.VREF+",
+  "ADC10.VEREF+",
+  "COMP_A.CA4",
+  "TCK",
+]
+checked = true
+
+[pad."P1.5"]
+functions = [
+  "TA0.OUT0",
+  "USCI_B0.CLK",
+  "USCI_A0.STE",
+  "ADC10.A5",
+  "COMP_A.CA5",
+  "TMS",
+]
+checked = true
+
+[pad."P1.6"]
+functions = [
+  "TA0.OUT1",
+  "ADC10.A6",
+  "COMP_A.CA6",
+  "USCI_B0.SOMI",
+  "USCI_B0.SCL",
+  "TDI",
+  "TCLK",
+]
+checked = true
+
+[pad."P1.7"]
+functions = [
+  "ADC10.A7",
+  "COMP_A.CA7",
+  "COMP_A.CAOUT",
+  "USCI_B0.SIMO",
+  "USCI_B0.SDA",
+  "TDO",
+  "TDI",
+]
+checked = true
+
+[pad."P2.0"]
+functions = ["TA1.CCI0A", "TA1.OUT0"]
+checked = true
+
+[pad."P2.1"]
+functions = ["TA1.CCI1A", "TA1.OUT1"]
+checked = true
+
+[pad."P2.2"]
+functions = ["TA1.CCI1B", "TA1.OUT1"]
+checked = true
+
+[pad."P2.3"]
+functions = ["TA1.CCI0B", "TA1.OUT0"]
+checked = true
+
+[pad."P2.4"]
+functions = ["TA1.CCI2A", "TA1.OUT2"]
+checked = true
+
+[pad."P2.5"]
+functions = ["TA1.CCI2B", "TA1.OUT2"]
+checked = true
+
+[pad."P2.6"]
+functions = ["BCS.XIN", "TA0.OUT1"]
+checked = true
+
+[pad."P2.7"]
+functions = ["BCS.XOUT"]
+checked = true
+
+[pad."P3.0"]
+functions = ["TA0.CCI2A", "TA0.OUT2"]
+checked = true
+
+[pad."P3.1"]
+functions = ["TA1.OUT0"]
+checked = true
+
+[pad."P3.2"]
+functions = ["TA1.OUT1"]
+checked = true
+
+[pad."P3.3"]
+functions = ["TA1.OUT2"]
+checked = true
+
+[pad."P3.4"]
+functions = ["TA0.OUT0"]
+checked = true
+
+[pad."P3.5"]
+functions = ["TA0.OUT1"]
+checked = true
+
+[pad."P3.6"]
+functions = ["TA0.OUT2"]
+checked = true
+
+[pad."P3.7"]
+functions = ["TA1.CLK", "COMP_A.CAOUT"]
+checked = true
+
+[pad.RST]
+functions = ["RST", "NMI", "SBWTDIO"]
+port = false
+checked = true
+
+[pad.TEST]
+functions = ["TEST", "SBWTCK"]
+port = false
+checked = true
+
+# The pins. SLAS735J table 2.
+[package.N20]
+checked = true
+
+[package.N20.pins]
+2 = "P1.0"
+3 = "P1.1"
+4 = "P1.2"
+5 = "P1.3"
+6 = "P1.4"
+7 = "P1.5"
+8 = "P2.0"
+9 = "P2.1"
+10 = "P2.2"
+11 = "P2.3"
+12 = "P2.4"
+13 = "P2.5"
+14 = "P1.6"
+15 = "P1.7"
+16 = "RST"
+17 = "TEST"
+18 = "P2.7"
+19 = "P2.6"
+
+[package.PW20]
+checked = true
+
+[package.PW20.pins]
+2 = "P1.0"
+3 = "P1.1"
+4 = "P1.2"
+5 = "P1.3"
+6 = "P1.4"
+7 = "P1.5"
+8 = "P2.0"
+9 = "P2.1"
+10 = "P2.2"
+11 = "P2.3"
+12 = "P2.4"
+13 = "P2.5"
+14 = "P1.6"
+15 = "P1.7"
+16 = "RST"
+17 = "TEST"
+18 = "P2.7"
+19 = "P2.6"
+
+[package.PW28]
+checked = true
+
+[package.PW28.pins]
+2 = "P1.0"
+3 = "P1.1"
+4 = "P1.2"
+5 = "P1.3"
+6 = "P1.4"
+7 = "P1.5"
+8 = "P3.1"
+9 = "P3.0"
+10 = "P2.0"
+11 = "P2.1"
+12 = "P2.2"
+13 = "P3.2"
+14 = "P3.3"
+15 = "P3.4"
+16 = "P2.3"
+17 = "P2.4"
+18 = "P2.5"
+19 = "P3.5"
+20 = "P3.6"
+21 = "P3.7"
+22 = "P1.6"
+23 = "P1.7"
+24 = "RST"
+25 = "TEST"
+26 = "P2.7"
+27 = "P2.6"
+
+[package.RHB32]
+checked = true
+
+[package.RHB32.pins]
+1 = "P1.1"
+2 = "P1.2"
+3 = "P1.3"
+4 = "P1.4"
+5 = "P1.5"
+6 = "P3.1"
+7 = "P3.0"
+9 = "P2.0"
+10 = "P2.1"
+11 = "P2.2"
+12 = "P3.2"
+13 = "P3.3"
+14 = "P3.4"
+15 = "P2.3"
+16 = "P2.4"
+17 = "P2.5"
+18 = "P3.5"
+19 = "P3.6"
+20 = "P3.7"
+21 = "P1.6"
+22 = "P1.7"
+23 = "RST"
+24 = "TEST"
+25 = "P2.7"
+26 = "P2.6"
+31 = "P1.0"

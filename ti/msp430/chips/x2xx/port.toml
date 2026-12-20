@@ -1,0 +1,19 @@
+# A digital I/O port with interrupts, as P1 and P2. SLAU144K section 8.2.7,
+# and section 8.3, table 8-2. PxSEL2 is not next to the others, and the chip
+# places it.
+#
+# PxIN follows the pins, and PxOUT and PxIES are unchanged by a reset, so
+# undefined after power-on.
+
+interrupts = ["global"]
+
+[register]
+"P{n}IN" = { offset = 0, reset = "0xXX", checked = true }
+"P{n}OUT" = { offset = 1, reset = "0xXX", checked = true }
+"P{n}DIR" = { offset = 2, reset = 0x00, checked = true }
+"P{n}IFG" = { offset = 3, reset = 0x00, checked = true }
+"P{n}IES" = { offset = 4, reset = "0xXX", checked = true }
+"P{n}IE" = { offset = 5, reset = 0x00, checked = true }
+"P{n}SEL" = { offset = 6, reset = 0x00, checked = true }
+"P{n}REN" = { offset = 7, reset = 0x00, checked = true }
+"P{n}SEL2" = { reset = 0x00, checked = true }

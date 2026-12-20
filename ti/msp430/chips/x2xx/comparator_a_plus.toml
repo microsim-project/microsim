@@ -1,0 +1,9 @@
+# Comparator_A+. SLAU144K chapter 21, table 21-1.
+
+interrupts = ["global"]
+signals = { "CA{i}" = "in", CAOUT = "out" }
+
+[register]
+CACTL1 = { offset = 0x00, reset = 0x00, checked = true }
+CACTL2 = { offset = 0x01, reset = 0x00, checked = true }
+CAPD = { offset = 0x02, reset = 0x00, checked = true }

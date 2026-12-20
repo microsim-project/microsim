@@ -1,0 +1,29 @@
+# The universal serial communication interface B: SPI and I2C. SLAU144K
+# chapters 16 and 17, table 17-2. UCBxI2COA and UCBxI2CSA are 16-bit
+# registers among the 16-bit peripherals, sections 17.4.8 and 17.4.9, and the
+# chip places them.
+#
+# Its interrupt enables and flags are in the SFRs, IE2 and IFG2 on a chip with
+# one USCI_B, section 17.4.11.
+
+interrupts = ["rx", "tx"]
+
+[signals]
+SOMI = "inout"
+SIMO = "inout"
+CLK = "inout"
+STE = "in"
+SCL = "inout"
+SDA = "inout"
+
+[register]
+"UCB{n}CTL0" = { offset = 0x00, reset = 0x01, checked = true }
+"UCB{n}CTL1" = { offset = 0x01, reset = 0x01, checked = true }
+"UCB{n}BR0" = { offset = 0x02, reset = 0x00, checked = true }
+"UCB{n}BR1" = { offset = 0x03, reset = 0x00, checked = true }
+"UCB{n}I2CIE" = { offset = 0x04, reset = 0x00, checked = true }
+"UCB{n}STAT" = { offset = 0x05, reset = 0x00, checked = true }
+"UCB{n}RXBUF" = { offset = 0x06, reset = 0x00, checked = true }
+"UCB{n}TXBUF" = { offset = 0x07, reset = 0x00, checked = true }
+"UCB{n}I2COA" = { size = 16, widths = [16], reset = 0x0000, checked = true }
+"UCB{n}I2CSA" = { size = 16, widths = [16], reset = 0x0000, checked = true }

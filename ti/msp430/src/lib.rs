@@ -1,5 +1,6 @@
-//! MSP430 support for Microsim: the MSP430 CPU core, and a bare machine with
-//! only flash and RAM for running programs without a chip around it.
+//! MSP430 support for Microsim: the MSP430 CPU core, a bare machine with only
+//! flash and RAM for running programs without a chip around it, and the
+//! descriptions of the chips, in [`x2xx`].
 //!
 //! The core follows the MSP430F2xx, MSP430G2xx family user's guide,
 //! SLAU144K. See [`cpu`] for what it does and what it leaves to the chip.
@@ -9,6 +10,7 @@ pub mod bare;
 pub mod cpu;
 mod decode;
 mod execute;
+pub mod x2xx;
 
 #[cfg(test)]
 mod tests;

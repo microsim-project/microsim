@@ -1,0 +1,12 @@
+# The flash memory controller. SLAU144K chapter 7, table 7-4. FCTL4 is not on
+# every chip.
+#
+# A flash access violation interrupts as an NMI, SLAU144K section 2.2.1.2.
+
+widths = [16]
+interrupts = ["access_violation"]
+
+[register]
+FCTL1 = { offset = 0x00, size = 16, reset = 0x9600, checked = true }
+FCTL2 = { offset = 0x02, size = 16, reset = 0x9642, checked = true }
+FCTL3 = { offset = 0x04, size = 16, reset = 0x9658, checked = true }
