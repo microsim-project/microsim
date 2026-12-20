@@ -7,8 +7,8 @@
 //! and 3, USART and JTAG pins modelled, the ATmega2560 its ports, external
 //! interrupts, EEPROM, Timer/Counter0, 1, 3, 4 and 5, USARTs and JTAG pins,
 //! and the ATmega16U2 its ports, external interrupts, EEPROM, Timer/Counter0
-//! and 1 and USART. Their other peripherals fault when the
-//! firmware touches them.
+//! and 1, USART, PLL and USB controller. Their other peripherals fault when
+//! the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:

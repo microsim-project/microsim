@@ -952,8 +952,9 @@ fn add_model(
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
         }
-        Model::Usb { layout, vectors, dpram, .. } => {
-            peripherals.push(name, usb::placed(layout.clone(), *vectors, *dpram, wiring.vbus))
+        Model::Usb { kind, layout, vectors, dpram, .. } => {
+            let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, wiring.vbus);
+            peripherals.push(name, usb)
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];

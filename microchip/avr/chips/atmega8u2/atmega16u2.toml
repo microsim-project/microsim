@@ -187,6 +187,7 @@ checked = true
 kind = "usb_controller"
 interrupts = { GEN = 12, COM = 13 }
 gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
+checked = true
 
 [peripheral.USB_DEVICE.at]
 REGCR = 0x63

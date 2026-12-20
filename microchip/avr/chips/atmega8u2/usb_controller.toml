@@ -1,7 +1,6 @@
-# The USB controller. Atmel-7799E chapters 20 and 21.
-# Drafted from Microchip's ATmega16U2.atdf, and not checked. The kind is not
-# the ATmega32U4's usb_device: it has no VBUS pad, and neither UHWCON,
-# USBSTA, USBINT nor UEBCHX.
+# The USB controller. Atmel-7799E chapters 20 and 21. The kind is not the
+# ATmega32U4's usb_device: it has no VBUS pad, and neither UHWCON, USBSTA,
+# USBINT nor UEBCHX.
 
 # Table 11-1: USB General and USB Endpoint.
 interrupts = ["GEN", "COM"]
@@ -9,24 +8,26 @@ interrupts = ["GEN", "COM"]
 signals = { DM = "inout", DP = "inout" }
 
 [register]
-REGCR = { reset = "0xXX" }
-USBCON = { reset = "0xXX" }
-UDCON = { reset = "0xXX" }
-UDINT = { reset = "0xXX" }
-UDIEN = { reset = "0xXX" }
-UDADDR = { reset = "0xXX" }
-UDFNUM = { size = 16, reset = "0xXXXX" }
-UDMFN = { reset = "0xXX" }
-UEINTX = { reset = "0xXX" }
-UENUM = { reset = "0xXX" }
-UERST = { reset = "0xXX" }
-UECONX = { reset = "0xXX" }
-UECFG0X = { reset = "0xXX" }
-UECFG1X = { reset = "0xXX" }
-UESTA0X = { reset = "0xXX" }
-UESTA1X = { reset = "0xXX" }
-UEIENX = { reset = "0xXX" }
-UEDATX = { reset = "0xXX" }
-UEBCLX = { reset = "0xXX" }
-UEINT = { reset = "0xXX" }
-UPOE = { reset = "0xXX" }
+REGCR = { reset = 0x00, checked = true }               # 20.10.3
+USBCON = { reset = 0x20, checked = true }              # 20.10.1
+UDCON = { reset = 0x01, checked = true }               # 21.18.1
+UDINT = { reset = 0x00, checked = true }               # 21.18.2
+UDIEN = { reset = 0x00, checked = true }               # 21.18.3
+UDADDR = { reset = 0x00, checked = true }              # 21.18.4
+UDFNUM = { size = 16, reset = 0x0000, checked = true } # 21.18.5
+UDMFN = { reset = 0x00, checked = true }               # 21.18.7
+UEINTX = { reset = 0x00, checked = true }              # 21.18.15
+UENUM = { reset = 0x00, checked = true }               # 21.18.8
+UERST = { reset = 0x00, checked = true }               # 21.18.9
+UECONX = { reset = 0x00, checked = true }              # 21.18.10
+UECFG0X = { reset = 0x00, checked = true }             # 21.18.11
+UECFG1X = { reset = 0x00, checked = true }             # 21.18.12
+UESTA0X = { reset = 0x00, checked = true }             # 21.18.13
+UESTA1X = { reset = 0x00, checked = true }             # 21.18.14
+UEIENX = { reset = 0x00, checked = true }              # 21.18.16
+UEDATX = { reset = 0x00, checked = true }              # 21.18.17
+UEBCLX = { reset = 0x00, checked = true }              # 21.18.18
+UEINT = { reset = 0x00, checked = true }               # 21.18.19
+# 20.10.2 gives 0 as the initial value, but DPI and DMI read the D+ and D-
+# pins, so the text decides.
+UPOE = { reset = "0b0000_00XX", checked = true }

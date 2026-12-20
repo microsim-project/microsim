@@ -181,6 +181,7 @@ pub(crate) enum Model {
         outputs: [Option<Pin>; 6],
     },
     Usb {
+        kind: usb::Kind,
         layout: Layout,
         vectors: usb::Vectors,
         dpram: usb::endpoints::Dpram,
@@ -290,7 +291,7 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 12] = [
+const MODELS: [(&str, Plan); 13] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
@@ -300,6 +301,7 @@ const MODELS: [(&str, Plan); 12] = [
     ("tc10", plan_timer10),
     ("usart", plan_usart),
     ("usb_device", plan_usb),
+    ("usb_controller", plan_usb_controller),
     ("pll", plan_pll),
     ("usb_pll", plan_usb_pll),
     ("cpu", plan_cpu),
@@ -479,18 +481,37 @@ fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
 
 /// The USB device controller, with its VBUS pad, which has no port.
 fn plan_usb(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    plan_usb_of(planner, peripheral, usb::Kind::WithVbus)
+}
+
+/// The ATmega16U2's USB controller, which has no VBUS pad (Atmel-7799E
+/// chapter 20).
+fn plan_usb_controller(
+    planner: &mut Planner,
+    peripheral: &chipdesc::Peripheral,
+) -> Result<(), Error> {
+    plan_usb_of(planner, peripheral, usb::Kind::WithoutVbus)
+}
+
+/// A USB controller of `kind`. The descriptions do not give the endpoints'
+/// memory: each kind has its family's.
+fn plan_usb_of(
+    planner: &mut Planner,
+    peripheral: &chipdesc::Peripheral,
+    kind: usb::Kind,
+) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &usb::REGISTERS)?;
+    let (layout, addresses) = planner.layout(peripheral, name, kind.registers())?;
     let vectors = usb::Vectors {
         general: planner.vector(peripheral, "GEN")?,
         endpoint: planner.vector(peripheral, "COM")?,
     };
-    let vbus = planner.dedicated_pad(peripheral, "VBUS")?;
-    // The descriptions do not give the endpoints' memory. The ATmega16U4
-    // and ATmega32U4, which share it, are the only chips described with the
-    // controller.
-    let dpram = usb::endpoints::Dpram::as_on_the_atmega32u4();
-    planner.add(name, addresses, Model::Usb { layout, vectors, dpram, vbus });
+    let vbus = match kind {
+        usb::Kind::WithVbus => planner.dedicated_pad(peripheral, "VBUS")?,
+        usb::Kind::WithoutVbus => false,
+    };
+    let dpram = kind.dpram();
+    planner.add(name, addresses, Model::Usb { kind, layout, vectors, dpram, vbus });
     Ok(())
 }
 

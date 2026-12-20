@@ -80,6 +80,9 @@ pub struct Dpram {
     pub size: u16,
     /// What each endpoint can have, from endpoint 0 on.
     pub endpoints: &'static [Limit],
+    /// The EPSIZE values that are not reserved, from 000 on: 8 bytes and
+    /// each double that.
+    pub sizes: u8,
 }
 
 /// The largest bank an endpoint can have, and the most banks.
@@ -94,7 +97,8 @@ impl Dpram {
     /// The DPRAM of the ATmega16U4 and ATmega32U4: 832 bytes (section 21.1),
     /// endpoint 0 of up to 64 bytes, endpoint 1 of up to 256 bytes "in
     /// ping-pong mode", two banks, and endpoints 2 to 6 of up to 64 bytes in
-    /// two banks (section 22.1).
+    /// two banks (section 22.1). Section 22.18.2: EPSIZE 110 is 512 bytes,
+    /// and 111 is reserved.
     pub fn as_on_the_atmega32u4() -> Self {
         const SMALL: Limit = Limit { size: 64, banks: 2 };
         const ENDPOINTS: [Limit; 7] = [
@@ -106,7 +110,18 @@ impl Dpram {
             SMALL,
             SMALL,
         ];
-        Dpram { size: 832, endpoints: &ENDPOINTS }
+        Dpram { size: 832, endpoints: &ENDPOINTS, sizes: 7 }
+    }
+
+    /// The DPRAM of the ATmega8U2, ATmega16U2 and ATmega32U2: 176 bytes,
+    /// endpoint 0 of up to 64 bytes, endpoints 1 and 2 of up to 64 bytes in
+    /// one bank, and endpoints 3 and 4 of up to 64 bytes "with ping-pong
+    /// mode", two banks. Atmel-7799E sections 20.1 and 21.1, and table 21-3:
+    /// EPSIZE 011 is 64 bytes, and 100 to 111 are reserved.
+    pub fn as_on_the_atmega16u2() -> Self {
+        const ONE: Limit = Limit { size: 64, banks: 1 };
+        const TWO: Limit = Limit { size: 64, banks: 2 };
+        Dpram { size: 176, endpoints: &[ONE, ONE, ONE, TWO, TWO], sizes: 4 }
     }
 }
 
@@ -521,7 +536,7 @@ impl Endpoints {
     /// changing the size or banks while ALLOC is set, which the flow does not
     /// do either.
     fn write_uecfg1(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
-        if value & UECFG1X_EPSIZE == UECFG1X_EPSIZE {
+        if (value & UECFG1X_EPSIZE) >> 4 >= self.dpram.sizes {
             return Err(PeripheralFault::Undefined {
                 what: "a reserved USB endpoint size (UECFG1X EPSIZE)",
             });

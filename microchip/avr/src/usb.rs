@@ -1,5 +1,12 @@
-//! The USB device controller of the ATmega16U4 and ATmega32U4, Atmel-7766J
-//! chapters 21 and 22.
+//! The USB device controller of the ATmega16U4/32U4 and ATmega8U2/16U2/32U2.
+//!
+//! These are Atmel-7766J chapters 21 and 22, and Atmel-7799E chapters 20
+//! and 21. The sections cited are Atmel-7766J's unless they say otherwise.
+//!
+//! The ATmega16U2's controller, of [`Kind::WithoutVbus`], has no VBUS pad
+//! and so no UHWCON, USBSTA or USBINT, no low speed and no UEBCHX, and it
+//! has REGCR, which disables the USB pads' regulator. Its UDCON has RSTCPU
+//! at bit 2 (Atmel-7799E section 21.18.1). The rest is as on the ATmega32U4.
 //!
 //! Modelled: the general registers, UHWCON, USBCON, USBSTA and USBINT, with
 //! the VBUS pad and its transition interrupt (section 21.11), the device's
@@ -57,6 +64,12 @@ pub const UEDATX: u16 = 0xF1;
 pub const UEBCLX: u16 = 0xF2;
 pub const UEBCHX: u16 = 0xF3;
 pub const UEINT: u16 = 0xF4;
+/// REGCR, which the ATmega32U4 does not have: the model knows it at the
+/// ATmega16U2's address, Atmel-7799E section 20.10.3.
+pub const REGCR: u16 = 0x63;
+
+/// REGCR's REGDIS, which disables the regulator. Bits 7 to 1 are reserved.
+const REGCR_REGDIS: u8 = 1;
 
 /// UHWCON's UVREGE, the USB pad regulator enable, section 21.13.1. The
 /// other bits are reserved.
@@ -70,6 +83,9 @@ const USBCON_VBUSTE: u8 = 1;
 const USBCON_BITS: u8 = USBCON_USBE | USBCON_FRZCLK | USBCON_OTGPADE | USBCON_VBUSTE;
 /// USBCON after reset: FRZCLK set.
 const USBCON_RESET: u8 = USBCON_FRZCLK;
+/// USBCON's bits without a VBUS pad, Atmel-7799E section 20.10.1. Bits 6
+/// and 4 to 0 are reserved.
+const USBCON_BITS_WITHOUT_VBUS: u8 = USBCON_USBE | USBCON_FRZCLK;
 
 // Bits of USBSTA, section 21.13.1: ID, which always reads 1, and VBUS.
 const USBSTA_ID: u8 = 1 << 1;
@@ -84,6 +100,10 @@ const UDCON_LSM: u8 = 1 << 2;
 const UDCON_RMWKUP: u8 = 1 << 1;
 const UDCON_DETACH: u8 = 1;
 const UDCON_BITS: u8 = UDCON_RSTCPU | UDCON_LSM | UDCON_RMWKUP | UDCON_DETACH;
+/// UDCON's RSTCPU without a VBUS pad, Atmel-7799E section 21.18.1, where
+/// bits 7 to 3 are reserved and there is no LSM.
+const UDCON_RSTCPU_WITHOUT_VBUS: u8 = 1 << 2;
+const UDCON_BITS_WITHOUT_VBUS: u8 = UDCON_RSTCPU_WITHOUT_VBUS | UDCON_RMWKUP | UDCON_DETACH;
 /// UDCON after reset: DETACH set.
 const UDCON_RESET: u8 = UDCON_DETACH;
 
@@ -123,6 +143,72 @@ pub const REGISTERS: [ModelledRegister; 23] = [
     ModelledRegister { name: "UEINT", bytes: &[UEINT], reset: Some(0) },
 ];
 
+/// The registers of a controller of [`Kind::WithoutVbus`], Atmel-7799E
+/// sections 20.10 and 21.18. UPOE is not modelled.
+pub const REGISTERS_WITHOUT_VBUS: [ModelledRegister; 20] = [
+    ModelledRegister { name: "REGCR", bytes: &[REGCR], reset: Some(0) },
+    ModelledRegister { name: "USBCON", bytes: &[USBCON], reset: Some(USBCON_RESET as u32) },
+    ModelledRegister { name: "UDCON", bytes: &[UDCON], reset: Some(UDCON_RESET as u32) },
+    ModelledRegister { name: "UDINT", bytes: &[UDINT], reset: Some(0) },
+    ModelledRegister { name: "UDIEN", bytes: &[UDIEN], reset: Some(0) },
+    ModelledRegister { name: "UDADDR", bytes: &[UDADDR], reset: Some(0) },
+    ModelledRegister { name: "UDFNUM", bytes: &[UDFNUML, UDFNUMH], reset: Some(0) },
+    ModelledRegister { name: "UDMFN", bytes: &[UDMFN], reset: Some(0) },
+    ModelledRegister { name: "UEINTX", bytes: &[UEINTX], reset: Some(0) },
+    ModelledRegister { name: "UENUM", bytes: &[UENUM], reset: Some(0) },
+    ModelledRegister { name: "UERST", bytes: &[UERST], reset: Some(0) },
+    ModelledRegister { name: "UECONX", bytes: &[UECONX], reset: Some(0) },
+    ModelledRegister { name: "UECFG0X", bytes: &[UECFG0X], reset: Some(0) },
+    ModelledRegister { name: "UECFG1X", bytes: &[UECFG1X], reset: Some(0) },
+    ModelledRegister { name: "UESTA0X", bytes: &[UESTA0X], reset: Some(0) },
+    ModelledRegister { name: "UESTA1X", bytes: &[UESTA1X], reset: Some(0) },
+    ModelledRegister { name: "UEIENX", bytes: &[UEIENX], reset: Some(0) },
+    ModelledRegister { name: "UEDATX", bytes: &[UEDATX], reset: Some(0) },
+    ModelledRegister { name: "UEBCLX", bytes: &[UEBCLX], reset: Some(0) },
+    ModelledRegister { name: "UEINT", bytes: &[UEINT], reset: Some(0) },
+];
+
+/// Which USB controller a chip has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The ATmega16U4/32U4's, with the VBUS pad.
+    WithVbus,
+    /// The ATmega8U2/16U2/32U2's, without one.
+    WithoutVbus,
+}
+
+impl Kind {
+    /// The registers of a controller of this kind.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Kind::WithVbus => &REGISTERS,
+            Kind::WithoutVbus => &REGISTERS_WITHOUT_VBUS,
+        }
+    }
+
+    /// The memory of a controller of this kind and its endpoints.
+    pub fn dpram(self) -> Dpram {
+        match self {
+            Kind::WithVbus => Dpram::as_on_the_atmega32u4(),
+            Kind::WithoutVbus => Dpram::as_on_the_atmega16u2(),
+        }
+    }
+
+    fn usbcon_bits(self) -> u8 {
+        match self {
+            Kind::WithVbus => USBCON_BITS,
+            Kind::WithoutVbus => USBCON_BITS_WITHOUT_VBUS,
+        }
+    }
+
+    fn udcon_bits(self) -> u8 {
+        match self {
+            Kind::WithVbus => UDCON_BITS,
+            Kind::WithoutVbus => UDCON_BITS_WITHOUT_VBUS,
+        }
+    }
+}
+
 /// The interrupt vector numbers of the controller on a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vectors {
@@ -160,6 +246,8 @@ const BY: &str = "the USB controller's VBUS pad";
 
 #[derive(Clone, Debug)]
 pub struct Usb {
+    kind: Kind,
+    regcr: u8,
     uhwcon: u8,
     usbcon: u8,
     /// USBSTA's VBUS: the pad's level while OTGPADE enables it.
@@ -182,10 +270,19 @@ pub struct Usb {
 }
 
 impl Usb {
-    /// The controller as after reset, with its registers and vectors where a
-    /// device has them, its endpoints' memory, and its VBUS pad on `pad`.
-    pub fn placed(layout: Layout, vectors: Vectors, dpram: Dpram, pad: Option<NetId>) -> Self {
+    /// The controller of `kind` as after reset, with its registers and
+    /// vectors where a device has them, its endpoints' memory, and its VBUS
+    /// pad on `pad`.
+    pub fn placed(
+        kind: Kind,
+        layout: Layout,
+        vectors: Vectors,
+        dpram: Dpram,
+        pad: Option<NetId>,
+    ) -> Self {
         Usb {
+            kind,
+            regcr: 0,
             uhwcon: 0,
             usbcon: USBCON_RESET,
             vbus: false,
@@ -270,6 +367,7 @@ impl Usb {
     pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         self.catch_up(cx);
         Ok(match self.layout.model(addr) {
+            REGCR => self.regcr,
             UHWCON => self.uhwcon,
             USBCON => self.usbcon,
             USBSTA => USBSTA_ID | if self.vbus { USBSTA_VBUS } else { 0 },
@@ -291,6 +389,11 @@ impl Usb {
                 self.needs_clock(STOPPED_UDMFN)?;
                 0
             }
+            // Atmel-7799E section 20.5.3 lists "DPRAM direct access registers
+            // (DPADD7:0, UEDATX)" among those still accessible with FRZCLK
+            // set, but the chip has no DPADD, and section 21.7.3 of
+            // Atmel-7766J does not list UEDATX. No hardware test settles
+            // which: the model faults on UEDATX too.
             addr @ UEINTX..=UEINT => {
                 self.needs_clock(STOPPED_ENDPOINTS)?;
                 self.endpoints.read(addr)?
@@ -309,12 +412,20 @@ impl Usb {
             if value & !bits != 0 { Err(PeripheralFault::Undefined { what }) } else { Ok(()) }
         };
         match self.layout.model(addr) {
+            // Atmel-7799E section 20.10.3. Section 20.5.3 does not list REGCR
+            // among the registers that FRZCLK leaves accessible, as section
+            // 21.7.3 does not list UHWCON: it is the pads' regulator, not the
+            // controller.
+            REGCR => {
+                reserved(REGCR_REGDIS, "setting a reserved bit of REGCR")?;
+                self.regcr = value;
+            }
             UHWCON => {
                 reserved(UHWCON_UVREGE, "setting a reserved bit of UHWCON")?;
                 self.uhwcon = value;
             }
             USBCON => {
-                reserved(USBCON_BITS, "setting a reserved bit of USBCON")?;
+                reserved(self.kind.usbcon_bits(), "setting a reserved bit of USBCON")?;
                 self.write_usbcon(value);
                 self.catch_up(cx);
             }
@@ -328,7 +439,7 @@ impl Usb {
                 self.usbint &= value;
             }
             UDCON => {
-                reserved(UDCON_BITS, "setting a reserved bit of UDCON")?;
+                reserved(self.kind.udcon_bits(), "setting a reserved bit of UDCON")?;
                 self.write_udcon(value)?;
             }
             // Section 22.18.1: each flag "shall be cleared by software.
@@ -400,7 +511,7 @@ impl Usb {
         if value & UDCON_DETACH == 0 {
             return unmodelled("attaching the USB device to the bus (UDCON DETACH)");
         }
-        if value & UDCON_LSM != 0 {
+        if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
             return unmodelled("USB low speed (UDCON LSM)");
         }
         if value & UDCON_RMWKUP != 0 {
@@ -434,10 +545,16 @@ impl Usb {
     pub fn acknowledge(&mut self, _: u32) {}
 }
 
-/// The USB controller with its registers and vectors where a device has
-/// them, its endpoints' memory, and its VBUS pad on `pad`.
-pub fn placed(layout: Layout, vectors: Vectors, dpram: Dpram, pad: Option<NetId>) -> Async<Usb> {
-    Async::new(Usb::placed(layout, vectors, dpram, pad), behaviour)
+/// The USB controller of `kind` with its registers and vectors where a
+/// device has them, its endpoints' memory, and its VBUS pad on `pad`.
+pub fn placed(
+    kind: Kind,
+    layout: Layout,
+    vectors: Vectors,
+    dpram: Dpram,
+    pad: Option<NetId>,
+) -> Async<Usb> {
+    Async::new(Usb::placed(kind, layout, vectors, dpram, pad), behaviour)
 }
 
 /// Take up the VBUS pad's level whenever it changes, and after a write,

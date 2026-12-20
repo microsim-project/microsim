@@ -1,4 +1,5 @@
-//! The USB controller at its registers, from Atmel-7766J chapters 21 and 22.
+//! The USB controller at its registers, from Atmel-7766J chapters 21 and 22,
+//! and Atmel-7799E chapters 20 and 21 for the controller without a VBUS pad.
 
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
@@ -17,6 +18,13 @@ struct Bench {
 }
 
 fn bench() -> Bench {
+    bench_of(Kind::WithVbus)
+}
+
+/// The controller of `kind`, as on the ATmega32U4 or the ATmega16U2. The
+/// VBUS pad's net is there either way, and the controller has it only if
+/// `kind` has the pad.
+fn bench_of(kind: Kind) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let bench = sim.add_component("bench", None);
@@ -24,8 +32,11 @@ fn bench() -> Bench {
     let pad = sim.nets_mut().add("VBUS");
     let vbus = sim.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER);
     let layout = Layout::as_on_the_atmega328p();
-    let dpram = Dpram::as_on_the_atmega32u4();
-    let usb = Usb::placed(layout, Vectors::as_on_the_atmega32u4(), dpram, Some(pad));
+    let (vectors, pad) = match kind {
+        Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
+        Kind::WithoutVbus => (VECTORS_WITHOUT_VBUS, None),
+    };
+    let usb = Usb::placed(kind, layout, vectors, kind.dpram(), pad);
     Bench { sim, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
 }
 
@@ -60,11 +71,20 @@ impl Bench {
 
     /// The controller enabled, with its clock running.
     fn enabled() -> Bench {
-        let mut bench = bench();
+        Bench::enabled_of(Kind::WithVbus)
+    }
+
+    /// The controller of `kind` enabled, with its clock running.
+    fn enabled_of(kind: Kind) -> Bench {
+        let mut bench = bench_of(kind);
         bench.write(USBCON, USBCON_USBE, 0).unwrap();
         bench
     }
 }
+
+/// The ATmega16U2's vectors, USB General and USB Endpoint, which Atmel-7799E
+/// table 11-1 numbers 12 and 13 from 1.
+const VECTORS_WITHOUT_VBUS: Vectors = Vectors { general: 11, endpoint: 12 };
 
 /// Sections 21.13.1 and 22.18.1 give the registers' values after reset:
 /// FRZCLK set in USBCON, ID in USBSTA, which "is always read as 1", DETACH
@@ -315,6 +335,71 @@ fn what_the_model_does_not_have_faults() {
     let wake_up = fault("USB remote wake-up (UDCON RMWKUP)");
     assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RMWKUP, 0), wake_up);
     assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
+}
+
+/// Atmel-7799E sections 20.10.1, 20.10.3 and 21.18.1 give the registers of
+/// the controller without a VBUS pad after reset: FRZCLK set in USBCON,
+/// DETACH in UDCON, and 0 in REGCR and the others.
+#[test]
+fn without_vbus_the_registers_reset_as_atmel_7799e_gives() {
+    let mut bench = bench_of(Kind::WithoutVbus);
+    let expected = [(REGCR, 0), (USBCON, 0b0010_0000), (UDCON, 0b1), (UDINT, 0), (UDIEN, 0)];
+    for (addr, value) in expected {
+        assert_eq!(bench.read(addr, 0), Ok(value), "{addr:#x}");
+    }
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    for addr in [UDADDR, UDFNUML, UDFNUMH, UDMFN] {
+        assert_eq!(bench.read(addr, 0), Ok(0), "{addr:#x}");
+    }
+}
+
+/// Atmel-7799E section 20.10.3: REGCR's REGDIS is read and written, and
+/// bits 7 to 1 are reserved. Setting one faults. The register belongs to
+/// the regulator, so it is there with the controller disabled and its clock
+/// frozen.
+#[test]
+fn regcr_holds_regdis_and_its_reserved_bits_fault() {
+    let mut bench = bench_of(Kind::WithoutVbus);
+    bench.write(REGCR, 1, 0).unwrap();
+    assert_eq!(bench.read(REGCR, 0), Ok(1));
+    for bit in 1..8 {
+        let fault = Err(PeripheralFault::Undefined { what: "setting a reserved bit of REGCR" });
+        assert_eq!(bench.write(REGCR, 1 << bit, 0), fault);
+    }
+    bench.write(REGCR, 0, 0).unwrap();
+    assert_eq!(bench.read(REGCR, 0), Ok(0));
+}
+
+/// Atmel-7799E section 20.10.1: USBCON has USBE at bit 7 and FRZCLK at bit
+/// 5. Bits 6 and 4 to 0 are reserved, OTGPADE and VBUSTE among them, and
+/// setting one faults.
+#[test]
+fn without_vbus_usbcon_has_only_usbe_and_frzclk() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    for bit in [6, 4, 3, 2, 1, 0] {
+        let fault = Err(PeripheralFault::Undefined { what: "setting a reserved bit of USBCON" });
+        assert_eq!(bench.write(USBCON, USBCON_USBE | 1 << bit, 0), fault, "bit {bit}");
+    }
+    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 0).unwrap();
+    assert_eq!(bench.read(USBCON, 0), Ok(USBCON_USBE | USBCON_FRZCLK));
+}
+
+/// Atmel-7799E section 21.18.1: UDCON has RSTCPU at bit 2, where the
+/// ATmega32U4 has LSM, and bits 7 to 3 are reserved. RSTCPU "is reset when
+/// the USB controller is disabled".
+#[test]
+fn without_vbus_udcon_has_rstcpu_at_bit_2_and_no_low_speed() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    let rstcpu = 1 << 2;
+    bench.write(UDCON, rstcpu | UDCON_DETACH, 0).unwrap();
+    assert_eq!(bench.read(UDCON, 0), Ok(rstcpu | UDCON_DETACH));
+    for bit in 3..8 {
+        let fault = Err(PeripheralFault::Undefined { what: "setting a reserved bit of UDCON" });
+        assert_eq!(bench.write(UDCON, UDCON_DETACH | 1 << bit, 0), fault, "bit {bit}");
+    }
+    bench.write(USBCON, USBCON_FRZCLK, 1).unwrap();
+    bench.write(USBCON, USBCON_USBE, 2).unwrap();
+    assert_eq!(bench.read(UDCON, 2), Ok(UDCON_DETACH));
 }
 
 mod endpoints;

@@ -603,3 +603,79 @@ fn setting_a_reserved_endpoint_bit_faults_and_read_only_registers_stay() {
     assert_eq!(bench.byte_count(), 3);
     assert_eq!(bench.read(UEINT, 0), Ok(0));
 }
+
+/// Atmel-7799E section 21.1: endpoint 0 takes up to 64 bytes, endpoints 1
+/// and 2 up to 64 bytes, and endpoints 3 and 4 up to 64 bytes "with
+/// ping-pong mode". Endpoints 1 and 2 have one bank only. The sizes here
+/// fit the 176 bytes of section 20.1.
+#[test]
+fn without_vbus_the_endpoints_have_atmel_7799es_limits() {
+    let within = [(0, epsize(64)), (1, epsize(32)), (2, epsize(32)), (3, epsize(16) | DOUBLE)];
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    for (n, uecfg1) in within {
+        bench.activate(n, if n == 0 { 0 } else { BULK }, uecfg1, 0).unwrap();
+        assert_eq!(bench.read(UESTA0X, 0), Ok(UESTA0X_CFGOK), "endpoint {n}, {uecfg1:#x}");
+    }
+    for (n, uecfg1) in [(1, epsize(8) | DOUBLE), (2, epsize(8) | DOUBLE)] {
+        let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+        bench.activate(n, BULK, uecfg1, 0).unwrap();
+        assert_eq!(bench.read(UESTA0X, 0), Ok(0), "endpoint {n}, {uecfg1:#x}");
+    }
+}
+
+/// Atmel-7799E section 20.1: 176 bytes of DPRAM. Endpoints 0 to 2 of 64
+/// bytes take 192, so endpoint 2 runs past the end.
+#[test]
+fn without_vbus_the_dpram_is_176_bytes() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.activate(0, 0, epsize(64), 0).unwrap();
+    bench.activate(1, BULK | IN, epsize(64), 0).unwrap();
+    assert_eq!(bench.read(UESTA0X, 0), Ok(UESTA0X_CFGOK));
+    let past = bench.activate(2, BULK | IN, epsize(64), 0);
+    assert!(past.is_err(), "{past:?}");
+}
+
+/// Atmel-7799E table 21-3: EPSIZE 011 is 64 bytes, and 100 to 111 are
+/// "Reserved". Using one faults.
+#[test]
+fn without_vbus_sizes_above_64_bytes_are_reserved() {
+    for epsize in 0b100..=0b111 {
+        let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+        let fault = undefined("a reserved USB endpoint size (UECFG1X EPSIZE)");
+        assert_eq!(bench.activate(1, BULK, epsize << 4, 0), fault, "{epsize:03b}");
+    }
+}
+
+/// Atmel-7799E section 21.1: "four other endpoints", besides endpoint 0.
+/// Section 21.18.8: EPNUM selects "the hardware endpoint number", so
+/// selecting endpoint 5 to 7 faults. Section 21.18.9: UERST has EPRST4 to
+/// EPRST0, and bits 7 to 5 are reserved.
+#[test]
+fn without_vbus_there_are_five_endpoints() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.write(UENUM, 4, 0).unwrap();
+    let fault = undefined("selecting a USB endpoint the controller does not have (UENUM)");
+    for n in 5..8 {
+        assert_eq!(bench.write(UENUM, n, 0), fault, "endpoint {n}");
+    }
+    assert_eq!(bench.read(UENUM, 0), Ok(4));
+    bench.write(UERST, 0b1_1111, 0).unwrap();
+    bench.write(UERST, 0, 0).unwrap();
+    for bit in 5..8 {
+        let fault = undefined("setting a reserved bit of UERST");
+        assert_eq!(bench.write(UERST, 1 << bit, 0), fault, "bit {bit}");
+    }
+}
+
+/// Atmel-7799E section 21.18.19: UEINT's EPINT4 to EPINT0 flag the
+/// endpoint whose interrupt is requested. Table 11-1: the USB Endpoint
+/// interrupt is vector 13, counted from 1.
+#[test]
+fn without_vbus_an_enabled_flag_requests_the_endpoint_interrupt() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.write(UENUM, 4, 0).unwrap();
+    bench.write(UEIENX, TXINE, 0).unwrap();
+    bench.activate(4, BULK | IN, epsize(16), 10).unwrap();
+    assert_eq!(bench.usb.interrupts(11), 1 << 12);
+    assert_eq!(bench.read(UEINT, 11), Ok(0b1_0000));
+}

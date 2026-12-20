@@ -5,6 +5,7 @@ use crate::device::{Model, Pin, ResetPin};
 use crate::exint;
 use crate::fuses::SystemClock;
 use crate::testing::{in_u1, load_elf_for, read_pd2};
+use crate::usb;
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -109,12 +110,23 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 assert!(*clock_switch);
                 assert_eq!(*pll, Some(crate::pll::Kind::Prescaled));
             }
+            // Table 11-1: USB General and USB Endpoint are vectors 12 and
+            // 13, counted from 1. Section 2.2 has no VBUS pin. Section 20.1:
+            // 176 bytes of DPRAM.
+            Model::Usb { kind, vectors, dpram, vbus, .. } => {
+                assert_eq!(*kind, usb::Kind::WithoutVbus);
+                assert_eq!(*vectors, usb::Vectors { general: 11, endpoint: 12 });
+                assert_eq!(*dpram, usb::endpoints::Dpram::as_on_the_atmega16u2());
+                assert_eq!(dpram.size, 176);
+                assert!(!vbus);
+            }
             Model::Gpior { .. } => {}
-            Model::Timer10 { .. } | Model::Usb { .. } => panic!("{} is modelled", planned.name),
+            Model::Timer10 { .. } => panic!("{} is modelled", planned.name),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "SYSTEM", "GPIOR"]);
+    let expected = ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "USB_DEVICE", "SYSTEM", "GPIOR"];
+    assert_eq!(names, expected);
 }
 
 /// Section 2.2.12: RESET is PC1, an I/O pin with RSTDISBL programmed.
@@ -274,17 +286,16 @@ fn port_c_has_no_pc3() {
     assert!(mcu.pin("PC3").is_err());
 }
 
-/// What the model does not have faults, naming the register: here the
-/// USB controller's USBCON (section 20.10.1), the watchdog's WDTCSR (section
-/// 10.5.2), SPCR (section 17.5.1),
-/// ACSR (section 22.2.1) and UCSR1D, the USART's flow control (section
-/// 18.11.5).
+/// What the model does not have faults, naming the register: here UPOE, the
+/// USB controller's direct drive (section 20.10.2), the watchdog's WDTCSR
+/// (section 10.5.2), SPCR (section 17.5.1), ACSR (section 22.2.1) and
+/// UCSR1D, the USART's flow control (section 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
     for (addr, name) in
-        [(0xD8, "USBCON"), (0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")]
+        [(0xFB, "UPOE"), (0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")]
     {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
