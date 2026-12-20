@@ -1,5 +1,8 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From I2C1, I2C2. Nothing is checked.
+# I2C, the inter-integrated circuit interface of the STM32G0 series. RM0444
+# rev 6 chapter 32.
+
+# Section 32.9: "The registers are accessed by words (32-bit)."
+widths = [32]
 
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
@@ -8,14 +11,14 @@ interrupts = ["global"]
 signals = { SCL = "inout", SDA = "inout", SMBA = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-OAR1 = { offset = 0x08, reset = 0x0000_0000 }
-OAR2 = { offset = 0x0C, reset = 0x0000_0000 }
-TIMINGR = { offset = 0x10, reset = 0x0000_0000 }
-TIMEOUTR = { offset = 0x14, reset = 0x0000_0000 }
-ISR = { offset = 0x18, reset = 0x0000_0001 }
-ICR = { offset = 0x1C, reset = 0x0000_0000 }
-PECR = { offset = 0x20, reset = 0x0000_0000 }
-RXDR = { offset = 0x24, reset = 0x0000_0000 }
-TXDR = { offset = 0x28, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }      # 32.9.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }      # 32.9.2
+OAR1 = { offset = 0x08, reset = 0x0000_0000, checked = true }     # 32.9.3
+OAR2 = { offset = 0x0C, reset = 0x0000_0000, checked = true }     # 32.9.4
+TIMINGR = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 32.9.5
+TIMEOUTR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 32.9.6
+ISR = { offset = 0x18, reset = 0x0000_0001, checked = true }      # 32.9.7
+ICR = { offset = 0x1C, reset = 0x0000_0000, checked = true }      # 32.9.8
+PECR = { offset = 0x20, reset = 0x0000_0000, checked = true }     # 32.9.9
+RXDR = { offset = 0x24, reset = 0x0000_0000, checked = true }     # 32.9.10
+TXDR = { offset = 0x28, reset = 0x0000_0000, checked = true }     # 32.9.11

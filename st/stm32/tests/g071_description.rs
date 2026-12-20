@@ -155,8 +155,25 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 5.4.5: RCC_CRRCR "applies to STM32G0B1xx and
     // STM32G0C1xx only".
     "RCC: SVD has RCC_CRRCR at 0x14",
+    // RM0444 rev 6 sections 35.9.2 and 35.9.9: CR2 resets to 0x0700 and
+    // I2SPR to 0x0002. The SVD gives 0.
+    "SPI1.CR2: reset 0x00000700/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "SPI1.I2SPR: reset 0x00000002/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 section 35.9 has no SPI registers past I2SPR.
+    "SPI1: SVD has HWCFGR at 0x3F0",
+    "SPI1: SVD has VERR at 0x3F4",
+    "SPI1: SVD has IPIDR at 0x3F8",
+    "SPI1: SVD has SIDR at 0x3FC",
+    "SPI2.CR2: reset 0x00000700/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "SPI2.I2SPR: reset 0x00000002/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "SPI2: SVD has HWCFGR at 0x3F0",
+    "SPI2: SVD has VERR at 0x3F4",
+    "SPI2: SVD has IPIDR at 0x3F8",
+    "SPI2: SVD has SIDR at 0x3FC",
     "SYSCFG: size None, SVD Some(100)",
     "TAMP: interrupts [2], SVD []",
+    // RM0444 rev 6 section 24.4.10: ARR resets to 0xFFFF. The SVD gives 0.
+    "TIM14.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
     // RM0444 rev 6 table 61: vector 16 is TIM3's.
     "TIM2: interrupts [15], SVD [15, 16]",
     "TIM3: interrupts [16], SVD []",
@@ -172,9 +189,32 @@ const DIFFERENCES: &[&str] = &[
     "VREFBUF: size None, SVD Some(8)",
 ];
 
+/// The peripherals whose registers are 16 bits, which the SVD gives 32.
+///
+/// RM0444 rev 6 table 209 maps SPI's registers as 16 bits, and table 128
+/// TIM14's but CCMR1 and CNT.
+const SIXTEEN_BITS: &[&str] = &["SPI1", "SPI2", "TIM14"];
+
+/// Whether `difference` is only that the SVD gives a register of
+/// [`SIXTEEN_BITS`] 32 bits: its width, or a reset value whose 16 bits agree.
+fn only_the_width(difference: &str) -> bool {
+    let Some((register, what)) = difference.split_once(": ") else { return false };
+    let Some((peripheral, _)) = register.split_once('.') else { return false };
+    if !SIXTEEN_BITS.contains(&peripheral) {
+        return false;
+    }
+    let reset = what
+        .strip_prefix("reset ")
+        .and_then(|what| what.split_once("/0x0000FFFF, SVD "))
+        .is_some_and(|(ours, theirs)| theirs == format!("{ours}/0xFFFFFFFF"));
+    what == "16 bits, SVD 32" || reset
+}
+
 #[test]
 fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
-    assert_eq!(differences(&description(), &svd()), DIFFERENCES);
+    let mut differences = differences(&description(), &svd());
+    differences.retain(|difference| !only_the_width(difference));
+    assert_eq!(differences, DIFFERENCES);
 }
 
 /// What is unchecked, and why.

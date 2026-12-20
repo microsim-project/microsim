@@ -1,5 +1,6 @@
 //! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20.
+//! to 20, and the STM32G0's TIM14, RM0444 rev 6 chapter 24 (see [`g0`]). The
+//! sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -208,7 +209,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, input_signal};
+use crate::input_signal;
+use crate::{Context, Description, Family, ModelledRegister, Names, PeripheralDescription};
 use crate::{Shared, dmamux};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -723,6 +725,18 @@ pub mod c0 {
     };
 }
 
+/// The STM32G0's timers, from RM0444 rev 6.
+pub mod g0 {
+    use super::*;
+
+    /// TIM14: one channel, counting up (chapter 24).
+    ///
+    /// It is the C0's but for TI1SEL: section 24.4.12 gives MCO2, 0100, on
+    /// the STM32G0B1 and G0C1 only, which have no description, so on the
+    /// others 0100 is reserved.
+    pub const TIM14: Capabilities = Capabilities { tisel: Tisel::UpTo(0b0011), ..c0::TIM14 };
+}
+
 impl Capabilities {
     /// Whether it has the break and dead-time register, the main output
     /// enable and the output idle states.
@@ -836,8 +850,12 @@ pub fn add_tim1(description: &PeripheralDescription, _chip: &Description, cx: &m
 }
 
 /// Add TIM14, with its CH1 signal.
-pub fn add_tim14(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&c0::TIM14, description, cx);
+pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let caps = match chip.family {
+        Family::C0 => &c0::TIM14,
+        Family::G0 => &g0::TIM14,
+    };
+    add(caps, description, cx);
 }
 
 /// Add TIM3, with its CH1 to CH4 signals.

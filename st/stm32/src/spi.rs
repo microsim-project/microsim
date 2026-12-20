@@ -1,5 +1,6 @@
-//! SPI1, the serial peripheral interface of the STM32C0, as a controller:
-//! RM0490 rev 6 chapter 27, in Motorola mode.
+//! SPI, the serial peripheral interface of the STM32C0 and G0, as a
+//! controller: RM0490 rev 6 chapter 27 and RM0444 rev 6 chapter 35, in
+//! Motorola mode. The sections cited are RM0490's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function shifts frames out on the

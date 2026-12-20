@@ -1,5 +1,12 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From TIM14. Nothing is checked.
+# TIM14, the general-purpose timer of the STM32G0 series. RM0444 rev 6
+# chapter 24.
+
+# Section 24.4: "The peripheral registers have to be written by half-words (16
+# bits) or words (32 bits). Read accesses can be done by bytes (8 bits),
+# half-words (16 bits) or words (32 bits)." A 16-bit register takes no word
+# access of its own: a word at its offset covers it and the reserved half after
+# it (table 128), so only the 32-bit registers take words.
+widths = [8, 16]
 
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
@@ -9,16 +16,16 @@ interrupts = ["global"]
 signals = { CH1 = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR1_Input,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-CCER = { offset = 0x20, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_0000 }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-TISEL = { offset = 0x68, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true }  # 24.4.1
+DIER = { offset = 0x0C, size = 16, reset = 0x0000, checked = true } # 24.4.2
+SR = { offset = 0x10, size = 16, reset = 0x0000, checked = true }   # 24.4.3
+EGR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }  # 24.4.4
+# 24.4.5 for input capture, 24.4.6 for output compare. OC1M[3] is bit 16.
+CCMR1 = { offset = 0x18, widths = [8, 16, 32], reset = 0, checked = true }
+CCER = { offset = 0x20, size = 16, reset = 0x0000, checked = true }        # 24.4.7
+# 24.4.8. Bit 31 is UIFCPY.
+CNT = { offset = 0x24, widths = [8, 16, 32], reset = 0, checked = true }
+PSC = { offset = 0x28, size = 16, reset = 0x0000, checked = true }       # 24.4.9
+ARR = { offset = 0x2C, size = 16, reset = 0xFFFF, checked = true }       # 24.4.10
+CCR1 = { offset = 0x34, size = 16, reset = 0x0000, checked = true }      # 24.4.11
+TISEL = { offset = 0x68, size = 16, reset = 0x0000, checked = true }     # 24.4.12

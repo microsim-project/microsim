@@ -772,7 +772,9 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0 | Family::G0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
-        (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
+        (Family::C0 | Family::G0, "i2c") => {
+            (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)])
+        }
         (Family::C0 | Family::G0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
@@ -781,7 +783,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "rtc") => (rtc::add, rtc::REGISTERS, &[]),
         // The I2S signals are I2S mode's, which the model refuses, and NSS is
         // only an output: hardware NSS as an input is refused too.
-        (Family::C0, "spi") => {
+        (Family::C0 | Family::G0, "spi") => {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
         (Family::C0, "syscfg") => (syscfg::add, syscfg::REGISTERS, &[]),
@@ -812,7 +814,9 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         ),
         // The model uses TIM14's channel as an output only: input capture is
         // a fault.
-        (Family::C0, "tim14") => (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)]),
+        (Family::C0 | Family::G0, "tim14") => {
+            (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)])
+        }
         // CH1N is the complementary output and BKIN the break input.
         (Family::C0, "tim16") => (
             timer::add_tim16,

@@ -311,3 +311,112 @@ fn the_window_watchdog_resets_the_chip() {
     assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & WWDGRSTF, WWDGRSTF);
 }
+
+/// RCC_APBENR1 and RCC_APBENR2, RM0444 rev 6 sections 5.4.15 and 5.4.16.
+const APBENR1: u32 = 0x4002_103C;
+const APBENR2: u32 = 0x4002_1040;
+
+/// RM0444 rev 6 section 24.3.8: in PWM mode 1, OC1M = 0110 (section
+/// 24.4.6), the channel is high while the counter is below CCR1, in a period
+/// of ARR + 1 counts. Section 5.4.16: APBENR2's bit 15 clocks TIM14. DS12232
+/// rev 5 table 13: PA4's AF4 is TIM14_CH1.
+#[test]
+fn tim14_drives_pwm_on_its_pin() {
+    use microsim_core::sim::net::Level;
+    const TIM14: u32 = 0x4000_2000;
+    let mut mcu = sleeping();
+    let pa4 = mcu.pin("PA4").unwrap();
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
+    mcu.write(0x5000_0020, Size::Word, 4 << 16).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_FEFF).unwrap();
+    mcu.write(TIM14 + 0x18, Size::Half, 0b110 << 4).unwrap();
+    mcu.write(TIM14 + 0x20, Size::Half, 1).unwrap();
+    mcu.write(TIM14 + 0x2C, Size::Half, 15).unwrap();
+    mcu.write(TIM14 + 0x34, Size::Half, 4).unwrap();
+    mcu.write(TIM14, Size::Half, 1).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_us(3)), Ok(Stop::Deadline));
+    let edges: Vec<_> =
+        mcu.nets().history(pa4).iter().filter(|&&(t, _)| t > start).copied().collect();
+    let rises: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::High).collect();
+    let falls: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::Low).collect();
+    // 16 counts of 62.5 ns at 16 MHz: high for 4 of them.
+    assert_eq!(rises[1].0 - rises[0].0, Time::from_us(1));
+    let fall = falls.iter().find(|&&&(t, _)| t > rises[0].0).unwrap();
+    assert_eq!(fall.0 - rises[0].0, Time::from_ns(250));
+}
+
+/// RM0444 rev 6 section 24.4.12: TI1SEL's 0100, MCO2, is on the STM32G0B1
+/// and G0C1 only. On the G071 it is reserved, as the values above it are.
+#[test]
+fn tim14_refuses_mco2_as_its_input_on_the_g071() {
+    const TISEL: u32 = 0x4000_2068;
+    let mut mcu = sleeping();
+    mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
+    mcu.write(TISEL, Size::Half, 0b0011).unwrap();
+    let fault = mcu.write(TISEL, Size::Half, 0b0100).unwrap_err();
+    assert!(format!("{fault:?}").contains("a reserved TIMx_TISEL TI1SEL value"), "{fault:?}");
+}
+
+/// RM0444 rev 6 section 35.5.6: SCK idles at the level that CPOL gives, and
+/// with CPHA = 0 its first edge captures each bit, MSB first (LSBFIRST = 0,
+/// section 35.9.1), one bit a period of SCK, PCLK / 2 with BR = 000 (section
+/// 35.9.1). Section 5.4.16: APBENR2's bit 12 clocks SPI1. DS12232 rev 5 table
+/// 13: PA5's AF0 is SPI1_SCK, PA6's SPI1_MISO and PA7's SPI1_MOSI.
+#[test]
+fn spi1_sends_a_byte_on_its_pins() {
+    use microsim_core::sim::net::Level;
+    const SPI1: u32 = 0x4001_3000;
+    let mut mcu = sleeping();
+    let (sck, mosi) = (mcu.pin("PA5").unwrap(), mcu.pin("PA7").unwrap());
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    mcu.write(APBENR2, Size::Word, 1 << 12).unwrap();
+    // PA5 to PA7 in alternate-function mode, AF0, and MISO pulled down.
+    mcu.write(0x5000_000C, Size::Word, 0x2400_0000 | 0b10 << 12).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_ABFF).unwrap();
+    // CPOL, master, SSM and SSI, then SPE.
+    let cr1 = 1 << 9 | 1 << 8 | 1 << 2 | 1 << 1;
+    mcu.write(SPI1, Size::Half, cr1).unwrap();
+    mcu.write(SPI1, Size::Half, cr1 | 1 << 6).unwrap();
+    assert_eq!(mcu.nets().level(sck), Level::High);
+    mcu.write(SPI1 + 0x0C, Size::Byte, 0xA5).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_us(2)), Ok(Stop::Deadline));
+    let mut bits = 0u8;
+    // CPHA = 0: the data is valid on the first, falling, edge of each bit.
+    let history = mcu.nets().history(sck).to_vec();
+    let falls = history.iter().filter(|&&(t, level)| t > start && level == Level::Low);
+    for &(t, _) in falls {
+        let level = mcu.nets().level_at(mosi, t);
+        bits = bits << 1 | u8::from(level == Level::High);
+    }
+    assert_eq!(bits, 0xA5);
+    assert_eq!(mcu.nets().level(sck), Level::High);
+}
+
+/// RM0444 rev 6 section 32.4.9: a controller sends the START and the
+/// address, and with no target to answer, sets NACKF (section 32.9.7) and
+/// sends a STOP. Section 5.4.15: APBENR1's bit 21 clocks I2C1. DS12232 rev
+/// 5 table 14: PB8's AF6 is I2C1_SCL and PB9's I2C1_SDA. Table 173 gives
+/// TIMINGR for 100 kHz from 16 MHz.
+#[test]
+fn i2c1_sees_a_nack_when_no_target_answers() {
+    const I2C1: u32 = 0x4000_5400;
+    let mut mcu = sleeping();
+    mcu.write(IOPENR, Size::Word, 1 << 1).unwrap();
+    mcu.write(APBENR1, Size::Word, 1 << 21).unwrap();
+    // PB8 and PB9 open-drain, pulled up, in alternate-function mode, AF6.
+    mcu.write(0x5000_0424, Size::Word, 0x66).unwrap();
+    mcu.write(0x5000_0404, Size::Word, 0b11 << 8).unwrap();
+    mcu.write(0x5000_040C, Size::Word, 0b0101 << 16).unwrap();
+    mcu.write(0x5000_0400, Size::Word, 0xFFFA_FFFF).unwrap();
+    mcu.write(I2C1 + 0x10, Size::Word, 0x3042_0F13).unwrap();
+    mcu.write(I2C1, Size::Word, 1).unwrap();
+    // AUTOEND, START, and the address 0x50 to write.
+    mcu.write(I2C1 + 0x04, Size::Word, 1 << 25 | 1 << 13 | 0x50 << 1).unwrap();
+    assert_eq!(mcu.run_to(mcu.now() + Time::from_us(200)), Ok(Stop::Deadline));
+    let isr = mcu.read(I2C1 + 0x18, Size::Word).unwrap();
+    // NACKF and STOPF.
+    assert_eq!(isr & (1 << 4 | 1 << 5), 1 << 4 | 1 << 5);
+}
