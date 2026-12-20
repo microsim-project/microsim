@@ -1,0 +1,18 @@
+#!/bin/sh
+# Single-step an ELF file on GDB's MSP430 simulator and write the CPU state
+# after every instruction to stdout, for comparison against Microsim.
+# trace.py, next to this script, says what it writes.
+#
+# Usage: msp430-trace <program.elf> <steps>
+#
+# It runs msp430-elf-gdb from MSP430_GDB if that is set, else from PATH. The
+# GDB has to be built with its simulator. GDB writes where the program
+# stopped after every step, which this leaves out.
+set -eu
+
+if [ $# -ne 2 ]; then
+    echo "usage: $0 <program.elf> <steps>" >&2
+    exit 2
+fi
+gdb=${MSP430_GDB:-msp430-elf-gdb}
+"$gdb" -nx -batch -x "$(dirname "$0")/trace.py" --args "$1" "$2" | grep -E "^(step|stop|ram) "

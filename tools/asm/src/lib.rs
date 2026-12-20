@@ -3,6 +3,7 @@
 //! [`avr_asm!`] takes AVR assembly and gives the ELF file avr-gcc makes of
 //! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc
 //! and [`riscv_asm!`] for RV32 with riscv32-none-elf-gcc.
+//! [`msp430_asm!`] does the same for the MSP430 with msp430-elf-gcc.
 //! [`w65c02_asm!`] takes W65C02S assembly and gives Intel HEX, made with
 //! cc65's ca65 and ld65, and [`stm8_asm!`] does the same for the STM8 with
 //! SDCC's sdasstm8 and sdldstm8:
@@ -198,6 +199,87 @@ pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 format!("-Wl,-e,{RISCV_BASE:#x}"),
             ],
             prelude: "",
+            link: Link::Gcc,
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// Where [`msp430_asm!`] puts a program by default: the start of the
+/// MSP430G2553's flash.
+///
+/// SLAS735J table 8.
+const MSP430_BASE: u32 = 0xC000;
+
+/// Where [`msp430_asm!`] puts the section `.vectors`: vector 0, the lowest.
+///
+/// SLAU144K section 2.2.4, table 2-1.
+const MSP430_VECTORS: u32 = 0xFFC0;
+
+/// Where [`msp430_asm!`] puts the reset vector.
+///
+/// SLAU144K section 2.1.2.
+const MSP430_RESET_VECTOR: u32 = 0xFFFE;
+
+/// MSP430 assembly, assembled by msp430-elf-gcc into an ELF file.
+///
+/// Takes the assembly as a string, after optional `cpu = "..."`, the CPU,
+/// `msp430` by default or `msp430x`, and `base = "..."`, where the program
+/// starts, `0xc000` by default. Gives the ELF file as `&'static [u8]`,
+/// linked without start files or libraries.
+///
+/// The program starts at the base, and the reset vector at 0FFFEh points
+/// there. The section `.vectors` goes at 0FFC0h, for the vectors below
+/// reset's: vector n is at offset 2n, 0FFC0h + 2n, which `.org` reaches.
+///
+/// ```ignore
+/// let elf = msp430_asm!("
+///     mov #0x1234, r5
+///     jmp .
+///     .section .vectors, \"a\"
+///     .org 2 * 26
+///     .word handler
+/// ");
+/// ```
+///
+/// The assembly goes through the C preprocessor. In an operand, `.` and
+/// `$` are the address of the instruction: `jmp .` jumps to itself. gas
+/// uses the constant generator where it can: `mov #1, r5` is one word.
+///
+/// Assembler and linker warnings are errors.
+#[proc_macro]
+pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let default = format!("{MSP430_BASE:#x}");
+    let options = input.options("msp430_asm", &[("cpu", "msp430"), ("base", default.as_str())]);
+    let result = options.and_then(|options| {
+        let [cpu, base] = options;
+        let parsed = base.strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        let Some(base) = parsed.filter(|&base| base < MSP430_VECTORS && base % 2 == 0) else {
+            let message = format!(
+                "msp430_asm! takes an even base in hexadecimal, such as \"0xc000\", below \
+                 {MSP430_VECTORS:#x}, not \"{base}\""
+            );
+            return Err(Error::new(input.source.span(), message));
+        };
+        let toolchain = Toolchain {
+            name: "msp430_asm",
+            gcc: "msp430-elf-gcc",
+            also: &[],
+            flags: vec![
+                format!("-mcpu={cpu}"),
+                // For the link only. gcc ignores them when it assembles.
+                "-Wl,--fatal-warnings".into(),
+                // Without page alignment, which would pad the file.
+                "-Wl,--nmagic".into(),
+                format!("-Wl,-Ttext={base:#x}"),
+                format!("-Wl,--section-start=.vectors={MSP430_VECTORS:#x}"),
+                format!("-Wl,--section-start=.resetvec={MSP430_RESET_VECTOR:#x}"),
+                format!("-Wl,-e,{base:#x}"),
+            ],
+            prelude: "\t.section .resetvec, \"a\"\n\t.word __msp430_asm_start\n\
+                      \t.text\n__msp430_asm_start:\n",
             link: Link::Gcc,
         };
         expand(&toolchain, &input.source)

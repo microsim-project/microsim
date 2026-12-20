@@ -188,9 +188,10 @@ The tools are what the tests and chip descriptions are made with. Microsim does
 not depend on them.
 
 - `microchip/mchp`, `tools/simavr-trace`, `tools/unicorn-trace`,
-  `tools/hazard3-trace` and `tools/ucsim-trace` run other simulators for the
-  differential tests: Microchip's own, [simavr][simavr], [Unicorn][unicorn],
-  Hazard3's RTL and SDCC's ucsim_stm8.
+  `tools/hazard3-trace`, `tools/ucsim-trace` and `tools/msp430-trace` run other
+  simulators for the differential tests: Microchip's own, [simavr][simavr],
+  [Unicorn][unicorn], Hazard3's RTL, SDCC's ucsim_stm8 and GDB's MSP430
+  simulator.
 - `tools/asm` assembles the small programs of the tests with the platform's own
   toolchain.
 - `tools/svd`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read the vendors'

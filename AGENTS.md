@@ -94,10 +94,11 @@ the model. Read what it says from the extract, never from memory.
 - Test against what the datasheet says, not against what the code does.
 - Name tests as sentences that state the behaviour:
   `erased_eeprom_reads_as_all_ones`.
-- The differential tests against simavr, Unicorn, Hazard3's RTL, ucsim_stm8
-  and Microchip's simulator are `#[ignore]`d. `nix develop` sets
-  `SIMAVR_TRACE`, `UNICORN_TRACE`, `HAZARD3_TRACE` and `UCSIM_TRACE` to
-  tracers it builds, and then they run with:
+- The differential tests against simavr, Unicorn, Hazard3's RTL, ucsim_stm8,
+  GDB's MSP430 simulator and Microchip's simulator are `#[ignore]`d. `nix
+  develop` sets `SIMAVR_TRACE`, `UNICORN_TRACE`, `HAZARD3_TRACE`,
+  `UCSIM_TRACE` and `MSP430_TRACE` to tracers it builds, and then they run
+  with:
 
   ```sh
   cargo test --workspace --no-fail-fast -- --include-ignored

@@ -115,6 +115,23 @@
             ];
             text = builtins.readFile ./tools/ucsim-trace/ucsim-trace;
           };
+          # GDB's MSP430 simulator, the one msp430-elf-run runs, driven by
+          # GDB's Python. nixpkgs builds GDB without its simulator, and
+          # names the target's compiler in its safe paths, which this leaves
+          # out: msp430-elf GCC 16 does not build (it fails on libstdc++).
+          msp430-gdb = pkgs.pkgsCross.msp430.buildPackages.gdb.override {
+            enableSim = true;
+            safePaths = [
+              "$debugdir"
+              "$datadir/auto-load"
+            ];
+          };
+          msp430-trace = pkgs.runCommand "msp430-trace" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+            install -Dm644 ${./tools/msp430-trace/trace.py} $out/bin/trace.py
+            install -Dm755 ${./tools/msp430-trace/msp430-trace} $out/bin/msp430-trace
+            wrapProgram $out/bin/msp430-trace \
+              --set MSP430_GDB ${self.packages.${pkgs.stdenv.hostPlatform.system}.msp430-gdb}/bin/msp430-elf-gdb
+          '';
           # Hazard3's RTL at the revision in the RP2350, simulated with
           # Verilator.
           hazard3-trace = pkgs.stdenv.mkDerivation {
@@ -154,13 +171,15 @@
 
               # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
               # with newlib, riscv32-none-elf-gcc with newlib, cc65 for the
-              # W65C02S, SDCC for the STM8, and the Pico SDK's pioasm.
+              # W65C02S, SDCC for the STM8, the Pico SDK's pioasm, and
+              # msp430-elf-gcc. Its GCC 16 does not build, so it is GCC 14.
               pkgs.pkgsCross.avr.buildPackages.gcc
               pkgs.gcc-arm-embedded
               pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
               pkgs.cc65
               pkgs.sdcc
               pkgs.pioasm
+              pkgs.pkgsCross.msp430.buildPackages.gcc14
 
               # The differential tests' reference tracers, and what it
               # takes to rebuild them with the Makefiles in tools/.
@@ -168,6 +187,7 @@
               tools.unicorn-trace
               tools.hazard3-trace
               tools.ucsim-trace
+              tools.msp430-trace
               pkgs.gnumake
               pkgs.verilator
 
@@ -178,6 +198,7 @@
             UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
             UCSIM_TRACE = "${tools.ucsim-trace}/bin/ucsim-trace";
+            MSP430_TRACE = "${tools.msp430-trace}/bin/msp430-trace";
             # cargo fmt runs the rustfmt that RUSTFMT names.
             RUSTFMT = "${rustfmt}/bin/rustfmt";
           };

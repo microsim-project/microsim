@@ -269,6 +269,9 @@ pub const EM_ARM: u16 = 40;
 /// `e_machine` value for RISC-V.
 pub const EM_RISCV: u16 = 243;
 
+/// `e_machine` value for the MSP430.
+pub const EM_MSP430: u16 = 105;
+
 #[cfg(test)]
 mod tests {
     use super::*;
