@@ -1,4 +1,5 @@
-//! The 2-wire serial interface (TWI) of the megaAVR chips, as master.
+//! The 2-wire serial interface (TWI) of the megaAVR chips, as master and as
+//! slave.
 //!
 //! DS40002061B chapter 22 gives it for the ATmega328P and 168P, DS40002211A
 //! chapter 24 for the ATmega2560 and Atmel-7766J chapter 20 for the
@@ -11,7 +12,7 @@
 //! (table 14-7: DDOE and PVOE are TWEN, DDOV is SCL_OUT or SDA_OUT, PVOV is
 //! 0). It reads the lines at the pins.
 //!
-//! # Transfers
+//! # As master
 //!
 //! The TWI acts when the firmware clears TWINT by writing it with a one, or
 //! as TWSTA is written while it is idle, and does what tables 22-2 and 22-3
@@ -26,6 +27,26 @@
 //! as its ninth clock begins (section 22.9.2). TWDR has the byte on the bus
 //! once it is over (section 22.9.4). Writing TWDR while TWINT is clear sets
 //! TWWC, and is dropped. Writing it while TWINT is set clears TWWC.
+//!
+//! # As slave
+//!
+//! While it is not master, the TWI follows other devices' transfers, from
+//! their START to their STOP. It acknowledges an address byte if TWEA is set
+//! as its ninth clock begins and the address is its own: the seven bits of
+//! TWAR, where TWAMR does not mask them (section 22.9.6), or 0, the general
+//! call, if TWGCE is set (section 22.5.4). TWDR has the address byte, and
+//! TWINT is set with status 0x60, 0x70 or 0xA8 (tables 22-4 and 22-5).
+//!
+//! As slave receiver, the TWI acknowledges a data byte if TWEA is set as its
+//! ninth clock begins, and has it in TWDR with status 0x80 or 0x90, or 0x88
+//! or 0x98 if it did not acknowledge it. A STOP or repeated START while it
+//! is addressed is status 0xA0. As slave transmitter, it sends TWDR, and
+//! reads the master's acknowledge: status 0xB8, or 0xC0 for none, or 0xC8 if
+//! TWEA was clear as the ninth clock began, which made it the last byte.
+//! After 0x88, 0x98, 0xA0, 0xC0 and 0xC8, clearing TWINT leaves the TWI not
+//! addressed, and with TWSTA it sends a START once the bus is free.
+//!
+//! # Interrupts
 //!
 //! TWINT requests the TWI interrupt while TWIE is set, from the cycle after
 //! it rises. Entering the handler does not clear it (section 22.9.2).
@@ -46,23 +67,35 @@
 //! between them. A repeated START lets SDA and then SCL go, and pulls SDA low
 //! a half after SCL reads high, and SCL a half after that. A STOP pulls SDA
 //! low, lets SCL go, and lets SDA go a half after SCL reads high.
+//!
+//! As slave, the TWI reads SDA as SCL rises, and changes SDA a cycle after
+//! SCL falls. It holds SCL low while TWINT is set (section 22.5.5), from the
+//! fall that ends a byte's ninth clock, or for status 0xA0 from SCL's next
+//! fall: it does not pull SCL low after a STOP. As slave transmitter, it puts
+//! a byte's first bit on SDA as TWINT is cleared, and lets SCL go a cycle
+//! later.
 // TODO: measure on hardware how the period splits into SCL's low and high
 // times, when SDA changes after SCL falls, when the master reads SDA, and
 // the hold and set-up times of START, repeated START and STOP. An even split
-// at 400 kHz gives a low time of 1.25 µs, under Fast-mode's 1.3 µs.
+// at 400 kHz gives a low time of 1.25 µs, under Fast-mode's 1.3 µs. As
+// slave: when SDA changes after SCL falls, when SCL is let go after TWINT is
+// cleared, and whether status 0xA0 after a STOP pulls SCL low.
 //!
-//! Lines that float, or are at a level nobody knows, when the master reads
+//! Lines that float, or are at a level nobody knows, when the TWI reads
 //! them, are a finding: the bus needs pull-ups, inside the AVR or outside
 //! (section 22.5.1).
 //!
 //! # Not modelled
 //!
-//! These fault: slave mode, and so a START by another device while TWEN is
-//! set, losing arbitration (status 0x38), bus errors (status 0x00), what the
-//! tables do not list, such as TWSTA with TWINT cleared in master receiver
-//! mode before the last byte, writing TWSTA or TWSTO while the TWI is busy
-//! with the bus, and reading TWDR while a byte is shifted, which section
-//! 22.9.4 does not define.
+//! These fault: losing arbitration (status 0x38, and 0x68, 0x78 and 0xB0 for
+//! being addressed then), bus errors (status 0x00), what the tables do not
+//! list, such as TWSTA with TWINT cleared in master receiver mode before the
+//! last byte, or TWSTO in a slave mode, TWSTA where tables 22-4 and 22-5
+//! leave it open, writing TWSTA or TWSTO while the TWI is busy with the bus,
+//! being addressed while a START of the TWI's waits for the bus, the general
+//! call address with the read bit, and reading TWDR while a byte is shifted,
+//! which section 22.9.4 does not define, or after another device's transfer,
+//! which may or may not have passed through it.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -109,7 +142,7 @@ const CONTROL: u8 = TWEA | TWSTA | TWSTO | TWEN | TWIE;
 // TWSR's prescaler bits, section 22.9.3. Bit 2 is reserved, and reads as 0.
 const TWPS: u8 = 0b11;
 
-/// The status codes of tables 22-2, 22-3 and 22-6.
+/// The status codes of tables 22-2 to 22-6.
 pub mod status {
     pub const START: u8 = 0x08;
     pub const REPEATED_START: u8 = 0x10;
@@ -121,6 +154,17 @@ pub mod status {
     pub const MR_SLA_NACK: u8 = 0x48;
     pub const MR_DATA_ACK: u8 = 0x50;
     pub const MR_DATA_NACK: u8 = 0x58;
+    pub const SR_SLA_ACK: u8 = 0x60;
+    pub const SR_GCALL_ACK: u8 = 0x70;
+    pub const SR_DATA_ACK: u8 = 0x80;
+    pub const SR_DATA_NACK: u8 = 0x88;
+    pub const SR_GCALL_DATA_ACK: u8 = 0x90;
+    pub const SR_GCALL_DATA_NACK: u8 = 0x98;
+    pub const SR_STOP: u8 = 0xA0;
+    pub const ST_SLA_ACK: u8 = 0xA8;
+    pub const ST_DATA_ACK: u8 = 0xB8;
+    pub const ST_DATA_NACK: u8 = 0xC0;
+    pub const ST_LAST_DATA: u8 = 0xC8;
     pub const NONE: u8 = 0xF8;
 }
 
@@ -156,8 +200,40 @@ enum Action {
     Receive,
 }
 
-/// TWEN was cleared, which ends what the TWI was doing.
+/// TWEN was cleared, or the TWI faulted, which ends what it was doing.
 struct Stopped;
+
+/// A START or STOP, where a byte could begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Condition {
+    Start,
+    Stop,
+}
+
+/// What a slave sees on the bus: SCL rising, with SDA then, SCL falling, or
+/// a condition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Rise(bool),
+    Fall,
+    Condition(Condition),
+}
+
+/// A byte, or a START or STOP in its place.
+enum Frame {
+    Byte(u8),
+    Condition(Condition),
+}
+
+/// An address that the TWI answers as slave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Match {
+    /// Its own, for a master receiver or a master transmitter.
+    Own {
+        read: bool,
+    },
+    General,
+}
 
 /// The TWI's registers and state.
 #[derive(Clone, Debug)]
@@ -184,6 +260,11 @@ pub struct Regs {
     busy: bool,
     /// Whether a byte is being shifted, so that TWDR is in flux.
     shifting: bool,
+    /// Whether the TWI is addressed as slave.
+    addressed: bool,
+    /// Whether bytes of a transfer the TWI was not addressed in have passed
+    /// since TWDR last had a byte of its own.
+    foreign: bool,
     /// The cycle of the TWI's last STOP.
     stopped_at: Option<u64>,
 }
@@ -210,6 +291,8 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Twi {
         pending: None,
         busy: false,
         shifting: false,
+        addressed: false,
+        foreign: false,
         stopped_at: None,
     };
     Async::new(regs, behaviour)
@@ -217,8 +300,8 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Twi {
 
 async fn behaviour(cx: Cx<Regs>) {
     let wires = cx.regs(|regs| regs.wires);
-    let (scl, sda) =
-        cx.nets(|nets, _| (nets.input_net(wires.scl_in), nets.input_net(wires.sda_in)));
+    let nets = cx.nets(|nets, _| (nets.input_net(wires.scl_in), nets.input_net(wires.sda_in)));
+    let (scl, sda) = nets;
     loop {
         if !cx.regs(|regs| regs.enabled()) {
             cx.written().await;
@@ -236,13 +319,33 @@ async fn behaviour(cx: Cx<Regs>) {
             });
             continue;
         }
+        let (_, was_sda) = cx.access(|regs, bus| regs.lines(bus));
         first([cx.written(), cx.changed(scl), cx.changed(sda)]).await;
-        cx.access(|regs, bus| {
-            if let Err(fault) = regs.watch(bus) {
-                bus.fault(fault);
-            }
-        });
+        let (scl_high, sda_high) = cx.access(|regs, bus| regs.lines(bus));
+        // Another device's START: SDA falls while SCL is high.
+        if was_sda && scl_high && !sda_high {
+            // A fault or the clearing of TWEN ends the transfer, and the
+            // latter has let the bus go.
+            let _ = Slave::new(&cx, wires, nets).serve().await;
+            cx.regs(|regs| {
+                regs.addressed = false;
+                regs.shifting = false;
+            });
+        }
     }
+}
+
+/// What `input` reads now. A line that floats, or is at a level nobody
+/// knows, is a finding, and counts as high.
+fn read(cx: &Cx<Regs>, input: InputId) -> Level {
+    let (level, net, time) = cx.nets(|nets, clock| {
+        let time = clock.time_of_edge(cx.now());
+        (nets.reading_at(input, time), nets.input_net(input), time)
+    });
+    if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
+        cx.report(finding);
+    }
+    level
 }
 
 /// The master's side of the bus, while it acts.
@@ -300,17 +403,8 @@ impl<'a> Master<'a> {
         }
     }
 
-    /// What `input` reads now. A line that floats, or is at a level nobody
-    /// knows, is a finding, and counts as high.
     fn read(&self, input: InputId) -> Level {
-        let (level, net, time) = self.cx.nets(|nets, clock| {
-            let time = clock.time_of_edge(self.cx.now());
-            (nets.reading_at(input, time), nets.input_net(input), time)
-        });
-        if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
-            self.cx.report(finding);
-        }
-        level
+        read(self.cx, input)
     }
 
     /// One clock with SDA at `out`, or let go for `None`: SDA set a cycle
@@ -345,6 +439,7 @@ impl<'a> Master<'a> {
         let acknowledged = !self.clock(None, false).await?;
         self.cx.regs(|regs| {
             regs.twdr = seen;
+            regs.foreign = false;
             regs.shifting = false;
         });
         Ok(acknowledged)
@@ -363,6 +458,7 @@ impl<'a> Master<'a> {
         self.clock(Some(!acknowledge), false).await?;
         self.cx.regs(|regs| {
             regs.twdr = byte;
+            regs.foreign = false;
             regs.shifting = false;
         });
         Ok(acknowledge)
@@ -466,6 +562,286 @@ impl<'a> Master<'a> {
     }
 }
 
+/// The slave's side of the bus, from another device's START to its STOP.
+struct Slave<'a> {
+    cx: &'a Cx<Regs>,
+    wires: Wires,
+    /// SCL and SDA.
+    nets: (NetId, NetId),
+    /// SCL and SDA as the slave last saw them, high or not.
+    seen: (bool, bool),
+    /// The cycle SCL last fell at.
+    fell: u64,
+}
+
+impl<'a> Slave<'a> {
+    /// The slave as SDA has fallen for a START, with SCL high.
+    fn new(cx: &'a Cx<Regs>, wires: Wires, nets: (NetId, NetId)) -> Slave<'a> {
+        Slave { cx, wires, nets, seen: (true, false), fell: cx.now() }
+    }
+
+    fn check(&self) -> Result<(), Stopped> {
+        if self.cx.regs(|regs| regs.enabled()) { Ok(()) } else { Err(Stopped) }
+    }
+
+    /// Whether `input` reads high now: see [`read`].
+    fn high(&self, input: InputId) -> bool {
+        read(self.cx, input) != Level::Low
+    }
+
+    /// The next thing to happen on the bus.
+    async fn event(&mut self) -> Result<Event, Stopped> {
+        loop {
+            let (scl, sda) = (self.high(self.wires.scl_in), self.high(self.wires.sda_in));
+            let (was_scl, was_sda) = std::mem::replace(&mut self.seen, (scl, sda));
+            if scl != was_scl {
+                if scl {
+                    return Ok(Event::Rise(sda));
+                }
+                self.fell = self.cx.now();
+                return Ok(Event::Fall);
+            }
+            if scl && sda != was_sda {
+                let condition = if sda { Condition::Stop } else { Condition::Start };
+                return Ok(Event::Condition(condition));
+            }
+            let (scl, sda) = self.nets;
+            first([self.cx.changed(scl), self.cx.changed(sda), self.cx.written()]).await;
+            self.check()?;
+        }
+    }
+
+    /// A START or STOP within a byte, which is a bus error.
+    fn bus_error(&self) -> Stopped {
+        self.cx.fault(PeripheralFault::Unmodelled {
+            what: "a START or STOP within a byte, a bus error (TWI status 0x00)",
+        });
+        Stopped
+    }
+
+    async fn rise(&mut self) -> Result<bool, Stopped> {
+        match self.event().await? {
+            Event::Rise(bit) => Ok(bit),
+            _ => Err(self.bus_error()),
+        }
+    }
+
+    async fn fall(&mut self) -> Result<(), Stopped> {
+        match self.event().await? {
+            Event::Fall => Ok(()),
+            _ => Err(self.bus_error()),
+        }
+    }
+
+    /// Wait until `cycle`, unless TWEN is cleared first.
+    async fn until(&self, cycle: u64) -> Result<(), Stopped> {
+        while self.cx.now() < cycle {
+            first([self.cx.until(cycle), self.cx.written()]).await;
+            self.check()?;
+        }
+        Ok(())
+    }
+
+    /// Pull SDA low, or let it go, a cycle after SCL fell.
+    async fn put(&self, high: bool) -> Result<(), Stopped> {
+        self.until(self.fell + 1).await?;
+        self.sda(high);
+        Ok(())
+    }
+
+    fn sda(&self, high: bool) {
+        self.cx.drive(self.wires.sda, if high { Drive::HighZ } else { Drive::Low });
+    }
+
+    fn scl(&self, high: bool) {
+        self.cx.drive(self.wires.scl, if high { Drive::HighZ } else { Drive::Low });
+    }
+
+    /// Wait for TWINT to be cleared.
+    async fn hold(&self) -> Result<(), Stopped> {
+        while self.cx.regs(|regs| regs.twint) {
+            self.cx.written().await;
+            self.check()?;
+        }
+        Ok(())
+    }
+
+    /// The bits of a byte as SCL rises, with `out` on SDA. While TWINT is
+    /// set, SCL is held low from its first fall. A START or STOP before the
+    /// first bit's clock falls is in the byte's place.
+    async fn byte(&mut self, out: Option<u8>) -> Result<Frame, Stopped> {
+        let mut byte = 0;
+        let mut bits = 0;
+        let mut fell = false;
+        loop {
+            match self.event().await? {
+                Event::Rise(bit) => {
+                    if bits == 0 {
+                        self.cx.regs(|regs| regs.shifting = true);
+                    }
+                    byte = byte << 1 | u8::from(bit);
+                    bits += 1;
+                    fell = false;
+                    if bits == 8 {
+                        return Ok(Frame::Byte(byte));
+                    }
+                }
+                Event::Fall => {
+                    fell = true;
+                    if bits == 0 && self.cx.regs(|regs| regs.twint) {
+                        self.scl(false);
+                        self.hold().await?;
+                        self.scl(true);
+                    } else if let Some(out) = out {
+                        self.put(out >> (7 - bits) & 1 != 0).await?;
+                    }
+                }
+                Event::Condition(condition) if bits <= 1 && !fell => {
+                    self.cx.regs(|regs| regs.shifting = false);
+                    return Ok(Frame::Condition(condition));
+                }
+                Event::Condition(_) => return Err(self.bus_error()),
+            }
+        }
+    }
+
+    /// End a byte's ninth clock, as SCL has fallen: hold SCL low, set
+    /// TWINT with `status` and `twdr`, and let SDA go.
+    async fn end_byte(&self, twdr: u8, status: u8) -> Result<(), Stopped> {
+        self.scl(false);
+        let now = self.cx.now();
+        self.cx.regs(|regs| {
+            regs.twdr = twdr;
+            regs.foreign = false;
+            regs.shifting = false;
+            regs.raise(status, now);
+        });
+        self.put(true).await
+    }
+
+    /// Acknowledge a byte in its ninth clock, as it begins.
+    async fn acknowledge(&mut self, acknowledge: bool) -> Result<(), Stopped> {
+        self.put(!acknowledge).await?;
+        self.rise().await?;
+        self.fall().await
+    }
+
+    /// Follow a transfer that the TWI is not addressed in to its end.
+    async fn follow(&mut self) -> Result<Condition, Stopped> {
+        self.cx.regs(|regs| {
+            regs.addressed = false;
+            regs.foreign = true;
+            regs.shifting = false;
+        });
+        loop {
+            if let Event::Condition(condition) = self.event().await? {
+                return Ok(condition);
+            }
+        }
+    }
+
+    /// Serve the bus from a START to a STOP.
+    async fn serve(&mut self) -> Result<(), Stopped> {
+        loop {
+            let address = match self.byte(None).await? {
+                Frame::Byte(address) => address,
+                Frame::Condition(Condition::Start) => continue,
+                Frame::Condition(Condition::Stop) => break,
+            };
+            self.fall().await?;
+            let matched = self
+                .cx
+                .access(|regs, bus| regs.answer(address).map_err(|fault| bus.fault(fault)).ok());
+            let condition = match matched.ok_or(Stopped)? {
+                None => self.follow().await?,
+                Some(Match::Own { read: true }) => self.transmit(address).await?,
+                Some(Match::Own { read: false }) => self.receive(address, false).await?,
+                Some(Match::General) => self.receive(address, true).await?,
+            };
+            if condition == Condition::Stop {
+                break;
+            }
+        }
+        let now = self.cx.now();
+        self.cx.regs(|regs| regs.stopped_at = Some(now));
+        Ok(())
+    }
+
+    /// Slave receiver mode, from the ninth clock of the address: table
+    /// 22-4.
+    async fn receive(&mut self, address: u8, general: bool) -> Result<Condition, Stopped> {
+        use status::*;
+        self.acknowledge(true).await?;
+        let mut status = if general { SR_GCALL_ACK } else { SR_SLA_ACK };
+        self.end_byte(address, status).await?;
+        loop {
+            self.hold().await?;
+            self.scl(true);
+            if matches!(status, SR_DATA_NACK | SR_GCALL_DATA_NACK) {
+                return self.follow().await;
+            }
+            let byte = match self.byte(None).await? {
+                Frame::Byte(byte) => byte,
+                Frame::Condition(condition) => {
+                    let now = self.cx.now();
+                    self.cx.regs(|regs| {
+                        regs.addressed = false;
+                        regs.raise(SR_STOP, now);
+                    });
+                    return Ok(condition);
+                }
+            };
+            self.fall().await?;
+            let acknowledge = self.cx.regs(|regs| regs.control & TWEA != 0);
+            self.acknowledge(acknowledge).await?;
+            status = match (general, acknowledge) {
+                (false, true) => SR_DATA_ACK,
+                (false, false) => SR_DATA_NACK,
+                (true, true) => SR_GCALL_DATA_ACK,
+                (true, false) => SR_GCALL_DATA_NACK,
+            };
+            self.end_byte(byte, status).await?;
+        }
+    }
+
+    /// Slave transmitter mode, from the ninth clock of the address: table
+    /// 22-5.
+    async fn transmit(&mut self, address: u8) -> Result<Condition, Stopped> {
+        use status::*;
+        self.acknowledge(true).await?;
+        self.end_byte(address, ST_SLA_ACK).await?;
+        loop {
+            self.hold().await?;
+            let byte = self.cx.regs(|regs| {
+                regs.shifting = true;
+                regs.twdr
+            });
+            self.sda(byte & 0x80 != 0);
+            self.until(self.cx.now() + 1).await?;
+            self.scl(true);
+            let Frame::Byte(seen) = self.byte(Some(byte)).await? else {
+                return Err(self.bus_error());
+            };
+            self.fall().await?;
+            let last = self.cx.regs(|regs| regs.control & TWEA == 0);
+            self.put(true).await?;
+            let acknowledged = !self.rise().await?;
+            self.fall().await?;
+            let status = match (acknowledged, last) {
+                (false, _) => ST_DATA_NACK,
+                (true, true) => ST_LAST_DATA,
+                (true, false) => ST_DATA_ACK,
+            };
+            self.end_byte(seen, status).await?;
+            if status != ST_DATA_ACK {
+                self.hold().await?;
+                self.scl(true);
+                return self.follow().await;
+            }
+        }
+    }
+}
+
 impl Regs {
     fn enabled(&self) -> bool {
         self.control & TWEN != 0
@@ -514,24 +890,65 @@ impl Regs {
         })
     }
 
-    /// Look at the bus while the TWI waits: another device's START is slave
-    /// mode, or another master's, neither of which is modelled.
-    fn watch(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Whether SCL and SDA read high now, for watching the bus while the
+    /// TWI waits.
+    fn lines(&self, cx: &mut BusCx) -> (bool, bool) {
         let time = cx.time();
-        let scl = cx.nets.reading_at(self.wires.scl_in, time);
-        let sda_net = cx.nets.input_net(self.wires.sda_in);
-        let falling = cx
-            .nets
-            .history(sda_net)
-            .last()
-            .is_some_and(|&(changed, level)| changed == time && level == Level::Low);
-        let ours = self.twint || self.busy;
-        if !ours && scl == Level::High && falling {
+        let high = |input| cx.nets.reading_at(input, time) != Level::Low;
+        (high(self.wires.scl_in), high(self.wires.sda_in))
+    }
+
+    /// Whether the TWI answers `address` as slave, as its ninth clock
+    /// begins: section 22.5.4, and section 22.9.6 for TWAMR.
+    fn answer(&mut self, address: u8) -> Result<Option<Match>, PeripheralFault> {
+        if self.control & TWEA == 0 {
+            return Ok(None);
+        }
+        let read = address & 1 != 0;
+        let matched = if self.twar & 1 != 0 && address >> 1 == 0 {
+            if read {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the general call address with the read bit, for the TWI as slave",
+                });
+            }
+            Match::General
+        } else if (address ^ self.twar) & !self.twamr & !1 == 0 {
+            Match::Own { read }
+        } else {
+            return Ok(None);
+        };
+        if self.pending.is_some() {
             return Err(PeripheralFault::Unmodelled {
-                what: "another device's START on the bus, for the TWI as slave or another master",
+                what: "the TWI addressed as slave while a START of its own waits for the bus",
             });
         }
-        Ok(())
+        self.addressed = true;
+        Ok(Some(matched))
+    }
+
+    /// What clearing TWINT in a slave mode does, with `value` written to
+    /// TWCR: a START once the bus is free, or nothing on the bus (tables
+    /// 22-4 and 22-5).
+    fn slave_action(&self, value: u8) -> Result<Option<Action>, PeripheralFault> {
+        use status::*;
+        let start = value & TWSTA != 0;
+        if value & TWSTO != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "clearing TWINT with TWSTO in a slave mode, which tables 22-4 and 22-5 do \
+                       not list",
+            });
+        }
+        match self.status {
+            SR_DATA_NACK | SR_GCALL_DATA_NACK | SR_STOP | ST_DATA_NACK | ST_LAST_DATA => {
+                Ok(start.then_some(Action::Start))
+            }
+            // The tables have TWSTA as "X" here, and do not say what it does
+            // later.
+            _ if start => Err(PeripheralFault::Unmodelled {
+                what: "clearing TWINT with TWSTA while the TWI is addressed as slave",
+            }),
+            _ => Ok(None),
+        }
     }
 
     /// TWEN changed: take the pins, or give them back with the bus let go.
@@ -544,6 +961,7 @@ impl Regs {
             self.pending = None;
             self.busy = false;
             self.shifting = false;
+            self.addressed = false;
         }
     }
 
@@ -564,7 +982,7 @@ impl Regs {
     fn write_twcr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let was = self.control;
         let asked = value & (TWSTA | TWSTO);
-        if self.busy && asked & !was != 0 {
+        if (self.busy || self.addressed && !self.twint) && asked & !was != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "writing TWSTA or TWSTO while the TWI is busy with the bus",
             });
@@ -577,10 +995,19 @@ impl Regs {
             return Ok(());
         }
         if self.twint && value & TWINT != 0 {
-            self.pending = Some(self.action(value)?);
+            self.pending = if self.status >= status::SR_SLA_ACK {
+                self.slave_action(value)?
+            } else {
+                Some(self.action(value)?)
+            };
             self.twint = false;
             self.status = status::NONE;
-        } else if !self.twint && !self.busy && self.pending.is_none() && value & TWSTA != 0 {
+        } else if !self.twint
+            && !self.busy
+            && !self.addressed
+            && self.pending.is_none()
+            && value & TWSTA != 0
+        {
             if self.status != status::NONE || value & TWSTO != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "TWSTA with TWSTO while the TWI is idle",
@@ -597,6 +1024,7 @@ impl Regs {
         // writing the TWDR Register when TWINT is high."
         if self.twint {
             self.twdr = value;
+            self.foreign = false;
             self.twwc = false;
         } else {
             self.twwc = true;
@@ -607,6 +1035,12 @@ impl Regs {
         if self.shifting {
             return Err(PeripheralFault::Undefined {
                 what: "reading TWDR while the TWI shifts a byte",
+            });
+        }
+        if self.foreign {
+            return Err(PeripheralFault::Undefined {
+                what: "reading TWDR after another device's transfer, which may have passed \
+                       through it",
             });
         }
         Ok(self.twdr)

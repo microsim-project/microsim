@@ -137,12 +137,13 @@ The chips that are currently implemented are:
 
 - In the `microsim-avr` crate, the [ATmega328P][atmega328p] and
   [ATmega168P][atmega168p] without timer 2's asynchronous operation, their
-  ADC, analog comparator, the TWI as slave and the watchdog. The
-  [ATmega32U4][atmega32u4] without its ADC, analog comparator, the TWI as
-  slave and the watchdog. The [ATmega2560][atmega2560] without timer 2's
-  asynchronous operation, its ADC, analog comparator, the TWI as slave and
-  the watchdog. The [ATmega16U2][atmega16u2] without its watchdog, analog
-  comparator, or direct drive and reading of D+ and D-.
+  ADC, analog comparator, the TWI's arbitration and bus errors, and the
+  watchdog. The [ATmega32U4][atmega32u4] without its ADC, analog comparator,
+  the TWI's arbitration and bus errors, and the watchdog. The
+  [ATmega2560][atmega2560] without timer 2's asynchronous operation, its ADC,
+  analog comparator, the TWI's arbitration and bus errors, and the watchdog.
+  The [ATmega16U2][atmega16u2] without its watchdog, analog comparator, or
+  direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and

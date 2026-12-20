@@ -11,9 +11,12 @@ use super::Pins;
 /// Standard-mode's, as a START is held for only a quarter.
 pub const QUARTER: Time = Time::from_ps(2_500_000);
 
-/// The controller of the bus, with open-drain outputs on SCL and SDA. It
-/// makes the bit and byte timing of UM10204 rev 7 sections 3.1.3 to 3.1.6
-/// from quarters of the period of SCL.
+/// The controller of the bus, with open-drain outputs on SCL and SDA.
+///
+/// It makes the bit and byte timing of UM10204 rev 7 sections 3.1.3 to 3.1.6
+/// from quarters of the period of SCL. A target that holds SCL low
+/// stretches the clock (section 3.1.9): the quarter after SCL is let go
+/// counts from when it reads high.
 #[derive(Clone, Copy)]
 pub struct Controller {
     /// The task the controller acts in.
@@ -22,6 +25,8 @@ pub struct Controller {
     pub scl: DriverId,
     /// Its driver on SDA.
     pub sda: DriverId,
+    /// SCL, which it reads back.
+    pub scl_net: NetId,
     /// SDA, which it reads back.
     pub sda_net: NetId,
     /// A quarter of the period of SCL.
@@ -44,6 +49,7 @@ impl Controller {
             cx: sim.cx(),
             scl: sim.add_driver(pins.scl, Electrical::PLACEHOLDER),
             sda: sim.add_driver(pins.sda, Electrical::PLACEHOLDER),
+            scl_net: pins.scl,
             sda_net: pins.sda,
             quarter: QUARTER,
         }
@@ -59,6 +65,14 @@ impl Controller {
         self.cx.drive(self.scl, open_drain(high));
     }
 
+    /// Let SCL go, and wait until it reads high: a target may hold it low.
+    pub async fn release_scl(self) {
+        self.scl(true);
+        while self.cx.level(self.scl_net) == Level::Low {
+            self.cx.changed(self.scl_net).await;
+        }
+    }
+
     /// Pull SDA low, or let it go high.
     pub fn sda(self, high: bool) {
         self.cx.drive(self.sda, open_drain(high));
@@ -68,7 +82,7 @@ impl Controller {
     pub async fn start(self) {
         self.sda(true);
         self.wait().await;
-        self.scl(true);
+        self.release_scl().await;
         self.wait().await;
         self.sda(false);
         self.wait().await;
@@ -80,7 +94,7 @@ impl Controller {
     pub async fn stop(self) {
         self.sda(false);
         self.wait().await;
-        self.scl(true);
+        self.release_scl().await;
         self.wait().await;
         self.sda(true);
         self.wait().await;
@@ -91,7 +105,7 @@ impl Controller {
     pub async fn clock(self, bit: bool) -> Level {
         self.sda(bit);
         self.wait().await;
-        self.scl(true);
+        self.release_scl().await;
         self.wait().await;
         let level = self.cx.level(self.sda_net);
         self.wait().await;

@@ -1,8 +1,8 @@
-//! The TWI at its pins, as master, on an ATmega328P at 16 MHz.
+//! The TWI at its pins, on an ATmega328P at 16 MHz.
 //!
-//! SCL is PC5 and SDA PC4 (DS40002061B table 14-6). A target on the bus,
-//! from `microsim-logic`, checks Standard-mode's timing and logs what it
-//! sees. The sections cited are DS40002061B's.
+//! SCL is PC5 and SDA PC4 (DS40002061B table 14-6). For the TWI as master,
+//! a target on the bus, from `microsim-logic`, checks Standard-mode's timing
+//! and logs what it sees. The sections cited are DS40002061B's.
 
 use super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, TWWC, status};
 use crate::ComponentFault;
@@ -14,6 +14,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_logic::i2c::{self, Interrupted, Labels, Target, Timing};
 use std::sync::{Arc, Mutex};
+
+mod slave;
 
 const CYCLE_PS: u64 = 62_500;
 
@@ -659,27 +661,6 @@ fn clearing_twen_during_a_byte_lets_the_bus_go() {
 }
 
 // ---- what is not modelled ----
-
-/// Another device's START, which the TWI as a slave, or losing arbitration
-/// for a START of its own, would follow.
-#[test]
-fn another_devices_start_faults() {
-    let mut mcu = load_elf(avr_asm!(
-        "
-            ldi r16, (1 << PORTC4) | (1 << PORTC5)
-            out PORTC, r16
-            ldi r16, (1 << TWEA) | (1 << TWEN)
-            sts TWCR, r16
-        done:
-            rjmp done
-        "
-    ));
-    let sda = bus(&mcu).sda;
-    let other = bench(&mut mcu, sda);
-    mcu.schedule_drive(other, Drive::Low, cycle(200));
-    let what = "another device's START on the bus, for the TWI as slave or another master";
-    assert_eq!(mcu.run(1_000), twi_fault(PeripheralFault::Unmodelled { what }));
-}
 
 /// SDA low where the master lets it go for a 1 is losing arbitration
 /// (status 0x38).

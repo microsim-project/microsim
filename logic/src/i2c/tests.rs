@@ -5,7 +5,7 @@ use microsim_core::{ComponentId, FindingKind};
 
 use super::testing::{Controller, QUARTER};
 use super::{Condition, Interrupted, Labels, Pins, Target, Timing};
-use microsim_core::sim::net::Electrical;
+use microsim_core::sim::net::{Drive, Electrical};
 
 const LABELS: Labels = Labels {
     scl: "target SCL",
@@ -70,6 +70,33 @@ fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
     });
     let ((start, stop), seen) = finish(&mut sim, &controller, &target);
     assert_eq!(seen, [(Condition::Start, start), (Condition::Stop, stop)]);
+}
+
+/// A target that holds SCL low stretches the controller's clock: the
+/// clock's high time counts from when SCL reads high.
+///
+/// Section 3.1.9: "Clock stretching pauses a transaction by holding the SCL
+/// line LOW. The transaction cannot continue until the line is released
+/// HIGH again."
+#[test]
+fn a_target_holding_scl_low_stretches_the_controllers_clock() {
+    let mut sim = Sim::new();
+    let (controller, _target, bench) = bus(&mut sim);
+    let mut bench = sim.build(bench);
+    let holder = bench.add_driver(controller.scl_net, Electrical::PLACEHOLDER);
+    let released = Time::from_us(20);
+    bench.spawn(move |cx| async move {
+        cx.drive(holder, Drive::Low);
+        cx.until(released).await;
+        cx.drive(holder, Drive::HighZ);
+    });
+    let controller = bench.spawn(move |cx| async move {
+        controller.clock(true).await;
+        cx.now()
+    });
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    // High for two quarters from the release, then low for one.
+    assert_eq!(sim.take_result(&controller), Some(released + QUARTER * 3));
 }
 
 /// A byte comes MSB first, and the receiver acknowledges it in the ninth clock.
