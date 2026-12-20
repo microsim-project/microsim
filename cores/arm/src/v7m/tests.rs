@@ -782,9 +782,10 @@ fn ictr_counts_the_interrupt_lines() {
     assert_eq!(read(ICTR), 0);
 }
 
-/// CCR resets with STKALIGN set, and keeps USERSETMPEND, UNALIGN_TRP and
-/// DIV_0_TRP. It takes no other value while the features its other bits
-/// control are not modelled. ACTLR reads as zero and takes no disable bit.
+/// CCR resets with STKALIGN set, and keeps USERSETMPEND, UNALIGN_TRP,
+/// DIV_0_TRP and STKALIGN. It takes no other value while the features its
+/// other bits control are not modelled. ACTLR reads as zero and takes no
+/// disable bit.
 ///
 /// 100166 0001-04 table 4-1: CCR resets to 0x0000_0200. DDI 0403E.e B3.2.8.
 #[test]
@@ -797,7 +798,9 @@ fn ccr_and_actlr_keep_their_reset_values() {
         m.cpu.r[1] = CCR;
     });
     assert_eq!(m.cpu.r[2], 0x21A);
-    let what = "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP and DIV_0_TRP";
+    assert!(!write(CCR, 0).unwrap().cpu.scs.stkalign);
+    let what = "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP, DIV_0_TRP and \
+                STKALIGN";
     let unmodelled = ComponentFault::Unmodelled { what };
     assert_eq!(write(CCR, 0x201).err(), Some(unmodelled));
     assert_eq!(read(ACTLR), 0);
@@ -957,6 +960,93 @@ fn exception_entry_return_and_tail_chaining_take_their_cycles() {
     assert_eq!(m.cpu.ipsr, PENDSV);
     assert_eq!(m.step().unwrap(), 10, "return");
     assert_eq!((m.cpu.ipsr, m.cpu.sp()), (0, STACK_TOP));
+}
+
+/// With CCR.STKALIGN set, as at reset, exception entry aligns the frame to
+/// 8 bytes, adding a word of padding where SP is not, and sets bit 9 of the
+/// stacked xPSR to say so. With it clear, the frame is 4-byte aligned. The
+/// return takes back the padding the bit records.
+///
+/// DDI 0403E.e B1.5.7, PushStack() and PopStack(). 100166 0001-04 table 4-1:
+/// "The processor implements bit[9] of CCR, STKALIGN, as RW".
+#[test]
+fn stkalign_aligns_the_exception_frame_to_8_bytes() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20002ffc, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            str r1, [r0]
+            svc #0
+            b .
+            .thumb_func
+        svc:
+            bx lr
+        "
+    );
+    for (ccr, frame, padded) in [(0x200, STACK_TOP - 0x28, true), (0, STACK_TOP - 0x24, false)] {
+        let mut m = Machine::cortex_m4();
+        m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        m.reset().unwrap();
+        m.cpu.r[0] = CCR;
+        m.cpu.r[1] = ccr;
+        m.step().unwrap();
+        m.step().unwrap();
+        assert_eq!(m.cpu.sp(), frame, "{ccr:#x}");
+        let xpsr = m.mem.peek(frame + 28, Size::Word).unwrap();
+        assert_eq!(xpsr >> 9 & 1 != 0, padded, "{ccr:#x}");
+        m.step().unwrap();
+        assert_eq!(m.cpu.sp(), STACK_TOP - 4, "{ccr:#x}");
+    }
+}
+
+/// Exception entry stacks xPSR whole: the flags and Q of APSR, the T bit,
+/// and all 9 bits of IPSR, here 100 for IRQ 84, whose handler an SVC
+/// preempts.
+///
+/// DDI 0403E.e B1.5.6, PushStack(), and B1.4.2.
+#[test]
+fn exception_entry_stacks_q_and_the_whole_ipsr() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 100
+            .word irq
+            .thumb_func
+        main:
+            msr apsr_nzcvq, r2
+            strb r4, [r3]
+            str r1, [r0]
+            b .
+            .thumb_func
+        irq:
+            svc #0
+            .thumb_func
+        svc:
+            b .
+        "
+    );
+    let mut m = machine_with_85_irqs(elf);
+    m.cpu.r[0] = 0xE000_E108;
+    m.cpu.r[1] = 1 << 20;
+    m.cpu.r[2] = 1 << 27;
+    // IRQ 84 at a lower priority than SVCall, which it must let preempt.
+    m.cpu.r[3] = 0xE000_E454;
+    m.cpu.r[4] = 0x10;
+    m.cpu.set_irq_lines(&[0, 1 << 20]);
+    for _ in 0..5 {
+        m.step().unwrap();
+    }
+    assert_eq!((m.cpu.ipsr, m.cpu.lr), (SVCALL, 0xFFFF_FFF1));
+    let xpsr = m.mem.peek(m.cpu.sp() + 28, Size::Word).unwrap();
+    assert_eq!(xpsr, 1 << 27 | 1 << 24 | 100);
 }
 
 /// MSR to APSR sets the flags and Q, the sticky saturation flag, which MRS

@@ -24,7 +24,13 @@
 // TODO: neighbouring loads and stores pipeline (section 3.3.3), saving a
 // cycle each. The model does not pipeline them.
 //
-// TODO: late arrival, as on the ARMv6-M core.
+// TODO: late arrival, as on the ARMv6-M core. DDI 0403E.e B1.5.11 leaves
+// "what conditions, if any, cause late arrival preemption" IMPLEMENTATION
+// DEFINED, and 100166 0001-04 section 3.9.2 does not say up to which cycle
+// of the entry the Cortex-M4 takes one. Interrupts from the chip reach the
+// core between instructions only, so only SysTick could arrive late. So
+// could an interrupt during a divide, which the Cortex-M4 abandons, or an
+// LDM or STM, which it interrupts (section 3.9.2).
 
 use std::convert::Infallible;
 
@@ -915,17 +921,16 @@ impl Cpu {
 
     // ---- exceptions ----
 
-    /// Where exception entry stacks the registers, and the words it
-    /// stacks. `return_address` is where the interrupted code carries on.
-    /// DDI 0403E.e B1.5.6, "Exception entry behavior".
-    /// `use_psp` names the stack.
+    /// Where exception entry stacks the registers, on the process stack if
+    /// `use_psp`, and the words it stacks. `return_address` is where the
+    /// interrupted code carries on. DDI 0403E.e B1.5.6, PushStack().
     fn exception_frame(&self, return_address: u32, use_psp: bool) -> (u32, [u32; 8]) {
-        // CCR.STKALIGN is set at reset and stays set, so the frame is 8-byte
-        // aligned; bit 9 of the stacked xPSR says whether a padding word was
-        // added (B1.5.7).
+        // With CCR.STKALIGN set, the frame is 8-byte aligned, and bit 9 of
+        // the stacked xPSR says whether a padding word was added (B1.5.7).
         let sp = if use_psp { self.psp } else { self.msp };
-        let padded = sp & 4 != 0;
-        let frame = sp.wrapping_sub(0x20) & !7;
+        let align = self.scs.stkalign;
+        let padded = align && sp & 4 != 0;
+        let frame = sp.wrapping_sub(0x20) & if align { !7 } else { !3 };
         let xpsr = self.xpsr() | u32::from(padded) << 9;
         let words =
             [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
@@ -1069,7 +1074,10 @@ impl Cpu {
         self.thumb = xpsr >> 24 & 1 != 0;
         self.itstate = itstate;
         self.ipsr = ipsr;
-        let top = frame.wrapping_add(0x20 + (xpsr >> 9 & 1) * 4);
+        // PopStack(): the padding word is taken back only with CCR.STKALIGN
+        // set, by setting bit 2.
+        let padded = self.scs.stkalign && xpsr >> 9 & 1 != 0;
+        let top = frame.wrapping_add(0x20) | u32::from(padded) << 2;
         if use_psp {
             self.psp = top;
         } else {

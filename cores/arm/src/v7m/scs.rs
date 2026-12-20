@@ -83,7 +83,7 @@ mod reg {
 /// CCR at reset: STKALIGN set, everything else clear (100166 0001-04 table
 /// 4-1). Of the other values it can take, only the bits in [`CCR_MODELLED`]
 /// are modelled.
-const CCR_RESET: u32 = 0x200;
+const CCR_RESET: u32 = STKALIGN;
 
 /// CCR.USERSETMPEND: let unprivileged code write STIR (DDI 0403E.e B3.2.8).
 const USERSETMPEND: u32 = 1 << 1;
@@ -91,9 +91,13 @@ const USERSETMPEND: u32 = 1 << 1;
 const UNALIGN_TRP: u32 = 1 << 3;
 /// CCR.DIV_0_TRP: trap SDIV and UDIV by zero (B3.2.8).
 const DIV_0_TRP: u32 = 1 << 4;
-/// The CCR bits that may differ from their reset value. NONBASETHRDENA,
-/// BFHFNMIGN and STKALIGN may not.
-const CCR_MODELLED: u32 = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP;
+/// CCR.STKALIGN: align the stack frame to 8 bytes rather than 4 (B3.2.8).
+/// "The processor implements bit[9] of CCR, STKALIGN, as RW" (100166
+/// 0001-04 table 4-1).
+const STKALIGN: u32 = 1 << 9;
+/// The CCR bits that may differ from their reset value. NONBASETHRDENA and
+/// BFHFNMIGN may not.
+const CCR_MODELLED: u32 = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP | STKALIGN;
 
 /// SHCSR's enable bits: MEMFAULTENA, BUSFAULTENA and USGFAULTENA (DDI
 /// 0403E.e B3.2.13).
@@ -335,6 +339,8 @@ pub struct Scs {
     pub unalign_trp: bool,
     /// CCR.DIV_0_TRP.
     pub div_0_trp: bool,
+    /// CCR.STKALIGN.
+    pub stkalign: bool,
     /// CCR.USERSETMPEND.
     user_set_mpend: bool,
     /// SHCSR's enable bits, in their place.
@@ -372,6 +378,7 @@ impl Scs {
             sev_on_pend: false,
             unalign_trp: false,
             div_0_trp: false,
+            stkalign: true,
             user_set_mpend: false,
             fault_enables: 0,
             cfsr: 0,
@@ -693,12 +700,7 @@ impl Scs {
                     | u32::from(self.sleep_deep) << 2
                     | u32::from(self.sev_on_pend) << 4
             }
-            reg::CCR => {
-                CCR_RESET
-                    | if self.user_set_mpend { USERSETMPEND } else { 0 }
-                    | if self.unalign_trp { UNALIGN_TRP } else { 0 }
-                    | if self.div_0_trp { DIV_0_TRP } else { 0 }
-            }
+            reg::CCR => self.ccr(),
             reg::SHPR1..=reg::SHPR3 => {
                 let first = (offset - reg::SHPR1) + 4;
                 (0..4)
@@ -804,16 +806,17 @@ impl Scs {
                 self.sleep_deep = value & 4 != 0;
                 self.sev_on_pend = value & 16 != 0;
             }
-            reg::CCR if value & !CCR_MODELLED != CCR_RESET => {
+            reg::CCR if value & !CCR_MODELLED != CCR_RESET & !CCR_MODELLED => {
                 return Err(ComponentFault::Unmodelled {
-                    what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP \
-                           and DIV_0_TRP",
+                    what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP, \
+                           DIV_0_TRP and STKALIGN",
                 });
             }
             reg::CCR => {
                 self.user_set_mpend = value & USERSETMPEND != 0;
                 self.unalign_trp = value & UNALIGN_TRP != 0;
                 self.div_0_trp = value & DIV_0_TRP != 0;
+                self.stkalign = value & STKALIGN != 0;
             }
             reg::SHCSR => self.write_shcsr(value)?,
             // Write one to clear (B3.2.15 and B3.2.16).
@@ -847,6 +850,19 @@ impl Scs {
             _ => return Err(UNMODELLED),
         }
         Ok(requests)
+    }
+
+    /// What CCR reads as.
+    fn ccr(&self) -> u32 {
+        [
+            (self.user_set_mpend, USERSETMPEND),
+            (self.unalign_trp, UNALIGN_TRP),
+            (self.div_0_trp, DIV_0_TRP),
+            (self.stkalign, STKALIGN),
+        ]
+        .into_iter()
+        .filter(|&(set, _)| set)
+        .fold(0, |ccr, (_, bit)| ccr | bit)
     }
 
     /// Write SHCSR: the enables, and the pending and active states of the
