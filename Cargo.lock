@@ -387,6 +387,7 @@ dependencies = [
  "microsim-asm",
  "microsim-core",
  "microsim-desc",
+ "microsim-devices",
  "microsim-loader",
 ]
 

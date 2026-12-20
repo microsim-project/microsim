@@ -6,11 +6,12 @@
 //! meaning: the WDT+'s interrupt enable WDTIE, or USCI_A0's receive flag
 //! UCA0RXIFG. The registers are what the peripherals share, see [`Shared`],
 //! so that an owner sets and reads its own bits there. While an owner has
-//! no model, a read of a register with one of its flags faults, as the
-//! flag's value would be wrong, and so does a write that changes one of its
-//! bits. An enable holds what was written, so reading one is never wrong.
-//! The faults name the bit. PORIFG and RSTIFG are the reset logic's, which
-//! the SFRs set themselves.
+//! no model, a write that changes one of its bits faults, naming the bit.
+//! Reads do not: an owner without a model never runs, as touching its
+//! registers faults, so its flags keep the values a reset gives them. USCI_B0
+//! stays in the reset that UCSWRST holds it in after a PUC, SLAU144K
+//! sections 16.3.1 and 17.3.1. PORIFG and RSTIFG are the reset logic's,
+//! which the SFRs set themselves.
 //!
 //! A flag whose enable is set requests its owner's interrupt, which the
 //! description numbers. WDTIFG does only in the WDT+'s interval timer
@@ -442,9 +443,6 @@ impl Sfr {
 impl MemoryMapped for Sfr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = Sfr::register(addr, size)?;
-        if matches!(register, IFG1 | IFG2) {
-            Sfr::unmodelled(register, self.unmodelled[register])?;
-        }
         Ok(u32::from(cx.shared::<Shared>().sfr[register] & self.present[register]))
     }
 

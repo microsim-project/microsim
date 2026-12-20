@@ -29,9 +29,10 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+ and
-//! Timer_A have models, see [`crate::port`], [`crate::bcs`],
-//! [`crate::wdt`] and [`crate::timer_a`].
+//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, Timer_A
+//! and USCI_A0 in UART mode have models, see [`crate::port`],
+//! [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`] and
+//! [`crate::usci_a`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -75,7 +76,8 @@ use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, timer_a, wdt,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, timer_a, usci_a,
+    wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -85,7 +87,7 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// The owners of SFR bits that have models.
-const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt];
+const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt, Owner::UsciA0];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
@@ -422,7 +424,17 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
     }
+    for peripheral in device.peripherals.iter().filter(|&p| usci_a0(p)) {
+        let (name, output) = (&peripheral.name, format!("{}.TXD", peripheral.name));
+        functions.outputs.insert(output.clone(), sim.add_net(output));
+        functions.inputs.insert(format!("{name}.RXD"));
+    }
     functions
+}
+
+/// Whether `peripheral` is USCI_A0, whose UART mode has a model.
+fn usci_a0(peripheral: &PeripheralDescription) -> bool {
+    peripheral.kind == "usci_a" && peripheral.n.as_deref() == Some("0")
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
@@ -710,6 +722,12 @@ impl Core for Processor {
                 }
                 "timer_a3" => {
                     let new = new_timer(device, peripheral, &pins, &functions, sim);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
+                "usci_a" if usci_a0(peripheral) => {
+                    let txd = functions.outputs[&format!("{name}.TXD")];
+                    let driver = sim.add_driver(txd, INTERNAL);
+                    let new = usci_a::new(device, peripheral, &pins, txd, driver);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),

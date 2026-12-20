@@ -27,10 +27,13 @@
 //! PxSEL and PxSEL2 give a pin to a peripheral's function (section 8.2.5),
 //! which the description numbers by the two bits: 1 for PxSEL alone and 3
 //! for both. Of an input and an output at one number, PxDIR selects one.
-//! SLAS735J tables 16 to 23. A peripheral's output, such as Timer0_A3's
-//! `TA0.OUT1`, is a net of its own, which the port drives the pin from. A
-//! pin given to a peripheral's input is left to it: the port names the
-//! inputs it gives in what the peripherals share, see
+//! USCI's functions take their direction "from USCI" instead: PxDIR does
+//! not matter, and the pin has all of them at its number, which USCI
+//! chooses among. SLAS735J tables 16 to 23. A peripheral's output, such as
+//! Timer0_A3's `TA0.OUT1`, is a net of its own, which the port drives the
+//! pin from, and leaves the pin floating while the peripheral does not
+//! drive the net. A pin given to a peripheral's input is left to it: the
+//! port names the inputs it gives in what the peripherals share, see
 //! [`Shared::inputs`], and the peripheral reads the pin. Selecting a
 //! function that no model has faults, as does a setting that the tables
 //! give no function. A pin with a function selected sets no PxIFG.
@@ -102,6 +105,9 @@ struct Function {
     direction: Direction,
     /// Whether a model has it.
     modelled: bool,
+    /// Whether its peripheral sets its direction, as USCI does, rather than
+    /// PxDIR.
+    by_peripheral: bool,
     /// The net of an output that a model has.
     net: Option<NetId>,
 }
@@ -110,6 +116,9 @@ impl Function {
     /// Whether PxDIR selects it: an input with 0 and an output with 1, and
     /// one whose peripheral sets its direction with either.
     fn selected_by(&self, output: bool) -> bool {
+        if self.by_peripheral {
+            return true;
+        }
         match self.direction {
             Direction::In => !output,
             Direction::Out => output,
@@ -259,7 +268,10 @@ pub fn new(
                         Direction::Out => net.is_some(),
                         Direction::InOut => false,
                     };
-                    selected[bit].push(Function { af, name, direction, modelled, net });
+                    let kind = device.peripherals.iter().find(|p| p.name == *peripheral);
+                    let by_peripheral = kind.is_some_and(|p| p.kind.starts_with("usci"));
+                    let function = Function { af, name, direction, modelled, by_peripheral, net };
+                    selected[bit].push(function);
                 }
             }
         }
@@ -323,21 +335,20 @@ impl Regs {
         }
     }
 
-    /// The function that PxSEL2, PxSEL and PxDIR select for pin `pin`, if
-    /// any, but XIN and XOUT.
-    fn selected(&self, pin: usize) -> Option<&Function> {
+    /// The functions that PxSEL2, PxSEL and PxDIR select for pin `pin`, but
+    /// XIN and XOUT: one, or those of USCI at that number, or none.
+    fn selected(&self, pin: usize) -> impl Iterator<Item = &Function> {
         let bit = 1 << pin;
-        if self.function() & bit == 0 || self.crystal() && self.xin & bit != 0 {
-            return None;
-        }
+        let none = self.function() & bit == 0 || self.crystal() && self.xin & bit != 0;
         let af = (self.sel2 & bit != 0) as u8 * 2 + (self.sel & bit != 0) as u8;
         let output = self.dir & bit != 0;
-        self.functions[pin].iter().find(|f| f.af == af && f.selected_by(output))
+        let functions = self.functions[pin].iter();
+        functions.filter(move |f| !none && f.af == af && f.selected_by(output))
     }
 
     /// The net of the peripheral's output that pin `pin` carries, if any.
     fn output(&self, pin: usize) -> Option<NetId> {
-        self.selected(pin).and_then(|function| function.net)
+        self.selected(pin).find_map(|function| function.net)
     }
 
     /// Tell the peripherals, in what they share, whether the crystal has its
@@ -346,7 +357,7 @@ impl Regs {
         if self.xin != 0 && cx.shared::<Shared>().xin != self.crystal() {
             cx.shared_mut::<Shared>().xin = self.crystal();
         }
-        let selected = (0..8).filter_map(|pin| self.selected(pin));
+        let selected = (0..8).flat_map(|pin| self.selected(pin));
         let given: BTreeSet<&String> =
             selected.filter(|f| f.direction == Direction::In).map(|f| &f.name).collect();
         let all = self.functions.iter().flatten().filter(|f| f.direction == Direction::In);
@@ -378,8 +389,8 @@ impl Regs {
             return match output {
                 Some(Level::High) => Drive::High,
                 Some(Level::Low) => Drive::Low,
+                Some(Level::Floating) | None => Drive::HighZ,
                 Some(_) => Drive::Unknown,
-                None => Drive::HighZ,
             };
         }
         let out = self.out & bit != 0;
@@ -493,20 +504,18 @@ impl Regs {
                     what: "the pin oscillator, which PxSEL2 selects without PxSEL",
                 });
             }
-            match self.selected(pin) {
-                None => {
-                    return Err(PeripheralFault::Undefined {
-                        what: "a setting of PxSEL, PxSEL2 and PxDIR for a pin that SLAS735J \
-                               tables 16 to 23 give no function",
-                    });
-                }
-                Some(function) if !function.modelled => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a function that PxSEL and PxSEL2 select for a pin, of a \
-                               peripheral that the port does not connect to it",
-                    });
-                }
-                Some(_) => {}
+            let mut selected = self.selected(pin).peekable();
+            if selected.peek().is_none() {
+                return Err(PeripheralFault::Undefined {
+                    what: "a setting of PxSEL, PxSEL2 and PxDIR for a pin that SLAS735J tables \
+                           16 to 23 give no function",
+                });
+            }
+            if !selected.any(|function| function.modelled) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a function that PxSEL and PxSEL2 select for a pin, of a peripheral \
+                           that the port does not connect to it",
+                });
             }
         }
         if self.ren & self.function() != 0 {

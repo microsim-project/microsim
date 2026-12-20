@@ -19,6 +19,7 @@ pub mod reset;
 pub mod sfr;
 pub mod timer_a;
 mod unmodelled;
+pub mod usci_a;
 pub mod wdt;
 pub mod x2xx;
 
