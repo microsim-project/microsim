@@ -1640,6 +1640,23 @@ mod tests {
         assert!(overcurrent_of(nets.take_overcurrent(), net, Time::from_ns(30), 0.040));
     }
 
+    /// A driver of less than 1 Ω is reported as any other: a switch of
+    /// 0.1 Ω, rated for 2 A, into a load of 1.9 Ω from 5 V has 0.25 V
+    /// across it, and carries 2.5 A.
+    #[test]
+    fn a_driver_of_less_than_an_ohm_that_carries_more_than_its_maximum_current_is_reported() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        let switch = nets.add_driver_on(net, BENCH, board, rated(0.1, 2.0));
+        nets.push_pull(switch, "Y");
+        drive_through(&mut nets, net, board, ohms(1.9), Drive::PullDown);
+        nets.drive(switch, Drive::High, Time::from_ns(10));
+        nets.settle();
+        assert!(overcurrent_of(nets.take_overcurrent(), net, Time::from_ns(10), 2.5));
+    }
+
     /// An overcurrent that ends at an instant when a source changes too,
     /// so that every net's currents are worked out again, ends, and is
     /// reported again when it starts again.
