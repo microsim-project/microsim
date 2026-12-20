@@ -67,9 +67,39 @@ fn a_run_ends_at_the_time_limit() {
         "../microchip/avr/tests/firmware/blink.elf",
         "--for",
         "20ms",
+        "--seed",
+        "3",
     ]);
     assert!(output.status.success());
-    assert_eq!(stderr(&output), "stopped at the time limit, after 20.0 ms (320000 cycles)\n");
+    let expected = "stopped at the time limit, after 20.0 ms (320000 cycles, seed 3)\n";
+    assert_eq!(stderr(&output), expected);
+}
+
+/// The STM32C031's tRSTTEMPO lies anywhere from 270 µs to 500 µs, so when
+/// the firmware first runs follows from the seed. A run without one gets a
+/// new seed, and shows it.
+#[test]
+fn a_run_is_the_same_for_the_same_seed_and_shows_its_seed() {
+    let vcd = std::env::temp_dir().join(format!("microsim-cli-seed-{}.vcd", std::process::id()));
+    let run = |seed: Option<&str>| {
+        let mut args = vec!["run", "--chip", "STM32C031C6T", "--trace", "PA5"];
+        args.extend(["--vcd", vcd.to_str().unwrap()]);
+        args.extend(["../st/stm32/tests/firmware/blink.elf", "--for", "1ms"]);
+        args.extend(seed.map(|seed| ["--seed", seed]).into_iter().flatten());
+        let output = microsim(&args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let waveform = std::fs::read_to_string(&vcd).unwrap();
+        std::fs::remove_file(&vcd).unwrap();
+        (waveform, stderr(&output))
+    };
+    let first = run(Some("11"));
+    assert!(first.1.ends_with(", seed 11)\n"), "{}", first.1);
+    assert_eq!(run(Some("11")), first);
+    assert_ne!(run(Some("12")).0, first.0, "another seed, another start");
+    let (_, chosen) = run(None);
+    let seed = chosen.rsplit_once("seed ").unwrap().1.trim_end().trim_end_matches(')');
+    assert!(seed.parse::<u64>().is_ok(), "{chosen}");
+    assert_eq!(run(Some(seed)).1, chosen, "the seed shown repeats the run");
 }
 
 #[test]

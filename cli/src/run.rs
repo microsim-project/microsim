@@ -1,5 +1,7 @@
 //! `microsim run`: firmware on a part standing alone.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +47,13 @@ pub struct Args {
     /// not given.
     #[arg(long, value_name = "PINS", value_delimiter = ',', requires = "vcd")]
     trace: Vec<String>,
+
+    /// The seed that every random choice of the run follows from, such as
+    /// where a parameter of the part lies between its datasheet's limits.
+    /// A new one each run if not given. The run's end shows it, so that the
+    /// run can be repeated.
+    #[arg(long, value_name = "SEED")]
+    seed: Option<u64>,
 }
 
 /// The frequency of the AVRs' clock source: the 16 MHz crystal of an
@@ -63,7 +72,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         builder = arduino(builder, listing).map_err(text)?;
     }
     builder = firmware(builder, &args.firmware)?;
-    let mut sim = Sim::new();
+    let mut sim = Sim::with_seed(args.seed.unwrap_or_else(new_seed));
     let rails = sim.add_rails("VCC", "GND");
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     simulate(sim, rails, &part, listing, args)
@@ -216,7 +225,8 @@ fn simulate(
         );
     }
 
-    let when = format!("after {:.1} ({} cycles)", now(&sim), sim.cpu(cpu).cycles());
+    let (cycles, seed) = (sim.cpu(cpu).cycles(), sim.seed());
+    let when = format!("after {:.1} ({cycles} cycles, seed {seed})", now(&sim));
     match stopped {
         Ok(Stop::Halted) => eprintln!("halted {when}: nothing more can happen"),
         Ok(Stop::Deadline) => eprintln!("stopped at the time limit, {when}"),
@@ -224,6 +234,12 @@ fn simulate(
         Err(fault) => return Err(format!("{fault}, {when}")),
     }
     Ok(())
+}
+
+/// A seed that differs from run to run. std hashes with a key it chooses at
+/// random for each map, so the hash of nothing under a new key will do.
+fn new_seed() -> u64 {
+    RandomState::new().build_hasher().finish()
 }
 
 /// The net of the pin called `name`.
