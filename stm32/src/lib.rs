@@ -848,6 +848,9 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)])
         }
         (Family::C0 | Family::G0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
+        (Family::G0, "lpuart") => {
+            (usart::add_lpuart, usart::LPUART_REGISTERS, &[("TX", Out), ("RX", In)])
+        }
         (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
         (Family::G0, "rcc") => (rcc::add, rcc::G0_REGISTERS, &[]),

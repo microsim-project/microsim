@@ -167,6 +167,15 @@ const DIFFERENCES: &[&str] = &[
     "LPTIM1: interrupts [17], SVD []",
     "LPTIM2: interrupts [18], SVD []",
     "LPUART1: interrupts [29], SVD []",
+    // RM0444 rev 6 sections 34.7.7 and 34.7.8: ISR resets to 0x0080_00C0 with
+    // the FIFO on and to 0x0000_00C0 with it off, so TXFE is undefined.
+    "LPUART1.ISR: reset 0x000000C0/0xFF7FFFFF, SVD 0x000000C0/0xFFFFFFFF",
+    // RM0444 rev 6 section 34.7.13 has no LPUART registers past PRESC.
+    "LPUART1: SVD has HWCFGR2 at 0x3EC",
+    "LPUART1: SVD has HWCFGR1 at 0x3F0",
+    "LPUART1: SVD has VERR at 0x3F4",
+    "LPUART1: SVD has IPIDR at 0x3F8",
+    "LPUART1: SVD has SIDR at 0x3FC",
     // RM0444 rev 6 table 61: the PVD reaches vector 1 through EXTI.
     "PWR: interrupts [], SVD [1]",
     // RM0444 rev 6 section 5.4.19: APBSMENR1's bits of peripherals the chip
@@ -275,6 +284,8 @@ fn what_is_unchecked_is_known() {
         [
             // PM0223 is not at hand to give VTOR and the multiplier.
             "core",
+            // RM0444 rev 6 sections 34.7.7 and 34.7.8 give two reset values.
+            "register LPUART1.ISR",
             // RM0444 rev 6 sections 33.8.9 and 33.8.10 give two reset values.
             "register USART1.ISR",
             // RM0444 rev 6 table 184 gives full USARTs a prescaler, but

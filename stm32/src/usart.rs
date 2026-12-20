@@ -1,6 +1,8 @@
-//! USART, as on the STM32C0 and other families with the same block:
-//! RM0490 rev 6 section 26. Asynchronous mode, 8 data bits, no parity, one or
-//! two stop bits, oversampling by 16, with the FIFOs disabled.
+//! USART and LPUART, as on the STM32C0 and STM32G0.
+//!
+//! The USART is RM0490 rev 6 section 26 and RM0444 rev 6 chapter 33, the LPUART
+//! RM0444 rev 6 chapter 34. Asynchronous mode, 8 data bits, no parity, one or
+//! two stop bits, with the FIFOs disabled.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter and
@@ -10,7 +12,9 @@
 //!
 //! RM0490 rev 6 table 124 gives each instance the full or the basic feature
 //! set. What the model covers is the same in both, except that only the full
-//! set has the prescaler (USART_PRESC) and REACK.
+//! set has the prescaler (USART_PRESC) and REACK. RM0444 rev 6 table 195 gives
+//! the LPUART the low-power feature set, which has both. Its registers are the
+//! USART's without GTPR and RTOR, and faults name them as the USART's.
 //!
 //! # Timing model
 //!
@@ -57,6 +61,30 @@
 //!
 //! The registers take words (section 26.8), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
+//!
+//! # The LPUART
+//!
+//! A bit lasts LPUARTDIV × prescaler / 256 kernel cycles (RM0444 rev 6 section
+//! 34.4.7: baud = 256 × clock / LPUARTDIV), which is seldom a whole number.
+//! The transmitter ends each bit at the last kernel edge before its exact end,
+//! and carries the fraction left over into the next bit, through a run of
+//! frames sent back to back (ES0418 rev 6 erratum 2.13.1: "The LPUART
+//! transmitter bit length sequence is not reset between consecutive bytes").
+//! A frame sent after the line was idle starts afresh.
+//!
+//! The receiver takes one sample per bit, "as close as possible to the middle
+//! of the bit-period" (section 34.4.6): bit n's is ⌊(2n + 1) × LPUARTDIV ×
+//! prescaler / 512⌋ kernel cycles after the first edge that sees the start
+//! bit low. A start bit that reads high there sets NE, and the receiver goes
+//! back to waiting. There is no noise detection on the data. With one stop
+//! bit, RXNE and FE are set at its sample. With two, only the second is
+//! sampled, and RXNE and FE are set there.
+//!
+//! LPUART_BRR takes 20 bits, and values below 0x300 are forbidden (section
+//! 34.7.5): enabling the transmitter or receiver with one is a fault. So is
+//! enabling the transmitter with LPUART_BRR between 0x300 and 0x400 and not a
+//! multiple of 0x100, as ES0418 rev 6 erratum 2.13.1 says the bits then come
+//! out with a jitter it does not describe.
 // TODO: measure on hardware: the phase of the transmitter's bit clock
 // against a TDR write or TE being set; when TEACK and REACK follow TE and
 // RE (the model: at once); whether RXNE rises at sample 10 or at the end
@@ -64,7 +92,12 @@
 // edge, and which HCLK edges the PCLK edges are when the APB prescaler
 // divides; whether FE raises the interrupt with EIE outside DMA mode (the
 // register description says it does, table 133 says "in multibuffer
-// communication").
+// communication"). For the LPUART: which kernel edges end its bits and where
+// its samples fall, whether the fraction carries over idle time, and its
+// stop-bit sampling, where RM0444 rev 6 section 34.4.6 says both "sampling for
+// 1 stop bit is done on the 8th, 9th and 10th samples" and "only a single
+// sample is taken of each of the incoming bits". The model takes the single
+// sample.
 //!
 //! Not modelled, and a fault when selected: the FIFOs, parity, 7- and
 //! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
@@ -161,6 +194,25 @@ const RXFRQ: u32 = 1 << 3;
 // USART_ICR: the clear bits that exist on some instance. Those of
 // features the model lacks have nothing to clear.
 const ICR_BITS: u32 = 0x0012_3BFF;
+/// LPUART_ICR's (RM0444 rev 6 section 34.7.9).
+const LPUART_ICR_BITS: u32 = 0x0012_025F;
+
+/// LPUART_CR1's reserved bits, which are OVER8, RTOIE and EOBIE in USART_CR1
+/// (RM0444 rev 6 sections 34.7.1 and 34.7.2).
+const LPUART_CR1_RESERVED: u32 = 1 << 15 | 1 << 26 | 1 << 27;
+
+/// The smallest LPUART_BRR allowed (RM0444 rev 6 section 34.7.5).
+const LPUART_BRR_MIN: u32 = 0x300;
+
+/// The feature set of an instance (RM0490 rev 6 table 124, RM0444 rev 6 table
+/// 195).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Variant {
+    Full,
+    Basic,
+    /// The LPUART.
+    LowPower,
+}
 
 /// Index into `Regs::raised_at`.
 #[derive(Clone, Copy)]
@@ -188,22 +240,47 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
 ];
 
+/// The registers of an LPUART: a USART's without GTPR and RTOR (RM0444 rev 6
+/// section 34.7.13).
+pub const LPUART_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+    ModelledRegister { name: "RQR", offset: reg::RQR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0x0000_00C0) },
+    ModelledRegister { name: "ICR", offset: reg::ICR, reset: Some(0) },
+    ModelledRegister { name: "RDR", offset: reg::RDR, reset: Some(0) },
+    ModelledRegister { name: "TDR", offset: reg::TDR, reset: Some(0) },
+    ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
+];
+
 pub type Usart = Async<Regs>;
 
 /// Add a USART, with its TX and RX signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let name = &description.name;
-    let full = match description.variant.as_deref() {
-        Some("full") => true,
-        Some("basic") => false,
+    let variant = match description.variant.as_deref() {
+        Some("full") => Variant::Full,
+        Some("basic") => Variant::Basic,
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
+    add_variant(description, variant, cx);
+}
+
+/// Add an LPUART, with its TX and RX signals.
+pub fn add_lpuart(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_variant(description, Variant::LowPower, cx);
+}
+
+fn add_variant(description: &PeripheralDescription, variant: Variant, cx: &mut Context) {
+    let name = &description.name;
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description, full, cx.gate(name), irq, tx, rx, requests);
+    let regs = Regs::new(description, variant, cx.gate(name), irq, tx, rx, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -218,26 +295,29 @@ async fn transmit(cx: &Cx<Regs>) {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
         }
+        // The fraction of a kernel cycle that the bits sent so far overran
+        // the kernel edges by, carried through a run of frames.
+        let mut phase = 0;
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
-            let (bit, stop_bits) = cx.regs(|regs| (regs.bit_cycles(), regs.stop_bits()));
-            cx.clocks((9 + stop_bits) * bit).await;
+            let timing = cx.regs(|regs| regs.bit_timing());
+            cx.clocks(timing.advance(&mut phase, 9 + timing.stop_bits)).await;
         }
         let mut sent = false;
         loop {
             let now = cx.now();
-            let Some((byte, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now)) else {
+            let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
                 break;
             };
             drive_requests(cx);
             sent = true;
             cx.drive(tx, Drive::Low);
-            cx.clocks(bit).await;
+            cx.clocks(timing.advance(&mut phase, 1)).await;
             for index in 0..8 {
                 cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                cx.clocks(bit).await;
+                cx.clocks(timing.advance(&mut phase, 1)).await;
             }
             cx.drive(tx, Drive::High);
-            cx.clocks(stop_bits * bit).await;
+            cx.clocks(timing.advance(&mut phase, timing.stop_bits)).await;
         }
         let now = cx.now();
         cx.regs(|regs| regs.transmitter_idle(sent, now));
@@ -255,49 +335,32 @@ async fn receive(cx: &Cx<Regs>) {
             }
             cx.changed(rx).await;
         };
-        let (epoch, div, pclk) =
-            cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.apb_divider));
-        let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
-        // A floating line reads as low, but on hardware it would be noise.
-        // A line nobody knows the level of reads as low too.
-        let level_at = |cycle: u64| {
-            let (time, level) = cx.nets(|nets, clock| {
-                let time = clock.time_of_edge(cycle);
-                (time, level_before(nets, rx, time))
-            });
-            if let Some(finding) = Finding::unclear_input(level, rx, time, "a USART receiver") {
-                cx.report(finding);
-            }
-            level == Level::High
-        };
+        let (epoch, timing, low_power) =
+            cx.regs(|regs| (regs.rx_epoch, regs.bit_timing(), regs.variant == Variant::LowPower));
+        let samples = Samples { first, timing, low_power };
         let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
 
-        cx.until(sample(0, 10)).await;
+        cx.until(samples.at(0, 10)).await;
         if !still_on() {
             continue;
         }
-        let lows = |samples: [u64; 3]| samples.iter().filter(|&&k| !level_at(sample(0, k))).count();
-        let (early, late) = (lows([3, 5, 7]), lows([8, 9, 10]));
-        if early < 2 || late < 2 {
-            cx.regs(|regs| regs.search_from = sample(0, 10));
-            continue;
-        }
-        let mut noise = early < 3 || late < 3;
+        let Some(mut noise) = check_start(cx, rx, &samples) else { continue };
         cx.regs(|regs| regs.busy = true);
 
-        // Data bits 1 to 8, then the stop bit.
+        let votes = samples.votes();
+        let stop_bit = samples.stop_bit();
         let mut byte = 0u8;
         let mut stop = true;
         let mut aborted = false;
-        for bit in 1..=9 {
-            cx.until(sample(bit, 10)).await;
+        for bit in (1..=8).chain([stop_bit]) {
+            cx.until(samples.at(bit, 10)).await;
             if !still_on() {
                 aborted = true;
                 break;
             }
-            let highs = [8, 9, 10].iter().filter(|&&k| level_at(sample(bit, k))).count();
-            noise |= highs == 1 || highs == 2;
-            let high = highs >= 2;
+            let highs = votes.iter().filter(|&&k| level_at(cx, rx, samples.at(bit, k))).count();
+            noise |= highs != 0 && highs != votes.len();
+            let high = 2 * highs > votes.len();
             if bit <= 8 {
                 byte |= u8::from(high) << (bit - 1);
             } else {
@@ -307,10 +370,10 @@ async fn receive(cx: &Cx<Regs>) {
         if aborted {
             continue;
         }
-        let decided = sample(9, 10);
-        if cx.regs(|regs| regs.stop_bits()) == 2 {
+        let decided = samples.at(stop_bit, 10);
+        if !low_power && timing.stop_bits == 2 {
             // The end of the first stop bit.
-            cx.until(first + 10 * div * pclk).await;
+            cx.until(first + 10 * timing.bit / 256 * timing.kernel).await;
             if !still_on() {
                 continue;
             }
@@ -322,6 +385,78 @@ async fn receive(cx: &Cx<Regs>) {
         });
         drive_requests(cx);
     }
+}
+
+/// Where a frame's samples are.
+struct Samples {
+    /// Sample 1 of the start bit: the first edge that saw it low.
+    first: u64,
+    timing: BitTiming,
+    low_power: bool,
+}
+
+impl Samples {
+    /// The HCLK cycle of sample k of a bit, 1 to 16 with oversampling by 16.
+    /// An LPUART's one sample is in the middle of the bit, whatever k.
+    fn at(&self, bit: u64, k: u64) -> u64 {
+        let kernel = if self.low_power {
+            (2 * bit + 1) * self.timing.bit / 512
+        } else {
+            (16 * bit + k - 1) * self.timing.bit / 256 / 16
+        };
+        self.first + kernel * self.timing.kernel
+    }
+
+    /// The samples that vote on a bit's value.
+    fn votes(&self) -> &'static [u64] {
+        if self.low_power { &[10] } else { &[8, 9, 10] }
+    }
+
+    /// The stop bit that is sampled. An LPUART with two stop bits samples
+    /// only the second (RM0444 rev 6 section 34.4.6).
+    fn stop_bit(&self) -> u64 {
+        if self.low_power && self.timing.stop_bits == 2 { 10 } else { 9 }
+    }
+}
+
+/// Check the start bit. Returns whether its samples disagreed, or None if
+/// it is no start bit, and the receiver goes back to waiting.
+fn check_start(cx: &Cx<Regs>, rx: NetId, samples: &Samples) -> Option<bool> {
+    let decided = samples.at(0, 10);
+    if samples.low_power {
+        // RM0444 rev 6 section 34.4.6: "If the start sample is at '1', then
+        // the noise error flag (NE) is set, then the start bit is discarded".
+        if level_at(cx, rx, decided) {
+            cx.regs(|regs| {
+                regs.ne = true;
+                regs.search_from = decided;
+            });
+            return None;
+        }
+        return Some(false);
+    }
+    let lows = |ks: [u64; 3]| ks.iter().filter(|&&k| !level_at(cx, rx, samples.at(0, k))).count();
+    let (early, late) = (lows([3, 5, 7]), lows([8, 9, 10]));
+    if early < 2 || late < 2 {
+        cx.regs(|regs| regs.search_from = decided);
+        return None;
+    }
+    Some(early < 3 || late < 3)
+}
+
+/// Whether RX was high just before `cycle`.
+///
+/// A floating line reads as low, but on hardware it would be noise. A line
+/// nobody knows the level of reads as low too.
+fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
+    let (time, level) = cx.nets(|nets, clock| {
+        let time = clock.time_of_edge(cycle);
+        (time, level_before(nets, rx, time))
+    });
+    if let Some(finding) = Finding::unclear_input(level, rx, time, "a USART receiver") {
+        cx.report(finding);
+    }
+    level == Level::High
 }
 
 /// Drive the DMA requests that changed.
@@ -340,13 +475,33 @@ fn level_before(nets: &Nets, net: NetId, time: Time) -> Level {
     history[index.saturating_sub(1)].1
 }
 
+/// How long a frame's bits are.
+#[derive(Clone, Copy)]
+struct BitTiming {
+    /// The length of a bit in 1/256 kernel cycles.
+    bit: u64,
+    /// HCLK cycles per kernel cycle.
+    kernel: u64,
+    stop_bits: u64,
+}
+
+impl BitTiming {
+    /// The HCLK cycles that `bits` more bits take, ending at the last
+    /// kernel edge before their exact end. `phase` is the fraction of a
+    /// kernel cycle, in 1/256, that the bits before overran their edge by.
+    fn advance(self, phase: &mut u64, bits: u64) -> u64 {
+        let total = *phase + bits * self.bit;
+        *phase = total % 256;
+        total / 256 * self.kernel
+    }
+}
+
 /// The registers and flags.
 #[derive(Clone)]
 pub struct Regs {
     base: u32,
     names: Names,
-    /// The full feature set, rather than the basic one.
-    full: bool,
+    variant: Variant,
     gate: Gate,
     /// HCLK cycles per PCLK cycle, read from the clock tree when UE is set.
     /// The clock tree keeps it while UE is.
@@ -388,7 +543,7 @@ pub struct Regs {
 impl Regs {
     fn new(
         description: &PeripheralDescription,
-        full: bool,
+        variant: Variant,
         gate: Gate,
         irq: u32,
         tx: DriverId,
@@ -398,7 +553,7 @@ impl Regs {
         Regs {
             base: description.base,
             names: Names::new(description),
-            full,
+            variant,
             gate,
             apb_divider: 1,
             irq,
@@ -457,26 +612,29 @@ impl Regs {
         }
     }
 
-    /// Kernel cycles per bit.
-    fn kernel_cycles(&self) -> u64 {
-        u64::from(self.brr) * self.prescaler()
+    /// The length of a bit in 1/256 kernel cycles: USARTDIV × prescaler
+    /// kernel cycles for a USART with oversampling by 16 (RM0490 rev 6
+    /// section 26.5.7), LPUARTDIV × prescaler / 256 for an LPUART (RM0444
+    /// rev 6 section 34.4.7).
+    fn bit_256ths(&self) -> u64 {
+        let div = u64::from(self.brr) * self.prescaler();
+        if self.variant == Variant::LowPower { div } else { 256 * div }
     }
 
-    /// HCLK cycles per bit.
-    fn bit_cycles(&self) -> u64 {
-        self.kernel_cycles() * self.apb_divider
+    fn bit_timing(&self) -> BitTiming {
+        BitTiming { bit: self.bit_256ths(), kernel: self.apb_divider, stop_bits: self.stop_bits() }
     }
 
     // ---- what the transmitter and receiver do ----
 
     /// Move the byte in TDR to the shift register, which sets TXE. Returns
     /// it with the frame's timing.
-    fn load_shifter(&mut self, cycle: u64) -> Option<(u8, u64, u64)> {
+    fn load_shifter(&mut self, cycle: u64) -> Option<(u8, BitTiming)> {
         let byte = self.tdr.take()?;
         self.txe = true;
         self.raise(Flag::Txe, cycle);
         self.tx_busy = true;
-        Some((byte, self.bit_cycles(), self.stop_bits()))
+        Some((byte, self.bit_timing()))
     }
 
     /// The transmitter has nothing more to send.
@@ -541,7 +699,7 @@ impl Regs {
             | bit(self.txe, TXE)
             | bit(self.busy, BUSY)
             | bit(self.transmitter_on(), TEACK)
-            | bit(self.full && self.receiver_on(), REACK)
+            | bit(self.variant != Variant::Basic && self.receiver_on(), REACK)
     }
 
     /// The flags after UE is cleared: "all the USART_ISR status flags are
@@ -553,6 +711,9 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.variant == Variant::LowPower && value & LPUART_CR1_RESERVED != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
+        }
         if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
@@ -560,11 +721,9 @@ impl Regs {
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let old = std::mem::replace(&mut self.cr1, value);
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
-        if (sending || receiving) && self.brr < 16 {
+        if let Err(fault) = self.check_brr(sending && !was_sending, sending || receiving) {
             self.cr1 = old;
-            return Err(PeripheralFault::Unmodelled {
-                what: "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)",
-            });
+            return Err(fault);
         }
         if was_sending && !sending {
             if self.tx_busy || self.tdr.is_some() {
@@ -605,6 +764,43 @@ impl Regs {
             self.apb_divider = shared.clocks.apb_divider();
         }
         Ok(())
+    }
+
+    /// Whether BRR allows the transmitter or receiver to be on, and the
+    /// transmitter to start.
+    fn check_brr(&self, starting: bool, on: bool) -> Result<(), PeripheralFault> {
+        if self.variant != Variant::LowPower {
+            if on && self.brr < 16 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)",
+                });
+            }
+            return Ok(());
+        }
+        if on && self.brr < LPUART_BRR_MIN {
+            // RM0444 rev 6 section 34.7.5: "It is forbidden to write values
+            // lower than 0x300 in the LPUART_BRR register."
+            return Err(PeripheralFault::Unmodelled {
+                what: "an LPUART with LPUART_BRR below 0x300 (RM0444 rev 6 section 34.7.5)",
+            });
+        }
+        if starting && (0x300..0x400).contains(&self.brr) && self.brr & 0xFF != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an LPUART transmitter with LPUART_BRR between 0x300 and 0x400 and not a \
+                       multiple of 0x100 (ES0418 rev 6 erratum 2.13.1)",
+            });
+        }
+        Ok(())
+    }
+
+    /// LPUART_ICR's bits, or those that USART_ICR has on some instance.
+    fn icr_bits(&self) -> u32 {
+        if self.variant == Variant::LowPower { LPUART_ICR_BITS } else { ICR_BITS }
+    }
+
+    /// Whether the instance has GTPR and RTOR, which the LPUART lacks.
+    fn has_gtpr(&self) -> bool {
+        self.variant != Variant::LowPower
     }
 
     /// Registers and fields that can only be written while UE is clear.
@@ -654,7 +850,8 @@ impl Regs {
             reg::CR2 => self.cr2,
             reg::CR3 => self.cr3,
             reg::BRR => self.brr,
-            reg::GTPR | reg::RTOR | reg::RQR | reg::ICR => 0,
+            reg::GTPR | reg::RTOR if self.has_gtpr() => 0,
+            reg::RQR | reg::ICR => 0,
             reg::ISR => self.isr(),
             reg::RDR => {
                 self.rxne = false;
@@ -699,11 +896,12 @@ impl Regs {
                 self.cr3 = value;
             }
             reg::BRR => {
-                let value = value & 0xFFFF;
+                let value =
+                    value & if self.variant == Variant::LowPower { 0xF_FFFF } else { 0xFFFF };
                 self.while_disabled(self.brr, value, "changing USART_BRR while UE is set")?;
                 self.brr = value;
             }
-            reg::GTPR | reg::RTOR => {
+            reg::GTPR | reg::RTOR if self.has_gtpr() => {
                 if value != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "USART guard time, IrDA prescaler or receiver timeout",
@@ -723,7 +921,7 @@ impl Regs {
             // Read-only.
             reg::ISR | reg::RDR => {}
             reg::ICR => {
-                if value & !ICR_BITS != 0 {
+                if value & !self.icr_bits() != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a reserved bit of USART_ICR",
                     });
@@ -751,7 +949,7 @@ impl Regs {
                 self.tc = false;
             }
             reg::PRESC => {
-                if !self.full && value != 0 {
+                if self.variant == Variant::Basic && value != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "the prescaler of a USART with the basic feature set",
                     });
@@ -790,7 +988,7 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
-        let reserved = if word.addr - self.base == reg::ICR { !ICR_BITS } else { 0 };
+        let reserved = if word.addr - self.base == reg::ICR { !self.icr_bits() } else { 0 };
         let written = self.write_register(word.addr, word.written_but(value, reserved), cx);
         self.drive_requests(cx);
         written
@@ -805,5 +1003,7 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod lpuart_tests;
 #[cfg(test)]
 mod tests;

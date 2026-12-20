@@ -98,6 +98,11 @@ fn what_the_g0_model_does_not_do_is_refused() {
     // USART2 on SYSCLK.
     let refusal = refused("a USART2 kernel clock other than PCLK (RCC_CCIPR USART2SEL)");
     assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 2), refusal);
+    // LPUART1 on SYSCLK, HSI16 or the LSE.
+    let refusal = refused("an LPUART1 kernel clock other than PCLK (RCC_CCIPR LPUART1SEL)");
+    for selection in 1..=3 {
+        assert_eq!(b.write(CCIPR, Size::Word, selection << 10), refusal);
+    }
     let refusal = refused("a TIM1 clock other than TIMPCLK (RCC_CCIPR TIM1SEL)");
     assert_eq!(b.write(CCIPR, Size::Word, 1 << 22), refusal);
     let refusal = refused("a reserved kernel clock selection in RCC_CCIPR");
