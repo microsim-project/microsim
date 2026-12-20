@@ -109,6 +109,12 @@ PB7 = { af = { 0 = "USART1.RX" } }
 [package.TSSOP20]
 pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }
 checked = true
+
+[parameter]
+tRSTTEMPO = { type = "time", typical = "270 us", maximum = "500 us", conditions = "VDD rising", checked = true }
+fHSI48 = { type = "frequency", minimum = "47.92 MHz", typical = "48 MHz", maximum = "48.08 MHz", checked = true }
+VPOR = { type = "voltage", minimum = "1.96 V", typical = "2 V", maximum = "2.04 V" }
+"V(BOR)" = { type = "voltage", minimum = "-300 mV", checked = true }
 "#;
 
 const AVR_FAMILY: &str = r#"
@@ -612,6 +618,7 @@ fn what_is_not_checked_is_listed() {
             "register USART1.ISR",
             "register USART2.ISR",
             "pad PB7",
+            "parameter VPOR",
         ]
     );
     assert_eq!(avr().unchecked(), ["core", "memory flash", "memory sram", "fuse HIGH"]);
@@ -1204,4 +1211,83 @@ fn input_thresholds_come_in_the_order_of_their_supplies_and_lie_between_the_rail
     assert_eq!(message, "thresholds from 1.8 V do not lie between the rails, low below high");
     let message = avr_error("low = { of_vcc = 0.2 }", "low = { volts = -0.1 }");
     assert_eq!(message, "thresholds from 1.8 V do not lie between the rails, low below high");
+}
+
+#[test]
+fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
+    let chip = arm();
+    let symbols: Vec<_> = chip.parameters.iter().map(|parameter| &parameter.symbol[..]).collect();
+    assert_eq!(symbols, ["V(BOR)", "VPOR", "fHSI48", "tRSTTEMPO"]);
+    let tempo = chip.parameter("tRSTTEMPO").unwrap();
+    let limits = Limits {
+        minimum: None,
+        typical: Some(Time::from_us(270)),
+        maximum: Some(Time::from_us(500)),
+    };
+    assert_eq!(tempo.time(), Some(limits));
+    assert_eq!(tempo.values.quantity(), "time");
+    assert_eq!((tempo.frequency(), tempo.voltage()), (None, None));
+    assert_eq!(tempo.conditions.as_deref(), Some("VDD rising"));
+    let hsi = chip.parameter("fHSI48").unwrap().frequency().unwrap();
+    assert_eq!(hsi.minimum, Some(Frequency::from_khz(47_920)));
+    assert_eq!(hsi.typical, Some(Frequency::from_mhz(48)));
+    assert_eq!(hsi.maximum, Some(Frequency::from_khz(48_080)));
+    let por = chip.parameter("VPOR").unwrap();
+    assert_eq!(por.voltage().unwrap().maximum, Some(Voltage::from_mv(2_040)));
+    assert_eq!((por.conditions.as_deref(), por.checked), (None, false));
+    let bor = chip.parameter("V(BOR)").unwrap().voltage().unwrap();
+    assert_eq!(bor, Limits { minimum: Some(Voltage::from_mv(-300)), typical: None, maximum: None });
+    assert_eq!(chip.parameter("tSTARTUP"), None);
+    assert!(avr().parameters.is_empty());
+}
+
+#[test]
+fn a_parameter_needs_a_value() {
+    let message = arm_error("minimum = \"-300 mV\", checked", "checked");
+    assert_eq!(message, "parameter V(BOR) has no value: minimum, typical or maximum");
+}
+
+#[test]
+fn a_parameter_needs_a_type_of_time_frequency_or_voltage() {
+    let message = arm_error("\"V(BOR)\" = { type = \"voltage\", ", "\"V(BOR)\" = { ");
+    assert!(message.contains("missing field `type`"), "{message}");
+    let message = arm_error("type = \"time\"", "type = \"current\"");
+    assert!(message.contains("unknown variant `current`"), "{message}");
+    assert!(message.contains("`time`, `frequency`, `voltage`"), "{message}");
+}
+
+#[test]
+fn a_parameters_values_are_in_the_units_of_its_type() {
+    let message = arm_error("maximum = \"500 us\"", "maximum = \"500 Hz\"");
+    assert!(message.contains("\"Hz\" is not a unit of time"), "{message}");
+    let message = arm_error("typical = \"2 V\"", "typical = \"2 ms\"");
+    assert!(message.contains("\"ms\" is not a unit of voltage: use uV, mV, V"), "{message}");
+    let message = arm_error("maximum = \"500 us\"", "maximum = \"500\"");
+    assert!(message.contains("\"500\""), "{message}");
+    let message = arm_error("typical = \"48 MHz\"", "typical = \"48.0000001 MHz\"");
+    assert!(message.contains("\"48.0000001 MHz\" is finer than can be told apart"), "{message}");
+    let message = arm_error("maximum = \"500 us\"", "maximum = 500");
+    assert!(message.contains("expected a string"), "{message}");
+}
+
+#[test]
+fn a_parameters_values_are_in_order() {
+    let message = arm_error("maximum = \"500 us\"", "maximum = \"0.2 ms\"");
+    assert_eq!(message, "parameter tRSTTEMPO's typical, 270 µs, is above its maximum, 200 µs");
+    let message = arm_error("typical = \"2 V\", maximum = \"2.04 V\"", "maximum = \"1.9 V\"");
+    assert_eq!(message, "parameter VPOR's minimum, 1.96 V, is above its maximum, 1.9 V");
+}
+
+#[test]
+fn an_unknown_key_of_a_parameter_is_refused() {
+    let message = arm_error("conditions = \"VDD rising\"", "condition = \"VDD rising\"");
+    assert!(message.contains("unknown field `condition`"), "{message}");
+}
+
+#[test]
+fn a_parameters_symbol_is_in_ascii_without_spaces() {
+    let message = arm_error("\"V(BOR)\"", "\"V BOR\"");
+    assert_eq!(message, "parameter \"V BOR\" is not a symbol in ASCII, without spaces");
+    let message = arm_error("\"V(BOR)\"", "\"tRSTTEMPOµ\"");
+    assert_eq!(message, "parameter \"tRSTTEMPOµ\" is not a symbol in ASCII, without spaces");
 }

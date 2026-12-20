@@ -3,8 +3,13 @@
 //! [`Chip`]: crate::Chip
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
-use serde::Deserialize;
+use microsim_core::sim::Time;
+use microsim_core::units::{Frequency, Voltage};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +101,42 @@ pub struct Chip {
     pub thresholds: Vec<Thresholds>,
     #[serde(default)]
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
+    #[serde(default)]
+    pub parameter: BTreeMap<String, Parameter>,
+}
+
+/// A parameter, whose `type` says in which quantity its values are.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Parameter {
+    Time(Limits<Time>),
+    Frequency(Limits<Frequency>),
+    Voltage(Limits<Voltage>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "T: FromStr, T::Err: fmt::Display"))]
+pub struct Limits<T> {
+    #[serde(default, deserialize_with = "quantity")]
+    pub minimum: Option<T>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub typical: Option<T>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub maximum: Option<T>,
+    pub conditions: Option<String>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+/// A quantity from a string of a number and a unit, such as `"270 us"`.
+fn quantity<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let text = String::deserialize(deserializer)?;
+    text.parse().map(Some).map_err(D::Error::custom)
 }
 
 #[derive(Deserialize)]

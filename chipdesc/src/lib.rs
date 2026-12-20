@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use microsim_core::sim::Time;
+use microsim_core::units::{Frequency, Voltage};
+
 mod file;
 
 /// A chip, resolved from its family, kind and chip files.
@@ -30,6 +33,75 @@ pub struct Chip {
     /// The input thresholds of the chip's own signals, such as RESET, by
     /// signal and supply, where they differ from those of the ports.
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
+    /// The parameters of its datasheet, in the order of their symbols.
+    pub parameters: Vec<Parameter>,
+}
+
+/// A parameter of the chip's datasheet, such as tRSTTEMPO: a time, a
+/// frequency or a voltage that differs from one chip to the next, between
+/// the limits the datasheet gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    /// The datasheet's symbol in ASCII, such as `"tRSTTEMPO"`.
+    pub symbol: String,
+    pub values: Values,
+    /// The conditions the values hold under, as the datasheet gives them.
+    pub conditions: Option<String>,
+    pub checked: bool,
+}
+
+/// A parameter's values, in the unit of its quantity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Values {
+    Time(Limits<Time>),
+    Frequency(Limits<Frequency>),
+    Voltage(Limits<Voltage>),
+}
+
+/// The values a datasheet gives for a parameter: at least one of them, and
+/// none above the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits<T> {
+    pub minimum: Option<T>,
+    pub typical: Option<T>,
+    pub maximum: Option<T>,
+}
+
+impl Parameter {
+    /// Its values, if it is a time.
+    pub fn time(&self) -> Option<Limits<Time>> {
+        match self.values {
+            Values::Time(limits) => Some(limits),
+            _ => None,
+        }
+    }
+
+    /// Its values, if it is a frequency.
+    pub fn frequency(&self) -> Option<Limits<Frequency>> {
+        match self.values {
+            Values::Frequency(limits) => Some(limits),
+            _ => None,
+        }
+    }
+
+    /// Its values, if it is a voltage.
+    pub fn voltage(&self) -> Option<Limits<Voltage>> {
+        match self.values {
+            Values::Voltage(limits) => Some(limits),
+            _ => None,
+        }
+    }
+}
+
+impl Values {
+    /// Its quantity: `"time"`, `"frequency"` or `"voltage"`.
+    pub fn quantity(&self) -> &'static str {
+        match self {
+            Values::Time(_) => "time",
+            Values::Frequency(_) => "frequency",
+            Values::Voltage(_) => "voltage",
+        }
+    }
 }
 
 /// An input's thresholds, VIL and VIH, from a supply voltage up to the next
@@ -420,6 +492,11 @@ impl Chip {
         self.pads.iter().find(|pad| pad.name == name)
     }
 
+    /// The parameter with the datasheet's `symbol`, such as `"tRSTTEMPO"`.
+    pub fn parameter(&self, symbol: &str) -> Option<&Parameter> {
+        self.parameters.iter().find(|parameter| parameter.symbol == symbol)
+    }
+
     /// What is not checked: one line for each entry, such as `"peripheral
     /// CRC"` or `"register USART2.ISR"`. A register is listed only where its
     /// peripheral is checked.
@@ -472,6 +549,9 @@ impl Chip {
             for thresholds in thresholds.iter().filter(|thresholds| !thresholds.checked) {
                 unchecked.push(format!("thresholds of {signal} from {} V", thresholds.vcc));
             }
+        }
+        for parameter in self.parameters.iter().filter(|parameter| !parameter.checked) {
+            unchecked.push(format!("parameter {}", parameter.symbol));
         }
         unchecked
     }
@@ -818,6 +898,7 @@ impl Loader<'_> {
             signal_thresholds.insert(signal.clone(), given);
         }
         let thresholds = thresholds("thresholds", &chip.thresholds)?;
+        let parameters = parameters(&chip.parameter)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -831,6 +912,7 @@ impl Loader<'_> {
             locks,
             thresholds,
             signal_thresholds,
+            parameters,
         };
         check_overlaps(&chip)?;
         check_gates(&chip)?;
@@ -1395,6 +1477,63 @@ fn thresholds(what: &str, file: &[file::Thresholds]) -> Result<Vec<Thresholds>, 
         thresholds.push(Thresholds { vcc, low, high, checked: given.checked });
     }
     Ok(thresholds)
+}
+
+/// The datasheet's parameters. Each needs a symbol in ASCII and at least one
+/// value, and none of its values above the next.
+fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>, Error> {
+    let mut parameters = Vec::new();
+    for (symbol, parameter) in file {
+        if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_graphic()) {
+            return invalid(
+                CHIP,
+                format!("parameter {symbol:?} is not a symbol in ASCII, without spaces"),
+            );
+        }
+        let (values, conditions, checked) = match parameter {
+            file::Parameter::Time(given) => {
+                (Values::Time(limits(symbol, given)?), &given.conditions, given.checked)
+            }
+            file::Parameter::Frequency(given) => {
+                (Values::Frequency(limits(symbol, given)?), &given.conditions, given.checked)
+            }
+            file::Parameter::Voltage(given) => {
+                (Values::Voltage(limits(symbol, given)?), &given.conditions, given.checked)
+            }
+        };
+        let conditions = conditions.clone();
+        parameters.push(Parameter { symbol: symbol.clone(), values, conditions, checked });
+    }
+    Ok(parameters)
+}
+
+/// The values of the parameter `symbol`: at least one, and none above the
+/// next.
+fn limits<T: Copy + PartialOrd + fmt::Display>(
+    symbol: &str,
+    given: &file::Limits<T>,
+) -> Result<Limits<T>, Error> {
+    let limits = Limits { minimum: given.minimum, typical: given.typical, maximum: given.maximum };
+    let named =
+        [("minimum", limits.minimum), ("typical", limits.typical), ("maximum", limits.maximum)];
+    let present: Vec<(&str, T)> =
+        named.iter().filter_map(|&(which, value)| Some((which, value?))).collect();
+    if present.is_empty() {
+        return invalid(
+            CHIP,
+            format!("parameter {symbol} has no value: minimum, typical or maximum"),
+        );
+    }
+    for pair in present.windows(2) {
+        let ((lower, below), (upper, above)) = (pair[0], pair[1]);
+        if below > above {
+            return invalid(
+                CHIP,
+                format!("parameter {symbol}'s {lower}, {below}, is above its {upper}, {above}"),
+            );
+        }
+    }
+    Ok(limits)
 }
 
 fn check_gates(chip: &Chip) -> Result<(), Error> {

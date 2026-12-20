@@ -318,6 +318,7 @@ dependencies = [
 name = "microsim-chipdesc"
 version = "0.1.0"
 dependencies = [
+ "microsim-core",
  "serde",
  "toml",
 ]

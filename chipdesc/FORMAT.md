@@ -10,8 +10,8 @@ A chip is described by three kinds of file:
   the family that has the kind shares the file. The file's name, without
   `.toml`, is the kind's name.
 - A **chip file** describes one chip: its core, its memories, its parts, which
-  peripheral of which kind sits where, its pads and packages, and its fuses
-  and lock bits.
+  peripheral of which kind sits where, its pads and packages, its fuses and
+  lock bits, and the parameters of its datasheet.
 
 [`load`] reads the three and resolves them into a [`Chip`], a plain
 description with nothing of a simulation in it. It checks that they fit
@@ -291,5 +291,29 @@ checked = true
 vcc = 2.7
 low = { of_vcc = 0.1 }
 high = { of_vcc = 0.9 }
+checked = true
+
+# The parameters of the datasheet's electrical characteristics: times,
+# frequencies and voltages that differ from one chip to the next. Each is
+# under the datasheet's symbol, in ASCII and without subscripts: tRSTTEMPO. A
+# symbol with other characters than letters, digits, - and _ is quoted, as
+# "tSU(HSE)" is. type is its quantity: "time", "frequency" or "voltage".
+# minimum, typical and maximum are the datasheet's columns. Each is a number
+# and a unit of the type: ps, ns, us, ms or s for a time, Hz, kHz, MHz or GHz
+# for a frequency, uV, mV or V for a voltage. A parameter has at least one of
+# the three, and none above the next. Optional: conditions gives the
+# conditions they hold under, as the datasheet does.
+[parameter.tRSTTEMPO]
+type = "time"
+typical = "270 us"
+maximum = "500 us"
+checked = true
+
+[parameter.fHSI48]
+type = "frequency"
+minimum = "47.92 MHz"
+typical = "48 MHz"
+maximum = "48.08 MHz"
+conditions = "VDD = 3.0 V, TA = 30 °C"
 checked = true
 ```
