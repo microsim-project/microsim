@@ -344,15 +344,13 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 7] = [
+    let cases: [(&[u8], &str); 5] = [
         (thumb_asm!(cpu = "cortex-m4", "ldr.w r0, [r1, #4]"), "a 32-bit load or store"),
         (thumb_asm!(cpu = "cortex-m4", "ldmia.w r0, {r1, r8}"), "a 32-bit load or store multiple"),
         (
             thumb_asm!(cpu = "cortex-m4", "ldrd r0, r1, [r2]"),
             "a 32-bit load or store dual or exclusive, or a table branch",
         ),
-        (thumb_asm!(cpu = "cortex-m4", "mul r0, r1, r2"), "a 32-bit multiply"),
-        (thumb_asm!(cpu = "cortex-m4", "sdiv r0, r1, r2"), "a 32-bit long multiply or divide"),
         (
             thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
             "a coprocessor or floating-point instruction",
@@ -1214,4 +1212,94 @@ fn register_forms_check_their_registers() {
         let fault = fault(&code(inst), |_| {});
         assert!(matches!(fault, ComponentFault::Unpredictable { .. }), "{fault:?}");
     }
+}
+
+/// MUL, MLA and MLS take one cycle.
+///
+/// DDI 0403E.e A5.3.16 table A5-28. 100166 0001-04 table 3-1.
+#[test]
+fn multiply_and_accumulate() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        mul r3, r0, r1
+        mla r4, r0, r1, r2
+        mls r5, r0, r1, r2
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[..3].copy_from_slice(&[0x10001, 0x10001, 5]));
+    assert_eq!(m.cpu.r[3..6], [0x20001, 0x20006, 5u32.wrapping_sub(0x20001)]);
+    assert_eq!(cycles(&code, |_| {}), [1, 1, 1]);
+}
+
+/// The long multiplies give 64 bits, signed or unsigned, and accumulate into
+/// 64, in one cycle.
+///
+/// DDI 0403E.e A5.3.17 table A5-29. 100166 0001-04 table 3-1.
+#[test]
+fn long_multiplies() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        smull r2, r3, r0, r1
+        umull r4, r5, r0, r1
+        mov r6, #1
+        mov r7, #1
+        smlal r6, r7, r0, r1
+        mov r8, #0xFFFFFFFF
+        mov r9, #0
+        umlal r8, r9, r0, r1
+        "
+    ));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = (-3i32) as u32;
+        m.cpu.r[1] = 7;
+    });
+    let signed = (-21i64) as u64;
+    let unsigned = u64::from((-3i32) as u32) * 7;
+    let parts = |v: u64| [v as u32, (v >> 32) as u32];
+    assert_eq!(m.cpu.r[2..4], parts(signed));
+    assert_eq!(m.cpu.r[4..6], parts(unsigned));
+    assert_eq!(m.cpu.r[6..8], parts(signed.wrapping_add(1 << 32 | 1)));
+    assert_eq!(m.cpu.r[8..10], parts(unsigned + 0xFFFF_FFFF));
+    assert_eq!(cycles(&code, |_| {}), [1; 8]);
+}
+
+/// SDIV and UDIV round towards zero, and a division by zero gives 0. The
+/// model takes 12 cycles, the most that 100166 0001-04 table 3-1 gives.
+///
+/// DDI 0403E.e A7.7.111 and A7.7.195.
+#[test]
+fn divisions_round_towards_zero_and_by_zero_give_zero() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        sdiv r2, r0, r1
+        udiv r3, r0, r1
+        sdiv r4, r0, r5
+        udiv r6, r0, r5
+        sdiv r7, r8, r9
+        "
+    ));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = (-7i32) as u32;
+        m.cpu.r[1] = 2;
+        m.cpu.r[8] = 0x8000_0000;
+        m.cpu.r[9] = u32::MAX;
+    });
+    assert_eq!(m.cpu.r[2..5], [(-3i32) as u32, ((-7i32) as u32) / 2, 0]);
+    assert_eq!((m.cpu.r[6], m.cpu.r[7]), (0, 0x8000_0000));
+    assert_eq!(cycles(&code, |m| m.cpu.r[1] = 1), [12; 5]);
+}
+
+/// A long multiply into one register for both halves is UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.138.
+#[test]
+fn a_long_multiply_into_one_register_is_unpredictable() {
+    // SMULL r2, r2, r0, r1.
+    let code = code(thumb_asm!(cpu = "cortex-m4", ".inst.w 0xfb802201"));
+    let fault = fault(&code, |_| {});
+    let what = "a long multiply with SP, PC, or RdLo as RdHi";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
 }

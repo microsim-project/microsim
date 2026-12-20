@@ -1,12 +1,21 @@
 //! The 32-bit data-processing instructions, with immediates and with
-//! registers, and the wide branches (DDI 0403E.e A5.3.1 to A5.3.4 and
-//! A5.3.11 to A5.3.15).
+//! registers, multiplication and division, and the wide branches (DDI
+//! 0403E.e A5.3.1 to A5.3.4 and A5.3.11 to A5.3.17).
 //!
-//! Each takes one cycle, and a taken branch 1+P (100166 0001-04 table
-//! 3-1).
+//! Each takes one cycle, multiplications included, a division up to 12,
+//! and a taken branch 1+P (100166 0001-04 table 3-1).
 
-use super::{Cpu, Exec, PC, REFILL, SP};
+use super::{Cpu, Cycles, Exec, PC, REFILL, SP};
 use crate::alu::{add_with_carry, condition, flag, sign_extend};
+
+/// The cycles of SDIV and UDIV: "2 to 12", and the division "terminate[s]
+/// when the divide calculation completes, with the number of cycles required
+/// dependent on the values of the input operands" (100166 0001-04 table
+/// 3-1). With no formula given, the model takes the most.
+//
+// TODO: measure on hardware how the cycles of a division depend on its
+// operands.
+const DIVIDE_CYCLES: Cycles = 12;
 
 /// The Q flag of APSR, set by saturation (DDI 0403E.e A2.3.2).
 const Q: u32 = 1 << 27;
@@ -442,5 +451,90 @@ impl Cpu {
             _ => return Err(self.undefined()),
         }
         Ok(1)
+    }
+
+    /// MUL, MLA and MLS (DDI 0403E.e A5.3.16 table A5-28). The rest of the
+    /// table is of the DSP extension.
+    pub(super) fn multiply(&mut self, op1: u32, op2: u32) -> Exec {
+        if op2 >> 6 & 3 != 0 {
+            return Err(self.undefined());
+        }
+        let (n, a, d, m) = (
+            (op1 & 0xF) as usize,
+            (op2 >> 12 & 0xF) as usize,
+            (op2 >> 8 & 0xF) as usize,
+            (op2 & 0xF) as usize,
+        );
+        match (op1 >> 4 & 7, op2 >> 4 & 3) {
+            (0, op @ (0 | 1)) => {
+                let mls = op == 1;
+                // MLA with Ra 1111 is MUL.
+                let mul = !mls && a == PC;
+                if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) || a == SP || (mls && a == PC) {
+                    return Err(self.unpredictable("a multiply with SP or PC"));
+                }
+                let product = self.r[n].wrapping_mul(self.r[m]);
+                self.r[d] = match (mul, mls) {
+                    (true, _) => product,
+                    (_, true) => self.r[a].wrapping_sub(product),
+                    _ => self.r[a].wrapping_add(product),
+                };
+                Ok(1)
+            }
+            (0, _) => Err(self.undefined()),
+            _ => Err(self.unsupported("a DSP extension multiply, not modelled yet")),
+        }
+    }
+
+    /// SMULL, UMULL, SMLAL, UMLAL, SDIV and UDIV (DDI 0403E.e A5.3.17 table
+    /// A5-29). The rest of the table is of the DSP extension.
+    pub(super) fn long_multiply_or_divide(&mut self, op1: u32, op2: u32) -> Exec {
+        let (n, lo, hi, m) = (
+            (op1 & 0xF) as usize,
+            (op2 >> 12 & 0xF) as usize,
+            (op2 >> 8 & 0xF) as usize,
+            (op2 & 0xF) as usize,
+        );
+        match (op1 >> 4 & 7, op2 >> 4 & 0xF) {
+            // SDIV and UDIV, with Rd where RdHi is, and (1) bits where RdLo
+            // is. Division by zero gives 0, as CCR.DIV_0_TRP stays clear
+            // (A7.7.111).
+            (op @ (1 | 3), 0xF) => {
+                if lo != 0xF {
+                    return Err(self.unpredictable("SDIV or UDIV with a (1) bit clear"));
+                }
+                if sp_or_pc(hi) || sp_or_pc(n) || sp_or_pc(m) {
+                    return Err(self.unpredictable("a divide with SP or PC"));
+                }
+                let (x, y) = (self.r[n], self.r[m]);
+                self.r[hi] = match (y, op) {
+                    (0, _) => 0,
+                    (_, 1) => (x as i32).wrapping_div(y as i32) as u32,
+                    _ => x / y,
+                };
+                Ok(DIVIDE_CYCLES)
+            }
+            // SMULL, UMULL, SMLAL and UMLAL.
+            (op @ (0 | 2 | 4 | 6), 0) => {
+                if sp_or_pc(lo) || sp_or_pc(hi) || sp_or_pc(n) || sp_or_pc(m) || lo == hi {
+                    return Err(self.unpredictable("a long multiply with SP, PC, or RdLo as RdHi"));
+                }
+                let (x, y) = (self.r[n], self.r[m]);
+                let product = if op & 2 == 0 {
+                    (i64::from(x as i32) * i64::from(y as i32)) as u64
+                } else {
+                    u64::from(x) * u64::from(y)
+                };
+                let accumulator = u64::from(self.r[hi]) << 32 | u64::from(self.r[lo]);
+                let result = if op & 4 != 0 { product.wrapping_add(accumulator) } else { product };
+                self.r[lo] = result as u32;
+                self.r[hi] = (result >> 32) as u32;
+                Ok(1)
+            }
+            (4, 0b1000..=0b1101) | (5, 0b1100 | 0b1101) | (6, 0b0110) => {
+                Err(self.unsupported("a DSP extension multiply, not modelled yet"))
+            }
+            _ => Err(self.undefined()),
+        }
     }
 }

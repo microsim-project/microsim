@@ -445,6 +445,7 @@ fn random_it_block(rng: &mut Rng) -> Item {
                     op >> 11 == 0b11110 && halfwords[1] >> 15 == 0
                         || op >> 9 == 0b111_0101
                         || op >> 8 == 0xFA
+                        || op >> 8 == 0xFB
                         || op == 0xF3EF
                 }
             };
@@ -557,6 +558,30 @@ fn random_register(rng: &mut Rng) -> Item {
     Item::Code(instruction.to_vec())
 }
 
+/// A random multiply or divide, of those in DDI 0403E.e tables A5-28 and
+/// A5-29, with registers that the architecture allows.
+fn random_multiply(rng: &mut Rng) -> Item {
+    let (n, m) = (rng.below(13), rng.below(13));
+    let instruction = match rng.below(3) {
+        // MUL, MLA and MLS.
+        0 => {
+            let a = if rng.below(3) == 0 { 15 } else { rng.below(13) };
+            let mls = u16::from(a != 15 && rng.below(2) == 0);
+            [0xFB00 | n, a << 12 | rng.dest() << 8 | mls << 4 | m]
+        }
+        // SMULL, UMULL, SMLAL and UMLAL, into two different registers.
+        1 => {
+            let op = [0, 2, 4, 6][rng.below(4) as usize];
+            let lo = rng.dest();
+            let hi = (lo + 1 + rng.below(5)) % 6;
+            [0xFB80 | op << 4 | n, lo << 12 | hi << 8 | m]
+        }
+        // SDIV and UDIV.
+        _ => [0xFB90 | rng.below(2) << 5 | n, 0xF0F0 | rng.dest() << 8 | m],
+    };
+    Item::Code(instruction.to_vec())
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -576,6 +601,7 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
         0 | 1 => random_it_block(rng),
         3..=7 => random_immediate(rng),
         9..=12 => random_register(rng),
+        13 => random_multiply(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,

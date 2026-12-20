@@ -1670,10 +1670,8 @@ impl Cpu {
                 0b000_0000..=0b001_1111 if class & 0b111 == 0b111 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 => Err(self.unsupported("a 32-bit load or store")),
                 0b010_0000..=0b010_1111 => self.register(op1, op2),
-                0b011_0000..=0b011_0111 => Err(self.unsupported("a 32-bit multiply")),
-                0b011_1000..=0b011_1111 => {
-                    Err(self.unsupported("a 32-bit long multiply or divide"))
-                }
+                0b011_0000..=0b011_0111 => self.multiply(op1, op2),
+                0b011_1000..=0b011_1111 => self.long_multiply_or_divide(op1, op2),
                 _ => Err(self.unsupported("a coprocessor or floating-point instruction")),
             },
         }
