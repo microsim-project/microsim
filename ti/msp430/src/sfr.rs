@@ -84,6 +84,9 @@ pub struct Shared {
     pub wdt_interval: bool,
     /// SMCLK and ACLK, see [`crate::bcs`].
     pub clocks: Clocks,
+    /// P2SEL and P2SEL2 give P2.6 and P2.7 to XIN and XOUT, as after a PUC:
+    /// see [`crate::port`].
+    pub xin: bool,
 }
 
 impl Shared {
@@ -101,7 +104,7 @@ impl Shared {
             }
             *value = register.reset.value as u8;
         }
-        Ok(Shared { sfr, wdt_interval: false, clocks })
+        Ok(Shared { sfr, wdt_interval: false, clocks, xin: true })
     }
 }
 

@@ -17,14 +17,20 @@
 //! An instruction fetch from an address with nothing there causes a PUC, as
 //! one from the peripherals' addresses does, SLAS735J table 5, note 1.
 //!
+//! # Pins
+//!
+//! A chip is built as one of its parts, see [`Config::part`], whose package
+//! bonds some of the ports' pads to pins. Each such pad has a net, named
+//! like `P1.3`. See [`crate::port`].
+//!
 //! # Peripherals
 //!
 //! Each register of the description is on the bus at its address. Those of
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The basic clock module+ and the WDT+ have models, see
-//! [`crate::bcs`] and [`crate::wdt`].
+//! [`crate::sfr`]. The ports, the basic clock module+ and the WDT+ have
+//! models, see [`crate::port`], [`crate::bcs`] and [`crate::wdt`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -63,7 +69,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, reset, wdt};
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, wdt};
 
 /// An MSP430G2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
@@ -114,6 +120,8 @@ const UNWRITTEN_READ: ComponentFault =
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
+    /// The part, which decides the package.
+    part: Option<String>,
     start_up: StartUp,
     dco: Option<u64>,
     /// DCO settings with a frequency of their own: RSELx, DCOCTL and the
@@ -128,10 +136,12 @@ pub struct Config {
 impl Config {
     /// The chip `device`, staying in reset for the typical td(BOR) after
     /// power-on, with no crystal and the VLO at its typical 12 kHz.
-    /// Building it fails until it is given its DCO's frequency.
+    /// Building it fails until it is given its part and its DCO's
+    /// frequency.
     pub fn new(device: &'static Description) -> Config {
         Config {
             device,
+            part: None,
             start_up: StartUp::Typical,
             dco: None,
             settings: Vec::new(),
@@ -139,6 +149,14 @@ impl Config {
             crystal: None,
             vlo: vlo::TYPICAL,
         }
+    }
+
+    /// The part, such as `MSP430G2553IN20`, whose package decides which of
+    /// the ports' pads have pins. Building the chip fails if the
+    /// description has no such part.
+    pub fn part(mut self, part: &str) -> Config {
+        self.part = Some(part.to_owned());
+        self
     }
 
     /// The DCO's frequency after reset, in Hz, which is fDCO(7,3). Building
@@ -514,10 +532,26 @@ impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
 
-    /// The chip has no pins yet: its ports have no model.
-    fn build(_: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, start_up, dco, settings, calibrated, crystal, vlo } = config;
+    /// The chip adds a net to `sim` for each pin of a port, named like
+    /// `P1.3`.
+    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
+        let Config { device, part, start_up, dco, settings, calibrated, crystal, vlo } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let Some(part) = part else {
+            let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
+            return Err(refuse(format!(
+                "its part decides its pins: give it with Config::part, one of {}",
+                parts.join(", ")
+            )));
+        };
+        let Some(part) = device.parts.iter().find(|candidate| candidate.name == part) else {
+            return Err(refuse(format!("it has no part {part}")));
+        };
+        let package = device.packages.iter().find(|package| package.name == part.package);
+        let Some(package) = package else {
+            return Err(refuse(format!("it has no package {}", part.package)));
+        };
+        let mut pins = BTreeMap::new();
         let delay = reset::delay(start_up).map_err(refuse)?;
         let Some(hz) = dco else {
             return Err(refuse(
@@ -556,6 +590,10 @@ impl Core for Processor {
                     peripherals.push(name, bcs)
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),
+                "port" | "port_no_interrupt" => {
+                    let new = port::new(device, peripheral, &package.pins, sim, &mut pins);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             for register in &peripheral.registers {
@@ -576,7 +614,7 @@ impl Core for Processor {
                 return Err(refuse("it has no segment A for the calibration".to_owned()));
             }
         }
-        Ok(Machine::new(device.name.clone(), Processor::new(), memory, chip, BTreeMap::new()))
+        Ok(Machine::new(device.name.clone(), Processor::new(), memory, chip, pins))
     }
 
     fn now(&self) -> u64 {

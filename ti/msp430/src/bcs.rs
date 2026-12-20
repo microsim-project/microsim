@@ -29,8 +29,11 @@
 //! # LFXT1 and the VLO
 //!
 //! With LFXT1Sx = 00 LFXT1 runs a crystal, which is a part of the board:
-//! see [`Crystal`]. Without one, it never oscillates. With 10 it is off,
-//! and the VLO gives the low-frequency clock, at the frequency a test
+//! see [`Crystal`]. Without one, it never oscillates, and neither does it
+//! while P2SEL takes P2.6 and P2.7 from XIN and XOUT for the port, as the
+//! pin schematics of SLAS735J switch LFXT1 off from its pins then: see
+//! [`crate::port`]. Given them again, the crystal starts again. With 10 it is
+//! off, and the VLO gives the low-frequency clock, at the frequency a test
 //! chooses within SLAS735J's 4 to 20 kHz. LFXT1 or the VLO runs while ACLK
 //! needs it, which is unless OSCOFF is set, or while MCLK or SMCLK runs from
 //! it, SLAU144K section 5.2.3 and figure 5-3. An oscillator that is switched
@@ -70,7 +73,9 @@
 //! DCO stays on with SCG0, which only saves power.
 
 // TODO: measure on an MSP430G2553 how soon OFIFG is set again after a write
-// clears it while LFXT1OF is set. The model sets it at once.
+// clears it while LFXT1OF is set. The model sets it at once. Check too that
+// LFXT1OF is set while P2SEL takes XIN and XOUT for the port, which the model
+// reads from the "LF off" signal of SLAS735J's pin schematic of P2.6.
 
 use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
@@ -483,6 +488,9 @@ pub struct Bcs {
     mode: u32,
     /// When LFXT1 was switched on, while it runs a crystal.
     lfxt1_on: Option<Time>,
+    /// When the crystal was last connected to LFXT1, while it runs and P2SEL
+    /// gives it XIN and XOUT.
+    connected: Option<Time>,
     /// When the VLO was switched on, while it runs.
     vlo_on: Option<Time>,
     mclk: Mclk,
@@ -524,6 +532,7 @@ impl Bcs {
             vlo,
             mode: 0,
             lfxt1_on: None,
+            connected: None,
             vlo_on: None,
             smclk: None,
         })
@@ -532,10 +541,11 @@ impl Bcs {
     /// LFXT1OF at `now`: the crystal oscillator runs, and has no crystal or
     /// has not started.
     fn lfxt1_fault(&self, now: Time) -> bool {
-        self.lfxt1_on.is_some_and(|on| match self.crystal {
-            Some(crystal) => now < on + crystal.start_up,
-            None => true,
-        })
+        self.lfxt1_on.is_some()
+            && match (self.crystal, self.connected) {
+                (Some(crystal), Some(on)) => now < on + crystal.start_up,
+                _ => true,
+            }
     }
 
     /// The DCO's frequency as the registers set it.
@@ -562,7 +572,9 @@ impl Bcs {
         };
         switch(&mut self.lfxt1_on, requested && lfxt1s == 0);
         switch(&mut self.vlo_on, requested && lfxt1s == 2);
-        let low = match (self.lfxt1_on, self.vlo_on) {
+        let xin = cx.shared::<Shared>().xin;
+        switch(&mut self.connected, self.lfxt1_on.is_some() && xin);
+        let low = match (self.connected, self.vlo_on) {
             (Some(on), _) => self.crystal.map(|c| Tick { hz: c.hz, phase: on + c.start_up }),
             (_, Some(on)) => Some(Tick { hz: self.vlo, phase: on }),
             _ => None,
@@ -720,6 +732,7 @@ impl Peripheral for Bcs {
         if cause == Reset::PowerOn {
             self.bcsctl1 = bcsctl1;
             self.lfxt1_on = None;
+            self.connected = None;
         } else {
             self.bcsctl1 = self.bcsctl1 & BCSCTL1_POR_ONLY | bcsctl1 & !BCSCTL1_POR_ONLY;
         }

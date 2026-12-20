@@ -13,6 +13,7 @@ pub mod cpu;
 mod decode;
 mod execute;
 pub mod msp430g2553;
+pub mod port;
 pub mod reset;
 pub mod sfr;
 mod unmodelled;

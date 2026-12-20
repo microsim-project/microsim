@@ -20,12 +20,15 @@ use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};
 /// The most cycles a test program runs.
 pub(crate) const MAX_CYCLES: u64 = 10_000;
 
+/// The part that the tests build, in the LaunchPad's package.
+pub(crate) const PART: &str = "MSP430G2553IN20";
+
 /// The DCO's frequency after reset that the tests build the chip with.
 const HZ: u64 = 1_000_000;
 
 /// The G2553, running its first instruction at power-on.
 pub(crate) fn config() -> Config {
-    Config::new(device()).dco(HZ).start_up(StartUp::Skip)
+    Config::new(device()).part(PART).dco(HZ).start_up(StartUp::Skip)
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
@@ -237,7 +240,7 @@ fn a_fetch_from_the_peripherals_or_an_unused_address_resets_the_chip() {
 /// td(BOR)", 2000 µs typically. SLAS735J "POR, BOR", note 2.
 #[test]
 fn the_chip_starts_td_bor_after_power_on() {
-    let config = Config::new(device()).dco(HZ);
+    let config = Config::new(device()).part(PART).dco(HZ);
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_us(1999)), Ok(Stop::Deadline));
@@ -250,7 +253,7 @@ fn the_chip_starts_td_bor_after_power_on() {
 /// SLAS735J gives td(BOR) no maximum.
 #[test]
 fn a_chip_is_not_built_to_wait_the_longest_td_bor() {
-    let config = Config::new(device()).dco(HZ).start_up(StartUp::Maximum);
+    let config = Config::new(device()).part(PART).dco(HZ).start_up(StartUp::Maximum);
     let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
         panic!("built");
     };
@@ -279,16 +282,16 @@ fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
 #[test]
 fn a_chip_is_built_with_its_dco_frequency_within_the_datasheet_s() {
     let built = |config: Config| Standalone::new(config.start_up(StartUp::Skip));
-    let Err(BuildError::Config { why, .. }) = built(Config::new(device())) else {
+    let Err(BuildError::Config { why, .. }) = built(Config::new(device()).part(PART)) else {
         panic!("built without its DCO's frequency");
     };
     assert!(why.contains("fDCO(7,3)"), "{why}");
     assert_eq!((*DCO_RESET.start(), *DCO_RESET.end()), (800_000, 1_500_000));
     for hz in [799_999, 1_500_001] {
-        assert!(built(Config::new(device()).dco(hz)).is_err(), "{hz}");
+        assert!(built(Config::new(device()).part(PART).dco(hz)).is_err(), "{hz}");
     }
     for hz in [800_000, 1_500_000] {
-        assert!(built(Config::new(device()).dco(hz)).is_ok(), "{hz}");
+        assert!(built(Config::new(device()).part(PART).dco(hz)).is_ok(), "{hz}");
     }
 }
 
@@ -308,7 +311,9 @@ fn the_core_runs_at_the_dco_s_frequency() {
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let mut mcu = Standalone::new(config()).unwrap();
-    let unmodelled = |p: &&Peripheral| !["sfr", "bcs_plus", "wdt_plus"].contains(&&p.kind[..]);
+    let unmodelled = |p: &&Peripheral| {
+        !["sfr", "bcs_plus", "wdt_plus", "port", "port_no_interrupt"].contains(&&p.kind[..])
+    };
     for peripheral in device().peripherals.iter().filter(unmodelled) {
         for register in &peripheral.registers {
             let size = if register.size == 16 { Size::Half } else { Size::Byte };
@@ -325,7 +330,7 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     }
 }
 
-/// P1OUT is at 21h, and TA0CTL at 160h. SLAS735J tables 14 and 15.
+/// CACTL2 is at 5Ah, and TA0CTL at 160h. SLAS735J tables 14 and 15.
 #[test]
 fn firmware_that_touches_a_peripheral_without_a_model_faults() {
     let no_model = |register: &str, offset| PeripheralFault::NoModel {
@@ -336,7 +341,10 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
         fault(msp430_asm!("mov #0x0210, &0x0160\n jmp .")),
         named("TA0", no_model("TA0CTL", 0))
     );
-    assert_eq!(fault(msp430_asm!("bis.b #1, &0x0021\n jmp .")), named("P1", no_model("P1OUT", 1)));
+    assert_eq!(
+        fault(msp430_asm!("bis.b #1, &0x005a\n jmp .")),
+        named("COMP_A", no_model("CACTL2", 1))
+    );
 }
 
 // ---- SFRs ----
