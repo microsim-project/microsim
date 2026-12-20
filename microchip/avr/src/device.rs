@@ -169,6 +169,8 @@ pub(crate) enum Model {
         /// The compare units, two or three.
         channels: usize,
         icp: Pin,
+        /// The external clock input, Tn, where the timer has one.
+        t: Option<Pin>,
         /// The pins of the compare units' outputs, OCnA to OCnC, where
         /// they have one.
         outputs: [Option<Pin>; 3],
@@ -496,11 +498,14 @@ fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
         ovf: vector("OVF")?,
     };
     let icp = planner.signal(peripheral, "ICP")?;
+    // The external clock input, which Timer/Counter3 of the ATmega32U4
+    // does not have.
+    let t = planner.optional_pin(peripheral, "T")?;
     let mut outputs = [None; 3];
     for (x, signal) in ["OCA", "OCB", "OCC"].into_iter().enumerate().take(channels) {
-        outputs[x] = planner.output_pin(peripheral, signal)?;
+        outputs[x] = planner.optional_pin(peripheral, signal)?;
     }
-    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, outputs });
+    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, t, outputs });
     Ok(())
 }
 
@@ -518,7 +523,7 @@ fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
     };
     let mut outputs = [None; 6];
     for (i, signal) in ["_OCA", "OCA", "_OCB", "OCB", "_OCD", "OCD"].into_iter().enumerate() {
-        outputs[i] = planner.output_pin(peripheral, signal)?;
+        outputs[i] = planner.optional_pin(peripheral, signal)?;
     }
     planner.add(name, addresses, Model::Timer10 { layout, vectors, outputs });
     Ok(())
@@ -1171,8 +1176,8 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// The pin of a peripheral's output `signal`, if the part has one.
-    fn output_pin(
+    /// The pin of a peripheral's `signal`, if the part has one.
+    fn optional_pin(
         &self,
         peripheral: &chipdesc::Peripheral,
         signal: &str,

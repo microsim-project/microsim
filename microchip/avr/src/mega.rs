@@ -1171,11 +1171,12 @@ fn add_model(
         Model::Timer0 { layout, vectors } => {
             peripherals.push(name, timer0::placed(layout.clone(), *vectors))
         }
-        Model::Timer16 { layout, vectors, channels, icp, .. } => {
+        Model::Timer16 { layout, vectors, channels, icp, t, .. } => {
             let icp = wiring.input(icp);
+            let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs =
                 <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
-            let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
+            let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs);
             peripherals.push(name, timer)
         }
         Model::Timer10 { layout, vectors, .. } => {

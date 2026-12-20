@@ -108,16 +108,17 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Timer0 { vectors, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
             }
-            // Tables 13-6, 13-12, 13-15, 13-24 and 13-33: ICPn and OCnA to
-            // OCnC of each timer, which has three compare units, section
+            // Tables 13-6, 13-12, 13-15, 13-24 and 13-33: ICPn, Tn and OCnA
+            // to OCnC of each timer, which has three compare units, section
             // 17.1.
-            Model::Timer16 { vectors, channels, icp, outputs, .. } => {
-                let (first, icp_pin, ocn) = match &planned.name[..] {
-                    "TC1" => (16, pin('D', 4), [5, 6, 7].map(|bit| pin('B', bit))),
-                    "TC3" => (31, pin('E', 7), [3, 4, 5].map(|bit| pin('E', bit))),
-                    "TC4" => (41, pin('L', 0), [3, 4, 5].map(|bit| pin('H', bit))),
-                    _ => (46, pin('L', 1), [3, 4, 5].map(|bit| pin('L', bit))),
+            Model::Timer16 { vectors, channels, icp, t, outputs, .. } => {
+                let (first, icp_pin, t_pin, ocn) = match &planned.name[..] {
+                    "TC1" => (16, pin('D', 4), pin('D', 6), [5, 6, 7].map(|bit| pin('B', bit))),
+                    "TC3" => (31, pin('E', 7), pin('E', 6), [3, 4, 5].map(|bit| pin('E', bit))),
+                    "TC4" => (41, pin('L', 0), pin('H', 7), [3, 4, 5].map(|bit| pin('H', bit))),
+                    _ => (46, pin('L', 1), pin('L', 2), [3, 4, 5].map(|bit| pin('L', bit))),
                 };
+                assert_eq!(*t, Some(t_pin), "{}", planned.name);
                 let expected = timer16::Vectors {
                     capt: first,
                     compa: first + 1,

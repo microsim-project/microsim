@@ -13,8 +13,8 @@
 //! registers buffered in the PWM modes, the internal prescaler, the 16-bit
 //! registers through the shared TEMP byte, the compare outputs with their
 //! forced compares, the input capture from the ICPn pin, and the interrupt
-//! flags. Not modelled, and a fault when selected: the input capture's noise
-//! canceler, and the external clock input.
+//! flags, and the external clock on pin Tn. Not modelled, and a fault when
+//! selected: the input capture's noise canceler.
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx is not 0 and leaves alone
@@ -132,6 +132,17 @@ impl Vectors {
 /// the pin's edge. From the synchroniser's sample, half a cycle before an
 /// edge, that is two edges more.
 const CAPTURE_DELAY: u64 = 2;
+
+/// The edges from the one at which the synchroniser sees an edge on Tn to
+/// the count it makes.
+///
+/// Section 17.3: Tn is sampled as ICPn is, and "the synchronization and
+/// edge detector logic introduces a delay of 2.5 to 3.5 system clock cycles
+/// from an edge has been applied to the T1/T0 pin to the counter is
+/// updated". From the synchroniser's sample, half a cycle before an edge,
+/// that is two edges more, as [`CAPTURE_DELAY`]. DS40002211A section 18.3
+/// says the same of the ATmega2560's Tn.
+const COUNT_DELAY: u64 = 2;
 
 /// Where the counter's TOP comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,19 +424,30 @@ pub struct Timer16 {
     detected: u64,
     /// The edges at which captures are due.
     captures: Vec<u64>,
+    /// The input that reads Tn, the external clock pin, where the chip has
+    /// one.
+    tn: Option<InputId>,
+    /// Tn's level as its edge detector last saw it, at edge `tn_detected`.
+    tn_high: bool,
+    /// The edge up to which Tn's edge detector has run.
+    tn_detected: u64,
+    /// The edges at which counts from Tn are due, in order.
+    tn_counts: Vec<u64>,
     layout: Layout,
     vectors: Vectors,
 }
 
 impl Timer16 {
     /// A timer with `channels` compare units, its registers and vectors
-    /// where a device has them, its input capture read by `icp`, and its
-    /// compare outputs driven by `outputs`.
+    /// where a device has them, its input capture read by `icp`, its
+    /// external clock by `tn` where it has one, and its compare outputs
+    /// driven by `outputs`.
     pub fn placed(
         layout: Layout,
         vectors: Vectors,
         channels: usize,
         icp: InputId,
+        tn: Option<InputId>,
         outputs: [Option<DriverId>; 3],
     ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
@@ -459,9 +481,19 @@ impl Timer16 {
             icp_high: false,
             detected: 0,
             captures: Vec::new(),
+            tn,
+            tn_high: false,
+            tn_detected: 0,
+            tn_counts: Vec::new(),
             layout,
             vectors,
         }
+    }
+
+    /// Whether the counter counts edges on Tn: CSn2:0 = 6 for falling ones
+    /// and 7 for rising ones (table 16-5).
+    fn external(&self) -> bool {
+        self.tccrb & CS >= 6
     }
 
     /// CPU cycles per count, or `None` while the timer is stopped.
@@ -476,12 +508,20 @@ impl Timer16 {
         }
     }
 
-    /// Catch up with every count at or before `cycle`.
+    /// Catch up with every count at or before `cycle`: those of the
+    /// prescaler, or those from Tn that are due.
     fn count(&mut self, cycle: u64) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
-        if let Some(division) = self.division() {
-            let first = self.synced / division;
-            let ticks = cycle / division - first;
+        let due = self.tn_counts.partition_point(|&at| at <= cycle);
+        let from_tn: Vec<u64> = self.tn_counts.drain(..due).collect();
+        let (ticks, at): (u64, Box<dyn Fn(u64) -> u64>) = match self.division() {
+            Some(division) => {
+                let first = self.synced / division;
+                (cycle / division - first, Box::new(move |n| (first + n) * division))
+            }
+            None => (from_tn.len() as u64, Box::new(|n| from_tn[n as usize - 1])),
+        };
+        if ticks > 0 {
             let (tifr, raised_at, oc) = (&mut self.tifr, &mut self.raised_at, &mut self.oc);
             let undefined = &mut self.undefined;
             let (tccra, mode, channels) = (self.tccra, self.counter.mode, self.counter.channels);
@@ -489,7 +529,7 @@ impl Timer16 {
                 let raised = events as u8;
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
-                        *raised_at = (first + n) * division;
+                        *raised_at = at(n);
                     }
                 }
                 *tifr |= raised;
@@ -525,6 +565,102 @@ impl Timer16 {
         if time <= sample_time(cx.clock, edge) { edge } else { edge + 1 }
     }
 
+    /// The edges after `after`, up to `to`, at which the synchroniser of
+    /// `input` can see a change, in order.
+    fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
+        let since = sample_time(cx.clock, after);
+        let history = cx.nets.readings(input);
+        let changes = history.iter().rev().take_while(|&&(time, _)| time > since);
+        let mut edges: Vec<u64> = changes.map(|&(time, _)| Self::edge_seeing(cx, time)).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        edges.retain(|&edge| edge > after && edge <= to);
+        edges
+    }
+
+    /// Run Tn's edge detector for every edge up to `to` while the counter
+    /// counts its edges, and note the counts it makes.
+    ///
+    /// Section 17.3: "Each half period of the external clock applied must
+    /// be longer than one system clock cycle to ensure correct sampling."
+    /// A shorter one is a finding: the sampling may miss it.
+    fn detect_tn(&mut self, to: u64, cx: &mut BusCx) {
+        let Some(tn) = self.tn.filter(|_| self.external()) else {
+            self.tn_detected = self.tn_detected.max(to);
+            return;
+        };
+        if to <= self.tn_detected {
+            return;
+        }
+        let net = cx.nets.input_net(tn);
+        let since = sample_time(cx.clock, self.tn_detected);
+        let until = sample_time(cx.clock, to);
+        let history = cx.nets.readings(tn);
+        let recent = history.windows(2).rev().take_while(|pair| pair[1].0 > since);
+        for pair in recent.filter(|pair| pair[1].0 <= until) {
+            let (before, time) = (pair[0].0, pair[1].0);
+            let edge = cx.clock.edge_at_or_after(time);
+            let period =
+                cx.clock.time_of_edge(edge + 1).as_ps() - cx.clock.time_of_edge(edge).as_ps();
+            if time.as_ps() - before.as_ps() <= period {
+                cx.report(Finding::pulse_duration(net, time, BY_TN));
+            }
+        }
+        let rising = self.tccrb & CS == 7;
+        for edge in Self::edges_seen(cx, tn, self.tn_detected, to) {
+            let time = sample_time(cx.clock, edge);
+            let level = cx.nets.reading_at(tn, time);
+            if let Some(finding) = Finding::unclear_input(level, net, time, BY_TN) {
+                cx.report(finding);
+            }
+            let high = level == Level::High;
+            if high != self.tn_high {
+                self.tn_high = high;
+                if high == rising {
+                    self.tn_counts.push(edge + COUNT_DELAY);
+                }
+            }
+        }
+        self.tn_detected = to;
+    }
+
+    /// Switch the counter's clock to Tn, or from it, at `cx.cycle`.
+    ///
+    /// Section 17.3: "Enabling and disabling of the clock input must be done
+    /// when T1/T0 has been stable for at least one system clock cycle,
+    /// otherwise it is a risk that a false Timer/Counter clock pulse is
+    /// generated." A change of Tn in the cycle before is a finding. The
+    /// datasheet does not say whether a count already on its way from Tn
+    /// still comes after the switch, so that is a fault.
+    fn switch_tn(&mut self, to_tn: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(tn) = self.tn else {
+            return Err(PeripheralFault::Undefined {
+                what: "the external clock of a 16-bit timer whose pin Tn the chip does not have",
+            });
+        };
+        if !to_tn && !self.tn_counts.is_empty() {
+            return Err(PeripheralFault::Undefined {
+                what: "switching a 16-bit timer from Tn while a count from it is on its way",
+            });
+        }
+        let net = cx.nets.input_net(tn);
+        let stable_from = cx.clock.time_of_edge(cx.cycle.saturating_sub(1));
+        let history = cx.nets.readings(tn);
+        if let Some(&(time, _)) = history.last().filter(|&&(time, _)| time > stable_from) {
+            cx.report(Finding::setup_time(net, time, BY_TN));
+        }
+        if to_tn {
+            let time = sample_time(cx.clock, cx.cycle);
+            let level = cx.nets.reading_at(tn, time);
+            if let Some(finding) = Finding::unclear_input(level, net, time, BY_TN) {
+                cx.report(finding);
+            }
+            self.tn_high = level == Level::High;
+            self.tn_detected = cx.cycle;
+        }
+        Ok(())
+    }
+
     /// Run the edge detector for every edge up to `to`, and note the
     /// captures it starts.
     ///
@@ -546,14 +682,7 @@ impl Timer16 {
         if to <= self.detected {
             return;
         }
-        let since = sample_time(cx.clock, self.detected);
-        let history = cx.nets.readings(self.icp);
-        let changes = history.iter().rev().take_while(|&&(time, _)| time > since);
-        let mut edges: Vec<u64> = changes.map(|&(time, _)| Self::edge_seeing(cx, time)).collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let detected = self.detected;
-        for edge in edges.into_iter().filter(|&edge| edge > detected && edge <= to) {
+        for edge in Self::edges_seen(cx, self.icp, self.detected, to) {
             let time = sample_time(cx.clock, edge);
             let level = cx.nets.reading_at(self.icp, time);
             if self.timsk & ICF != 0 {
@@ -589,6 +718,7 @@ impl Timer16 {
     /// PWM mode, into its buffer, before the timer started.
     pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.detect(cycle, cx);
+        self.detect_tn(cycle, cx);
         let mut captures = std::mem::take(&mut self.captures);
         captures.retain(|&at| {
             if at > cycle {
@@ -703,6 +833,16 @@ impl Timer16 {
         // A match changes a connected output at the count itself.
         let output = self.next_raise(self.watched());
         let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).collect();
+        // A count from Tn can raise a flag or change an output, and a change
+        // of Tn is still to reach the edge detector.
+        if let Some(tn) = self.tn.filter(|_| self.external()) {
+            wakes.extend(self.tn_counts.first());
+            let sampled = sample_time(cx.clock, cycle);
+            let history = cx.nets.readings(tn);
+            if history.last().is_some_and(|&(time, _)| time > sampled) {
+                wakes.push(cycle + 1);
+            }
+        }
         if enabled & ICF != 0 {
             wakes.extend(self.captures.iter().map(|&at| at + 1));
             let sampled = sample_time(cx.clock, cycle);
@@ -782,10 +922,9 @@ impl Timer16 {
                         what: "the input capture noise canceler (ICNCn)",
                     });
                 }
-                if value & CS > 5 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "the 16-bit timer's external clock on pin Tn",
-                    });
+                let to_tn = value & CS >= 6;
+                if to_tn != self.external() {
+                    self.switch_tn(to_tn, cx)?;
                 }
                 // Bit 5 is reserved and reads as 0.
                 self.set_mode(self.tccra, value & !(1 << 5))?;
@@ -916,41 +1055,48 @@ fn compare_output(mode: Mode, tccra: u8, x: usize, oc: u8, events: u16) -> u8 {
 
 /// What reports ICPn at an unclear level.
 const BY_ICP: &str = "an input capture";
+/// What reports Tn at an unclear level.
+const BY_TN: &str = "a 16-bit timer's external clock";
 
-/// A 16-bit timer with `channels` compare units, its registers and vectors
-/// where a device has them, its input capture read by `icp`, and its compare
-/// outputs driven by `outputs`.
+/// A 16-bit timer with `channels` compare units, placed where a device has it.
+///
+/// Its registers and vectors are where `layout` and `vectors` put them. It
+/// reads its input capture from `icp` and its external clock from `tn`, where
+/// it has one, and drives its compare outputs through `outputs`.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
     channels: usize,
     icp: InputId,
+    tn: Option<InputId>,
     outputs: [Option<DriverId>; 3],
 ) -> Async<Timer16> {
-    Async::new(Timer16::placed(layout, vectors, channels, icp, outputs), behaviour)
+    Async::new(Timer16::placed(layout, vectors, channels, icp, tn, outputs), behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
 /// change: at the cycle a flag that is enabled becomes visible, at a count
 /// that changes a connected output, after a write or a handler entry, which
-/// can move those cycles, and, while the capture interrupt is enabled, when
-/// ICPn changes.
+/// can move those cycles, while the capture interrupt is enabled, when ICPn
+/// changes, and while the counter counts Tn's edges, when Tn changes.
 ///
 /// The work itself is in [`Timer16::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer16>) {
     loop {
-        let (wake, icp) = cx.access(|timer, bus| {
+        let (wake, icp, tn) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
             let icp = (timer.timsk & ICF != 0).then(|| bus.nets.input_net(timer.icp));
-            (timer.next_wake(cycle, bus), icp)
+            let tn = timer.tn.filter(|_| timer.external()).map(|tn| bus.nets.input_net(tn));
+            (timer.next_wake(cycle, bus), icp, tn)
         });
         let waits = iter::once(cx.written())
             .chain(wake.map(|cycle| cx.until(cycle)))
-            .chain(icp.map(|net| cx.changed(net)));
+            .chain(icp.map(|net| cx.changed(net)))
+            .chain(tn.map(|net| cx.changed(net)));
         first(waits).await;
     }
 }

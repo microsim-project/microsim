@@ -1,19 +1,23 @@
 //! Timer/Counter1 at its registers and its ICP1 pin, from DS40002061B
 //! chapter 16.
 
+use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Effect, Sim, Time};
 
 use super::*;
 
 /// Timer/Counter1 as on the ATmega328P at 16 MHz, with a driver on ICP1
-/// and a net for each compare output.
+/// and on T1, and a net for each compare output.
 struct Bench {
     sim: Sim,
     clock: Clock,
     timer: Timer16,
     icp: DriverId,
+    t1: DriverId,
     outputs: Vec<NetId>,
+    /// What the timer reported.
+    findings: Vec<Finding<()>>,
 }
 
 fn bench() -> Bench {
@@ -34,6 +38,10 @@ fn bench_with(channels: usize) -> Bench {
     nets.drive(icp, Drive::Low, Time::ZERO);
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
     let input = nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
+    let t1_net = nets.add("PD5");
+    let t1 = nets.add_driver(t1_net, bench, Electrical::PLACEHOLDER);
+    nets.drive(t1, Drive::Low, Time::ZERO);
+    let t1_input = nets.add_input(t1_net, rails, cmos.always().to_vec(), Time::ZERO);
     let layout = Layout::as_on_the_atmega328p();
     let mut vectors = Vectors::as_on_the_atmega328p();
     if channels == 3 {
@@ -44,8 +52,9 @@ fn bench_with(channels: usize) -> Bench {
     for (x, &output) in outputs.iter().enumerate() {
         drivers[x] = Some(nets.add_driver(output, u1, Electrical::PLACEHOLDER));
     }
-    let timer = Timer16::placed(layout, vectors, channels, input, drivers);
-    Bench { sim, clock: Clock::new(16_000_000), timer, icp, outputs }
+    let timer = Timer16::placed(layout, vectors, channels, input, Some(t1_input), drivers);
+    let clock = Clock::new(16_000_000);
+    Bench { sim, clock, timer, icp, t1, outputs, findings: Vec::new() }
 }
 
 impl Bench {
@@ -55,8 +64,11 @@ impl Bench {
         let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
         let result = act(&mut self.timer, &mut cx);
         for effect in effects {
-            if let Effect::Drive { driver, drive, time } = effect {
-                self.sim.nets_mut().drive(driver, drive, time);
+            match effect {
+                Effect::Drive { driver, drive, time } => {
+                    self.sim.nets_mut().drive(driver, drive, time);
+                }
+                Effect::Finding(finding) => self.findings.push(finding),
             }
         }
         result
@@ -116,6 +128,16 @@ impl Bench {
     fn icp(&mut self, drive: Drive, cycle: u64) {
         let time = self.clock.time_of_edge(cycle);
         self.sim.nets_mut().drive(self.icp, drive, time);
+    }
+
+    /// Change T1 at `time`.
+    fn t1(&mut self, drive: Drive, time: Time) {
+        self.sim.nets_mut().drive(self.t1, drive, time);
+    }
+
+    /// The kinds of what the timer reported.
+    fn finding_kinds(&self) -> Vec<FindingKind> {
+        self.findings.iter().map(|finding| finding.kind).collect()
     }
 }
 
@@ -387,8 +409,7 @@ fn writing_icr1_where_it_is_not_top_is_undefined() {
 }
 
 /// What the model does not have faults: the noise canceler of section
-/// 16.6.2 and the external clock of table 16-5. The reserved mode 13 of
-/// table 16-4 is undefined.
+/// 16.6.2. The reserved mode 13 of table 16-4 is undefined.
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
@@ -399,10 +420,6 @@ fn what_the_model_does_not_have_faults() {
     bench.write(TCCR1B, 0, 0).unwrap();
     let icnc = PeripheralFault::Unmodelled { what: "the input capture noise canceler (ICNCn)" };
     assert_eq!(bench.write(TCCR1B, 1 << 7, 0), Err(icnc));
-    let external =
-        PeripheralFault::Unmodelled { what: "the 16-bit timer's external clock on pin Tn" };
-    assert_eq!(bench.write(TCCR1B, 6, 0), Err(external.clone()));
-    assert_eq!(bench.write(TCCR1B, 7, 0), Err(external));
 }
 
 /// Section 16.11.3: "The FOC1A/FOC1B bits are always read as zero."
@@ -1162,4 +1179,93 @@ mod at_the_pins {
         let high = changes.windows(2).find(|pair| pair[0].1 == Level::High).unwrap();
         assert_eq!(high[1].0 - high[0].0, 50, "{changes:?}");
     }
+}
+
+/// Half a clock period, in picoseconds, at 16 MHz.
+const HALF_CYCLE: u64 = 31_250;
+
+/// Table 16-5: CSn2:0 = 7 counts the rising edges of T1, and 6 its falling
+/// ones. Section 17.3: the count comes 2.5 to 3.5 cycles after the edge on
+/// the pin. An edge at a clock edge counts three edges later, and one just
+/// before the middle of a cycle two and a half cycles later.
+#[test]
+fn cs1_6_and_7_count_the_falling_or_rising_edges_of_t1() {
+    let mut bench = bench();
+    bench.start(7, 0, 10);
+    let edge = |bench: &Bench, cycle| bench.clock.time_of_edge(cycle);
+    bench.t1(Drive::High, edge(&bench, 100));
+    assert_eq!(bench.read16(TCNT1L, 102), 0);
+    assert_eq!(bench.read16(TCNT1L, 103), 1);
+    bench.t1(Drive::Low, edge(&bench, 200));
+    assert_eq!(bench.read16(TCNT1L, 210), 1, "a falling edge does not count with CS1 = 7");
+    // Just before the middle of cycle 299, where the synchroniser samples
+    // for edge 300.
+    let before_middle = Time::from_ps(edge(&bench, 300).as_ps() - HALF_CYCLE - 1);
+    bench.t1(Drive::High, before_middle);
+    assert_eq!(bench.read16(TCNT1L, 301), 1);
+    assert_eq!(bench.read16(TCNT1L, 302), 2);
+    bench.write(TCCR1B, 6, 400).unwrap();
+    bench.t1(Drive::Low, edge(&bench, 500));
+    assert_eq!(bench.read16(TCNT1L, 503), 3, "CS1 = 6 counts the falling edge");
+    assert!(bench.findings.is_empty(), "{:?}", bench.findings);
+}
+
+/// A count from T1 raises the flags a prescaled count does: here TOV1, as
+/// the counter wraps from 0xFFFF, at the count itself.
+#[test]
+fn a_count_from_t1_raises_the_flags_of_a_count() {
+    let mut bench = bench();
+    bench.write16(TCNT1L, 0xFFFF, 0).unwrap();
+    bench.start(7, 0, 0);
+    bench.t1(Drive::High, bench.clock.time_of_edge(10));
+    bench.run_to(12);
+    assert_eq!(bench.read(TIFR1, 12), 0);
+    bench.run_to(13);
+    assert_eq!((bench.read(TIFR1, 13), bench.read16(TCNT1L, 13)), (TOV, 0));
+}
+
+/// Section 17.3: "Each half period of the external clock applied must be
+/// longer than one system clock cycle to ensure correct sampling." A
+/// shorter pulse is a finding.
+#[test]
+fn a_pulse_on_t1_shorter_than_a_cycle_is_a_finding() {
+    let mut bench = bench();
+    bench.start(7, 0, 0);
+    let at = bench.clock.time_of_edge(100);
+    bench.t1(Drive::High, at);
+    bench.t1(Drive::Low, Time::from_ps(at.as_ps() + HALF_CYCLE));
+    bench.run_to(110);
+    assert_eq!(bench.finding_kinds(), [FindingKind::PulseDuration]);
+}
+
+/// Section 17.3: "Enabling and disabling of the clock input must be done
+/// when T1/T0 has been stable for at least one system clock cycle". A
+/// change in the cycle before the switch is a finding.
+#[test]
+fn switching_to_t1_while_it_changes_is_a_finding() {
+    let mut bench = bench();
+    bench.t1(Drive::High, Time::from_ps(bench.clock.time_of_edge(100).as_ps() - HALF_CYCLE));
+    bench.start(7, 0, 100);
+    assert_eq!(bench.finding_kinds(), [FindingKind::SetupTime]);
+}
+
+/// Switching from T1 while a count from it is on its way: the datasheet
+/// does not say whether the count still comes.
+#[test]
+fn switching_from_t1_with_a_count_on_its_way_faults() {
+    let mut bench = bench();
+    bench.start(7, 0, 0);
+    bench.t1(Drive::High, bench.clock.time_of_edge(100));
+    bench.run_to(101);
+    let what = "switching a 16-bit timer from Tn while a count from it is on its way";
+    assert_eq!(bench.write(TCCR1B, 1, 101), Err(PeripheralFault::Undefined { what }));
+}
+
+/// A floating T1 the counter counts is a finding, as for any input read.
+#[test]
+fn counting_a_floating_t1_is_a_finding() {
+    let mut bench = bench();
+    bench.t1(Drive::HighZ, Time::ZERO);
+    bench.start(7, 0, 10);
+    assert_eq!(bench.finding_kinds(), [FindingKind::FloatingInput]);
 }

@@ -90,3 +90,91 @@ fn external_accesses_take_as_long_as_on_an_arduino_mega_2560() {
     let floated = mcu.sim.findings().iter().filter(|f| f.kind == FindingKind::FloatingInput);
     assert!(floated.count() > 0, "an external read of a floating bus is a finding");
 }
+
+/// What `tests/firmware/xmem-internal.c` wrote on an Arduino Mega 2560 with
+/// ALE (PG2) wired to T5 (PL2): ALE pulses of eight of each operation,
+/// counted by Timer/Counter5 on T5, and AD7:0 after some accesses.
+fn internal_on_hardware() -> String {
+    let pulses = [
+        ("LDS SRAM", 8),
+        ("STS SRAM", 8),
+        ("LD SRAM", 8),
+        ("LDS r16", 8),
+        ("LDS GPIOR0", 8),
+        ("IN GPIOR0", 0),
+        ("OUT GPIOR0", 0),
+        ("LDS UBRR0L", 8),
+        ("PUSH", 8),
+        ("POP", 8),
+        ("RCALL", 8),
+        ("RCALL+RET", 16),
+        ("LDS ext", 8),
+        ("(nothing)", 2),
+    ];
+    let bus = [
+        ("STS 0x1055 <- A5, then IN PINA", 0x55),
+        ("STS 0x1055 <- A5, 3 NOPs, IN PINA", 0xA5),
+        ("LDS 0x1034 (= 96), then IN PINA", 0x34),
+        ("LDS 0x1034 (= 96), 3 NOPs, IN PINA", 0x34),
+        ("STS 0x9055 <- A5, then IN PINA", 0xA5),
+        ("LDS 0x9034, then IN PINA", 0x34),
+    ];
+    let mut text = String::from("ATmega2560 XMEM internal accesses (ALE pulses of 8)\r\n");
+    for (name, count) in pulses {
+        text += &format!("  {name:<11} {count:>3}\r\n");
+    }
+    text += "AD7:0 with XMBK\r\n";
+    for (read, pins) in bus {
+        text += &format!("  {read:<36} {pins:02X}\r\n");
+    }
+    text
+}
+
+#[test]
+fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
+    use microsim_avr::atmega2560::Mcu;
+    use microsim_core::sim::Sim;
+
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let ale = sim.nets_mut().add("ALE");
+    let id = Mcu::builder("U1", board())
+        .connect("PG2", ale)
+        .connect("PL2", ale)
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let firmware =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-internal.elf"))
+            .unwrap();
+    sim.get_mut(id).load(&parse_elf(&firmware, EM_AVR).unwrap()).unwrap();
+    let pin = |name: &str| sim.get(id).pin(name).unwrap();
+    let (rxd, txd) = (pin("PE0"), pin("PE1"));
+    // The bus keeper holds AD7:0 once SRE has driven them, but they float
+    // before.
+    let ad: Vec<_> = (0..8).map(|bit| pin(&format!("PA{bit}"))).collect();
+    for net in ad {
+        sim.allow_on(FindingKind::FloatingInput, net);
+    }
+    // The firmware clocks Timer/Counter5 from T5 before SRE drives ALE, so
+    // it counts a floating pin for a moment. That is a finding about the
+    // firmware, which subtracts what it counts with no operation.
+    sim.allow_on(FindingKind::FloatingInput, ale);
+    sim.allow_on(FindingKind::PulseDuration, ale);
+    let adapter = sim.add_component("adapter", None);
+    sim.set_rails(adapter, rails);
+    let mut port = SerialPort::new(&mut sim.build(adapter), rxd, txd, 9600);
+    let mut bench = sim.build_component("bench", None).on(rails);
+    let cx = bench.cx();
+    let expected = internal_on_hardware();
+    let length = expected.len();
+    let script = bench.spawn(move |_| async move {
+        let reply = port.receive_bytes(length).await;
+        cx.stop();
+        reply
+    });
+
+    assert_eq!(sim.run_until(Time::from_secs(2)), Ok(Stop::Requested));
+    let reply = sim.take_result(&script).unwrap();
+    assert_eq!(String::from_utf8_lossy(&reply), expected);
+}
