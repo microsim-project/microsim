@@ -4,7 +4,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -12,6 +12,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use crate::stm32g071::{Config, StartUp, device};
 
 const TIM1: u32 = 0x4001_2C00;
+const TIM2: u32 = 0x4000_0000;
 const TIM3: u32 = 0x4000_0400;
 const TIM16: u32 = 0x4001_4400;
 const TIM17: u32 = 0x4001_4800;
@@ -22,8 +23,8 @@ const IOPENR: u32 = 0x4002_1034;
 const APBENR1: u32 = 0x4002_103C;
 const APBENR2: u32 = 0x4002_1040;
 
-/// A G071 with TIM1, TIM3, TIM16 and TIM17 clocked, APBENR1's bit 1 and
-/// APBENR2's bits 11, 17 and 18, sleeping in a WFI loop.
+/// A G071 with TIM1, TIM2, TIM3, TIM16 and TIM17 clocked, APBENR1's bits 0
+/// and 1 and APBENR2's bits 11, 17 and 18, sleeping in a WFI loop.
 fn chip() -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     let elf = thumb_asm!(
@@ -36,7 +37,7 @@ fn chip() -> Standalone {
     "
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    mcu.write(APBENR1, Size::Word, 1 << 1).unwrap();
+    mcu.write(APBENR1, Size::Word, 0b11).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 11 | 1 << 17 | 1 << 18).unwrap();
     mcu
 }
@@ -184,4 +185,141 @@ fn tim3_drives_pwm_on_its_pin() {
     // 16 counts of 62.5 ns at 16 MHz: high for 4 of them.
     assert_eq!(rises[1].0 - rises[0].0, Time::from_us(1));
     assert_eq!(fall.0 - rises[0].0, Time::from_ns(250));
+}
+
+// ---- TIM2 ----
+
+/// RM0444 rev 6 sections 22.4.12, 22.4.15 and 22.4.16: TIM2's CNT, ARR and
+/// CCRx are 32 bits, and ARR resets to 0xFFFF_FFFF.
+#[test]
+fn tim2_counts_compares_and_overflows_across_32_bits() {
+    let mut mcu = chip();
+    assert_eq!(mcu.read(TIM2 + 0x2C, Size::Word), Ok(0xFFFF_FFFF));
+    write(&mut mcu, TIM2 + 0x24, 0xFFFF_FFF0).unwrap();
+    write(&mut mcu, TIM2 + 0x34, 0xFFFF_FFF8).unwrap();
+    write(&mut mcu, TIM2, 1).unwrap();
+    let start = mcu.now();
+    // At 16 MHz, 1 µs is 16 ticks: the counter matches CCR1 after 8 and
+    // overflows to 0 after 16, which sets UIF (section 22.4.5), and matches
+    // CCR2 to CCR4, which are 0.
+    assert_eq!(mcu.run_to(start + Time::from_ns(750)), Ok(Stop::Deadline));
+    let cnt = mcu.read(TIM2 + 0x24, Size::Word).unwrap();
+    assert!((0xFFFF_FFF8..0xFFFF_FFFF).contains(&cnt), "{cnt:#x}");
+    assert_eq!(mcu.read(TIM2 + 0x10, Size::Word), Ok(1 << 1));
+    assert_eq!(mcu.run_to(start + Time::from_ns(1250)), Ok(Stop::Deadline));
+    let cnt = mcu.read(TIM2 + 0x24, Size::Word).unwrap();
+    assert!(cnt < 0x10, "{cnt:#x}");
+    assert_eq!(mcu.read(TIM2 + 0x10, Size::Word), Ok(0b1_1111));
+}
+
+/// RM0444 rev 6 sections 22.3.5 and 22.4.16: a capture copies the counter
+/// into CCR1, all 32 bits of it on TIM2. DS12232 rev 5 table 13: PA5's AF2 is
+/// TIM2_CH1_ETR.
+#[test]
+fn tim2_captures_all_32_bits() {
+    let mut mcu = chip();
+    let pa5 = mcu.pin("PA5").unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let driver = mcu.nets_mut().add_driver(pa5, bench, Electrical::PLACEHOLDER);
+    mcu.schedule_drive(driver, Drive::Low, mcu.now());
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    mcu.write(0x5000_0020, Size::Word, 2 << 20).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_FBFF).unwrap();
+    // CC1S = 01: channel 1 captures TI1 (section 22.4.7), on rising edges.
+    write(&mut mcu, TIM2 + 0x18, 0b01).unwrap();
+    write(&mut mcu, TIM2 + 0x20, 1).unwrap();
+    write(&mut mcu, TIM2 + 0x24, 0x1234_0000).unwrap();
+    write(&mut mcu, TIM2, 1).unwrap();
+    let start = mcu.now();
+    mcu.schedule_drive(driver, Drive::High, start + Time::from_us(1));
+    assert_eq!(mcu.run_to(start + Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM2 + 0x10, Size::Word).unwrap() & 1 << 1, 1 << 1);
+    // 16 ticks in the microsecond before the edge, and a few more to pass
+    // the GPIO port.
+    let ccr1 = mcu.read(TIM2 + 0x34, Size::Word).unwrap();
+    assert!((0x1234_0010..0x1234_0018).contains(&ccr1), "{ccr1:#x}");
+}
+
+/// RM0444 rev 6 sections 22.4.12 and 22.4.13: bit 31 of TIM2_CNT is
+/// CNT[31], or UIFCPY, a read-only copy of UIF, with UIFREMAP set in
+/// TIMx_CR1 (section 22.4.1). What a write does to CNT[31] while UIFCPY
+/// hides it is not settled, so a write while it is 1 is refused.
+#[test]
+fn bit_31_of_tim2_cnt_is_uifcpy_with_uifremap() {
+    let mut mcu = chip();
+    let uifremap = 1 << 11;
+    write(&mut mcu, TIM2 + 0x24, 0x8000_0001).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0001));
+    write(&mut mcu, TIM2, uifremap).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x0000_0001));
+    let refusal = refused("TIM2", "writing TIMx_CNT with UIFREMAP set while CNT[31] is 1");
+    assert_eq!(write(&mut mcu, TIM2 + 0x24, 5), refusal);
+    write(&mut mcu, TIM2, 0).unwrap();
+    write(&mut mcu, TIM2 + 0x24, 5).unwrap();
+    write(&mut mcu, TIM2, uifremap).unwrap();
+    // UG sets UIF and clears the counter (section 22.4.6).
+    write(&mut mcu, TIM2 + 0x14, 1).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0000));
+    write(&mut mcu, TIM2 + 0x24, 0x8000_0007).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0007));
+}
+
+/// RM0444 rev 6 section 22.4.25: TIM2_AF1's ETRSEL 0011 selects the LSE,
+/// which the model refuses by name, as it does the comparators.
+#[test]
+fn tim2_etrsel_names_the_lse() {
+    let mut mcu = chip();
+    let lse = refused("TIM2", "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)");
+    assert_eq!(write(&mut mcu, TIM2 + 0x60, 0b0011 << 14), lse);
+    let comp1 = refused("TIM2", "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)");
+    assert_eq!(write(&mut mcu, TIM2 + 0x60, 0b0001 << 14), comp1);
+    let reserved = refused("TIM2", "a reserved TIMx_AF1 ETRSEL value");
+    assert_eq!(write(&mut mcu, TIM2 + 0x60, 0b0100 << 14), reserved);
+}
+
+/// RM0444 rev 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also for
+/// TIM2, so a burst that reaches its 32-bit CNT, ARR or CCRx is refused.
+/// Section 22.4.20: DBA counts words from TIMx_CR1.
+#[test]
+fn a_tim2_burst_to_a_32_bit_register_is_refused() {
+    let mut mcu = chip();
+    let refusal =
+        refused("TIM2", "a timer DMA burst that reaches a 32-bit TIMx_CNT, TIMx_ARR or TIMx_CCRx");
+    for register in [0x24, 0x2C, 0x34, 0x40] {
+        write(&mut mcu, TIM2 + 0x48, register / 4).unwrap();
+        assert_eq!(mcu.write(TIM2 + 0x4C, Size::Half, 1), refusal, "{register:#x}");
+    }
+    write(&mut mcu, TIM2 + 0x48, 0x28 / 4).unwrap();
+    assert_eq!(mcu.write(TIM2 + 0x4C, Size::Half, 3), Ok(()));
+    assert_eq!(mcu.read(TIM2 + 0x28, Size::Word), Ok(3));
+}
+
+/// TIM2 drives PWM with a period of more than 16 bits on its pin.
+///
+/// RM0444 rev 6 section 22.3.9: in PWM mode 1 the channel is high while the
+/// counter is below CCR1, in a period of ARR + 1 counts. DS12232 rev 5 table
+/// 13: PA5's AF2 is TIM2_CH1_ETR.
+#[test]
+fn tim2_drives_pwm_with_a_32_bit_period() {
+    let mut mcu = chip();
+    let pa5 = mcu.pin("PA5").unwrap();
+    mcu.write(IOPENR, Size::Word, 1).unwrap();
+    // GPIOA_AFRL's AF2 on PA5, and MODER's alternate function mode.
+    mcu.write(0x5000_0020, Size::Word, 2 << 20).unwrap();
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_FBFF).unwrap();
+    mcu.write(TIM2 + 0x18, Size::Half, 0b110 << 4).unwrap();
+    mcu.write(TIM2 + 0x20, Size::Half, 1).unwrap();
+    mcu.write(TIM2 + 0x2C, Size::Word, 99_999).unwrap();
+    mcu.write(TIM2 + 0x34, Size::Word, 70_000).unwrap();
+    mcu.write(TIM2, Size::Half, 1).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_ms(13)), Ok(Stop::Deadline));
+    let edges: Vec<_> =
+        mcu.nets().history(pa5).iter().filter(|&&(t, _)| t > start).copied().collect();
+    let rises: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::High).collect();
+    let fall = edges.iter().find(|&&(t, level)| level == Level::Low && t > rises[0].0).unwrap();
+    // 100 000 counts of 62.5 ns at 16 MHz: high for 70 000 of them.
+    assert_eq!(rises[1].0 - rises[0].0, Time::from_us(6250));
+    assert_eq!(fall.0 - rises[0].0, Time::from_us(4375));
 }

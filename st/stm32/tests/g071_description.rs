@@ -207,6 +207,9 @@ const DIFFERENCES: &[&str] = &[
     "TIM17.AF1: reset 0x00000001/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // RM0444 rev 6 table 61: vector 16 is TIM3's.
     "TIM2: interrupts [15], SVD [15, 16]",
+    // RM0444 rev 6 section 22.4.15: ARR resets to 0xFFFF_FFFF. The SVD gives 0.
+    "TIM2.ARR: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Table 61, as for TIM2.
     "TIM3: interrupts [16], SVD []",
     // RM0444 rev 6 section 22.4.15 gives ARR the reset value 0xFFFF_FFFF,
     // TIM2's, and table 125 gives ARR[31:16] to TIM2 only. TIM3's counter is
@@ -228,8 +231,8 @@ const DIFFERENCES: &[&str] = &[
 ///
 /// RM0444 rev 6 table 209 maps SPI's registers as 16 bits, and table 128
 /// TIM14's but CCMR1 and CNT. Tables 121, 125 and 134 map most of those of
-/// TIM1, TIM3, TIM16 and TIM17 as 16 bits.
-const SIXTEEN_BITS: &[&str] = &["SPI1", "SPI2", "TIM1", "TIM14", "TIM16", "TIM17", "TIM3"];
+/// TIM1, TIM2, TIM3, TIM16 and TIM17 as 16 bits.
+const SIXTEEN_BITS: &[&str] = &["SPI1", "SPI2", "TIM1", "TIM14", "TIM16", "TIM17", "TIM2", "TIM3"];
 
 /// Whether `difference` is only that the SVD gives a register of
 /// [`SIXTEEN_BITS`] 32 bits: its width, or a reset value whose 16 bits agree.

@@ -1,6 +1,6 @@
 //! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20, and the STM32G0's, RM0444 rev 6 chapters 21, 22, 24 and 25 (see
-//! [`g0`]). The sections cited are RM0490's.
+//! to 20, and the STM32G0's, with TIM2, RM0444 rev 6 chapters 21, 22, 24 and
+//! 25 (see [`g0`]). The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -10,7 +10,8 @@
 //! TIM16 and TIM17 count up and have one channel, which captures, with a
 //! repetition counter and the main output enable of the break. TIM1 has what
 //! TIM3 and TIM16 have, on four channels, and channels 5 and 6, which compare
-//! but have no pin, with two interrupt lines. All are the one model, which
+//! but have no pin, with two interrupt lines. The G0's TIM2 is TIM3 with a
+//! 32-bit counter, ARR and CCRx. All are the one model, which
 //! takes the registers and settings its [`Capabilities`] name.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
@@ -188,14 +189,16 @@
 //! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
-//! burst that reaches TIMx_DCR or TIMx_DMAR, CCxNE on a channel that captures,
-//! the break input filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM),
-//! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
-//! none of which arises (a lockup ends the run, RCC refuses the clock security
-//! system, the option bytes as shipped leave the SRAM parity check off, and on
-//! the G0 the PVD and the flash memory's ECC errors break only through
-//! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2),
-//! the commutation event and preloaded control (COMG, CCPC),
+//! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
+//! RM0444 draws TIMx_DMAR too narrow for, writing TIM2's TIMx_CNT with UIFREMAP
+//! set while `CNT[31]` is 1, as UIFCPY hides what happens to it, CCxNE on a
+//! channel that captures, the break input filters (BKF, BK2F) and bidirectional
+//! modes (BKBID, BKDSRM), break 2 without OSSI and OSSR set (BK2E, B2G), the
+//! system break sources, none of which arises (a lockup ends the run, RCC
+//! refuses the clock security system, the option bytes as shipped leave the
+//! SRAM parity check off, and on the G0 the PVD and the flash memory's ECC
+//! errors break only through SYSCFG_CFGR2, which has no model, RM0444 rev 6
+//! section 8.1.2), the commutation event and preloaded control (COMG, CCPC),
 //! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
 //! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
 //! level OISx or OISxN other than the inactive level CCxP or CCxNP, which the
@@ -836,6 +839,18 @@ pub mod g0 {
         ..c0::TIM3
     };
 
+    /// TIM2 (chapter 22): TIM3 with a 32-bit counter (section 22.2), whose
+    /// ETR can also come from the LSE (section 22.4.25).
+    pub const TIM2: Capabilities = Capabilities {
+        counter: 0xFFFF_FFFF,
+        etr_sources: &[
+            (0b0001, COMP1_ETR),
+            (0b0010, COMP2_ETR),
+            (0b0011, "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)"),
+        ],
+        ..TIM3
+    };
+
     /// TIM16 (chapter 25): the C0's, with the comparators as break inputs
     /// (section 25.6.17), and TI1 from the LSI, the LSE or the RTC's
     /// wake-up (section 25.6.18). MCO2 is on the G0B1 and G0C1 only.
@@ -1023,6 +1038,32 @@ pub const G0_TIM3_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of the G0's TIM2: TIM3's, but for ARR's reset value
+/// (RM0444 rev 6 section 22.4.15).
+pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF_FFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "OR1", offset: reg::OR1, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(0) },
+    ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
 pub type Timer = Async<Regs>;
 
 /// Add TIM1, with its CH1 to CH4, CH1N to CH3N, BKIN and BKIN2 signals. ETR
@@ -1042,6 +1083,11 @@ pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &m
         Family::G0 => &g0::TIM14,
     };
     add(caps, description, cx);
+}
+
+/// Add the G0's TIM2, with its CH1 to CH4 signals.
+pub fn add_tim2(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add(&g0::TIM2, description, cx);
 }
 
 /// Add TIM3, with its CH1 to CH4 signals.
@@ -1542,7 +1588,9 @@ impl Regs {
     /// than count: the overflow or underflow, a turn, or one that makes CNT
     /// equal a CCRx.
     fn ticks_to_event(&self) -> u64 {
-        let (cnt, arr) = (self.cnt, self.arr_now);
+        // In u64, as the distance to the overflow of a 32-bit counter can be
+        // 2^32 ticks.
+        let (cnt, arr) = (u64::from(self.cnt), u64::from(self.arr_now));
         let wrap = match (self.centre(), self.down) {
             (false, false) => arr - cnt + 1,
             (false, true) => cnt + 1,
@@ -1552,14 +1600,14 @@ impl Regs {
         debug_assert!(wrap > 0, "the counter steps before it turns");
         let outputs = self.channels.iter().enumerate().filter(|&(index, _)| !self.is_input(index));
         let compare = outputs.filter_map(|(_, channel)| {
-            let ccr = channel.ccr_now;
+            let ccr = u64::from(channel.ccr_now);
             if self.down {
                 (ccr < cnt).then(|| cnt - ccr)
             } else {
                 (ccr > cnt && ccr <= arr).then(|| ccr - cnt)
             }
         });
-        u64::from(compare.fold(wrap, u32::min))
+        compare.fold(wrap, u64::min)
     }
 
     /// Forget which channels matched at the last tick, as the next tick
@@ -2068,7 +2116,7 @@ impl Regs {
             reg::CCMR2 if self.channels.len() > 2 => self.ccmr[1],
             reg::CCMR3 if self.channels.len() > 4 => self.ccmr[2],
             reg::CCER => self.ccer,
-            reg::CNT => self.cnt | bit(self.sr & UIF != 0 && self.cr1 & UIFREMAP != 0, UIFCPY),
+            reg::CNT => self.read_cnt(),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
             offset if self.channel_of(offset).is_some() => {
@@ -2111,7 +2159,7 @@ impl Regs {
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
             reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value)?,
             reg::CCER => self.write_ccer(value, cx)?,
-            reg::CNT => self.write_cnt(value & !UIFCPY)?,
+            reg::CNT => self.write_cnt(value)?,
             reg::PSC => {
                 reserved(value, 0xFFFF, "a reserved bit of TIMx_PSC")?;
                 self.psc = value;
@@ -2568,7 +2616,26 @@ impl Regs {
         Ok(())
     }
 
+    /// TIMx_CNT as firmware reads it: with UIFREMAP set, bit 31 is UIFCPY,
+    /// over `CNT[31]` of a 32-bit counter (sections 22.4.12 and 22.4.13).
+    fn read_cnt(&self) -> u32 {
+        if self.cr1 & UIFREMAP == 0 {
+            self.cnt
+        } else {
+            self.cnt & !UIFCPY | if self.sr & UIF != 0 { UIFCPY } else { 0 }
+        }
+    }
+
     fn write_cnt(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        // UIFCPY is read-only. A 16-bit counter has nothing at bit 31
+        // without it either, and takes the bit as before.
+        let remapped = self.cr1 & UIFREMAP != 0;
+        if remapped && self.cnt & UIFCPY != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing TIMx_CNT with UIFREMAP set while CNT[31] is 1",
+            });
+        }
+        let value = if remapped || self.caps.counter <= 0xFFFF { value & !UIFCPY } else { value };
         if value & !self.caps.counter != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CNT" });
         }
@@ -2889,6 +2956,14 @@ impl Regs {
         if target == reg::DCR || target == reg::DMAR {
             return Err(PeripheralFault::Unmodelled {
                 what: "a timer DMA burst that reaches TIMx_DCR or TIMx_DMAR",
+            });
+        }
+        // RM0444 rev 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also
+        // for TIM2, so how a burst moves TIM2's 32-bit registers is open.
+        let wide = target == reg::CNT || target == reg::ARR || self.channel_of(target).is_some();
+        if self.caps.counter > 0xFFFF && wide {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a timer DMA burst that reaches a 32-bit TIMx_CNT, TIMx_ARR or TIMx_CCRx",
             });
         }
         Ok(Some(self.base + target + (offset & 3)))

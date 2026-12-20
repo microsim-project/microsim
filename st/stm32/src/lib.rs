@@ -809,8 +809,8 @@ const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("BKIN2", Direction::In),
 ];
 
-/// TIM3's signals: its channels drive their pins for compare and read them
-/// for capture. ETR's uses are refused.
+/// TIM2's and TIM3's signals: their channels drive their pins for compare and
+/// read them for capture. ETR's uses are refused.
 const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("CH1", Direction::Both),
     ("CH2", Direction::Both),
@@ -849,6 +849,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "syscfg") => (syscfg::add, syscfg::REGISTERS, &[]),
         (Family::C0, "tim1") => (timer::add_tim1, timer::TIM1_REGISTERS, TIM1_SIGNALS),
         (Family::G0, "tim1") => (timer::add_tim1, timer::G0_TIM1_REGISTERS, TIM1_SIGNALS),
+        (Family::G0, "tim2") => (timer::add_tim2, timer::G0_TIM2_REGISTERS, TIM3_SIGNALS),
         (Family::C0, "tim3") => (timer::add_tim3, timer::TIM3_REGISTERS, TIM3_SIGNALS),
         (Family::G0, "tim3") => (timer::add_tim3, timer::G0_TIM3_REGISTERS, TIM3_SIGNALS),
         // The model uses TIM14's channel as an output only: input capture is
