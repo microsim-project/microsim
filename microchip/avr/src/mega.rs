@@ -1169,10 +1169,11 @@ fn add_model(
 ) -> PeripheralId {
     let name = &planned.name[..];
     match &planned.model {
-        Model::Timer8 { layout, vectors, t, .. } => {
+        Model::Timer8 { layout, vectors, asynchronous, t, .. } => {
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
-            peripherals.push(name, timer8::placed(layout.clone(), *vectors, tn, outputs))
+            let timer = timer8::placed(layout.clone(), *vectors, *asynchronous, tn, outputs);
+            peripherals.push(name, timer)
         }
         Model::Timer16 { layout, vectors, channels, icp, t, .. } => {
             let icp = wiring.input(icp);

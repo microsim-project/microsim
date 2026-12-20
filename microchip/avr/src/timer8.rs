@@ -1,10 +1,18 @@
-//! The 8-bit Timer/Counter0 (DS40002061B chapter 15, DS40002211A chapter
-//! 16), around the counting the timers share (`timer.rs`).
+//! The 8-bit Timer/Counters, around the counting the timers share.
+//!
+//! These are Timer/Counter0 (DS40002061B chapter 15, DS40002211A chapter 16)
+//! and Timer/Counter2 (DS40002061B chapter 18, DS40002211A chapter 20). The
+//! counting is in `timer.rs`.
 //!
 //! Modelled: every waveform generation mode of table 15-8, with the compare
 //! registers buffered in the PWM modes, the internal prescaler, the compare
 //! outputs with their forced compares, the external clock on pin Tn, and the
 //! interrupt flags. The timing is that of `timer.rs`.
+//!
+//! Timer/Counter2 is the same timer, with a prescaler of its own that has
+//! other divisions (table 18-9), no Tn, and ASSR for its asynchronous
+//! operation from TOSC1 (section 18.9). Not modelled, and a fault when
+//! selected: that asynchronous operation.
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx connects it and leaves alone
@@ -13,7 +21,7 @@
 use std::iter;
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::timer::{CS, Mode, Timer};
+use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -30,13 +38,15 @@ pub const TCNT0: u16 = 0x46;
 pub const OCR0A: u16 = 0x47;
 pub const OCR0B: u16 = 0x48;
 pub const TIMSK0: u16 = 0x6E;
+/// ASSR, of Timer/Counter2 on the ATmega328P.
+pub const ASSR: u16 = 0xB6;
 
 // Bits of TCCRnA and TCCRnB, sections 15.9.1 and 15.9.2.
 const COMB: u8 = 0b11 << 4;
 const WGM2: u8 = 1 << 3;
 
-/// The registers the model implements.
-pub const REGISTERS: [ModelledRegister; 7] = [
+/// The registers the model implements, and ASSR for a timer that has it.
+pub const REGISTERS: [ModelledRegister; 8] = [
     ModelledRegister { name: "TIFR{n}", bytes: &[TIFR0], reset: Some(0) },
     ModelledRegister { name: "TCCR{n}A", bytes: &[TCCR0A], reset: Some(0) },
     ModelledRegister { name: "TCCR{n}B", bytes: &[TCCR0B], reset: Some(0) },
@@ -44,7 +54,14 @@ pub const REGISTERS: [ModelledRegister; 7] = [
     ModelledRegister { name: "OCR{n}A", bytes: &[OCR0A], reset: Some(0) },
     ModelledRegister { name: "OCR{n}B", bytes: &[OCR0B], reset: Some(0) },
     ModelledRegister { name: "TIMSK{n}", bytes: &[TIMSK0], reset: Some(0) },
+    ModelledRegister { name: "ASSR", bytes: &[ASSR], reset: Some(0) },
 ];
+
+/// The registers of a timer, with ASSR where it has `asynchronous`
+/// operation.
+pub fn registers(asynchronous: bool) -> &'static [ModelledRegister] {
+    &REGISTERS[..if asynchronous { 8 } else { 7 }]
+}
 
 /// The interrupt vector numbers of the timer on a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +75,8 @@ impl Vectors {
     /// The vectors by their names in the description's tc8 kind.
     pub const NAMES: [&str; 3] = ["COMPA", "COMPB", "OVF"];
 
-    /// The vectors on the ATmega328P, DS40002061B table 12-6, counted from
-    /// 0.
+    /// The vectors of Timer/Counter0 on the ATmega328P, DS40002061B table
+    /// 12-6, counted from 0.
     pub fn as_on_the_atmega328p() -> Self {
         Vectors { compa: 14, compb: 15, ovf: 16 }
     }
@@ -85,16 +102,20 @@ impl Timer8 {
     /// A timer placed where a device has it.
     ///
     /// Its registers and vectors are where `layout` and `vectors` put them.
-    /// It reads its external clock from `tn`, where it has one, and drives
-    /// its compare outputs through `outputs`.
+    /// It is Timer/Counter2, with ASSR and its prescaler, where it has
+    /// `asynchronous` operation. It reads its external clock from `tn`,
+    /// where it has one, and drives its compare outputs through `outputs`.
     pub fn placed(
         layout: Layout,
         vectors: Vectors,
+        asynchronous: bool,
         tn: Option<InputId>,
         outputs: [Option<DriverId>; 2],
     ) -> Self {
         let [a, b] = outputs;
-        Timer8 { base: Timer::new(0xFF, 2, false, tn, [a, b, None]), tccrb: 0, layout, vectors }
+        let clocks = if asynchronous { &TIMER2_CLOCKS } else { &SYNCHRONOUS_CLOCKS };
+        let base = Timer::new(0xFF, clocks, 2, false, tn, [a, b, None]);
+        Timer8 { base, tccrb: 0, layout, vectors }
     }
 
     /// Catch up with every count at or before `cycle`.
@@ -143,6 +164,9 @@ impl Timer8 {
             OCR0A => self.base.ocr(0) as u8,
             OCR0B => self.base.ocr(1) as u8,
             TIMSK0 => self.base.timsk,
+            // In synchronous operation the update busy flags are clear: no
+            // write waits to cross to TOSC1's clock (section 18.11.8).
+            ASSR => 0,
             _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
         })
     }
@@ -175,6 +199,14 @@ impl Timer8 {
             TCNT0 => self.base.write_tcnt(u16::from(value)),
             OCR0A => self.base.write_ocr(0, u16::from(value)),
             OCR0B => self.base.write_ocr(1, u16::from(value)),
+            // EXCLK and AS2 select TOSC1 (section 18.11.8). The rest read
+            // only.
+            ASSR if value & 0x60 != 0 => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Timer/Counter2's asynchronous operation from TOSC1 (EXCLK, AS2)",
+                });
+            }
+            ASSR => {}
             _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
         }
         self.base.drive_outputs(cx);
@@ -213,10 +245,11 @@ impl Timer8 {
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
+    asynchronous: bool,
     tn: Option<InputId>,
     outputs: [Option<DriverId>; 2],
 ) -> Async<Timer8> {
-    Async::new(Timer8::placed(layout, vectors, tn, outputs), behaviour)
+    Async::new(Timer8::placed(layout, vectors, asynchronous, tn, outputs), behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can

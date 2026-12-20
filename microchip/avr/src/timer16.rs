@@ -25,7 +25,7 @@ use std::iter;
 
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
-use crate::timer::{CS, Mode, Timer, Top, changed_since, edges_seen};
+use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -149,7 +149,7 @@ impl Timer16 {
     ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
         Timer16 {
-            base: Timer::new(0xFFFF, channels, true, tn, outputs),
+            base: Timer::new(0xFFFF, &SYNCHRONOUS_CLOCKS, channels, true, tn, outputs),
             tccrb: 0,
             temp: 0,
             icp,

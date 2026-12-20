@@ -60,6 +60,7 @@ fn every_part_of_the_atmega2560_is_built_from_its_description() {
 /// Table 14-1 has the vectors, counted from 0 here as the core counts them,
 /// and tables 13-6 to 13-33 the pins.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn the_models_have_the_atmega2560s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
@@ -107,10 +108,17 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             }
             // Tables 13-6, 13-12 and 13-21: OC0A on PB7, T0 on PD7 and OC0B
             // on PG5.
-            Model::Timer8 { vectors, t, outputs, .. } => {
+            Model::Timer8 { vectors, asynchronous: false, t, outputs, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
                 assert_eq!(*t, Some(pin('D', 7)));
                 assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('G', 5))]);
+            }
+            // Table 14-1 has the vectors, and tables 13-6 and 13-24 OC2A on
+            // PB4 and OC2B on PH6.
+            Model::Timer8 { vectors, asynchronous: true, t, outputs, .. } => {
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, 14, 15));
+                assert_eq!(*t, None);
+                assert_eq!(*outputs, [Some(pin('B', 4)), Some(pin('H', 6))]);
             }
             // Tables 13-6, 13-12, 13-15, 13-24 and 13-33: ICPn, Tn and OCnA
             // to OCnC of each timer, which has three compare units, section
@@ -153,8 +161,8 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
-        "XMEM", "EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1", "USART2",
-        "USART3", "SPI", "SYSTEM", "GPIOR",
+        "XMEM", "EXINT", "EEPROM", "TC0", "TC2", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1",
+        "USART2", "USART3", "SPI", "SYSTEM", "GPIOR",
     ];
     assert_eq!(names, expected);
 }
@@ -447,14 +455,14 @@ fn a_call_pushes_three_bytes() {
     assert_eq!(mcu.cpu.sp, RAM_END);
 }
 
-/// What the model does not have faults, naming the register: here ASSR,
-/// Timer/Counter2's (section 20.10.6), and OSCCAL, the RC oscillator's
-/// calibration (section 10.13.1).
+/// What the model does not have faults, naming the register: here GTCCR,
+/// the timers' prescaler resets (section 18.4.1), and OSCCAL, the RC
+/// oscillator's calibration (section 10.13.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0xB6, Size::Byte), unmodelled("ASSR"));
+    assert_eq!(mcu.read(0x43, Size::Byte), unmodelled("GTCCR"));
     assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
 }
 
@@ -516,4 +524,45 @@ fn timer5_compare_a_interrupts_at_its_own_addresses() {
     assert_eq!(mcu.cpu.r[20], 4);
     assert_eq!(mcu.run(60), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.r[20], 5);
+}
+
+/// Timer/Counter2 as Arduino's `init()` and `analogWrite(10, 64)` set it
+/// up on a Mega: phase correct PWM at clk/64, with OC2A on PB4. Section
+/// 20.4.4: phase correct PWM runs at fclk_I/O / (N 510), here a period of
+/// 32640 cycles. Non-inverting, OC2A is set on the match counting down and
+/// cleared on the one counting up (table 20-4): high for the 128 counts
+/// from 64 down to 0 and back, 8192 cycles.
+#[test]
+fn timer2_drives_phase_correct_pwm_on_pb4() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 1 << CS22
+            sts TCCR2B, r16         ; clk/64
+            ldi r16, 1 << WGM20
+            sts TCCR2A, r16         ; phase correct, TOP 0xFF
+            sbi DDRB, 4
+            ldi r16, 64
+            sts OCR2A, r16
+            ldi r16, (1 << COM2A1) | (1 << WGM20)
+            sts TCCR2A, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(200_000), Ok(Stop::Deadline));
+    let pb4 = mcu.pin("PB4").unwrap();
+    let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();
+    let history = mcu.nets().history(pb4);
+    let changes: Vec<(u64, Level)> = history
+        .iter()
+        .map(|&(time, level)| (cycle(time), level))
+        .filter(|&(c, _)| c > 40_000)
+        .collect();
+    assert!(changes.len() > 6, "{changes:?}");
+    for pair in changes.windows(2) {
+        let expected = if pair[0].1 == Level::High { 8192 } else { 32640 - 8192 };
+        assert_eq!(pair[1].0 - pair[0].0, expected, "{changes:?}");
+    }
 }

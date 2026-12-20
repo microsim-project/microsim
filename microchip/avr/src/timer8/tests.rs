@@ -20,7 +20,18 @@ struct Bench {
     findings: Vec<Finding<()>>,
 }
 
+/// Timer/Counter0.
 fn tc0() -> Bench {
+    bench(false)
+}
+
+/// Timer/Counter2, at the addresses the model knows its registers by, with
+/// no T0, which it does not have.
+fn tc2() -> Bench {
+    bench(true)
+}
+
+fn bench(asynchronous: bool) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let u1 = sim.add_component("U1", Some("ATmega328P"));
@@ -36,7 +47,9 @@ fn tc0() -> Bench {
     let outputs: Vec<NetId> = ["OC0A", "OC0B"].map(|name| nets.add(name)).into();
     let drivers = [0, 1].map(|x| Some(nets.add_driver(outputs[x], u1, Electrical::PLACEHOLDER)));
     let layout = Layout::as_on_the_atmega328p();
-    let timer = Timer8::placed(layout, Vectors::as_on_the_atmega328p(), Some(t0_input), drivers);
+    let vectors = Vectors::as_on_the_atmega328p();
+    let tn = (!asynchronous).then_some(t0_input);
+    let timer = Timer8::placed(layout, vectors, asynchronous, tn, drivers);
     let clock = Clock::new(16_000_000);
     Bench { sim, clock, timer, t0, outputs, findings: Vec::new() }
 }
@@ -276,7 +289,7 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
     use microsim_core::sim::net::Nets;
 
     let vectors = Vectors::as_on_the_atmega328p();
-    let mut timer = placed(Layout::as_on_the_atmega328p(), vectors, None, [None; 2]);
+    let mut timer = placed(Layout::as_on_the_atmega328p(), vectors, false, None, [None; 2]);
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
     let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
     let mut waits = Waits::default();
@@ -516,6 +529,36 @@ fn a_pulse_on_t0_shorter_than_a_cycle_is_a_finding() {
     bench.run_to(110);
     let kinds: Vec<_> = bench.findings.iter().map(|finding| finding.kind).collect();
     assert_eq!(kinds, [FindingKind::PulseDuration]);
+}
+
+/// Table 18-9: Timer/Counter2's clock select divides by 1, 8, 32, 64, 128,
+/// 256 and 1024, from its own prescaler, with no external clock. Section
+/// 18.10: "Setting the PSRASY bit in GTCCR resets the prescaler", which
+/// otherwise runs from reset, as Timer/Counter0's does (section 17.2).
+#[test]
+fn timer2_divides_by_its_own_prescaler() {
+    for (cs, division) in [(1, 1), (2, 8), (3, 32), (4, 64), (5, 128), (6, 256), (7, 1024)] {
+        let mut bench = tc2();
+        bench.write(TCCR0B, cs, 0).unwrap();
+        assert_eq!(bench.read(TCNT0, 10 * division - 1), 9, "CS2 = {cs}");
+        assert_eq!(bench.read(TCNT0, 10 * division), 10, "CS2 = {cs}");
+    }
+}
+
+/// Section 18.11.8: ASSR's update busy flags are set by writes "when
+/// Timer/Counter2 operates asynchronously", so they read 0 here, and they
+/// are read only. EXCLK and AS2, which clock the timer from TOSC1, are not
+/// modelled.
+#[test]
+fn timer2_has_assr_without_its_asynchronous_operation() {
+    let what = "Timer/Counter2's asynchronous operation from TOSC1 (EXCLK, AS2)";
+    let mut bench = tc2();
+    bench.write(ASSR, 0x9F, 0).unwrap();
+    assert_eq!(bench.read(ASSR, 0), 0);
+    for bit in [5, 6] {
+        let fault = Err(PeripheralFault::Unmodelled { what });
+        assert_eq!(bench.write(ASSR, 1 << bit, 0), fault);
+    }
 }
 
 mod at_the_pins {

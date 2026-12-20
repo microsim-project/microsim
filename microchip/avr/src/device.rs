@@ -162,6 +162,8 @@ pub(crate) enum Model {
     Timer8 {
         layout: Layout,
         vectors: timer8::Vectors,
+        /// Whether it is Timer/Counter2, with ASSR and its own prescaler.
+        asynchronous: bool,
         /// The external clock input, Tn, where the timer has one.
         t: Option<Pin>,
         /// The pins of the compare units' outputs, OCnA and OCnB, where
@@ -324,13 +326,14 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 15] = [
+const MODELS: [(&str, Plan); 16] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("tc8", plan_timer8),
+    ("tc8_async", plan_timer8_async),
     ("tc16", plan_timer16),
     ("tc10", plan_timer10),
     ("usart", plan_usart),
@@ -476,15 +479,33 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resu
 
 /// An 8-bit timer.
 fn plan_timer8(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    plan_8_bits(planner, peripheral, false)
+}
+
+/// Timer/Counter2, the 8-bit timer with asynchronous operation.
+fn plan_timer8_async(
+    planner: &mut Planner,
+    peripheral: &chipdesc::Peripheral,
+) -> Result<(), Error> {
+    plan_8_bits(planner, peripheral, true)
+}
+
+fn plan_8_bits(
+    planner: &mut Planner,
+    peripheral: &chipdesc::Peripheral,
+    asynchronous: bool,
+) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &timer8::REGISTERS)?;
+    let registers = timer8::registers(asynchronous);
+    let (layout, addresses) = planner.layout(peripheral, name, registers)?;
     let [compa, compb, ovf] =
         timer8::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = timer8::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
     let t = planner.optional_pin(peripheral, "T")?;
     let outputs =
         [planner.optional_pin(peripheral, "OCA")?, planner.optional_pin(peripheral, "OCB")?];
-    planner.add(name, addresses, Model::Timer8 { layout, vectors, t, outputs });
+    let model = Model::Timer8 { layout, vectors, asynchronous, t, outputs };
+    planner.add(name, addresses, model);
     Ok(())
 }
 

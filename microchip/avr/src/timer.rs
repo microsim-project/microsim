@@ -51,6 +51,48 @@ pub const ICF: u8 = 1 << 5;
 /// The clock select bits, CSn2:0, in TCCRnB.
 pub const CS: u8 = 0b111;
 
+/// What a value of CSn2:0 selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockSelect {
+    /// No clock: the counter stands still.
+    Stopped,
+    /// The prescaler's output, a count every so many cycles.
+    Divided(u64),
+    /// The edges of Tn, the rising ones or the falling ones.
+    Tn { rising: bool },
+}
+
+/// The clocks of Timer/Counter0 and the 16-bit timers, tables 15-9 and
+/// 16-5.
+pub const SYNCHRONOUS_CLOCKS: [ClockSelect; 8] = {
+    use ClockSelect::*;
+    [
+        Stopped,
+        Divided(1),
+        Divided(8),
+        Divided(64),
+        Divided(256),
+        Divided(1024),
+        Tn { rising: false },
+        Tn { rising: true },
+    ]
+};
+
+/// The clocks of Timer/Counter2, from its own prescaler, table 18-9.
+pub const TIMER2_CLOCKS: [ClockSelect; 8] = {
+    use ClockSelect::*;
+    [
+        Stopped,
+        Divided(1),
+        Divided(8),
+        Divided(32),
+        Divided(64),
+        Divided(128),
+        Divided(256),
+        Divided(1024),
+    ]
+};
+
 /// The edges from the one at which the synchroniser sees an edge on Tn to
 /// the count it makes.
 ///
@@ -349,6 +391,8 @@ pub struct Timer {
     pub tccra: u8,
     /// CSn2:0.
     pub cs: u8,
+    /// What each value of CSn2:0 selects.
+    clocks: &'static [ClockSelect; 8],
     pub timsk: u8,
     pub tifr: u8,
     /// The flags there are, which are TIMSKn's bits too.
@@ -382,12 +426,13 @@ pub struct Timer {
 }
 
 impl Timer {
-    /// A timer at reset, in normal mode, counting up to `max`, with
-    /// `channels` compare units, the input capture flag where `capture`
-    /// says, its external clock read by `tn` where it has one and its
-    /// compare outputs driven by `outputs`.
+    /// A timer at reset, in normal mode, counting up to `max` from the
+    /// `clocks` CSn2:0 selects, with `channels` compare units, the input
+    /// capture flag where `capture` says, its external clock read by `tn`
+    /// where it has one and its compare outputs driven by `outputs`.
     pub fn new(
         max: u16,
+        clocks: &'static [ClockSelect; 8],
         channels: usize,
         capture: bool,
         tn: Option<InputId>,
@@ -409,6 +454,7 @@ impl Timer {
             counter,
             tccra: 0,
             cs: 0,
+            clocks,
             timsk: 0,
             tifr: 0,
             flags: TOV | if capture { ICF } else { 0 } | compare_flags,
@@ -426,10 +472,14 @@ impl Timer {
         }
     }
 
-    /// Whether the counter counts edges on Tn: CSn2:0 = 6 for falling ones
-    /// and 7 for rising ones (tables 15-9 and 16-5).
+    /// What CSn2:0 selects.
+    fn clock(&self) -> ClockSelect {
+        self.clocks[usize::from(self.cs & CS)]
+    }
+
+    /// Whether the counter counts edges on Tn.
     pub fn external(&self) -> bool {
-        self.cs >= 6
+        matches!(self.clock(), ClockSelect::Tn { .. })
     }
 
     /// Tn's net, while the counter counts its edges.
@@ -440,12 +490,8 @@ impl Timer {
     /// CPU cycles per count, or `None` while the timer is stopped or counts
     /// Tn.
     fn division(&self) -> Option<u64> {
-        match self.cs {
-            1 => Some(1),
-            2 => Some(8),
-            3 => Some(64),
-            4 => Some(256),
-            5 => Some(1024),
+        match self.clock() {
+            ClockSelect::Divided(division) => Some(division),
             _ => None,
         }
     }
@@ -530,7 +576,7 @@ impl Timer {
                 cx.report(Finding::pulse_duration(net, time, BY_TN));
             }
         }
-        let rising = self.cs == 7;
+        let rising = self.clock() == ClockSelect::Tn { rising: true };
         for edge in edges_seen(cx, tn, self.tn_detected, to) {
             let time = sample_time(cx.clock, edge);
             let level = cx.nets.reading_at(tn, time);
@@ -557,7 +603,7 @@ impl Timer {
     /// datasheet does not say whether a count already on its way from Tn
     /// still comes after the switch, so that is a fault.
     pub fn select_clock(&mut self, cs: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let to_tn = cs >= 6;
+        let to_tn = matches!(self.clocks[usize::from(cs & CS)], ClockSelect::Tn { .. });
         if to_tn != self.external() {
             self.switch_tn(to_tn, cx)?;
         }

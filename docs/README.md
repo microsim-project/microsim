@@ -135,10 +135,11 @@ files stay witnesses: tests check the descriptions against them.
 The chips that are currently implemented are:
 
 - In the `microsim-avr` crate, the [ATmega328P][atmega328p] and
-  [ATmega168P][atmega168p] without their timer 2, ADC, analog comparator, TWI
-  and watchdog. The [ATmega32U4][atmega32u4] without its ADC, analog
-  comparator, TWI and watchdog. The [ATmega2560][atmega2560] without its
-  timer 2, ADC, analog comparator, TWI and watchdog. The
+  [ATmega168P][atmega168p] without timer 2's asynchronous operation, their
+  ADC, analog comparator, TWI and watchdog. The [ATmega32U4][atmega32u4]
+  without its ADC, analog comparator, TWI and watchdog. The
+  [ATmega2560][atmega2560] without timer 2's asynchronous operation, its ADC,
+  analog comparator, TWI and watchdog. The
   [ATmega16U2][atmega16u2] without its watchdog, analog comparator, or direct
   drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
