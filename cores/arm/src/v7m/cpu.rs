@@ -1,6 +1,9 @@
 //! An ARMv7-M core, as the Cortex-M4 implements it: the Thumb-2
 //! instruction set and the ARMv7-M exception model.
 //!
+//! With the DSP extension, and the registers, loads, stores and transfers
+//! of the floating-point extension, FPv4-SP.
+//!
 //! Instruction semantics follow the ARMv7-M Architecture Reference Manual
 //! (DDI 0403E.e). Cycle counts follow the Cortex-M4 Technical Reference
 //! Manual (100166 0001-04) table 3-1, with no wait states: the bus adds
@@ -35,6 +38,7 @@
 use std::convert::Infallible;
 
 mod dsp;
+mod fp;
 mod load_store;
 mod thumb2;
 
@@ -76,6 +80,9 @@ pub struct Config {
     /// Whether the core has the DSP extension, as ARMv7E-M cores such as
     /// the Cortex-M4 do: its instructions and the GE bits of APSR.
     pub dsp: bool,
+    /// Whether the core has the floating-point extension, FPv4-SP, as the
+    /// Cortex-M4F does: S0 to S31, FPSCR, CONTROL.FPCA, and CP10 and CP11.
+    pub fpu: bool,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -89,8 +96,7 @@ impl Config {
     /// (RM0316 rev 10 section 14.1.1). 32 interrupts and no SysTick
     /// reference clock until a chip says otherwise.
     ///
-    /// With the DSP extension. CPACR is not modelled yet, so the FPU stays
-    /// disabled as at reset, and its instructions raise NOCP UsageFaults.
+    /// With the DSP extension and the FPU.
     pub fn cortex_m4f() -> Config {
         Config {
             irq_count: 32,
@@ -100,6 +106,7 @@ impl Config {
             // NOREF: no reference clock. SKEW: no exact 10 ms value.
             systick_calib: 0xC000_0000,
             dsp: true,
+            fpu: true,
             stop_on_hard_fault: false,
         }
     }
@@ -203,6 +210,14 @@ pub struct Cpu {
     spsel: bool,
     /// CONTROL.nPRIV: Thread mode is unprivileged.
     npriv: bool,
+    /// CONTROL.FPCA: the floating-point state belongs to the code running,
+    /// and an exception entry has to stack it (DDI 0403E.e B1.4.4).
+    fpca: bool,
+    /// S0 to S31, the registers of the floating-point extension. D0 to D15
+    /// are pairs of them: `S<2n>` is the low half of `D<n>` (A2.5.2).
+    pub s: [u32; 32],
+    /// FPSCR, the floating-point status and control register (A2.5.3).
+    pub fpscr: u32,
     sleep: Option<Sleep>,
     /// The event register of WFE and SEV.
     event: bool,
@@ -330,6 +345,16 @@ enum Access {
     /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
     /// As words are moved, they leave `list`.
     Multiple {
+        load: bool,
+        list: u32,
+        addr: u32,
+        cycle: Cycles,
+        then: Then,
+    },
+    /// The loads and stores of the floating-point extension: the S
+    /// registers in `list`, as words from `addr` up, the first in cycle
+    /// `cycle`. As words are moved, they leave `list`.
+    Float {
         load: bool,
         list: u32,
         addr: u32,
@@ -566,7 +591,7 @@ impl<Io> Cx<Cpu, Io> {
     /// main stack. `return_address` is where the interrupted code carries
     /// on.
     async fn push_stack(&self, return_address: u32, use_psp: bool) -> Result<(), ComponentFault> {
-        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address, use_psp));
+        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address, use_psp))?;
         for (i, word) in words.into_iter().enumerate() {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
@@ -643,7 +668,9 @@ impl<Io> Cx<Cpu, Io> {
 
 impl Cpu {
     /// A core whose registers are all zero. On hardware, everything but
-    /// the stack pointer, PC and the special registers is unknown at reset.
+    /// the stack pointer, PC and the special registers is unknown at reset,
+    /// and so are S0 to S31. FPSCR is zero, as PM0214 rev 10 section 4.6.4
+    /// gives, where DDI 0403E.e A2.5.3 leaves it unknown.
     pub fn new(config: Config) -> Cpu {
         Cpu {
             r: [0; 13],
@@ -661,6 +688,9 @@ impl Cpu {
             exclusive: None,
             spsel: false,
             npriv: false,
+            fpca: false,
+            s: [0; 32],
+            fpscr: 0,
             sleep: None,
             event: false,
             reset_requested: false,
@@ -715,9 +745,9 @@ impl Cpu {
         self.psp
     }
 
-    /// CONTROL: bit 0 nPRIV, bit 1 SPSEL.
+    /// CONTROL: bit 0 nPRIV, bit 1 SPSEL, bit 2 FPCA.
     pub fn control(&self) -> u32 {
-        u32::from(self.npriv) | u32::from(self.spsel) << 1
+        u32::from(self.npriv) | u32::from(self.spsel) << 1 | u32::from(self.fpca) << 2
     }
 
     /// xPSR as it is stacked: the flags, the exception number, the T bit,
@@ -919,6 +949,17 @@ impl Cpu {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
+            // "Software must not change the value of the ASPEN bit or LSPEN
+            // bit while" CONTROL.FPCA is set (DDI 0403E.e B3.2.21).
+            if offset == scs::FPCCR
+                && self.config.fpu
+                && self.fpca
+                && self.scs.changes_fpccr_mode(value)
+            {
+                return Err(
+                    self.unpredictable("changing FPCCR.ASPEN or LSPEN with CONTROL.FPCA set")
+                );
+            }
             let requests =
                 self.scs.write(offset, size, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
@@ -936,7 +977,19 @@ impl Cpu {
     /// Where exception entry stacks the registers, on the process stack if
     /// `use_psp`, and the words it stacks. `return_address` is where the
     /// interrupted code carries on. DDI 0403E.e B1.5.6, PushStack().
-    fn exception_frame(&self, return_address: u32, use_psp: bool) -> (u32, [u32; 8]) {
+    fn exception_frame(
+        &self,
+        return_address: u32,
+        use_psp: bool,
+    ) -> Result<(u32, [u32; 8]), ComponentFault> {
+        // With CONTROL.FPCA set, the frame has the floating-point state too.
+        if self.fpca {
+            return Err(ComponentFault::Unsupported {
+                pc: self.at,
+                what: "an exception entry with CONTROL.FPCA set, which stacks the floating-point \
+                       state",
+            });
+        }
         // With CCR.STKALIGN set, the frame is 8-byte aligned, and bit 9 of
         // the stacked xPSR says whether a padding word was added (B1.5.7).
         let sp = if use_psp { self.psp } else { self.msp };
@@ -946,13 +999,13 @@ impl Cpu {
         let xpsr = self.xpsr() | u32::from(padded) << 9;
         let words =
             [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
-        (frame, words)
+        Ok((frame, words))
     }
 
     /// The registers are stacked at `frame`, on the process stack if
     /// `use_psp`: point that stack at them, and set LR to the EXC_RETURN
     /// value that returns to the interrupted code, for a frame without
-    /// floating-point state (B1.5.8 table B1-9).
+    /// floating-point state (B1.5.8 table B1-9), as CONTROL.FPCA was clear.
     fn stacked(&mut self, frame: u32, use_psp: bool) {
         // Bits [1:0] of SP are RAZ/WI (B1.4.1).
         if use_psp {
@@ -974,6 +1027,8 @@ impl Cpu {
         self.exclusive = None;
         self.ipsr = number;
         self.spsel = false;
+        // ExceptionTaken(): "Mark Floating-point inactive".
+        self.fpca = false;
         self.itstate = 0;
         self.scs.activate(number);
         self.event = true;
@@ -1090,6 +1145,8 @@ impl Cpu {
             self.msp = top;
         }
         self.spsel = use_psp;
+        // CONTROL.FPCA = NOT(EXC_RETURN<4>), which is set (PopStack()).
+        self.fpca = false;
         if to_handler != (ipsr != 0) {
             return Ok(Unstacked::Inconsistent {
                 use_psp,
@@ -1328,11 +1385,16 @@ impl Cpu {
                 let (at, part) = split.next(addr, size);
                 self.load(bus, at, part, 1 + split.parts, false)
             }
-            Access::Multiple { load: true, addr, cycle, .. } => {
+            Access::Multiple { load: true, addr, cycle, .. }
+            | Access::Float { load: true, addr, cycle, .. } => {
                 self.load(bus, addr, Size::Word, cycle, false)
             }
             Access::Multiple { load: false, list, addr, cycle, .. } => {
                 let value = self.reg(list.trailing_zeros() as usize);
+                self.store(bus, addr, Size::Word, value, cycle, false).map(written)
+            }
+            Access::Float { load: false, list, addr, cycle, .. } => {
+                let value = self.s[list.trailing_zeros() as usize];
                 self.store(bus, addr, Size::Word, value, cycle, false).map(written)
             }
         }
@@ -1394,6 +1456,23 @@ impl Cpu {
                     return None;
                 }
                 Some(Access::Multiple {
+                    load,
+                    list,
+                    addr: addr.wrapping_add(4),
+                    cycle: cycle + 1,
+                    then,
+                })
+            }
+            Access::Float { load, list, addr, cycle, then } => {
+                if load {
+                    self.s[list.trailing_zeros() as usize] = value;
+                }
+                let list = list & (list - 1);
+                if list == 0 {
+                    self.then(then, None);
+                    return None;
+                }
+                Some(Access::Float {
                     load,
                     list,
                     addr: addr.wrapping_add(4),
@@ -1553,22 +1632,6 @@ impl Cpu {
     /// B1.5.14).
     fn undefined(&self) -> Trap {
         Trap::Raise(Fault::Undefined, "an undefined instruction")
-    }
-
-    /// An instruction in the coprocessor space, `op1` its first halfword
-    /// (DDI 0403E.e A5.3.18). Of the coprocessors, the Cortex-M4 has only
-    /// the FPU, CP10 and CP11, which CPACR enables, and CPACR is not
-    /// modelled: it stays at its reset value, which disables them (B3.2.20).
-    /// So every allocated encoding raises a NOCP UsageFault (A5.3.18,
-    /// "Note"), and the rest are UNDEFINED.
-    fn coprocessor(&self, op1: u32) -> Trap {
-        match op1 >> 4 & 0x3F {
-            0b00_0000 | 0b00_0001 | 0b11_0000..=0b11_1111 => self.undefined(),
-            _ => Trap::Raise(
-                Fault::NoCoprocessor,
-                "a coprocessor instruction while CPACR disables it",
-            ),
-        }
     }
 
     /// Do an instruction's memory access as far as the bus can at once,
@@ -2078,7 +2141,7 @@ impl Cpu {
             0b01 if class >> 5 == 0b01 => self.shifted_register(op1, op2),
             0b01 if class & 0b110_0100 == 0 => self.multiple(bus, op1, op2),
             0b01 if class >> 5 == 0 => self.dual_or_table(bus, op1, op2),
-            0b01 => Err(self.coprocessor(op1)),
+            0b01 => self.coprocessor(bus, op1, op2),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
             0b10 if class & 0b10_0000 == 0 => self.modified_immediate(op1, op2),
             0b10 => self.plain_immediate(op1, op2),
@@ -2090,7 +2153,7 @@ impl Cpu {
                 0b010_0000..=0b010_1111 => self.register(op1, op2),
                 0b011_0000..=0b011_0111 => self.multiply(op1, op2),
                 0b011_1000..=0b011_1111 => self.long_multiply_or_divide(op1, op2),
-                _ => Err(self.coprocessor(op1)),
+                _ => self.coprocessor(bus, op1, op2),
             },
         }
     }
@@ -2213,12 +2276,12 @@ impl Cpu {
                 Ok(1)
             }
             sysm::CONTROL => {
-                if value & 4 != 0 {
-                    return Err(self.unsupported("CONTROL.FPCA, as the FPU is not modelled yet"));
-                }
                 self.npriv = value & 1 != 0;
                 if self.ipsr == 0 {
                     self.spsel = value & 2 != 0;
+                }
+                if self.config.fpu {
+                    self.fpca = value & 4 != 0;
                 }
                 Ok(1)
             }

@@ -58,6 +58,13 @@ trait Traced: BareCore {
         Self: Sized;
 
     fn state(&self) -> State;
+
+    /// Set the machine up after reset as Unicorn's model of the core is.
+    fn after_reset(_machine: &mut Machine<Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 impl Traced for Cpu {
@@ -92,6 +99,12 @@ impl Traced for v7m::Cpu {
         Machine::cortex_m4()
     }
 
+    /// Unicorn has no System Control Space, and its FPU may be used from
+    /// reset: CPACR permits it here too.
+    fn after_reset(machine: &mut Machine<v7m::Cpu>) {
+        machine.cpu.scs.write(0xD88, Size::Word, 0x00F0_0000, 0, 0).unwrap();
+    }
+
     fn state(&self) -> State {
         let mut r = [0; 16];
         r[..13].copy_from_slice(&self.r);
@@ -118,6 +131,7 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
     let mut machine = C::machine();
     machine.load(&[Segment { addr: FLASH_BASE, data: image.to_vec() }]).unwrap();
     machine.reset().unwrap();
+    C::after_reset(&mut machine);
 
     let mut child = Command::new(tracer())
         .args(C::UNICORN)
@@ -775,6 +789,89 @@ fn random_dsp(rng: &mut Rng) -> Item {
     Item::Code(instruction.to_vec())
 }
 
+/// A random transfer between the core and the FPU's registers, or a load
+/// or store of them through r6 or the stack, of those in DDI 0403E.e
+/// tables A6-7 to A6-9.
+fn random_fp(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    // Registers to move to the FPU: any but r6, which may be written back.
+    let source = |rng: &mut Rng| [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12][rng.below(12) as usize];
+    let restore = 0x4646;
+    let instruction = match rng.below(8) {
+        // VMOV between a core register and an S register.
+        0 => {
+            let n = rng.below(32);
+            let (to_core, t) = if rng.below(2) == 0 { (0, source(rng)) } else { (1, d) };
+            vec![0xEE00 | to_core << 4 | n >> 1, t << 12 | 0x0A10 | (n & 1) << 7]
+        }
+        // VMOV between a core register and half of a D register.
+        1 => {
+            let (n, h) = (rng.below(16), rng.below(2));
+            let (to_core, t) = if rng.below(2) == 0 { (0, source(rng)) } else { (1, d) };
+            vec![0xEE00 | h << 5 | to_core << 4 | n, t << 12 | 0x0B10]
+        }
+        // VMOV between two core registers and two S registers or a D
+        // register.
+        2 => {
+            let double = rng.below(2);
+            let m = if double == 1 { rng.below(16) } else { rng.below(31) };
+            let (vm, mbit) = if double == 1 { (m, 0) } else { (m >> 1, m & 1) };
+            let (to_core, t, t2) = if rng.below(2) == 0 {
+                (0, source(rng), source(rng))
+            } else {
+                (1, d, (d + 1 + rng.below(5)) % 6)
+            };
+            vec![0xEC40 | to_core << 4 | t2, t << 12 | 0x0A10 | double << 8 | mbit << 5 | vm]
+        }
+        // VMRS of FPSCR into a core register, or of its flags into APSR.
+        3 => vec![0xEEF1, if rng.below(2) == 0 { 0xFA10 } else { d << 12 | 0x0A10 }],
+        // VLDR and VSTR through r6.
+        4 | 5 => {
+            let (load, double) = (rng.below(2), rng.below(2));
+            let (vd, dbit) = if double == 1 {
+                (rng.below(16), 0)
+            } else {
+                let s = rng.below(32);
+                (s >> 1, s & 1)
+            };
+            vec![0xED86 | dbit << 6 | load << 4, vd << 12 | 0x0A00 | double << 8 | rng.below(64)]
+        }
+        // VLDM and VSTM through r6, counting up with or without writeback,
+        // or down with it, and VPUSH and VPOP.
+        6 => {
+            let (load, double) = (rng.below(2), rng.below(2));
+            let (first, count) = if double == 1 {
+                let count = 1 + rng.below(4);
+                (rng.below(u32::from(17 - count)), count)
+            } else {
+                let count = 1 + rng.below(8);
+                (rng.below(u32::from(33 - count)), count)
+            };
+            let (vd, dbit) = if double == 1 { (first, 0) } else { (first >> 1, first & 1) };
+            let imm8 = if double == 1 { 2 * count } else { count };
+            let (puw, n) = [(0b010, 6), (0b011, 6), (0b101, 6), (0b011, 13), (0b101, 13)]
+                [rng.below(5) as usize];
+            // VPOP is a load counting up, VPUSH a store counting down.
+            let load = if n == 13 { u16::from(puw == 0b011) } else { load };
+            let op1 = 0xEC00 | (puw >> 2) << 8 | (puw >> 1 & 1) << 7 | dbit << 6;
+            let op1 = op1 | (puw & 1) << 5 | load << 4 | n;
+            let mut code = vec![op1, vd << 12 | 0x0A00 | double << 8 | imm8];
+            if n == 6 && puw & 1 == 1 {
+                code.push(restore);
+            }
+            code
+        }
+        // VMOV of S registers to two core registers, then back from them.
+        _ => {
+            let m = rng.below(31);
+            let t2 = (d + 1 + rng.below(5)) % 6;
+            let (vm, mbit) = (m >> 1, m & 1);
+            vec![0xEC50 | t2, d << 12 | 0x0A10 | mbit << 5 | vm]
+        }
+    };
+    Item::Code(instruction)
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -788,7 +885,8 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
 /// CBZ and CBNZ, 32-bit data processing, loads and stores, exclusives,
-/// hints, the DSP extension, and wide branches among the instructions.
+/// hints, the DSP extension, the FPU's transfers, loads and stores, and wide
+/// branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
@@ -798,6 +896,7 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
         14..=17 => random_load_store(rng),
         18 => random_exclusive_or_hint(rng),
         19 | 20 => random_dsp(rng),
+        21 | 22 => random_fp(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,

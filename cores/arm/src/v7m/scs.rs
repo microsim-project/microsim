@@ -5,11 +5,12 @@
 //! Sources: ARMv7-M Architecture Reference Manual (DDI 0403E.e), B1.5 "Armv7-M
 //! exception model", B3.2 "System Control Space (SCS)", B3.3 "The system timer,
 //! SysTick" and B3.4 "Nested Vectored Interrupt Controller, NVIC"; and the
-//! Cortex-M4 TRM (100166 0001-04) table 4-1.
+//! Cortex-M4 TRM (100166 0001-04) tables 4-1 and 7-4.
 //!
 //! Registers that belong to features not modelled yet fault when touched:
-//! debug (DFSR, DEMCR), the FPU (CPACR, FPCCR) and the MPU. So do the NVIC
-//! registers past the interrupts the chip has, which are reserved.
+//! debug (DFSR, DEMCR) and the MPU. So do the NVIC registers past the
+//! interrupts the chip has, which are reserved, and the registers of the
+//! FPU on a core without one.
 
 use microsim_core::ComponentFault;
 
@@ -77,7 +78,13 @@ mod reg {
     pub const MMFAR: u32 = 0xD34;
     pub const BFAR: u32 = 0xD38;
     pub const AFSR: u32 = 0xD3C;
+    pub const CPACR: u32 = 0xD88;
     pub const STIR: u32 = 0xF00;
+    pub const FPCCR: u32 = 0xF34;
+    pub const FPCAR: u32 = 0xF38;
+    pub const FPDSCR: u32 = 0xF3C;
+    pub const MVFR0: u32 = 0xF40;
+    pub const MVFR1: u32 = 0xF44;
 }
 
 /// CCR at reset: STKALIGN set, everything else clear (100166 0001-04 table
@@ -304,6 +311,22 @@ pub fn takes_bytes(offset: u32) -> bool {
     matches!(offset, reg::NVIC_IPR0..=0x5EF | reg::SHPR1..=0xD23 | reg::CFSR..=0xD2B)
 }
 
+/// The offset of FPCCR.
+pub const FPCCR: u32 = reg::FPCCR;
+
+/// CPACR's CP10 and CP11 fields, the only coprocessors the core can have
+/// (DDI 0403E.e B3.2.20).
+const CPACR_FPU: u32 = 0x00F0_0000;
+/// FPCCR.ASPEN and LSPEN, which reset to one (B3.2.21).
+const ASPEN: u32 = 1 << 31;
+const LSPEN: u32 = 1 << 30;
+/// FPDSCR's fields: AHP, DN, FZ and RMode (B3.2.23).
+pub const FPDSCR_FIELDS: u32 = 0x07C0_0000;
+/// What MVFR0 and MVFR1 read as on the Cortex-M4 (100166 0001-04 table
+/// 7-4).
+const MVFR0: u32 = 0x1011_0021;
+const MVFR1: u32 = 0x1100_0011;
+
 /// What a register write asks of the core, besides changing state here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -353,6 +376,17 @@ pub struct Scs {
     fault_address: Option<u32>,
     /// AFSR: the AUXFAULT inputs, latched.
     afsr: u32,
+    /// CPACR's CP10 and CP11 fields, in their place. Zero at reset, as
+    /// PM0214 rev 10 section 4.6.1 gives, where DDI 0403E.e table B3-4
+    /// leaves CPACR unknown.
+    cpacr: u32,
+    /// FPCCR.ASPEN and LSPEN, in their place.
+    fpccr: u32,
+    /// FPCAR. Zero at reset, as PM0214 rev 10 section 4.6.3 gives, where
+    /// DDI 0403E.e table B3-5 leaves it unknown.
+    fpcar: u32,
+    /// FPDSCR: the fields FPSCR takes for a new floating-point context.
+    fpdscr: u32,
     systick: SysTick,
 }
 
@@ -385,8 +419,34 @@ impl Scs {
             hfsr: 0,
             fault_address: None,
             afsr: 0,
+            cpacr: 0,
+            fpccr: ASPEN | LSPEN,
+            fpcar: 0,
+            fpdscr: 0,
             systick: SysTick::new(config.systick_divider, config.systick_calib),
         }
+    }
+
+    // ---- the floating-point extension ----
+
+    /// CPACR.CP10, which with CP11 decides who may use the FPU.
+    pub fn cp10(&self) -> u32 {
+        self.cpacr >> 20 & 3
+    }
+
+    /// FPCCR.ASPEN: a floating-point instruction sets CONTROL.FPCA.
+    pub fn aspen(&self) -> bool {
+        self.fpccr & ASPEN != 0
+    }
+
+    /// FPDSCR's fields, in their place in FPSCR.
+    pub fn fpdscr(&self) -> u32 {
+        self.fpdscr
+    }
+
+    /// Whether writing `value` to FPCCR would change ASPEN or LSPEN.
+    pub fn changes_fpccr_mode(&self, value: u32) -> bool {
+        value & (ASPEN | LSPEN) != self.fpccr
     }
 
     // ---- exception state ----
@@ -720,6 +780,13 @@ impl Scs {
                        at reset",
             })?,
             reg::AFSR => self.afsr,
+            // Without an FPU, CP10 and CP11 read as zero (B3.2.20).
+            reg::CPACR => self.cpacr,
+            reg::FPCCR if self.config.fpu => self.fpccr,
+            reg::FPCAR if self.config.fpu => self.fpcar,
+            reg::FPDSCR if self.config.fpu => self.fpdscr,
+            reg::MVFR0 if self.config.fpu => MVFR0,
+            reg::MVFR1 if self.config.fpu => MVFR1,
             // STIR is write-only (DDI 0403E.e table B3-6).
             reg::STIR => {
                 return Err(ComponentFault::Unmodelled {
@@ -826,6 +893,40 @@ impl Scs {
             // "The bit can only be cleared by writing a one to the
             // corresponding AFSR bit" (100166 0001-04 section 4.4).
             reg::AFSR => self.afsr &= !value,
+            // Without an FPU, CP10 and CP11 read back as zero, and the other
+            // fields are reserved or name coprocessors no ARMv7-M core has
+            // (B3.2.20).
+            reg::CPACR if !self.config.fpu => {}
+            reg::CPACR if value >> 20 & 3 != value >> 22 & 3 => {
+                return Err(ComponentFault::Unpredictable {
+                    pc,
+                    what: "CPACR with CP10 and CP11 different",
+                });
+            }
+            reg::CPACR => self.cpacr = value & CPACR_FPU,
+            // The other bits are lazy state preservation's (B3.2.21), which
+            // is not modelled.
+            reg::FPCCR if self.config.fpu && value & !(ASPEN | LSPEN) != 0 => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "FPCCR bits other than ASPEN and LSPEN",
+                });
+            }
+            // "Software must not change the value of the ASPEN bit or LSPEN
+            // bit while" CPACR permits access to the FPU (B3.2.21).
+            reg::FPCCR if self.config.fpu && self.changes_fpccr_mode(value) && self.cp10() != 0 => {
+                return Err(ComponentFault::Unpredictable {
+                    pc,
+                    what: "changing FPCCR.ASPEN or LSPEN while CPACR permits access to the FPU",
+                });
+            }
+            reg::FPCCR if self.config.fpu => self.fpccr = value,
+            // Bits [2:0] are reserved (B3.2.22).
+            reg::FPCAR if self.config.fpu => self.fpcar = value & !7,
+            reg::FPDSCR if self.config.fpu && value & !FPDSCR_FIELDS != 0 => {
+                return Err(ComponentFault::Unmodelled { what: "FPDSCR's reserved bits" });
+            }
+            reg::FPDSCR if self.config.fpu => self.fpdscr = value,
+            reg::MVFR0 | reg::MVFR1 if self.config.fpu => {}
             // PRI_12, DebugMonitor's priority (B3.2.12).
             reg::SHPR3 if value & 0xFF != 0 => {
                 return Err(ComponentFault::Unmodelled { what: "DebugMonitor (SHPR3 PRI_12)" });

@@ -35,6 +35,7 @@ type M4 = Machine<Cpu>;
 
 mod dsp;
 mod faults;
+mod fp;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute

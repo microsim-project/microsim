@@ -114,6 +114,14 @@ int main(int argc, char **argv) {
             uc_reg_write(uc, UC_ARM_REG_XPSR, &psr);
         }
 
+        // Unicorn's Cortex-M4 sets CONTROL bit 3, ARMv8-M's SFPA, along with
+        // FPCA. ARMv7-M's CONTROL has no bit 3.
+        uint32_t control = reg(uc, UC_ARM_REG_CONTROL);
+        if (m4 && control & (1u << 3)) {
+            control &= ~(1u << 3);
+            uc_reg_write(uc, UC_ARM_REG_CONTROL, &control);
+        }
+
         putchar(0x01);
         static const int regs[] = {
             UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,  UC_ARM_REG_R3,  UC_ARM_REG_R4,  UC_ARM_REG_R5,
