@@ -1,6 +1,7 @@
 //! The DSP extension of ARMv7E-M: parallel addition and subtraction,
-//! saturating arithmetic, packing, the extends that add, SEL and USAD8
-//! (DDI 0403E.e A5.3.3, A5.3.10 and A5.3.12 to A5.3.16).
+//! saturating arithmetic, packing, the extends that add, SEL, USAD8, and
+//! the multiplies of halfwords and the most significant words (DDI 0403E.e
+//! A5.3.3, A5.3.11 and A5.3.12 to A5.3.17).
 //!
 //! Each takes one cycle (100166 0001-04 table 3-2). A core without the
 //! extension, as [`Config::dsp`](crate::v7m::Config::dsp) says, treats
@@ -23,6 +24,19 @@ enum Kind {
     Saturating,
     /// Halve it.
     Halving,
+}
+
+/// The signed halfword of `value`, its top one if `high`.
+fn half(value: u32, high: bool) -> i64 {
+    let bits = if high { value >> 16 } else { value };
+    i64::from(bits as u16 as i16)
+}
+
+/// The two products of a dual multiply: of the bottom halfwords and of
+/// the top ones, with the halfwords of `y` exchanged if `exchange`.
+fn dual(x: u32, y: u32, exchange: bool) -> (i64, i64) {
+    let y = if exchange { y.rotate_right(16) } else { y };
+    (half(x, false) * half(y, false), half(x, true) * half(y, true))
 }
 
 /// The lanes of the parallel instruction with op1 `op`, of DDI 0403E.e
@@ -235,6 +249,109 @@ impl Cpu {
         let byte = |value: u32, i: u32| value >> (8 * i) & 0xFF;
         let sum: u32 = (0..4).map(|i| byte(self.r[n], i).abs_diff(byte(self.r[m], i))).sum();
         self.r[d] = if a == PC { sum } else { self.r[a].wrapping_add(sum) };
+        Ok(1)
+    }
+
+    /// The multiplies of DDI 0403E.e A5.3.16 table A5-28 with op1 001 to
+    /// 110: SMLA<x><y> and SMUL<x><y>, SMLAD and SMUAD, SMLAW<y> and
+    /// SMULW<y>, SMLSD and SMUSD, SMMLA and SMMUL, and SMMLS. With Ra 1111,
+    /// they do not accumulate, apart from SMMLS, for which it is
+    /// UNPREDICTABLE. Those that accumulate into 32 bits set Q where the
+    /// result overflows (A7.7.136, A7.7.137, A7.7.141, A7.7.142 and A7.7.144 to
+    /// A7.7.151).
+    pub(super) fn dsp_multiply(
+        &mut self,
+        op: u32,
+        op2: u32,
+        d: usize,
+        n: usize,
+        m: usize,
+        a: usize,
+    ) -> Exec {
+        self.check_dsp()?;
+        // Bit 5 of the second halfword is 0 for all but SMLA<x><y>.
+        if op != 0b001 && op2 & 2 != 0 {
+            return Err(self.undefined());
+        }
+        if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) || a == SP || (op == 0b110 && a == PC) {
+            return Err(self.unpredictable("a DSP multiply with SP or PC"));
+        }
+        let (x, y) = (self.r[n], self.r[m]);
+        let accumulator = if a == PC { 0 } else { i64::from(self.r[a] as i32) };
+        let (result, overflow) = match op {
+            // SMLA<x><y>: N and M pick the halfwords.
+            0b001 => {
+                let result = half(x, op2 & 2 != 0) * half(y, op2 & 1 != 0) + accumulator;
+                (result as u32, result != i64::from(result as i32))
+            }
+            // SMLAD and SMLSD, with M to exchange.
+            0b010 | 0b100 => {
+                let (low, high) = dual(x, y, op2 & 1 != 0);
+                let products = if op == 0b010 { low + high } else { low - high };
+                let result = products + accumulator;
+                (result as u32, result != i64::from(result as i32))
+            }
+            // SMLAW<y>: bits [47:16] of a word by a halfword, plus Ra.
+            0b011 => {
+                let result = i64::from(x as i32) * half(y, op2 & 1 != 0) + (accumulator << 16);
+                let word = (result >> 16) as u32;
+                (word, result >> 16 != i64::from(word as i32))
+            }
+            // SMMLA and SMMLS, with R to round: the most significant word of
+            // Ra:0 plus or minus the product.
+            _ => {
+                let product = i128::from(x as i32) * i128::from(y as i32);
+                let accumulator = i128::from(accumulator) << 32;
+                let mut result =
+                    if op == 0b101 { accumulator + product } else { accumulator - product };
+                if op2 & 1 != 0 {
+                    result += 0x8000_0000;
+                }
+                ((result >> 32) as u32, false)
+            }
+        };
+        self.r[d] = result;
+        if overflow {
+            self.apsr |= Q;
+        }
+        Ok(1)
+    }
+
+    /// The long multiplies of DDI 0403E.e A5.3.17 table A5-29 of the
+    /// extension: SMLAL<x><y>, SMLALD, SMLSLD and UMAAL, `op` and `op2`
+    /// their op1 and op2 (A7.7.139, A7.7.140, A7.7.143 and A7.7.202).
+    pub(super) fn dsp_long_multiply(
+        &mut self,
+        op: u32,
+        op2: u32,
+        lo: usize,
+        hi: usize,
+        n: usize,
+        m: usize,
+    ) -> Exec {
+        self.check_dsp()?;
+        if sp_or_pc(lo) || sp_or_pc(hi) || sp_or_pc(n) || sp_or_pc(m) || lo == hi {
+            return Err(self.unpredictable("a long DSP multiply with SP, PC, or RdLo as RdHi"));
+        }
+        let (x, y) = (self.r[n], self.r[m]);
+        let accumulator = u64::from(self.r[hi]) << 32 | u64::from(self.r[lo]);
+        let result = match (op, op2) {
+            // SMLAL<x><y>.
+            (0b100, 0b1000..=0b1011) => {
+                let product = half(x, op2 & 2 != 0) * half(y, op2 & 1 != 0);
+                accumulator.wrapping_add(product as u64)
+            }
+            // SMLALD and SMLSLD, with M to exchange.
+            (0b100 | 0b101, _) => {
+                let (low, high) = dual(x, y, op2 & 1 != 0);
+                let products = if op == 0b100 { low + high } else { low - high };
+                accumulator.wrapping_add(products as u64)
+            }
+            // UMAAL, which cannot overflow 64 bits.
+            _ => u64::from(x) * u64::from(y) + u64::from(self.r[hi]) + u64::from(self.r[lo]),
+        };
+        self.r[lo] = result as u32;
+        self.r[hi] = (result >> 32) as u32;
         Ok(1)
     }
 }

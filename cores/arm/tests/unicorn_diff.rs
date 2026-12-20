@@ -715,7 +715,7 @@ fn random_exclusive_or_hint(rng: &mut Rng) -> Item {
 fn random_dsp(rng: &mut Rng) -> Item {
     let d = rng.dest();
     let (n, m) = (rng.below(13), rng.below(13));
-    let instruction = match rng.below(8) {
+    let instruction = match rng.below(10) {
         // Parallel addition and subtraction, signed and unsigned, plain,
         // saturating and halving.
         0 | 1 => {
@@ -745,6 +745,25 @@ fn random_dsp(rng: &mut Rng) -> Item {
         6 => {
             let a = if rng.below(2) == 0 { 15 } else { rng.below(13) };
             [0xFB70 | n, a << 12 | d << 8 | m]
+        }
+        // The halfword, dual, word by halfword and most significant word
+        // multiplies. SMMLS needs Ra.
+        7 => {
+            let op1 = 1 + rng.below(6);
+            let op2 = if op1 == 1 { rng.below(4) } else { rng.below(2) };
+            let a = if op1 != 6 && rng.below(2) == 0 { 15 } else { rng.below(13) };
+            [0xFB00 | op1 << 4 | n, a << 12 | d << 8 | op2 << 4 | m]
+        }
+        // SMLAL<x><y>, SMLALD, SMLSLD and UMAAL, into two registers.
+        8 => {
+            let (op1, op2) = match rng.below(4) {
+                0 => (4, 0b1000 | rng.below(4)),
+                1 => (4, 0b1100 | rng.below(2)),
+                2 => (5, 0b1100 | rng.below(2)),
+                _ => (6, 0b0110),
+            };
+            let hi = (d + 1 + rng.below(5)) % 6;
+            [0xFB80 | op1 << 4 | n, d << 12 | hi << 8 | op2 << 4 | m]
         }
         // MSR of the GE bits or of all of APSR, and MRS of APSR.
         _ => match rng.below(3) {

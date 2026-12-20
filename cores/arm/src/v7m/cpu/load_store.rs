@@ -240,7 +240,7 @@ impl Cpu {
         }
     }
 
-    /// LDRD and STRD (DDI 0403E.e A7.7.50, A7.7.51 and A7.7.163).
+    /// LDRD and STRD (DDI 0403E.e A7.7.50, A7.7.51 and A7.7.166).
     fn dual(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let (index, up) = (op1 & 0x100 != 0, op1 & 0x80 != 0);
         let (writeback, load) = (op1 & 0x20 != 0, op1 & 0x10 != 0);
@@ -269,7 +269,7 @@ impl Cpu {
         self.leave(bus, access, 3)
     }
 
-    /// TBB and TBH (DDI 0403E.e A7.7.182).
+    /// TBB and TBH (DDI 0403E.e A7.7.185).
     fn table_branch(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let (n, m) = ((op1 & 0xF) as usize, (op2 & 0xF) as usize);
         if op2 & 0xFF00 != 0xF000 {

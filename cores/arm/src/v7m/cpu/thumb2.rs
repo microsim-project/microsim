@@ -240,7 +240,7 @@ impl Cpu {
         let x = if bfc { 0 } else { self.r[n] };
         let result = match f.op {
             // SSAT and USAT, with sh in bit 1 of op: LSL, or ASR. ASR #0 is
-            // SSAT16 or USAT16, of the DSP extension (A7.7.150).
+            // SSAT16 or USAT16, of the DSP extension (A7.7.153 and A7.7.214).
             0b10000 | 0b10010 | 0b11000 | 0b11010 => {
                 let asr = f.op & 0b10 != 0;
                 if asr && imm5 == 0 {
@@ -249,10 +249,10 @@ impl Cpu {
                 let operand =
                     if asr { i64::from((x as i32) >> imm5) } else { i64::from((x << imm5) as i32) };
                 let (lowest, highest) = if f.op < 0b11000 {
-                    // SignedSatQ to sat_imm+1 bits (A7.7.140).
+                    // SignedSatQ to sat_imm+1 bits (A7.7.152).
                     (-(1i64 << low5), (1i64 << low5) - 1)
                 } else {
-                    // UnsignedSatQ to sat_imm bits (A7.7.212).
+                    // UnsignedSatQ to sat_imm bits (A7.7.213).
                     (0, (1i64 << low5) - 1)
                 };
                 let saturated = operand.clamp(lowest, highest);
@@ -460,8 +460,8 @@ impl Cpu {
         Ok(1)
     }
 
-    /// MUL, MLA and MLS, and USAD8 and USADA8 (DDI 0403E.e A5.3.16 table
-    /// A5-28). The rest of the table is of the DSP extension.
+    /// MUL, MLA and MLS, and those of the DSP extension (DDI 0403E.e
+    /// A5.3.16 table A5-28).
     pub(super) fn multiply(&mut self, op1: u32, op2: u32) -> Exec {
         if op2 >> 6 & 3 != 0 {
             return Err(self.undefined());
@@ -490,12 +490,12 @@ impl Cpu {
             }
             (0b111, 0) => self.sum_of_differences(d, n, m, a),
             (0 | 0b111, _) => Err(self.undefined()),
-            _ => Err(self.unsupported("a DSP extension multiply, not modelled yet")),
+            (op, op2) => self.dsp_multiply(op, op2, d, n, m, a),
         }
     }
 
-    /// SMULL, UMULL, SMLAL, UMLAL, SDIV and UDIV (DDI 0403E.e A5.3.17 table
-    /// A5-29). The rest of the table is of the DSP extension.
+    /// SMULL, UMULL, SMLAL, UMLAL, SDIV and UDIV, and the long multiplies
+    /// of the DSP extension (DDI 0403E.e A5.3.17 table A5-29).
     pub(super) fn long_multiply_or_divide(&mut self, op1: u32, op2: u32) -> Exec {
         let (n, lo, hi, m) = (
             (op1 & 0xF) as usize,
@@ -506,7 +506,7 @@ impl Cpu {
         match (op1 >> 4 & 7, op2 >> 4 & 0xF) {
             // SDIV and UDIV, with Rd where RdHi is, and (1) bits where RdLo
             // is. Division by zero gives 0, or with CCR.DIV_0_TRP set raises
-            // a DIVBYZERO UsageFault (A7.7.111 and B3.2.8).
+            // a DIVBYZERO UsageFault (A7.7.127, A7.7.195 and B3.2.8).
             (op @ (1 | 3), 0xF) => {
                 if lo != 0xF {
                     return Err(self.unpredictable("SDIV or UDIV with a (1) bit clear"));
@@ -545,9 +545,9 @@ impl Cpu {
                 self.r[hi] = (result >> 32) as u32;
                 Ok(1)
             }
-            (4, 0b1000..=0b1101) | (5, 0b1100 | 0b1101) | (6, 0b0110) => {
-                Err(self.unsupported("a DSP extension multiply, not modelled yet"))
-            }
+            (op @ 4, op2 @ 0b1000..=0b1101)
+            | (op @ 5, op2 @ (0b1100 | 0b1101))
+            | (op @ 6, op2 @ 0b0110) => self.dsp_long_multiply(op, op2, lo, hi, n, m),
             _ => Err(self.undefined()),
         }
     }

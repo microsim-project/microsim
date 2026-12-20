@@ -380,7 +380,7 @@ fn wide_hints_take_one_cycle() {
 /// stores nothing, and so does one after CLREX. Each takes 2 cycles, CLREX
 /// 1.
 ///
-/// DDI 0403E.e A3.4.1, A7.7.35, A7.7.52 to A7.7.54 and A7.7.167 to
+/// DDI 0403E.e A3.4.1, A7.7.23, A7.7.52 to A7.7.54 and A7.7.167 to
 /// A7.7.169. 100166 0001-04 table 3-1.
 #[test]
 fn strex_stores_only_after_a_load_exclusive() {
@@ -1404,7 +1404,7 @@ fn plain_binary_immediates() {
 
 /// SSAT and USAT saturate a shifted register, and set Q when they do.
 ///
-/// DDI 0403E.e A7.7.140 and A7.7.212.
+/// DDI 0403E.e A7.7.152 and A7.7.213.
 #[test]
 fn ssat_and_usat_saturate_and_set_q() {
     let code = code(thumb_asm!(
@@ -1426,7 +1426,7 @@ fn ssat_and_usat_saturate_and_set_q() {
 
 /// SBFX and UBFX extract a field, and BFI and BFC insert or clear one.
 ///
-/// DDI 0403E.e A7.7.123, A7.7.193, A7.7.14 and A7.7.13.
+/// DDI 0403E.e A7.7.126, A7.7.193, A7.7.14 and A7.7.13.
 #[test]
 fn bit_fields() {
     let code = code(thumb_asm!(
@@ -1653,7 +1653,7 @@ fn miscellaneous_operations() {
 /// Rm must be the same in both halfwords of a miscellaneous operation, and
 /// MOV.W from SP to SP is UNPREDICTABLE.
 ///
-/// DDI 0403E.e A7.7.134, Consistent(Rm), and A7.7.77.
+/// DDI 0403E.e A7.7.113, Consistent(Rm), and A7.7.77.
 #[test]
 fn register_forms_check_their_registers() {
     // REV.W r0 with Rm 1 and 2, and MOV.W sp, sp.
@@ -1720,7 +1720,7 @@ fn long_multiplies() {
 /// SDIV and UDIV round towards zero, and a division by zero gives 0. The
 /// model takes 12 cycles, the most that 100166 0001-04 table 3-1 gives.
 ///
-/// DDI 0403E.e A7.7.111 and A7.7.195.
+/// DDI 0403E.e A7.7.127 and A7.7.195.
 #[test]
 fn divisions_round_towards_zero_and_by_zero_give_zero() {
     let code = code(thumb_asm!(
@@ -1746,7 +1746,7 @@ fn divisions_round_towards_zero_and_by_zero_give_zero() {
 
 /// A long multiply into one register for both halves is UNPREDICTABLE.
 ///
-/// DDI 0403E.e A7.7.138.
+/// DDI 0403E.e A7.7.149.
 #[test]
 fn a_long_multiply_into_one_register_is_unpredictable() {
     // SMULL r2, r2, r0, r1.
@@ -1760,7 +1760,7 @@ fn a_long_multiply_into_one_register_is_unpredictable() {
 /// which the base register is written back, with a shifted register offset
 /// and relative to the PC. Signed loads extend the sign.
 ///
-/// DDI 0403E.e A7.7.43 to A7.7.60. 100166 0001-04 table 3-1 for the cycles.
+/// DDI 0403E.e A7.7.43 to A7.7.65. 100166 0001-04 table 3-1 for the cycles.
 #[test]
 fn wide_loads_take_every_addressing_mode_in_two_cycles() {
     let code = code(thumb_asm!(
@@ -1793,7 +1793,7 @@ fn wide_loads_take_every_addressing_mode_in_two_cycles() {
 /// The 32-bit stores take 1 cycle with an immediate offset and 2 with a
 /// register offset, as the 16-bit ones do.
 ///
-/// DDI 0403E.e A7.7.158 to A7.7.170. 100166 0001-04 table 3-1 gives 2 cycles
+/// DDI 0403E.e A7.7.161 to A7.7.171. 100166 0001-04 table 3-1 gives 2 cycles
 /// for every store, but section 3.3.3 says "STR Rx,[Ry,#imm] is always one
 /// cycle". No hardware test settles it.
 #[test]
@@ -1879,7 +1879,7 @@ fn ldrt_accesses_the_scs_as_unprivileged_code() {
 /// PLD and PLI do nothing without caches. The model takes 1 cycle, as
 /// 100166 0001-04 table 3-1 does not list them.
 ///
-/// DDI 0403E.e A7.7.97 to A7.7.101.
+/// DDI 0403E.e A7.7.94 to A7.7.98.
 #[test]
 fn preloads_do_nothing() {
     let code = code(thumb_asm!(cpu = "cortex-m4", "pld [r0]\n pld [r0, r1]\n pli [r0, #4]"));
@@ -1889,7 +1889,7 @@ fn preloads_do_nothing() {
 /// LDRD and STRD move two words, in either register order, in 1+N cycles.
 /// LDRD relative to the PC needs a word-aligned PC.
 ///
-/// DDI 0403E.e A7.7.50, A7.7.51 and A7.7.163. 100166 0001-04 table 3-1 and
+/// DDI 0403E.e A7.7.50, A7.7.51 and A7.7.166. 100166 0001-04 table 3-1 and
 /// section 3.3.3: "this operation requires three cycles".
 #[test]
 fn ldrd_and_strd_move_two_words_in_three_cycles() {
@@ -2002,7 +2002,7 @@ fn forbidden_register_lists_are_unpredictable() {
 /// TBB and TBH branch forward by twice the entry of a table of bytes or
 /// halfwords. The model takes 6 cycles.
 ///
-/// DDI 0403E.e A7.7.182. 100166 0001-04 table 3-1 gives 2+P, but section
+/// DDI 0403E.e A7.7.185. 100166 0001-04 table 3-1 gives 2+P, but section
 /// 3.3.3 says "at least two cycles for the load, one cycle for the add, and
 /// three cycles for the pipeline reload. This means at least six cycles".
 /// No hardware test settles it.
