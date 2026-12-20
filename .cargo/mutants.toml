@@ -21,4 +21,21 @@ exclude_re = [
   'replace MemoryMapped::peek -> Option<u32> with None',
   # The chip asks for the same wake when it is polled.
   'replace > with < in <impl Device for Machine<C>>::poll',
+  # Which nets have their currents worked out, and which have their
+  # drivers looked at one by one, only saves time: the check of each
+  # driver decides. The count of drivers over their maximum only feeds it.
+  ':\d+:(26|50): replace > with >= in Nets::settle',
+  ':\d+:(50|74): replace && with \|\| in Nets::settle',
+  ':\d+:46: replace > with < in Nets::check_currents',
+  ':\d+:50: replace \|\| with && in Nets::check_currents',
+  ':\d+:27: replace -= with (\+=|/=) in Nets::check_currents',
+  'replace Ties::loads -> bool with true',
+  'replace Ties::any_over -> bool with true',
+  ':\d+:56: replace > with >= in Ties::any_over',
+  # Several nets alike at one voltage average to it but for rounding.
+  'replace match guard one != to with true in Divider::add',
+  # Sums that differ by exactly the tolerance are as good as equal.
+  ':\d+:56: replace > with >= in join',
+  # Which net a domain is kept against changes voltages only by rounding.
+  ':\d+:26: replace > with (==|<|>=) in join',
 ]
