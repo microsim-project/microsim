@@ -49,6 +49,7 @@ pub mod flash;
 pub mod g0;
 pub mod gate;
 pub mod gpio;
+pub mod hse;
 pub mod i2c;
 pub mod iwdg;
 pub mod lse;
@@ -80,7 +81,8 @@ use gate::{Gate, Gates};
 /// through [`BusCx::shared`].
 ///
 /// That is the clock tree, the clock gates that RCC opens and closes, the
-/// GPIO inputs that EXTI watches, the LSI and LSE, the DMA requests' routes,
+/// GPIO inputs that EXTI watches, the LSI, LSE and HSE, the DMA requests'
+/// routes,
 /// and the RTC domain.
 #[derive(Clone, Debug)]
 pub struct Shared {
@@ -91,6 +93,8 @@ pub struct Shared {
     pub lsi: oscillator::Oscillator,
     /// The LSE, on a board with a crystal.
     pub lse: Option<oscillator::Oscillator>,
+    /// The HSE, off, on a board with a crystal. RCC runs its own copy.
+    pub hse: Option<oscillator::Oscillator>,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -104,7 +108,7 @@ pub struct Shared {
 impl Shared {
     /// The clock tree as after reset, with HCLK at `hclk` and the flash
     /// limits of `family`, no gates, no ports, a typical LSI, off, and no
-    /// LSE.
+    /// LSE or HSE.
     pub fn new(hclk: u64, family: Family) -> Shared {
         Shared {
             clocks: Clocks::new(hclk, clocks::FlashLimits::of(family)),
@@ -112,6 +116,7 @@ impl Shared {
             inputs: BTreeMap::new(),
             lsi: lsi::Lsi::TYPICAL.oscillator(),
             lse: None,
+            hse: None,
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
@@ -145,6 +150,8 @@ pub enum Taken {
     Nrst,
     /// The board's LSE crystal is on it.
     Lse,
+    /// The board's HSE crystal is on it.
+    Hse,
 }
 
 impl Taken {
@@ -155,6 +162,7 @@ impl Taken {
                 "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)"
             }
             Taken::Lse => "a GPIO pin that the LSE crystal takes",
+            Taken::Hse => "a GPIO pin that the HSE crystal takes",
         }
     }
 
@@ -163,6 +171,7 @@ impl Taken {
         match self {
             Taken::Nrst => "an EXTI line on a pin that the option bytes make the NRST pin",
             Taken::Lse => "an EXTI line on a pin that the LSE crystal takes",
+            Taken::Hse => "an EXTI line on a pin that the HSE crystal takes",
         }
     }
 }
@@ -198,6 +207,9 @@ pub struct Description {
     /// "PC15"]`, if pins of the part's package carry them: see
     /// [`Family::lse_signals`].
     pub lse_pins: Option<[String; 2]>,
+    /// The pads of the pins that an HSE crystal goes on, as [`Self::lse_pins`]:
+    /// see [`Family::hse_signals`].
+    pub hse_pins: Option<[String; 2]>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     pub datasheet: Datasheet,
@@ -329,6 +341,17 @@ impl Family {
             Family::G0 => ["OSC32_IN", "OSC32_OUT"],
         }
     }
+
+    /// The signals of the pins that an HSE crystal goes on, in and out.
+    pub fn hse_signals(self) -> [&'static str; 2] {
+        match self {
+            // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
+            // OSCX_OUT.
+            Family::C0 => ["OSCX_IN", "OSCX_OUT"],
+            // DS12232 rev 5 table 12.
+            Family::G0 => ["OSC_IN", "OSC_OUT"],
+        }
+    }
 }
 
 /// Why a description cannot be built into a chip.
@@ -433,7 +456,8 @@ impl Description {
             gates: gates(chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
-            lse_pins: lse_pins(family, chip, &pins)?,
+            lse_pins: crystal_pins(family.lse_signals(), chip, &pins)?,
+            hse_pins: crystal_pins(family.hse_signals(), chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             datasheet,
             pins,
@@ -561,8 +585,17 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
     }
 }
 
-/// The pads among `pins` that carry the LSE's signals, if any.
-fn lse_pins(family: Family, chip: &Chip, pins: &[String]) -> Result<Option<[String; 2]>, Error> {
+/// The pads among `pins` that carry a crystal's `signals`, in and out, if
+/// both are.
+///
+/// A part with the input alone can take an external clock but no crystal,
+/// as the G071's 28-pin and 32-pin parts have OSC_IN but no OSC_OUT (DS12232
+/// rev 5 table 12).
+fn crystal_pins(
+    signals: [&str; 2],
+    chip: &Chip,
+    pins: &[String],
+) -> Result<Option<[String; 2]>, Error> {
     let pad = |signal: &str| -> Result<Option<String>, Error> {
         let carries = |pad: &&microsim_chipdesc::Pad| {
             let function = |function: &microsim_chipdesc::Function| {
@@ -578,11 +611,11 @@ fn lse_pins(family: Family, chip: &Chip, pins: &[String]) -> Result<Option<[Stri
             _ => error(format!("several pins carry {signal}")),
         }
     };
-    let [input, output] = family.lse_signals();
+    let [input, output] = signals;
     match (pad(input)?, pad(output)?) {
         (Some(input), Some(output)) => Ok(Some([input, output])),
-        (None, None) => Ok(None),
-        _ => error(format!("one of {input} and {output} without the other")),
+        (_, None) => Ok(None),
+        (None, Some(_)) => error(format!("{output} without {input}")),
     }
 }
 
@@ -846,6 +879,7 @@ pub struct Config {
     start_up: StartUp,
     lsi: lsi::Lsi,
     lse: Option<lse::Lse>,
+    hse: Option<hse::Hse>,
     /// Each word of the option bytes, in the order of the description's.
     options: Vec<u32>,
 }
@@ -858,11 +892,12 @@ const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "IWDG_SW"];
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
     /// of their own and its option bytes as shipped. It waits the typical
-    /// tRSTTEMPO after power-on, has a typical LSI and no LSE crystal.
+    /// tRSTTEMPO after power-on, has a typical LSI and no LSE or HSE
+    /// crystal.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
         let (start_up, lsi) = (StartUp::Typical, lsi::Lsi::TYPICAL);
-        Config { device, start_up, lsi, lse: None, options }
+        Config { device, start_up, lsi, lse: None, hse: None, options }
     }
 
     /// The LSI's frequency and start-up time, which differ from chip to chip:
@@ -878,6 +913,16 @@ impl Config {
     // TODO: a crystal as a part on the pins' nets, which replaces this.
     pub fn lse(mut self, lse: lse::Lse) -> Self {
         self.lse = Some(lse);
+        self
+    }
+
+    /// The HSE crystal on its pins, such as OSC_IN and OSC_OUT: see [`hse`]
+    /// and [`Family::hse_signals`]. The crystal takes both pins, so building
+    /// the chip refuses board nets on them, and on the C0 an LSE crystal,
+    /// whose pins are the same.
+    // TODO: a crystal as a part on the pins' nets, which replaces this.
+    pub fn hse(mut self, hse: hse::Hse) -> Self {
+        self.hse = Some(hse);
         self
     }
 
@@ -973,25 +1018,49 @@ impl Describe for Config {
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
         let hardware_watchdog = self.option_value("IWDG_SW") == 0;
-        let crystal = match (self.lse, &self.device.lse_pins) {
-            (None, _) => None,
-            (Some(_), None) => {
-                let [input, _] = self.device.family.lse_signals();
-                return Err(refused(format!("an LSE crystal on a part without {input}")));
-            }
-            (Some(_), Some(pads)) => {
-                let mut taken = pads.iter().flat_map(|pad| self.device.bonded(pad));
-                if let Some(pad) = taken.find(|&pad| wiring.pins.contains_key(pad)) {
-                    return Err(refused(format!(
-                        "a board net on {pad}, which the LSE crystal takes"
-                    )));
-                }
-                Some(pads.clone())
-            }
-        };
-        let Config { device, start_up, lsi, lse, .. } = *self;
-        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse: lse.zip(crystal) };
+        let (device, family) = (self.device, self.device.family);
+        let (lse, hse) = (self.lse.is_some(), self.hse.is_some());
+        let lse_pads =
+            crystal_pads(device, &wiring, lse, "LSE", family.lse_signals(), &device.lse_pins);
+        let hse_pads =
+            crystal_pads(device, &wiring, hse, "HSE", family.hse_signals(), &device.hse_pins);
+        let (lse_pads, hse_pads) = (lse_pads.map_err(refused)?, hse_pads.map_err(refused)?);
+        if let (Some(lse), Some(hse)) = (&lse_pads, &hse_pads)
+            && let Some(pad) = lse.iter().find(|pad| hse.contains(pad))
+        {
+            return Err(refused(format!("an LSE and an HSE crystal both on {pad}")));
+        }
+        if let Some(hse) = self.hse {
+            hse.check().map_err(refused)?;
+        }
+        let Config { device, start_up, lsi, lse, hse, .. } = *self;
+        let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
+        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse };
         describe(sim, device, wiring.pins, start_up, options)
+    }
+}
+
+/// The pads a crystal called `name` takes, `pads`, which carry its signals
+/// in and out, if the board has one: `wanted`. Refused if the part has no
+/// such pins, or if the board has nets on them.
+fn crystal_pads(
+    device: &Description,
+    wiring: &Wiring,
+    wanted: bool,
+    name: &str,
+    [input, output]: [&str; 2],
+    pads: &Option<[String; 2]>,
+) -> Result<Option<[String; 2]>, String> {
+    match (wanted, pads) {
+        (false, _) => Ok(None),
+        (true, None) => Err(format!("an {name} crystal on a part without {input} and {output}")),
+        (true, Some(pads)) => {
+            let mut taken = pads.iter().flat_map(|pad| device.bonded(pad));
+            if let Some(pad) = taken.find(|&pad| wiring.pins.contains_key(pad)) {
+                return Err(format!("a board net on {pad}, which the {name} crystal takes"));
+            }
+            Ok(Some(pads.clone()))
+        }
     }
 }
 
@@ -1042,6 +1111,8 @@ struct Options {
     lsi: lsi::Lsi,
     /// The LSE crystal, and the pads it takes.
     lse: Option<(lse::Lse, [String; 2])>,
+    /// The HSE crystal, and the pads it takes.
+    hse: Option<(hse::Hse, [String; 2])>,
 }
 
 fn describe(
@@ -1051,7 +1122,7 @@ fn describe(
     start_up: StartUp,
     options: Options,
 ) -> Result<Builder, BuildError> {
-    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse } = options;
+    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse } = options;
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -1078,6 +1149,10 @@ fn describe(
     if let Some((lse, pads)) = lse {
         cx.shared.lse = Some(lse.oscillator());
         cx.reserved.extend(pads.into_iter().map(|pad| (pad, Taken::Lse)));
+    }
+    if let Some((hse, pads)) = hse {
+        cx.shared.hse = Some(hse.oscillator());
+        cx.reserved.extend(pads.into_iter().map(|pad| (pad, Taken::Hse)));
     }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {

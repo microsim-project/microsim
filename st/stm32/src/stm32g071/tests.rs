@@ -1,9 +1,12 @@
 use microsim_asm::thumb_asm;
+use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::Sim;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
+use crate::hse;
 
 /// DS12232 rev 5 table 2: 64 Kbytes of flash on the x8 parts and 128 on the
 /// xB. RM0444 rev 6 table 7: 36 Kbytes of SRAM with the parity check off.
@@ -76,6 +79,14 @@ fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> 
     Err(Fault::Component { component, fault })
 }
 
+/// `peripheral` refusing something it does not model.
+fn refused_by(peripheral: &str, what: &'static str) -> Result<(), Fault> {
+    let fault = PeripheralFault::Unmodelled { what };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
+    Err(Fault::Component { component, fault })
+}
+
 /// RM0444 rev 6 section 4.4.1: PWR_CR1 is at offset 0.
 #[test]
 fn a_peripheral_without_a_model_names_the_register() {
@@ -111,7 +122,7 @@ fn the_ram_parity_check_is_refused() {
     let error = Standalone::new(Config::new(device()).option("RAM_PARITY_CHECK", 0)).err();
     let why =
         "option RAM_PARITY_CHECK is 0b0, not 0b1 as shipped, and what it does is not modelled";
-    let refused = microsim_core::chip::BuildError::Config { chip: PART.into(), why: why.into() };
+    let refused = BuildError::Config { chip: PART.into(), why: why.into() };
     assert_eq!(error, Some(refused));
 }
 
@@ -256,7 +267,13 @@ const WWDGRSTF: u32 = 1 << 30;
 
 /// A G071 that sleeps in a WFI loop.
 fn sleeping() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    sleeping_as(Config::new(device()))
+}
+
+/// The chip `config` describes, sleeping in a WFI loop from the end of its
+/// reset.
+fn sleeping_as(config: Config) -> Standalone {
+    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
     let elf = thumb_asm!(
         "
         .word 0x20001000, main
@@ -503,6 +520,97 @@ fn the_system_clock_switches_to_the_pll_once_it_locks() {
     assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 24 & 0b11, 0b11, "PLLON, PLLRDY");
     let now = mcu.now();
     let cycle = mcu.chip.clock().edge_at_or_after(now);
+    let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);
+    assert_eq!(period, Time::from_us(1));
+}
+
+/// A G071 with an 8 MHz HSE crystal that starts in 1 ms, sleeping in a WFI
+/// loop.
+fn with_hse() -> Standalone {
+    let crystal = hse::Hse { hz: 8_000_000, start_up: Time::from_ms(1) };
+    sleeping_as(Config::new(device()).hse(crystal))
+}
+
+/// GPIOF_MODER, RM0444 rev 6 section 7.5.1.
+const GPIOF_MODER: u32 = 0x5000_1400;
+
+/// The HSE crystal goes on OSC_IN and OSC_OUT, PF0 and PF1, on the parts
+/// that have both. The 28-pin and 32-pin parts have OSC_IN alone, which can
+/// take an external clock but no crystal.
+///
+/// DS12232 rev 5 table 12: PF0-OSC_IN and PF1-OSC_OUT on the 48-pin and
+/// 64-pin packages, and no PF1 on the smaller ones.
+#[test]
+fn the_hse_crystal_goes_on_osc_in_and_osc_out() {
+    assert_eq!(device().hse_pins, Some(["PF0".into(), "PF1".into()]));
+    assert_eq!(part("STM32G071CBU").unwrap().hse_pins, Some(["PF0".into(), "PF1".into()]));
+    for name in ["STM32G071GBU", "STM32G071KBTN"] {
+        let part: &'static Description = Box::leak(Box::new(part(name).unwrap()));
+        assert_eq!(part.hse_pins, None, "{name}");
+        let config = Config::new(part).hse(hse::Hse::TYPICAL);
+        let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
+            panic!("the {name} was built with an HSE crystal");
+        };
+        assert_eq!(why, "an HSE crystal on a part without OSC_IN and OSC_OUT", "{name}");
+    }
+}
+
+/// The crystal's pins are no GPIO pins, and the board has no nets on them.
+///
+/// RM0444 rev 6 section 7.3.14: while the HSE runs, "the oscillator takes
+/// control of its associated pins and the GPIO configuration of these pins
+/// has no effect". Section 5.4.13: IOPENR's bit 5 clocks port F.
+#[test]
+fn the_hse_crystal_takes_its_pins() {
+    let mut mcu = with_hse();
+    mcu.write(IOPENR, Size::Word, 1 << 5).unwrap();
+    let moder = mcu.read(GPIOF_MODER, Size::Word).unwrap();
+    let what = "a GPIO pin that the HSE crystal takes";
+    for pin in [0, 1] {
+        let write = mcu.write(GPIOF_MODER, Size::Word, moder & !(0b11 << (2 * pin)));
+        assert_eq!(write, refused_by("GPIOF", what), "PF{pin}");
+    }
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let wire = sim.add_net("WIRE");
+    let config = Config::new(device()).hse(hse::Hse::TYPICAL);
+    let chip = Mcu::builder("U1", config).connect("PF1", wire).rails(rails);
+    let Err(BuildError::Config { why, .. }) = chip.build(&mut sim) else {
+        panic!("the chip was built with a net on PF1");
+    };
+    assert_eq!(why, "a board net on PF1, which the HSE crystal takes");
+}
+
+/// A switch to the HSE asked for before it is ready happens once it is,
+/// and from then on the chip runs at 8 MHz. The PLL from the HSE then
+/// gives 64 MHz: 8 MHz × 16 / 2.
+///
+/// RM0444 rev 6 section 5.2.7: "If a clock source which is not yet ready is
+/// selected, the switch occurs when the clock source becomes ready."
+/// Section 5.4.4: PLLSRC 11 selects the HSE. Table 13 for the two wait
+/// states that 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK.
+#[test]
+fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
+    let mut mcu = with_hse();
+    let start = mcu.now();
+    mcu.write(RCC_CR, Size::Word, 0x0001_0500).unwrap();
+    mcu.write(RCC_CFGR, Size::Word, 0b001).unwrap();
+    assert_eq!(mcu.run_to(start + Time::from_us(999)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_001), "SWS is still HSISYS");
+    assert_eq!(mcu.run_to(start + Time::from_us(1_001)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b001_001));
+    assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 16 & 0b11, 0b11, "HSEON, HSERDY");
+    let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
+    let period = mcu.time_of_cycle(cycle + 8) - mcu.time_of_cycle(cycle);
+    assert_eq!(period, Time::from_us(1));
+    mcu.write(FLASH_ACR, Size::Word, 0x0004_0602).unwrap();
+    mcu.write(RCC_PLLCFGR, Size::Word, 0b11 | 16 << 8 | 1 << 29 | 1 << 28).unwrap();
+    let start = mcu.now();
+    mcu.write(RCC_CR, Size::Word, 0x0101_0500).unwrap();
+    mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
+    assert_eq!(mcu.run_to(start + Time::from_us(16)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
+    let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
     let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);
     assert_eq!(period, Time::from_us(1));
 }

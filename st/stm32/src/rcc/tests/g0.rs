@@ -105,7 +105,7 @@ fn what_the_g0_model_does_not_do_is_refused() {
     assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 30), refusal, "ADCSEL 11");
     // RNGSEL: the G071 has no RNG.
     assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 26), reserved);
-    let refusal = refused("a system clock other than HSISYS and PLLRCLK (RCC_CFGR SW)");
+    let refusal = refused("a system clock other than HSISYS, HSE and PLLRCLK (RCC_CFGR SW)");
     assert_eq!(b.write(CFGR, Size::Word, 0b011), refusal, "LSI");
     b.shared.dbp = true;
     let refusal = refused("the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)");
@@ -258,15 +258,15 @@ fn the_pll_keeps_to_its_limits_in_range_2() {
     assert_eq!(starts(with_q(3)), q, "42.7 MHz");
 }
 
-/// RM0444 rev 6 section 5.4.4: PLLSRC 01 is reserved, and 11 selects the
-/// HSE, which the model does not have yet.
+/// RM0444 rev 6 section 5.4.4: PLLSRC 10 selects HSI16 and 11 the HSE, and
+/// 01 is reserved.
 #[test]
-fn pllsrc_takes_only_hsi16() {
+fn pllsrc_selects_hsi16_or_the_hse() {
     let mut b = g0();
     let refusal = refused("the reserved PLLSRC value 01 in RCC_PLLCFGR");
     assert_eq!(b.write(PLLCFGR, Size::Word, 0x1001), refusal);
-    let refusal = refused("the HSE as the PLL's input (RCC_PLLCFGR PLLSRC)");
-    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1003), refusal);
+    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1003), Ok(()));
+    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1002), Ok(()));
     let refusal = refused("setting a reserved bit in an RCC register");
     assert_eq!(b.write(PLLCFGR, Size::Word, 0x1000 | 1 << 7), refusal);
 }

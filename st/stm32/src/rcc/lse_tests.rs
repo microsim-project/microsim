@@ -248,6 +248,27 @@ fn a_board_net_on_a_crystal_pin_is_refused() {
     }
 }
 
+/// The C031's HSE and LSE share OSCX_IN and OSCX_OUT, so a board has at
+/// most one of their crystals. An HSE crystal alone takes the pins too.
+///
+/// DS13867 rev 4 table 12: PC14-OSCX_IN and PC15-OSCX_OUT carry both
+/// oscillators.
+#[test]
+fn the_hse_and_the_lse_crystal_share_the_c031s_pins() {
+    let both = crystal().hse(crate::hse::Hse::TYPICAL);
+    let Err(BuildError::Config { why, .. }) = Standalone::new(both) else {
+        panic!("the chip was built with two crystals on PC14");
+    };
+    assert_eq!(why, "an LSE and an HSE crystal both on PC14");
+    assert_eq!(device().hse_pins, Some(["PC14".into(), "PC15".into()]));
+    let hse = Config::new(device()).start_up(StartUp::Skip).hse(crate::hse::Hse::TYPICAL);
+    let mut b = bench(hse);
+    b.mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
+    let moder = b.mcu.read(GPIOC_MODER, Size::Word).unwrap();
+    let write = b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << 28));
+    assert_eq!(write, refused_by("GPIOC", "a GPIO pin that the HSE crystal takes"));
+}
+
 /// The crystal's pins are no GPIO pins: setting them up in GPIOC, or an EXTI
 /// line on them, is a fault. PC13 stays a GPIO pin.
 ///

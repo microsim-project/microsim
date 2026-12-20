@@ -4,11 +4,14 @@
 //! The PLL divides its input by M, multiplies it by N in the VCO, and divides
 //! the VCO by P, Q and R into its three outputs. Frequencies are kept as
 //! fractions, as the input divided by M need not be a whole number of hertz.
+//! The input is HSI16 or the HSE, as PLLSRC selects it, and the caller gives
+//! its frequency.
 
 use microsim_core::PeripheralFault;
 
 pub const PLLSRC: u32 = 0b11;
 pub const PLLSRC_HSI16: u32 = 0b10;
+pub const PLLSRC_HSE: u32 = 0b11;
 pub const PLLM: u32 = 0b111 << 4;
 pub const PLLN: u32 = 0x7F << 8;
 pub const PLLPEN: u32 = 1 << 16;
@@ -123,50 +126,50 @@ fn unmodelled(what: &'static str) -> PeripheralFault {
 }
 
 /// Check a write to RCC_PLLCFGR that the PLL's state allows: its reserved
-/// bits and its input.
+/// bits and PLLSRC's reserved value.
 pub fn check_write(pllcfgr: u32) -> Result<(), PeripheralFault> {
     if pllcfgr & !BITS != 0 {
         return Err(unmodelled("setting a reserved bit in an RCC register"));
     }
     match pllcfgr & PLLSRC {
         0b01 => Err(unmodelled("the reserved PLLSRC value 01 in RCC_PLLCFGR")),
-        0b11 => Err(unmodelled("the HSE as the PLL's input (RCC_PLLCFGR PLLSRC)")),
         _ => Ok(()),
     }
 }
 
-/// Check that the PLL can start with `pllcfgr`, its input HSI16 at `hsi`,
-/// in voltage range `range`: an input, PLLN, and the frequencies of the
+/// Check that the PLL can start with `pllcfgr`, its input at `hz`, in
+/// voltage range `range`: an input, PLLN, and the frequencies of the
 /// input after M, the VCO and the enabled outputs.
 ///
 /// RM0444 rev 6 section 5.4.4 gives PLLN's values 8 to 86, and its cautions
 /// the limits of the input and the VCO.
-pub fn check_start(pllcfgr: u32, hsi: u64, range: usize) -> Result<(), PeripheralFault> {
-    if pllcfgr & PLLSRC != PLLSRC_HSI16 {
+pub fn check_start(pllcfgr: u32, hz: u64, range: usize) -> Result<(), PeripheralFault> {
+    if pllcfgr & PLLSRC == 0 {
         return Err(unmodelled("starting the PLL with no input clock (RCC_PLLCFGR PLLSRC 00)"));
     }
-    if !within((hsi, m(pllcfgr)), INPUT) {
+    if !within((hz, m(pllcfgr)), INPUT) {
         return Err(unmodelled("a PLL input frequency after PLLM outside 2.66 to 16 MHz"));
     }
     if !(8..=86).contains(&n(pllcfgr)) {
         return Err(unmodelled("a reserved PLLN value in RCC_PLLCFGR (8 to 86 exist)"));
     }
-    if !within(vco(pllcfgr, hsi), LIMITS[range - 1].vco) {
+    if !within(vco(pllcfgr, hz), LIMITS[range - 1].vco) {
         return Err(unmodelled(
             "a PLL VCO frequency outside the voltage range's limits (DS12232 rev 5 table 43)",
         ));
     }
-    check_outputs(pllcfgr, pllcfgr & ENABLES, hsi, range)
+    check_outputs(pllcfgr, pllcfgr & ENABLES, hz, range)
 }
 
-/// Check the outputs of `enabled` for a running PLL set up by `pllcfgr`.
+/// Check the outputs of `enabled` for a running PLL set up by `pllcfgr`,
+/// its input at `hz`.
 pub fn check_outputs(
     pllcfgr: u32,
     enabled: u32,
-    hsi: u64,
+    hz: u64,
     range: usize,
 ) -> Result<(), PeripheralFault> {
-    let (numerator, denominator) = vco(pllcfgr, hsi);
+    let (numerator, denominator) = vco(pllcfgr, hz);
     for output in OUTPUTS.iter().filter(|output| enabled & output.enable != 0) {
         if pllcfgr & output.field == 0 {
             return Err(unmodelled(output.reserved));
@@ -179,8 +182,8 @@ pub fn check_outputs(
     Ok(())
 }
 
-/// PLLRCLK's frequency as a fraction, from HSI16 at `hsi`.
-pub fn r(pllcfgr: u32, hsi: u64) -> (u64, u64) {
-    let (numerator, denominator) = vco(pllcfgr, hsi);
+/// PLLRCLK's frequency as a fraction, from the input at `hz`.
+pub fn r(pllcfgr: u32, hz: u64) -> (u64, u64) {
+    let (numerator, denominator) = vco(pllcfgr, hz);
     (numerator, denominator * divider(pllcfgr, PLLR))
 }

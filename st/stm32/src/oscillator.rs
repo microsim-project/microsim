@@ -1,4 +1,4 @@
-//! A low-speed oscillator of an STM32C0, the LSI or the LSE, as its
+//! An oscillator of an STM32, the LSI, the LSE or the HSE, as its
 //! peripherals share it.
 //!
 //! It runs while someone asks for it, and is ready after its start-up time.
@@ -10,7 +10,7 @@ use microsim_core::sim::Time;
 /// Who asks for an oscillator to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Requester {
-    /// RCC: RCC_CSR2's LSION or RCC_CSR1's LSEON.
+    /// RCC: RCC_CSR2's LSION, RCC_CSR1's LSEON or RCC_CR's HSEON.
     Rcc,
     /// The independent watchdog, once started.
     Iwdg,
