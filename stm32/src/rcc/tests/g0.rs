@@ -73,13 +73,13 @@ fn lsedrv_has_four_drives_and_may_only_fall_while_the_lse_runs() {
     assert_eq!(b.read(BDCR, Size::Word).map(|bdcr| bdcr & (LSEON | LSEDRV)), Ok(LSEON | 0b01 << 3));
 }
 
-/// RM0444 rev 6 section 5.4.21: LPTIM1SEL 10 is HSI16. LPTIM1 has no model,
-/// so its selection is kept for when it has.
+/// RM0444 rev 6 section 5.4.21: CECSEL 1 is the LSE. CEC has no model, so its
+/// selection is kept for when it has.
 #[test]
 fn kernel_clock_selections_for_unmodelled_peripherals_are_kept_on_the_g0() {
     let mut b = g0();
-    b.write(CCIPR, Size::Word, 0b10 << 18).unwrap();
-    assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 18));
+    b.write(CCIPR, Size::Word, 1 << 6).unwrap();
+    assert_eq!(b.read(CCIPR, Size::Word), Ok(1 << 6));
 }
 
 /// RM0444 rev 6 sections 5.4.1, 5.4.3 and 5.4.21, and table 1 for what the
@@ -102,6 +102,15 @@ fn what_the_g0_model_does_not_do_is_refused() {
     let refusal = refused("an LPUART1 kernel clock other than PCLK (RCC_CCIPR LPUART1SEL)");
     for selection in 1..=3 {
         assert_eq!(b.write(CCIPR, Size::Word, selection << 10), refusal);
+    }
+    // LPTIM1 and LPTIM2 on the LSI, HSI16 or the LSE.
+    let refusal = refused("an LPTIM1 kernel clock other than PCLK (RCC_CCIPR LPTIM1SEL)");
+    for selection in 1..=3 {
+        assert_eq!(b.write(CCIPR, Size::Word, selection << 18), refusal);
+    }
+    let refusal = refused("an LPTIM2 kernel clock other than PCLK (RCC_CCIPR LPTIM2SEL)");
+    for selection in 1..=3 {
+        assert_eq!(b.write(CCIPR, Size::Word, selection << 20), refusal);
     }
     let refusal = refused("a TIM1 clock other than TIMPCLK (RCC_CCIPR TIM1SEL)");
     assert_eq!(b.write(CCIPR, Size::Word, 1 << 22), refusal);

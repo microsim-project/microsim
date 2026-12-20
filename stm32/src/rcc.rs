@@ -96,11 +96,12 @@
 //! MCO, MCO2 and LSCO, RTCCLK from HSE/32, the LSE on a board without a
 //! crystal, setting LSEON again before LSERDY drops, an RTC domain reset while
 //! the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST
-//! holds the domain in reset, a USART, LPUART1 or I2C1 kernel clock other than
-//! PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV × AHB
-//! prescaler above 1024), reserved values, and every register not mentioned
-//! here, among them the peripheral reset registers. HSIKERDIV and the kernel
-//! clock selections of I2S1 and the ADC are kept, for when those have models.
+//! holds the domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock
+//! other than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV
+//! × AHB prescaler above 1024), reserved values, and every register not
+//! mentioned here, among them the peripheral reset registers. HSIKERDIV and the
+//! kernel clock selections of I2S1, CEC and the ADC are kept, for when those
+//! have models.
 
 use std::task::Waker;
 
@@ -336,6 +337,16 @@ const G0: Layout = Layout {
             field: LPUART1SEL,
             refused: &[0b01, 0b10, 0b11],
             what: "an LPUART1 kernel clock other than PCLK (RCC_CCIPR LPUART1SEL)",
+        },
+        Selection {
+            field: LPTIM1SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "an LPTIM1 kernel clock other than PCLK (RCC_CCIPR LPTIM1SEL)",
+        },
+        Selection {
+            field: LPTIM2SEL,
+            refused: &[0b01, 0b10, 0b11],
+            what: "an LPTIM2 kernel clock other than PCLK (RCC_CCIPR LPTIM2SEL)",
         },
         Selection {
             field: I2C1SEL,

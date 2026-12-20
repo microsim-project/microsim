@@ -1,19 +1,27 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From LPTIM1, LPTIM2. Nothing is checked.
+# The low-power timer of the STM32G0 series. RM0444 rev 6 chapter 26.
+
+# Table 135: LPTIM1 has the full set of features, LPTIM2 the same without the
+# encoder.
+variants = ["full", "reduced"]
+
+# Section 26.7: "The peripheral registers can only be accessed by words
+# (32-bit)."
+widths = [32]
 
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
 
-# RM0444 rev 6 table 136.
+# RM0444 rev 6 table 136. LPTIM2 has no IN2 (figure 271, note 1).
 signals = { IN1 = "in", IN2 = "in", ETR = "in", OUT = "out" }
 
+# Section 26.7.10.
 [register]
-ISR = { offset = 0x00, reset = 0x0000_0000 }
-ICR = { offset = 0x04, reset = 0x0000_0000 }
-IER = { offset = 0x08, reset = 0x0000_0000 }
-CFGR = { offset = 0x0C, reset = 0x0000_0000 }
-CR = { offset = 0x10, reset = 0x0000_0000 }
-CMP = { offset = 0x14, reset = 0x0000_0000 }
-ARR = { offset = 0x18, reset = 0x0000_0001 }
-CNT = { offset = 0x1C, reset = 0x0000_0000 }
-CFGR2 = { offset = 0x24, reset = 0x0000_0000 }
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 26.7.1
+ICR = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 26.7.2
+IER = { offset = 0x08, reset = 0x0000_0000, checked = true }   # 26.7.3
+CFGR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 26.7.4
+CR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 26.7.5
+CMP = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 26.7.6
+ARR = { offset = 0x18, reset = 0x0000_0001, checked = true }   # 26.7.7
+CNT = { offset = 0x1C, reset = 0x0000_0000, checked = true }   # 26.7.8
+CFGR2 = { offset = 0x24, reset = 0x0000_0000, checked = true } # 26.7.9

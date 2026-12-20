@@ -1127,18 +1127,20 @@ base = 0x4000_3000
 size = 0x400
 checked = true
 
-# Table 61: TIM6/DAC/LPTIM1.
+# Table 61: TIM6/DAC/LPTIM1. Table 135: LPTIM1 has the encoder.
 [peripheral.LPTIM1]
 kind = "lptim"
+variant = "full"
 base = 0x4000_7C00
 size = 0x400
 interrupts = { global = 17 }
 gate = { register = "RCC.APBENR1", bit = 31 }
 checked = true
 
-# Table 61: TIM7/LPTIM2.
+# Table 61: TIM7/LPTIM2. Table 135: LPTIM2 has no encoder.
 [peripheral.LPTIM2]
 kind = "lptim"
+variant = "reduced"
 base = 0x4000_9400
 size = 0x400
 interrupts = { global = 18 }

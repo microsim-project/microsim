@@ -53,6 +53,7 @@ pub mod gpio;
 pub mod hse;
 pub mod i2c;
 pub mod iwdg;
+pub mod lptim;
 pub mod lse;
 pub mod lsi;
 pub mod oscillator;
@@ -848,6 +849,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)])
         }
         (Family::C0 | Family::G0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
+        (Family::G0, "lptim") => (lptim::add, lptim::REGISTERS, &[("OUT", Out)]),
         (Family::G0, "lpuart") => {
             (usart::add_lpuart, usart::LPUART_REGISTERS, &[("TX", Out), ("RX", In)])
         }
