@@ -30,9 +30,9 @@
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
 //! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, Timer_A,
-//! USCI_A0 in UART and SPI mode and USCI_B0 in SPI mode have models, see
-//! [`crate::port`], [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`],
-//! [`crate::usci_a`], [`crate::usci_b`] and [`crate::spi`].
+//! USCI_A0 in UART and SPI mode and USCI_B0 in SPI and I2C mode have models,
+//! see [`crate::port`], [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`],
+//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`] and [`crate::i2c`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -76,8 +76,8 @@ use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, spi, timer_a,
-    usci_a, usci_b, wdt,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, i2c, port, reset, spi,
+    timer_a, usci_a, usci_b, wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -428,10 +428,9 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         let name = &peripheral.name;
         let mut outputs = vec!["SIMO", "SOMI", "CLK"];
         let mut inputs = vec!["SIMO", "SOMI", "CLK", "STE"];
-        if peripheral.kind == "usci_a" {
-            outputs.push("TXD");
-            inputs.push("RXD");
-        }
+        let own = if peripheral.kind == "usci_a" { ["TXD", "RXD"] } else { ["SCL", "SDA"] };
+        outputs.extend(own.iter().filter(|&&signal| signal != "RXD"));
+        inputs.extend(own.iter().filter(|&&signal| signal != "TXD"));
         for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
             functions.outputs.insert(output.clone(), sim.add_net(output));
         }
@@ -762,7 +761,11 @@ impl Core for Processor {
                 }
                 "usci_b" if usci(peripheral) => {
                     let drivers = spi_drivers(name, &functions, sim);
-                    let new = usci_b::new(device, peripheral, &pins, drivers);
+                    let net = |signal| functions.outputs[&format!("{name}.{signal}")];
+                    let [scl, sda] =
+                        ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+                    let i2c = i2c::Drivers { scl, sda };
+                    let new = usci_b::new(device, peripheral, &pins, drivers, i2c);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),

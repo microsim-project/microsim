@@ -13,6 +13,7 @@ pub mod chip;
 pub mod cpu;
 mod decode;
 mod execute;
+pub mod i2c;
 pub mod msp430g2553;
 pub mod port;
 pub mod reset;

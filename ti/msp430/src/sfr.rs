@@ -35,8 +35,8 @@
 
 use std::collections::BTreeSet;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::Clocks;
@@ -91,6 +91,14 @@ pub struct Shared {
     /// The inputs of peripherals that the ports give pins to, named like
     /// `TA0.CCI1A`: see [`crate::port`].
     pub inputs: BTreeSet<String>,
+    /// For each register, the bits that hold no defined value, which a read
+    /// reports: see [`crate::i2c`].
+    pub undefined: [u8; 4],
+    /// USCI_B0 is in I2C mode, where UCB0RXIFG requests the transmit
+    /// interrupt (SLAS735J table 5).
+    pub i2c: bool,
+    /// USCI_B0's I2C state change flags request its receive interrupt.
+    pub i2c_state: bool,
 }
 
 impl Shared {
@@ -108,7 +116,16 @@ impl Shared {
             }
             *value = register.reset.value as u8;
         }
-        Ok(Shared { sfr, wdt_interval: false, clocks, xin: true, inputs: BTreeSet::new() })
+        Ok(Shared {
+            sfr,
+            wdt_interval: false,
+            clocks,
+            xin: true,
+            inputs: BTreeSet::new(),
+            undefined: [0; 4],
+            i2c: false,
+            i2c_state: false,
+        })
     }
 }
 
@@ -285,6 +302,8 @@ struct Source {
     interrupt: &'static str,
     /// Only in the WDT+'s interval timer mode.
     interval: bool,
+    /// The interrupt it requests instead in USCI_B0's I2C mode.
+    i2c: Option<&'static str>,
 }
 
 /// The flags that request interrupts. SLAS735J tables 5 to 7.
@@ -295,6 +314,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::Wdt,
         interrupt: "interval",
         interval: true,
+        i2c: None,
     },
     Source {
         enable: (IE1, ie1::NMIIE),
@@ -302,6 +322,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::Wdt,
         interrupt: "nmi",
         interval: false,
+        i2c: None,
     },
     Source {
         enable: (IE1, ie1::OFIE),
@@ -309,6 +330,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::Bcs,
         interrupt: "oscillator_fault",
         interval: false,
+        i2c: None,
     },
     Source {
         enable: (IE2, 0x01),
@@ -316,6 +338,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::UsciA0,
         interrupt: "rx",
         interval: false,
+        i2c: None,
     },
     Source {
         enable: (IE2, 0x02),
@@ -323,6 +346,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::UsciA0,
         interrupt: "tx",
         interval: false,
+        i2c: None,
     },
     Source {
         enable: (IE2, 0x04),
@@ -330,6 +354,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::UsciB0,
         interrupt: "rx",
         interval: false,
+        i2c: Some("tx"),
     },
     Source {
         enable: (IE2, 0x08),
@@ -337,6 +362,7 @@ const SOURCES: &[Source] = &[
         owner: Owner::UsciB0,
         interrupt: "tx",
         interval: false,
+        i2c: None,
     },
 ];
 
@@ -355,7 +381,10 @@ pub struct Sfr {
     unmodelled: [u8; 4],
     /// The flags of modelled owners that request interrupts, and their
     /// vectors.
-    sources: Vec<(&'static Source, u32)>,
+    sources: Vec<(&'static Source, u32, Option<u32>)>,
+    /// The vector of USCI_B0's I2C state change interrupt, if it is
+    /// modelled.
+    i2c_state: Option<u32>,
     /// The WDT+'s interval timer interrupt's vector, if it is modelled.
     wdt_interval: Option<u32>,
     /// The SFRs as they were when last polled, as the chip puts back what
@@ -386,6 +415,7 @@ impl Sfr {
             por_only: [0; 4],
             unmodelled: [0; 4],
             sources: Vec::new(),
+            i2c_state: None,
             wdt_interval: None,
             seen: [0; 4],
             seen_interval: false,
@@ -400,14 +430,19 @@ impl Sfr {
                 sfr.unmodelled[bit.register] |= bit.mask;
             }
         }
+        let find = |owner: Owner, interrupt: &str| {
+            let found = vectors.iter().find(|&&(o, name, _)| o == owner && name == interrupt);
+            found
+                .map(|&(_, _, vector)| vector)
+                .ok_or(format!("the SFRs' {interrupt} has no interrupt"))
+        };
+        if modelled(Owner::UsciB0) {
+            sfr.i2c_state = Some(find(Owner::UsciB0, "rx")?);
+        }
         for source in SOURCES.iter().filter(|source| modelled(source.owner)) {
-            let vector = vectors
-                .iter()
-                .find(|&&(owner, name, _)| owner == source.owner && name == source.interrupt);
-            let Some(&(_, _, vector)) = vector else {
-                return Err(format!("the SFRs' {} has no interrupt", source.interrupt));
-            };
-            sfr.sources.push((source, vector));
+            let i2c = source.i2c.map(|interrupt| find(source.owner, interrupt)).transpose()?;
+            let vector = find(source.owner, source.interrupt)?;
+            sfr.sources.push((source, vector, i2c));
             if source.interval {
                 sfr.wdt_interval = Some(vector);
             }
@@ -441,7 +476,12 @@ impl Sfr {
 impl MemoryMapped for Sfr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = Sfr::register(addr, size)?;
-        Ok(u32::from(cx.shared::<Shared>().sfr[register] & self.present[register]))
+        let shared = cx.shared::<Shared>();
+        let value = shared.sfr[register] & self.present[register];
+        if shared.undefined[register] & self.present[register] != 0 {
+            cx.report(Finding::undefined_register(cx.time(), "an SFR's interrupt flag"));
+        }
+        Ok(u32::from(value))
     }
 
     fn write(
@@ -453,9 +493,21 @@ impl MemoryMapped for Sfr {
     ) -> Result<(), PeripheralFault> {
         let register = Sfr::register(addr, size)?;
         let value = value as u8 & self.present[register];
-        let sfr = &mut cx.shared_mut::<Shared>().sfr;
-        Sfr::unmodelled(register, (sfr[register] ^ value) & self.unmodelled[register])?;
-        sfr[register] = value;
+        let shared = cx.shared_mut::<Shared>();
+        Sfr::unmodelled(register, (shared.sfr[register] ^ value) & self.unmodelled[register])?;
+        let enabled = value & !shared.sfr[register];
+        let unsettled = SOURCES.iter().any(|source| {
+            source.enable.0 == register
+                && enabled & source.enable.1 != 0
+                && shared.undefined[source.flag.0] & source.flag.1 != 0
+        });
+        if unsettled {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an interrupt enable set while its flag holds no defined value",
+            });
+        }
+        shared.sfr[register] = value;
+        shared.undefined[register] = 0;
         Ok(())
     }
 }
@@ -467,14 +519,19 @@ impl Peripheral for Sfr {
         let shared = cx.shared::<Shared>();
         (self.seen, self.seen_interval) = (shared.sfr, shared.wdt_interval);
         let (sfr, wdt_interval) = (&self.seen, &self.seen_interval);
-        let requests = |&&(source, _): &&(&Source, u32)| {
+        let requests = |&&(source, _, _): &&(&Source, u32, Option<u32>)| {
             let (enable, flag) = (source.enable, source.flag);
             sfr[enable.0] & enable.1 != 0
                 && sfr[flag.0] & flag.1 != 0
                 && (!source.interval || *wdt_interval)
         };
-        let vectors = self.sources.iter().filter(requests).map(|&(_, vector)| vector);
-        self.lines = vectors.fold(0, |lines, vector| lines | 1 << vector);
+        let vectors = self
+            .sources
+            .iter()
+            .filter(requests)
+            .map(|&(_, vector, i2c)| i2c.filter(|_| shared.i2c).unwrap_or(vector));
+        let state = self.i2c_state.filter(|_| shared.i2c && shared.i2c_state);
+        self.lines = vectors.chain(state).fold(0, |lines, vector| lines | 1 << vector);
     }
 
     fn interrupts(&self, _: u64) -> u64 {

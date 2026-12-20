@@ -371,23 +371,15 @@ fn a_master_clock_faster_than_half_of_mclk_faults() {
     assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
 }
 
-/// I2C mode, UCMODEx = 3 with UCSYNC set, is not modelled yet, and
 /// USCI_B has no asynchronous mode for UCSYNC clear. SLAU144K section
 /// 16.4.1.
 #[test]
-fn i2c_mode_and_ucsync_clear_fault() {
-    let i2c = usci_fault(msp430_asm!(
-        "mov #0x5a80, &0x0120
-         mov.b #0x0f, &0x0068
-         bic.b #0x01, &0x0069
-         jmp ."
-    ));
-    assert!(matches!(i2c, PeripheralFault::Unmodelled { .. }), "{i2c:?}");
-    let asynchronous = usci_fault(msp430_asm!(
+fn ucsync_clear_faults() {
+    let fault = usci_fault(msp430_asm!(
         "mov #0x5a80, &0x0120
          mov.b #0x00, &0x0068
          bic.b #0x01, &0x0069
          jmp ."
     ));
-    assert!(matches!(asynchronous, PeripheralFault::Undefined { .. }), "{asynchronous:?}");
+    assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
 }
