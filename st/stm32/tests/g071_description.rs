@@ -160,23 +160,8 @@ fn what_is_unchecked_is_known() {
         .into_iter()
         .filter(|entry| !entry.starts_with("register ") || modelled(&chip, entry))
         .collect();
-    assert_eq!(
-        unchecked,
-        [
-            // PM0223 is not at hand to give VTOR and the multiplier.
-            "core",
-            // DS12232 rev 5 figures 4 to 9: the pins are not described yet.
-            "package LQFP32",
-            "package LQFP32N",
-            "package LQFP48",
-            "package LQFP64",
-            "package UFQFPN28",
-            "package UFQFPN28N",
-            "package UFQFPN32",
-            "package UFQFPN32N",
-            "package UFQFPN48",
-        ]
-    );
+    // PM0223 is not at hand to give VTOR and the multiplier.
+    assert_eq!(unchecked, ["core"]);
 }
 
 /// Whether an unchecked register belongs to a peripheral that Microsim

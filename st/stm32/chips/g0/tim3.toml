@@ -4,6 +4,10 @@
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
 
+# RM0444 rev 6 figure 161: a channel's pin is an input for capture and an
+# output for compare and PWM.
+signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout", CH4 = "inout", ETR = "in" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

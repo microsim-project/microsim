@@ -113,3 +113,103 @@ fn the_ram_parity_check_is_refused() {
     let refused = microsim_core::chip::BuildError::Config { chip: PART.into(), why: why.into() };
     assert_eq!(error, Some(refused));
 }
+
+/// DS12232 rev 5 table 2: 26 GPIOs on the 28-pin parts, 30 on the 32-pin,
+/// 44 on the 48-pin and 60 on the 64-pin. Table 12: a pin carries at most
+/// one GPIO, but for the pins that carry two pads' functions.
+#[test]
+fn a_package_has_the_gpio_pins_of_its_pin_count() {
+    let chip = crate::g0::stm32g071().unwrap();
+    let gpios = |name: &str| {
+        let package = chip.packages.iter().find(|package| package.name == name).unwrap();
+        package.pins.len()
+    };
+    for (package, count) in [
+        ("UFQFPN28", 26),
+        ("UFQFPN28N", 26),
+        ("LQFP32", 30),
+        ("LQFP32N", 30),
+        ("UFQFPN32", 30),
+        ("UFQFPN32N", 30),
+        ("LQFP48", 44),
+        ("UFQFPN48", 44),
+        ("LQFP64", 60),
+    ] {
+        assert_eq!(gpios(package), count, "{package}");
+    }
+}
+
+/// DS12232 rev 5 table 12: the LQFP64 has every pad, PC14-OSC32_IN on pin
+/// 4. The UFQFPN28 has no PB9, the GP variant PB1 on pin 15 and the N
+/// variant PB15 there instead.
+#[test]
+fn a_part_has_only_the_pins_of_its_package() {
+    assert_eq!(device().pins.len(), 60);
+    assert!(device().pins.iter().any(|pad| pad == "PC10"));
+    assert!(device().bonds.is_empty());
+    let gp = part("STM32G071GBU").unwrap();
+    let n = part("STM32G071GBUN").unwrap();
+    for part in [&gp, &n] {
+        assert!(!part.pins.iter().any(|pad| pad == "PB9"), "{}", part.name);
+    }
+    assert!(gp.pins.iter().any(|pad| pad == "PB1") && !gp.pins.iter().any(|pad| pad == "PB15"));
+    assert!(n.pins.iter().any(|pad| pad == "PB15") && !n.pins.iter().any(|pad| pad == "PB1"));
+}
+
+/// DS12232 rev 5 table 12: on the 28-pin and 32-pin packages, one pin
+/// carries PC14's functions and PF0's OSC_IN, and another PA4's and PC13's
+/// TAMP_IN1, RTC_TS, RTC_OUT1 and WKUP2. Each pin has both pads.
+#[test]
+fn the_small_packages_bond_two_pads_to_a_pin() {
+    for name in ["STM32G071GBU", "STM32G071GBUN", "STM32G071KBT", "STM32G071KBUN"] {
+        let part = part(name).unwrap();
+        assert_eq!(part.bonds, [["PC14", "PF0"], ["PA4", "PC13"]], "{name}");
+    }
+}
+
+/// DS12232 rev 5 tables 13 to 17, a sample of each port: the Nucleo-64's
+/// USART2 on PA2 and PA3, TIM2_CH1_ETR as both signals, SPI1 with its I2S
+/// names, and the oscillators' additional functions.
+#[test]
+fn pads_carry_the_alternate_functions_of_the_tables() {
+    let chip = crate::g0::stm32g071().unwrap();
+    let carries = |pad: &str, af: Option<u8>, peripheral: Option<&str>, signal: &str| {
+        let pad = chip.pads.iter().find(|candidate| candidate.name == pad).unwrap();
+        pad.functions.iter().any(|function| {
+            function.af == af
+                && function.peripheral.as_deref() == peripheral
+                && function.signal == signal
+        })
+    };
+    let cases = [
+        ("PA2", Some(1), Some("USART2"), "TX"),
+        ("PA3", Some(1), Some("USART2"), "RX"),
+        ("PA5", Some(2), Some("TIM2"), "CH1"),
+        ("PA5", Some(2), Some("TIM2"), "ETR"),
+        ("PB3", Some(0), Some("SPI1"), "SCK"),
+        ("PB3", Some(0), Some("SPI1"), "I2S_CK"),
+        ("PB7", Some(6), Some("I2C1"), "SDA"),
+        ("PC4", Some(1), Some("USART1"), "TX"),
+        ("PC15", Some(0), None, "OSC32_EN"),
+        ("PD0", Some(0), None, "EVENTOUT"),
+        ("PF0", Some(2), Some("TIM14"), "CH1"),
+        ("PF2", Some(0), Some("RCC"), "MCO"),
+        ("PC14", None, None, "OSC32_IN"),
+        ("PF0", None, None, "OSC_IN"),
+        ("PF2", None, None, "NRST"),
+    ];
+    for (pad, af, peripheral, signal) in cases {
+        assert!(carries(pad, af, peripheral, signal), "{pad} AF{af:?} {peripheral:?} {signal}");
+    }
+}
+
+/// DS12232 rev 5 table 12: PF2-NRST is on every package, and PC14-OSC32_IN
+/// and PC15-OSC32_OUT, the LSE's pins, too.
+#[test]
+fn every_part_has_nrst_and_the_lse_pins() {
+    for name in ["STM32G071GBU", "STM32G071KBTN", "STM32G071CBU", "STM32G071RBT"] {
+        let part = part(name).unwrap();
+        assert_eq!(part.nrst.as_deref(), Some("PF2"), "{name}");
+        assert_eq!(part.lse_pins, Some(["PC14".into(), "PC15".into()]), "{name}");
+    }
+}

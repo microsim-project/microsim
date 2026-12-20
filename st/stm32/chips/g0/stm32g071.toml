@@ -3,10 +3,26 @@
 # Every peripheral's base address and size are from RM0444 table 6, its
 # interrupts from table 61, and its gate from sections 5.4.13 to 5.4.16. The
 # peripherals are those that table 1 and DS12232 table 2 give the G071.
-#
-# The pads and packages are not described yet.
 
 name = "STM32G071"
+
+# Signals of no peripheral with registers. RM0444 rev 6 section 7.3.2 gives the
+# core's EVENTOUT, chapter 27 the IRTIM's IR_OUT and table 258 the debug port's
+# SWDIO and SWCLK. OSC32_EN is in DS12232 rev 5 table 15 only. NRST is the
+# reset pin, RM0444 section 5.1.2. OSC_IN and OSC_OUT are the HSE oscillator's
+# pins and OSC32_IN and OSC32_OUT the LSE's, DS12232 table 12.
+signals = [
+  "EVENTOUT",
+  "IR_OUT",
+  "SWDIO",
+  "SWCLK",
+  "OSC32_EN",
+  "NRST",
+  "OSC_IN",
+  "OSC_OUT",
+  "OSC32_IN",
+  "OSC32_OUT",
+]
 
 # ES0418 rev 6 section 2.1: the core is a Cortex-M0+ r0p1, whose CPUID
 # DDI0484 C section 4.2.1 gives as 0x410C_C601. ARMv6-M has "2-bit priority
@@ -64,26 +80,848 @@ STM32G071CBU = { package = "UFQFPN48", memory = { flash = 0x2_0000 }, checked = 
 STM32G071R8T = { package = "LQFP64", memory = { flash = 0x1_0000 }, checked = true }
 STM32G071RBT = { package = "LQFP64", memory = { flash = 0x2_0000 }, checked = true }
 
-# DS12232 rev 5 figures 4 to 9. Their pins are not described yet, so a part
-# has none.
+# DS12232 rev 5 tables 13 to 17: what each pad carries, by alternate
+# function. A function that the tables give two names, such as
+# SPI1_SCK/I2S1_CK, has both. The I2S is a mode of SPI1, and its signals are
+# SPI1's. TIM2_CH1_ETR is both TIM2's CH1 and its ETR.
+
+
+[pad.PA0]
+af.0 = "SPI2.SCK"
+af.1 = "USART2.CTS"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+af.4 = "USART4.TX"
+af.5 = "LPTIM1.OUT"
+af.6 = "UCPD2.FRSTX"
+af.7 = "COMP.COMP1_OUT"
+checked = true
+
+[pad.PA1]
+af.0 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.1 = "USART2.RTS_DE_CK"
+af.2 = "TIM2.CH2"
+af.4 = "USART4.RX"
+af.5 = "TIM15.CH1N"
+af.6 = "I2C1.SMBA"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA2]
+af.0 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.1 = "USART2.TX"
+af.2 = "TIM2.CH3"
+af.4 = "UCPD1.FRSTX"
+af.5 = "TIM15.CH1"
+af.6 = "LPUART1.TX"
+af.7 = "COMP.COMP2_OUT"
+checked = true
+
+[pad.PA3]
+af.0 = "SPI2.MISO"
+af.1 = "USART2.RX"
+af.2 = "TIM2.CH4"
+af.4 = "UCPD2.FRSTX"
+af.5 = "TIM15.CH2"
+af.6 = "LPUART1.RX"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA4]
+af.0 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.1 = "SPI2.MOSI"
+af.4 = "TIM14.CH1"
+af.5 = "LPTIM2.OUT"
+af.6 = "UCPD2.FRSTX"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA5]
+af.0 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.1 = "CEC.CEC"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+af.4 = "USART3.TX"
+af.5 = "LPTIM2.ETR"
+af.6 = "UCPD1.FRSTX"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA6]
+af.0 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.1 = "TIM3.CH1"
+af.2 = "TIM1.BKIN"
+af.4 = "USART3.CTS"
+af.5 = "TIM16.CH1"
+af.6 = "LPUART1.CTS"
+af.7 = "COMP.COMP1_OUT"
+checked = true
+
+[pad.PA7]
+af.0 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.1 = "TIM3.CH2"
+af.2 = "TIM1.CH1N"
+af.4 = "TIM14.CH1"
+af.5 = "TIM17.CH1"
+af.6 = "UCPD1.FRSTX"
+af.7 = "COMP.COMP2_OUT"
+checked = true
+
+[pad.PA8]
+af.0 = "RCC.MCO"
+af.1 = "SPI2.NSS"
+af.2 = "TIM1.CH1"
+af.5 = "LPTIM2.OUT"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA9]
+af.0 = "RCC.MCO"
+af.1 = "USART1.TX"
+af.2 = "TIM1.CH2"
+af.4 = "SPI2.MISO"
+af.5 = "TIM15.BKIN"
+af.6 = "I2C1.SCL"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA10]
+af.0 = "SPI2.MOSI"
+af.1 = "USART1.RX"
+af.2 = "TIM1.CH3"
+af.5 = "TIM17.BKIN"
+af.6 = "I2C1.SDA"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA11]
+af.0 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.1 = "USART1.CTS"
+af.2 = "TIM1.CH4"
+af.5 = "TIM1.BKIN2"
+af.6 = "I2C2.SCL"
+af.7 = "COMP.COMP1_OUT"
+checked = true
+
+[pad.PA12]
+af.0 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.1 = "USART1.RTS_DE_CK"
+af.2 = "TIM1.ETR"
+af.5 = "RCC.I2S_CKIN"
+af.6 = "I2C2.SDA"
+af.7 = "COMP.COMP2_OUT"
+checked = true
+
+[pad.PA13]
+af.0 = "SWDIO"
+af.1 = "IR_OUT"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA14]
+af.0 = "SWCLK"
+af.1 = "USART2.TX"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PA15]
+af.0 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.1 = "USART2.RX"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+af.4 = "USART4.RTS_DE_CK"
+af.5 = "USART3.RTS_DE_CK"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB0]
+af.0 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.1 = "TIM3.CH3"
+af.2 = "TIM1.CH2N"
+af.4 = "USART3.RX"
+af.5 = "LPTIM1.OUT"
+af.6 = "UCPD1.FRSTX"
+af.7 = "COMP.COMP1_OUT"
+checked = true
+
+[pad.PB1]
+af.0 = "TIM14.CH1"
+af.1 = "TIM3.CH4"
+af.2 = "TIM1.CH3N"
+af.4 = "USART3.RTS_DE_CK"
+af.5 = "LPTIM2.IN1"
+af.6 = "LPUART1.RTS_DE"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB2]
+af.1 = "SPI2.MISO"
+af.4 = "USART3.TX"
+af.5 = "LPTIM1.OUT"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB3]
+af.0 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.1 = "TIM1.CH2"
+af.2 = "TIM2.CH2"
+af.4 = "USART1.RTS_DE_CK"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB4]
+af.0 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.1 = "TIM3.CH1"
+af.4 = "USART1.CTS"
+af.5 = "TIM17.BKIN"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB5]
+af.0 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.1 = "TIM3.CH2"
+af.2 = "TIM16.BKIN"
+af.5 = "LPTIM1.IN1"
+af.6 = "I2C1.SMBA"
+af.7 = "COMP.COMP2_OUT"
+checked = true
+
+[pad.PB6]
+af.0 = "USART1.TX"
+af.1 = "TIM1.CH3"
+af.2 = "TIM16.CH1N"
+af.4 = "SPI2.MISO"
+af.5 = "LPTIM1.ETR"
+af.6 = "I2C1.SCL"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB7]
+af.0 = "USART1.RX"
+af.1 = "SPI2.MOSI"
+af.2 = "TIM17.CH1N"
+af.4 = "USART4.CTS"
+af.5 = "LPTIM1.IN2"
+af.6 = "I2C1.SDA"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB8]
+af.0 = "CEC.CEC"
+af.1 = "SPI2.SCK"
+af.2 = "TIM16.CH1"
+af.4 = "USART3.TX"
+af.5 = "TIM15.BKIN"
+af.6 = "I2C1.SCL"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB9]
+af.0 = "IR_OUT"
+af.1 = "UCPD2.FRSTX"
+af.2 = "TIM17.CH1"
+af.4 = "USART3.RX"
+af.5 = "SPI2.NSS"
+af.6 = "I2C1.SDA"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB10]
+af.0 = "CEC.CEC"
+af.1 = "LPUART1.RX"
+af.2 = "TIM2.CH3"
+af.4 = "USART3.TX"
+af.5 = "SPI2.SCK"
+af.6 = "I2C2.SCL"
+af.7 = "COMP.COMP1_OUT"
+checked = true
+
+[pad.PB11]
+af.0 = "SPI2.MOSI"
+af.1 = "LPUART1.TX"
+af.2 = "TIM2.CH4"
+af.4 = "USART3.RX"
+af.6 = "I2C2.SDA"
+af.7 = "COMP.COMP2_OUT"
+checked = true
+
+[pad.PB12]
+af.0 = "SPI2.NSS"
+af.1 = "LPUART1.RTS_DE"
+af.2 = "TIM1.BKIN"
+af.5 = "TIM15.BKIN"
+af.6 = "UCPD2.FRSTX"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB13]
+af.0 = "SPI2.SCK"
+af.1 = "LPUART1.CTS"
+af.2 = "TIM1.CH1N"
+af.4 = "USART3.CTS"
+af.5 = "TIM15.CH1N"
+af.6 = "I2C2.SCL"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB14]
+af.0 = "SPI2.MISO"
+af.1 = "UCPD1.FRSTX"
+af.2 = "TIM1.CH2N"
+af.4 = "USART3.RTS_DE_CK"
+af.5 = "TIM15.CH1"
+af.6 = "I2C2.SDA"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PB15]
+af.0 = "SPI2.MOSI"
+af.2 = "TIM1.CH3N"
+af.4 = "TIM15.CH1N"
+af.5 = "TIM15.CH2"
+af.7 = "EVENTOUT"
+checked = true
+
+[pad.PC0]
+af.0 = "LPTIM1.IN1"
+af.1 = "LPUART1.RX"
+af.2 = "LPTIM2.IN1"
+checked = true
+
+[pad.PC1]
+af.0 = "LPTIM1.OUT"
+af.1 = "LPUART1.TX"
+af.2 = "TIM15.CH1"
+checked = true
+
+[pad.PC2]
+af.0 = "LPTIM1.IN2"
+af.1 = "SPI2.MISO"
+af.2 = "TIM15.CH2"
+checked = true
+
+[pad.PC3]
+af.0 = "LPTIM1.ETR"
+af.1 = "SPI2.MOSI"
+af.2 = "LPTIM2.ETR"
+checked = true
+
+[pad.PC4]
+af.0 = "USART3.TX"
+af.1 = "USART1.TX"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+checked = true
+
+[pad.PC5]
+af.0 = "USART3.RX"
+af.1 = "USART1.RX"
+af.2 = "TIM2.CH2"
+checked = true
+
+[pad.PC6]
+af.0 = "UCPD1.FRSTX"
+af.1 = "TIM3.CH1"
+af.2 = "TIM2.CH3"
+checked = true
+
+[pad.PC7]
+af.0 = "UCPD2.FRSTX"
+af.1 = "TIM3.CH2"
+af.2 = "TIM2.CH4"
+checked = true
+
+[pad.PC8]
+af.0 = "UCPD2.FRSTX"
+af.1 = "TIM3.CH3"
+af.2 = "TIM1.CH1"
+checked = true
+
+[pad.PC9]
+af.0 = "RCC.I2S_CKIN"
+af.1 = "TIM3.CH4"
+af.2 = "TIM1.CH2"
+checked = true
+
+[pad.PC10]
+af.0 = "USART3.TX"
+af.1 = "USART4.TX"
+af.2 = "TIM1.CH3"
+checked = true
+
+[pad.PC11]
+af.0 = "USART3.RX"
+af.1 = "USART4.RX"
+af.2 = "TIM1.CH4"
+checked = true
+
+[pad.PC12]
+af.0 = "LPTIM1.IN1"
+af.1 = "UCPD1.FRSTX"
+af.2 = "TIM14.CH1"
+checked = true
+
+[pad.PC13]
+af.2 = "TIM1.BKIN"
+checked = true
+
+# DS12232 rev 5 table 12 gives PC14-OSC32_IN the additional function OSC32_IN.
+[pad.PC14]
+af.2 = "TIM1.BKIN2"
+functions = ["OSC32_IN"]
+checked = true
+
+# DS12232 rev 5 table 12 gives PC15-OSC32_OUT the additional function
+# OSC32_OUT.
+[pad.PC15]
+af.0 = "OSC32_EN"
+af.1 = "RCC.OSC_EN"
+af.2 = "TIM15.BKIN"
+functions = ["OSC32_OUT"]
+checked = true
+
+[pad.PD0]
+af.0 = "EVENTOUT"
+af.1 = "SPI2.NSS"
+af.2 = "TIM16.CH1"
+checked = true
+
+[pad.PD1]
+af.0 = "EVENTOUT"
+af.1 = "SPI2.SCK"
+af.2 = "TIM17.CH1"
+checked = true
+
+[pad.PD2]
+af.0 = "USART3.RTS_DE_CK"
+af.1 = "TIM3.ETR"
+af.2 = "TIM1.CH1N"
+checked = true
+
+[pad.PD3]
+af.0 = "USART2.CTS"
+af.1 = "SPI2.MISO"
+af.2 = "TIM1.CH2N"
+checked = true
+
+[pad.PD4]
+af.0 = "USART2.RTS_DE_CK"
+af.1 = "SPI2.MOSI"
+af.2 = "TIM1.CH3N"
+checked = true
+
+[pad.PD5]
+af.0 = "USART2.TX"
+af.1 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.2 = "TIM1.BKIN"
+checked = true
+
+[pad.PD6]
+af.0 = "USART2.RX"
+af.1 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.2 = "LPTIM2.OUT"
+checked = true
+
+[pad.PD8]
+af.0 = "USART3.TX"
+af.1 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.2 = "LPTIM1.OUT"
+checked = true
+
+[pad.PD9]
+af.0 = "USART3.RX"
+af.1 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.2 = "TIM1.BKIN2"
+checked = true
+
+# DS12232 rev 5 table 12 gives PF0-OSC_IN the additional function OSC_IN.
+[pad.PF0]
+af.2 = "TIM14.CH1"
+functions = ["OSC_IN"]
+checked = true
+
+# DS12232 rev 5 table 12 gives PF1-OSC_OUT the additional function OSC_OUT.
+[pad.PF1]
+af.0 = "RCC.OSC_EN"
+af.2 = "TIM15.CH1N"
+functions = ["OSC_OUT"]
+checked = true
+
+# DS12232 rev 5 table 12 gives PF2-NRST the additional function NRST, which
+# FLASH_OPTR's NRST_MODE selects.
+[pad.PF2]
+af.0 = "RCC.MCO"
+functions = ["NRST"]
+checked = true
+
+# DS12232 rev 5 table 12: the pins of each package, GP and N variants alike.
+# A pin that the table names PA11 [PA9] or PA12 [PA10] carries PA11 or PA12,
+# which SYSCFG_CFGR1 can replace with PA9 or PA10 (note 5).
+#
+# On the 28-pin and 32-pin packages, table 12 gives one pin PC14's functions
+# and PF0's OSC_IN, and another PA4's and PC13's. Each has both pads bonded to
+# it. Whether that is so, or the pin has one pad that switches, is ENG-1227.
+
 [package.UFQFPN28]
-pins = {}
+checked = true
+
+[package.UFQFPN28.pins]
+1 = ["PC14", "PF0"]
+2 = "PC15"
+5 = "PF2"
+6 = "PA0"
+7 = "PA1"
+8 = "PA2"
+9 = "PA3"
+10 = ["PA4", "PC13"]
+11 = "PA5"
+12 = "PA6"
+13 = "PA7"
+14 = "PB0"
+15 = "PB1"
+16 = "PA8"
+17 = "PC6"
+18 = "PA11"
+19 = "PA12"
+20 = "PA13"
+21 = "PA14"
+22 = "PA15"
+23 = "PB3"
+24 = "PB4"
+25 = "PB5"
+26 = "PB6"
+27 = "PB7"
+28 = "PB8"
+
 [package.UFQFPN28N]
-pins = {}
+checked = true
+
+[package.UFQFPN28N.pins]
+1 = ["PC14", "PF0"]
+2 = "PC15"
+5 = "PF2"
+6 = "PA0"
+7 = "PA1"
+8 = "PA2"
+9 = "PA3"
+10 = ["PA4", "PC13"]
+11 = "PA5"
+12 = "PA6"
+13 = "PA7"
+14 = "PB0"
+15 = "PB15"
+16 = "PA8"
+17 = "PC6"
+18 = "PA11"
+19 = "PA12"
+20 = "PA13"
+21 = "PA14"
+22 = "PD0"
+23 = "PD1"
+24 = "PD2"
+25 = "PD3"
+26 = "PB6"
+27 = "PB7"
+28 = "PB8"
+
 [package.LQFP32]
-pins = {}
+checked = true
+
+[package.LQFP32.pins]
+1 = "PB9"
+2 = ["PC14", "PF0"]
+3 = "PC15"
+6 = "PF2"
+7 = "PA0"
+8 = "PA1"
+9 = "PA2"
+10 = "PA3"
+11 = ["PA4", "PC13"]
+12 = "PA5"
+13 = "PA6"
+14 = "PA7"
+15 = "PB0"
+16 = "PB1"
+17 = "PB2"
+18 = "PA8"
+19 = "PA9"
+20 = "PC6"
+21 = "PA10"
+22 = "PA11"
+23 = "PA12"
+24 = "PA13"
+25 = "PA14"
+26 = "PA15"
+27 = "PB3"
+28 = "PB4"
+29 = "PB5"
+30 = "PB6"
+31 = "PB7"
+32 = "PB8"
+
 [package.LQFP32N]
-pins = {}
+checked = true
+
+[package.LQFP32N.pins]
+1 = "PB9"
+2 = ["PC14", "PF0"]
+3 = "PC15"
+6 = "PF2"
+7 = "PA0"
+8 = "PA1"
+9 = "PA2"
+10 = "PA3"
+11 = ["PA4", "PC13"]
+12 = "PA5"
+13 = "PA6"
+14 = "PA7"
+15 = "PB0"
+16 = "PB1"
+17 = "PB15"
+18 = "PA8"
+19 = "PA9"
+20 = "PC6"
+21 = "PA10"
+22 = "PA11"
+23 = "PA12"
+24 = "PA13"
+25 = "PA14"
+26 = "PD0"
+27 = "PD1"
+28 = "PD2"
+29 = "PD3"
+30 = "PB6"
+31 = "PB7"
+32 = "PB8"
+
 [package.UFQFPN32]
-pins = {}
+checked = true
+
+[package.UFQFPN32.pins]
+1 = "PB9"
+2 = ["PC14", "PF0"]
+3 = "PC15"
+6 = "PF2"
+7 = "PA0"
+8 = "PA1"
+9 = "PA2"
+10 = "PA3"
+11 = ["PA4", "PC13"]
+12 = "PA5"
+13 = "PA6"
+14 = "PA7"
+15 = "PB0"
+16 = "PB1"
+17 = "PB2"
+18 = "PA8"
+19 = "PA9"
+20 = "PC6"
+21 = "PA10"
+22 = "PA11"
+23 = "PA12"
+24 = "PA13"
+25 = "PA14"
+26 = "PA15"
+27 = "PB3"
+28 = "PB4"
+29 = "PB5"
+30 = "PB6"
+31 = "PB7"
+32 = "PB8"
+
 [package.UFQFPN32N]
-pins = {}
+checked = true
+
+[package.UFQFPN32N.pins]
+1 = "PB9"
+2 = ["PC14", "PF0"]
+3 = "PC15"
+6 = "PF2"
+7 = "PA0"
+8 = "PA1"
+9 = "PA2"
+10 = "PA3"
+11 = ["PA4", "PC13"]
+12 = "PA5"
+13 = "PA6"
+14 = "PA7"
+15 = "PB0"
+16 = "PB1"
+17 = "PB15"
+18 = "PA8"
+19 = "PA9"
+20 = "PC6"
+21 = "PA10"
+22 = "PA11"
+23 = "PA12"
+24 = "PA13"
+25 = "PA14"
+26 = "PD0"
+27 = "PD1"
+28 = "PD2"
+29 = "PD3"
+30 = "PB6"
+31 = "PB7"
+32 = "PB8"
+
 [package.LQFP48]
-pins = {}
+checked = true
+
+[package.LQFP48.pins]
+1 = "PC13"
+2 = "PC14"
+3 = "PC15"
+8 = "PF0"
+9 = "PF1"
+10 = "PF2"
+11 = "PA0"
+12 = "PA1"
+13 = "PA2"
+14 = "PA3"
+15 = "PA4"
+16 = "PA5"
+17 = "PA6"
+18 = "PA7"
+19 = "PB0"
+20 = "PB1"
+21 = "PB2"
+22 = "PB10"
+23 = "PB11"
+24 = "PB12"
+25 = "PB13"
+26 = "PB14"
+27 = "PB15"
+28 = "PA8"
+29 = "PA9"
+30 = "PC6"
+31 = "PC7"
+32 = "PA10"
+33 = "PA11"
+34 = "PA12"
+35 = "PA13"
+36 = "PA14"
+37 = "PA15"
+38 = "PD0"
+39 = "PD1"
+40 = "PD2"
+41 = "PD3"
+42 = "PB3"
+43 = "PB4"
+44 = "PB5"
+45 = "PB6"
+46 = "PB7"
+47 = "PB8"
+48 = "PB9"
+
 [package.UFQFPN48]
-pins = {}
+checked = true
+
+[package.UFQFPN48.pins]
+1 = "PC13"
+2 = "PC14"
+3 = "PC15"
+8 = "PF0"
+9 = "PF1"
+10 = "PF2"
+11 = "PA0"
+12 = "PA1"
+13 = "PA2"
+14 = "PA3"
+15 = "PA4"
+16 = "PA5"
+17 = "PA6"
+18 = "PA7"
+19 = "PB0"
+20 = "PB1"
+21 = "PB2"
+22 = "PB10"
+23 = "PB11"
+24 = "PB12"
+25 = "PB13"
+26 = "PB14"
+27 = "PB15"
+28 = "PA8"
+29 = "PA9"
+30 = "PC6"
+31 = "PC7"
+32 = "PA10"
+33 = "PA11"
+34 = "PA12"
+35 = "PA13"
+36 = "PA14"
+37 = "PA15"
+38 = "PD0"
+39 = "PD1"
+40 = "PD2"
+41 = "PD3"
+42 = "PB3"
+43 = "PB4"
+44 = "PB5"
+45 = "PB6"
+46 = "PB7"
+47 = "PB8"
+48 = "PB9"
+
 [package.LQFP64]
-pins = {}
+checked = true
+
+[package.LQFP64.pins]
+1 = "PC11"
+2 = "PC12"
+3 = "PC13"
+4 = "PC14"
+5 = "PC15"
+10 = "PF0"
+11 = "PF1"
+12 = "PF2"
+13 = "PC0"
+14 = "PC1"
+15 = "PC2"
+16 = "PC3"
+17 = "PA0"
+18 = "PA1"
+19 = "PA2"
+20 = "PA3"
+21 = "PA4"
+22 = "PA5"
+23 = "PA6"
+24 = "PA7"
+25 = "PC4"
+26 = "PC5"
+27 = "PB0"
+28 = "PB1"
+29 = "PB2"
+30 = "PB10"
+31 = "PB11"
+32 = "PB12"
+33 = "PB13"
+34 = "PB14"
+35 = "PB15"
+36 = "PA8"
+37 = "PA9"
+38 = "PC6"
+39 = "PC7"
+40 = "PD8"
+41 = "PD9"
+42 = "PA10"
+43 = "PA11"
+44 = "PA12"
+45 = "PA13"
+46 = "PA14"
+47 = "PA15"
+48 = "PC8"
+49 = "PC9"
+50 = "PD0"
+51 = "PD1"
+52 = "PD2"
+53 = "PD3"
+54 = "PD4"
+55 = "PD5"
+56 = "PD6"
+57 = "PB3"
+58 = "PB4"
+59 = "PB5"
+60 = "PB6"
+61 = "PB7"
+62 = "PB8"
+63 = "PB9"
+64 = "PC10"
 
 # Table 61: ADC/COMP. The comparators reach the vector through EXTI lines 17
 # and 18, configurable lines (table 65), so EXTI raises it for them.

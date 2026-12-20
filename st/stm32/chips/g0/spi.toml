@@ -4,6 +4,18 @@
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
 
+# RM0444 rev 6 sections 35.5.1 and 35.7. The I2S pins are the SPI's, but for
+# MCK, and DS12232 names them I2S1_CK, I2S1_SD, I2S1_WS and I2S1_MCK.
+[signals]
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+NSS = "inout"
+I2S_CK = "inout"
+I2S_SD = "inout"
+I2S_WS = "inout"
+I2S_MCK = "out"
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

@@ -1,6 +1,9 @@
 # Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
 # From COMP. Nothing is checked.
 
+# RM0444 rev 6 section 18.3.2: each comparator's output can go to a pin.
+signals = { COMP1_OUT = "out", COMP2_OUT = "out" }
+
 [register]
 COMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
 COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }

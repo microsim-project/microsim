@@ -4,6 +4,20 @@
 # RM0444 rev 6 table 61.
 interrupts = ["BRK_UP_TRG_COM", "CC"]
 
+# RM0444 rev 6 figure 101, and section 21.3.17 for the bidirectional break
+# inputs.
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH3 = "inout"
+CH4 = "inout"
+CH1N = "out"
+CH2N = "out"
+CH3N = "out"
+ETR = "in"
+BKIN = "inout"
+BKIN2 = "inout"
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }
