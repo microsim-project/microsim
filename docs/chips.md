@@ -18,7 +18,7 @@ A description is a set of TOML files in our own format, which
 The descriptions are with the crates that model the families: `stm32/chips/c0`,
 `st/stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
 `microchip/avr/chips/atmega16u4`, `microchip/avr/chips/atmega8u2` and
-`to/msp430/chips/x2xx`. A board is described the same way, with its memories
+`ti/msp430/chips/x2xx`. A board is described the same way, with its memories
 and peripherals where it decodes them: `wdc/boards/sbc`.
 
 The format is ours, not a vendor's, because the vendors' files are not the

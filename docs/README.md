@@ -163,8 +163,8 @@ is in `cores`, and the others stay with their vendor.
   and RAM.
 - `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, a bare machine, and
   its chips.
-- `microsim-msp430` (`ti/msp430`) has the [MSP430][msp430] core and a bare
-  machine.
+- `microsim-msp430` (`ti/msp430`) has the [MSP430][msp430] core, a bare
+  machine, and its chips.
 - `microsim-avr` (`microchip/avr`) has the [AVR][avr] core, together with its
   chips.
 - `microsim-wdc` (`wdc`) has the [W65C02S][w65c02s], together with its board.
