@@ -441,7 +441,12 @@ fn random_it_block(rng: &mut Rng) -> Item {
                 // the barriers or MSR. Unicorn ends a run of translated code
                 // at those, and then reports xPSR without the IT bits in the
                 // middle of a block. Nor STM or LDM and the MOV after them.
-                _ => op >> 11 == 0b11110 && halfwords[1] >> 15 == 0 || op == 0xF3EF,
+                _ => {
+                    op >> 11 == 0b11110 && halfwords[1] >> 15 == 0
+                        || op >> 9 == 0b111_0101
+                        || op >> 8 == 0xFA
+                        || op == 0xF3EF
+                }
             };
             if allowed {
                 code.extend(halfwords);
@@ -512,6 +517,46 @@ fn random_immediate(rng: &mut Rng) -> Item {
     Item::Code(instruction.to_vec())
 }
 
+/// A random 32-bit data-processing instruction with registers, of those in
+/// DDI 0403E.e tables A5-22, A5-24 and A5-27, with registers and fields
+/// that the architecture allows.
+fn random_register(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    let (n, m) = (rng.below(13), rng.below(13));
+    let instruction = match rng.below(4) {
+        // Shifted register, with Rd PC for the compares and Rn PC for the
+        // moves and shifts.
+        0 | 1 => {
+            let ops: [u16; 10] = [0, 1, 2, 3, 4, 8, 10, 11, 13, 14];
+            let op = ops[rng.below(10) as usize];
+            let s = rng.below(2);
+            let compare = s == 1 && matches!(op, 0 | 4 | 8 | 13) && rng.below(4) == 0;
+            let d = if compare { 15 } else { d };
+            let n = if matches!(op, 2 | 3) && rng.below(2) == 0 { 15 } else { n };
+            let (kind, imm5) = (rng.below(4), rng.below(32));
+            [
+                0xEA00 | op << 5 | s << 4 | n,
+                (imm5 >> 2) << 12 | d << 8 | (imm5 & 3) << 6 | kind << 4 | m,
+            ]
+        }
+        // Shifts by a register.
+        2 => [0xFA00 | rng.below(8) << 4 | n, 0xF000 | d << 8 | m],
+        // SXTH, UXTH, SXTB and UXTB with a rotation, or REV, REV16, RBIT,
+        // REVSH and CLZ.
+        _ => match rng.below(2) {
+            0 => {
+                let a = [0, 1, 4, 5][rng.below(4) as usize];
+                [0xFA0F | a << 4, 0xF080 | d << 8 | rng.below(4) << 4 | m]
+            }
+            _ => {
+                let (a, b) = [(9, 8), (9, 9), (9, 10), (9, 11), (11, 8)][rng.below(5) as usize];
+                [0xFA00 | a << 4 | m, 0xF000 | d << 8 | b << 4 | m]
+            }
+        },
+    };
+    Item::Code(instruction.to_vec())
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -524,12 +569,13 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 }
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
-/// CBZ and CBNZ, 32-bit data processing with immediates, and wide branches
-/// among the instructions.
+/// CBZ and CBNZ, 32-bit data processing, and wide branches among the
+/// instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
         3..=7 => random_immediate(rng),
+        9..=12 => random_register(rng),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,

@@ -344,15 +344,7 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 9] = [
-        (
-            thumb_asm!(cpu = "cortex-m4", "add.w r0, r1, r2"),
-            "a 32-bit data-processing instruction (shifted register)",
-        ),
-        (
-            thumb_asm!(cpu = "cortex-m4", "lsl.w r0, r1, r2"),
-            "a 32-bit data-processing instruction (register)",
-        ),
+    let cases: [(&[u8], &str); 7] = [
         (thumb_asm!(cpu = "cortex-m4", "ldr.w r0, [r1, #4]"), "a 32-bit load or store"),
         (thumb_asm!(cpu = "cortex-m4", "ldmia.w r0, {r1, r8}"), "a 32-bit load or store multiple"),
         (
@@ -1056,4 +1048,170 @@ fn wide_branches() {
         "
     ));
     assert_eq!(cycles(&code, |_| {}), [2, 1, 1, 2]);
+}
+
+/// The data-processing instructions with a register shifted by an
+/// immediate, each in one cycle.
+///
+/// DDI 0403E.e A5.3.11 table A5-22. 100166 0001-04 table 3-1.
+#[test]
+fn data_processing_with_shifted_registers() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        and.w r2, r0, r1, lsl #4
+        bic.w r3, r0, r1, lsr #4
+        orr.w r4, r0, r1, asr #4
+        orn r5, r0, r1, ror #4
+        eor.w r6, r0, r1, rrx
+        add.w r7, r0, r1, lsl #1
+        sub.w r8, r0, r1, lsr #1
+        rsb r9, r0, r1, lsl #2
+        add.w sp, sp, r10, lsl #2
+        "
+    ));
+    let (r0, r1) = (0x0F0F_0F0F, 0x8000_00F1u32);
+    let m = run(&code, |m| {
+        m.cpu.r[0] = r0;
+        m.cpu.r[1] = r1;
+        m.cpu.r[10] = 2;
+    });
+    let want = [
+        r0 & r1 << 4,
+        r0 & !(r1 >> 4),
+        r0 | ((r1 as i32) >> 4) as u32,
+        r0 | !r1.rotate_right(4),
+        r0 ^ r1 >> 1,
+        r0.wrapping_add(r1 << 1),
+        r0.wrapping_sub(r1 >> 1),
+        (r1 << 2).wrapping_sub(r0),
+    ];
+    assert_eq!(m.cpu.r[2..10], want);
+    assert_eq!(m.cpu.sp(), STACK_TOP + 8);
+    assert_eq!(cycles(&code, |m| m.cpu.r[10] = 0), [1; 9]);
+}
+
+/// MOV and MVN with a shift, and the shifts by an immediate, set the carry
+/// from the bit shifted out. RRX shifts the carry in.
+///
+/// DDI 0403E.e A5.3.11 table A5-23, and A7.4.2 Shift_C().
+#[test]
+fn shifts_by_an_immediate_set_the_carry() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        lsrs.w r1, r0, #1
+        rrxs r2, r0
+        asrs.w r3, r0, #31
+        rors.w r4, r0, #8
+        mvn.w r5, r0, lsl #4
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x8000_0081);
+    assert_eq!(m.cpu.r[1..6], [0x4000_0040, 0xC000_0040, 0xFFFF_FFFF, 0x8180_0000, !0x0000_0810]);
+    // The last flag setter, ROR #8, takes the carry from bit 31 of its result.
+    assert!(m.cpu.flag(flag::C) && m.cpu.flag(flag::N));
+}
+
+/// The compares with a shifted register only set the flags.
+///
+/// DDI 0403E.e A5.3.11 table A5-22.
+#[test]
+fn compares_with_shifted_registers() {
+    let cmp = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        cmp.w r0, r1, lsl #8
+        "
+    ));
+    let m = run(&cmp, |m| {
+        m.cpu.r[0] = 0x100;
+        m.cpu.r[1] = 1;
+    });
+    assert!(m.cpu.flag(flag::Z) && m.cpu.flag(flag::C));
+    let tst = code(thumb_asm!(cpu = "cortex-m4", "tst.w r0, r1, lsr #1"));
+    let m = run(&tst, |m| {
+        m.cpu.r[0] = 1;
+        m.cpu.r[1] = 3;
+    });
+    // TST: 1 & (3 >> 1), and the carry from the shift.
+    assert!(!m.cpu.flag(flag::Z) && m.cpu.flag(flag::C));
+}
+
+/// Shifts by a register shift by its bottom byte, up to 255.
+///
+/// DDI 0403E.e A5.3.12 table A5-24, and A7.4.2 Shift_C().
+#[test]
+fn shifts_by_a_register_use_its_bottom_byte() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        lsl.w r2, r0, r1
+        lsr.w r3, r0, r1
+        asr.w r4, r0, r1
+        ror.w r5, r0, r1
+        lsls.w r6, r0, r7
+        "
+    ));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = 0x8000_0001;
+        m.cpu.r[1] = 0x104;
+        m.cpu.r[7] = 32;
+    });
+    assert_eq!(m.cpu.r[2..7], [0x10, 0x0800_0000, 0xF800_0000, 0x1800_0000, 0]);
+    // LSL by 32 moves bit 0 into the carry.
+    assert!(m.cpu.flag(flag::C) && m.cpu.flag(flag::Z));
+}
+
+/// SXTH, UXTH, SXTB and UXTB rotate their operand by 0, 8, 16 or 24 first.
+///
+/// DDI 0403E.e A5.3.12 table A5-24.
+#[test]
+fn extends_rotate_first() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        sxth.w r1, r0, ror #8
+        uxth.w r2, r0, ror #16
+        sxtb.w r3, r0, ror #24
+        uxtb.w r4, r0
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x80F0_8F01);
+    assert_eq!(m.cpu.r[1..5], [0xFFFF_F08F, 0x80F0, 0xFFFF_FF80, 0x01]);
+}
+
+/// REV, REV16, REVSH, RBIT and CLZ.
+///
+/// DDI 0403E.e A5.3.15 table A5-27.
+#[test]
+fn miscellaneous_operations() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        rev.w r1, r0
+        rev16.w r2, r0
+        revsh.w r3, r0
+        rbit r4, r0
+        clz r5, r0
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x0012_3480);
+    assert_eq!(m.cpu.r[1..6], [0x8034_1200, 0x1200_8034, 0xFFFF_8034, 0x012C_4800, 11]);
+}
+
+/// Rm must be the same in both halfwords of a miscellaneous operation, and
+/// MOV.W from SP to SP is UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.134, Consistent(Rm), and A7.7.77.
+#[test]
+fn register_forms_check_their_registers() {
+    // REV.W r0 with Rm 1 and 2, and MOV.W sp, sp.
+    for inst in [
+        thumb_asm!(cpu = "cortex-m4", ".inst.w 0xfa91f082"),
+        thumb_asm!(cpu = "cortex-m4", ".inst.w 0xea4f0d0d"),
+    ] {
+        let fault = fault(&code(inst), |_| {});
+        assert!(matches!(fault, ComponentFault::Unpredictable { .. }), "{fault:?}");
+    }
 }

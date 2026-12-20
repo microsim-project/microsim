@@ -1655,10 +1655,10 @@ impl Cpu {
         let (op1, op2) = (u32::from(op1), u32::from(op2));
         let class = op1 >> 4 & 0x7F;
         match op1 >> 11 & 3 {
+            0b01 if class >> 5 == 0b01 => self.shifted_register(op1, op2),
             0b01 => Err(self.unsupported(match class >> 5 {
                 0b00 if class & 0b100 == 0 => "a 32-bit load or store multiple",
                 0b00 => "a 32-bit load or store dual or exclusive, or a table branch",
-                0b01 => "a 32-bit data-processing instruction (shifted register)",
                 _ => "a coprocessor or floating-point instruction",
             })),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
@@ -1669,9 +1669,7 @@ impl Cpu {
                 0b001_0000..=0b001_1111 if class & 1 == 0 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 if class & 0b111 == 0b111 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 => Err(self.unsupported("a 32-bit load or store")),
-                0b010_0000..=0b010_1111 => {
-                    Err(self.unsupported("a 32-bit data-processing instruction (register)"))
-                }
+                0b010_0000..=0b010_1111 => self.register(op1, op2),
                 0b011_0000..=0b011_0111 => Err(self.unsupported("a 32-bit multiply")),
                 0b011_1000..=0b011_1111 => {
                     Err(self.unsupported("a 32-bit long multiply or divide"))

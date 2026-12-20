@@ -1,5 +1,6 @@
-//! The 32-bit data-processing instructions with immediates, and the wide
-//! branches (DDI 0403E.e A5.3.1 to A5.3.4).
+//! The 32-bit data-processing instructions, with immediates and with
+//! registers, and the wide branches (DDI 0403E.e A5.3.1 to A5.3.4 and
+//! A5.3.11 to A5.3.15).
 //!
 //! Each takes one cycle, and a taken branch 1+P (100166 0001-04 table
 //! 3-1).
@@ -27,6 +28,49 @@ fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> Option<(u32, bool)> {
     }
     let value = (0x80 | imm12 & 0x7F).rotate_right(imm12 >> 7);
     Some((value, value >> 31 != 0))
+}
+
+/// A shift by an immediate and its carry out: DecodeImmShift() then
+/// Shift_C() (DDI 0403E.e A7.4.2). `kind` is LSL, LSR, ASR or ROR, and ROR
+/// by 0 is RRX.
+fn shift_by_immediate_c(value: u32, kind: u32, imm5: u32, carry: bool) -> (u32, bool) {
+    let sign = value >> 31 != 0;
+    match (kind, imm5) {
+        (0, 0) => (value, carry),
+        (0, n) => (value << n, value >> (32 - n) & 1 != 0),
+        // LSR and ASR by 0 shift by 32.
+        (1, 0) => (0, sign),
+        (1, n) => (value >> n, value >> (n - 1) & 1 != 0),
+        (2, 0) => (((value as i32) >> 31) as u32, sign),
+        (2, n) => (((value as i32) >> n) as u32, ((value as i32) >> (n - 1)) & 1 != 0),
+        (_, 0) => (u32::from(carry) << 31 | value >> 1, value & 1 != 0),
+        (_, n) => {
+            let result = value.rotate_right(n);
+            (result, result >> 31 != 0)
+        }
+    }
+}
+
+/// A shift by the bottom byte of a register, and its carry out: Shift_C()
+/// (DDI 0403E.e A7.4.2), which shifts by up to 255.
+fn shift_by_register_c(value: u32, kind: u32, amount: u32, carry: bool) -> (u32, bool) {
+    let sign = value >> 31 != 0;
+    match (kind, amount) {
+        (_, 0) => (value, carry),
+        (0, 1..=31) => (value << amount, value >> (32 - amount) & 1 != 0),
+        (0, 32) => (0, value & 1 != 0),
+        (1, 1..=31) => (value >> amount, value >> (amount - 1) & 1 != 0),
+        (1, 32) => (0, sign),
+        (0 | 1, _) => (0, false),
+        (2, 1..=31) => {
+            (((value as i32) >> amount) as u32, ((value as i32) >> (amount - 1)) & 1 != 0)
+        }
+        (2, _) => (((value as i32) >> 31) as u32, sign),
+        _ => {
+            let result = value.rotate_right(amount % 32);
+            (result, result >> 31 != 0)
+        }
+    }
 }
 
 /// The fields of a 32-bit data-processing instruction.
@@ -252,5 +296,151 @@ impl Cpu {
         }
         self.branch_to(self.pc.wrapping_add(offset));
         Ok(1 + REFILL)
+    }
+
+    /// Data processing with a shifted register (DDI 0403E.e A5.3.11 tables
+    /// A5-22 and A5-23).
+    pub(super) fn shifted_register(&mut self, op1: u32, op2: u32) -> Exec {
+        let op = op1 >> 5 & 0xF;
+        let setflags = op1 & (1 << 4) != 0;
+        let (n, d, m) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize, (op2 & 0xF) as usize);
+        let (kind, imm5) = (op2 >> 4 & 3, (op2 >> 12 & 7) << 2 | op2 >> 6 & 3);
+        if op2 & (1 << 15) != 0 {
+            return Err(self.unpredictable("a shifted-register instruction with a (0) bit set"));
+        }
+        let test = d == PC && setflags;
+        let bad = match op {
+            // AND and EOR, TST and TEQ.
+            0b0000 | 0b0100 if test => sp_or_pc(n) || sp_or_pc(m),
+            0b0000 | 0b0100 => d == SP || d == PC || sp_or_pc(n) || sp_or_pc(m),
+            // BIC, ADC, SBC and RSB.
+            0b0001 | 0b1010 | 0b1011 | 0b1110 => sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m),
+            // MOV, which may move to or from SP unless it sets flags.
+            0b0010 if n == PC && kind == 0 && imm5 == 0 && !setflags => {
+                d == PC || m == PC || (d == SP && m == SP)
+            }
+            // The shifts by an immediate, RRX, MOVS and MVN.
+            0b0010 | 0b0011 if n == PC => sp_or_pc(d) || sp_or_pc(m),
+            // ORR and ORN.
+            0b0010 | 0b0011 => sp_or_pc(d) || n == SP || sp_or_pc(m),
+            // CMN and CMP.
+            0b1000 | 0b1101 if test => n == PC || sp_or_pc(m),
+            // ADD and SUB to or from SP: to SP only with LSL by up to 3.
+            0b1000 | 0b1101 if n == SP => {
+                (d == SP && (kind != 0 || imm5 > 3)) || d == PC || sp_or_pc(m)
+            }
+            0b1000 | 0b1101 => d == SP || d == PC || n == PC || sp_or_pc(m),
+            0b0110 => return Err(self.unsupported("PKHBT or PKHTB, which are not modelled yet")),
+            _ => return Err(self.undefined()),
+        };
+        if bad {
+            return Err(self.unpredictable("SP or PC where 32-bit data processing forbids it"));
+        }
+        let (shifted, carry) = shift_by_immediate_c(self.reg(m), kind, imm5, self.flag(flag::C));
+        let x = self.reg(n);
+        let logical = |cpu: &mut Cpu, result: u32| {
+            if !test {
+                cpu.set_reg(d, result);
+            }
+            if setflags {
+                cpu.set_nz(result);
+                cpu.set_flag(flag::C, carry);
+            }
+        };
+        let c = self.flag(flag::C);
+        match op {
+            0b0000 => logical(self, x & shifted),
+            0b0001 => logical(self, x & !shifted),
+            0b0010 if n == PC => logical(self, shifted),
+            0b0010 => logical(self, x | shifted),
+            0b0011 if n == PC => logical(self, !shifted),
+            0b0011 => logical(self, x | !shifted),
+            0b0100 => logical(self, x ^ shifted),
+            op => {
+                let (result, c, v) = match op {
+                    0b1000 => add_with_carry(x, shifted, false),
+                    0b1010 => add_with_carry(x, shifted, c),
+                    0b1011 => add_with_carry(x, !shifted, c),
+                    0b1101 => add_with_carry(x, !shifted, true),
+                    _ => add_with_carry(!x, shifted, true),
+                };
+                if !test {
+                    self.set_reg(d, result);
+                }
+                if setflags {
+                    self.set_nzcv(result, c, v);
+                }
+            }
+        }
+        Ok(1)
+    }
+
+    /// Data processing with registers: shifts by a register, extends, and
+    /// the miscellaneous operations (DDI 0403E.e A5.3.12 table A5-24, and
+    /// A5.3.15 table A5-27). The DSP extension's are not modelled yet.
+    pub(super) fn register(&mut self, op1: u32, op2: u32) -> Exec {
+        if op2 >> 12 != 0xF {
+            return Err(self.undefined());
+        }
+        let (a, b) = (op1 >> 4 & 0xF, op2 >> 4 & 0xF);
+        let (n, d, m) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize, (op2 & 0xF) as usize);
+        let dsp = |cpu: &Cpu| Err(cpu.unsupported("a DSP extension instruction, not modelled yet"));
+        match (a, b) {
+            // LSL, LSR, ASR and ROR by a register, with S in bit 0.
+            (0..=7, 0) => {
+                if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) {
+                    return Err(self.unpredictable("a shift by a register with SP or PC"));
+                }
+                let amount = self.r[m] & 0xFF;
+                let (result, carry) =
+                    shift_by_register_c(self.r[n], a >> 1, amount, self.flag(flag::C));
+                self.r[d] = result;
+                if a & 1 != 0 {
+                    self.set_nz(result);
+                    self.set_flag(flag::C, carry);
+                }
+            }
+            // SXTH, UXTH, SXTB and UXTB, rotated by 0, 8, 16 or 24.
+            (0b0000 | 0b0001 | 0b0100 | 0b0101, 8..=15) if n == PC => {
+                if op2 & (1 << 6) != 0 || sp_or_pc(d) || sp_or_pc(m) {
+                    return Err(self.unpredictable("an extend with SP, PC or a (0) bit set"));
+                }
+                let value = self.r[m].rotate_right(8 * (b & 3));
+                self.r[d] = match a {
+                    0b0000 => sign_extend(value & 0xFFFF, 16),
+                    0b0001 => value & 0xFFFF,
+                    0b0100 => sign_extend(value & 0xFF, 8),
+                    _ => value & 0xFF,
+                };
+            }
+            // The extends that add, and those of two bytes, and parallel
+            // addition and subtraction.
+            (0..=5, 8..=15) | (8..=15, 0..=7) => return dsp(self),
+            // REV, REV16, RBIT, REVSH and CLZ. QADD, QDADD, QSUB, QDSUB and
+            // SEL are of the DSP extension.
+            (8..=11, 8..=11) => {
+                let op = (a & 3, b & 3);
+                if matches!(op, (0, _) | (2, 0)) {
+                    return dsp(self);
+                }
+                if matches!(op, (2 | 3, 1..=3)) {
+                    return Err(self.undefined());
+                }
+                // Rm is in both halfwords, and they must agree (Consistent()).
+                if n != m || sp_or_pc(d) || sp_or_pc(m) {
+                    return Err(self.unpredictable("a miscellaneous operation with SP or PC"));
+                }
+                let x = self.r[m];
+                self.r[d] = match op {
+                    (1, 0) => x.swap_bytes(),
+                    (1, 1) => (x & 0xFF00_FF00) >> 8 | (x & 0x00FF_00FF) << 8,
+                    (1, 2) => x.reverse_bits(),
+                    (1, _) => sign_extend((x & 0xFF) << 8 | x >> 8 & 0xFF, 16),
+                    _ => x.leading_zeros(),
+                };
+            }
+            _ => return Err(self.undefined()),
+        }
+        Ok(1)
     }
 }
