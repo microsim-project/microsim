@@ -124,6 +124,9 @@ const DIFFERENCES: &[&str] = &[
     // 29 USART3/USART4/USART5/USART6/LPUART1. The SVD gives a shared vector
     // to one peripheral.
     "DAC: interrupts [17], SVD []",
+    // RM0444 rev 6 section 40.10.1 and ES0418 rev 6 table 2: DEV_ID 0x460,
+    // bits 15:12 0b0110 and revision X's REV_ID 0x2003. The SVD gives 0.
+    "DBG.IDCODE: reset 0x20036460/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "DMAMUX: interrupts [11], SVD []",
     // RM0444 rev 6 table 61: PVD/PVM is EXTI line 16 and ADC/COMP takes EXTI
     // lines 17 and 18, configurable lines (table 65).

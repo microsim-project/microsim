@@ -1,10 +1,11 @@
-//! The MCU debug component, DBG, as on the STM32C0: RM0490 rev 6 section
-//! 30.10.
+//! The MCU debug component, DBG, of the STM32C0 and G0: RM0490 rev 6 section
+//! 30.10 and RM0444 rev 6 section 40.10. The sections cited are RM0490's.
 //!
 //! DBG identifies the device and its revision, and sets what the chip does
 //! for a debugger in the low-power modes and while the core is halted.
 //! DBG_IDCODE reads the device's DEV_ID, 0x453 for the STM32C031 (table
-//! 178), and its die revision's REV_ID, from the errata sheet.
+//! 178) and 0x460 for the STM32G071 (RM0444 table 265), and its die
+//! revision's REV_ID, from the errata sheet.
 //!
 //! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
 //! Standby and Shutdown, which the model refuses to enter, and the freeze
@@ -15,8 +16,8 @@
 //!
 //! Not modelled, and a fault: accesses narrower than a word, which sections
 //! 30.10.1 to 30.10.4 rule out ("Only 32-bit access supported"), accesses
-//! with the clock disabled in RCC, and reserved bits, among them those for
-//! TIM2 and TIM15, which the STM32C031 does not have.
+//! with the clock disabled in RCC, and reserved bits, among them the freeze
+//! bits of peripherals the chip does not have.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -38,10 +39,18 @@ pub const DBG_STANDBY: u32 = 1 << 2;
 // DBG_APB_FZ1, section 30.10.3.
 pub const DBG_TIM2_STOP: u32 = 1 << 0;
 pub const DBG_TIM3_STOP: u32 = 1 << 1;
+/// RM0444 rev 6 section 40.10.3, as are TIM6, TIM7, I2C2, LPTIM1 and
+/// LPTIM2's.
+pub const DBG_TIM4_STOP: u32 = 1 << 2;
+pub const DBG_TIM6_STOP: u32 = 1 << 4;
+pub const DBG_TIM7_STOP: u32 = 1 << 5;
 pub const DBG_RTC_STOP: u32 = 1 << 10;
 pub const DBG_WWDG_STOP: u32 = 1 << 11;
 pub const DBG_IWDG_STOP: u32 = 1 << 12;
 pub const DBG_I2C1_SMBUS_TIMEOUT: u32 = 1 << 21;
+pub const DBG_I2C2_SMBUS_TIMEOUT: u32 = 1 << 22;
+pub const DBG_LPTIM2_STOP: u32 = 1 << 30;
+pub const DBG_LPTIM1_STOP: u32 = 1 << 31;
 
 // DBG_APB_FZ2, section 30.10.4.
 pub const DBG_TIM1_STOP: u32 = 1 << 11;
@@ -64,7 +73,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let has = |name: &str| chip.peripheral(name).is_some();
     let timer = |name: &str, bit: u32| if has(name) { bit } else { 0 };
     let fz1 = DBG_RTC_STOP | DBG_WWDG_STOP | DBG_IWDG_STOP | DBG_I2C1_SMBUS_TIMEOUT;
-    let fz1 = fz1 | timer("TIM2", DBG_TIM2_STOP) | timer("TIM3", DBG_TIM3_STOP);
+    let fz1 = fz1
+        | timer("TIM2", DBG_TIM2_STOP)
+        | timer("TIM3", DBG_TIM3_STOP)
+        | timer("TIM4", DBG_TIM4_STOP)
+        | timer("TIM6", DBG_TIM6_STOP)
+        | timer("TIM7", DBG_TIM7_STOP)
+        | timer("I2C2", DBG_I2C2_SMBUS_TIMEOUT)
+        | timer("LPTIM1", DBG_LPTIM1_STOP)
+        | timer("LPTIM2", DBG_LPTIM2_STOP);
     let fz2 = timer("TIM1", DBG_TIM1_STOP)
         | timer("TIM14", DBG_TIM14_STOP)
         | timer("TIM15", DBG_TIM15_STOP)

@@ -420,3 +420,39 @@ fn i2c1_sees_a_nack_when_no_target_answers() {
     // NACKF and STOPF.
     assert_eq!(isr & (1 << 4 | 1 << 5), 1 << 4 | 1 << 5);
 }
+
+/// DBG, RM0444 rev 6 section 40.10, clocked by APBENR1's bit 27 (section
+/// 5.4.15).
+const DBG: u32 = 0x4001_5800;
+
+/// DBG_IDCODE gives the G071's DEV_ID, 0x460, revision X's REV_ID, 0x2003,
+/// and 0b0110 in its reserved bits 15:12.
+///
+/// RM0444 rev 6 section 40.10.1 and table 265, and ES0418 rev 6 table 2.
+/// Not settled: RM0444 table 265 lists revisions up to Y, REV_ID 0x2001, and
+/// not X, which ES0418 table 2 gives as the latest.
+#[test]
+fn idcode_gives_the_device_and_its_revision() {
+    let mut mcu = sleeping();
+    mcu.write(APBENR1, Size::Word, 1 << 27).unwrap();
+    assert_eq!(mcu.read(DBG, Size::Word), Ok(0x2003_6460));
+}
+
+/// DBG_APB_FZ1 has the freeze bits of TIM6, TIM7, I2C2, LPTIM1 and LPTIM2,
+/// besides the C0's, and DBG_APB_FZ2 those of TIM1, TIM14, TIM15, TIM16 and
+/// TIM17. TIM4's, bit 2, is reserved: the G071 has no TIM4.
+///
+/// RM0444 rev 6 sections 40.10.3 and 40.10.4, and table 1 for TIM4.
+#[test]
+fn dbg_has_the_freeze_bits_of_the_g071s_peripherals() {
+    let mut mcu = sleeping();
+    mcu.write(APBENR1, Size::Word, 1 << 27).unwrap();
+    let fz1 = 1 << 31 | 1 << 30 | 1 << 22 | 1 << 21 | 0b111 << 10 | 0b11 << 4 | 0b11;
+    mcu.write(DBG + 0x08, Size::Word, fz1).unwrap();
+    assert_eq!(mcu.read(DBG + 0x08, Size::Word), Ok(fz1));
+    let fz2 = 0b1111 << 15 | 1 << 11;
+    mcu.write(DBG + 0x0C, Size::Word, fz2).unwrap();
+    assert_eq!(mcu.read(DBG + 0x0C, Size::Word), Ok(fz2));
+    let fault = mcu.write(DBG + 0x08, Size::Word, 1 << 2).unwrap_err();
+    assert!(format!("{fault:?}").contains("a reserved bit of DBG_APB_FZ1"), "{fault:?}");
+}

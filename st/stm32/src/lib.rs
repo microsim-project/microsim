@@ -763,7 +763,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
     use Direction::{Both, In, Out};
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
         (Family::C0 | Family::G0, "crc") => (crc::add, crc::REGISTERS, &[]),
-        (Family::C0, "dbg") => (dbg::add, dbg::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "dbg") => (dbg::add, dbg::REGISTERS, &[]),
         // The peripherals' DMA requests reach the DMA through the DMAMUX, and
         // no pin.
         (Family::C0, "dma") => (dma::add, dma::REGISTERS, &[]),
