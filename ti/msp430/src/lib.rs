@@ -1,0 +1,53 @@
+//! MSP430 support for Microsim: the MSP430 CPU core, and a bare machine with
+//! only flash and RAM for running programs without a chip around it.
+//!
+//! The core follows the MSP430F2xx, MSP430G2xx family user's guide,
+//! SLAU144K. See [`cpu`] for what it does and what it leaves to the chip.
+
+mod alu;
+pub mod bare;
+pub mod cpu;
+mod decode;
+mod execute;
+
+#[cfg(test)]
+mod tests;
+
+pub use cpu::{Access, Cpu, Registers, Requests, Step, flag};
+pub use decode::Width;
+
+use microsim_core::ComponentFault;
+
+/// The memory and peripherals around the core.
+///
+/// The MSP430 has one address space for code and data, SLAU144K section
+/// 1.4. The core fetches instructions a word at a time, always at an even
+/// address, and reads and writes data as bytes or words. A word access is
+/// at an even address too, and its low byte is at that address. Addresses
+/// are 32 bits wide, so that the extended CPUX can use the same bus.
+///
+/// The bus answers a data access at once when it can, as plain memory does.
+/// When something outside the core has to perform it, such as a peripheral,
+/// the bus answers with [`Answer::Io`] instead. The instruction then waits,
+/// and whoever runs the core performs the access and hands it the result
+/// with [`Cpu::resume`]. Fetches never wait.
+pub trait Bus {
+    /// Read the word of an instruction at `addr`.
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault>;
+
+    /// Read a byte or a word of data at `addr`.
+    fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault>;
+
+    /// Write a byte or a word of data to `addr`.
+    fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault>;
+}
+
+/// How a [`Bus`] answers a data access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer<T> {
+    /// Done, with this result.
+    Now(T),
+    /// Not done: whoever runs the core does it, and hands the core the
+    /// result with [`Cpu::resume`]. Nothing has happened yet.
+    Io,
+}

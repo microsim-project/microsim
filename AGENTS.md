@@ -38,7 +38,7 @@ Only what the names do not say:
 
 - `microsim` is the façade crate that users depend on. It re-exports the others
   behind features.
-- Chips are grouped by vendor: `microchip`, `st`, `rp` and `wdc`. A CPU core
+- Chips are grouped by vendor: `microchip`, `st`, `rp`, `ti` and `wdc`. A CPU core
   that more than one vendor's chips use is in `cores`. Other cores stay with
   their vendor.
 - `microchip/mchp` loads Microchip's simulator from the `resources` submodule.

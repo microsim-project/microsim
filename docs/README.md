@@ -57,6 +57,7 @@ flowchart TD
         arm["cores/arm<br>Cortex-M0+, Cortex-M4"]
         riscv["cores/riscv<br>Hazard3"]
         stm8["st/stm8<br>STM8"]
+        msp430["ti/msp430<br>MSP430"]
     end
 
     subgraph board [Off the chip]
@@ -162,6 +163,8 @@ is in `cores`, and the others stay with their vendor.
   and RAM.
 - `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, a bare machine, and
   its chips.
+- `microsim-msp430` (`ti/msp430`) has the [MSP430][msp430] core and a bare
+  machine.
 - `microsim-avr` (`microchip/avr`) has the [AVR][avr] core, together with its
   chips.
 - `microsim-wdc` (`wdc`) has the [W65C02S][w65c02s], together with its board.
@@ -237,6 +240,7 @@ not depend on them.
 [avr]: https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
+[msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [cortex-m0plus]: https://developer.arm.com/Processors/Cortex-M0-Plus

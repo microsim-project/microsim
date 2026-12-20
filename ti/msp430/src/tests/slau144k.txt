@@ -1,0 +1,88 @@
+# The cycles and lengths of the MSP430 CPU's instructions, from SLAU144K
+# section 3.4.4: tables 3-14 to 3-16 and the jumps of section 3.4.4.3. The
+# tests check the core against this table, so it is copied from the manual
+# and not from the code.
+#
+# Each line is the cycles, the length in words, the words in hex and the
+# manual's example. The words are msp430-elf-as's for the example. EDE's
+# word is 0300h and TONI's 0320h, as the offsets of symbolic mode or the
+# addresses of absolute mode.
+#
+# Changes from the manual's examples:
+#
+# - Table 3-15's #N row has no example for PUSH. It is PUSH #1234h here.
+# - Table 3-16 gives XOR @R5,8(R6) for @Rn+ to x(Rm). It is XOR @R5+,8(R6).
+# - Table 3-16 gives BRA &EDE, a CPUX instruction. It is BR &EDE.
+# - The jumps have no examples. Each jumps to the next word here.
+
+# Table 3-14, page 61
+5  1  1300                   RETI
+
+# Table 3-15, page 61
+1  1  1085                   SWPB R5
+3  1  1205                   PUSH R5
+4  1  1285                   CALL R5
+3  1  1029                   RRC @R9
+4  1  1229                   PUSH @R9
+4  1  12A9                   CALL @R9
+3  1  10BA                   SWPB @R10+
+5  1  123A                   PUSH @R10+
+5  1  12BA                   CALL @R10+
+4  2  1230 1234              PUSH #1234h
+5  2  12B0 F000              CALL #0F000h
+4  2  1117 0002              RRA 2(R7)
+5  2  1217 0002              PUSH 2(R7)
+5  2  1297 0002              CALL 2(R7)
+4  2  1010 0300              RRC EDE
+5  2  1210 0300              PUSH EDE
+5  2  1290 0300              CALL EDE
+4  2  1192 0300              SXT &EDE
+5  2  1212 0300              PUSH &EDE
+5  2  1292 0300              CALL &EDE
+
+# Section 3.4.4.3, page 61
+2  1  2000                   JNE .+2
+2  1  2400                   JEQ .+2
+2  1  2800                   JNC .+2
+2  1  2C00                   JC .+2
+2  1  3000                   JN .+2
+2  1  3400                   JGE .+2
+2  1  3800                   JL .+2
+2  1  3C00                   JMP .+2
+
+# Table 3-16, page 62
+1  1  4508                   MOV R5,R8
+2  1  4900                   BR R9
+4  2  5586 0004              ADD R5,4(R6)
+4  2  E880 0300              XOR R8,EDE
+4  2  4582 0300              MOV R5,&EDE
+2  1  F425                   AND @R4,R5
+2  1  4820                   BR @R8
+5  2  E5A6 0008              XOR @R5,8(R6)
+5  2  45A0 0300              MOV @R5,EDE
+5  2  E5A2 0300              XOR @R5,&EDE
+2  1  5536                   ADD @R5+,R6
+3  1  4930                   BR @R9+
+5  2  E5B6 0008              XOR @R5+,8(R6)
+5  2  49B0 0300              MOV @R9+,EDE
+5  2  49B2 0300              MOV @R9+,&EDE
+2  2  4039 0014              MOV #20,R9
+3  2  4030 02AE              BR #2AEh
+5  3  40B1 0300 0000         MOV #0300h,0(SP)
+5  3  50B0 0021 0300         ADD #33,EDE
+5  3  50B2 0021 0300         ADD #33,&EDE
+3  2  4517 0002              MOV 2(R5),R7
+3  2  4610 0002              BR 2(R6)
+6  3  4790 0004 0320         MOV 4(R7),TONI
+6  3  5499 0004 0006         ADD 4(R4),6(R9)
+6  3  4492 0002 0320         MOV 2(R4),&TONI
+3  2  F016 0300              AND EDE,R6
+3  2  4010 0300              BR EDE
+6  3  9090 0300 0320         CMP EDE,TONI
+6  3  4091 0300 0000         MOV EDE,0(SP)
+6  3  4092 0300 0320         MOV EDE,&TONI
+3  2  4218 0300              MOV &EDE,R8
+3  2  4210 0300              BR &EDE
+6  3  4290 0300 0320         MOV &EDE,TONI
+6  3  4291 0300 0000         MOV &EDE,0(SP)
+6  3  4292 0300 0320         MOV &EDE,&TONI

@@ -1,0 +1,19 @@
+[package]
+name = "microsim-msp430"
+description = "MSP430 CPU core for Microsim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true
+
+[dev-dependencies]
+microsim-asm.workspace = true
+
+[lints]
+workspace = true

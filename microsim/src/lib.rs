@@ -16,6 +16,7 @@
 //! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
+//! | `msp430`  | `msp430`    | the MSP430 core and a bare machine            |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
@@ -75,6 +76,11 @@ pub use microsim_stm8 as stm8;
 /// ```
 #[cfg(feature = "stm32")]
 pub use microsim_stm32 as stm32;
+
+/// TI MSP430: the CPU core of the MSP430G2xx and a bare machine with only
+/// flash and RAM. See [`microsim_msp430`].
+#[cfg(feature = "msp430")]
+pub use microsim_msp430 as msp430;
 
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
 #[cfg(feature = "rp")]
