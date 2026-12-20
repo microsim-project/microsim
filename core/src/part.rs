@@ -6,6 +6,7 @@ use microsim_loader::Segment;
 
 use crate::chip::{BuildError, Core, Machine, NoSuchPin, Wiring};
 use crate::finding::ComponentId;
+use crate::param::{Param, Parameter};
 use crate::sim::net::NetId;
 use crate::sim::{Cpu, Id, Sim};
 
@@ -29,6 +30,17 @@ pub trait Blueprint {
     /// it. The error says why not, such as that no oscillator of the part
     /// is on those pads.
     fn crystal(&mut self, pads: [&str; 2], hz: u64) -> Result<(), String>;
+
+    /// Set the parameter `symbol` of the part's datasheet, such as
+    /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, or a value
+    /// of its own, which has to be within the datasheet's limits unless
+    /// `force`. The error says why not, such as that the part has no such
+    /// parameter. See [`crate::param`].
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String>;
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    fn params(&mut self, param: Param);
 
     /// The address at which a segment loads into the start of the memory
     /// called `name`, such as `"eeprom"`, as the part's description names

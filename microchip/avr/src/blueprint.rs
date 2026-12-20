@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use microsim_chipdesc::{Chip, Pad};
 use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_loader::{EM_AVR, Segment};
@@ -57,6 +58,15 @@ impl Blueprint for Avr {
         };
         self.config.set_fuse(name, value)
     }
+
+    /// The model takes no parameters yet: its start-up time-out is typical,
+    /// as [`Config::skip_start_up`] says.
+    fn param(&mut self, symbol: &str, _: &dyn Parameter, _: bool) -> Result<(), String> {
+        Err(format!("the {} has no parameter {symbol}", self.config.device.name))
+    }
+
+    /// The model takes no parameters, so there is nothing to choose.
+    fn params(&mut self, _: Param) {}
 
     /// A crystal or a ceramic resonator between XTAL1 and XTAL2.
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {

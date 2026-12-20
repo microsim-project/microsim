@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use microsim_chipdesc::{Chip, Pad};
 use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_loader::Segment;
@@ -61,6 +62,18 @@ impl Blueprint for Stm8 {
     /// The HSE crystal between OSCIN and OSCOUT, with the typical start-up
     /// time. Building the part refuses a frequency its datasheet does not
     /// allow.
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+        self.config = match force {
+            false => self.config.clone().param(symbol, value)?,
+            true => self.config.clone().param_force(symbol, value)?,
+        };
+        Ok(())
+    }
+
+    fn params(&mut self, param: Param) {
+        self.config = self.config.clone().params(param);
+    }
+
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {
         let Some((oscin, oscout)) = &self.oscillator else {
             return Err("a crystal: the chip has no OSCIN and OSCOUT".into());

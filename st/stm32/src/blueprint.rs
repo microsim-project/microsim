@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use microsim_arm::Cpu;
 use microsim_chipdesc::Chip;
 use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_loader::{EM_ARM, Segment};
@@ -62,6 +63,18 @@ impl Blueprint for Stm32 {
     /// typical start-up time, or an LSE crystal on those of the LSE's.
     /// Where both oscillators are on the same pins, as on the STM32C031, a
     /// crystal of the LSE's frequency is an LSE crystal.
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+        self.0 = match force {
+            false => self.0.clone().param(symbol, value)?,
+            true => self.0.clone().param_force(symbol, value)?,
+        };
+        Ok(())
+    }
+
+    fn params(&mut self, param: Param) {
+        self.0 = self.0.clone().params(param);
+    }
+
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {
         let device = self.0.device;
         let on = |pins: &Option<[String; 2]>| {

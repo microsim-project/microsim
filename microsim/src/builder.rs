@@ -4,6 +4,7 @@ use std::fmt;
 
 use microsim_chipdesc::Package;
 use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{NetId, Rails};
@@ -184,6 +185,47 @@ impl PartBuilder {
         }
     }
 
+    /// Set the parameter `symbol` of the part's datasheet, such as
+    /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, such as
+    /// [`Param::Maximum`], or a value of its own, such as `"312 us"` or
+    /// [`Time::from_us(312)`](crate::sim::Time::from_us), as measured
+    /// on hardware. A value of its own has to be within the datasheet's
+    /// limits, and of the parameter's quantity.
+    ///
+    /// Without it, the parameter takes the value that [`PartBuilder::params`]
+    /// chooses, or else the simulation: see [`crate::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, PartError> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`PartBuilder::param`] does, but to a
+    /// value outside the datasheet's limits too, as of a part out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, PartError> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter of the part
+    /// takes that [`PartBuilder::param`] does not set, in place of the
+    /// simulation's choice.
+    #[must_use]
+    pub fn params(mut self, param: Param) -> Self {
+        self.blueprint.params(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Self, PartError> {
+        match self.blueprint.param(symbol, value, force) {
+            Ok(()) => Ok(self),
+            Err(why) => Err(PartError::Param { part: self.name().into(), why }),
+        }
+    }
+
     /// Put the firmware of the ELF file `elf` into the part's memory. The
     /// file must be for the part's architecture.
     pub fn firmware(self, elf: &[u8]) -> Result<Self, PartError> {
@@ -251,6 +293,8 @@ pub enum PartError {
     Crystal { part: String, why: String },
     /// The fuse cannot be set.
     Fuse { part: String, why: String },
+    /// The parameter cannot be set.
+    Param { part: String, why: String },
     /// The memory cannot be programmed.
     Memory { part: String, why: String },
     /// The firmware cannot be read.
@@ -275,6 +319,9 @@ impl fmt::Display for PartError {
             }
             PartError::Crystal { part, why } => write!(f, "the {part} cannot have {why}"),
             PartError::Fuse { part, why } => write!(f, "cannot set a fuse of the {part}: {why}"),
+            PartError::Param { part, why } => {
+                write!(f, "cannot set a parameter of the {part}: {why}")
+            }
             PartError::Memory { part, why } => write!(f, "cannot program the {part}: {why}"),
             PartError::Firmware { part, error } => {
                 write!(f, "cannot read the firmware of the {part}: {error}")

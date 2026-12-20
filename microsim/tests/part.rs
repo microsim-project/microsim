@@ -346,3 +346,125 @@ fn an_stm8_takes_a_crystal_and_its_memories_but_no_fuses_or_elf_files() {
     let error = refused(tssop20().firmware(&elf));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
 }
+
+/// The STM32C031C6T with `blink.elf`, PA5 on `led`, and `setup` applied.
+fn blinker(
+    sim: &mut Sim,
+    rails: Rails,
+    led: NetId,
+    reference: &str,
+    setup: impl FnOnce(PartBuilder) -> Result<PartBuilder, PartError>,
+) {
+    part("STM32C031C6T")
+        .and_then(|part| part.pad("PA5", led))
+        .and_then(|part| part.firmware(&firmware("st/stm32/tests/firmware/blink.elf")))
+        .and_then(setup)
+        .and_then(|part| part.rails(rails).build(reference, sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// What a test does to a part before it is built.
+type Setup = fn(PartBuilder) -> Result<PartBuilder, PartError>;
+
+/// When `net` first went low.
+fn first_low(sim: &Sim, net: NetId) -> Time {
+    let mut history = sim.nets().history(net).iter();
+    history.find(|&&(_, level)| level == Level::Low).map(|&(time, _)| time).expect("low")
+}
+
+/// The firmware makes PA5 an output, low, within microseconds of the chip
+/// being let go after tRSTTEMPO and the four cycles that load the option
+/// bytes, RM0490 rev 6 section 6.1.2.
+fn let_go_after(sim: &Sim, led: NetId, tempo: Time) {
+    let low = first_low(sim, led);
+    assert!(low > tempo && low < tempo + Time::from_us(10), "PA5 low at {low}");
+}
+
+/// A parameter set by name holds: tRSTTEMPO measured as 400 µs, within
+/// DS13867 rev 4 table 26's 500 µs, and one of 600 µs that is forced.
+#[test]
+fn a_parameter_set_by_name_is_the_parts() {
+    for (value, tempo) in [("400 us", Time::from_us(400)), ("0.27 ms", Time::from_us(270))] {
+        let (mut sim, rails, led) = board();
+        blinker(&mut sim, rails, led, "U1", |part| part.param("tRSTTEMPO", value));
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+        let_go_after(&sim, led, tempo);
+    }
+    let (mut sim, rails, led) = board();
+    blinker(&mut sim, rails, led, "U1", |part| part.param_force("tRSTTEMPO", "600 us"));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    let_go_after(&sim, led, Time::from_us(600));
+}
+
+/// The part's choice for all its parameters wins over the simulation's, and
+/// a parameter's own setting over the part's. tRSTTEMPO has no minimum, so
+/// a choice of the minimum for all takes its typical value.
+#[test]
+fn a_parameters_setting_wins_over_the_parts_and_the_parts_over_the_simulations() {
+    use microsim::param::Param;
+    let cases: [(Param, Setup, u64); 3] = [
+        (Param::Minimum, Ok, 270),
+        (Param::Minimum, |part| Ok(part.params(Param::Maximum)), 500),
+        (Param::Typical, |part| part.params(Param::Maximum).param("tRSTTEMPO", "300 us"), 300),
+    ];
+    for (all, setup, us) in cases {
+        let (mut sim, rails, led) = board();
+        sim.set_params(all);
+        blinker(&mut sim, rails, led, "U1", setup);
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+        let_go_after(&sim, led, Time::from_us(us));
+    }
+}
+
+/// A part's random values follow from the seed and its reference
+/// designator, not from the order the parts are built in.
+#[test]
+fn the_same_seed_gives_a_part_the_same_values_in_whatever_order_parts_are_built() {
+    let run = |seed, order: [&str; 2]| {
+        let mut sim = Sim::with_seed(seed);
+        let rails = sim.add_rails("VCC", "GND");
+        let leds = order.map(|reference| {
+            let led = sim.add_net(format!("{reference}.PA5"));
+            blinker(&mut sim, rails, led, reference, Ok);
+            (reference, led)
+        });
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+        let low = |wanted| leds.iter().find(|&&(r, _)| r == wanted).map(|&(_, led)| led).unwrap();
+        (first_low(&sim, low("U1")), first_low(&sim, low("U2")))
+    };
+    let (u1, u2) = run(7, ["U1", "U2"]);
+    assert_eq!(run(7, ["U2", "U1"]), (u1, u2));
+    assert_ne!(u1, u2, "each part has values of its own");
+    assert_ne!(run(8, ["U1", "U2"]).0, u1, "another seed gives other values");
+}
+
+/// A parameter the part lacks, a value outside the datasheet's limits or of
+/// another quantity, and a value the datasheet does not give are refused.
+#[test]
+fn a_parameter_that_cannot_be_set_is_refused() {
+    use microsim::param::Param;
+    let stm32 = || part("STM32C031C6T").unwrap();
+    let message = |error: PartError| error.to_string();
+    let error = message(refused(stm32().param("tTEMP", Param::Maximum)));
+    assert_eq!(
+        error,
+        "cannot set a parameter of the STM32C031C6T: the STM32C031 has no parameter tTEMP"
+    );
+    let error = message(refused(stm32().param("tRSTTEMPO", "600 us")));
+    assert_eq!(
+        error,
+        "cannot set a parameter of the STM32C031C6T: parameter tRSTTEMPO: 600 µs is outside the \
+         datasheet's limits, at most 500 µs"
+    );
+    let error = message(refused(stm32().param("tRSTTEMPO", "3.3 V")));
+    assert!(error.ends_with("\"V\" is not a unit of time: use ps, ns, us, ms or s"), "{error}");
+    let error = message(refused(stm32().param("tRSTTEMPO", Param::Minimum)));
+    assert!(error.ends_with("the datasheet gives no minimum, only a typical and a maximum"));
+    let error = message(refused(part("STM8S103F3P").unwrap().param("tTEMP", Param::Typical)));
+    assert!(error.ends_with("the datasheet gives no typical, only a maximum"), "{error}");
+    let error = message(refused(part("ATmega328P-PU").unwrap().param("tTOUT", Param::Typical)));
+    assert_eq!(
+        error,
+        "cannot set a parameter of the ATmega328P-PU: the ATmega328P has no parameter tTOUT"
+    );
+}
