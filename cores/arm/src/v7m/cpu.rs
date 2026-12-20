@@ -29,6 +29,8 @@
 
 use std::convert::Infallible;
 
+mod thumb2;
+
 use super::scs::{self, Scs, exception};
 use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
@@ -1660,13 +1662,8 @@ impl Cpu {
                 _ => "a coprocessor or floating-point instruction",
             })),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
-            0b10 if class & 0b10_0000 == 0 => {
-                Err(self.unsupported("a 32-bit data-processing instruction (modified immediate)"))
-            }
-            0b10 => {
-                Err(self
-                    .unsupported("a 32-bit data-processing instruction (plain binary immediate)"))
-            }
+            0b10 if class & 0b10_0000 == 0 => self.modified_immediate(op1, op2),
+            0b10 => self.plain_immediate(op1, op2),
             _ => match class {
                 // Unallocated, or UNDEFINED.
                 0b001_0000..=0b001_1111 if class & 1 == 0 => Err(self.undefined()),
@@ -1698,12 +1695,10 @@ impl Cpu {
                 self.branch_to(self.pc.wrapping_add(sign_extend(imm, 25)));
                 Ok(1 + REFILL)
             }
-            0b001 => Err(self.unsupported("B.W, which is not modelled yet")),
+            0b001 => self.wide_branch(op1, op2),
             // UDF.W.
             _ if op2 >> 12 & 0b111 == 0b010 && op == 0b111_1111 => Err(self.undefined()),
-            0b000 if op & 0b011_1000 != 0b011_1000 => {
-                Err(self.unsupported("a 32-bit conditional branch, which is not modelled yet"))
-            }
+            0b000 if op & 0b011_1000 != 0b011_1000 => self.wide_branch(op1, op2),
             0b000 => match op {
                 0b011_1000 | 0b011_1001 => self.msr(op1, op2),
                 0b011_1010 => Err(self.unsupported("a 32-bit hint, which is not modelled yet")),

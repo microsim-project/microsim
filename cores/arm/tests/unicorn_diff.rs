@@ -301,6 +301,11 @@ enum Item {
         reg: u16,
         skip: usize,
     },
+    /// B.W over the next `skip` items, conditional (`Some(cond)`) or not.
+    WideBranch {
+        cond: Option<u16>,
+        skip: usize,
+    },
 }
 
 impl Item {
@@ -308,7 +313,7 @@ impl Item {
         match self {
             Item::Code(code) | Item::It(code) => code.len(),
             Item::Branch { .. } | Item::Cbz { .. } => 1,
-            Item::Call { .. } => 2,
+            Item::Call { .. } | Item::WideBranch { .. } => 2,
         }
     }
 }
@@ -432,11 +437,11 @@ fn random_it_block(rng: &mut Rng) -> Item {
                 // Not MOVS Rd, Rm, CPS, or a hint: Unicorn ends a YIELD with
                 // an error, which the tracer only forgives outside a block.
                 1 => op >> 6 != 0 && op & 0xFFEC != 0xB660 && op >> 8 != 0xBF,
-                // MRS, but not the barriers or MSR. Unicorn ends a run of
-                // translated code at those, and then reports xPSR without the
-                // IT bits in the middle of a block. Nor STM or LDM and the MOV
-                // after them.
-                _ => op == 0xF3EF,
+                // 32-bit data processing with an immediate, and MRS, but not
+                // the barriers or MSR. Unicorn ends a run of translated code
+                // at those, and then reports xPSR without the IT bits in the
+                // middle of a block. Nor STM or LDM and the MOV after them.
+                _ => op >> 11 == 0b11110 && halfwords[1] >> 15 == 0 || op == 0xF3EF,
             };
             if allowed {
                 code.extend(halfwords);
@@ -445,6 +450,66 @@ fn random_it_block(rng: &mut Rng) -> Item {
         }
     }
     Item::It(code)
+}
+
+/// A random 32-bit data-processing instruction with an immediate, of those
+/// in DDI 0403E.e tables A5-10 and A5-12, with registers and fields that
+/// the architecture allows.
+fn random_immediate(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    // Any register but SP and PC to read, or SP for ADD and SUB.
+    let n = rng.below(13);
+    let mut imm12 = rng.below(1 << 12);
+    // A replicated pattern of zero is UNPREDICTABLE.
+    if imm12 >> 10 == 0 && imm12 >> 8 & 3 != 0 && imm12 & 0xFF == 0 {
+        imm12 |= 1;
+    }
+    let i = imm12 >> 11;
+    let low = (imm12 >> 8 & 7) << 12 | imm12 & 0xFF;
+    let s = rng.below(2);
+    let ops: [u16; 10] = [0, 1, 2, 3, 4, 8, 10, 11, 13, 14];
+    let instruction = match rng.below(10) {
+        // Modified immediates, with Rd PC for the compares.
+        0..=4 => {
+            let op = ops[rng.below(10) as usize];
+            let compare = s == 1 && matches!(op, 0 | 4 | 8 | 13) && rng.below(4) == 0;
+            let d = if compare { 15 } else { d };
+            let n = if matches!(op, 2 | 3) && rng.below(4) == 0 { 15 } else { n };
+            [0xF000 | i << 10 | op << 5 | s << 4 | n, low | d << 8]
+        }
+        // ADDW and SUBW, with ADR for Rn PC.
+        5 => {
+            let n = if rng.below(4) == 0 { 15 } else { n };
+            [0xF200 | i << 10 | [0, 0b01010][rng.below(2) as usize] << 4 | n, low | d << 8]
+        }
+        // MOVW and MOVT.
+        6 => {
+            let op = [0b00100, 0b01100][rng.below(2) as usize];
+            [0xF200 | i << 10 | op << 4 | rng.below(16), low | d << 8]
+        }
+        // SSAT and USAT, LSL or ASR by 1 to 31.
+        7 => {
+            let op = [0b10000, 0b11000][rng.below(2) as usize] | rng.below(2) << 1;
+            let imm5 = if op & 2 != 0 { 1 + rng.below(31) } else { rng.below(32) };
+            let sat = rng.below(32);
+            [0xF200 | op << 4 | n, (imm5 >> 2) << 12 | d << 8 | (imm5 & 3) << 6 | sat]
+        }
+        // SBFX and UBFX.
+        8 => {
+            let lsb = rng.below(32);
+            let widthm1 = rng.below(u32::from(32 - lsb));
+            let op = [0b10100, 0b11100][rng.below(2) as usize];
+            [0xF200 | op << 4 | n, (lsb >> 2) << 12 | d << 8 | (lsb & 3) << 6 | widthm1]
+        }
+        // BFI, and BFC for Rn PC.
+        _ => {
+            let lsb = rng.below(32);
+            let msb = lsb + rng.below(u32::from(32 - lsb));
+            let n = if rng.below(4) == 0 { 15 } else { n };
+            [0xF360 | n, (lsb >> 2) << 12 | d << 8 | (lsb & 3) << 6 | msb]
+        }
+    };
+    Item::Code(instruction.to_vec())
 }
 
 /// Write the halfwords of `value` as a word.
@@ -459,10 +524,16 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 }
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
-/// CBZ and CBNZ among the instructions.
+/// CBZ and CBNZ, 32-bit data processing with immediates, and wide branches
+/// among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(32) {
         0 | 1 => random_it_block(rng),
+        3..=7 => random_immediate(rng),
+        8 => Item::WideBranch {
+            cond: (rng.below(2) == 0).then(|| rng.below(14)),
+            skip: 1 + rng.below(3) as usize,
+        },
         2 => Item::Cbz {
             nonzero: rng.below(2) == 1,
             reg: rng.low(),
@@ -531,6 +602,15 @@ fn random_program_with(
                     code.push(0xB100 | u16::from(nonzero) << 11 | i << 9 | imm5 << 3 | reg);
                 }
             },
+            // Encodings T3 and T4, forward: S, J1 and J2 are 0 for T3, and
+            // J1 and J2 are 1 for T4.
+            Item::WideBranch { cond, skip } => {
+                let imm = 2 * after(skip) as u16;
+                match cond {
+                    Some(cond) => code.extend([0xF000 | cond << 6, 0x8000 | imm >> 1]),
+                    None => code.extend([0xF000, 0xB800 | imm >> 1]),
+                }
+            }
             Item::Call { skip } => {
                 let imm = 2 * after(skip) as u32;
                 code.extend([
@@ -579,7 +659,7 @@ fn the_armv6m_arithmetic_programs_run_on_armv7m_as_on_unicorn() {
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 #[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
-fn random_instruction_streams_with_it_blocks_and_cbz_run_on_armv7m_as_on_unicorn() {
+fn random_armv7m_instruction_streams_run_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {
         let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);

@@ -344,15 +344,7 @@ fn msr_writes_control_and_ignores_unprivileged_writes() {
 /// the class of DDI 0403E.e table A5-9.
 #[test]
 fn unmodelled_32_bit_instructions_name_their_class() {
-    let cases: [(&[u8], &str); 13] = [
-        (
-            thumb_asm!(cpu = "cortex-m4", "movw r0, #1"),
-            "a 32-bit data-processing instruction (plain binary immediate)",
-        ),
-        (
-            thumb_asm!(cpu = "cortex-m4", "add.w r0, r1, #1"),
-            "a 32-bit data-processing instruction (modified immediate)",
-        ),
+    let cases: [(&[u8], &str); 9] = [
         (
             thumb_asm!(cpu = "cortex-m4", "add.w r0, r1, r2"),
             "a 32-bit data-processing instruction (shifted register)",
@@ -372,11 +364,6 @@ fn unmodelled_32_bit_instructions_name_their_class() {
         (
             thumb_asm!(cpu = "cortex-m4", ".inst.w 0xee300a01"),
             "a coprocessor or floating-point instruction",
-        ),
-        (thumb_asm!(cpu = "cortex-m4", "b.w ."), "B.W, which is not modelled yet"),
-        (
-            thumb_asm!(cpu = "cortex-m4", "beq.w ."),
-            "a 32-bit conditional branch, which is not modelled yet",
         ),
         (thumb_asm!(cpu = "cortex-m4", "nop.w"), "a 32-bit hint, which is not modelled yet"),
     ];
@@ -849,4 +836,224 @@ fn an_exception_in_an_it_block_returns_into_it() {
     m.step().unwrap();
     m.step().unwrap();
     assert_eq!((m.cpu.r[3], m.cpu.r[4]), (1, 0));
+}
+
+/// Modified immediates expand from 12 bits: a byte, a byte repeated in a
+/// pattern, or a byte with its top bit set rotated. A rotated constant
+/// sets the carry to its top bit.
+///
+/// DDI 0403E.e A5.3.2 table A5-11, ThumbExpandImm_C().
+#[test]
+fn modified_immediates_expand() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        mov.w r0, #0xAB
+        mov.w r1, #0x00AB00AB
+        mov.w r2, #0xAB00AB00
+        mov.w r3, #0xABABABAB
+        movs.w r4, #0x80000000
+        "
+    ));
+    let m = run(&code, |_| {});
+    assert_eq!(m.cpu.r[..5], [0xAB, 0x00AB_00AB, 0xAB00_AB00, 0xABAB_ABAB, 0x8000_0000]);
+    assert!(m.cpu.flag(flag::C) && m.cpu.flag(flag::N));
+}
+
+/// A replicated pattern of a zero byte is UNPREDICTABLE.
+///
+/// DDI 0403E.e A5.3.2 table A5-11, note b.
+#[test]
+fn a_modified_immediate_replicating_zero_is_unpredictable() {
+    // MOV.W r0 with i:imm3 0001 and imm8 0.
+    let code = code(thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf04f1000"));
+    let fault = fault(&code, |_| {});
+    let what = "a modified immediate that replicates zero";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
+}
+
+/// The data-processing instructions with a modified immediate, each in one
+/// cycle.
+///
+/// DDI 0403E.e A5.3.1 table A5-10. 100166 0001-04 table 3-1.
+#[test]
+fn data_processing_with_modified_immediates() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        and r1, r0, #0xF0
+        bic r2, r0, #0xF0
+        orr r3, r0, #0x100
+        orn r4, r0, #0xFF
+        eor r5, r0, #0xFF
+        mvn r6, #1
+        add r7, r0, #0x1000
+        sub r8, r0, #0x1000
+        rsb r9, r0, #0x1000
+        add.w sp, sp, #8
+        sub.w sp, sp, #8
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x1234);
+    let r0 = 0x1234u32;
+    let want = [r0 & 0xF0, r0 & !0xF0, r0 | 0x100, r0 | !0xFF, r0 ^ 0xFF, !1, r0 + 0x1000];
+    assert_eq!(m.cpu.r[1..8], want);
+    assert_eq!(m.cpu.r[8..10], [r0 - 0x1000, 0x1000u32.wrapping_sub(r0)]);
+    assert_eq!(m.cpu.sp(), STACK_TOP);
+    assert_eq!(cycles(&code, |_| {}), [1; 11]);
+}
+
+/// ADC and SBC take the carry in, and the compare forms only set flags.
+///
+/// DDI 0403E.e A5.3.1 table A5-10.
+#[test]
+fn adc_sbc_and_the_compares_with_modified_immediates() {
+    let adds = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        adcs r1, r0, #1
+        sbcs r2, r0, #1
+        cmp.w r0, #0x100
+        "
+    ));
+    let m = run(&adds, |m| {
+        m.cpu.r[0] = 0x100;
+        m.cpu.apsr = 1 << flag::C;
+    });
+    // ADCS leaves C clear, so SBCS borrows.
+    assert_eq!((m.cpu.r[1], m.cpu.r[2]), (0x102, 0xFE));
+    assert!(m.cpu.flag(flag::Z) && m.cpu.flag(flag::C));
+    let tests = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        tst.w r0, #0x80000000
+        teq.w r0, #0x100
+        cmn.w r0, #1
+        "
+    ));
+    let m = run(&tests, |m| m.cpu.r[0] = 0xFFFF_FFFF);
+    // CMN of -1 and 1: zero, with a carry out.
+    assert_eq!(m.cpu.r[0], 0xFFFF_FFFF);
+    assert!(m.cpu.flag(flag::Z) && m.cpu.flag(flag::C) && !m.cpu.flag(flag::V));
+}
+
+/// ADDW, SUBW, ADR, MOVW and MOVT take plain 12-bit and 16-bit immediates.
+///
+/// DDI 0403E.e A5.3.3 table A5-12.
+#[test]
+fn plain_binary_immediates() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        addw r1, r0, #0xFFF
+        subw r2, r0, #0xFFF
+        movw r3, #0xBEEF
+        movt r3, #0xDEAD
+        adr.w r4, .+0x400
+        addw r5, sp, #4
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x1000);
+    assert_eq!(m.cpu.r[1..4], [0x1FFF, 1, 0xDEAD_BEEF]);
+    // ADR at CODE + 16: Align(PC, 4) + imm.
+    assert_eq!(m.cpu.r[4], (CODE + 16 + 4) / 4 * 4 + 0x400 - 4);
+    assert_eq!(m.cpu.r[5], STACK_TOP + 4);
+}
+
+/// SSAT and USAT saturate a shifted register, and set Q when they do.
+///
+/// DDI 0403E.e A7.7.140 and A7.7.212.
+#[test]
+fn ssat_and_usat_saturate_and_set_q() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        ssat r1, #8, r0
+        usat r2, #8, r0
+        ssat r3, #16, r0, asr #4
+        "
+    ));
+    let m = run(&code, |m| m.cpu.r[0] = 0x0000_1000);
+    assert_eq!(m.cpu.r[1..4], [0x7F, 0xFF, 0x100]);
+    assert!(m.cpu.apsr & 1 << 27 != 0);
+    let m = run(&code, |m| m.cpu.r[0] = (-200i32) as u32);
+    assert_eq!(m.cpu.r[1..4], [(-128i32) as u32, 0, (-13i32) as u32]);
+    let m = run(&code, |m| m.cpu.r[0] = 5);
+    assert_eq!((m.cpu.r[1], m.cpu.apsr & 1 << 27), (5, 0), "no saturation, no Q");
+}
+
+/// SBFX and UBFX extract a field, and BFI and BFC insert or clear one.
+///
+/// DDI 0403E.e A7.7.123, A7.7.193, A7.7.14 and A7.7.13.
+#[test]
+fn bit_fields() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        sbfx r1, r0, #4, #8
+        ubfx r2, r0, #4, #8
+        mov r3, r0
+        bfi r3, r4, #8, #8
+        mov r5, r0
+        bfc r5, #0, #16
+        "
+    ));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = 0x1234_5FA6;
+        m.cpu.r[4] = 0xFFFF_FF42;
+    });
+    assert_eq!(m.cpu.r[1..6], [0xFFFF_FFFA, 0xFA, 0x1234_42A6, 0xFFFF_FF42, 0x1234_0000]);
+}
+
+/// A bit field past bit 31, or with its top below its bottom, is
+/// UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.193 and A7.7.14.
+#[test]
+fn bit_fields_out_of_range_are_unpredictable() {
+    // UBFX r0, r1, #31, #2 and BFI r0, r1 with msb 3, lsb 4.
+    for (inst, want) in [
+        (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf3c170c1"), "SBFX or UBFX past bit 31"),
+        (thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf3611003"), "BFI or BFC with msb below lsb"),
+    ] {
+        let fault = fault(&code(inst), |_| {});
+        assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what: want });
+    }
+}
+
+/// SP or PC where an encoding does not allow it is UNPREDICTABLE.
+///
+/// DDI 0403E.e A7.7.9 and A7.7.4: AND.W with Rd SP, ADDW with Rd PC.
+#[test]
+fn sp_and_pc_where_not_allowed_are_unpredictable() {
+    for inst in [
+        thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf0000d01"),
+        thumb_asm!(cpu = "cortex-m4", ".inst.w 0xf2000f01"),
+    ] {
+        let fault = fault(&code(inst), |_| {});
+        assert!(matches!(fault, ComponentFault::Unpredictable { .. }), "{fault:?}");
+    }
+}
+
+/// B.W and conditional B.W reach further than the 16-bit branches, in 1+P
+/// cycles taken and 1 not.
+///
+/// DDI 0403E.e A7.7.12, encodings T3 and T4. 100166 0001-04 table 3-1.
+#[test]
+fn wide_branches() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            b.w 1f
+            udf #0
+            .space 4096
+        1:  cmp r0, r0
+            bne.w 2f
+            beq.w 2f
+            udf #0
+            .space 4096
+        2:
+        "
+    ));
+    assert_eq!(cycles(&code, |_| {}), [2, 1, 1, 2]);
 }
