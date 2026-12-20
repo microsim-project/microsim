@@ -13,9 +13,13 @@ use std::process::{Command, Stdio};
 
 use microsim_arm::bare::{BareCore, FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
 use microsim_arm::{Cpu, Size, v7m};
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+/// EPSR's IT bits in xPSR (DDI 0403E.e B1.4.2 table B1-2).
+const IT_BITS: u32 = 0x0600_FC00;
 
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("UNICORN_TRACE") {
@@ -30,12 +34,14 @@ fn tracer() -> PathBuf {
     path
 }
 
-/// The state both emulators report: r0 to r15, the flags, both stack
-/// pointers, PRIMASK and CONTROL.
+/// The state both emulators report: r0 to r15, the flags, the IT bits, both
+/// stack pointers, PRIMASK and CONTROL.
 #[derive(Debug, PartialEq, Eq)]
 struct State {
     r: [u32; 16],
     flags: u32,
+    /// EPSR's IT bits, in their places in xPSR.
+    it: u32,
     msp: u32,
     psp: u32,
     primask: u32,
@@ -70,6 +76,7 @@ impl Traced for Cpu {
         State {
             r,
             flags: self.apsr,
+            it: 0,
             msp: self.msp(),
             psp: self.psp(),
             primask: u32::from(self.primask),
@@ -94,6 +101,7 @@ impl Traced for v7m::Cpu {
         State {
             r,
             flags: self.apsr,
+            it: self.xpsr() & IT_BITS,
             msp: self.msp(),
             psp: self.psp(),
             primask: u32::from(self.primask),
@@ -144,13 +152,14 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
         let want = State {
             r,
             flags: xpsr & 0xF800_0000,
+            it: xpsr & IT_BITS,
             msp: word(),
             psp: word(),
             primask: word(),
             control: word(),
         };
         assert_eq!(
-            xpsr & 0x07FF_FFFF,
+            xpsr & 0x07FF_FFFF & !IT_BITS,
             1 << 24,
             "{name}: step {steps}: Unicorn left Thread mode or Thumb state"
         );
@@ -158,12 +167,11 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
         let pc = machine.cpu.pc();
         let opcode = machine.mem.peek(pc, Size::Half).unwrap();
         let before = machine.cpu.state();
-        if let Err(fault) = machine.step() {
+        let got = step(&mut machine, &want).unwrap_or_else(|fault| {
             panic!(
                 "{name}: step {steps}: microsim faulted where Unicorn continued: {fault}\nbefore: {before:08x?}"
-            );
-        }
-        let got = machine.cpu.state();
+            )
+        });
         assert!(
             got == want,
             "{name}: step {steps}: opcode {opcode:#06x} at {pc:#010x} disagrees\n\
@@ -186,6 +194,19 @@ fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
     }
     assert!(child.wait().unwrap().success());
     steps
+}
+
+/// Step the machine as far as Unicorn's step, to `want`. Unicorn runs an IT
+/// instruction and its whole block as one step, so microsim's steps catch up
+/// to the end of the block.
+fn step<C: Traced>(machine: &mut Machine<C>, want: &State) -> Result<State, ComponentFault> {
+    loop {
+        machine.step()?;
+        let got = machine.cpu.state();
+        if got.it == 0 || want.it != 0 {
+            return Ok(got);
+        }
+    }
 }
 
 /// The flash image of an ELF file.
@@ -271,13 +292,22 @@ enum Item {
     Call {
         skip: usize,
     },
+    /// An IT instruction and the block it makes conditional.
+    It(Vec<u16>),
+    /// CBZ, or CBNZ if `nonzero`, on register `reg`, over the next `skip`
+    /// items.
+    Cbz {
+        nonzero: bool,
+        reg: u16,
+        skip: usize,
+    },
 }
 
 impl Item {
     fn halfwords(&self) -> usize {
         match self {
-            Item::Code(code) => code.len(),
-            Item::Branch { .. } => 1,
+            Item::Code(code) | Item::It(code) => code.len(),
+            Item::Branch { .. } | Item::Cbz { .. } => 1,
             Item::Call { .. } => 2,
         }
     }
@@ -387,6 +417,36 @@ fn random_item(rng: &mut Rng) -> Item {
     }
 }
 
+/// A random IT block: IT with a random condition and mask, then the
+/// instructions it makes conditional, from those [`random_item`] makes that
+/// an IT block allows, other than branches.
+fn random_it_block(rng: &mut Rng) -> Item {
+    let firstcond = rng.below(14);
+    let mask = 1 + rng.below(15);
+    let mut code = vec![0xBF00 | firstcond << 4 | mask];
+    for _ in 0..4 - mask.trailing_zeros() {
+        loop {
+            let Item::Code(halfwords) = random_item(rng) else { continue };
+            let op = halfwords[0];
+            let allowed = match halfwords.len() {
+                // Not MOVS Rd, Rm, CPS, or a hint: Unicorn ends a YIELD with
+                // an error, which the tracer only forgives outside a block.
+                1 => op >> 6 != 0 && op & 0xFFEC != 0xB660 && op >> 8 != 0xBF,
+                // MRS, but not the barriers or MSR. Unicorn ends a run of
+                // translated code at those, and then reports xPSR without the
+                // IT bits in the middle of a block. Nor STM or LDM and the MOV
+                // after them.
+                _ => op == 0xF3EF,
+            };
+            if allowed {
+                code.extend(halfwords);
+                break;
+            }
+        }
+    }
+    Item::It(code)
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -395,6 +455,29 @@ fn word(value: u32) -> [u16; 2] {
 /// A random program as a flash image, with a vector table, a prologue that
 /// loads every register, and a branch to itself at the end.
 fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
+    random_program_with(seed, instructions, random_item)
+}
+
+/// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
+/// CBZ and CBNZ among the instructions.
+fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
+    random_program_with(seed, instructions, |rng| match rng.below(32) {
+        0 | 1 => random_it_block(rng),
+        2 => Item::Cbz {
+            nonzero: rng.below(2) == 1,
+            reg: rng.low(),
+            skip: 1 + rng.below(3) as usize,
+        },
+        _ => random_item(rng),
+    })
+}
+
+/// A random program from the items `item` makes.
+fn random_program_with(
+    seed: u64,
+    instructions: usize,
+    mut item: impl FnMut(&mut Rng) -> Item,
+) -> Vec<u8> {
     let mut rng = Rng(seed);
     let mut code: Vec<u16> = Vec::new();
     code.extend(word(RAM_BASE + RAM_SIZE / 2)); // initial SP
@@ -423,17 +506,31 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
         code.extend(word(*value));
     }
 
-    let items: Vec<Item> = (0..instructions).map(|_| random_item(&mut rng)).collect();
+    let items: Vec<Item> = (0..instructions).map(|_| item(&mut rng)).collect();
     for (i, item) in items.iter().enumerate() {
         let after =
             |skip: usize| -> usize { items[i + 1..].iter().take(skip).map(Item::halfwords).sum() };
         match *item {
-            Item::Code(ref halfwords) => code.extend(halfwords),
-            // Offsets count from the instruction's address + 4.
+            Item::Code(ref halfwords) | Item::It(ref halfwords) => code.extend(halfwords),
+            // Offsets count from the instruction's address + 4. A branch at
+            // the end skips nothing: offset -1, to the next instruction.
             Item::Branch { cond: Some(cond), skip } => {
-                code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1));
+                let offset = (after(skip) as u16).wrapping_sub(1) & 0xFF;
+                code.push(0xD000 | (cond << 8) | offset);
             }
-            Item::Branch { cond: None, skip } => code.push(0xE000 | (after(skip) as u16 - 1)),
+            Item::Branch { cond: None, skip } => {
+                code.push(0xE000 | ((after(skip) as u16).wrapping_sub(1) & 0x7FF));
+            }
+            // CBZ only branches forward past the next halfword: with nothing
+            // to skip, a NOP takes its place.
+            Item::Cbz { nonzero, reg, skip } => match after(skip) as u16 {
+                0 => code.push(0xBF00),
+                after => {
+                    let offset = 2 * (after - 1);
+                    let (i, imm5) = (offset >> 6 & 1, offset >> 1 & 0x1F);
+                    code.push(0xB100 | u16::from(nonzero) << 11 | i << 9 | imm5 << 3 | reg);
+                }
+            },
             Item::Call { skip } => {
                 let imm = 2 * after(skip) as u32;
                 code.extend([
@@ -482,10 +579,10 @@ fn the_armv6m_arithmetic_programs_run_on_armv7m_as_on_unicorn() {
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 #[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
-fn random_armv6m_instruction_streams_run_on_armv7m_as_on_unicorn() {
+fn random_instruction_streams_with_it_blocks_and_cbz_run_on_armv7m_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {
-        let image = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
+        let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
         let steps = compare::<v7m::Cpu>(&format!("random-m4-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
         total += steps;

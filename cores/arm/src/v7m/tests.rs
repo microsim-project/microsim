@@ -13,6 +13,7 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 use super::Cpu;
 use super::scs::exception::*;
 use crate::Size;
+use crate::alu::flag;
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE};
 
 const STACK_TOP: u32 = RAM_BASE + RAM_SIZE;
@@ -384,13 +385,9 @@ fn unmodelled_32_bit_instructions_name_their_class() {
     }
 }
 
-/// CBZ, CBNZ, IT and CLREX stop the run while they are not modelled.
+/// CLREX stops the run while exclusives are not modelled.
 #[test]
-fn unmodelled_thumb2_control_instructions_stop_the_run() {
-    let cbz = code(thumb_asm!(cpu = "cortex-m4", "cbz r0, 1f\n nop\n 1:"));
-    assert_eq!(unsupported(&cbz), "CBZ or CBNZ, which are not modelled yet");
-    let it = code(thumb_asm!(cpu = "cortex-m4", "it eq\n moveq r0, r1"));
-    assert_eq!(unsupported(&it), "IT, which is not modelled yet");
+fn clrex_stops_the_run() {
     let clrex = code(thumb_asm!(cpu = "cortex-m4", "clrex"));
     assert_eq!(unsupported(&clrex), "CLREX, which is not modelled yet");
 }
@@ -633,4 +630,223 @@ fn msr_apsr_sets_the_flags_and_q() {
 fn msr_of_the_ge_bits_stops_the_run() {
     let code = code(thumb_asm!(cpu = "cortex-m4", "msr apsr_g, r0"));
     assert_eq!(unsupported(&code), "MSR of the GE bits, which are not modelled yet");
+}
+
+/// CBZ and CBNZ branch forward on a register being zero or not, in 1+P cycles
+/// taken and 1 not.
+///
+/// DDI 0403E.e A7.7.21. 100166 0001-04 table 3-1: "1 or 1 + P".
+#[test]
+fn cbz_and_cbnz_branch_on_zero() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            cbz r0, 1f
+            movs r1, #1
+        1:  cbnz r0, 2f
+            movs r2, #1
+        2:
+        "
+    ));
+    assert_eq!(cycles(&code, |_| {}), [2, 1, 1]);
+    let m = run(&code, |_| {});
+    assert_eq!((m.cpu.r[1], m.cpu.r[2]), (0, 1));
+    let m = run(&code, |m| m.cpu.r[0] = 1);
+    assert_eq!((m.cpu.r[1], m.cpu.r[2]), (1, 0));
+}
+
+/// IT makes up to four instructions conditional, on its condition or, for
+/// an E, its inverse.
+///
+/// DDI 0403E.e A7.7.38 and A7.3.3.
+#[test]
+fn it_makes_the_following_instructions_conditional() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        cmp r0, r0
+        itete eq
+        moveq r1, #1
+        movne r2, #1
+        moveq r3, #1
+        movne r4, #1
+        movs r5, #1
+        "
+    ));
+    let m = run(&code, |_| {});
+    assert_eq!(m.cpu.r[1..6], [1, 0, 1, 0, 1]);
+}
+
+/// 16-bit data processing in an IT block leaves the flags alone, apart from
+/// CMP, CMN and TST.
+///
+/// DDI 0403E.e A7.7.38: "16-bit instructions in the IT block, other than CMP,
+/// CMN, and TST, do not set the condition flags".
+#[test]
+fn data_processing_in_an_it_block_leaves_the_flags() {
+    let add = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        movs r0, #0
+        itt eq
+        addeq r0, #1
+        lsleq r1, r0, #31
+        "
+    ));
+    let cmp = code(thumb_asm!(cpu = "cortex-m4", "movs r0, #0\n it eq\n cmpeq r0, #5"));
+    let m = run(&add, |_| {});
+    assert_eq!((m.cpu.r[0], m.cpu.r[1]), (1, 1 << 31));
+    assert!(m.cpu.flag(flag::Z) && !m.cpu.flag(flag::N));
+    let m = run(&cmp, |_| {});
+    assert!(!m.cpu.flag(flag::Z) && m.cpu.flag(flag::N));
+}
+
+/// IT takes one cycle, and so does an instruction that fails its condition.
+///
+/// 100166 0001-04 table 3-1 gives IT 1 cycle, or none when it folds, which
+/// the model does not do. It gives no count for an instruction that fails
+/// its condition.
+#[test]
+fn it_and_instructions_failing_their_condition_take_one_cycle() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        cmp r0, r0
+        itt ne
+        ldrne r1, [r2]
+        movne r2, #1
+        "
+    ));
+    assert_eq!(cycles(&code, |m| m.cpu.r[2] = RAM_BASE), [1, 1, 1, 1]);
+}
+
+/// An undefined instruction that fails its condition does nothing.
+///
+/// DDI 0403E.e A7.3.2.
+#[test]
+fn an_undefined_instruction_failing_its_condition_does_nothing() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0xde00"));
+    run(&code, |_| {});
+}
+
+/// BKPT runs whatever the condition of its IT block.
+///
+/// DDI 0403E.e A7.7.17: "BKPT is an unconditional instruction and executes
+/// as such both inside and outside an IT instruction block".
+#[test]
+fn bkpt_ignores_the_it_condition() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n bkpt #0"));
+    assert_eq!(hard_fault(&code, |_| {}), "BKPT without a debugger");
+}
+
+/// A branch in an IT block other than its last instruction, an IT, CBZ,
+/// CPS, B<c> or MOVS Rd, Rm in one, and IT with an invalid condition, are
+/// UNPREDICTABLE, whether the condition passes or not. Each block here
+/// fails its condition, EQ, with the flags clear.
+///
+/// DDI 0403E.e A7.3.3, and the encodings in A7.7.
+#[test]
+fn what_it_blocks_do_not_allow_is_unpredictable() {
+    let cases: [(&[u8], &str); 8] = [
+        // ITT EQ; B; NOP.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf04\n .inst.n 0xe000\n nop"),
+            "a branch in an IT block, not as its last instruction",
+        ),
+        // ITT EQ; BX LR; NOP.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf04\n .inst.n 0x4770\n nop"),
+            "a branch in an IT block, not as its last instruction",
+        ),
+        // IT EQ; IT EQ.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0xbf08\n nop"),
+            "an instruction not allowed in an IT block",
+        ),
+        // IT EQ; CBZ r0.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0xb100"),
+            "an instruction not allowed in an IT block",
+        ),
+        // IT EQ; CPSID i.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0xb672"),
+            "an instruction not allowed in an IT block",
+        ),
+        // IT EQ; BNE.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0xd1ff"),
+            "an instruction not allowed in an IT block",
+        ),
+        // IT EQ; MOVS r0, r1.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbf08\n .inst.n 0x0008"),
+            "an instruction not allowed in an IT block",
+        ),
+        // ITE AL.
+        (
+            thumb_asm!(cpu = "cortex-m4", ".inst.n 0xbfec\n nop\n nop"),
+            "IT with an invalid condition",
+        ),
+    ];
+    for (elf, want) in cases {
+        match fault(&code(elf), |_| {}) {
+            ComponentFault::Unpredictable { what, .. } => assert_eq!(what, want),
+            other => panic!("{other:?} is not UNPREDICTABLE"),
+        }
+    }
+}
+
+/// An exception between the instructions of an IT block stacks ITSTATE in
+/// the IT bits of xPSR, runs the handler outside the block, and returns
+/// into it.
+///
+/// DDI 0403E.e B1.4.2 table B1-2, B1.5.6 and B1.5.8.
+#[test]
+fn an_exception_in_an_it_block_returns_into_it() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 14
+            .word pendsv
+            .org 4 * 48
+            .thumb_func
+        main:
+            cmp r0, r0
+            itte eq
+            streq r2, [r1]
+            moveq r3, #1
+            movne r4, #1
+            b .
+            .thumb_func
+        pendsv:
+            mrs r5, xpsr
+            bx lr
+        "
+    );
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    // ICSR.PENDSVSET.
+    m.cpu.r[1] = 0xE000_ED04;
+    m.cpu.r[2] = 1 << 28;
+    m.step().unwrap();
+    m.step().unwrap();
+    m.step().unwrap();
+    m.step().unwrap();
+    assert_eq!(m.cpu.ipsr, PENDSV);
+    // ITTE EQ is ITSTATE 0x06, and 0x0C after the first instruction: IT[7:2]
+    // in xPSR bits [15:10].
+    let stacked = m.mem.peek(STACK_TOP - 4, Size::Word).unwrap();
+    assert_eq!(stacked & 0x0600_FC00, 0x0C00);
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[5] & 0x0600_FC00, 0, "MRS reads the IT bits as zero");
+    assert_eq!(m.cpu.xpsr() & 0x0600_FC00, 0, "the handler runs outside the block");
+    while m.cpu.ipsr != 0 {
+        m.step().unwrap();
+    }
+    m.step().unwrap();
+    m.step().unwrap();
+    assert_eq!((m.cpu.r[3], m.cpu.r[4]), (1, 0));
 }

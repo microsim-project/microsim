@@ -174,6 +174,9 @@ pub struct Cpu {
     /// EPSR.T: clear after a branch to an address without bit 0, which
     /// makes the next instruction raise a HardFault.
     thumb: bool,
+    /// ITSTATE: the condition and the length of the IT block being run, 0
+    /// outside one (DDI 0403E.e A7.3.3).
+    itstate: u8,
     pub primask: bool,
     /// CONTROL.SPSEL: Thread mode uses the process stack.
     spsel: bool,
@@ -213,6 +216,20 @@ impl Stepping for Cpu {
 
     fn waiting(&mut self) -> &mut Option<Waiting> {
         &mut self.waiting
+    }
+}
+
+/// Whether the 16-bit instruction `op` sets the flags outside an IT block
+/// but not in one: data processing other than CMP, CMN and TST (DDI 0403E.e
+/// A7.7.38, `setflags = !InITBlock()`).
+fn sets_flags_outside_it_blocks(op: u16) -> bool {
+    match op >> 11 {
+        // Shifts by an immediate, ADDS and SUBS, MOVS and ADDS and SUBS with
+        // an 8-bit immediate, but not CMP.
+        0b00000..=0b00011 | 0b00100 | 0b00110 | 0b00111 => true,
+        // AND to MVN, but not TST, CMP and CMN.
+        0b01000 => op >> 10 & 1 == 0 && !matches!(op >> 6 & 0xF, 0x8 | 0xA | 0xB),
+        _ => false,
     }
 }
 
@@ -423,6 +440,7 @@ impl Cpu {
             apsr: 0,
             ipsr: 0,
             thumb: true,
+            itstate: 0,
             primask: false,
             spsel: false,
             npriv: false,
@@ -485,10 +503,31 @@ impl Cpu {
         u32::from(self.npriv) | u32::from(self.spsel) << 1
     }
 
-    /// xPSR as it is stacked: the flags, the exception number and the T
-    /// bit.
+    /// xPSR as it is stacked: the flags, the exception number, the T bit,
+    /// and ITSTATE in EPSR's IT bits (DDI 0403E.e B1.4.2 table B1-2).
     pub fn xpsr(&self) -> u32 {
-        self.apsr | self.ipsr | u32::from(self.thumb) << 24
+        let it = u32::from(self.itstate);
+        self.apsr | self.ipsr | u32::from(self.thumb) << 24 | (it & 3) << 25 | (it >> 2) << 10
+    }
+
+    /// Whether the instruction being run is in an IT block (InITBlock()).
+    fn in_it_block(&self) -> bool {
+        self.itstate & 0xF != 0
+    }
+
+    /// Whether the instruction being run is the last of an IT block
+    /// (LastInITBlock()).
+    fn last_in_it_block(&self) -> bool {
+        self.itstate & 0xF == 0b1000
+    }
+
+    /// Move on to the next instruction of the IT block (ITAdvance()).
+    fn it_advance(&mut self) {
+        if self.itstate & 7 == 0 {
+            self.itstate = 0;
+        } else {
+            self.itstate = self.itstate & 0xE0 | (self.itstate << 1) & 0x1F;
+        }
     }
 
     fn uses_psp(&self) -> bool {
@@ -684,6 +723,7 @@ impl Cpu {
     fn activate(&mut self, number: u32) -> u32 {
         self.ipsr = number;
         self.spsel = false;
+        self.itstate = 0;
         self.scs.activate(number);
         self.event = true;
         self.sleep = None;
@@ -749,10 +789,15 @@ impl Cpu {
                 "an exception return whose stacked IPSR does not match EXC_RETURN",
             ));
         }
-        if xpsr & 0x0600_FC00 != 0 {
+        let itstate = (xpsr >> 25 & 3 | (xpsr >> 10 & 0x3F) << 2) as u8;
+        // ICI bits, as an interrupted LDM or STM leaves them, read as IT bits
+        // with IT[3:0] clear and IT[7:4] not (B1.4.2 table B1-2). The model
+        // never interrupts LDM or STM, so only a frame that software made
+        // has them.
+        if itstate & 0xF == 0 && itstate != 0 {
             return Err(ComponentFault::Unsupported {
                 pc: self.at,
-                what: "an exception return to an IT block or an interrupted LDM or STM",
+                what: "an exception return to an interrupted LDM or STM",
             });
         }
         if xpsr & 0x000F_0000 != 0 {
@@ -767,6 +812,7 @@ impl Cpu {
         self.pc = pc;
         self.apsr = xpsr & APSR_BITS;
         self.thumb = xpsr >> 24 & 1 != 0;
+        self.itstate = itstate;
         self.ipsr = ipsr;
         let top = frame.wrapping_add(0x20 + (xpsr >> 9 & 1) * 4);
         if use_psp {
@@ -1052,18 +1098,85 @@ impl Cpu {
         Some(self.execute(bus, op, op2))
     }
 
-    /// Run the instruction `op`, with its second halfword if it has one.
+    /// Run the instruction `op`, with its second halfword if it has one,
+    /// under the condition of the IT block it is in, if any.
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
-        match op2 {
-            Some(op2) => {
-                self.pc = self.at.wrapping_add(4);
-                self.execute32(op, op2)
-            }
-            None => {
-                self.pc = self.at.wrapping_add(2);
-                self.execute16(bus, op)
-            }
+        self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
+        if !self.in_it_block() {
+            return match op2 {
+                Some(op2) => self.execute32(op, op2),
+                None => self.execute16(bus, op),
+            };
         }
+        self.check_in_it_block(op, op2)?;
+        let cond = u32::from(self.itstate >> 4);
+        // BKPT "executes as such both inside and outside an IT instruction
+        // block" (DDI 0403E.e A7.7.17).
+        let bkpt = op2.is_none() && op >> 8 == 0xBE;
+        let result = if !bkpt && !crate::alu::condition(self.apsr, cond) {
+            // An instruction that fails its condition does nothing, even an
+            // undefined one (A7.3.2).
+            //
+            // TODO: measure on hardware: 100166 0001-04 does not give the
+            // cycles of an instruction that fails its condition. The model
+            // takes 1.
+            Ok(1)
+        } else {
+            match op2 {
+                Some(op2) => self.execute32(op, op2),
+                None => {
+                    // 16-bit data processing does not set the flags in an IT
+                    // block, apart from CMP, CMN and TST (A7.7.38).
+                    let apsr = self.apsr;
+                    let result = self.execute16(bus, op);
+                    if sets_flags_outside_it_blocks(op) {
+                        self.apsr = apsr;
+                    }
+                    result
+                }
+            }
+        };
+        // An instruction that completes, or SVC, moves the block on. One that
+        // faults is returned to with ITSTATE as it was (B1.5.6).
+        if matches!(result, Ok(_) | Err(Trap::Svc)) {
+            self.it_advance();
+        }
+        result
+    }
+
+    /// Check the rules for an instruction in an IT block: some are not
+    /// allowed there, and a branch only as its last instruction. Breaking
+    /// them is UNPREDICTABLE, whether the condition passes or not.
+    fn check_in_it_block(&self, op: u16, op2: Option<u16>) -> Result<(), Trap> {
+        let not_allowed = match op2 {
+            None => {
+                op >> 6 == 0 // MOVS Rd, Rm
+                    || op >> 8 == 0xBF && op & 0xF != 0 // IT
+                    || op & 0xF500 == 0xB100 // CBZ, CBNZ
+                    || op & 0xFFEC == 0xB660 // CPS
+                    || op >> 12 == 0xD && op >> 9 & 7 != 7 // B<c>
+            }
+            // B<c>.W
+            Some(op2) => op >> 11 == 0b11110 && op2 & 0xD000 == 0x8000 && op >> 7 & 7 != 7,
+        };
+        if not_allowed {
+            return Err(self.unpredictable("an instruction not allowed in an IT block"));
+        }
+        let dn = (op >> 4 & 8) | (op & 7);
+        let branches = match op2 {
+            None => {
+                op >> 11 == 0b11100 // B
+                    || op >> 8 == 0x47 // BX, BLX
+                    || (op >> 8 == 0x44 || op >> 8 == 0x46) && dn == 15 // ADD PC, MOV PC
+                    || op >> 8 == 0xBD // POP with PC
+            }
+            // B.W and BL.
+            Some(op2) => op >> 11 == 0b11110 && op2 & 0x9000 == 0x9000,
+        };
+        if branches && !self.last_in_it_block() {
+            return Err(self.unpredictable("a branch in an IT block, not as its last instruction"));
+        }
+        Ok(())
     }
 
     /// An UNDEFINED encoding raises an UNDEFINSTR UsageFault (DDI 0403E.e
@@ -1419,9 +1532,17 @@ impl Cpu {
                 self.set_sp(sp);
                 Ok(1)
             }
-            // CBZ and CBNZ.
+            // CBZ and CBNZ (DDI 0403E.e A7.7.21): 1 cycle, or 1+P taken
+            // (100166 0001-04 table 3-1).
             0b0001 | 0b0011 | 0b1001 | 0b1011 => {
-                Err(self.unsupported("CBZ or CBNZ, which are not modelled yet"))
+                let offset = (op >> 9 & 1) << 6 | (op >> 3 & 0x1F) << 1;
+                let nonzero = op & (1 << 11) != 0;
+                if nonzero == (self.r[d] != 0) {
+                    self.branch_to(self.reg(PC).wrapping_add(offset));
+                    Ok(1 + REFILL)
+                } else {
+                    Ok(1)
+                }
             }
             // SXTH, SXTB, UXTH, UXTB.
             0b0010 => {
@@ -1492,7 +1613,16 @@ impl Cpu {
             // (DDI 0403E.e C1.4).
             0b1110 => Err(Trap::HardFault("BKPT without a debugger")),
             // IT, which is not modelled yet.
-            0b1111 if op & 0xF != 0 => Err(self.unsupported("IT, which is not modelled yet")),
+            // IT (DDI 0403E.e A7.7.38). One cycle, unless it folds onto the
+            // instruction before (100166 0001-04 table 3-1). TODO: folding.
+            0b1111 if op & 0xF != 0 => {
+                let (firstcond, mask) = (op >> 4 & 0xF, op & 0xF);
+                if firstcond == 0xF || (firstcond == 0xE && mask.count_ones() != 1) {
+                    return Err(self.unpredictable("IT with an invalid condition"));
+                }
+                self.itstate = (op & 0xFF) as u8;
+                Ok(1)
+            }
             // Hints (table A5-7).
             0b1111 => match op >> 4 & 0xF {
                 0 | 1 => Ok(1), // NOP, YIELD
