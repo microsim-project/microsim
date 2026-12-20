@@ -754,6 +754,56 @@ fn an_input_channel_does_not_drive_its_pin() {
     assert_eq!(b.history(1), [], "the pull alone, since before the pin was set up");
 }
 
+// ---- the consecutive compare erratum ----
+
+/// ES0568 rev 4 section 2.6.2 (ES0418 rev 6 section 2.8.2 for the G071):
+/// in edge-aligned mode, a match at CNT = CCRx = 0 is missed right after one
+/// at CNT = CCRx = ARR, with CCRx changed from ARR to 0 by the update event
+/// between them. In toggle mode the output toggles once instead of twice, and
+/// CC1IF does not rise. The next match at 0, with no match before it, toggles.
+#[test]
+fn a_match_at_0_right_after_one_at_arr_is_missed() {
+    let mut b = bench();
+    b.at(50).set(reg::ARR, 9).set(reg::CCR1, 9).set(reg::CCMR1, ocm(1, mode::TOGGLE) | OC1PE);
+    b.set(reg::EGR, UG).set(reg::SR, 0).set(reg::CCR1, 0).set(reg::CCER, CC1E);
+    b.at(100).set(reg::CR1, CEN).at(109).set(reg::SR, 0).at(115);
+    assert_eq!(b.sr() & CC1IF, 0);
+    b.at(125);
+    assert_eq!(b.history(1), [(50, Level::Low), (109, Level::High), (120, Level::Low)]);
+    assert_eq!(b.sr() & CC1IF, CC1IF);
+}
+
+/// ES0568 rev 4 section 2.6.2 (ES0418 rev 6 section 2.8.2): centre-aligned,
+/// with TIMx_RCR = 0, a match at the crest, CNT = CCRx = ARR, is missed right
+/// after one at ARR - 1, with CCRx changed by the update event at the crest.
+#[test]
+fn a_match_at_the_crest_right_after_one_below_is_missed() {
+    let mut b = bench();
+    b.at(50).set(reg::ARR, 9).set(reg::CCR1, 8).set(reg::CCMR1, ocm(1, mode::TOGGLE) | OC1PE);
+    b.set(reg::CR1, cms::CENTRE_3).set(reg::EGR, UG).set(reg::SR, 0).set(reg::CCR1, 9);
+    b.set(reg::CCER, CC1E).at(100).set(reg::CR1, cms::CENTRE_3 | CEN);
+    b.at(108).set(reg::SR, 0).at(112);
+    assert_eq!(b.sr() & CC1IF, 0);
+    b.at(130);
+    assert_eq!(b.history(1), [(50, Level::Low), (108, Level::High), (127, Level::Low)]);
+}
+
+/// ES0568 rev 4 section 2.6.2 (ES0418 rev 6 section 2.8.2): centre-aligned,
+/// with TIMx_RCR = 0, a match at the valley, CNT = CCRx = 0, is missed right
+/// after one at 1, with CCRx changed by the update event at the valley.
+#[test]
+fn a_match_at_the_valley_right_after_one_at_1_is_missed() {
+    let mut b = bench();
+    b.at(50).set(reg::ARR, 9).set(reg::CCR1, 1).set(reg::CCMR1, ocm(1, mode::TOGGLE) | OC1PE);
+    b.set(reg::CR1, cms::CENTRE_3).set(reg::EGR, UG).set(reg::SR, 0).set(reg::CCER, CC1E);
+    b.at(100).set(reg::CR1, cms::CENTRE_3 | CEN).at(110).set(reg::CCR1, 0);
+    b.at(117).set(reg::SR, 0).at(120);
+    assert_eq!(b.sr() & CC1IF, 0);
+    b.at(140);
+    let history = [(50, Level::Low), (101, Level::High), (117, Level::Low), (136, Level::High)];
+    assert_eq!(b.history(1), history);
+}
+
 /// An input that floats while a channel captures from it is a finding: on
 /// hardware, it could capture at any time.
 #[test]

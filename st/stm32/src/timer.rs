@@ -207,11 +207,13 @@
 //! which the hints under figure 148 advise against, reserved settings, and the
 //! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
 //!
-//! Errata that cannot arise, as they need what is refused: one-pulse mode in
-//! combined reset and trigger mode (ES0568 rev 4 section 2.6.1, ES0418 rev 6
-//! section 2.8.1), OCREF clear with the counter reset by a slave mode (ES0568
-//! section 2.6.3, ES0418 section 2.8.3) and the bidirectional break (ES0418
-//! section 2.8.4).
+//! The model misses the second of two matches at consecutive ticks as ES0568
+//! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
+//! `Regs::tick`). Errata that cannot arise, as they need what is refused:
+//! one-pulse mode in combined reset and trigger mode (ES0568 section 2.6.1,
+//! ES0418 section 2.8.1), OCREF clear with the counter reset by a slave mode
+//! (ES0568 section 2.6.3, ES0418 section 2.8.3) and the bidirectional break
+//! (ES0418 section 2.8.4).
 
 use std::iter;
 
@@ -1196,6 +1198,9 @@ struct Channel {
     /// The last result of the comparison: CNT < CCRx counting up, CNT <=
     /// CCRx counting down.
     compare: bool,
+    /// Whether the last tick of the counter made CNT equal CCRx, for the
+    /// erratum of the consecutive compare event (see [`Regs::tick`]).
+    matched: bool,
     /// What the pin and the complementary output's pin are driven with.
     driven: Drive,
     driven_n: Drive,
@@ -1327,6 +1332,7 @@ impl Regs {
                 ccr_now: 0,
                 ocref: false,
                 compare: false,
+                matched: false,
                 driven: Drive::HighZ,
                 driven_n: Drive::HighZ,
                 ref_seen: false,
@@ -1522,6 +1528,9 @@ impl Regs {
 
     /// Ticks that only count, `ticks` of them.
     fn count(&mut self, ticks: u32) {
+        if ticks > 0 {
+            self.forget_matches();
+        }
         if self.down {
             self.cnt -= ticks;
         } else {
@@ -1553,7 +1562,29 @@ impl Regs {
         u64::from(compare.fold(wrap, u32::min))
     }
 
+    /// Forget which channels matched at the last tick, as the next tick
+    /// does not follow it.
+    fn forget_matches(&mut self) {
+        for channel in &mut self.channels {
+            channel.matched = false;
+        }
+    }
+
     /// One tick of the counter, at `cycle`.
+    ///
+    /// ES0568 rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2: of two
+    /// matches at consecutive ticks, the second, the compare event that sets
+    /// CCxIF and acts on OCxREF in the output compare modes, is missed when
+    /// CCRx changes from ARR to 0 in edge-aligned mode, from ARR - 1 to ARR
+    /// at the crest, or from 1 to 0 at the valley, in centre-aligned mode
+    /// "when TIMx_RCR = 0". Each second match is one at an overflow or an
+    /// underflow, as the counter cannot match CCRx twice otherwise.
+    // TODO: measure on hardware: whether the second match sets CCxIF in
+    // edge-aligned mode, which the errata leave out of their consequences,
+    // naming the flag only for centre-aligned mode (the model: it does not, as
+    // the compare event is missed); and whether centre-aligned counting with
+    // TIMx_RCR other than 0 misses it too, with CCRx written without preload
+    // (the model: it does not, as the errata name RCR = 0).
     fn tick(&mut self, cycle: u64) {
         let centre = self.centre();
         let counting_down = self.down;
@@ -1603,9 +1634,18 @@ impl Regs {
         // counter overflow (in up-counting and up/down-counting modes) or
         // underflow (in down-counting mode)".
         let past_arr = wrapped && !(centre && counting_down);
+        // The erratum: edge-aligned counting up, or centre-aligned with
+        // TIMx_RCR = 0. Edge-aligned counting down, a second match at the
+        // underflow is one from 0 to ARR, which the errata do not name.
+        let missing = wrapped && if centre { self.rcr == 0 } else { !counting_down };
         for index in self.outputs() {
             let ccr = self.channels[index].ccr_now;
             let matched = self.cnt == ccr;
+            let missed = matched && missing && self.channels[index].matched;
+            self.channels[index].matched = matched;
+            if missed {
+                continue;
+            }
             if flags && (matched || (past_arr && ccr > self.arr_now)) {
                 self.raise(ccif(index + 1), cycle);
             }
@@ -2552,6 +2592,7 @@ impl Regs {
             }
         }
         self.cnt = value;
+        self.forget_matches();
         self.compare();
         Ok(())
     }
@@ -2573,6 +2614,7 @@ impl Regs {
             self.down = false;
         }
         self.cnt = if self.down { self.arr_now } else { 0 };
+        self.forget_matches();
         self.prescaled = 0;
         if self.next_tick.is_some() {
             self.next_tick = Some(cycle + self.period());
