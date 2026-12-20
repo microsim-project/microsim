@@ -180,8 +180,8 @@ pub fn new(
             .filter_map(|(function, when)| outputs.get(function).map(|&net| (when, net)));
         routes[pad.bit as usize] = carried.collect();
         let bit = 1 << pad.bit;
-        let net = sim.add_net(&pad.name);
-        pins.insert(pad.name.clone(), net);
+        // The board's net, if the wiring put the pin on one.
+        let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.add_net(&pad.name));
         regs.nets[pad.bit as usize] = Some(net);
         drivers[pad.bit as usize] = Some(sim.add_driver(net, ELECTRICAL));
         if pad.open_drain {

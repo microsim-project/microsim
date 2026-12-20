@@ -4,7 +4,7 @@
 
 use microsim::chip::BuildError;
 use microsim::loader::{LoadError, Segment};
-use microsim::sim::net::{Level, NetId, Rails};
+use microsim::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
 use microsim::{PartBuilder, PartError, part};
 
@@ -88,13 +88,13 @@ fn a_part_the_registry_lacks_is_refused() {
     assert_eq!(error.close.len(), 7);
 }
 
-/// The registry lists the STM8's parts, but nothing builds them by name.
+/// The registry lists the MSP430's parts, but nothing builds them by name.
 #[test]
 fn a_part_of_a_family_without_a_blueprint_is_refused() {
-    let error = refused(part("STM8S103F3P"));
+    let error = refused(part("MSP430G2553IN20"));
     assert_eq!(
         error.to_string(),
-        "cannot build the STM8S103F3P: Stm8 parts cannot be built by name yet"
+        "cannot build the MSP430G2553IN20: Msp430 parts cannot be built by name yet"
     );
 }
 
@@ -300,4 +300,49 @@ fn a_memory_the_part_lacks_or_data_too_long_is_refused() {
     let builder = part("ATmega328P-PU").unwrap().memory("eeprom", &[0; 1025]).unwrap();
     let error = builder.rails(rails).build("U1", &mut sim).expect_err("the data does not fit");
     assert!(matches!(error, PartError::Build(BuildError::Load(_))), "{error}");
+}
+
+/// `blink.c` lights an LED by pulling PB5 low, and toggles it every 100 ms
+/// or so. PB5 is true open drain, DS6120 rev 15 table 6, so the LED's
+/// resistor pulls it up when the chip lets go. The firmware is Intel HEX.
+#[test]
+fn an_stm8_built_by_name_runs_its_firmware() {
+    let (mut sim, rails, led) = board();
+    let resistor =
+        sim.build_component("R1", None).on(rails).add_driver(led, Electrical::PLACEHOLDER);
+    sim.drive(resistor, Drive::PullUp);
+    let hex = String::from_utf8(firmware("st/stm8/tests/firmware/blink.ihx")).unwrap();
+    let segments = microsim::loader::parse_ihex(&hex).unwrap();
+    let u1 = part("stm8s103f3p")
+        .and_then(|part| part.pad("PB5", led))
+        .and_then(|part| part.segments(&segments).rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.name(), "STM8S103F3P");
+
+    assert_eq!(sim.run_until(Time::from_ms(150)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
+}
+
+/// DS6120 rev 15 table 6: OSCIN and OSCOUT are on PA1 and PA2. Its memory
+/// map has the data EEPROM, the option bytes and flash to program.
+#[test]
+fn an_stm8_takes_a_crystal_and_its_memories_but_no_fuses_or_elf_files() {
+    let tssop20 = || part("STM8S103F3P").unwrap();
+    assert!(tssop20().crystal("PA1", "PA2", 16_000_000).is_ok());
+    let error = refused(tssop20().crystal("PA2", "PA3", 16_000_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "a crystal between PA2 and PA3: OSCIN and OSCOUT are on PA1 and PA2");
+
+    assert!(tssop20().memory("option", &[0x00]).is_ok());
+    let error = refused(tssop20().memory("ram", &[0]));
+    let PartError::Memory { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "ram is not a memory to program: those are eeprom, flash, option");
+
+    let error = refused(tssop20().fuse("ROP", 0xAA));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "ROP is not set by name: an STM8's option bytes are its memory option");
+
+    let elf = firmware("microchip/avr/tests/firmware/blink.elf");
+    let error = refused(tssop20().firmware(&elf));
+    assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
 }

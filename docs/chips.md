@@ -105,7 +105,8 @@ two pads that an oscillator of the part is on, and takes them from the board.
 A memory is programmed by its name in the description.
 
 A family takes part through a `Blueprint`: its configuration, with what the
-builder asks of it, such as setting a fuse or taking a crystal. AVR and STM32 parts have one.
+builder asks of it, such as setting a fuse or taking a crystal. AVR, STM32 and
+STM8 parts have one.
 
 ## Faults
 

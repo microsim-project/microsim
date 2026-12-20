@@ -12,6 +12,8 @@ use microsim_loader::{LoadError, Segment, parse_elf};
 #[cfg(feature = "avr")]
 use crate::avr;
 use crate::registry::{self, Listing, NoSuchPart};
+#[cfg(feature = "stm8")]
+use crate::stm8;
 #[cfg(feature = "stm32")]
 use crate::stm32;
 
@@ -59,6 +61,9 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm32")]
         registry::Family::Stm32 => stm32::blueprint::blueprint(listing.chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
+        #[cfg(feature = "stm8")]
+        registry::Family::Stm8 => stm8::blueprint::blueprint(listing.chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         family => Err(not_buildable(format!("{family:?} parts cannot be built by name yet"))),
     }

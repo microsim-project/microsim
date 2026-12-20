@@ -4,14 +4,14 @@
 //! Programs start at 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::{Core, StartUp};
+use microsim_core::chip::{BuildError, Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{Segment, parse_ihex};
 
-use super::{Config, RESET_HZ, Standalone};
+use super::{Config, Mcu, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
 use crate::halt::tests::{in_chip, in_u1, named, of_u1};
@@ -1097,4 +1097,25 @@ fn a_gate_has_to_be_a_bit_of_clk_pckenr() {
         error.unwrap_err().message,
         "TIM4's gate is in CLK.CKDIVR, not CLK_PCKENR1 or CLK_PCKENR2"
     );
+}
+
+/// A pin that the wiring names is on the board's net, and the others on
+/// nets of their own. DS6120 rev 15 table 6: the STM8S103F3 has PB5 and
+/// NRST, and no PB9.
+#[test]
+fn a_chip_takes_its_pins_from_the_boards_wiring() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (led, reset) = (sim.add_net("LED"), sim.add_net("RESET"));
+    let chip = || Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
+    let id = chip().connect("PB5", led).connect("NRST", reset).build(&mut sim).unwrap();
+    let mcu = sim.get(id);
+    assert_eq!((mcu.pin("PB5"), mcu.pin("NRST")), (Ok(led), Ok(reset)));
+    assert!(mcu.pin("PB4").is_ok_and(|net| net != led && net != reset));
+
+    let Err(BuildError::NoSuchPin(error)) = chip().connect("PB9", led).build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!((&error.chip[..], &error.pin[..]), ("STM8S103F3P", "PB9"));
+    assert!(error.pins.contains(&"NRST".to_owned()) && error.pins.contains(&"PB5".to_owned()));
 }

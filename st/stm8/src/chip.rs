@@ -60,8 +60,8 @@ use std::ops::Range;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
-    StartUp, Step as CoreStep, Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
+    SharedState, StartUp, Step as CoreStep, Wiring,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
@@ -897,10 +897,10 @@ impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
 
-    /// The chip adds a net to `sim` for each pin of a port, named like
-    /// `PD5`.
+    /// The chip adds a net to `sim` for each pin that `wiring` does not
+    /// put on a net of the board, named like `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
-    fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, start_up, lsi, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;
@@ -911,7 +911,17 @@ impl Core for Processor {
         let mut map = AddressMap::new();
         let (mut itc, mut cfg, mut flash_id) = (None, None, None);
         let (mut clk, mut awu) = (None, None);
-        let mut pins = BTreeMap::new();
+        // The part's pins: its pads, and NRST.
+        let names = || device.pads.iter().map(|pad| &pad.name).chain(&device.nrst);
+        if let Some(pin) = wiring.pins.keys().find(|&pin| names().all(|name| name != pin)) {
+            let mut pins: Vec<String> = names().cloned().collect();
+            pins.sort();
+            let (chip, pin) = (device.name.clone(), pin.clone());
+            return Err(BuildError::NoSuchPin(NoSuchPin { chip, pin, pins }));
+        }
+        // The pins on the board's nets. Each of the others gets a net of
+        // its own as its port, or the reset, is built.
+        let mut pins = wiring.pins;
         // The line of each port that EXTI has an interrupt for, from the port
         // to EXTI.
         let exti = device.peripherals.iter().find(|peripheral| peripheral.kind == "exti");
@@ -1007,8 +1017,7 @@ impl Core for Processor {
         let Some(pad) = &device.nrst else {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
-        let nrst = sim.add_net(pad);
-        pins.insert(pad.clone(), nrst);
+        let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
         peripherals.push("RESET", reset::new(sim, nrst, delay));
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
