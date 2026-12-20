@@ -632,3 +632,27 @@ fn the_chip_runs_from_the_lsi() {
     let period = mcu.time_of_cycle(cycle + 32) - mcu.time_of_cycle(cycle);
     assert_eq!(period, Time::from_ms(1));
 }
+
+/// RCC_CIER, RCC_CIFR and RCC_CICR, RM0444 rev 6 sections 5.4.6 to 5.4.8.
+const RCC_CIER: u32 = 0x4002_1018;
+const RCC_CICR: u32 = 0x4002_1020;
+
+/// RCC requests its interrupt, at position 4, as the LSI becomes ready
+/// while LSIRDYIE is set, though nothing reads RCC then.
+///
+/// RM0444 rev 6 table 61 position 4, and section 5.4.7. DS12232 rev 5 table
+/// 42: tSU(LSI) is 80 µs typical.
+#[test]
+fn rcc_requests_its_interrupt_as_a_clock_becomes_ready() {
+    let mut mcu = sleeping();
+    mcu.write(RCC_CIER, Size::Word, 1).unwrap();
+    mcu.write(RCC_CSR, Size::Word, 1).unwrap();
+    let start = mcu.now();
+    let requests = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()) >> 4 & 1 != 0;
+    assert_eq!(mcu.run_to(start + Time::from_us(79)), Ok(Stop::Deadline));
+    assert!(!requests(&mcu));
+    assert_eq!(mcu.run_to(start + Time::from_us(81)), Ok(Stop::Deadline));
+    assert!(requests(&mcu));
+    mcu.write(RCC_CICR, Size::Word, 1).unwrap();
+    assert!(!requests(&mcu));
+}

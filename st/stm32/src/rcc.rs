@@ -81,19 +81,22 @@
 //! The LSI and the LSE can be the system clock too. While one is, it runs
 //! whatever else asks for it, and LSION or LSEON may not be cleared.
 //!
+//! RCC_CIER enables the clock ready interrupts: a flag in RCC_CIFR rises
+//! when its clock becomes ready while its enable is set, and RCC requests
+//! its interrupt while a flag is set. RCC_CICR clears them.
+//!
 //! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE on a
 //! board without a crystal, setting HSEON or HSION again before HSERDY or
 //! HSIRDY drops, the PLL running from HSI16 with HSION clear, PLLRCLK as the
-//! system clock with PLLREN clear, the LSI's, LSE's, HSI's and PLL's ready
-//! interrupts, the clock security system, the clock outputs MCO, MCO2 and LSCO,
-//! RTCCLK from HSE/32, the LSE on a board without a crystal, setting LSEON
-//! again before LSERDY drops, an RTC domain reset while the LSE runs or LSERDY
-//! is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain in
-//! reset, a USART1 or I2C1 kernel clock other than PCLK, an HCLK that is not a
-//! whole number of hertz (such as HSIDIV × AHB prescaler above 1024), reserved
-//! values, and every register not mentioned here, among them the peripheral
-//! reset registers. HSIKERDIV and the kernel clock selections of I2S1 and the
-//! ADC are kept, for when those have models.
+//! system clock with PLLREN clear, the clock security system, the clock outputs
+//! MCO, MCO2 and LSCO, RTCCLK from HSE/32, the LSE on a board without a
+//! crystal, setting LSEON again before LSERDY drops, an RTC domain reset while
+//! the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST
+//! holds the domain in reset, a USART1 or I2C1 kernel clock other than PCLK, an
+//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
+//! above 1024), reserved values, and every register not mentioned here, among
+//! them the peripheral reset registers. HSIKERDIV and the kernel clock
+//! selections of I2S1 and the ADC are kept, for when those have models.
 
 use std::task::Waker;
 
@@ -110,6 +113,9 @@ use microsim_core::sim::Time;
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
+const CIER: u32 = 0x18;
+const CIFR: u32 = 0x1C;
+const CICR: u32 = 0x20;
 /// The G0's, RM0444 rev 6 section 5.4.4.
 const PLLCFGR: u32 = 0x0C;
 const CCIPR: u32 = 0x54;
@@ -145,6 +151,17 @@ const SW_LSE: u32 = 0b100;
 const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
 const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE;
+
+// RCC_CIER, RCC_CIFR and RCC_CICR share their bits (RM0490 rev 6 sections
+// 6.4.5 to 6.4.7, RM0444 rev 6 sections 5.4.6 to 5.4.8).
+const LSIRDYF: u32 = 1 << 0;
+const LSERDYF: u32 = 1 << 1;
+const HSIRDYF: u32 = 1 << 3;
+const HSERDYF: u32 = 1 << 4;
+/// The G0's.
+const PLLRDYF: u32 = 1 << 5;
+/// RCC_CICR's CSSC and LSECSSC, which clear flags that the model never sets.
+const CSS_CLEARS: u32 = 0b11 << 8;
 
 // RCC_CCIPR (RM0490 rev 6 section 6.4.20, RM0444 rev 6 section 5.4.21).
 const USART1SEL: u32 = 0b11;
@@ -232,6 +249,8 @@ struct Layout {
     dbp: bool,
     /// The family has the PLL.
     pll: bool,
+    /// The clock ready interrupts, in RCC_CIER's bits.
+    ready_interrupts: u32,
 }
 
 /// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
@@ -266,6 +285,8 @@ const C0: Layout = Layout {
     lsedrv: LSEDRV,
     dbp: false,
     pll: false,
+    // HSIUSB48RDYIE is on the C071 only.
+    ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF,
 };
 
 /// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
@@ -325,6 +346,8 @@ const G0: Layout = Layout {
     lsedrv: 0b11 << 3,
     dbp: true,
     pll: true,
+    // HSI48RDYIE is on chips with the HSI48, the G0B1 and G0C1.
+    ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF,
 };
 
 impl Layout {
@@ -434,6 +457,17 @@ pub struct Rcc {
     hsi_ready_at: Option<Time>,
     /// Until when HSIRDY stays set after HSION was last cleared.
     hsi_ready_until: Time,
+    /// The interrupt line.
+    irq: u32,
+    cier: u32,
+    cifr: u32,
+    /// When each bit of RCC_CIER was last set, by bit.
+    enabled_at: [Time; 6],
+    /// The time each clock was last ready at that set its flag, by bit, so
+    /// that clearing the flag does not set it again.
+    flagged: [Option<Time>; 6],
+    /// The cycle RCC waits for to set the next flag, if it waits.
+    flag_wait: Option<u64>,
     ccipr: u32,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
@@ -457,6 +491,9 @@ pub struct Rcc {
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(C0.cr_reset) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
+    ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
+    ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
+    ModelledRegister { name: "CICR", offset: CICR, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "CSR1", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR2", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
@@ -467,6 +504,9 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(G0.cr_reset) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "PLLCFGR", offset: PLLCFGR, reset: Some(pll::RESET) },
+    ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
+    ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
+    ModelledRegister { name: "CICR", offset: CICR, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "BDCR", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
@@ -545,6 +585,7 @@ impl Rcc {
         enables: Vec<Enable>,
     ) -> Self {
         let layout = Layout::of(family);
+        let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let rcc = Rcc {
             base: description.base,
             names: Names::new(description),
@@ -560,6 +601,12 @@ impl Rcc {
             hse: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
+            irq,
+            cier: 0,
+            cifr: 0,
+            enabled_at: [Time::ZERO; 6],
+            flagged: [None; 6],
+            flag_wait: None,
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
             csr1: 0,
@@ -653,6 +700,75 @@ impl Rcc {
         }
     }
 
+    /// When the clock of RCC_CIFR's bit `bit` was last ready, while it
+    /// runs, with the LSI as in `shared`.
+    fn ready_since(&self, bit: usize, shared: &Shared) -> Option<Time> {
+        match 1 << bit {
+            LSIRDYF => shared.lsi.ready_at(),
+            LSERDYF => self.lse.as_ref()?.ready_at(),
+            HSIRDYF => self.hsi_ready_at,
+            HSERDYF => self.hse.as_ref()?.ready_at(),
+            PLLRDYF => self.pll_ready_at(),
+            _ => None,
+        }
+    }
+
+    /// When the clock of `bit` is, or was, ready in a way that sets its flag:
+    /// since its enable was last set, and not at a time that set it before.
+    fn flag_time(&self, bit: usize, shared: &Shared) -> Option<Time> {
+        let at = self.ready_since(bit, shared)?;
+        (self.cier >> bit & 1 != 0 && at >= self.enabled_at[bit] && self.flagged[bit] != Some(at))
+            .then_some(at)
+    }
+
+    /// Set the flags of the clocks that have become ready, and have the chip
+    /// poll RCC when the next will.
+    ///
+    /// RM0444 rev 6 section 5.4.7: each flag is "Set by hardware when" its
+    /// clock "becomes stable and" its enable "is set". HSIRDYF is set only
+    /// "in a response to setting the HSION", which HSI16's ready time after
+    /// reset, before any enable can be set, satisfies.
+    fn update_flags(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let mut next: Option<Time> = None;
+        for bit in 0..6 {
+            match self.flag_time(bit, cx.shared::<Shared>()) {
+                Some(at) if at <= now => {
+                    self.cifr |= 1 << bit;
+                    self.flagged[bit] = Some(at);
+                }
+                Some(at) => next = Some(next.map_or(at, |next| next.min(at))),
+                None => {}
+            }
+        }
+        let cycle = next.map(|at| cx.clock.edge_at_or_after(at));
+        if cycle != self.flag_wait {
+            if let Some(old) = self.flag_wait {
+                cx.wait(WaitRequest::Cancel(1, WaitFor::Cycle(old)));
+            }
+            if let (Some(cycle), Some(waker)) = (cycle, &self.waker) {
+                cx.wait(WaitRequest::Wait(1, WaitFor::Cycle(cycle), waker.clone()));
+            }
+            self.flag_wait = cycle;
+        }
+    }
+
+    /// Take a new RCC_CIER. RM0444 rev 6 section 5.4.6.
+    fn write_cier(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !self.layout.ready_interrupts != 0 {
+            return Err(RESERVED);
+        }
+        self.update_flags(cx);
+        let now = cx.clock.time_of_edge(cx.cycle);
+        for bit in 0..6 {
+            if value & !self.cier >> bit & 1 != 0 {
+                self.enabled_at[bit] = now;
+            }
+        }
+        self.cier = value;
+        Ok(())
+    }
+
     /// HSIRDY at `now`.
     fn hsi_ready(&self, now: Time) -> bool {
         match self.hsi_ready_at {
@@ -689,6 +805,10 @@ impl Rcc {
         match offset {
             CR => Ok(self.cr),
             CFGR => Ok(self.cfgr | self.sw | self.sws << 3),
+            CIER => Ok(self.cier),
+            CIFR => Ok(self.cifr),
+            // Write-only.
+            CICR => Ok(0),
             PLLCFGR if self.layout.pll => Ok(self.pllcfgr),
             CCIPR => Ok(self.ccipr),
             CSR1 => Ok(self.csr1),
@@ -1212,7 +1332,19 @@ impl Rcc {
         }
         let (mask, shift) = lanes(offset, size);
         let value = value << shift & mask;
-        match register {
+        let result = match register {
+            CIER => {
+                let new = (self.cier & !mask) | value;
+                self.write_cier(new, cx)
+            }
+            CICR => {
+                if value & !(self.layout.ready_interrupts | CSS_CLEARS) != 0 {
+                    return Err(RESERVED);
+                }
+                self.update_flags(cx);
+                self.cifr &= !value;
+                Ok(())
+            }
             CR | CFGR | CCIPR | CSR1 | PLLCFGR => {
                 // A narrow write keeps the other bytes as they read.
                 let new = (self.register(register)? & !mask) | value;
@@ -1226,7 +1358,12 @@ impl Rcc {
             }
             CSR2 => self.write_csr2(mask, value, cx),
             _ => self.write_enable(register, mask, value, cx),
+        };
+        // The write may have started a clock whose flag RCC waits for.
+        if result.is_ok() {
+            self.update_flags(cx);
         }
+        result
     }
 }
 
@@ -1243,6 +1380,9 @@ impl MemoryMapped for Rcc {
             let (mask, shift) = lanes(offset, size);
             let cr = self.register(CR)? | pllrdy | hserdy;
             return Ok((cr & mask) >> shift);
+        }
+        if offset & !3 == CIFR {
+            self.update_flags(cx);
         }
         if offset & !3 == CSR1 {
             let ready = self.lse_ready(cx.clock.time_of_edge(cx.cycle));
@@ -1277,6 +1417,16 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.follow_sw(cx) {
             cx.fault(fault);
         }
+        self.update_flags(cx);
+    }
+
+    /// The clock ready interrupt, while a flag is set.
+    // TODO: measure on hardware whether clearing a bit of RCC_CIER withdraws
+    // the request of a flag that is set. The manuals set a flag only while
+    // its enable is set, and the model requests the interrupt while any
+    // flag is set.
+    fn interrupts(&self, _cycle: u64) -> u64 {
+        if self.cifr != 0 { 1 << self.irq } else { 0 }
     }
 
     fn set_waker(&mut self, waker: Waker) {
@@ -1317,6 +1467,10 @@ impl Peripheral for Rcc {
             (SW_HSISYS, SW_HSISYS, pll::RESET, None);
         // The reset waits for HSI, which it switches on.
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
+        (self.cier, self.cifr, self.flagged) = (0, 0, [None; 6]);
+        if let Some(cycle) = self.flag_wait.take() {
+            cx.wait(WaitRequest::Cancel(1, WaitFor::Cycle(cycle)));
+        }
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
@@ -1347,6 +1501,7 @@ mod tests {
     mod g0;
     mod hse;
     mod hsi;
+    mod interrupts;
     mod low_speed;
 
     /// RCC refusing something it does not model.
