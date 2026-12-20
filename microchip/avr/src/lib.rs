@@ -2,13 +2,13 @@
 //! from their descriptions. The ATmega328P and the ATmega168P come with the
 //! crate, described in `chips/atmega48` from their datasheets, the
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
-//! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`. The
-//! ATmega32U4 has its ports, external interrupts, EEPROM, Timer/Counter0, 1
-//! and 3, USART and JTAG pins modelled, the ATmega2560 its ports, external
-//! interrupts, EEPROM, Timer/Counter0, 1, 3, 4 and 5, USARTs and JTAG pins,
-//! and the ATmega16U2 its ports, external interrupts, EEPROM, Timer/Counter0
-//! and 1, USART, PLL and USB controller. Their other peripherals fault when
-//! the firmware touches them.
+//! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
+//! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
+//! USARTs and SPI modelled. The ATmega32U4 has Timer/Counter3 and 4, its PLL,
+//! USB controller and JTAG pins too, the ATmega2560 Timer/Counter3, 4 and 5,
+//! its external memory interface and JTAG pins, and the ATmega16U2 its PLL
+//! and USB controller. Their other peripherals fault when the firmware
+//! touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
