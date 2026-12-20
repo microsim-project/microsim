@@ -665,6 +665,13 @@ mod tests {
         net
     }
 
+    /// A driver of `net` on `rails` that drives `drive`.
+    fn driven_through(nets: &mut Nets, net: NetId, rails: Rails, drive: Drive) -> DriverId {
+        let driver = nets.add_driver_on(net, BENCH, rails, Electrical::PLACEHOLDER);
+        nets.drive(driver, drive, Time::ZERO);
+        driver
+    }
+
     /// TTL thresholds, in volts.
     const TTL: [(f64, Thresholds); 1] =
         Thresholds { low: Threshold::volts(0.8), high: Threshold::volts(2.0) }.always();
@@ -995,6 +1002,33 @@ mod tests {
         assert_eq!(nets.voltage(middle, top), Some(-1.5));
     }
 
+    /// Sources in a row add up however their nets were added and in
+    /// whichever order the sources were.
+    #[test]
+    fn sources_in_a_row_add_up_whatever_the_order_of_their_nets() {
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for order in orders {
+            for top_first in [false, true] {
+                let mut nets = Nets::new();
+                let mut ids = [NetId(0); 3];
+                for index in order {
+                    ids[index] = nets.add(["GND", "MIDDLE", "TOP"][index]);
+                }
+                let [gnd, middle, top] = ids;
+                if top_first {
+                    nets.add_source(top, middle, 1.5);
+                    nets.add_source(middle, gnd, 3.0);
+                } else {
+                    nets.add_source(middle, gnd, 3.0);
+                    nets.add_source(top, middle, 1.5);
+                }
+                let context = format!("nets added {order:?}, top source first: {top_first}");
+                assert_eq!(nets.voltage(top, gnd), Some(4.5), "{context}");
+                assert_eq!(nets.voltage(middle, top), Some(-1.5), "{context}");
+            }
+        }
+    }
+
     #[test]
     fn a_net_driven_high_is_at_its_drivers_vcc_rail_and_one_driven_low_at_its_gnd_rail() {
         let mut nets = Nets::new();
@@ -1111,6 +1145,57 @@ mod tests {
         nets.drive(driver, Drive::Low, Time::ZERO);
         assert_eq!(nets.voltage(battery.gnd, mains.gnd), Some(5.0));
         assert_eq!(nets.voltage(battery.vcc, mains.gnd), Some(8.0));
+    }
+
+    /// A net that is a driver's GND rail is not a leaf, though no source
+    /// holds it: an output that switches a part's GND puts it at its own
+    /// GND, and the part's low output with it. The part's net is added
+    /// first, so that it is placed before the rail.
+    #[test]
+    fn an_output_low_is_at_a_gnd_rail_that_another_output_drives_low() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let pin = nets.add("PIN");
+        let switched = Rails { vcc: board.vcc, gnd: nets.add("SWITCHED GND") };
+        driven_through(&mut nets, pin, switched, Drive::Low);
+        driven_through(&mut nets, switched.gnd, board, Drive::Low);
+        assert_eq!(nets.voltage(pin, board.gnd), Some(0.0));
+    }
+
+    /// A change of a driver of a net that is a rail reads every input
+    /// again, not only those on that net: an output that lets go of a
+    /// part's GND leaves the part's low output with no voltage against the
+    /// board.
+    #[test]
+    fn inputs_read_again_when_a_driver_of_a_rail_changes() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let pin = nets.add("PIN");
+        let switched = Rails { vcc: board.vcc, gnd: nets.add("SWITCHED GND") };
+        driven_through(&mut nets, pin, switched, Drive::Low);
+        let switch = driven_through(&mut nets, switched.gnd, board, Drive::Low);
+        let input = nets.add_input(pin, board, CMOS.to_vec(), Time::ZERO);
+        assert_eq!(nets.reading(input), Level::Low);
+        nets.drive(switch, Drive::HighZ, Time::from_ns(10));
+        assert_eq!(nets.reading(input), Level::Floating);
+    }
+
+    /// A net that is a rail and that only pulls drive is at the voltage of
+    /// the net they pull it to, if they all pull it to one, and has none
+    /// against the others if they do not.
+    #[test]
+    fn a_rail_that_only_pulls_drive_is_at_the_net_they_all_pull_it_to() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let part = Rails { vcc: nets.add("PART VCC"), gnd: board.gnd };
+        let pin = driven(&mut nets, part, Drive::High);
+        drive_through(&mut nets, part.vcc, board, ohms(10_000.0), Drive::PullUp);
+        assert_eq!(nets.voltage(pin, board.gnd), Some(5.0));
+        drive_through(&mut nets, part.vcc, board, ohms(10_000.0), Drive::PullDown);
+        assert_eq!(nets.voltage(pin, board.gnd), None);
     }
 
     /// A driver of `net` on `rails` with `electrical`, driving `drive`.
@@ -1249,6 +1334,39 @@ mod tests {
         assert_eq!(electrical.resistance(Drive::Unknown), None);
     }
 
+    /// Drivers alike, on the same rails with the same resistances, that
+    /// force a net and let go of it one by one force it until the last
+    /// lets go.
+    #[test]
+    fn drivers_alike_that_let_go_one_by_one_force_their_net_until_the_last_does() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullDown);
+        let first = drive_through(&mut nets, net, board, ohms(25.0), Drive::High);
+        let second = drive_through(&mut nets, net, board, ohms(25.0), Drive::High);
+        nets.drive(first, Drive::HighZ, Time::from_ns(10));
+        assert!(near(nets.voltage(net, board.gnd), 5.0 * 10_000.0 / 10_025.0));
+        nets.drive(second, Drive::HighZ, Time::from_ns(20));
+        assert_eq!(nets.voltage(net, board.gnd), Some(0.0));
+    }
+
+    /// Each of several pulls to one rail counts in the divider by its own
+    /// resistance: a 10 kΩ pull-up against pull-downs of 10 kΩ and 20 kΩ
+    /// leaves 2 V of 5 V.
+    #[test]
+    fn several_pulls_to_one_rail_each_count_in_the_divider() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullUp);
+        drive_through(&mut nets, net, board, ohms(10_000.0), Drive::PullDown);
+        drive_through(&mut nets, net, board, ohms(20_000.0), Drive::PullDown);
+        assert!(near(nets.voltage(net, board.gnd), 2.0));
+    }
+
     /// Without a source between a chip's rails nothing says how much a
     /// pull loads an output, and a low output with a pull-up is at its GND.
     #[test]
@@ -1364,6 +1482,16 @@ mod tests {
         assert_eq!(nets.crossing(unknown, board.gnd, 1.0), Level::Unknown);
     }
 
+    #[test]
+    fn a_comparator_among_sources_that_disagree_reads_unknown() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.add_source(board.vcc, board.gnd, 3.3);
+        let net = driven(&mut nets, board, Drive::High);
+        assert_eq!(nets.crossing(net, board.gnd, 1.0), Level::Unknown);
+    }
+
     /// A supply that sags below a comparator's voltage crosses it, as a
     /// brown-out detector sees.
     #[test]
@@ -1403,6 +1531,32 @@ mod tests {
         nets.drive(low, Drive::HighZ, Time::from_ns(10));
         assert_eq!(nets.reading(crossing), Level::Low, "2.5 V below 5 V");
         assert_eq!(nets.changes(net), changes + 1);
+    }
+
+    /// Batches at one instant leave a comparator one reading, the last, but
+    /// each batch that changes the reading counts as a change of its net,
+    /// as one that changes a net's level does: see [`Nets::changes`]. The
+    /// net stays at 2.5 V, and an output moves what it is compared against.
+    #[test]
+    fn a_comparator_keeps_the_last_reading_of_an_instant_and_counts_each_change() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let reference = nets.add("REFERENCE");
+        let output = nets.add_driver_on(reference, BENCH, board, Electrical::PLACEHOLDER);
+        let crossing = nets.add_crossing(net, reference, 0.0, Time::ZERO);
+        let changes = nets.changes(net);
+
+        let at = Time::from_ns(10);
+        nets.drive(output, Drive::High, at);
+        nets.drive(output, Drive::Low, at);
+        assert_eq!(nets.readings(crossing), [(Time::ZERO, Level::Floating), (at, Level::High)]);
+        assert_eq!(nets.changes(net), changes + 2);
+
+        nets.drive(output, Drive::High, Time::from_ns(20));
+        nets.drive(output, Drive::Low, Time::from_ns(20));
+        let readings = [(Time::ZERO, Level::Floating), (at, Level::High)];
+        assert_eq!(nets.readings(crossing), readings, "back where it was");
+        assert_eq!(nets.changes(net), changes + 4);
     }
 
     #[test]
@@ -1486,6 +1640,23 @@ mod tests {
         assert!(overcurrent_of(nets.take_overcurrent(), net, Time::from_ns(30), 0.040));
     }
 
+    /// An overcurrent that ends at an instant when a source changes too,
+    /// so that every net's currents are worked out again, ends, and is
+    /// reported again when it starts again.
+    #[test]
+    fn an_overcurrent_that_ends_as_a_source_changes_is_reported_again() {
+        let (mut nets, _, net, load, supply) = loaded_output(0.025);
+        nets.settle();
+        assert!(nets.take_overcurrent().is_some());
+        nets.drive(load, Drive::HighZ, Time::from_ns(20));
+        nets.set_source(supply, 5.0, Time::from_ns(20));
+        nets.settle();
+        assert_eq!(nets.take_overcurrent(), None);
+        nets.drive(load, Drive::PullDown, Time::from_ns(30));
+        nets.settle();
+        assert!(overcurrent_of(nets.take_overcurrent(), net, Time::from_ns(30), 0.040));
+    }
+
     /// A supply that rises raises the current, though no driver changed:
     /// at 3 V, the output carries 24 mA into the load, and at 5 V 40 mA.
     #[test]
@@ -1524,6 +1695,25 @@ mod tests {
             found.iter().all(|found| found.is_some_and(|found| (found.amps - 0.1).abs() < 1e-12))
         );
         assert_eq!(found.map(|found| found.unwrap().by), ["Y", "a driver"]);
+    }
+
+    /// A driver that carries exactly its maximum current is not reported,
+    /// though another on its net is: 5 V across two outputs of 25 Ω is
+    /// 100 mA.
+    #[test]
+    fn a_driver_that_carries_exactly_its_maximum_current_is_not_reported() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        let high = drive_through(&mut nets, net, board, rated(25.0, 0.1), Drive::High);
+        drive_through(&mut nets, net, board, rated(25.0, 0.025), Drive::Low);
+        nets.push_pull(high, "Y");
+        nets.drive(high, Drive::HighZ, Time::from_ns(5));
+        nets.drive(high, Drive::High, Time::from_ns(10));
+        nets.settle();
+        assert_eq!(nets.take_overcurrent().map(|found| found.by), Some("a driver"));
+        assert_eq!(nets.take_overcurrent(), None);
     }
 
     /// The drivers of a net that is a rail connect it as if through no

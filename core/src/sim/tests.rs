@@ -178,6 +178,21 @@ fn a_task_waits_for_a_net_to_cross_a_voltage() {
     assert_eq!(sim.nets().history(net)[1], (Time::from_us(10), Level::Low));
 }
 
+/// A source changed during a run holds its new voltage from then on, and
+/// a comparator reads it from then.
+#[test]
+fn a_source_changed_during_a_run_holds_its_new_voltage_from_then_on() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let supply = sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let crossing = sim.add_crossing(rails.vcc, rails.gnd, 4.3);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    sim.set_source(supply, 4.0);
+    assert_eq!(sim.voltage(rails.vcc, rails.gnd), Some(4.0));
+    let readings = [(Time::ZERO, Level::High), (Time::from_us(10), Level::Low)];
+    assert_eq!(sim.nets().readings(crossing), readings);
+}
+
 /// A task reads a net with thresholds against the rails of its own
 /// component, and one whose component has none cannot tell low from high.
 #[test]
