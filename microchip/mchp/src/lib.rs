@@ -1,12 +1,13 @@
-//! Microchip's simulator core for the ATmega168P, as a reference to compare
-//! Microsim against.
+//! Microchip's simulator cores for the ATmega168P and the ATmega2560, as
+//! references to compare Microsim against.
 //!
-//! The core is `libatmega168p.so` from Microchip's ATmega_DFP pack, in the
-//! `resources` submodule. It is a Verilator model, compiled from
-//! Microchip's hardware description of the chip, with a debugger's
-//! interface around it. It ships without a header. What this crate calls
-//! was worked out from the library's exported symbols and its machine code,
-//! and checked by running programs on it.
+//! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
+//! ATmega_DFP pack, in the `resources` submodule. The second models the
+//! ATmega1280, 2560 and 2561, by the name it is given. Each is a Verilator
+//! model, compiled from Microchip's hardware description of the chip, with a
+//! debugger's interface around it. They ship without a header. What this
+//! crate calls was worked out from the 168P's library's exported symbols and
+//! its machine code, and checked by running programs on it.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -30,18 +31,62 @@ unsafe extern "C" {
 
 const RTLD_NOW: c_int = 2;
 
-/// The core, from this crate's directory.
-const CORE: &str = "../../resources/microchip/ATmega_DFP/simulator/linux64/libatmega168p.so";
+/// Where the pack keeps the cores, from this crate's directory.
+const DIR: &str = "../../resources/microchip/ATmega_DFP/simulator/linux64";
 
-/// A `Model_verilator*`, the object the core's C++ methods take as their
-/// first argument.
+/// A core of the pack.
+struct Core {
+    /// The library, in [`DIR`].
+    library: &'static str,
+    /// The devices it models.
+    devices: &'static [&'static str],
+    /// The mangled names of its model's methods: reset, step, getPC,
+    /// getCycleCounter, peekMemoryByte and pokeMemoryByte.
+    methods: [&'static str; 6],
+}
+
+/// The cores. The ATmega168P's is a Verilator model and the ATmega2560's a
+/// Carbon model, with the same methods on classes of their own.
+///
+/// The Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
+/// it. As shipped, its RPATH names a directory on Microchip's build machine.
+/// The copy in `resources` has it patched to `$ORIGIN`.
+const CORES: [Core; 2] = [
+    Core {
+        library: "libatmega168p.so",
+        devices: &["ATmega168P"],
+        methods: [
+            "_ZN15Model_verilator5resetE9ResetType",
+            "_ZN15Model_verilator4stepEm",
+            "_ZN15Model_verilator5getPCEv",
+            "_ZN15Model_verilator15getCycleCounterEv",
+            "_ZN15Model_verilator14peekMemoryByteEj7Segment",
+            "_ZN15Model_verilator14pokeMemoryByteEjj7Segment",
+        ],
+    },
+    Core {
+        library: "libatmega256.so",
+        devices: &["ATmega2560"],
+        methods: [
+            "_ZN12Model_carbon5resetE9ResetType",
+            "_ZN12Model_carbon4stepEm",
+            "_ZN12Model_carbon5getPCEv",
+            "_ZN12Model_carbon15getCycleCounterEv",
+            "_ZN12Model_carbon14peekMemoryByteEj7Segment",
+            "_ZN12Model_carbon14pokeMemoryByteEjj7Segment",
+        ],
+    },
+];
+
+/// A `Model_verilator*` or `Model_carbon*`, the object the core's C++
+/// methods take as their first argument.
 type This = *mut c_void;
 
 /// The core's functions. The C++ methods are called by their mangled
 /// names, which is how a C++ compiler calls them on this platform.
 struct Functions {
     /// `model_ctor(device, error)`: a model, or null with `error` filled
-    /// in.
+    /// in. The Carbon core takes the device alone, and ignores `error`.
     ctor: unsafe extern "C" fn(*const c_char, *mut u8) -> This,
     dtor: unsafe extern "C" fn(This),
     reset: unsafe extern "C" fn(This, c_int) -> c_int,
@@ -60,7 +105,8 @@ pub enum Error {
     Load { path: PathBuf, why: String },
     /// The library lacks a function this crate calls.
     Missing(&'static str),
-    /// The core would not make a model of the device.
+    /// No core models the device, or the core would not make a model of
+    /// it.
     Device(String),
 }
 
@@ -80,14 +126,20 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Load the core once. It stays loaded until the process ends.
-fn functions() -> Result<&'static Functions, Error> {
-    static FUNCTIONS: OnceLock<Result<Functions, Error>> = OnceLock::new();
-    FUNCTIONS.get_or_init(load).as_ref().map_err(Clone::clone)
+/// Load the core that models `device` once. It stays loaded until the
+/// process ends.
+fn functions(device: &str) -> Result<&'static Functions, Error> {
+    static LOADED: [OnceLock<Result<Functions, Error>>; CORES.len()] =
+        [const { OnceLock::new() }; CORES.len()];
+    let Some(index) = CORES.iter().position(|core| core.devices.contains(&device)) else {
+        return Err(Error::Device(device.to_owned()));
+    };
+    LOADED[index].get_or_init(|| load(&CORES[index])).as_ref().map_err(Clone::clone)
 }
 
-fn load() -> Result<Functions, Error> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORE);
+/// Load the library `name` from [`DIR`].
+fn open(name: &str) -> Result<*mut c_void, Error> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR).join(name);
     let c_path = CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL in the path");
     // SAFETY: dlopen takes a NUL-terminated path. Loading runs the
     // library's initialisers, which set up its C++ runtime state.
@@ -97,6 +149,11 @@ fn load() -> Result<Functions, Error> {
         let why = unsafe { CStr::from_ptr(dlerror()) }.to_string_lossy().into_owned();
         return Err(Error::Load { path, why });
     }
+    Ok(handle)
+}
+
+fn load(core: &Core) -> Result<Functions, Error> {
+    let handle = open(core.library)?;
     let symbol = |name: &'static str| {
         let c_name = CString::new(name).expect("no NUL in a symbol");
         // SAFETY: handle is a loaded library and c_name is NUL-terminated.
@@ -121,12 +178,12 @@ fn load() -> Result<Functions, Error> {
         Ok(Functions {
             ctor: function(symbol("model_ctor")?),
             dtor: function(symbol("model_dtor")?),
-            reset: function(symbol("_ZN15Model_verilator5resetE9ResetType")?),
-            step: function(symbol("_ZN15Model_verilator4stepEm")?),
-            pc: function(symbol("_ZN15Model_verilator5getPCEv")?),
-            cycles: function(symbol("_ZN15Model_verilator15getCycleCounterEv")?),
-            peek: function(symbol("_ZN15Model_verilator14peekMemoryByteEj7Segment")?),
-            poke: function(symbol("_ZN15Model_verilator14pokeMemoryByteEjj7Segment")?),
+            reset: function(symbol(core.methods[0])?),
+            step: function(symbol(core.methods[1])?),
+            pc: function(symbol(core.methods[2])?),
+            cycles: function(symbol(core.methods[3])?),
+            peek: function(symbol(core.methods[4])?),
+            poke: function(symbol(core.methods[5])?),
         })
     }
 }
@@ -143,9 +200,9 @@ pub enum Space {
 
 /// One model of the chip.
 ///
-/// The core keeps state in globals as well as in the model (Verilator's
-/// scopes), so only one model exists at a time: making a second one waits
-/// until the first is dropped.
+/// A core keeps state in globals as well as in the model (Verilator's
+/// scopes), so only one model exists at a time, of either core: making a
+/// second one waits until the first is dropped.
 pub struct Model {
     this: This,
     functions: &'static Functions,
@@ -158,10 +215,15 @@ impl Model {
         Model::new("ATmega168P")
     }
 
-    /// A model of one of the devices the core covers.
+    /// A model of an ATmega2560, held in reset until [`Model::reset`].
+    pub fn atmega2560() -> Result<Model, Error> {
+        Model::new("ATmega2560")
+    }
+
+    /// A model of one of the devices the cores cover.
     pub fn new(device: &str) -> Result<Model, Error> {
         static ONLY_ONE: Mutex<()> = Mutex::new(());
-        let functions = functions()?;
+        let functions = functions(device)?;
         // A test that panics while it holds a model leaves nothing broken
         // behind: the model is dropped with it.
         let only_one = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);

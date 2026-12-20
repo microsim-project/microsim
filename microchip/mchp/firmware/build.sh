@@ -15,3 +15,8 @@ avr-gcc -mmcu=atmega168p -nostartfiles -nostdlib -DSCRATCH=0x0400 -o instr.elf "
 avr-gcc -mmcu=atmega168p -nostartfiles -nostdlib -o timer.elf timer.S
 avr-gcc -mmcu=atmega168p -nostartfiles -nostdlib -o exint.elf exint.S
 avr-gcc -mmcu=atmega168p -nostartfiles -nostdlib -o eeprom.elf eeprom.S
+
+# The ATmega2560's three-byte return addresses, EICALL, EIJMP and ELPM.
+avr-gcc -mmcu=atmega2560 -nostartfiles -nostdlib \
+    -Wl,--section-start=.far=0x30000 -Wl,--section-start=.table=0xFFFC \
+    -o far.elf "$avr/far.S"

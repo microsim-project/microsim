@@ -95,3 +95,22 @@ fn models_take_turns() {
     drop(first);
     handle.join().unwrap().unwrap();
 }
+
+/// The ATmega2560's core: its SRAM ends at 0x21FF, where SP starts, and a
+/// call pushes three bytes.
+#[test]
+fn the_atmega2560s_core_runs_with_a_three_byte_return_address() {
+    let mut model = Model::atmega2560().unwrap();
+    // rcall .+0; rjmp .
+    let bytes: Vec<u8> = [0xD000u16, 0xCFFF].iter().flat_map(|word| word.to_le_bytes()).collect();
+    model.load_flash(0, &bytes);
+    model.reset();
+    assert_eq!((model.pc(), model.sp()), (0, 0x21FF));
+    model.step();
+    assert_eq!((model.pc(), model.sp()), (1, 0x21FC));
+}
+
+#[test]
+fn a_device_no_core_models_is_refused() {
+    assert_eq!(Model::new("ATmega328P").err(), Some(Error::Device("ATmega328P".into())));
+}
