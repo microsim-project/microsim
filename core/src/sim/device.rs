@@ -2,6 +2,7 @@
 //! running on a timeline of its own.
 
 use std::any::Any;
+use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
@@ -13,21 +14,43 @@ use super::{ComponentFault, ComponentId, EventId, Finding, Time, Woken};
 pub struct DeviceId(pub(super) u32);
 
 /// A typed reference to a device in the simulation.
-pub struct Id<T> {
+///
+/// The type may be a trait object: an `Id<dyn Cpu>` refers to a CPU of any
+/// type. [`Sim::cpu`](super::Sim::cpu) hands one back.
+pub struct Id<T: ?Sized> {
     pub(super) device: DeviceId,
     pub(super) marker: PhantomData<fn() -> T>,
 }
 
-impl<T> Clone for Id<T> {
+impl<T: ?Sized> Clone for Id<T> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T> Copy for Id<T> {}
+impl<T: ?Sized> Copy for Id<T> {}
 
-impl<T> Id<T> {
+impl<T: ?Sized> fmt::Debug for Id<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_tuple("Id").field(&self.device).finish()
+    }
+}
+
+impl<T: ?Sized> PartialEq for Id<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.device == other.device
+    }
+}
+impl<T: ?Sized> Eq for Id<T> {}
+
+impl<T: ?Sized> Id<T> {
     pub fn device(self) -> DeviceId {
         self.device
+    }
+}
+
+impl<T: Cpu> From<Id<T>> for Id<dyn Cpu> {
+    fn from(id: Id<T>) -> Self {
+        Id { device: id.device, marker: PhantomData }
     }
 }
 
@@ -123,6 +146,9 @@ pub trait Device: Any + Send {
 pub trait Cpu: Device {
     /// Where it is on the timeline.
     fn local_time(&self) -> Time;
+
+    /// The cycles of its clock since power-on.
+    fn cycles(&self) -> u64;
 
     /// Execute one step: an instruction or an interrupt entry.
     fn step(&mut self) -> Result<Activity, ComponentFault>;

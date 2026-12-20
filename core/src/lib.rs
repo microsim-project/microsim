@@ -28,6 +28,9 @@
 //! acts is built in one, through a [`Builder`](sim::Builder), so that faults
 //! and findings name it.
 //!
+//! A [`Part`] is the outside view of what was placed, the same for every
+//! kind: its component, its name, and the nets of its pins.
+//!
 //! ## Tasks and devices
 //!
 //! A task is behaviour written as `async` code, such as a part or a test's
@@ -69,9 +72,11 @@
 pub mod chip;
 pub mod fault;
 pub mod finding;
+pub mod part;
 pub mod peripheral;
 pub mod sim;
 pub mod vcd;
 
 pub use fault::{ComponentFault, Fault, PeripheralFault};
 pub use finding::{Component, ComponentId, Finding, FindingKind};
+pub use part::Part;

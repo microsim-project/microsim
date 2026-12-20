@@ -8,6 +8,7 @@ use microsim_loader::{LoadError, Segment};
 use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
+use crate::part::Part;
 use crate::peripheral::Reset;
 use crate::sim::net::{NetId, Rails};
 use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
@@ -81,6 +82,16 @@ impl<C: Core> MachineBuilder<C> {
         let id = b.add_cpu(machine);
         sim.set_value(component, name);
         Ok(id)
+    }
+
+    /// Build the chip and add it to `sim`, as [`MachineBuilder::build`]
+    /// does, and return it as a [`Part`], whatever its core.
+    pub fn build_part(self, sim: &mut Sim) -> Result<Part, BuildError> {
+        let id = self.build(sim)?;
+        let machine = sim.get(id);
+        let pins = machine.pins.clone();
+        let part = Part::new(sim.component_of(id.device()), machine.name(), pins, Some(id.into()));
+        Ok(part)
     }
 }
 
@@ -323,6 +334,10 @@ impl<C: Core> Device for Machine<C> {
 impl<C: Core> Cpu for Machine<C> {
     fn local_time(&self) -> Time {
         self.chip.clock.time_of_edge(self.cycles())
+    }
+
+    fn cycles(&self) -> u64 {
+        Machine::cycles(self)
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {

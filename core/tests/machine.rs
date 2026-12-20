@@ -308,6 +308,33 @@ fn a_chip_tells_its_name_and_its_pins() {
     assert_eq!(chip.pin("PB9").expect_err("the chip has no PB9").pins, ["PB0", "PB1"]);
 }
 
+/// A chip built as a part tells what the machine does, whatever its core:
+/// its component, its name, its pins, and through its CPU how far it has
+/// run.
+#[test]
+fn a_chip_built_as_a_part_tells_its_component_name_pins_and_cycles() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let pb0 = sim.add_net("PB0");
+    let mut config = config(&[Op::Run(3)], &[], None);
+    config.pins = BTreeMap::from([("PB0".into(), pb0)]);
+    let part = Machine::<Toy>::builder("U1", config)
+        .rails(rails)
+        .build_part(&mut sim)
+        .expect("the chip builds");
+    let component = sim.component(part.component());
+    assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("toy")));
+    assert_eq!(part.name(), "toy");
+    assert_eq!(part.pins().collect::<Vec<_>>(), [("PB0", pb0)]);
+    assert_eq!(part.pin("PB0"), Ok(pb0));
+    assert_eq!(part.pin("PB9").expect_err("the part has no PB9").pins, ["PB0"]);
+
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    let cpu = sim.cpu(part.cpu().expect("a chip runs code"));
+    assert_eq!(cpu.cycles(), 3);
+    assert_eq!(cpu.local_time(), Time::from_us(3));
+}
+
 /// A pin that the builder connects is on the board's net once the chip is
 /// built. The toy core takes its pins from its config, and leaves the
 /// wiring out: a core that does so must not have a connection go missing

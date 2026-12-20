@@ -851,6 +851,11 @@ impl Cpu for Sleeper {
         self.time
     }
 
+    fn cycles(&self) -> u64 {
+        // An instruction takes 1 µs, a cycle of a 1 MHz clock.
+        self.time.as_ps() / Time::from_us(1).as_ps()
+    }
+
     fn step(&mut self) -> Result<Activity, ComponentFault> {
         self.execute(self.time)
     }
@@ -935,6 +940,11 @@ impl Cpu for Ticker {
         self.time
     }
 
+    fn cycles(&self) -> u64 {
+        // An instruction takes 1 µs, a cycle of a 1 MHz clock.
+        self.time.as_ps() / Time::from_us(1).as_ps()
+    }
+
     fn step(&mut self) -> Result<Activity, ComponentFault> {
         unreachable!("the tests only run a ticker")
     }
@@ -973,6 +983,29 @@ fn a_task_ends_the_run_before_a_cpu_runs_on() {
     assert_eq!(sim.now(), Time::from_us(3));
 }
 
+/// A CPU can be had whatever its type, through an `Id<dyn Cpu>`.
+#[test]
+fn a_cpu_can_be_had_whatever_its_type() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let id = sim.build(bench).add_cpu(Ticker { time: Time::ZERO, log: Log::default() });
+    assert_eq!(sim.run_until(Time::from_us(4)), Ok(Stop::Deadline));
+
+    let cpu = sim.cpu(id.into());
+    assert_eq!((cpu.local_time(), cpu.cycles()), (Time::from_us(4), 4));
+}
+
+/// A device that was not added as a CPU does not run as one, so it cannot
+/// be had as one, even if its type is a CPU.
+#[test]
+#[should_panic(expected = "device was added as a CPU")]
+fn a_device_not_added_as_a_cpu_cannot_be_had_as_one() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let id = sim.build(bench).add(Ticker { time: Time::ZERO, log: Log::default() });
+    sim.cpu(id.into());
+}
+
 /// A CPU each of whose instructions reaches outside it, at the given
 /// times. It logs the level of `IN` that each access sees.
 struct Accessor {
@@ -990,6 +1023,10 @@ impl Device for Accessor {
 impl Cpu for Accessor {
     fn local_time(&self) -> Time {
         self.time
+    }
+
+    fn cycles(&self) -> u64 {
+        unreachable!("the tests do not count an accessor's cycles")
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {

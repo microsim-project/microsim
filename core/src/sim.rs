@@ -527,6 +527,21 @@ impl Sim {
         device.downcast_mut().expect("device has the type of its id")
     }
 
+    /// A CPU, whatever its type.
+    ///
+    /// # Panics
+    ///
+    /// If the device was not added with [`Builder::add_cpu`], and so does
+    /// not run as a CPU.
+    pub fn cpu(&self, id: Id<dyn Cpu>) -> &dyn Cpu {
+        self.devices[id.device.0 as usize]
+            .device
+            .as_ref()
+            .expect("device is built")
+            .cpu()
+            .expect("device was added as a CPU")
+    }
+
     /// Change a driver now.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.nets.drive(driver, drive, self.now);
