@@ -3,7 +3,7 @@
 use super::*;
 use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
-use crate::fuses::Board;
+use crate::fuses::{Board, RC_HZ};
 use crate::mega::{Config, Standalone, StartUp, Stop};
 use crate::testing::{build_for, in_peripheral, in_u1};
 use microsim_core::peripheral::{Reset, Size};
@@ -27,7 +27,7 @@ fn on_a_crystal(hz: u64) -> ClockSwitch {
 
 /// A PLL after a reset, and a clock switch on a 16 MHz crystal.
 fn pll() -> (Pll, ClockSwitch) {
-    (Pll::new(), on_a_crystal(16_000_000))
+    (Pll::new(Kind::Frequency), on_a_crystal(16_000_000))
 }
 
 fn at_us(us: u64) -> Time {
@@ -92,7 +92,7 @@ fn pllcsrs_reserved_bits_and_plock_are_read_only() {
 fn the_pll_takes_an_8_mhz_input_through_pindiv() {
     let enable = |hz: u64, pindiv: u8| {
         let mut switch = on_a_crystal(hz);
-        Pll::new().write(PLLCSR, pindiv | PLLCSR_PLLE, Time::ZERO, &mut switch)
+        Pll::new(Kind::Frequency).write(PLLCSR, pindiv | PLLCSR_PLLE, Time::ZERO, &mut switch)
     };
     let fault = PeripheralFault::Undefined {
         what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
@@ -287,4 +287,118 @@ fn a_reset_disables_the_pll() {
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcu.read(u32::from(PLLCSR), Size::Byte), Ok(0));
     assert_eq!(mcu.chip.clock().hz(), 16_000_000);
+}
+
+// ---- the ATmega16U2's PLL, Atmel-7799E sections 8.10 and 8.11.6 ----
+
+/// The ATmega16U2's clock switch, as after a reset, running from a crystal
+/// of `hz` on the low power crystal oscillator, or from the RC oscillator
+/// if `hz` is `None`.
+fn atmega16u2_on(hz: Option<u64>) -> ClockSwitch {
+    let (cksel, source_hz) = match hz {
+        Some(hz) if hz > 8_000_000 => (0b1111, hz),
+        Some(hz) => (0b1101, hz),
+        None => (0b0010, RC_HZ),
+    };
+    ClockSwitch::new(Fused {
+        cksel,
+        sut: 0b01,
+        source_hz,
+        clocks: crate::atmega16u2::device().clocks,
+        board: Board { crystal: hz, external: None },
+    })
+}
+
+const PLLP0: u8 = 1 << 2;
+
+/// Section 8.11.6: PLLCSR is 0 after reset.
+#[test]
+fn the_atmega16u2s_pll_is_off_after_a_reset() {
+    assert_eq!(Pll::new(Kind::Prescaled).read(PLLCSR, Time::ZERO), 0);
+}
+
+/// PLLP 000 passes an 8 MHz source to the PLL, and 001 divides a 16 MHz one
+/// by 2. Any other input is a fault.
+///
+/// Section 8.10.1: the PLL multiplies "nominally 8 MHz input", which the
+/// prescaler makes. Section 8.11.6: bit 2 is to be clear for an 8 MHz source
+/// and set for a 16 MHz one. Atmel-7707 table 6-10 gives PLLP 000 as 1 and
+/// 001 as 2.
+#[test]
+fn pllp_divides_the_atmega16u2s_source_to_8_mhz() {
+    let enable = |hz: u64, pllp: u8| {
+        let mut switch = atmega16u2_on(Some(hz));
+        Pll::new(Kind::Prescaled).write(PLLCSR, pllp | PLLCSR_PLLE, Time::ZERO, &mut switch)
+    };
+    let fault = PeripheralFault::Undefined { what: "a PLL input that is not 8 MHz (PLLCSR PLLP)" };
+    assert_eq!(enable(8_000_000, 0), Ok(()));
+    assert_eq!(enable(16_000_000, PLLP0), Ok(()));
+    assert_eq!(enable(16_000_000, 0), Err(fault.clone()));
+    assert_eq!(enable(8_000_000, PLLP0), Err(fault.clone()));
+    assert_eq!(enable(12_000_000, PLLP0), Err(fault));
+}
+
+/// Atmel-7707 table 6-10: PLLP 010 to 111 are reserved.
+#[test]
+fn a_reserved_pllp_is_a_fault() {
+    let fault = PeripheralFault::Undefined { what: "a reserved PLL prescaler (PLLCSR PLLP)" };
+    for pllp in 0b010..=0b111 {
+        let mut switch = atmega16u2_on(Some(16_000_000));
+        let mut pll = Pll::new(Kind::Prescaled);
+        assert_eq!(pll.write(PLLCSR, pllp << 2, Time::ZERO, &mut switch), Err(fault.clone()));
+        assert_eq!(pll.read(PLLCSR, Time::ZERO), 0);
+    }
+}
+
+/// Section 8.11.6: bits 7 to 5 are reserved and "always read as zero", and
+/// PLOCK is read-only. PLOCK is set 1 ms after PLLE: the section says "it
+/// takes about several ms for the PLL to lock", and gives no number to test
+/// against.
+#[test]
+fn the_atmega16u2s_pll_locks_1_ms_after_plle() {
+    let mut switch = atmega16u2_on(Some(16_000_000));
+    let mut pll = Pll::new(Kind::Prescaled);
+    assert_eq!(pll.write(PLLCSR, 0b1110_0111, at_us(10), &mut switch), Ok(()));
+    let enable = PLLP0 | PLLCSR_PLLE;
+    assert_eq!(pll.read(PLLCSR, at_us(1_010) - Time::from_ps(1)), enable);
+    assert_eq!(pll.read(PLLCSR, at_us(1_010)), enable | PLLCSR_PLOCK);
+    // Section 8.11.6: "To clear PLOCK, clear PLLE."
+    assert_eq!(pll.write(PLLCSR, PLLP0, at_us(2_000), &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLCSR, at_us(2_000)), PLLP0);
+}
+
+/// Section 8.10 has the PLL's input from "the crystal oscillator or external
+/// clock input pin from XTAL1". Atmel-7707 figure 6-6 has it from the clock
+/// switch, which can select the RC oscillator. The PLL from the RC oscillator
+/// is not modelled.
+#[test]
+fn the_atmega16u2s_pll_from_the_rc_oscillator_is_not_modelled() {
+    let mut switch = atmega16u2_on(None);
+    let mut pll = Pll::new(Kind::Prescaled);
+    let fault =
+        PeripheralFault::Unmodelled { what: "the PLL from the RC oscillator (PLLCSR PLLE)" };
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch), Err(fault));
+}
+
+/// Section 8.10: the PLL makes the clock "for USB interface". Chapter 28
+/// gives no PLLFRQ, so Timer/Counter1 never runs from it.
+#[test]
+fn the_atmega16u2s_pll_clocks_no_timer() {
+    let mut switch = atmega16u2_on(Some(16_000_000));
+    let mut pll = Pll::new(Kind::Prescaled);
+    assert_eq!(pll.write(PLLCSR, PLLP0 | PLLCSR_PLLE, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.timer_clock(), TimerClock::System);
+}
+
+/// Section 8.11.6 has PLLP set "before enabling PLL", and does not say what
+/// changing it while the PLL runs does.
+#[test]
+fn changing_pllp_while_the_atmega16u2s_pll_runs_is_not_modelled() {
+    let mut switch = atmega16u2_on(Some(16_000_000));
+    let mut pll = Pll::new(Kind::Prescaled);
+    assert_eq!(pll.write(PLLCSR, PLLP0 | PLLCSR_PLLE, Time::ZERO, &mut switch), Ok(()));
+    let fault = PeripheralFault::Unmodelled {
+        what: "changing the PLL's input or frequency while it runs (PLLCSR, PLLFRQ)",
+    };
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, at_us(1), &mut switch), Err(fault));
 }

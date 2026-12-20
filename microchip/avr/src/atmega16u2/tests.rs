@@ -105,7 +105,10 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Eeprom { vector, size, eear_bits, .. } => {
                 assert_eq!((*vector, *size, *eear_bits), (27, 512, 0x0FFF));
             }
-            Model::System { clock_switch, pll, .. } => assert!(*clock_switch && !*pll),
+            Model::System { clock_switch, pll, .. } => {
+                assert!(*clock_switch);
+                assert_eq!(*pll, Some(crate::pll::Kind::Prescaled));
+            }
             Model::Gpior { .. } => {}
             Model::Timer10 { .. } | Model::Usb { .. } => panic!("{} is modelled", planned.name),
         }
@@ -233,6 +236,34 @@ fn a_change_on_pd5_raises_pin_change_interrupt_1() {
     assert_eq!(mcu.cpu.r[20], 1);
 }
 
+/// Firmware for a 16 MHz crystal sets PLLP to 001 and PLLE, and waits for
+/// PLOCK, which comes 1 ms later: sections 8.10.1 and 8.11.6, and Atmel-7707
+/// table 6-10. A turn of the loop takes 6 cycles, SUBI, SBCI, IN and SBRS
+/// one each and RJMP two (DS40002198B), of the 16000 cycles in a
+/// millisecond.
+#[test]
+fn firmware_enables_the_pll_for_a_16_mhz_crystal_and_waits_for_the_lock() {
+    let program = avr_asm!(
+        mcu = "atmega16u2",
+        "
+            ldi r16, (1 << PLLP0) | (1 << PLLE)
+            out PLLCSR, r16
+        wait:
+            subi r20, 0xFF      ; count the turns in r21:r20
+            sbci r21, 0xFF
+            in r16, PLLCSR
+            sbrs r16, PLOCK
+            rjmp wait
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    let turns = u16::from_le_bytes([mcu.cpu.r[20], mcu.cpu.r[21]]);
+    assert!((2_667..=2_668).contains(&turns), "{turns}");
+}
+
 /// Figure 1-1 and table 12-6: port C has no PC3.
 #[test]
 fn port_c_has_no_pc3() {
@@ -244,22 +275,17 @@ fn port_c_has_no_pc3() {
 }
 
 /// What the model does not have faults, naming the register: here the
-/// USB controller's USBCON (section 20.10.1), the PLL's PLLCSR (section
-/// 8.11.6), the watchdog's WDTCSR (section 10.5.2), SPCR (section 17.5.1),
+/// USB controller's USBCON (section 20.10.1), the watchdog's WDTCSR (section
+/// 10.5.2), SPCR (section 17.5.1),
 /// ACSR (section 22.2.1) and UCSR1D, the USART's flow control (section
 /// 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in [
-        (0xD8, "USBCON"),
-        (0x49, "PLLCSR"),
-        (0x60, "WDTCSR"),
-        (0x4C, "SPCR"),
-        (0x50, "ACSR"),
-        (0xCB, "UCSR1D"),
-    ] {
+    for (addr, name) in
+        [(0xD8, "USBCON"), (0x60, "WDTCSR"), (0x4C, "SPCR"), (0x50, "ACSR"), (0xCB, "UCSR1D")]
+    {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
 }

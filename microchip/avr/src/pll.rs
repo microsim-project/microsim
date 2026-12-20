@@ -1,13 +1,16 @@
-//! The ATmega16U4 and ATmega32U4's PLL, Atmel-7766J sections 6.9 and
-//! 6.11.5 to 6.11.6.
+//! The PLL of the ATmega16U4/32U4, Atmel-7766J sections 6.9 and 6.11.5 to
+//! 6.11.6, and of the ATmega8U2/16U2/32U2, Atmel-7799E sections 8.10 and
+//! 8.11.6.
 //!
-//! PLLCSR and PLLFRQ take an 8 MHz input from the clock switch or the RC
-//! oscillator and lock it to a frequency of 40 to 96 MHz.
+//! On the ATmega32U4, PLLCSR and PLLFRQ take an 8 MHz input from the clock
+//! switch or the RC oscillator and lock it to a frequency of 40 to 96 MHz.
+//! Timer/Counter4 runs from its output, which the system model shares with
+//! the timer as a [`TimerClock`]. On the ATmega16U2, PLLCSR alone divides
+//! the clock switch's source by PLLP to 8 MHz, which the PLL multiplies by
+//! 6 to 48 MHz for USB. Which a chip has is its [`Kind`].
 //!
 //! The [`System`](crate::system::System) model holds it, as its input is
-//! the clock switch's. Timer/Counter4 runs from its output, which the
-//! system model shares with the timer as a [`TimerClock`]. USB is not
-//! modelled.
+//! the clock switch's.
 
 use crate::clock_switch::ClockSwitch;
 use crate::layout::ModelledRegister;
@@ -17,6 +20,9 @@ use microsim_core::sim::Time;
 /// PLL control and status register, section 6.11.5. The ATmega328P has no
 /// PLL, so the model knows its registers at the ATmega32U4's addresses.
 pub const PLLCSR: u16 = 0x49;
+/// PLL Prescaler on the ATmega16U2: see [`division`].
+const PLLCSR_PLLP: u8 = 0b111 << 2;
+const PLLCSR_PLLP_SHIFT: u8 = 2;
 /// PLL Input Prescaler: divides the input by 2 when set.
 const PLLCSR_PINDIV: u8 = 1 << 4;
 /// PLL Enable.
@@ -39,8 +45,19 @@ const PLLFRQ_PDIV: u8 = 0b1111;
 const PLLFRQ_RESET: u8 = 0b0000_0100;
 
 /// The frequency the PLL takes as its input, section 6.9.1: "nominally
-/// 8MHz".
+/// 8MHz". Atmel-7799E section 8.10.1 gives the same.
 const INPUT_HZ: u64 = 8_000_000;
+
+/// Which PLL a chip has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The ATmega16U4/32U4's: PINDIV in PLLCSR, and PLLFRQ, which selects
+    /// the input and output and Timer/Counter4's clock.
+    Frequency,
+    /// The ATmega8U2/16U2/32U2's: PLLP in PLLCSR, and no PLLFRQ. Its input
+    /// is the clock switch's source, and its output 48 MHz, for USB only.
+    Prescaled,
+}
 
 /// How long the PLL takes to lock after PLLE is set.
 ///
@@ -48,6 +65,8 @@ const INPUT_HZ: u64 = 8_000_000;
 /// the PLL to lock." Section 15.3.1 has firmware "Wait 100µs for PLL to
 /// stabilize" and then poll PLOCK. The model takes 1 ms, past the wait of
 /// section 15.3.1, so that firmware that does not poll PLOCK is not lucky.
+/// Atmel-7799E section 8.11.6 says "several ms" too, and Atmel-7707 section
+/// 6.9.2, of the AT90USB82/162 with the same PLL, "about 1ms up to 100 ms".
 // TODO: measure on hardware.
 pub const LOCK_TIME: Time = Time::from_ms(1);
 
@@ -111,8 +130,12 @@ impl Pck {
 /// The PLL's registers and whether it has locked.
 #[derive(Clone, Debug)]
 pub(crate) struct Pll {
-    /// PINDIV and PLLE.
+    kind: Kind,
+    /// PINDIV or PLLP, and PLLE.
     pllcsr: u8,
+    /// PLLFRQ, which a PLL of [`Kind::Prescaled`] does not have: there it
+    /// stays as after reset, which selects the clock switch's source, 48
+    /// MHz and no clock for Timer/Counter4.
     pllfrq: u8,
     /// While PLLE is set: from when the PLL is locked.
     lock: Option<Time>,
@@ -121,16 +144,34 @@ pub(crate) struct Pll {
 }
 
 impl Pll {
-    /// The PLL's registers, which the system model has. Sections 6.11.5 and
-    /// 6.11.6 give their values after reset.
+    /// The registers of a PLL of [`Kind::Frequency`], which the system
+    /// model has. Sections 6.11.5 and 6.11.6 give their values after reset.
     pub const REGISTERS: [ModelledRegister; 2] = [
         ModelledRegister { name: "PLLCSR", bytes: &[PLLCSR], reset: Some(0) },
         ModelledRegister { name: "PLLFRQ", bytes: &[PLLFRQ], reset: Some(PLLFRQ_RESET as u32) },
     ];
 
-    /// The PLL after a reset, disabled.
-    pub fn new() -> Self {
-        Pll { pllcsr: 0, pllfrq: PLLFRQ_RESET, lock: None, postscaled_from: Time::ZERO }
+    /// The registers of a PLL of [`Kind::Prescaled`]. Atmel-7799E section
+    /// 8.11.6: PLLCSR is 0 after reset.
+    pub const PRESCALED_REGISTERS: [ModelledRegister; 1] =
+        [ModelledRegister { name: "PLLCSR", bytes: &[PLLCSR], reset: Some(0) }];
+
+    /// The registers of a PLL of `kind`.
+    pub fn registers(kind: Kind) -> &'static [ModelledRegister] {
+        match kind {
+            Kind::Frequency => &Pll::REGISTERS,
+            Kind::Prescaled => &Pll::PRESCALED_REGISTERS,
+        }
+    }
+
+    /// A PLL of `kind` after a reset, disabled.
+    pub fn new(kind: Kind) -> Self {
+        Pll { kind, pllcsr: 0, pllfrq: PLLFRQ_RESET, lock: None, postscaled_from: Time::ZERO }
+    }
+
+    /// Which PLL it is.
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     /// Whether PLLE is set.
@@ -138,9 +179,13 @@ impl Pll {
         self.pllcsr & PLLCSR_PLLE != 0
     }
 
-    /// The frequency of the PLL's input, from what `switch` runs, before
-    /// the PLL prescaler: section 6.11.6.
+    /// The frequency of the PLL's input, from what `switch` runs, after
+    /// the PLL prescaler: section 6.11.6, and Atmel-7799E section 8.10.1.
     pub fn input_hz(&self, switch: &ClockSwitch) -> u64 {
+        if self.kind == Kind::Prescaled {
+            let division = division(self.pllcsr).expect("PLLCSR holds no reserved PLLP");
+            return switch.source_hz() / division;
+        }
         let hz = if self.pllfrq & PLLFRQ_PINMUX != 0 { switch.rc_hz() } else { switch.source_hz() };
         if self.pllcsr & PLLCSR_PINDIV != 0 { hz / 2 } else { hz }
     }
@@ -174,6 +219,16 @@ impl Pll {
     ) -> Result<(), PeripheralFault> {
         let mut next = self.clone();
         match addr {
+            // Atmel-7799E section 8.11.6: bits 7 to 5 are reserved and read
+            // as zero, and PLOCK is read-only.
+            PLLCSR if self.kind == Kind::Prescaled => {
+                if division(value).is_none() {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a reserved PLL prescaler (PLLCSR PLLP)",
+                    });
+                }
+                next.pllcsr = value & (PLLCSR_PLLP | PLLCSR_PLLE);
+            }
             // Bits 7 to 5, 3, 2 and 0 are read-only.
             PLLCSR => next.pllcsr = value & (PLLCSR_PINDIV | PLLCSR_PLLE),
             PLLFRQ => {
@@ -184,13 +239,34 @@ impl Pll {
             }
             _ => unreachable!("not a PLL register: {addr:#x}"),
         }
-        let setup =
-            |pll: &Pll| (pll.pllcsr & PLLCSR_PINDIV, pll.pllfrq & (PLLFRQ_PINMUX | PLLFRQ_PDIV));
+        let setup = |pll: &Pll| {
+            (pll.pllcsr & (PLLCSR_PINDIV | PLLCSR_PLLP), pll.pllfrq & (PLLFRQ_PINMUX | PLLFRQ_PDIV))
+        };
         match (self.enabled(), next.enabled()) {
             (true, true) if setup(self) != setup(&next) => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "changing the PLL's input or frequency while it runs (PLLCSR, PLLFRQ)",
                 });
+            }
+            (false, true) if self.kind == Kind::Prescaled => {
+                // Atmel-7799E section 8.10: the PLL's input is "the crystal
+                // oscillator or external clock input pin from XTAL1".
+                // Atmel-7707 figure 6-6 has the clock switch feed the PLL
+                // prescaler, the RC oscillator too. Which holds for the
+                // ATmega16U2 is not settled.
+                if switch.selects_rc() {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the PLL from the RC oscillator (PLLCSR PLLE)",
+                    });
+                }
+                // Atmel-7799E section 8.10.1: "the internal PLL clock
+                // prescaler ... generates the 8 MHz".
+                if next.input_hz(switch) != INPUT_HZ {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a PLL input that is not 8 MHz (PLLCSR PLLP)",
+                    });
+                }
+                next.lock = Some(now + LOCK_TIME);
             }
             (false, true) => {
                 if output_hz(next.pllfrq & PLLFRQ_PDIV).is_none() {
@@ -224,6 +300,9 @@ impl Pll {
     /// Section 15.3.1 has firmware poll PLOCK before writing PLLTM, so
     /// the datasheet does not say what PCK does before the lock.
     pub fn timer_clock(&self) -> TimerClock {
+        if self.kind == Kind::Prescaled {
+            return TimerClock::System;
+        }
         // Half-periods of the PLL's output per period of PCK.
         let halves = match (self.pllfrq & PLLFRQ_PLLTM) >> PLLFRQ_PLLTM_SHIFT {
             0 => return TimerClock::System,
@@ -238,6 +317,26 @@ impl Pll {
             denominator: halves,
             from: lock.max(self.postscaled_from),
         }))
+    }
+}
+
+/// What PLLP in `pllcsr` divides the PLL's input by, or `None` where it is
+/// reserved.
+///
+/// Atmel-7799E section 8.11.6 contradicts itself here. Its table has DIV5,
+/// DIV3 and PINDIV at bits 4 to 2, and its text has bits 3 and 2 reserved
+/// and PINDIV "1:1, 1:2", to be set to 0 for an 8 MHz source and to 1 for
+/// a 16 MHz one. Chapter 28, the register summary, and the ATDF have PLLP2
+/// to PLLP0 at bits 4 to 2, without ratios. The ATDF's values, "Clock/4"
+/// for 011 and "Clock/8" for 101, give no 8 MHz input from either source.
+/// Atmel-7707 table 6-10, of the AT90USB82/162 with the same PLLCSR, gives
+/// PLLP 000 as 1 and 001 as 2, and the rest as reserved, which agrees with
+/// the text on PINDIV, PLLP0. The model follows Atmel-7707.
+fn division(pllcsr: u8) -> Option<u64> {
+    match (pllcsr & PLLCSR_PLLP) >> PLLCSR_PLLP_SHIFT {
+        0b000 => Some(1),
+        0b001 => Some(2),
+        _ => None,
     }
 }
 

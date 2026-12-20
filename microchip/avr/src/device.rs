@@ -25,7 +25,7 @@ use crate::eeprom::Eeprom;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
-use crate::pll::Pll;
+use crate::pll::{self, Pll};
 use crate::system::System;
 use crate::{exint, timer0, timer10, timer16, usart, usb};
 
@@ -199,7 +199,7 @@ pub(crate) enum Model {
         /// has too.
         clock_switch: bool,
         /// Whether the chip has a PLL, whose registers the layout has too.
-        pll: bool,
+        pll: Option<pll::Kind>,
     },
     Gpior {
         layout: Layout,
@@ -290,7 +290,7 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 11] = [
+const MODELS: [(&str, Plan); 12] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
@@ -301,6 +301,7 @@ const MODELS: [(&str, Plan); 11] = [
     ("usart", plan_usart),
     ("usb_device", plan_usb),
     ("pll", plan_pll),
+    ("usb_pll", plan_usb_pll),
     ("cpu", plan_cpu),
 ];
 
@@ -496,13 +497,27 @@ fn plan_usb(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
 /// The PLL, whose registers the system model has, as the PLL takes its
 /// input from the clock switch (Atmel-7766J section 6.9.1).
 fn plan_pll(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    plan_pll_of(planner, peripheral, pll::Kind::Frequency)
+}
+
+/// The ATmega16U2's PLL, which makes the USB controller's clock only
+/// (Atmel-7799E section 8.10).
+fn plan_usb_pll(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    plan_pll_of(planner, peripheral, pll::Kind::Prescaled)
+}
+
+fn plan_pll_of(
+    planner: &mut Planner,
+    peripheral: &chipdesc::Peripheral,
+    kind: pll::Kind,
+) -> Result<(), Error> {
     if !peripheral.checked {
         return unsupported(format!("peripheral {} is not checked", peripheral.name));
     }
     if planner.pll.is_some() {
         return unsupported("there are two PLLs");
     }
-    planner.pll = Some(peripheral.name.clone());
+    planner.pll = Some((peripheral.name.clone(), kind));
     Ok(())
 }
 
@@ -539,18 +554,19 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
         return unsupported("RCCTRL without the clock switch");
     }
     let chip = planner.chip;
-    let pll = planner.pll.as_ref().map(|name| {
-        chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned")
+    let pll = planner.pll.as_ref().map(|(name, kind)| {
+        let pll = chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned");
+        (pll, *kind)
     });
     let mut parts: Vec<(&chipdesc::Peripheral, &[ModelledRegister])> =
         vec![(peripheral, &registers)];
     match pll {
         Some(_) if !clock_switch => return unsupported("a PLL without the clock switch"),
-        Some(pll) => parts.push((pll, &Pll::REGISTERS)),
+        Some((pll, kind)) => parts.push((pll, Pll::registers(kind))),
         None => {}
     }
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
-    let model = Model::System { layout, clock_switch, pll: pll.is_some() };
+    let model = Model::System { layout, clock_switch, pll: pll.map(|(_, kind)| kind) };
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
@@ -855,7 +871,7 @@ struct Planner<'a> {
     jtag: Option<JtagPins>,
     /// The name of the PLL, which the system model takes with the CPU's
     /// registers.
-    pll: Option<String>,
+    pll: Option<(String, pll::Kind)>,
 }
 
 impl<'a> Planner<'a> {

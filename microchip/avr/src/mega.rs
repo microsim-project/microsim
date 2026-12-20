@@ -963,7 +963,10 @@ fn add_model(
         Model::System { layout, clock_switch, pll } => {
             let system = System::placed(clock, layout.clone());
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
-            let system = if *pll { system.with_pll() } else { system };
+            let system = match pll {
+                Some(kind) => system.with_pll(*kind),
+                None => system,
+            };
             let enabled = wiring.jtag_enabled;
             let system = match device.jtag {
                 Some(_) => system.with_jtd(Jtd { enabled }),

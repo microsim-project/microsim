@@ -141,9 +141,9 @@ impl System {
 
     /// The model of a chip with a PLL, after
     /// [`with_clock_switch`](System::with_clock_switch).
-    pub(crate) fn with_pll(mut self) -> Self {
+    pub(crate) fn with_pll(mut self, kind: pll::Kind) -> Self {
         assert!(self.switch.is_some(), "the PLL runs from the clock switch");
-        self.pll = Some(Pll::new());
+        self.pll = Some(Pll::new(kind));
         self
     }
 
@@ -376,7 +376,7 @@ impl Peripheral for System {
                 });
             }
         };
-        let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.is_some());
+        let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
         {
@@ -385,7 +385,7 @@ impl Peripheral for System {
         *self = System::placed(self.clock, self.layout.clone());
         self.jtd = jtd;
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
-        self.pll = pll.then(Pll::new);
+        self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;
         Ok(())
     }

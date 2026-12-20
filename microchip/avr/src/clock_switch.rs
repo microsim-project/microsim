@@ -149,6 +149,11 @@ impl ClockSwitch {
         }
     }
 
+    /// Whether the switch selects the RC oscillator.
+    pub fn selects_rc(&self) -> bool {
+        self.ext.is_none() || self.clksel0 & CLKSEL0_CLKS == 0
+    }
+
     /// The frequency the RC oscillator runs at, as RCFREQ selects.
     pub fn rc_hz(&self) -> u64 {
         if self.rcctrl & RCCTRL_RCFREQ != 0 { RC_1MHZ_HZ } else { RC_HZ }
