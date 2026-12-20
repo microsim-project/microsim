@@ -817,3 +817,90 @@ fn without_txdmaen_txis_makes_no_request() {
     assert_eq!(b.at(txis + 100).read(reg::ISR) & TXIS, TXIS);
     assert_eq!(b.ndt(1), 1);
 }
+
+/// Bench a driver on SDA, released.
+fn sda_driver(b: &mut Bench) -> DriverId {
+    let rails = b.mcu.rails;
+    let sim = &mut b.mcu.sim;
+    let probe = sim.add_component("probe", None);
+    sim.set_rails(probe, rails);
+    sim.build(probe).add_driver(b.sda, Electrical::PLACEHOLDER)
+}
+
+/// When SCL rises for the ninth clock of a transfer to an address nobody
+/// answers, started at `start`.
+fn ninth_rise(start: u64) -> u64 {
+    let mut b = bench();
+    b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
+    b.until(NACKF);
+    let rises = b.edges(b.scl, start).into_iter().filter(|&(_, level)| level == Level::High);
+    rises.map(|(cycle, _)| cycle).nth(8).unwrap()
+}
+
+/// A target that pulls SDA low one I2CCLK period before SCL rises for the
+/// ninth clock acknowledges.
+///
+/// ES0418 rev 6 section 2.11.1 and ES0568 rev 4 section 2.8.1: the chip
+/// reads SDA wrong only when the data setup time is shorter than one I2CCLK
+/// period.
+#[test]
+fn sda_set_up_one_i2cclk_period_before_scl_rises_is_read() {
+    let mut b = bench();
+    let start = b.now();
+    let rise = ninth_rise(start);
+    let driver = sda_driver(&mut b);
+    // I2CCLK is PCLK, one cycle here.
+    b.mcu.schedule_drive(driver, Drive::Low, b.mcu.time_of_cycle(rise - 1));
+    b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
+    b.at(rise + SYNC + 1);
+    assert_eq!(b.read(reg::ISR) & NACKF, 0);
+}
+
+/// A target that changes SDA less than one I2CCLK period before SCL rises
+/// is a finding: the chip would read the bit before.
+///
+/// ES0418 rev 6 section 2.11.1 and ES0568 rev 4 section 2.8.1: "The device
+/// does not correctly sample the I2C-bus SDA line when tSU;DAT is smaller
+/// than one I2C kernel clock (I2C-bus peripheral clock) period: the previous
+/// SDA value is sampled instead of the current one."
+#[test]
+fn sda_set_up_for_less_than_one_i2cclk_period_is_a_finding() {
+    let mut b = bench();
+    let start = b.now();
+    let rise = ninth_rise(start);
+    let driver = sda_driver(&mut b);
+    let late = b.mcu.time_of_cycle(rise) - Time::from_ns(40);
+    b.mcu.schedule_drive(driver, Drive::Low, late);
+    b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
+    let result = b.mcu.run_to(b.mcu.time_of_cycle(rise + SYNC + 1));
+    let finding = ComponentFault::Finding {
+        kind: FindingKind::SetupTime,
+        net: Some("I2C1_SDA_IN".into()),
+        time: b.mcu.time_of_cycle(rise),
+        by: "an I2C controller",
+    };
+    assert_eq!(result, Err(in_u1(finding)));
+}
+
+/// Target mode is a fault, and with it what START does when the chip is
+/// addressed as a target.
+///
+/// ES0418 rev 6 section 2.11.4: "the START bit is cleared upon setting, by
+/// software, the ADDRCF bit of the I2C_ICR register", not upon the address
+/// match that some reference manual revisions give.
+#[test]
+fn target_mode_is_a_fault() {
+    let mut b = bench();
+    assert_eq!(b.write(reg::OAR1, 1 << 15 | 0x42), refused("I2C target mode (OA1EN, OA2EN)"));
+}
+
+/// SMBus timeouts are a fault.
+///
+/// ES0418 rev 6 section 2.11.7 and ES0568 rev 4 section 2.8.5: when an SMBus
+/// timeout expires while the chip, as a target, holds SDA low, it reports
+/// the timeout but "fails to release SDA".
+#[test]
+fn smbus_timeouts_are_a_fault() {
+    let mut b = bench();
+    assert_eq!(b.write(reg::TIMEOUTR, 1 << 15), refused("SMBus timeouts (TIMOUTEN, TEXTEN)"));
+}

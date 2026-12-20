@@ -771,3 +771,20 @@ fn a_clock_switch_mid_frame_stretches_the_bits() {
     assert_eq!(stop, (switch + Time::from_ps(64_000_000 / 6), Level::High));
     assert_eq!(switch, Time::from_ps(380_000_000 / 12));
 }
+
+/// The one-sample-bit method is a fault.
+///
+/// ES0418 rev 6 section 2.12.5 and ES0568 rev 4 section 2.9.4: "When the
+/// ONEBIT bit is set in the USART_CR3 register (one sample bit method is
+/// used), the noise error (NE) flag must remain cleared. Instead, this flag
+/// is set upon noise detection on the START bit." RM0490 rev 6 section
+/// 26.8.4: ONEBIT is bit 11 of USART_CR3.
+#[test]
+fn onebit_is_a_fault() {
+    let mut b = bench();
+    b.at(100);
+    assert_eq!(
+        b.write(reg::CR3, 1 << 11),
+        refused("USART2", "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)")
+    );
+}

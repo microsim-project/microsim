@@ -22,6 +22,9 @@
 //! SCLH also gives the hold time of a START and the set-up time of a STOP,
 //! and SCLL the set-up time of a repeated START and the bus free time
 //! before a START. The controller reads SDA when it detects SCL high.
+//! SDA set up for less than one I2CCLK period before SCL rises is a finding:
+//! the chip reads the bit before it then (ES0418 rev 6 section 2.11.1, ES0568
+//! rev 4 section 2.8.1).
 // TODO: measure on hardware: tSYNC, which section 25.4.9 gives as two to
 // three I2CCLK periods plus the delays of the noise filters (the model: three
 // periods and DNF, without the analog filter's delay); when the controller
@@ -260,6 +263,8 @@ struct Controller<'a> {
     enabled: u64,
     scl: Line,
     sda: Line,
+    /// tI2CCLK.
+    i2cclk: u64,
     /// tSYNC, from an edge of SCL to its detection.
     sync: u64,
     scll: u64,
@@ -282,6 +287,7 @@ impl<'a> Controller<'a> {
             enabled,
             scl,
             sda,
+            i2cclk,
             sync: (3 + u64::from(dnf)) * i2cclk,
             scll: (field(0, 0xFF) + 1) * presc,
             sclh: (field(8, 0xFF) + 1) * presc,
@@ -404,10 +410,35 @@ impl<'a> Controller<'a> {
         self.until(self.low_at + self.sdadel).await?;
         self.drive(self.sda, bit);
         let high_at = self.scl_high(self.cx.now()).await?;
+        self.check_set_up()?;
         let read = self.level(self.sda)?;
         self.hold_high(high_at + self.sclh, read).await?;
         self.scl_low();
         Ok(read)
+    }
+
+    /// Whether SDA was set up for one I2CCLK period at least when SCL rose.
+    /// A change of SDA after that, up to now, as the controller reads it, is
+    /// a finding, and stops the controller.
+    ///
+    /// ES0418 rev 6 section 2.11.1 and ES0568 rev 4 section 2.8.1: with a
+    /// setup time shorter than one I2CCLK period, the chip reads the bit
+    /// before the one on SDA.
+    fn check_set_up(&self) -> Result<(), Stopped> {
+        let late = self.cx.nets(|nets, clock| {
+            let now = self.cx.now();
+            let period = clock.time_of_edge(now) - clock.time_of_edge(now - self.i2cclk);
+            let rose = nets.history(self.scl.input).last()?.0;
+            let changed = nets.history(self.sda.input).last()?.0;
+            (changed + period > rose).then_some(rose)
+        });
+        match late {
+            Some(rose) => {
+                self.cx.report(Finding::setup_time(self.sda.input, rose, "an I2C controller"));
+                Err(Stopped::Faulted)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Send a byte. Returns whether the target acknowledged it.

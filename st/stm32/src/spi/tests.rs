@@ -732,3 +732,20 @@ fn firmware_reads_the_flash_jedec_id() {
     });
     assert_eq!(shown, 0x40EF);
 }
+
+/// Clearing SPE while a frame waits in TXFIFO, with TXE clear, is a fault.
+///
+/// ES0418 rev 6 section 2.14.1 and ES0568 rev 4 section 2.10.1: "The BSY
+/// flag may remain high upon disabling the SPI while operating in: master
+/// transmit mode and the TXE flag is low (data register full)." The other
+/// cases they give, receive-only and target mode, are faults too.
+#[test]
+fn clearing_spe_while_txe_is_clear_is_a_fault() {
+    let mut b = bench();
+    b.set(reg::CR1, CONTROLLER | SPE).set(reg::DR, 0xFFFF).set(reg::DR, 0xFFFF);
+    assert_eq!(b.read(reg::SR) & TXE, 0);
+    assert_eq!(
+        b.write(reg::CR1, CONTROLLER),
+        refused("clearing SPE while a frame is under way or waits in TXFIFO")
+    );
+}
