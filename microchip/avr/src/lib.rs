@@ -30,6 +30,7 @@ pub mod atmega32u4;
 pub mod atmega48;
 pub mod atmega640;
 pub mod atmega8u2;
+pub mod blueprint;
 pub mod clock_switch;
 pub mod cpu;
 pub mod device;

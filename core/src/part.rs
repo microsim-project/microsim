@@ -2,10 +2,50 @@
 
 use std::collections::BTreeMap;
 
-use crate::chip::NoSuchPin;
+use microsim_loader::Segment;
+
+use crate::chip::{BuildError, Core, Machine, NoSuchPin, Wiring};
 use crate::finding::ComponentId;
 use crate::sim::net::NetId;
-use crate::sim::{Cpu, Id};
+use crate::sim::{Cpu, Id, Sim};
+
+/// A part before it is placed, as its family models it: what a builder
+/// that knows the part only by its name asks of the family.
+///
+/// A family implements it over its own configuration. What is the same
+/// for every part, such as its pins, the builder has from the description.
+pub trait Blueprint {
+    /// The `e_machine` of the ELF files that hold its firmware, such as
+    /// [`EM_AVR`](microsim_loader::EM_AVR), if it takes ELF files.
+    fn elf_machine(&self) -> Option<u16>;
+
+    /// Set the fuse or option called `name`, such as `"CKSEL"`, to `value`,
+    /// in the bits as the datasheet writes them, as a programmer does.
+    /// The error says why not, such as that the part has no such fuse.
+    fn fuse(&mut self, name: &str, value: u32) -> Result<(), String>;
+
+    /// Place the part in `sim` as the component `reference`, such as
+    /// "U1", wired as `wiring` says, with `firmware` in its memory.
+    fn build(
+        self: Box<Self>,
+        reference: &str,
+        wiring: Wiring,
+        firmware: &[Segment],
+        sim: &mut Sim,
+    ) -> Result<Part, BuildError>;
+}
+
+/// Place a chip built from `config`, as [`Blueprint::build`] asks: what a
+/// family's blueprint does once it has its configuration.
+pub fn place<C: Core>(
+    config: impl Into<C::Config>,
+    reference: &str,
+    wiring: Wiring,
+    firmware: &[Segment],
+    sim: &mut Sim,
+) -> Result<Part, BuildError> {
+    Machine::<C>::builder(reference, config).wiring(wiring).load(firmware).build_part(sim)
+}
 
 /// A part placed in a simulation, whatever it is: a microcontroller, a
 /// logic chip or a memory.

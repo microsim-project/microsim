@@ -38,6 +38,7 @@ use microsim_core::sim;
 use microsim_core::sim::net::NetId;
 
 pub mod apb;
+pub mod blueprint;
 pub mod c0;
 pub mod clocks;
 pub mod crc;
@@ -946,16 +947,35 @@ impl Config {
     /// The value is in the bits as the reference manual writes them.
     /// Building the chip refuses an option whose effect is not modelled
     /// unless it is as shipped.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no such option, or the value does not fit in it.
+    /// [`Config::set_option`] returns an error instead.
     #[track_caller]
     pub fn option(mut self, name: &str, value: u32) -> Self {
-        let (index, field) = self.field(name);
-        assert!(
-            u64::from(value) >> field.width == 0,
-            "option {name} has {} bits, too few for {value:#b}",
-            field.width
-        );
-        self.options[index] = self.options[index] & !field.mask() | value << field.bit;
+        if let Err(why) = self.set_option(name, value) {
+            panic!("{why}");
+        }
         self
+    }
+
+    /// Set the option `name` to `value`, as [`Config::option`] does, or
+    /// say why not: the chip has no such option, or the value does not fit
+    /// in it.
+    pub fn set_option(&mut self, name: &str, value: u32) -> Result<(), String> {
+        let device = self.device;
+        let found = device.options.iter().enumerate().find_map(|(index, word)| {
+            Some((index, word.fields.iter().find(|field| field.name == name)?))
+        });
+        let Some((index, field)) = found else {
+            return Err(format!("the {} has no option {name}", device.name));
+        };
+        if u64::from(value) >> field.width != 0 {
+            return Err(format!("option {name} has {} bits, too few for {value:#b}", field.width));
+        }
+        self.options[index] = self.options[index] & !field.mask() | value << field.bit;
+        Ok(())
     }
 
     /// The value of the option `name`, such as `"NRST_MODE"`.

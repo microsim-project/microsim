@@ -8,6 +8,8 @@
 //! - Firmware loading is in [`loader`].
 //! - The format that describes chips is in [`chipdesc`], and the parts of the
 //!   enabled chip families, by name, in [`registry`].
+//! - [`part`](part()) builds a part by its name, such as `"ATmega328P-PU"`,
+//!   whatever its family.
 //! - Each architecture, chip family and part library is a module behind a
 //!   feature of the same name.
 //!
@@ -34,7 +36,10 @@ pub use microsim_chipdesc as chipdesc;
 pub use microsim_core::*;
 pub use microsim_loader as loader;
 
+mod builder;
 pub mod registry;
+
+pub use builder::{PartBuilder, PartError, part};
 
 /// AVR: the CPU core, and chips built from their descriptions. See
 /// [`microsim_avr`].

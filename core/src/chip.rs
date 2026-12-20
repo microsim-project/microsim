@@ -490,6 +490,9 @@ pub enum BuildError {
     /// The chip was given no rails to power it. `reference` names it on
     /// the board, such as "U1".
     NoRails { reference: String },
+    /// The chip's memory does not take the firmware it was to be built
+    /// with.
+    Load(LoadError),
 }
 
 impl fmt::Display for BuildError {
@@ -500,11 +503,18 @@ impl fmt::Display for BuildError {
             BuildError::NoRails { reference } => {
                 write!(f, "cannot build {reference}: it has no rails")
             }
+            BuildError::Load(error) => write!(f, "cannot load the firmware: {error}"),
         }
     }
 }
 
 impl std::error::Error for BuildError {}
+
+impl From<LoadError> for BuildError {
+    fn from(error: LoadError) -> Self {
+        BuildError::Load(error)
+    }
+}
 
 impl From<NoSuchPin> for BuildError {
     fn from(error: NoSuchPin) -> Self {

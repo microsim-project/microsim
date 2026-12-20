@@ -80,7 +80,28 @@ through nets.
 A `Part` is the outside view of what was placed in a simulation, the same for
 a chip of any core: its component, its name and the nets of its pins. A part
 that runs code has its CPU as an `Id<dyn Cpu>`, which `Sim::cpu` hands back
-to ask how far it has run. `MachineBuilder::build_part` builds a chip as one.
+to ask how far it has run.
+
+`microsim::part` builds one by its name, without the caller knowing its
+family:
+
+```rust
+let u1 = microsim::part("ATmega328P-PU")?
+    .pad("PB5", led)?
+    .rails(rails)
+    .fuse("CKDIV8", 1)?
+    .firmware(&elf)?
+    .build("U1", &mut sim)?;
+```
+
+Each step is checked against the part's description, and fails at once: a
+pad must be on a pin of the part's package, and a fuse must be one the chip
+has. A pin is wired by its pad's name, as firmware has it, or by its number
+in the package, as a netlist has it. The supply pins are not in the
+descriptions yet, so `rails` powers the whole part.
+
+A family takes part through a `Blueprint`: its configuration, with what the
+builder asks of it, such as setting a fuse. AVR and STM32 parts have one.
 
 ## Faults
 

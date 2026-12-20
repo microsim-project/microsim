@@ -1,0 +1,176 @@
+//! Parts built by name, with every family enabled.
+
+#![cfg(feature = "full")]
+
+use microsim::chip::BuildError;
+use microsim::loader::{LoadError, Segment};
+use microsim::sim::net::{Level, NetId, Rails};
+use microsim::sim::{Sim, Stop, Time};
+use microsim::{PartBuilder, PartError, part};
+
+/// A simulation with rails and a net for a part's pin.
+fn board() -> (Sim, Rails, NetId) {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let led = sim.add_net("LED");
+    (sim, rails, led)
+}
+
+/// A firmware of a family's tests.
+fn firmware(path: &str) -> Vec<u8> {
+    let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// The error of a step that must fail.
+fn refused(built: Result<PartBuilder, PartError>) -> PartError {
+    built.err().expect("the step is refused")
+}
+
+/// The levels that `net` took after the start, in order.
+fn levels(sim: &Sim, net: NetId) -> Vec<Level> {
+    let history = sim.nets().history(net).iter();
+    history.filter(|&&(time, _)| time > Time::ZERO).map(|&(_, level)| level).collect()
+}
+
+/// `blink.c` makes PB5 an output, low, and toggles it every 15990784
+/// cycles: just under 2 s on the internal 8 MHz oscillator, undivided.
+#[test]
+fn an_avr_built_by_name_runs_its_firmware_on_the_boards_net() {
+    let (mut sim, rails, led) = board();
+    let u1 = part("atmega328p-pu")
+        .and_then(|part| part.pad("PB5", led))
+        .and_then(|part| part.fuse("CKDIV8", 1))
+        .and_then(|part| part.firmware(&firmware("microchip/avr/tests/firmware/blink-sleep.elf")))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.name(), "ATmega328P");
+    assert_eq!(u1.pin("PB5"), Ok(led));
+    let component = sim.component(u1.component());
+    assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("ATmega328P")));
+
+    assert_eq!(sim.run_until(Time::from_ms(2100)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
+    assert!(sim.cpu(u1.cpu().expect("a chip runs code")).cycles() > 16_000_000);
+}
+
+/// `blink.elf` makes PA5 an output, low, and toggles it every 100 ms. The
+/// board has it by the number of its pin, as a netlist does.
+#[test]
+fn an_stm32_wired_by_pin_number_runs_its_firmware() {
+    let (mut sim, rails, led) = board();
+    let builder = part("STM32C031C6T").unwrap_or_else(|error| panic!("{error}"));
+    let pa5 = builder.pins().find(|(_, pads)| pads.contains(&"PA5".to_owned()));
+    let (pin, _) = pa5.expect("the LQFP48 has PA5");
+    let u1 = builder
+        .pin(pin, led)
+        .and_then(|part| part.firmware(&firmware("st/stm32/tests/firmware/blink.elf")))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.pin("PA5"), Ok(led));
+
+    assert_eq!(sim.run_until(Time::from_ms(250)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low, Level::High, Level::Low]);
+}
+
+/// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1.
+#[test]
+fn a_builder_tells_its_parts_name_package_and_pins() {
+    let builder = part("stm32c031f4p").unwrap();
+    assert_eq!((builder.name(), builder.package()), ("STM32C031F4P", "TSSOP20"));
+    assert_eq!(builder.pins().next(), Some((1, &["PB7".to_owned()][..])));
+}
+
+#[test]
+fn a_part_the_registry_lacks_is_refused() {
+    let error = refused(part("ATmega328P"));
+    let PartError::NoSuchPart(error) = error else { panic!("{error}") };
+    assert_eq!(error.close.len(), 7);
+}
+
+/// The registry lists the STM8's parts, but nothing builds them by name.
+#[test]
+fn a_part_of_a_family_without_a_blueprint_is_refused() {
+    let error = refused(part("STM8S103F3P"));
+    assert_eq!(
+        error.to_string(),
+        "cannot build the STM8S103F3P: Stm8 parts cannot be built by name yet"
+    );
+}
+
+/// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and its pin 4 is a
+/// supply.
+#[test]
+fn a_pad_or_a_pin_the_package_lacks_is_refused() {
+    let (_, _, net) = board();
+    let error = refused(part("STM32C031F4P").unwrap().pad("PB10", net));
+    let PartError::NoSuchPad { pad, pads, .. } = &error else { panic!("{error}") };
+    assert_eq!((&pad[..], &pads[0][..]), ("PB10", "PB7"));
+    assert!(error.to_string().starts_with("the STM32C031F4P has no pad PB10. Its pads are PB7, "));
+
+    let error = refused(part("STM32C031F4P").unwrap().pin(4, net));
+    assert_eq!(
+        error.to_string(),
+        "the STM32C031F4P's package, TSSOP20, has no pin 4 that carries a pad"
+    );
+}
+
+#[test]
+fn a_pad_goes_on_one_net_only() {
+    let (mut sim, _, net) = board();
+    let other = sim.add_net("OTHER");
+    let builder = part("ATmega328P-PU").unwrap().pad("PB5", net).unwrap();
+    // PB5 is on pin 19 of the 28P3: DS40002061B figure 1-1.
+    let builder = builder.pin(19, net).expect("the pin's pad is on the net already");
+    let error = refused(builder.pad("PB5", other));
+    assert_eq!(error.to_string(), "the ATmega328P-PU's pad PB5 is on another net already");
+}
+
+/// DS40002061B table 28-9: SUT has two bits. The low fuse has no CKSEL4.
+#[test]
+fn a_fuse_the_part_lacks_or_a_value_too_wide_is_refused() {
+    let error = refused(part("ATmega328P-PU").unwrap().fuse("CKSEL4", 0));
+    assert_eq!(
+        error.to_string(),
+        "cannot set a fuse of the ATmega328P-PU: the ATmega328P has no fuse CKSEL4"
+    );
+    let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0b100));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "fuse SUT has 2 bits, too few for 0b100");
+    let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0x100));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "fuse SUT is in a byte, too small for 0x100");
+}
+
+/// RM0490 rev 6 section 4.7.6: NRST_MODE has two bits.
+#[test]
+fn an_stm32s_options_are_its_fuses() {
+    assert!(part("STM32C031C6T").unwrap().fuse("NRST_MODE", 0b11).is_ok());
+    let error = refused(part("STM32C031C6T").unwrap().fuse("NRST_MODE", 0b100));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "option NRST_MODE has 2 bits, too few for 0b100");
+}
+
+#[test]
+fn firmware_for_another_architecture_is_refused() {
+    let arm = firmware("st/stm32/tests/firmware/blink.elf");
+    let error = refused(part("ATmega328P-PU").unwrap().firmware(&arm));
+    assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
+}
+
+#[test]
+fn a_part_is_built_only_with_rails() {
+    let (mut sim, _, _) = board();
+    let error = part("ATmega328P-PU").unwrap().build("U1", &mut sim).err();
+    assert_eq!(error, Some(PartError::Build(BuildError::NoRails { reference: "U1".into() })));
+}
+
+/// The ATmega328P has 32 KiB of flash: nothing is at 1 MiB.
+#[test]
+fn firmware_the_memory_does_not_take_fails_the_build() {
+    let (mut sim, rails, _) = board();
+    let segment = Segment { addr: 0x10_0000, data: vec![0] };
+    let builder = part("ATmega328P-PU").unwrap().segments(&[segment]).rails(rails);
+    let error = builder.build("U1", &mut sim).expect_err("the firmware does not fit");
+    assert!(matches!(error, PartError::Build(BuildError::Load(_))), "{error}");
+}

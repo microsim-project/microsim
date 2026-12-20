@@ -38,6 +38,7 @@ pub struct MachineBuilder<C: Core> {
     reference: String,
     config: C::Config,
     wiring: Wiring,
+    firmware: Vec<Segment>,
 }
 
 impl<C: Core> MachineBuilder<C> {
@@ -58,10 +59,27 @@ impl<C: Core> MachineBuilder<C> {
         self
     }
 
+    /// Wire the chip as `wiring` says, in place of every connection and
+    /// the rails given so far.
+    #[must_use]
+    pub fn wiring(mut self, wiring: Wiring) -> Self {
+        self.wiring = wiring;
+        self
+    }
+
+    /// Put firmware into the chip's memory as it is built, as
+    /// [`Machine::load`] does afterwards. Building the chip fails if its
+    /// memory does not take it.
+    #[must_use]
+    pub fn load(mut self, segments: &[Segment]) -> Self {
+        self.firmware.extend_from_slice(segments);
+        self
+    }
+
     /// Build the chip and add it to `sim`. It starts at the simulation's
     /// time: its clock's edge 0 is then.
     pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
-        let MachineBuilder { reference, config, wiring } = self;
+        let MachineBuilder { reference, config, wiring, firmware } = self;
         let Some(rails) = wiring.rails else {
             return Err(BuildError::NoRails { reference });
         };
@@ -76,6 +94,9 @@ impl<C: Core> MachineBuilder<C> {
                 let why = format!("its pin {pin} cannot be put on a net of the board");
                 return Err(BuildError::Config { chip: machine.name, why });
             }
+        }
+        if !firmware.is_empty() {
+            machine.load(&firmware)?;
         }
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
@@ -149,6 +170,7 @@ impl<C: Core> Machine<C> {
             reference: reference.into(),
             config: config.into(),
             wiring: Wiring::default(),
+            firmware: Vec::new(),
         }
     }
 

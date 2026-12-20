@@ -145,17 +145,31 @@ impl Config {
 
     /// Set the fuse `name`, such as `"CKSEL"`, to `value`, in the bits as the
     /// datasheet writes them: 0 for a programmed bit.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no such fuse, or the value does not fit in it.
+    /// [`Config::set_fuse`] returns an error instead.
     #[track_caller]
     pub fn fuse(mut self, name: &str, value: u8) -> Self {
-        let (index, field) = self.field(name);
-        let mask = field.mask();
-        assert!(
-            value << field.bit & !mask == 0 && u16::from(value) >> field.width == 0,
-            "fuse {name} has {} bits, too few for {value:#b}",
-            field.width
-        );
-        self.fuses[index] = self.fuses[index] & !mask | value << field.bit;
+        if let Err(why) = self.set_fuse(name, value) {
+            panic!("{why}");
+        }
         self
+    }
+
+    /// Set the fuse `name` to `value`, as [`Config::fuse`] does, or say
+    /// why not: the chip has no such fuse, or the value does not fit in it.
+    pub fn set_fuse(&mut self, name: &str, value: u8) -> Result<(), String> {
+        let Some((index, field)) = fuses::find(self.device, name) else {
+            return Err(format!("the {} has no fuse {name}", self.device.name));
+        };
+        let mask = field.mask();
+        if u16::from(value) >> field.width != 0 {
+            return Err(format!("fuse {name} has {} bits, too few for {value:#b}", field.width));
+        }
+        self.fuses[index] = self.fuses[index] & !mask | value << field.bit;
+        Ok(())
     }
 
     /// Program the fuse bit `name`, such as `"CKDIV8"`: make it 0.
