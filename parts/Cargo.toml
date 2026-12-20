@@ -28,12 +28,17 @@ microsim-core.workspace = true
 microsim-logic.workspace = true
 
 [dev-dependencies]
+microsim-asm.workspace = true
 microsim-avr.workspace = true
 microsim-loader.workspace = true
 
 [[test]]
 name = "avr_hc595"
 required-features = ["logic"]
+
+[[test]]
+name = "avr_mcp23s17"
+required-features = ["io"]
 
 [lints]
 workspace = true

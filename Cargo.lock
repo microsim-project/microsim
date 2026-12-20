@@ -397,6 +397,7 @@ version = "0.1.0"
 name = "microsim-parts"
 version = "0.1.0"
 dependencies = [
+ "microsim-asm",
  "microsim-avr",
  "microsim-core",
  "microsim-loader",
