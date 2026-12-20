@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Register};
+use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Limits, Register};
+use microsim_core::sim::Time;
 
 use crate::gate::Gate;
 use crate::{
@@ -33,6 +34,9 @@ pub struct Description {
     /// The option bytes, in the memory `option`. Its other bytes are
     /// reserved.
     pub options: Vec<OptionByte>,
+    /// tTEMP, the reset release delay after power-on, as the chip's
+    /// parameter of that name gives it: see [`crate::reset`].
+    pub t_temp: Limits<Time>,
 }
 
 /// An option byte: a setting the chip loads at reset, which a programmer
@@ -223,6 +227,16 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
     }
 }
 
+/// tTEMP as `chip`'s description gives it: its checked parameter of that
+/// name, a time.
+fn t_temp(chip: &Chip) -> Result<Limits<Time>, Error> {
+    let parameter = chip.parameter("tTEMP").filter(|parameter| parameter.checked);
+    match parameter.and_then(microsim_chipdesc::Parameter::time) {
+        Some(limits) => Ok(limits),
+        None => error(format!("{} needs a checked parameter tTEMP, a time", chip.name)),
+    }
+}
+
 impl Description {
     /// The description of `part`, one of `chip`'s.
     ///
@@ -307,6 +321,7 @@ impl Description {
             pads,
             nrst,
             options,
+            t_temp: t_temp(chip)?,
         };
         description.check_overlaps()?;
         Ok(description)

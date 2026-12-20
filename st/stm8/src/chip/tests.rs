@@ -4,6 +4,7 @@
 //! Programs start at 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
+use microsim_chipdesc::Limits;
 use microsim_core::chip::{BuildError, Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
@@ -1025,6 +1026,29 @@ fn edited(edit: impl FnOnce(&mut microsim_chipdesc::Chip)) -> Result<Description
     let mut chip = stm8s::stm8s103().unwrap();
     edit(&mut chip);
     Description::new(&chip, stm8s103::PART)
+}
+
+/// tTEMP, the reset release delay, is 1.7 ms at most, and no datasheet
+/// gives a minimum or a typical value: DS6120 rev 15 and DS7147 rev 10 table
+/// 20, DS5855 rev 16 and DS5839 rev 13 table 19.
+#[test]
+fn t_temp_is_1700_us_at_most_on_every_chip() {
+    let chips = [stm8s::stm8s103(), stm8s::stm8s003(), stm8s::stm8s105(), stm8s::stm8s207()];
+    for chip in chips.map(Result::unwrap) {
+        let part = &chip.parts.iter().find(|part| part.checked).unwrap().name;
+        let t_temp = Description::new(&chip, part).unwrap().t_temp;
+        let maximum = Some(Time::from_us(1700));
+        assert_eq!(t_temp, Limits { minimum: None, typical: None, maximum }, "{}", chip.name);
+    }
+}
+
+#[test]
+fn a_chip_needs_a_checked_t_temp() {
+    let needs = "STM8S103 needs a checked parameter tTEMP, a time";
+    let error = edited(|chip| chip.parameters.clear());
+    assert_eq!(error.unwrap_err().message, needs);
+    let error = edited(|chip| chip.parameters[0].checked = false);
+    assert_eq!(error.unwrap_err().message, needs);
 }
 
 #[test]

@@ -903,7 +903,7 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, start_up, lsi, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        let delay = reset::delay(start_up).map_err(refuse)?;
+        let delay = reset::delay(start_up, device.t_temp).map_err(refuse)?;
         lsi.check().map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);

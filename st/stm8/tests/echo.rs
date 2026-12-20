@@ -7,9 +7,12 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::parse_ihex;
-use microsim_stm8::reset::MAXIMUM;
 use microsim_stm8::stm8s103::Standalone;
 use microsim_stm8::{Description, stm8s103, stm8s105, stm8s207};
+
+/// tTEMP, at most: DS6120 rev 15 table 20, DS5855 rev 16 and DS5839 rev 13
+/// table 19.
+const MAXIMUM: Time = Time::from_us(1700);
 
 /// DS6120 rev 15 table 6: the STM8S103F3's UART1 sends on PD5 and receives
 /// on PD6, and table 10: its receive interrupt is IRQ 18.

@@ -3,9 +3,10 @@
 //!
 //! DS6120 rev 15, DS7147 rev 10, DS5855 rev 16 and DS5839 rev 13, table 20
 //! or 19: "Reset is always generated after a tTEMP delay", the reset release
-//! delay, of 1.7 ms at most. None gives a typical value, so a chip is not
-//! built with [`StartUp::Typical`]. A chip powers on when it is built, at
-//! edge 0 of its clock.
+//! delay, of 1.7 ms at most. It is the parameter tTEMP of a chip's
+//! description. None gives a typical value, so a chip is not built with
+//! [`StartUp::Typical`]. A chip powers on when it is built, at edge 0 of its
+//! clock.
 //!
 //! "The NRST pin is both an input and an open-drain output with integrated
 //! RPU weak pull-up resistor" (section 8.2), which this model drives from the
@@ -24,6 +25,7 @@
 //! that came and went between two of its polls, which is one shorter than a
 //! cycle of the chip.
 
+use microsim_chipdesc::Limits;
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
@@ -35,10 +37,6 @@ use microsim_core::sim::{Builder, Clock, Time, first};
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
-
-/// tTEMP, at most. DS6120 rev 15 and DS7147 rev 10 table 20, DS5855 rev 16
-/// and DS5839 rev 13 table 19.
-pub const MAXIMUM: Time = Time::from_us(1700);
 
 /// tINFP(NRST), the shortest pulse on NRST that is not filtered.
 ///
@@ -60,15 +58,16 @@ pub const PULSE: Time = Time::from_us(20);
 /// What a finding of the reset logic names as having noticed it.
 const BY: &str = "the NRST pin";
 
-/// How long the chip stays in reset after power-on, if at all, or why
-/// `start_up` gives no time.
-pub fn delay(start_up: StartUp) -> Result<Option<Time>, String> {
+/// How long the chip stays in reset after power-on, if at all, given its
+/// datasheet's `t_temp`, or why `start_up` gives no time.
+pub fn delay(start_up: StartUp, t_temp: Limits<Time>) -> Result<Option<Time>, String> {
+    let given = |value: Option<Time>, which: &str| {
+        value.map(Some).ok_or_else(|| format!("the datasheet gives tTEMP no {which} value"))
+    };
     match start_up {
         StartUp::Skip => Ok(None),
-        StartUp::Typical => {
-            Err("the datasheet gives tTEMP no typical value, only a maximum".to_owned())
-        }
-        StartUp::Maximum => Ok(Some(MAXIMUM)),
+        StartUp::Typical => given(t_temp.typical, "typical"),
+        StartUp::Maximum => given(t_temp.maximum, "maximum"),
         StartUp::Exactly(time) => Ok(Some(time)),
     }
 }

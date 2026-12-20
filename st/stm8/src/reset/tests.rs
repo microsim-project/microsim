@@ -9,10 +9,13 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::parse_ihex;
 
-use super::{MAXIMUM, PULSE};
+use super::PULSE;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::of_u1;
 use crate::stm8s103;
+
+/// The STM8S103's tTEMP, at most: DS6120 rev 15 table 20.
+const MAXIMUM: Time = Time::from_us(1700);
 
 /// The most cycles a test program runs before it loops.
 const MAX_CYCLES: u64 = 10_000;

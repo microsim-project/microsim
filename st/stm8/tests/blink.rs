@@ -4,8 +4,10 @@
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
-use microsim_stm8::reset::MAXIMUM;
 use microsim_stm8::stm8s103::{Standalone, device};
+
+/// The STM8S103's tTEMP, at most: DS6120 rev 15 table 20.
+const MAXIMUM: Time = Time::from_us(1700);
 
 /// The times PB5 changed after power-on, and the levels, during the first
 /// `run` of simulated time of the firmware `name`, with the LED and its

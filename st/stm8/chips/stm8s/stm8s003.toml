@@ -372,3 +372,11 @@ at = 10
 shipped = 0xFF
 fields = { NHSECNT = "7:0" }
 checked = true
+
+# DS7147 rev 10 table 20: the reset release delay. "Reset is always generated after
+# a tTEMP delay."
+[parameter.tTEMP]
+type = "time"
+maximum = "1.7 ms"
+conditions = "VDD rising"
+checked = true
