@@ -246,3 +246,42 @@ fn asleep_an_interrupt_is_taken_at_once() {
     m.cpu.set_requests(maskable(0));
     assert_eq!(m.cpu.next_interrupt(), Some(0));
 }
+
+/// An interrupt wakes the CPU from each low-power mode, in 6 cycles, and
+/// RETI returns to the mode in 5: LPM0 to LPM4 are CPUOFF with SCG0, SCG1
+/// and OSCOFF as SLAU144K table 2-2 gives them. The interrupt keeps SCG0,
+/// as section 2.3.1 says. Table 3-14 for the cycles.
+#[test]
+fn an_interrupt_wakes_each_low_power_mode_and_reti_returns_to_it() {
+    let lpm =
+        [CPUOFF, SCG0 | CPUOFF, SCG1 | CPUOFF, SCG1 | SCG0 | CPUOFF, SCG1 | SCG0 | OSCOFF | CPUOFF];
+    for (n, mode) in lpm.into_iter().enumerate() {
+        let mut m = machine(msp430_asm!(
+            "
+            mov #0x0400, sp
+            bis r4, sr
+            inc r5
+            jmp .
+        isr:
+            inc r6
+            reti
+            .section .vectors, \"a\"
+            .space 2 * 4
+            .word isr
+            "
+        ));
+        let mut r = m.cpu.registers();
+        r.r[4] = mode | GIE;
+        m.cpu.set_registers(r);
+        assert_eq!(m.run(100), Ok(Stop::Asleep), "LPM{n}");
+        m.cpu.set_requests(maskable(4));
+        assert_eq!(m.step(), Ok(Stepped::Cycles(6)), "LPM{n}: the interrupt");
+        assert_eq!(m.cpu.registers().sr(), mode & SCG0, "LPM{n}: SR in the routine");
+        m.cpu.set_requests(Requests::default());
+        assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "LPM{n}: INC");
+        assert_eq!(m.step(), Ok(Stepped::Cycles(5)), "LPM{n}: RETI");
+        let r = m.cpu.registers();
+        assert!(m.cpu.sleeping(), "LPM{n}");
+        assert_eq!((r.sr(), r.r[5], r.r[6]), (mode | GIE, 0, 1), "LPM{n}");
+    }
+}
