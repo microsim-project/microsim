@@ -12,3 +12,10 @@ pub mod scs;
 mod tests;
 
 pub use cpu::{Config, Cpu};
+
+/// A microcontroller with an ARMv7-M core: a device in a
+/// [`Sim`](microsim_core::sim::Sim), built as [`crate::mcu`] describes.
+pub type Mcu = microsim_core::chip::Machine<Cpu>;
+
+/// A simulation with a single chip with an ARMv7-M core in it.
+pub type Standalone = microsim_core::chip::Standalone<Cpu>;

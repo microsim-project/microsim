@@ -1,11 +1,12 @@
-//! A Cortex-M0+ microcontroller as a device in a [`Sim`](sim::Sim): the core, its
+//! A Cortex-M microcontroller as a device in a [`Sim`](sim::Sim): the core, its
 //! memories, and whatever peripherals the vendor put around it.
 //!
 //! Nothing here knows about any vendor. A chip crate describes its chip
-//! with a [`Builder`]: memory regions and aliases, peripherals at address
-//! ranges, and the pins they drive. What a chip is built from implements
-//! [`Describe`], which makes the builder once there is a simulation to add
-//! the chip's nets to. Peripherals ask for interrupts with
+//! with a [`Builder`]: the config of its core, and a [`Layout`] of memory
+//! regions and aliases, peripherals at address ranges, and the pins they
+//! drive. The layout is the same for each core. What a chip is built from
+//! implements [`Describe`], which makes the builder once there is a simulation
+//! to add the chip's nets to. Peripherals ask for interrupts with
 //! bit n of [`Peripheral::interrupts`] for IRQ n of the NVIC.
 //!
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the
@@ -14,6 +15,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::ops::{Deref, DerefMut};
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
@@ -25,11 +27,12 @@ use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
 
 use crate::step::Slowly;
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
 
 pub use microsim_core::chip::{Chip, Io};
 
-/// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim).
+/// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim). One with
+/// an ARMv7-M core is a [`v7m::Mcu`].
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single Cortex-M0+ chip in it.
@@ -260,12 +263,13 @@ impl Bus for MemoryBus<'_> {
     }
 }
 
-/// What a Cortex-M0+ chip is built from, such as a vendor's description
-/// of it, or a [`Builder`] itself.
+/// What a chip is built from, such as a vendor's description of it, or a
+/// [`Builder`] itself, for a core whose config is `K`: [`Config`] for the
+/// ARMv6-M core, [`v7m::Config`] for the ARMv7-M one.
 ///
 /// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
 /// anything that implements it.
-pub trait Describe: Send + 'static {
+pub trait Describe<K = Config>: Send + 'static {
     /// Describe the chip, adding the nets and drivers its peripherals need
     /// to its component, through `sim`, with its pins on the board's nets
     /// that `wiring` names.
@@ -273,7 +277,7 @@ pub trait Describe: Send + 'static {
         self: Box<Self>,
         sim: &mut sim::Builder,
         wiring: Wiring,
-    ) -> Result<Builder, BuildError>;
+    ) -> Result<Builder<K>, BuildError>;
 
     /// The supply pins of the chip's package, if its description has them.
     fn supplies(&self) -> Vec<SupplyPin> {
@@ -287,10 +291,17 @@ impl<D: Describe> From<D> for Box<dyn Describe> {
     }
 }
 
-/// Describes a chip, to add it to a simulation.
-pub struct Builder {
+impl<D: Describe<v7m::Config>> From<D> for Box<dyn Describe<v7m::Config>> {
+    fn from(describe: D) -> Self {
+        Box::new(describe)
+    }
+}
+
+/// What a chip has around its core, whichever core that is: its memories,
+/// its peripherals and its pins. A vendor's peripheral models add
+/// themselves to it.
+pub struct Layout {
     name: String,
-    config: Config,
     hz: u64,
     mem: Memory,
     peripherals: Peripherals,
@@ -301,23 +312,7 @@ pub struct Builder {
     starts: bool,
 }
 
-impl Builder {
-    /// A chip called `name`, such as `"STM32C031C6T"`, with a core
-    /// configured as `config`, clocked at `hz`.
-    pub fn new(name: impl Into<String>, config: Config, hz: u64) -> Self {
-        Builder {
-            name: name.into(),
-            config,
-            hz,
-            mem: Memory::default(),
-            peripherals: Peripherals::new(),
-            map: AddressMap::new(),
-            pins: BTreeMap::new(),
-            shared: SharedState::default(),
-            starts: false,
-        }
-    }
-
+impl Layout {
     /// Have the peripherals share `state`, which a reset puts back as it is
     /// now. See [`BusCx::shared`].
     ///
@@ -408,9 +403,250 @@ impl Builder {
     }
 }
 
-impl Describe for Builder {
-    fn describe(self: Box<Self>, _: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
+/// Describes a chip, to add it to a simulation: its [`Layout`], and the
+/// config of its core, `K`.
+///
+/// It dereferences to its layout, so that what adds memories and
+/// peripherals does not depend on the core.
+pub struct Builder<K = Config> {
+    config: K,
+    layout: Layout,
+}
+
+impl<K> Builder<K> {
+    /// A chip called `name`, such as `"STM32C031C6T"`, with a core
+    /// configured as `config`, clocked at `hz`.
+    pub fn new(name: impl Into<String>, config: K, hz: u64) -> Self {
+        let layout = Layout {
+            name: name.into(),
+            hz,
+            mem: Memory::default(),
+            peripherals: Peripherals::new(),
+            map: AddressMap::new(),
+            pins: BTreeMap::new(),
+            shared: SharedState::default(),
+            starts: false,
+        };
+        Builder { config, layout }
+    }
+}
+
+impl<K> Deref for Builder<K> {
+    type Target = Layout;
+
+    fn deref(&self) -> &Layout {
+        &self.layout
+    }
+}
+
+impl<K> DerefMut for Builder<K> {
+    fn deref_mut(&mut self) -> &mut Layout {
+        &mut self.layout
+    }
+}
+
+impl<K: Send + 'static> Describe<K> for Builder<K> {
+    fn describe(
+        self: Box<Self>,
+        _: &mut sim::Builder,
+        _: Wiring,
+    ) -> Result<Builder<K>, BuildError> {
         Ok(*self)
+    }
+}
+
+/// What the chip around an Arm core needs of it, whichever architecture
+/// it has. Each core's [`Core`] impl hands its work to the functions
+/// below, which do it alike for each.
+trait Cortex: Sized + Send + 'static {
+    type Config;
+
+    fn new(config: Self::Config) -> Self;
+    fn now(&self) -> u64;
+    /// The chip's interrupt request lines, bit n for IRQ n.
+    fn set_lines(&mut self, lines: u64);
+    /// Whether the program asked for a system reset since this was last
+    /// asked, as AIRCR.SYSRESETREQ does.
+    fn take_reset_request(&mut self) -> bool;
+    /// What tells an instruction that branches to itself from one that
+    /// changes something: the PC, the SP and IPSR.
+    fn place(&self) -> (u32, u32, u32);
+    fn sleeping(&self) -> bool;
+    fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles>;
+    fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
+    where
+        B::Io: Send + 'static;
+    fn resume<B: Bus>(&mut self, bus: &mut B, answer: Result<u32, ComponentFault>) -> Slowly<B::Io>
+    where
+        B::Io: 'static;
+}
+
+impl Cortex for Cpu {
+    type Config = Config;
+
+    fn new(config: Config) -> Self {
+        Cpu::new(config)
+    }
+
+    fn now(&self) -> u64 {
+        Cpu::now(self)
+    }
+
+    fn set_lines(&mut self, lines: u64) {
+        self.set_irq_lines(nvic_lines(lines));
+    }
+
+    fn take_reset_request(&mut self) -> bool {
+        std::mem::take(&mut self.reset_requested)
+    }
+
+    fn place(&self) -> (u32, u32, u32) {
+        (self.pc, self.sp(), self.ipsr)
+    }
+
+    fn sleeping(&self) -> bool {
+        Cpu::sleeping(self)
+    }
+
+    fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
+        Cpu::begin(self, bus)
+    }
+
+    fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
+    where
+        B::Io: Send + 'static,
+    {
+        Cpu::finish(self, bus)
+    }
+
+    fn resume<B: Bus>(&mut self, bus: &mut B, answer: Result<u32, ComponentFault>) -> Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        Cpu::resume(self, bus, answer)
+    }
+}
+
+impl Cortex for v7m::Cpu {
+    type Config = v7m::Config;
+
+    fn new(config: v7m::Config) -> Self {
+        v7m::Cpu::new(config)
+    }
+
+    fn now(&self) -> u64 {
+        v7m::Cpu::now(self)
+    }
+
+    /// The chip's lines reach IRQ63 at most: see [`v7m::Cpu::set_irq_lines`]
+    /// for the rest.
+    // TODO: lines past IRQ63, once the chip's lines are wider (ENG-1201).
+    fn set_lines(&mut self, lines: u64) {
+        self.set_irq_lines(&[lines]);
+    }
+
+    fn take_reset_request(&mut self) -> bool {
+        std::mem::take(&mut self.reset_requested)
+    }
+
+    fn place(&self) -> (u32, u32, u32) {
+        (self.pc, self.sp(), self.ipsr)
+    }
+
+    fn sleeping(&self) -> bool {
+        v7m::Cpu::sleeping(self)
+    }
+
+    fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
+        v7m::Cpu::begin(self, bus)
+    }
+
+    fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
+    where
+        B::Io: Send + 'static,
+    {
+        v7m::Cpu::finish(self, bus)
+    }
+
+    fn resume<B: Bus>(&mut self, bus: &mut B, answer: Result<u32, ComponentFault>) -> Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        v7m::Cpu::resume(self, bus, answer)
+    }
+}
+
+/// Build the chip that `describe` describes, around a core of type `C`.
+fn build<C: Cortex + Core<Memory = Memory>>(
+    sim: &mut sim::Builder,
+    describe: Box<dyn Describe<<C as Cortex>::Config>>,
+    wiring: Wiring,
+) -> Result<Machine<C>, BuildError> {
+    let Builder { config, layout } = describe.describe(sim, wiring)?;
+    if layout.mem.peek(0, Size::Word).is_none() || layout.mem.peek(4, Size::Word).is_none() {
+        return Err(BuildError::Config {
+            chip: layout.name,
+            why: "a Cortex-M core needs memory at address 0 for its vector table".into(),
+        });
+    }
+    let io = Io::new(layout.peripherals, layout.map);
+    let chip = Chip::new(io, layout.hz).with_shared(layout.shared);
+    let mut machine = Machine::new(layout.name, C::new(config), layout.mem, chip, layout.pins);
+    if layout.starts {
+        machine.reset_core();
+    }
+    Ok(machine)
+}
+
+/// Take an interrupt, or execute one instruction, as [`Core::advance`].
+fn advance<C: Cortex>(
+    core: &mut C,
+    lines: u64,
+    mem: &mut Memory,
+    chip: &Chip,
+) -> Result<Step, ComponentFault> {
+    if core.take_reset_request() {
+        let what = "a system reset request (AIRCR.SYSRESETREQ)";
+        return Ok(Step::Waiting(core.now(), Request::Reset(what)));
+    }
+    core.set_lines(lines);
+    let (place, start) = (core.place(), core.now());
+    let mut bus = InstructionBus { mem, chip, start };
+    let cycles = match core.begin(&mut bus) {
+        Some(cycles) => cycles,
+        None => match core.finish(&mut bus) {
+            Slowly::Done(result) => result?,
+            Slowly::Waiting((cycle, access)) => {
+                return Ok(Step::Waiting(cycle, Request::Access(access)));
+            }
+        },
+    };
+    if cycles == 0 {
+        return Ok(Step::Idle(1));
+    }
+    // An instruction that branches to itself changes nothing, so its
+    // repetitions can be skipped, as long as the skipping stops where
+    // an iteration would have ended anyway.
+    if core.place() == place && !core.sleeping() {
+        return Ok(Step::Idle(core.now() - start));
+    }
+    Ok(Step::Running)
+}
+
+/// Carry on with the instruction that waited, as [`Core::resume`].
+///
+/// An instruction that waited for a peripheral never branches to itself
+/// unchanged, so it is never idle.
+fn resume<C: Cortex>(
+    core: &mut C,
+    answer: Result<u32, ComponentFault>,
+    mem: &mut Memory,
+    chip: &Chip,
+) -> Result<Step, ComponentFault> {
+    let mut bus = InstructionBus { mem, chip, start: core.now() };
+    match core.resume(&mut bus, answer) {
+        Slowly::Done(result) => result.map(|_| Step::Running),
+        Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
     }
 }
 
@@ -427,21 +663,7 @@ impl Core for Cpu {
         describe: Box<dyn Describe>,
         wiring: Wiring,
     ) -> Result<Mcu, BuildError> {
-        let builder = describe.describe(sim, wiring)?;
-        if builder.mem.peek(0, Size::Word).is_none() || builder.mem.peek(4, Size::Word).is_none() {
-            return Err(BuildError::Config {
-                chip: builder.name,
-                why: "a Cortex-M0+ needs memory at address 0 for its vector table".into(),
-            });
-        }
-        let io = Io::new(builder.peripherals, builder.map);
-        let chip = Chip::new(io, builder.hz).with_shared(builder.shared);
-        let cpu = Cpu::new(builder.config);
-        let mut machine = Machine::new(builder.name, cpu, builder.mem, chip, builder.pins);
-        if builder.starts {
-            machine.reset_core();
-        }
-        Ok(machine)
+        build(sim, describe, wiring)
     }
 
     fn now(&self) -> u64 {
@@ -461,47 +683,16 @@ impl Core for Cpu {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
-        if std::mem::take(&mut self.reset_requested) {
-            let what = "a system reset request (AIRCR.SYSRESETREQ)";
-            return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
-        }
-        self.set_irq_lines(nvic_lines(lines));
-        let (pc, sp, ipsr, start) = (self.pc, self.sp(), self.ipsr, Cpu::now(self));
-        let mut bus = InstructionBus { mem, chip, start };
-        let cycles = match self.begin(&mut bus) {
-            Some(cycles) => cycles,
-            None => match self.finish(&mut bus) {
-                Slowly::Done(result) => result?,
-                Slowly::Waiting((cycle, access)) => {
-                    return Ok(Step::Waiting(cycle, Request::Access(access)));
-                }
-            },
-        };
-        if cycles == 0 {
-            return Ok(Step::Idle(1));
-        }
-        // An instruction that branches to itself changes nothing, so its
-        // repetitions can be skipped, as long as the skipping stops where
-        // an iteration would have ended anyway.
-        if self.pc == pc && self.sp() == sp && self.ipsr == ipsr && !self.sleeping() {
-            return Ok(Step::Idle(Cpu::now(self) - start));
-        }
-        Ok(Step::Running)
+        advance(self, lines, mem, chip)
     }
 
-    /// An instruction that waited for a peripheral never branches to
-    /// itself unchanged, so it is never idle.
     fn resume(
         &mut self,
         answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
-        let mut bus = InstructionBus { mem, chip, start: Cpu::now(self) };
-        match Cpu::resume(self, &mut bus, answer) {
-            Slowly::Done(result) => result.map(|_| Step::Running),
-            Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
-        }
+        resume(self, answer, mem, chip)
     }
 
     fn has_work(&mut self, lines: u64) -> bool {
@@ -516,6 +707,66 @@ impl Core for Cpu {
 
     fn skip_until(&mut self, cycle: u64) {
         Cpu::skip_until(self, cycle);
+    }
+}
+
+impl Core for v7m::Cpu {
+    type Memory = Memory;
+    type Config = Box<dyn Describe<v7m::Config>>;
+
+    fn supplies(describe: &Box<dyn Describe<v7m::Config>>) -> Vec<SupplyPin> {
+        describe.supplies()
+    }
+
+    fn build(
+        sim: &mut sim::Builder,
+        describe: Box<dyn Describe<v7m::Config>>,
+        wiring: Wiring,
+    ) -> Result<Machine<v7m::Cpu>, BuildError> {
+        build(sim, describe, wiring)
+    }
+
+    fn now(&self) -> u64 {
+        v7m::Cpu::now(self)
+    }
+
+    /// Reset from the vector table.
+    fn reset(&mut self, mem: &mut Memory) {
+        // Reset only reads the vector table's two words from memory, which
+        // the builder made sure exists.
+        v7m::Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
+    }
+
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        advance(self, lines, mem, chip)
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        resume(self, answer, mem, chip)
+    }
+
+    fn has_work(&mut self, lines: u64) -> bool {
+        Cortex::set_lines(self, lines);
+        v7m::Cpu::has_work(self)
+    }
+
+    /// SysTick.
+    fn next_event(&self) -> Option<u64> {
+        v7m::Cpu::next_event(self)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        v7m::Cpu::skip_until(self, cycle);
     }
 }
 

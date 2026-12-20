@@ -66,9 +66,12 @@ So a chip that is built runs as described.
 - AVR: `microchip/avr/src/device.rs` works out which model takes which
   registers, vectors and pins, by their names in the description.
 
-A Cortex-M0+ chip is the core from `arm`, with a vendor's peripherals put
-around it by `arm::mcu::Builder`. An AVR chip is built in the AVR crate. Both
-run in a simulation through `core::chip::Machine`, the same for every core.
+A Cortex-M chip is a core from `arm`, the ARMv6-M or the ARMv7-M one, with a
+vendor's peripherals put around it by `arm::mcu::Builder`. The builder holds
+the core's config and a `Layout` of memories, peripherals and pins, which is
+the same for either core, so that peripheral models do not depend on it. An
+AVR chip is built in the AVR crate. Both run in a simulation through
+`core::chip::Machine`, the same for every core.
 
 Chip-wide state that several peripherals depend on, such as the STM32's clock
 tree and clock gates, is owned by the chip and shared with the peripherals

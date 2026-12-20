@@ -14,7 +14,7 @@ use crate::exception_tests::label;
 use crate::mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_core::chip::{BuildError, Wiring};
 
-use crate::{Config, Size};
+use crate::{Config, Size, v7m};
 
 /// `fault`, raised by the peripheral `peripheral`, as the chip names it.
 fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
@@ -31,8 +31,16 @@ fn in_u1(fault: ComponentFault) -> Fault {
 /// peripherals to the chip's component.
 struct Described<F>(F);
 
-impl<F: FnOnce(&mut sim::Builder) -> Builder + Send + 'static> Describe for Described<F> {
-    fn describe(self: Box<Self>, sim: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
+impl<K, F> Describe<K> for Described<F>
+where
+    K: Send + 'static,
+    F: FnOnce(&mut sim::Builder) -> Builder<K> + Send + 'static,
+{
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        _: Wiring,
+    ) -> Result<Builder<K>, BuildError> {
         Ok((self.0)(sim))
     }
 }
@@ -943,7 +951,7 @@ fn a_chip_without_memory_at_address_0_is_refused() {
     let Err(error) = Standalone::new(builder) else { panic!("the chip was built") };
     assert_eq!(
         error.to_string(),
-        "cannot build the TEST: a Cortex-M0+ needs memory at address 0 for its vector table"
+        "cannot build the TEST: a Cortex-M core needs memory at address 0 for its vector table"
     );
 }
 
@@ -1269,4 +1277,201 @@ fn a_fault_in_a_bus_masters_access_stops_the_run() {
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, CLOCK);
     let what = "a bus master's write that changes the clock";
     assert_eq!(mcu.run_to(us(30)), Err(in_u1(ComponentFault::Unmodelled { what })));
+}
+
+/// A chip with an ARMv7-M core, with the LED, the timer and the slow
+/// register of [`chip`], and [`ResetLogic`] if `reset_logic`.
+fn m4_chip(elf: &[u8], reset_logic: bool) -> (v7m::Standalone, NetId) {
+    let mut builder = Builder::new("TEST", v7m::Config::cortex_m4f(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let net = sim.add_net("LED");
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        if reset_logic {
+            builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
+        }
+        builder.pin("LED", net);
+        builder
+    });
+    let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v7m::Standalone { sim, id, rails };
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let net = mcu.pin("LED").unwrap();
+    (mcu, net)
+}
+
+/// A chip with an ARMv7-M core runs its 32-bit instructions, and one of
+/// them waits for a peripheral as an ARMv6-M core's would.
+#[test]
+fn an_armv7m_core_in_a_chip_waits_for_a_peripheral_that_answers_later() {
+    let (mut mcu, led) = m4_chip(
+        thumb_asm!(
+            "
+                .syntax unified
+                .cpu cortex-m4
+                .word 0x20001000, main
+                .thumb_func
+            main:
+                movw r0, #0x3000
+                movt r0, #0x4000
+                ldr.w r2, [r0]
+                movw r3, #0
+                movt r3, #0x4000
+                movs r1, #1
+                str.w r1, [r3]
+                b .
+            "
+        ),
+        false,
+    );
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert!(mcu.cpu.reg(2) >= 25, "the read waited for the answer: {}", mcu.cpu.reg(2));
+    let (at, level) = *mcu.nets().history(led).last().unwrap();
+    assert_eq!(level, Level::High);
+    assert!(at > us(u64::from(mcu.cpu.reg(2))), "the store came after the answer");
+}
+
+/// A peripheral's interrupt reaches a chip's ARMv7-M core, which runs
+/// its handler and returns.
+#[test]
+fn a_peripheral_interrupt_reaches_an_armv7m_core() {
+    let elf = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .org 4 * 16 // IRQ 0
+            .word handler
+            .org 0x100
+            .thumb_func
+        main:
+            movw r0, #0x1000
+            movt r0, #0x4000
+            movw r2, #0xE100
+            movt r2, #0xE000
+            movs r1, #1
+            str r1, [r2] // enable IRQ 0
+            str r1, [r0] // start the timer
+            b .
+            .thumb_func
+        handler:
+            movs r6, #0
+            str r6, [r0] // clear the request
+            movs r7, #1
+            bx lr
+        "
+    );
+    let (mut mcu, _) = m4_chip(elf, false);
+    while mcu.cpu.ipsr == 0 {
+        mcu.step().unwrap();
+    }
+    assert_eq!(mcu.cpu.pc, label(elf, "handler"));
+    assert!(mcu.cycles() > 100, "the timer counted first");
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.ipsr, mcu.cpu.reg(7)), (0, 1));
+}
+
+/// A peripheral's interrupt wakes a chip's ARMv7-M core from WFI.
+#[test]
+fn a_peripheral_interrupt_wakes_a_sleeping_armv7m_core() {
+    let elf = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .org 4 * 16 // IRQ 0
+            .word handler
+            .org 0x100
+            .thumb_func
+        main:
+            movw r0, #0x1000
+            movt r0, #0x4000
+            movw r2, #0xE100
+            movt r2, #0xE000
+            movs r1, #1
+            str r1, [r2] // enable IRQ 0
+            str r1, [r0] // start the timer
+        sleep:
+            wfi
+            b sleep
+            .thumb_func
+        handler:
+            movs r6, #0
+            str r6, [r0] // clear the request
+            adds r7, #1
+            bx lr
+        "
+    );
+    let (mut mcu, _) = m4_chip(elf, false);
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping());
+    assert_eq!(mcu.cpu.reg(7), 1, "the handler ran once");
+}
+
+/// Counts its starts in the first word of RAM, and requests a system reset
+/// on the first two, with AIRCR.SYSRESETREQ (DDI 0403E.e B3.2.6).
+const M4_RESETS_ITSELF_TWICE: &[u8] = thumb_asm!(
+    "
+        .syntax unified
+        .cpu cortex-m4
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        movw r0, #0
+        movt r0, #0x2000
+        ldr r1, [r0]
+        adds r1, #1
+        str r1, [r0]
+        cmp r1, #3
+        beq done
+        ldr r2, =0xE000ED0C
+        ldr r3, =0x05FA0004
+        str r3, [r2]
+    done:
+        b .
+    "
+);
+
+/// The chip's reset logic takes an ARMv7-M core's reset request, as it
+/// takes an ARMv6-M core's.
+#[test]
+fn an_armv7m_cores_reset_request_restarts_the_program_once_the_chip_takes_it() {
+    let (mut mcu, _) = m4_chip(M4_RESETS_ITSELF_TWICE, true);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    let ram = mcu.mem.region("ram").unwrap();
+    assert_eq!(u32::from_le_bytes(ram[..4].try_into().unwrap()), 3);
+}
+
+/// Without reset logic to take it, the request faults.
+#[test]
+fn an_armv7m_cores_reset_request_that_no_peripheral_takes_is_unmodelled() {
+    let (mut mcu, _) = m4_chip(M4_RESETS_ITSELF_TWICE, false);
+    assert_eq!(
+        mcu.run(1_000),
+        Err(in_u1(ComponentFault::Unmodelled {
+            what: "a system reset request (AIRCR.SYSRESETREQ)"
+        }))
+    );
+}
+
+/// A chip with an ARMv7-M core needs its vector table at address 0 too.
+#[test]
+fn a_chip_with_an_armv7m_core_without_memory_at_address_0_is_refused() {
+    let mut builder = Builder::new("TEST", v7m::Config::cortex_m4f(), 1_000_000);
+    builder.memory("ram", RAM, 0x1000, true, 0);
+    assert_eq!(
+        v7m::Standalone::new(builder).err(),
+        Some(BuildError::Config {
+            chip: "TEST".into(),
+            why: "a Cortex-M core needs memory at address 0 for its vector table".into(),
+        })
+    );
 }

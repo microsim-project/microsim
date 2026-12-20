@@ -1430,11 +1430,34 @@ impl Cpu {
         step::finish_at_once(self, bus, Cx::finish)
     }
 
+    /// The slow part of a step that [`Cpu::begin`] could not finish. It
+    /// may wait for an access that the bus leaves to whoever runs the
+    /// core: then it keeps the step until [`Cpu::resume`].
+    pub(crate) fn finish<B: Bus>(&mut self, bus: &mut B) -> step::Slowly<B::Io>
+    where
+        B::Io: Send + 'static,
+    {
+        step::finish(self, bus, Cx::finish)
+    }
+
+    /// Carry on with the step that waits, now that its access came to
+    /// `answer`.
+    pub(crate) fn resume<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        answer: Result<u32, ComponentFault>,
+    ) -> step::Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        step::resume(self, bus, answer)
+    }
+
     /// The part of a step that cannot suspend. Most steps finish here,
     /// and return their cycles. `None` if the rest is for the slow part:
     /// a fetch or an access the bus could not do at once, an exception,
     /// or a fault.
-    fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
+    pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
         self.event |= self.scs.latch().event;
         if self.sleep.is_some() {
