@@ -66,6 +66,7 @@ pub enum Core {
     Avr(AvrCore),
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
+    Msp430(Msp430Core),
 }
 
 /// An Arm Cortex-M core and the options the chip's designer chose for it.
@@ -138,6 +139,13 @@ pub struct W65c02sCore {
 pub struct Stm8Core {
     /// The stack pointer after reset, which is the top of RAM.
     pub sp_reset: u16,
+    pub checked: bool,
+}
+
+/// A TI MSP430 core, the 16-bit CPU without the CPUX extensions, which has
+/// no options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Msp430Core {
     pub checked: bool,
 }
 
@@ -422,6 +430,7 @@ impl Chip {
             Core::Avr(core) => core.checked,
             Core::W65c02s(core) => core.checked,
             Core::Stm8(core) => core.checked,
+            Core::Msp430(core) => core.checked,
         };
         if !checked {
             unchecked.push("core".to_owned());
@@ -787,6 +796,7 @@ impl Loader<'_> {
             file::Core::Stm8(core) => {
                 Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
             }
+            file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
         };
         let memories = self.memories(chip)?;
         let mut peripherals = Vec::new();
@@ -1102,6 +1112,16 @@ impl Loader<'_> {
             let Some(number) = written.checked_sub(self.family.file.interrupt_base) else {
                 return invalid(CHIP, format!("{name}'s {interrupt} has number {written}"));
             };
+            // An MSP430's vectors are 0FFC0h to 0FFFEh, 32 of them, the
+            // last of which is reset's. SLAU144K section 2.2.4.
+            if let Core::Msp430(_) = core
+                && number >= 31
+            {
+                return invalid(
+                    CHIP,
+                    format!("{name}'s {interrupt} is {number}, but an MSP430's are 0 to 30"),
+                );
+            }
             if let Core::Arm(arm) = core
                 && number >= arm.interrupts
             {
@@ -1215,15 +1235,30 @@ impl Loader<'_> {
         Ok(fuses)
     }
 
-    /// The port peripheral and bit of a pad, such as GPIOA and 2 for PA2.
+    /// The port peripheral and bit of a pad, such as GPIOA and 2 for PA2,
+    /// or, where ports are numbered, P1 and 3 for P1.3.
     fn port(&self, chip: &file::Chip, pad: &str) -> Result<(String, u32), Error> {
+        let not_a_port = || {
+            invalid(
+                CHIP,
+                format!("{pad} is not P, a letter and a number, or P, a digit, . and a number"),
+            )
+        };
         let mut chars = pad.chars();
         let (Some('P'), Some(letter)) = (chars.next(), chars.next()) else {
-            return invalid(CHIP, format!("{pad} is not P, a letter and a number"));
+            return not_a_port();
         };
-        let bit = match chars.as_str().parse::<u32>() {
-            Ok(bit) if letter.is_ascii_uppercase() && bit < 32 => bit,
-            _ => return invalid(CHIP, format!("{pad} is not P, a letter and a number")),
+        let bit = match letter {
+            'A'..='Z' => chars.as_str(),
+            '0'..='9' => match chars.as_str().strip_prefix('.') {
+                Some(bit) => bit,
+                None => return not_a_port(),
+            },
+            _ => return not_a_port(),
+        };
+        let bit = match bit.parse::<u32>() {
+            Ok(bit) if bit < 32 => bit,
+            _ => return not_a_port(),
         };
         let Some(port) = &self.family.file.port else {
             return invalid(CHIP, format!("{pad} is a port's bit, but the family has no ports"));

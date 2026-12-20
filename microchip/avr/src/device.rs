@@ -887,7 +887,7 @@ fn avr_core(chip: &Chip) -> Result<(&chipdesc::AvrCore, bool), Error> {
             return unsupported(format!("{name}'s core is not checked"));
         }
         chipdesc::Core::Avr(core) => core,
-        chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) | chipdesc::Core::Stm8(_) => {
+        _ => {
             return unsupported(format!("{name} is not an AVR"));
         }
     };

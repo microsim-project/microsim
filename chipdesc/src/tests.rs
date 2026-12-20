@@ -336,6 +336,15 @@ fn a_w65c02s_core_has_no_options() {
 }
 
 #[test]
+fn an_msp430_core_has_no_options() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let text = with(ARM_CHIP, arm_core, "[core.msp430]\nchecked = true\n\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.core, Core::Msp430(Msp430Core { checked: true }));
+}
+
+#[test]
 fn an_stm8_core_has_its_stack_pointer_after_reset() {
     let arm_core =
         &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
@@ -847,6 +856,42 @@ fn a_pad_of_a_port_the_chip_lacks_is_refused() {
     assert!(message.contains("PC2 belongs to GPIOC"), "{message}");
     let message = arm_error("PB7 = {", "VDD = {");
     assert!(message.contains("VDD is not P, a letter and a number"), "{message}");
+}
+
+/// The Arm sample with its ports numbered, as an MSP430's are: GPIOA is
+/// GPIO1, and PA2 is P1.2.
+fn numbered_ports() -> String {
+    // A name with a full stop is quoted, or TOML takes it as a dotted key.
+    ARM_CHIP
+        .replace("\nPA2 = {", "\n\"PA2\" = {")
+        .replace("\nPB7 = {", "\n\"PB7\" = {")
+        .replace("GPIOA", "GPIO1")
+        .replace("GPIOB", "GPIO2")
+        .replace("PA2", "P1.2")
+        .replace("PB7", "P2.7")
+}
+
+#[test]
+fn a_pad_of_a_numbered_port_is_p_a_digit_a_full_stop_and_its_bit() {
+    let chip = load(ARM_FAMILY, &arm_kinds(), &numbered_ports()).unwrap();
+    let pad = chip.pad("P1.2").unwrap();
+    assert_eq!(pad.port, Some(PortBit { peripheral: "GPIO1".to_owned(), bit: 2 }));
+    for wrong in ["P12", "P1.", "P1.x", "P1.32"] {
+        let text = numbered_ports().replace("P1.2", wrong);
+        let error = load(ARM_FAMILY, &arm_kinds(), &text).unwrap_err();
+        assert!(error.message.contains("is not P, a letter and a number"), "{}", error.message);
+    }
+}
+
+#[test]
+fn an_msp430_s_interrupts_are_its_vectors_below_reset() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let msp430 = with(ARM_CHIP, arm_core, "[core.msp430]\n\n");
+    let numbered = |number: u32| msp430.replace("global = 28", &format!("global = {number}"));
+    assert!(load(ARM_FAMILY, &arm_kinds(), &numbered(30)).is_ok());
+    let error = load(ARM_FAMILY, &arm_kinds(), &numbered(31)).unwrap_err();
+    assert!(error.message.contains("USART2's global is 31"), "{}", error.message);
 }
 
 #[test]

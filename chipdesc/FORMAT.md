@@ -70,8 +70,10 @@ widths = [8, 16, 32]
 interrupt_base = 0
 
 # Optional: the peripheral a pad belongs to, where {port} is the pad's letter:
-# PA3 is bit 3 of GPIOA. A family without it has no pads that are a port's
-# bits.
+# PA3 is bit 3 of GPIOA. Where ports are numbered, as an MSP430's are, a pad
+# is P, the digit, a full stop and the bit: with port = "P{port}", P1.3 is bit
+# 3 of P1. Its name is quoted as a key, "P1.3", as TOML would take P1.3 as a
+# dotted key. A family without it has no pads that are a port's bits.
 port = "GPIO{port}"
 
 # Optional: the names of a wide register's bytes, as in UBRR0L and UBRR0H for
@@ -128,7 +130,8 @@ name = "STM32C031"
 # Optional: signals that belong to no peripheral, which pads may carry.
 signals = ["EVENTOUT"]
 
-# The core: [core.arm], [core.avr], [core.w65c02s] or [core.stm8].
+# The core: [core.arm], [core.avr], [core.w65c02s], [core.stm8] or
+# [core.msp430].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -168,6 +171,9 @@ reset_hz = 12_000_000
 # For an STM8, sp_reset is the stack pointer after reset:
 # [core.stm8]
 # sp_reset = 0x03FF
+#
+# For a TI MSP430 with the 16-bit CPU, which has no options:
+# [core.msp430]
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.
