@@ -24,6 +24,18 @@ pub trait Blueprint {
     /// The error says why not, such as that the part has no such fuse.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), String>;
 
+    /// Put a crystal of `hz` between the pads `pads`, such as PB6 and PB7,
+    /// in either order. The part's settings decide whether it runs from
+    /// it. The error says why not, such as that no oscillator of the part
+    /// is on those pads.
+    fn crystal(&mut self, pads: [&str; 2], hz: u64) -> Result<(), String>;
+
+    /// The address at which a segment loads into the start of the memory
+    /// called `name`, such as `"eeprom"`, as the part's description names
+    /// its memories. The error says why not, such as that the part has no
+    /// such memory, or that it is not one a programmer writes.
+    fn memory(&self, name: &str) -> Result<u32, String>;
+
     /// Place the part in `sim` as the component `reference`, such as
     /// "U1", wired as `wiring` says, with `firmware` in its memory.
     fn build(

@@ -174,3 +174,130 @@ fn firmware_the_memory_does_not_take_fails_the_build() {
     let error = builder.build("U1", &mut sim).expect_err("the firmware does not fit");
     assert!(matches!(error, PartError::Build(BuildError::Load(_))), "{error}");
 }
+
+/// An Arduino Uno's clock: a 16 MHz crystal, and a low fuse of 0xFF, which
+/// selects the low power crystal oscillator for 8 to 16 MHz, undivided
+/// (DS40002061B tables 9-3 and 28-9). `blink.c` then toggles PB5 every
+/// 15990784 cycles, 0.999424 s.
+#[test]
+fn an_avr_runs_from_the_crystal_its_fuses_select() {
+    let (mut sim, rails, led) = board();
+    part("ATmega328P-PU")
+        .and_then(|part| part.pad("PB5", led))
+        .and_then(|part| part.crystal("PB6", "PB7", 16_000_000))
+        .and_then(|part| part.fuse("CKSEL", 0b1111))
+        .and_then(|part| part.fuse("SUT", 0b11))
+        .and_then(|part| part.fuse("CKDIV8", 1))
+        .and_then(|part| part.firmware(&firmware("microchip/avr/tests/firmware/blink-sleep.elf")))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(sim.run_until(Time::from_ms(900)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low]);
+    assert_eq!(sim.run_until(Time::from_ms(1100)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
+}
+
+/// DS40002061B figure 1-1: XTAL1 and XTAL2 are on PB6 and PB7.
+#[test]
+fn a_crystal_goes_only_where_an_oscillator_is() {
+    let error = refused(part("ATmega328P-PU").unwrap().crystal("PB0", "PB1", 16_000_000));
+    assert_eq!(
+        error.to_string(),
+        "the ATmega328P-PU cannot have a crystal between PB0 and PB1: \
+         XTAL1 and XTAL2 are on PB6 and PB7"
+    );
+    let error = refused(part("ATmega328P-PU").unwrap().crystal("PB6", "PB9", 16_000_000));
+    assert!(matches!(error, PartError::NoSuchPad { .. }), "{error}");
+    assert!(part("ATmega328P-PU").unwrap().crystal("PB7", "PB6", 16_000_000).is_ok());
+}
+
+#[test]
+fn a_crystal_takes_its_pads_from_the_board() {
+    let (_, _, net) = board();
+    let builder = part("ATmega328P-PU").unwrap().crystal("PB6", "PB7", 16_000_000).unwrap();
+    let error = refused(builder.pad("PB6", net));
+    assert_eq!(
+        error.to_string(),
+        "the ATmega328P-PU cannot have a board net on PB6, which a crystal takes"
+    );
+    let builder = part("ATmega328P-PU").unwrap().pad("PB7", net).unwrap();
+    let error = refused(builder.crystal("PB6", "PB7", 16_000_000));
+    assert_eq!(
+        error.to_string(),
+        "the ATmega328P-PU cannot have a crystal on PB7, which is on a board net"
+    );
+}
+
+/// DS12232 rev 5 table 12: the STM32G071's HSE is on PF0 and PF1, its LSE
+/// on PC14 and PC15. Table 39: fOSC_IN is 4 to 48 MHz. The LSE crystal is
+/// a 32.768 kHz one.
+#[test]
+fn an_stm32s_crystal_is_one_its_oscillator_takes() {
+    let lqfp64 = || part("STM32G071RBT").unwrap();
+    assert!(lqfp64().crystal("PF0", "PF1", 8_000_000).is_ok());
+    let error = refused(lqfp64().crystal("PF0", "PF1", 1_000_000));
+    assert_eq!(
+        error.to_string(),
+        "the STM32G071RBT cannot have an HSE crystal of 1000000 Hz, outside 4 to 48 MHz"
+    );
+    assert!(lqfp64().crystal("PC14", "PC15", 32_768).is_ok());
+    let error = refused(lqfp64().crystal("PC14", "PC15", 32_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "an LSE crystal of 32000 Hz, not 32768 Hz");
+    let error = refused(lqfp64().crystal("PA0", "PA1", 8_000_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "a crystal between PA0 and PA1, where no oscillator is");
+}
+
+/// DS13867 rev 4 table 12: the STM32C031's HSE and LSE share OSCX_IN and
+/// OSCX_OUT, on PC14 and PC15. A crystal of 32.768 kHz there is the LSE's,
+/// and any other the HSE's, which table 39 gives 4 to 48 MHz.
+#[test]
+fn a_crystal_on_pins_two_oscillators_share_is_told_by_its_frequency() {
+    let lqfp48 = || part("STM32C031C6T").unwrap();
+    assert!(lqfp48().crystal("PC14", "PC15", 32_768).is_ok());
+    assert!(lqfp48().crystal("PC14", "PC15", 8_000_000).is_ok());
+    let error = refused(lqfp48().crystal("PC14", "PC15", 1_000_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "an HSE crystal of 1000000 Hz, outside 4 to 48 MHz");
+}
+
+/// The firmware as a programmer writes it into flash, not as an ELF file.
+#[test]
+fn a_memory_is_programmed_by_its_name() {
+    let elf = firmware("microchip/avr/tests/firmware/blink-sleep.elf");
+    let segments = microsim::loader::parse_elf(&elf, microsim::loader::EM_AVR).unwrap();
+    let mut flash = Vec::new();
+    for segment in &segments {
+        let end = segment.addr as usize + segment.data.len();
+        flash.resize(flash.len().max(end), 0xFF);
+        flash[segment.addr as usize..end].copy_from_slice(&segment.data);
+    }
+    let (mut sim, rails, led) = board();
+    part("ATmega328P-PU")
+        .and_then(|part| part.pad("PB5", led))
+        .and_then(|part| part.memory("flash", &flash))
+        .and_then(|part| part.memory("eeprom", &[0x42]))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(sim.run_until(Time::from_ms(100)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low]);
+}
+
+/// DS40002061B table 2-1: the ATmega328P has 1 Kbyte of EEPROM.
+#[test]
+fn a_memory_the_part_lacks_or_data_too_long_is_refused() {
+    let error = refused(part("ATmega328P-PU").unwrap().memory("sram", &[0]));
+    assert_eq!(
+        error.to_string(),
+        "cannot program the ATmega328P-PU: \
+         sram is not a memory to program: those are flash and eeprom"
+    );
+    let error = refused(part("STM32C031C6T").unwrap().memory("eeprom", &[0]));
+    assert!(matches!(error, PartError::Memory { .. }), "{error}");
+
+    let (mut sim, rails, _) = board();
+    let builder = part("ATmega328P-PU").unwrap().memory("eeprom", &[0; 1025]).unwrap();
+    let error = builder.rails(rails).build("U1", &mut sim).expect_err("the data does not fit");
+    assert!(matches!(error, PartError::Build(BuildError::Load(_))), "{error}");
+}

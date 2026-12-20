@@ -88,9 +88,11 @@ family:
 ```rust
 let u1 = microsim::part("ATmega328P-PU")?
     .pad("PB5", led)?
+    .crystal("PB6", "PB7", 16_000_000)?
     .rails(rails)
-    .fuse("CKDIV8", 1)?
+    .fuse("CKSEL", 0b1111)?
     .firmware(&elf)?
+    .memory("eeprom", &settings)?
     .build("U1", &mut sim)?;
 ```
 
@@ -98,10 +100,12 @@ Each step is checked against the part's description, and fails at once: a
 pad must be on a pin of the part's package, and a fuse must be one the chip
 has. A pin is wired by its pad's name, as firmware has it, or by its number
 in the package, as a netlist has it. The supply pins are not in the
-descriptions yet, so `rails` powers the whole part.
+descriptions yet, so `rails` powers the whole part. A crystal goes between
+two pads that an oscillator of the part is on, and takes them from the board.
+A memory is programmed by its name in the description.
 
 A family takes part through a `Blueprint`: its configuration, with what the
-builder asks of it, such as setting a fuse. AVR and STM32 parts have one.
+builder asks of it, such as setting a fuse or taking a crystal. AVR and STM32 parts have one.
 
 ## Faults
 

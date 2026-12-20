@@ -46,7 +46,8 @@ pub fn part(name: &str) -> Result<PartBuilder, PartError> {
     let blueprint = blueprint(listing)?;
     let package = listing.chip.packages.iter().find(|package| package.name == listing.package());
     let package = package.expect("a description's parts come in packages it has");
-    Ok(PartBuilder { listing, package, blueprint, wiring: Wiring::default(), firmware: Vec::new() })
+    let (wiring, crystals, firmware) = (Wiring::default(), Vec::new(), Vec::new());
+    Ok(PartBuilder { listing, package, blueprint, wiring, crystals, firmware })
 }
 
 /// The part as its family models it.
@@ -72,6 +73,8 @@ pub struct PartBuilder {
     package: &'static Package,
     blueprint: Box<dyn Blueprint>,
     wiring: Wiring,
+    /// The pads that crystals take.
+    crystals: Vec<String>,
     firmware: Vec<Segment>,
 }
 
@@ -97,12 +100,18 @@ impl PartBuilder {
     /// The part must have the pad on a pin of its package, and not on
     /// another net already.
     pub fn pad(mut self, pad: &str, net: NetId) -> Result<Self, PartError> {
-        if !self.pins().any(|(_, pads)| pads.iter().any(|name| name == pad)) {
-            let pads = self.pins().flat_map(|(_, pads)| pads.iter().cloned()).collect();
-            return Err(PartError::NoSuchPad { part: self.name().into(), pad: pad.into(), pads });
-        }
+        self.has_pad(pad)?;
         self.connect(pad, net)?;
         Ok(self)
+    }
+
+    /// Refuse a pad that is on no pin of the package.
+    fn has_pad(&self, pad: &str) -> Result<(), PartError> {
+        if self.pins().any(|(_, pads)| pads.iter().any(|name| name == pad)) {
+            return Ok(());
+        }
+        let pads = self.pins().flat_map(|(_, pads)| pads.iter().cloned()).collect();
+        Err(PartError::NoSuchPad { part: self.name().into(), pad: pad.into(), pads })
     }
 
     /// Put pin `pin` of the package on a net of the board, with every pad
@@ -120,12 +129,36 @@ impl PartBuilder {
     }
 
     fn connect(&mut self, pad: &str, net: NetId) -> Result<(), PartError> {
+        if self.crystals.iter().any(|taken| taken == pad) {
+            let why = format!("a board net on {pad}, which a crystal takes");
+            return Err(PartError::Crystal { part: self.name().into(), why });
+        }
         match self.wiring.pins.insert(pad.to_owned(), net) {
             Some(other) if other != net => {
                 Err(PartError::Connected { part: self.name().into(), pad: pad.into() })
             }
             _ => Ok(()),
         }
+    }
+
+    /// Put a crystal, or a ceramic resonator, of `hz` between the pads `a`
+    /// and `b`, such as `"PB6"` and `"PB7"` on an ATmega328P. An oscillator
+    /// of the part must be on them. The part's fuses or its firmware decide
+    /// whether it runs from the crystal.
+    ///
+    /// The crystal takes both pads, so neither goes on a net of the board.
+    // TODO: a crystal as a part on the pins' nets, which replaces this.
+    pub fn crystal(mut self, a: &str, b: &str, hz: u64) -> Result<Self, PartError> {
+        self.has_pad(a)?;
+        self.has_pad(b)?;
+        let part = self.name();
+        let refused = |why| PartError::Crystal { part: part.into(), why };
+        if let Some(pad) = [a, b].into_iter().find(|&pad| self.wiring.pins.contains_key(pad)) {
+            return Err(refused(format!("a crystal on {pad}, which is on a board net")));
+        }
+        self.blueprint.crystal([a, b], hz).map_err(refused)?;
+        self.crystals.extend([a.to_owned(), b.to_owned()]);
+        Ok(self)
     }
 
     /// Power the part from `rails`. Building it fails without them, as
@@ -170,6 +203,19 @@ impl PartBuilder {
         self
     }
 
+    /// Put `data` into the memory called `name`, from its start, as a
+    /// programmer does: a memory as the part's description names it, such
+    /// as `"eeprom"`. Building the part fails if the data does not fit.
+    pub fn memory(mut self, name: &str, data: &[u8]) -> Result<Self, PartError> {
+        match self.blueprint.memory(name) {
+            Ok(addr) => {
+                self.firmware.push(Segment { addr, data: data.to_vec() });
+                Ok(self)
+            }
+            Err(why) => Err(PartError::Memory { part: self.name().into(), why }),
+        }
+    }
+
     /// Build the part and place it in `sim` as the component `reference`,
     /// such as "U1", which its faults and findings name. It starts at the
     /// simulation's time.
@@ -196,8 +242,12 @@ pub enum PartError {
     NoSuchPin { part: String, package: String, pin: u32 },
     /// The pad is on another net already.
     Connected { part: String, pad: String },
+    /// The crystal cannot be where it was put.
+    Crystal { part: String, why: String },
     /// The fuse cannot be set.
     Fuse { part: String, why: String },
+    /// The memory cannot be programmed.
+    Memory { part: String, why: String },
     /// The firmware cannot be read.
     Firmware { part: String, error: LoadError },
     /// The part cannot be built as it was set up.
@@ -218,7 +268,9 @@ impl fmt::Display for PartError {
             PartError::Connected { part, pad } => {
                 write!(f, "the {part}'s pad {pad} is on another net already")
             }
+            PartError::Crystal { part, why } => write!(f, "the {part} cannot have {why}"),
             PartError::Fuse { part, why } => write!(f, "cannot set a fuse of the {part}: {why}"),
+            PartError::Memory { part, why } => write!(f, "cannot program the {part}: {why}"),
             PartError::Firmware { part, error } => {
                 write!(f, "cannot read the firmware of the {part}: {error}")
             }

@@ -11,6 +11,8 @@ use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_loader::{EM_ARM, Segment};
 
+use crate::hse::Hse;
+use crate::lse::Lse;
 use crate::{Config, Datasheet, Description, Error, Family, stm32c031, stm32g071};
 
 /// The part `part` of `chip`, such as `"STM32C031F4P"`, as it is shipped.
@@ -56,6 +58,39 @@ impl Blueprint for Stm32 {
     /// The options are an STM32's fuses.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), String> {
         self.0.set_option(name, value)
+    }
+
+    /// An HSE crystal on the pads of the HSE oscillator's pins, with the
+    /// typical start-up time, or an LSE crystal on those of the LSE's.
+    /// Where both oscillators are on the same pins, as on the STM32C031, a
+    /// crystal of the LSE's frequency is an LSE crystal.
+    fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {
+        let device = self.0.device;
+        let on = |pins: &Option<[String; 2]>| {
+            pins.as_ref().is_some_and(|[x, y]| a == x && b == y || a == y && b == x)
+        };
+        let (hse, lse) = (on(&device.hse_pins), on(&device.lse_pins));
+        if lse && (hz == Lse::HZ || !hse) {
+            if hz != Lse::HZ {
+                return Err(format!("an LSE crystal of {hz} Hz, not {} Hz", Lse::HZ));
+            }
+            self.0 = self.0.clone().lse(Lse::TYPICAL);
+            Ok(())
+        } else if hse {
+            let hse = Hse::of(hz);
+            hse.check()?;
+            self.0 = self.0.clone().hse(hse);
+            Ok(())
+        } else {
+            Err(format!("a crystal between {a} and {b}, where no oscillator is"))
+        }
+    }
+
+    fn memory(&self, name: &str) -> Result<u32, String> {
+        match name {
+            "flash" => Ok(self.0.device.flash.0),
+            _ => Err(format!("{name} is not a memory to program: that is flash")),
+        }
     }
 
     fn build(
