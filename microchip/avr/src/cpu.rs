@@ -469,6 +469,9 @@ impl Cpu {
         match (op >> 8) & 0xF {
             0x0 | 0x1 => {
                 // Loads
+                if let Some(what) = undefined_load(op & 0xF, d) {
+                    return Err(ComponentFault::Unpredictable { pc: at, what }.into());
+                }
                 match op & 0xF {
                     0x0 => {
                         // LDS
@@ -520,6 +523,9 @@ impl Cpu {
             }
             0x2 | 0x3 => {
                 // Stores
+                if let Some(what) = undefined_store(op & 0xF, d) {
+                    return Err(ComponentFault::Unpredictable { pc: at, what }.into());
+                }
                 let value = self.r[d];
                 match op & 0xF {
                     0x0 => {
@@ -1021,6 +1027,39 @@ impl Cpu {
 /// LDS, STS, JMP and CALL take a second word.
 fn is_two_word(op: u16) -> bool {
     op & 0xFC0F == 0x9000 || op & 0xFE0C == 0x940C
+}
+
+/// What a load whose low opcode nibble is `kind` does into r`d`, if the
+/// result is undefined: one through a pointer that it also increments or
+/// decrements, into a byte of that pointer.
+///
+/// DS40002198B sections 6.66, 6.67 and 6.68 (LD through X, Y and Z) and
+/// 6.72.1 (LPM): "The result of these combinations is undefined". Section
+/// 6.53.1 says the same of ELPM, which the core checks where it has ELPM.
+fn undefined_load(kind: u16, d: usize) -> Option<&'static str> {
+    let (pointer, what) = match kind {
+        0x1 | 0x2 => (Z, "LD r30 or r31 through Z+ or -Z"),
+        0x5 => (Z, "LPM r30, Z+ or LPM r31, Z+"),
+        0x9 | 0xA => (Y, "LD r28 or r29 through Y+ or -Y"),
+        0xD | 0xE => (X, "LD r26 or r27 through X+ or -X"),
+        _ => return None,
+    };
+    (d == pointer || d == pointer + 1).then_some(what)
+}
+
+/// What a store whose low opcode nibble is `kind` does from r`d`, if the
+/// result is undefined: [`undefined_load`] for stores.
+///
+/// DS40002198B sections 6.114, 6.115 and 6.116 (ST through X, Y and Z):
+/// "The result of these combinations is undefined".
+fn undefined_store(kind: u16, d: usize) -> Option<&'static str> {
+    let (pointer, what) = match kind {
+        0x1 | 0x2 => (Z, "ST r30 or r31 through Z+ or -Z"),
+        0x9 | 0xA => (Y, "ST r28 or r29 through Y+ or -Y"),
+        0xD | 0xE => (X, "ST r26 or r27 through X+ or -X"),
+        _ => return None,
+    };
+    (d == pointer || d == pointer + 1).then_some(what)
 }
 
 fn sign_extend(value: u16, bits: u32) -> i32 {

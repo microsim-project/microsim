@@ -491,3 +491,52 @@ fn rcall_pushes_through_the_data_space() {
     let pushed = [(sp, Some(0x01), 1), (sp - 1, Some(0x00), 1), (sp - 2, Some(0x00), 1)];
     assert_eq!(memory.noted, pushed);
 }
+
+/// LPM r30, Z+ and LPM r31, Z+ are undefined, and stop the run.
+///
+/// DS40002198B section 6.72.1: "The result of these combinations is
+/// undefined: LPM r30, Z+ / LPM r31, Z+".
+#[test]
+fn lpm_post_increment_into_z_is_unpredictable() {
+    for d in [30, 31] {
+        let (mut cpu, mut memory) = atmega2560(&[(0, &[0x9005 | (d << 4)])]);
+        let what = "LPM r30, Z+ or LPM r31, Z+";
+        assert_eq!(cpu.step(&mut memory), Err(ComponentFault::Unpredictable { pc: 0, what }));
+    }
+}
+
+/// A load or store through X, Y or Z with post-increment or
+/// pre-decrement is undefined for the two registers of that pointer, and
+/// stops the run. Through another register it runs.
+///
+/// DS40002198B sections 6.66 to 6.68 and 6.114 to 6.116, for example
+/// "The result of these combinations is undefined: LD r26, X+ / LD r27, X+
+/// / LD r26, -X / LD r27, -X".
+#[test]
+fn a_load_or_store_that_moves_its_own_pointer_is_unpredictable() {
+    let pointers = [
+        (26, [0xD, 0xE], "X+ or -X", "r26 or r27"),
+        (28, [0x9, 0xA], "Y+ or -Y", "r28 or r29"),
+        (30, [0x1, 0x2], "Z+ or -Z", "r30 or r31"),
+    ];
+    for (pointer, kinds, how, registers) in pointers {
+        for kind in kinds {
+            for (base, verb) in [(0x9000, "LD"), (0x9200, "ST")] {
+                for d in [pointer, pointer + 1] {
+                    let (mut cpu, mut memory) = atmega2560(&[(0, &[base | (d << 4) | kind])]);
+                    let what = format!("{verb} {registers} through {how}");
+                    match cpu.step(&mut memory) {
+                        Err(ComponentFault::Unpredictable { pc: 0, what: got }) => {
+                            assert_eq!(got, what);
+                        }
+                        other => panic!("{verb} r{d}, kind {kind:#x}: {other:?}"),
+                    }
+                }
+                // The pointer at 0x1000, inside SRAM, and r16 not a byte of it.
+                let (mut cpu, mut memory) = atmega2560(&[(0, &[base | (16 << 4) | kind])]);
+                cpu.set_reg16(pointer as usize, 0x1000);
+                assert_eq!(cpu.step(&mut memory), Ok(2), "{verb} r16, kind {kind:#x}");
+            }
+        }
+    }
+}
