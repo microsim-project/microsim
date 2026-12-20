@@ -92,8 +92,10 @@
 //!
 //! DADD leaves V undefined, and its result for digits above 9, SLAU144K
 //! section 3.4.6.16. The core faults on such a digit, and marks V
-//! undefined: JGE, JL and reading SR then fault. An interrupt pushes SR as
-//! it is, and RETI makes V defined again.
+//! undefined: JGE, JL and reading SR then fault. BIC and BIS on SR, such as
+//! SETC and CLRC, change only the bits they name, so they keep V undefined
+//! unless they set or clear it. An interrupt pushes SR as it is, and RETI
+//! makes V defined again.
 
 // TODO: measure on an MSP430G2553 in which cycle of an instruction its reads
 // and writes happen.
@@ -322,6 +324,12 @@ impl Cpu {
     /// Set the interrupt requests, for the steps from now on.
     pub fn set_requests(&mut self, requests: Requests) {
         self.requests = requests;
+    }
+
+    /// Whether V in SR holds a defined value. DADD leaves it undefined, and
+    /// [`Cpu::registers`] gives it as 0 then.
+    pub fn v_defined(&self) -> bool {
+        self.st.v_known
     }
 
     /// Whether the CPU is off, with CPUOFF set in SR.

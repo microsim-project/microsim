@@ -189,7 +189,16 @@ impl Cpu {
         };
         // Known before the write, which waits in the last cycle.
         self.cycles = format_one_cycles(source.mode, mode);
-        let d = if op.reads_dst() { self.load(bus, loc, width)? } else { 0 };
+        // BIC and BIS on SR, such as SETC, change only the bits of the
+        // source, so V stays as undefined as it was unless they set or
+        // clear it.
+        let v_undefined_in_sr =
+            matches!(op, Op1::Bic | Op1::Bis) && loc == Loc::Reg(SR) && !self.st.v_known;
+        let d = match op.reads_dst() {
+            true if v_undefined_in_sr => self.sr(),
+            true => self.load(bus, loc, width)?,
+            false => 0,
+        };
         let carry = self.has(flag::C);
         let (result, flags) = match op {
             Op1::Mov => (s, None),
@@ -217,6 +226,9 @@ impl Cpu {
                 );
             }
             self.store(bus, loc, width, result)?;
+            if v_undefined_in_sr {
+                self.st.v_known = s & flag::V != 0;
+            }
         }
         if let Some(flags) = flags {
             self.set_flags(flags);

@@ -176,6 +176,63 @@ fn reading_sr_after_dadd_faults() {
     assert!(matches!(fault, ComponentFault::Undefined { .. }), "{fault:?}");
 }
 
+/// SETC and CLRC after DADD change only C: the second DADD of SLAU144K
+/// section 3.4.6.16's example "DADD.B #0,CNT ; equivalent to DADC.B CNT"
+/// follows SETC.
+#[test]
+fn setc_and_clrc_work_after_dadd() {
+    let r = registers(msp430_asm!(
+        "
+        clrc
+        dadd #0x0009, r5
+        setc
+        dadd #0, r5
+        clrc
+        jmp .
+        "
+    ));
+    assert_eq!(r.r[5], 0x0010);
+}
+
+/// BIS and BIC on SR keep V undefined after DADD, unless they set or clear
+/// it: SR still faults when read after SETC.
+#[test]
+fn setc_keeps_v_undefined_after_dadd() {
+    let fault = fault(msp430_asm!(
+        "clrc
+ dadd #1, r5
+ setc
+ mov sr, r6
+ jmp ."
+    ));
+    assert!(matches!(fault, ComponentFault::Undefined { .. }), "{fault:?}");
+}
+
+/// Clearing V with BIC makes it defined.
+#[test]
+fn clearing_v_defines_it_after_dadd() {
+    let r = registers(msp430_asm!(
+        "clrc
+ dadd #1, r5
+ bic #0x0100, sr
+ mov sr, r6
+ jmp ."
+    ));
+    assert_eq!(r.r[6] & V, 0);
+}
+
+/// The core says when V is undefined.
+#[test]
+fn the_core_says_when_v_is_undefined() {
+    let mut m = super::machine(msp430_asm!("clrc\n dadd #1, r5\n add #0, r5\n jmp ."));
+    assert!(m.cpu.v_defined());
+    m.step().unwrap();
+    m.step().unwrap();
+    assert!(!m.cpu.v_defined(), "after DADD");
+    m.step().unwrap();
+    assert!(m.cpu.v_defined(), "after ADD");
+}
+
 /// Setting V again, as with ADD, makes it defined.
 #[test]
 fn an_instruction_that_sets_v_defines_it_after_dadd() {
