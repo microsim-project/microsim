@@ -12,6 +12,7 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::Cpu;
 use super::scs::exception::*;
+use super::scs::{Masks, Scs};
 use crate::Size;
 use crate::alu::flag;
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE};
@@ -25,8 +26,10 @@ const CPUID: u32 = 0xE000_ED00;
 const VTOR: u32 = 0xE000_ED08;
 const AIRCR: u32 = 0xE000_ED0C;
 const CCR: u32 = 0xE000_ED14;
+const SHPR1: u32 = 0xE000_ED18;
 const SHPR3: u32 = 0xE000_ED20;
 const SHCSR: u32 = 0xE000_ED24;
+const STIR: u32 = 0xE000_EF00;
 
 type M4 = Machine<Cpu>;
 
@@ -477,41 +480,158 @@ fn exception_entry_clears_the_monitor() {
 }
 
 /// BASEPRI keeps only the priority bits the NVIC implements, four on the
-/// STM32F303, and MRS reads it back. A non-zero BASEPRI stops the run while
-/// it does not change the execution priority, as does BASEPRI_MAX, which
-/// would write it.
+/// STM32F303, and MRS reads it back. BASEPRI_MAX writes it only to raise
+/// the priority it masks to, and never to clear it.
 ///
 /// DDI 0403E.e B1.4.3, B5.2.2 and B5.2.3. PM0214 rev 10 section 2.1.3.
 #[test]
-fn basepri_keeps_the_implemented_bits_and_stops_the_run_when_set() {
-    let msr = code(thumb_asm!(cpu = "cortex-m4", "msr basepri, r0\n mrs r1, basepri"));
-    let m = run(&msr, |m| {
-        m.cpu.r[0] = 0x0F;
-        m.cpu.r[1] = 7;
-    });
-    assert_eq!(m.cpu.r[1], 0);
-    let what = "a non-zero BASEPRI, which does not change the execution priority yet";
-    let unsupported = ComponentFault::Unsupported { pc: CODE, what };
-    assert_eq!(fault(&msr, |m| m.cpu.r[0] = 0x10), unsupported);
-    let basepri_max = code(thumb_asm!(cpu = "cortex-m4", "msr basepri_max, r0"));
-    assert_eq!(fault(&basepri_max, |m| m.cpu.r[0] = 0x20), unsupported);
+fn basepri_max_only_raises_the_masked_priority() {
+    let program = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        msr basepri, r0
+        mrs r4, basepri
+        msr basepri_max, r1
+        mrs r5, basepri
+        msr basepri_max, r2
+        mrs r6, basepri
+        msr basepri_max, r3
+        mrs r7, basepri
+        "
+    ));
+    let m = run(&program, |m| m.cpu.r[0..4].copy_from_slice(&[0x8F, 0xA0, 0x40, 0]));
+    assert_eq!(m.cpu.r[4..8], [0x80, 0x80, 0x40, 0x40]);
 }
 
-/// CPSIE f and MSR clear FAULTMASK. Setting it stops the run while it does
-/// not change the execution priority.
+/// CPSID f and MSR set FAULTMASK, and CPSIE f clears it. Any exception
+/// return but from NMI clears it too.
 ///
-/// DDI 0403E.e B5.2.1 and B5.2.3.
+/// DDI 0403E.e B5.2.1, B5.2.3 and B1.5.8.
 #[test]
-fn faultmask_clears_and_stops_the_run_when_set() {
-    let clear =
-        code(thumb_asm!(cpu = "cortex-m4", "cpsie f\n msr faultmask, r0\n mrs r1, faultmask"));
-    let m = run(&clear, |m| m.cpu.r[1] = 7);
-    assert_eq!(m.cpu.r[1], 0);
-    let what = "setting FAULTMASK, which does not change the execution priority yet";
-    let cpsid_f = code(thumb_asm!(cpu = "cortex-m4", "cpsid f"));
-    assert_eq!(unsupported(&cpsid_f), what);
-    let cpsid_if = code(thumb_asm!(cpu = "cortex-m4", "cpsid if"));
-    assert_eq!(unsupported(&cpsid_if), what);
+fn faultmask_is_cleared_by_cpsie_and_exception_return() {
+    let program = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        cpsid f
+        mrs r1, faultmask
+        cpsie f
+        mrs r2, faultmask
+        msr faultmask, r0
+        mrs r3, faultmask
+        "
+    ));
+    let m = run(&program, |m| m.cpu.r[0] = 1);
+    assert_eq!(m.cpu.r[1..4], [1, 0, 1]);
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            svc #0
+            mrs r0, faultmask
+            b .
+            .thumb_func
+        svc:
+            cpsid f
+            bx lr
+        "
+    );
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    m.cpu.r[0] = 7;
+    for _ in 0..4 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.cpu.r[0], 0);
+}
+
+/// The execution priority is the group priority of the most urgent active
+/// exception, raised by the masks: BASEPRI to its group priority, PRIMASK
+/// to 0 and FAULTMASK to -1.
+///
+/// DDI 0403E.e B1.5.4, ExecutionPriority().
+#[test]
+fn the_masks_raise_the_execution_priority() {
+    let mut scs = Scs::new(super::Config::cortex_m4f());
+    let none = Masks::default();
+    assert_eq!(scs.execution_priority(none), 256);
+    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, ..none }), 0x70);
+    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, primask: true, ..none }), 0);
+    assert_eq!(scs.execution_priority(Masks { primask: true, faultmask: true, ..none }), -1);
+    // PRIGROUP 5: the group priority is bits [7:6].
+    scs.write(0xD0C, Size::Word, 0x05FA_0500, 0, 0).unwrap();
+    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, ..none }), 0x40);
+    scs.write(0x400, Size::Word, 0x70, 0, 0).unwrap();
+    scs.activate(IRQ0);
+    assert_eq!(scs.execution_priority(none), 0x40);
+}
+
+/// Only the group priority decides whether a pending exception preempts.
+/// The subpriority sorts the pending exceptions of a group, and the
+/// exception number those of one priority.
+///
+/// DDI 0403E.e B1.5.4 and table B1-7: "If multiple pending exceptions have the
+/// same group priority, the exception processing logic uses the
+/// subpriority field to resolve priority within the group".
+#[test]
+fn only_the_group_priority_preempts() {
+    let mut scs = Scs::new(super::Config::cortex_m4f());
+    let none = Masks::default();
+    // PRIGROUP 5. IRQ 0 to 3: group 0x40 sub 0x30, group 0x40 sub 0x10,
+    // group 0x80, and group 0x40 sub 0x10.
+    scs.write(0xD0C, Size::Word, 0x05FA_0500, 0, 0).unwrap();
+    scs.write(0x400, Size::Word, 0x5080_5070, 0, 0).unwrap();
+    scs.write(0x100, Size::Word, 0xF, 0, 0).unwrap();
+    scs.write(0x200, Size::Word, 0xF, 0, 0).unwrap();
+    assert_eq!(scs.most_urgent_pending(), Some(IRQ0 + 1));
+    scs.activate(IRQ0 + 1);
+    assert_eq!(scs.most_urgent_pending(), Some(IRQ0 + 3));
+    assert_eq!(scs.to_take(none), None);
+    // BASEPRI masks by group too: 0x50 masks group 0x40.
+    scs.deactivate(IRQ0 + 1);
+    assert_eq!(scs.to_take(Masks { basepri: 0x50, ..none }), None);
+    assert_eq!(scs.to_take(Masks { basepri: 0x80, ..none }), Some(IRQ0 + 3));
+}
+
+/// SHPR1 keeps the priorities of MemManage, BusFault and UsageFault, with
+/// its reserved byte reading as zero.
+///
+/// DDI 0403E.e B3.2.10.
+#[test]
+fn shpr1_keeps_the_fault_priorities() {
+    let program = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]"));
+    let m = run(&program, |m| {
+        m.cpu.r[0] = u32::MAX;
+        m.cpu.r[1] = SHPR1;
+    });
+    assert_eq!(m.cpu.r[2], 0x00F0_F0F0);
+    assert_eq!((4..7).map(|n| m.cpu.scs.priority(n)).collect::<Vec<_>>(), [0xF0; 3]);
+}
+
+/// STIR makes the external interrupt it names pending, if the chip has it.
+/// It is write-only.
+///
+/// DDI 0403E.e B3.2.26 and table B3-6.
+#[test]
+fn stir_makes_an_interrupt_pending() {
+    let program = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n str r2, [r1]"));
+    let m = run(&program, |m| {
+        m.cpu.r[0] = 3;
+        m.cpu.r[1] = STIR;
+        m.cpu.r[2] = 100;
+    });
+    assert!(m.cpu.scs.is_pending(IRQ0 + 3));
+    assert!(!m.cpu.scs.is_pending(IRQ0 + 100));
+    let what = "a read of STIR, which is write-only";
+    assert_eq!(
+        fault(&code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]")), |m| m.cpu.r[1] = STIR),
+        ComponentFault::Unmodelled { what }
+    );
 }
 
 /// Unprivileged, CPS does nothing and MRS reads the masks as zero.
@@ -710,21 +830,17 @@ fn vtor_bits_31_and_30_are_unmodelled() {
     assert_eq!(write(VTOR, 0x4000_0000).err(), Some(ComponentFault::Unmodelled { what }));
 }
 
-/// AIRCR keeps PRIGROUP. With four priority bits, PRIGROUP 0 to 3 put them
-/// all in the group priority, so grouping changes nothing; a higher value
-/// splits off a subpriority, which is not modelled yet.
+/// AIRCR keeps PRIGROUP, the binary point of the priorities.
 ///
-/// DDI 0403E.e B3.2.6 and B1.5.4 table B1-7.
+/// DDI 0403E.e B3.2.6.
 #[test]
-fn aircr_keeps_prigroup_while_it_changes_nothing() {
+fn aircr_keeps_prigroup() {
     let code = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]"));
     let m = run(&code, |m| {
-        m.cpu.r[0] = 0x05FA_0300;
+        m.cpu.r[0] = 0x05FA_0500;
         m.cpu.r[1] = AIRCR;
     });
-    assert_eq!(m.cpu.r[2], 0xFA05_0300);
-    let what = "priority grouping with a subpriority (AIRCR PRIGROUP)";
-    assert_eq!(write(AIRCR, 0x05FA_0400).err(), Some(ComponentFault::Unmodelled { what }));
+    assert_eq!(m.cpu.r[2], 0xFA05_0500);
 }
 
 /// A write to AIRCR without the key 0x05FA is ignored.
@@ -765,14 +881,33 @@ fn shcsr_is_unmodelled() {
     assert_eq!(write(SHCSR, 0).err(), Some(ComponentFault::Unmodelled { what }));
 }
 
-/// A byte access to the System Control Space stops the run while it is not
-/// modelled.
+/// The priority registers take bytes and halfwords, which change only
+/// their own fields. Other registers take words only: a byte or halfword
+/// access to them is UNPREDICTABLE.
+///
+/// DDI 0403E.e B3.1.1, B3.2.12 and B3.4.9.
 #[test]
-fn byte_accesses_to_the_scs_stop_the_run() {
-    let code = code(thumb_asm!(cpu = "cortex-m4", "ldrb r0, [r1]"));
-    let fault = fault(&code, |m| m.cpu.r[1] = SHPR3);
-    let what = "a byte or halfword access to the System Control Space";
-    assert_eq!(fault, ComponentFault::Unsupported { pc: CODE, what });
+fn priority_registers_take_bytes_and_halfwords() {
+    let program = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        strb r0, [r1, #1]
+        strh r0, [r2, #2]
+        ldr r3, [r1]
+        ldr r4, [r2]
+        ldrb r5, [r2, #3]
+        "
+    ));
+    let m = run(&program, |m| {
+        m.cpu.r[0] = 0xFFFF;
+        m.cpu.r[1] = 0xE000_E400;
+        m.cpu.r[2] = SHPR3;
+    });
+    assert_eq!(m.cpu.r[3..6], [0xF000, 0xF0F0_0000, 0xF0]);
+    let ldrb = code(thumb_asm!(cpu = "cortex-m4", "ldrb r0, [r1]"));
+    let fault = fault(&ldrb, |m| m.cpu.r[1] = CPUID);
+    let what = "a byte or halfword access to a System Control Space register that takes words";
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what });
 }
 
 /// An unprivileged access to the System Control Space raises a HardFault: a

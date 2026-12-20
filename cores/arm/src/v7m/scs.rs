@@ -8,15 +8,20 @@
 //! Cortex-M4 TRM (100166 0001-04) table 4-1.
 //!
 //! Registers that belong to features not modelled yet fault when touched:
-//! the configurable faults (SHPR1, SHCSR, CFSR, HFSR, MMFAR, BFAR), the FPU
-//! (CPACR, FPCCR), the MPU, STIR, and priority grouping beyond what the
-//! implemented priority bits make moot. So do the NVIC registers past the
-//! interrupts the chip has, which are reserved.
+//! the configurable faults (SHCSR, CFSR, HFSR, MMFAR, BFAR), the FPU
+//! (CPACR, FPCCR) and the MPU. So do the NVIC registers past the interrupts
+//! the chip has, which are reserved.
 
 use microsim_core::ComponentFault;
 
 use super::Config;
+use crate::Size;
 use crate::systick::SysTick;
+
+/// The bits of a value of `size`.
+fn mask(size: Size) -> u32 {
+    u32::MAX >> (32 - 8 * size.bytes())
+}
 
 /// The fault for an access to a System Control Space register without a model.
 const UNMODELLED: ComponentFault =
@@ -61,8 +66,10 @@ mod reg {
     pub const AIRCR: u32 = 0xD0C;
     pub const SCR: u32 = 0xD10;
     pub const CCR: u32 = 0xD14;
-    pub const SHPR2: u32 = 0xD1C;
+    pub const SHPR1: u32 = 0xD18;
     pub const SHPR3: u32 = 0xD20;
+    pub const CFSR: u32 = 0xD28;
+    pub const STIR: u32 = 0xF00;
 }
 
 /// CCR at reset: STKALIGN set, everything else clear (100166 0001-04 table
@@ -152,6 +159,27 @@ impl Set {
     }
 }
 
+/// The core's priority masks, which raise its execution priority (DDI
+/// 0403E.e B1.5.4, "Priority boosting").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Masks {
+    pub primask: bool,
+    pub basepri: u8,
+    pub faultmask: bool,
+}
+
+/// The system exceptions whose priority SHPR1 to SHPR3 set (DDI 0403E.e
+/// B3.2.10 to B3.2.12): MemManage, BusFault, UsageFault, SVCall,
+/// DebugMonitor, PendSV and SysTick. The other fields are reserved.
+const SYSTEM_PRIORITIES: [u32; 7] = [4, 5, 6, SVCALL, 12, PENDSV, SYSTICK];
+
+/// Whether the register at `offset` takes byte and halfword accesses, as
+/// the priority registers and CFSR do. The others take words only (DDI
+/// 0403E.e B3.1.1, B3.2.10 to B3.2.12, B3.2.15 and B3.4.9).
+pub fn takes_bytes(offset: u32) -> bool {
+    matches!(offset, reg::NVIC_IPR0..=0x5EF | reg::SHPR1..=0xD23 | reg::CFSR..=0xD2B)
+}
+
 /// What a register write asks of the core, besides changing state here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -174,9 +202,9 @@ pub struct Scs {
     /// number.
     lines: Set,
     irq_priority: [u8; MAX_IRQS as usize],
-    svcall_priority: u8,
-    pendsv_priority: u8,
-    systick_priority: u8,
+    /// The priorities of the system exceptions, by exception number, of
+    /// those in [`SYSTEM_PRIORITIES`].
+    system_priority: [u8; 16],
     /// AIRCR.PRIGROUP, as written.
     prigroup: u32,
     pub vtor: u32,
@@ -202,9 +230,7 @@ impl Scs {
             enabled: Set::default(),
             lines: Set::default(),
             irq_priority: [0; MAX_IRQS as usize],
-            svcall_priority: 0,
-            pendsv_priority: 0,
-            systick_priority: 0,
+            system_priority: [0; 16],
             prigroup: 0,
             vtor: 0,
             sleep_on_exit: false,
@@ -227,28 +253,45 @@ impl Scs {
         match number {
             NMI => -2,
             HARD_FAULT => -1,
-            SVCALL => i32::from(self.svcall_priority),
-            PENDSV => i32::from(self.pendsv_priority),
-            SYSTICK => i32::from(self.systick_priority),
+            n if n < IRQ0 => i32::from(self.system_priority[n as usize]),
             n => i32::from(self.irq_priority[(n - IRQ0) as usize]),
         }
     }
 
-    /// The priority the core runs at: that of the most urgent active
-    /// exception, raised to 0 by PRIMASK.
-    ///
-    /// PRIGROUP is never high enough to split off a subpriority, so the
-    /// group priority is the whole priority, and grouping changes nothing
-    /// here.
-    pub fn execution_priority(&self, primask: bool) -> i32 {
-        let priority = self.active.iter().map(|n| self.priority(n)).min();
-        let priority = priority.unwrap_or(THREAD_PRIORITY);
-        if primask { priority.min(0) } else { priority }
+    /// The group priority of a priority: the bits above AIRCR.PRIGROUP's
+    /// binary point (DDI 0403E.e B1.5.4 table B1-7). The fixed priorities
+    /// of NMI and HardFault are their own group.
+    fn group(&self, priority: i32) -> i32 {
+        if priority < 0 { priority } else { priority & !((2 << self.prigroup) - 1) }
+    }
+
+    /// The group priority of exception `number`, which decides whether it
+    /// preempts.
+    pub fn group_priority(&self, number: u32) -> i32 {
+        self.group(self.priority(number))
+    }
+
+    /// The priority the core runs at: the group priority of the most
+    /// urgent active exception, raised by the masks (DDI 0403E.e B1.5.4,
+    /// ExecutionPriority()).
+    pub fn execution_priority(&self, masks: Masks) -> i32 {
+        let active = self.active.iter().map(|n| self.group_priority(n)).min();
+        let boosted = if masks.faultmask {
+            -1
+        } else if masks.primask {
+            0
+        } else if masks.basepri != 0 {
+            self.group(i32::from(masks.basepri))
+        } else {
+            THREAD_PRIORITY
+        };
+        active.unwrap_or(THREAD_PRIORITY).min(boosted)
     }
 
     /// The most urgent pending exception that can be taken at all: system
-    /// exceptions, and external interrupts that are enabled. Ties go to
-    /// the lower exception number.
+    /// exceptions, and external interrupts that are enabled. The
+    /// subpriority sorts those of a group, and ties go to the lower
+    /// exception number (B1.5.4).
     pub fn most_urgent_pending(&self) -> Option<u32> {
         if self.pending.is_empty() {
             return None;
@@ -257,9 +300,11 @@ impl Scs {
         candidates.iter().min_by_key(|&n| (self.priority(n), n))
     }
 
-    /// The exception to take now, if any preempts the execution priority.
-    pub fn to_take(&self, primask: bool) -> Option<u32> {
-        self.most_urgent_pending().filter(|&n| self.priority(n) < self.execution_priority(primask))
+    /// The exception to take now, if its group priority preempts the
+    /// execution priority.
+    pub fn to_take(&self, masks: Masks) -> Option<u32> {
+        let execution = self.execution_priority(masks);
+        self.most_urgent_pending().filter(|&n| self.group_priority(n) < execution)
     }
 
     pub fn is_active(&self, number: u32) -> bool {
@@ -333,20 +378,13 @@ impl Scs {
     }
 
     /// The external interrupt whose priority is in byte 0 of NVIC_IPRn at
-    /// `offset`. `None` past the registers the chip implements, which are a
-    /// multiple of eight (B3.4.9).
+    /// `offset`. `None` past the registers the chip implements: a multiple
+    /// of eight (B3.4.9), but no more than the Cortex-M4's NVIC_IPR0 to
+    /// NVIC_IPR59 (100166 0001-04 table 6-1).
     fn priorities(&self, offset: u32) -> Option<usize> {
         let n = (offset - reg::NVIC_IPR0) / 4;
-        (n < 8 * self.config.irq_count.div_ceil(32)).then_some(4 * n as usize)
-    }
-
-    /// The highest PRIGROUP whose group priority is still the whole of
-    /// the implemented priority bits, so that grouping has no effect.
-    ///
-    /// DDI 0403E.e B1.5.4 table B1-7: PRIGROUP n makes bits [7:n+1] the
-    /// group priority and bits [n:0] the subpriority.
-    fn prigroup_moot(&self) -> u32 {
-        7 - self.config.priority_bits
+        let implemented = (8 * self.config.irq_count.div_ceil(32)).min(MAX_IRQS / 4);
+        (n < implemented).then_some(4 * n as usize)
     }
 
     // ---- SysTick ----
@@ -367,8 +405,40 @@ impl Scs {
 
     // ---- registers ----
 
+    /// Read `size` at `offset`, of a register that takes it: see
+    /// [`takes_bytes`]. `ipsr` is the core's, for ICSR.
+    pub fn read(
+        &mut self,
+        offset: u32,
+        size: Size,
+        cycle: u64,
+        ipsr: u32,
+    ) -> Result<u32, ComponentFault> {
+        let word = self.read_word(offset & !3, cycle, ipsr)?;
+        Ok(word >> (8 * (offset & 3)) & mask(size))
+    }
+
+    /// Write `size` at `offset`, of a register that takes it: see
+    /// [`takes_bytes`]. A byte or halfword changes only its own fields.
+    pub fn write(
+        &mut self,
+        offset: u32,
+        size: Size,
+        value: u32,
+        cycle: u64,
+        pc: u32,
+    ) -> Result<Requests, ComponentFault> {
+        if size == Size::Word {
+            return self.write_word(offset, value, cycle, pc);
+        }
+        let shift = 8 * (offset & 3);
+        let old = self.read_word(offset & !3, cycle, 0)?;
+        let new = old & !(mask(size) << shift) | (value & mask(size)) << shift;
+        self.write_word(offset & !3, new, cycle, pc)
+    }
+
     /// Read a register. `ipsr` is the core's, for ICSR.
-    pub fn read(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
+    fn read_word(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
         self.sync(cycle);
         if let Some(value) = self.systick.read(offset, cycle) {
             return Ok(value);
@@ -421,16 +491,25 @@ impl Scs {
                     | u32::from(self.sev_on_pend) << 4
             }
             reg::CCR => CCR_RESET | if self.unalign_trp { UNALIGN_TRP } else { 0 },
-            reg::SHPR2 => u32::from(self.svcall_priority) << 24,
-            reg::SHPR3 => {
-                u32::from(self.systick_priority) << 24 | u32::from(self.pendsv_priority) << 16
+            reg::SHPR1..=reg::SHPR3 => {
+                let first = (offset - reg::SHPR1) + 4;
+                (0..4)
+                    .map(|i| u32::from(self.system_priority[(first + i) as usize]) << (8 * i))
+                    .sum()
+            }
+            // STIR is write-only (DDI 0403E.e table B3-6).
+            reg::STIR => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of STIR, which is write-only",
+                });
             }
             _ => return Err(UNMODELLED),
         })
     }
 
     /// Write a register.
-    pub fn write(
+    #[expect(clippy::too_many_lines, reason = "one match over the registers")]
+    fn write_word(
         &mut self,
         offset: u32,
         value: u32,
@@ -510,14 +589,26 @@ impl Scs {
                 });
             }
             reg::CCR => self.unalign_trp = value & UNALIGN_TRP != 0,
-            reg::SHPR2 => self.svcall_priority = self.priority_bits(value >> 24),
             // PRI_12, DebugMonitor's priority (B3.2.12).
             reg::SHPR3 if value & 0xFF != 0 => {
                 return Err(ComponentFault::Unmodelled { what: "DebugMonitor (SHPR3 PRI_12)" });
             }
-            reg::SHPR3 => {
-                self.systick_priority = self.priority_bits(value >> 24);
-                self.pendsv_priority = self.priority_bits(value >> 16);
+            reg::SHPR1..=reg::SHPR3 => {
+                let first = (offset - reg::SHPR1) + 4;
+                for i in (0..4).filter(|i| SYSTEM_PRIORITIES.contains(&(first + i))) {
+                    self.system_priority[(first + i) as usize] =
+                        self.priority_bits(value >> (8 * i));
+                }
+            }
+            // STIR: "the same effect as setting the NVIC ISPR bit" of the
+            // interrupt, if the chip has it (B3.2.26).
+            reg::STIR => {
+                let n = IRQ0 + (value & 0x1FF);
+                let mut irq = Set::default();
+                if n < IRQ0 + MAX_IRQS {
+                    irq.insert(n);
+                }
+                requests = self.pend_irqs(irq);
             }
             _ => return Err(UNMODELLED),
         }
@@ -563,13 +654,7 @@ impl Scs {
                 what: "VECTRESET or VECTCLRACTIVE written outside debug state",
             });
         }
-        let prigroup = value >> 8 & 7;
-        if prigroup > self.prigroup_moot() {
-            return Err(ComponentFault::Unmodelled {
-                what: "priority grouping with a subpriority (AIRCR PRIGROUP)",
-            });
-        }
-        self.prigroup = prigroup;
+        self.prigroup = value >> 8 & 7;
         Ok(value & 4 != 0)
     }
 }

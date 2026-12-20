@@ -32,7 +32,7 @@ use std::convert::Infallible;
 mod load_store;
 mod thumb2;
 
-use super::scs::{self, Scs, exception};
+use super::scs::{self, Masks, Scs, exception};
 use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::{Answer, Bus, ComponentFault, Cycles, Size};
@@ -181,9 +181,8 @@ pub struct Cpu {
     /// outside one (DDI 0403E.e A7.3.3).
     itstate: u8,
     pub primask: bool,
-    /// BASEPRI, with its unimplemented low bits clear. Only 0 is modelled.
+    /// BASEPRI, with its unimplemented low bits clear.
     basepri: u8,
-    /// FAULTMASK. Only clear is modelled.
     faultmask: bool,
     /// The local exclusive monitor: the size of the last LDREX while it is
     /// in its Exclusive Access state. It holds no address (100166 0001-04
@@ -780,14 +779,13 @@ impl Cpu {
             }
             .into());
         }
-        if size != Size::Word {
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "a byte or halfword access to the System Control Space",
-            }
-            .into());
+        let offset = addr - scs::BASE;
+        if size != Size::Word && !scs::takes_bytes(offset) {
+            return Err(self.unpredictable(
+                "a byte or halfword access to a System Control Space register that takes words",
+            ));
         }
-        Ok(addr - scs::BASE)
+        Ok(offset)
     }
 
     /// A data read by an instruction: from the core's own registers, or
@@ -803,7 +801,7 @@ impl Cpu {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
-            let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
+            let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
             return Ok(Answer::Now(value));
         }
         Ok(bus.read(addr, size, cycle)?)
@@ -823,7 +821,8 @@ impl Cpu {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
-            let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
+            let requests =
+                self.scs.write(offset, size, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
             // The instruction completes, and the chip is asked for the reset
             // before the next one. DDI 0403E.e B3.2.6: SYSRESETREQ "does not
@@ -916,7 +915,7 @@ impl Cpu {
         self.event |= self.scs.latch().event;
 
         // Tail-chaining: the frame stays on the stack for the next handler.
-        if let Some(next) = self.scs.to_take(self.primask) {
+        if let Some(next) = self.scs.to_take(self.masks()) {
             self.lr = exc_return;
             return Ok(Return::Chain(next));
         }
@@ -1007,7 +1006,7 @@ impl Cpu {
         }
         // In the HardFault or NMI handler, no handler can run: lockup
         // (DDI 0403E.e B1.5.15).
-        if self.scs.execution_priority(self.primask) <= self.scs.priority(exception::HARD_FAULT) {
+        if self.scs.execution_priority(self.masks()) <= self.scs.priority(exception::HARD_FAULT) {
             return Err(ComponentFault::Lockup { pc: self.at, why });
         }
         Ok(())
@@ -1015,7 +1014,12 @@ impl Cpu {
 
     /// Whether an SVC can preempt what runs now. If not, it escalates.
     fn svc_preempts(&self) -> bool {
-        self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask)
+        self.scs.group_priority(exception::SVCALL) < self.scs.execution_priority(self.masks())
+    }
+
+    /// The priority masks, as the System Control Space takes them.
+    fn masks(&self) -> Masks {
+        Masks { primask: self.primask, basepri: self.basepri, faultmask: self.faultmask }
     }
 
     // ---- interrupts and sleep ----
@@ -1050,9 +1054,11 @@ impl Cpu {
         self.scs.sync(self.now);
         self.event |= self.scs.latch().event;
         match self.sleep {
-            None => self.scs.to_take(self.primask).is_some(),
-            Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
-            Some(Sleep::Event) => self.event || self.scs.to_take(self.primask).is_some(),
+            None => self.scs.to_take(self.masks()).is_some(),
+            Some(Sleep::Interrupt) => {
+                self.scs.to_take(Masks { primask: false, ..self.masks() }).is_some()
+            }
+            Some(Sleep::Event) => self.event || self.scs.to_take(self.masks()).is_some(),
         }
     }
 
@@ -1060,9 +1066,11 @@ impl Cpu {
     fn wakes(&mut self) -> bool {
         match self.sleep {
             None => true,
-            Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
+            Some(Sleep::Interrupt) => {
+                self.scs.to_take(Masks { primask: false, ..self.masks() }).is_some()
+            }
             Some(Sleep::Event) => {
-                std::mem::take(&mut self.event) || self.scs.to_take(self.primask).is_some()
+                std::mem::take(&mut self.event) || self.scs.to_take(self.masks()).is_some()
             }
         }
     }
@@ -1111,7 +1119,7 @@ impl Cpu {
             }
             self.sleep = None;
         }
-        if let Some(number) = self.scs.to_take(self.primask) {
+        if let Some(number) = self.scs.to_take(self.masks()) {
             self.slow = Some(Slow::Exception(number));
             return None;
         }
@@ -1802,7 +1810,7 @@ impl Cpu {
                 }
                 let disable = op & 0x10 != 0;
                 if op & 1 != 0 {
-                    self.set_faultmask(disable)?;
+                    self.set_faultmask(disable);
                 }
                 if op & 2 != 0 {
                     self.primask = disable;
@@ -1885,15 +1893,10 @@ impl Cpu {
     /// Set or clear FAULTMASK, as CPS and MSR do once they find the core
     /// privileged. It cannot be set at priority -1 or -2, where it is left
     /// as it is (DDI 0403E.e B5.2.1 and B5.2.3).
-    fn set_faultmask(&mut self, set: bool) -> Result<(), Trap> {
-        if !set {
-            self.faultmask = false;
-        } else if self.scs.execution_priority(self.primask) > -1 {
-            return Err(self.unsupported(
-                "setting FAULTMASK, which does not change the execution priority yet",
-            ));
+    fn set_faultmask(&mut self, set: bool) {
+        if !set || self.scs.execution_priority(self.masks()) > -1 {
+            self.faultmask = set;
         }
-        Ok(())
     }
 
     /// The 32-bit instructions (DDI 0403E.e A5.3). Each class of table A5-9
@@ -2017,17 +2020,22 @@ impl Cpu {
                 self.primask = value & 1 != 0;
                 Ok(1)
             }
-            sysm::BASEPRI => self.set_basepri(value),
+            // Its low bits are those of a priority that the NVIC does not
+            // implement (DDI 0403E.e B1.4.3).
+            sysm::BASEPRI => {
+                self.basepri = self.scs.priority_bits(value);
+                Ok(1)
+            }
             // BASEPRI_MAX only raises the priority it masks to.
             sysm::BASEPRI_MAX => {
                 let new = self.scs.priority_bits(value);
                 if new != 0 && (new < self.basepri || self.basepri == 0) {
-                    self.set_basepri(value)?;
+                    self.basepri = new;
                 }
                 Ok(1)
             }
             sysm::FAULTMASK => {
-                self.set_faultmask(value & 1 != 0)?;
+                self.set_faultmask(value & 1 != 0);
                 Ok(1)
             }
             sysm::CONTROL => {
@@ -2042,20 +2050,6 @@ impl Cpu {
             }
             _ => Err(self.unpredictable("MSR of an unknown register")),
         }
-    }
-
-    /// Write BASEPRI, as MSR does once it finds the core privileged. Its
-    /// low bits are those of a priority that the NVIC does not implement
-    /// (DDI 0403E.e B1.4.3).
-    fn set_basepri(&mut self, value: u32) -> Exec {
-        let basepri = self.scs.priority_bits(value);
-        if basepri != 0 {
-            return Err(self.unsupported(
-                "a non-zero BASEPRI, which does not change the execution priority yet",
-            ));
-        }
-        self.basepri = basepri;
-        Ok(1)
     }
 
     /// MRS (DDI 0403E.e A7.7.82, B5.2.2).
