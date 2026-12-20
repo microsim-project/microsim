@@ -12,7 +12,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 
 use super::{Config, DCO_RESET, Standalone};
-use microsim_chipdesc::Peripheral;
+use microsim_chipdesc::{Limits, Peripheral};
 
 use crate::msp430g2553::device;
 use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};
@@ -257,7 +257,27 @@ fn a_chip_is_not_built_to_wait_the_longest_td_bor() {
     let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
         panic!("built");
     };
-    assert!(why.contains("td(BOR)"), "{why}");
+    assert_eq!(why, "the datasheet gives td(BOR) no maximum value");
+}
+
+/// SLAS735J, "POR, BOR": td(BOR) is 2000 µs typically, with no minimum and
+/// no maximum.
+#[test]
+fn td_bor_is_2000_us_typically() {
+    let limits = device().parameter("td(BOR)").unwrap().time().unwrap();
+    let typical = Some(Time::from_us(2000));
+    assert_eq!(limits, Limits { minimum: None, typical, maximum: None });
+}
+
+#[test]
+fn a_chip_needs_a_checked_td_bor() {
+    let mut chip = device().clone();
+    chip.parameters[0].checked = false;
+    let config = Config::new(Box::leak(Box::new(chip))).part(PART).dco(HZ);
+    let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
+        panic!("built");
+    };
+    assert_eq!(why, "its description needs a checked parameter td(BOR), a time");
 }
 
 /// "If the reset vector (located at address 0FFFEh) contains 0FFFFh (for

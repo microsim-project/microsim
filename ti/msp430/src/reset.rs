@@ -4,8 +4,8 @@
 //! The brownout reset holds the chip in reset for td(BOR) after power-on:
 //! "During power up, the CPU begins code execution following a period of
 //! td(BOR)", which is 2000 µs typically, and has no maximum. SLAS735J,
-//! "POR, BOR", note 2. A chip powers on when it is built, at edge 0 of its
-//! clock.
+//! "POR, BOR", note 2. It is the parameter td(BOR) of the chip's
+//! description. A chip powers on when it is built, at edge 0 of its clock.
 //!
 //! The core asks for a PUC when it fetches an instruction from 0h to 01FFh
 //! or from an address with nothing there, SLAU144K section 2.1 and SLAS735J
@@ -22,24 +22,28 @@
 // TODO: model the RST/NMI pin, which holds the chip in a POR while it is low
 // in reset mode, and which the WDT+ switches to NMI mode.
 
+use microsim_chipdesc::{Chip, Parameter};
 use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Time;
 
-/// td(BOR), typically. SLAS735J, "POR, BOR".
-pub const TYPICAL: Time = Time::from_us(2000);
-
-/// How long the chip stays in reset after power-on, if at all, or why
-/// `start_up` gives no time.
-pub fn delay(start_up: StartUp) -> Result<Option<Time>, String> {
+/// How long `chip` stays in reset after power-on, if at all: td(BOR), its
+/// description's checked parameter of that name. Or why `start_up` gives no
+/// time.
+pub fn delay(start_up: StartUp, chip: &Chip) -> Result<Option<Time>, String> {
+    let parameter = chip.parameter("td(BOR)").filter(|parameter| parameter.checked);
+    let Some(limits) = parameter.and_then(Parameter::time) else {
+        return Err("its description needs a checked parameter td(BOR), a time".to_owned());
+    };
+    let given = |value: Option<Time>, which: &str| {
+        value.map(Some).ok_or_else(|| format!("the datasheet gives td(BOR) no {which} value"))
+    };
     match start_up {
         StartUp::Skip => Ok(None),
-        StartUp::Typical => Ok(Some(TYPICAL)),
-        StartUp::Maximum => {
-            Err("the datasheet gives td(BOR) no maximum, only a typical value".to_owned())
-        }
+        StartUp::Typical => given(limits.typical, "typical"),
+        StartUp::Maximum => given(limits.maximum, "maximum"),
         StartUp::Exactly(time) => Ok(Some(time)),
     }
 }

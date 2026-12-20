@@ -612,7 +612,7 @@ impl Core for Processor {
         let Config { device, part, start_up, dco, settings, calibrated, crystal, vlo } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let pins = pin_nets(device, package(device, part.as_deref()).map_err(refuse)?, sim);
-        let delay = reset::delay(start_up).map_err(refuse)?;
+        let delay = reset::delay(start_up, device).map_err(refuse)?;
         let Some(hz) = dco else {
             return Err(refuse(
                 "the datasheet gives fDCO(7,3), the DCO's frequency after reset, no typical \
