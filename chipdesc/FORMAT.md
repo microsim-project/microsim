@@ -226,9 +226,11 @@ checked = true
 GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
 
 # What each pad carries besides its port: for an STM32, by alternate function
-# number, and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a
-# signal of the chip's own list. Where the manual gives one function two
-# names, the number has a list. A pad that is no port's bit, such as the
+# number, for an MSP430, by PxSEL2 and PxSEL as a number, 1 for PxSEL alone,
+# and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a signal of
+# the chip's own list. Where the manual gives one function two names, the
+# number has a list, as it has for an MSP430's input and output that PxDIR
+# chooses between. A pad that is no port's bit, such as the
 # ATmega328P's ADC6, says port = false. A pad that can only pull its pin low,
 # with no P-buffer and no pull-up, such as the STM8S103's PB4, says
 # open_drain = true.

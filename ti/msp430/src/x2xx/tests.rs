@@ -1,7 +1,7 @@
 //! The MSP430G2553's description against the tables of SLAS735J and
 //! SLAU144K that it cites.
 
-use microsim_chipdesc::{Chip, Core, Msp430Core};
+use microsim_chipdesc::{Chip, Core, Direction, Msp430Core};
 
 use super::msp430g2553;
 
@@ -286,4 +286,37 @@ fn the_uart_is_on_p1_1_and_p1_2() {
     };
     assert!(carries("P1.1", "USCI_A0.RXD"));
     assert!(carries("P1.2", "USCI_A0.TXD"));
+}
+
+/// PxSEL alone gives P1.2 Timer0_A3's CCI1A as an input and its TA1 as an
+/// output, and PxSEL2 with PxSEL gives it USCI_A0's TXD. SLAS735J table 16.
+#[test]
+fn p1_2_has_timer0_a3_at_pxsel_and_usci_a0_at_pxsel2() {
+    let chip = chip();
+    let pad = chip.pad("P1.2").unwrap();
+    let at = |af: u8| {
+        let functions = pad.functions.iter().filter(|f| f.af == Some(af));
+        functions.map(|f| (f.peripheral.as_deref().unwrap(), &f.signal[..], f.direction)).collect()
+    };
+    let (input, output) = (Some(Direction::In), Some(Direction::Out));
+    let timer: Vec<_> = at(1);
+    assert_eq!(timer, [("TA0", "CCI1A", input), ("TA0", "OUT1", output)]);
+    assert!(
+        at(3).iter().any(|&(peripheral, signal, _)| (peripheral, signal) == ("USCI_A0", "TXD"))
+    );
+    assert!(at(2).is_empty());
+}
+
+/// P2.6 and P2.7 are XIN and XOUT at PxSEL, and P2.6 Timer0_A3's TA1 as an
+/// output. SLAS735J tables 21 and 22.
+#[test]
+fn p2_6_has_xin_and_timer0_a3_out1_at_pxsel() {
+    let chip = chip();
+    let signals = |pad: &str| -> Vec<String> {
+        let pad = chip.pad(pad).unwrap();
+        let functions = pad.functions.iter().filter(|f| f.af == Some(1));
+        functions.map(|f| format!("{}.{}", f.peripheral.as_deref().unwrap(), f.signal)).collect()
+    };
+    assert_eq!(signals("P2.6"), ["BCS.XIN", "TA0.OUT1"]);
+    assert_eq!(signals("P2.7"), ["BCS.XOUT"]);
 }
