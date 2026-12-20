@@ -8,10 +8,8 @@
 //! so that an owner sets and reads its own bits there. While an owner has
 //! no model, a write that changes one of its bits faults, naming the bit.
 //! Reads do not: an owner without a model never runs, as touching its
-//! registers faults, so its flags keep the values a reset gives them. USCI_B0
-//! stays in the reset that UCSWRST holds it in after a PUC, SLAU144K
-//! sections 16.3.1 and 17.3.1. PORIFG and RSTIFG are the reset logic's,
-//! which the SFRs set themselves.
+//! registers faults, so its flags keep the values a reset gives them.
+//! PORIFG and RSTIFG are the reset logic's, which the SFRs set themselves.
 //!
 //! A flag whose enable is set requests its owner's interrupt, which the
 //! description numbers. WDTIFG does only in the WDT+'s interval timer

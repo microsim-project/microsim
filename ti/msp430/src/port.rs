@@ -32,11 +32,16 @@
 //! chooses among. SLAS735J tables 16 to 23. A peripheral's output, such as
 //! Timer0_A3's `TA0.OUT1`, is a net of its own, which the port drives the
 //! pin from, and leaves the pin floating while the peripheral does not
-//! drive the net. A pin given to a peripheral's input is left to it: the
-//! port names the inputs it gives in what the peripherals share, see
+//! drive the net. Of several, such as USCI_A0's `USCI_A0.TXD` and
+//! `USCI_A0.SIMO`, the port drives the pin from the one that is driven, and
+//! to a level nobody knows while more are. A pin given to a peripheral's
+//! input is left to it: the port names the inputs it gives, those that are
+//! not outputs only, in what the peripherals share, see
 //! [`Shared::inputs`], and the peripheral reads the pin. Selecting a
 //! function that no model has faults, as does a setting that the tables
-//! give no function. A pin with a function selected sets no PxIFG.
+//! give no function, but for PxSEL alone with PxDIR clear: that leaves the
+//! pin an input that nothing takes. A pin with a function selected sets no
+//! PxIFG.
 //!
 //! After a PUC, P2SEL gives P2.6 and P2.7 to XIN and XOUT, the crystal's,
 //! and the port leaves them alone: see [`crate::bcs`]. That takes P2SEL.6
@@ -263,11 +268,7 @@ pub fn new(
                 _ => {
                     let name = format!("{peripheral}.{}", function.signal);
                     let net = functions.outputs.get(&name).copied();
-                    let modelled = match direction {
-                        Direction::In => functions.inputs.contains(&name),
-                        Direction::Out => net.is_some(),
-                        Direction::InOut => false,
-                    };
+                    let modelled = net.is_some() || functions.inputs.contains(&name);
                     let kind = device.peripherals.iter().find(|p| p.name == *peripheral);
                     let by_peripheral = kind.is_some_and(|p| p.kind.starts_with("usci"));
                     let function = Function { af, name, direction, modelled, by_peripheral, net };
@@ -302,8 +303,8 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
     loop {
         let drives: [Drive; 8] = cx.regs(|regs| {
             std::array::from_fn(|pin| {
-                let output = regs.output(pin).map(|net| cx.level(net));
-                regs.drive_of(pin, output)
+                let outputs: Vec<Level> = regs.outputs(pin).map(|net| cx.level(net)).collect();
+                regs.drive_of(pin, &outputs)
             })
         });
         for (pin, drive) in drives.into_iter().enumerate() {
@@ -346,9 +347,9 @@ impl Regs {
         functions.filter(move |f| !none && f.af == af && f.selected_by(output))
     }
 
-    /// The net of the peripheral's output that pin `pin` carries, if any.
-    fn output(&self, pin: usize) -> Option<NetId> {
-        self.selected(pin).find_map(|function| function.net)
+    /// The nets of the peripherals' outputs that pin `pin` carries.
+    fn outputs(&self, pin: usize) -> impl Iterator<Item = NetId> {
+        self.selected(pin).filter_map(|function| function.net)
     }
 
     /// Tell the peripherals, in what they share, whether the crystal has its
@@ -358,9 +359,9 @@ impl Regs {
             cx.shared_mut::<Shared>().xin = self.crystal();
         }
         let selected = (0..8).flat_map(|pin| self.selected(pin));
-        let given: BTreeSet<&String> =
-            selected.filter(|f| f.direction == Direction::In).map(|f| &f.name).collect();
-        let all = self.functions.iter().flatten().filter(|f| f.direction == Direction::In);
+        let input = |f: &&Function| f.direction != Direction::Out;
+        let given: BTreeSet<&String> = selected.filter(input).map(|f| &f.name).collect();
+        let all = self.functions.iter().flatten().filter(input);
         let (mut taken, mut named) = (Vec::new(), Vec::new());
         let inputs = &cx.shared::<Shared>().inputs;
         for function in all {
@@ -380,17 +381,18 @@ impl Regs {
         inputs.extend(named);
     }
 
-    /// What pin `pin` is driven with, where `output` is the level of the
-    /// peripheral's output that it carries. SLAU144K sections 8.2.2 to
-    /// 8.2.4.
-    fn drive_of(&self, pin: usize, output: Option<Level>) -> Drive {
+    /// What pin `pin` is driven with, where `outputs` are the levels of the
+    /// peripherals' outputs that it carries: the one that is driven, and a
+    /// level nobody knows if more are. SLAU144K sections 8.2.2 to 8.2.4.
+    fn drive_of(&self, pin: usize, outputs: &[Level]) -> Drive {
         let bit = 1 << pin;
         if self.function() & bit != 0 {
-            return match output {
-                Some(Level::High) => Drive::High,
-                Some(Level::Low) => Drive::Low,
-                Some(Level::Floating) | None => Drive::HighZ,
-                Some(_) => Drive::Unknown,
+            let mut driven = outputs.iter().filter(|&&level| level != Level::Floating);
+            return match (driven.next(), driven.next()) {
+                (None, _) => Drive::HighZ,
+                (Some(Level::High), None) => Drive::High,
+                (Some(Level::Low), None) => Drive::Low,
+                _ => Drive::Unknown,
             };
         }
         let out = self.out & bit != 0;
@@ -505,6 +507,14 @@ impl Regs {
                 });
             }
             let mut selected = self.selected(pin).peekable();
+            // PxSEL without PxSEL2 gives some pins no function with PxDIR
+            // clear, such as P1.5 to P1.7, which firmware passes through as
+            // it sets PxSEL before PxSEL2. The functions at PxSEL alone need
+            // PxDIR set or clear, so PxDIR gives the direction there: the
+            // pin is an input that nothing takes. SLAS735J tables 16 to 23.
+            if selected.peek().is_none() && (self.dir | self.sel2) & bit == 0 {
+                continue;
+            }
             if selected.peek().is_none() {
                 return Err(PeripheralFault::Undefined {
                     what: "a setting of PxSEL, PxSEL2 and PxDIR for a pin that SLAS735J tables \

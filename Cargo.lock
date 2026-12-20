@@ -389,6 +389,7 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
+ "microsim-parts",
 ]
 
 [[package]]

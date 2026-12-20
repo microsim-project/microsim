@@ -17,9 +17,11 @@ pub mod msp430g2553;
 pub mod port;
 pub mod reset;
 pub mod sfr;
+pub mod spi;
 pub mod timer_a;
 mod unmodelled;
 pub mod usci_a;
+pub mod usci_b;
 pub mod wdt;
 pub mod x2xx;
 

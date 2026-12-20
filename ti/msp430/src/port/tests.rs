@@ -293,14 +293,23 @@ fn selecting_a_function_without_a_model_faults() {
     assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #1, &0x0041\n jmp .")));
 }
 
-/// P1.5 has an output at P1SEL, Timer0_A3's TA0, but no input, and P2.6
-/// alone at P2SEL is Timer0_A3's TA1 as an output only. SLAS735J tables 19
-/// and 21.
+/// P2.0 has no function with P2SEL and P2SEL2 both set. SLAS735J table 20.
 #[test]
 fn selecting_a_function_that_the_tables_do_not_give_faults() {
-    let undefined = |elf| matches!(port_fault(elf), PeripheralFault::Undefined { .. });
-    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #0x20, &0x0026\n jmp .")));
-    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n bic.b #0x80, &0x002e\n jmp .")));
+    let fault = port_fault(msp430_asm!(
+        "mov #0x5a80, &0x0120\n bis.b #1, &0x002e\n bis.b #1, &0x0042\n jmp ."
+    ));
+    assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
+}
+
+/// P1SEL.5 alone gives P1.5 Timer0_A3's TA0 as an output, with P1DIR.5
+/// set, and nothing with it clear: as firmware sets P1SEL before P1SEL2 to
+/// give P1.5 to USCI, the pin is an input that nothing takes. SLAS735J
+/// table 19.
+#[test]
+fn psel_alone_with_pxdir_clear_leaves_a_pin_without_a_function_an_input() {
+    let mcu = run(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #0x20, &0x0026\n jmp ."));
+    assert_eq!(level(&mcu, "P1.5"), Level::Floating);
 }
 
 /// P2.6 and P2.7 are XIN and XOUT only together, and P2.7 is the port's

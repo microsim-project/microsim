@@ -1,5 +1,5 @@
-//! USCI_A in UART mode, such as the MSP430G2553's USCI_A0. SLAU144K chapter
-//! 15.
+//! USCI_A, such as the MSP430G2553's USCI_A0, in UART mode, SLAU144K
+//! chapter 15, and in SPI mode, UCSYNC set, which [`crate::spi`] models.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which work out what the transmitter and the
@@ -55,11 +55,15 @@
 //! The registers are of an 8-bit peripheral module, which byte
 //! instructions access: a word access faults.
 //!
-//! Not modelled, and a fault: SPI mode (UCSYNC), the multiprocessor
-//! formats and UCDORM, UCTXADDR, automatic baud rate detection, the IrDA
-//! encoder and decoder, the clock UCLK, and an SMCLK that SCG1 stops, which
-//! USCI would turn on again for the whole chip (section 15.3.14). The basic
-//! clock module faults when BRCLK changes while UCSWRST is clear.
+//! Not modelled, and a fault: the multiprocessor formats and UCDORM,
+//! UCTXADDR, automatic baud rate detection, the IrDA encoder and decoder,
+//! the clock UCLK, and an SMCLK that SCG1 stops, which USCI would turn on
+//! again for the whole chip (sections 15.3.14 and 16.3.7). The basic clock
+//! module faults when BRCLK changes while UCSWRST is clear.
+//!
+//! In SPI mode, UCMODEx = 3, which is I2C on USCI_B only, and a UCAxMCTL
+//! other than 0, which "should be cleared when using SPI mode", are
+//! undefined and fault (sections 16.3.6 and 16.4.1).
 //!
 //! What SLAU144K leaves unsettled faults too: a change of the configuration
 //! while UCSWRST is clear, which section 15.3.1 says to make with it set, a
@@ -86,15 +90,16 @@
 
 use std::collections::BTreeMap;
 
-use microsim_desc::{Chip, Pad, Peripheral as Description};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::{Line, Tick};
 use crate::sfr::{IE2, IFG2, Shared};
+use crate::spi::{self, Drivers, Registers as SpiRegisters, Signal, Signals, Spi};
 
 /// UCAxCTL0's bits. SLAU144K section 15.4.1.
 pub mod ctl0 {
@@ -275,18 +280,21 @@ pub struct Regs {
     rxd: Option<NetId>,
     /// The net that TXD is driven on.
     txd: NetId,
+    /// SPI mode, UCSYNC set.
+    spi: Spi,
 }
 
 pub type Usci = Async<Regs>;
 
-/// USCI_A `description` of `device`, which reads RXD from the pins in
-/// `pins` and drives TXD on `txd` with `driver`.
+/// USCI_A `description` of `device`, which reads its inputs from the pins
+/// in `pins`, drives TXD on `txd` with `driver`, and its SPI outputs with
+/// `drivers`.
 pub fn new(
     device: &Chip,
     description: &Description,
     pins: &BTreeMap<String, NetId>,
-    txd: NetId,
-    driver: DriverId,
+    (txd, driver): (NetId, DriverId),
+    drivers: Drivers,
 ) -> Result<Usci, String> {
     let name = &description.name;
     if description.n.as_deref() != Some("0") {
@@ -299,10 +307,8 @@ pub fn new(
         };
         registers.push((register.address, which));
     }
-    let carries = |pad: &&Pad| {
-        pad.functions.iter().any(|f| f.peripheral.as_ref() == Some(name) && f.signal == "RXD")
-    };
-    let rxd = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
+    let rxd = Signal::of(device, name, "RXD", pins).pin;
+    let spi = Spi::new(Signals::of(device, name, pins), (RX, TX));
     let regs = Regs {
         name: name.clone(),
         registers,
@@ -325,36 +331,85 @@ pub fn new(
         smclk_off: false,
         rxd,
         txd,
+        spi,
     };
-    Ok(Async::new(regs, move |cx| behaviour(cx, driver)))
+    Ok(Async::new(regs, move |cx| behaviour(cx, driver, drivers)))
 }
 
-/// Keep the registers worked out and drive TXD: again after a write, after
-/// the core sleeps or wakes, after MCLK changes, at the next thing that
-/// happens, and at a change of RXD.
-async fn behaviour(cx: Cx<Regs>, driver: DriverId) {
-    let mut driven = None;
+/// Keep the registers worked out and drive the outputs: again after a
+/// write, after the core sleeps or wakes, after MCLK changes, at the next
+/// thing that happens, and at a change of an input.
+async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
+    let (mut driven, mut spi_driven) = (None, None);
     loop {
-        let (wake, drive, rxd) = cx.access(|regs, bus| {
+        let (wake, drive, outputs, inputs) = cx.access(|regs, bus| {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
-            let next = [regs.next_tx(), regs.next_rx(bus)].into_iter().flatten().min();
-            (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), regs.rx_net())
+            let spi = regs.spi_view(|spi, spi_regs| spi.next(spi_regs, bus));
+            let next = [regs.next_tx(), regs.next_rx(bus), spi].into_iter().flatten().min();
+            let mut inputs: Vec<NetId> = regs.rx_net().into_iter().collect();
+            inputs.extend(regs.spi_view(Spi::watched));
+            let outputs = regs.spi_view(Spi::outputs);
+            (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), outputs, inputs)
         });
         if driven != Some(drive) {
             driven = Some(drive);
             cx.drive(driver, drive);
         }
+        drivers.drive(outputs, &mut spi_driven, |driver, drive| cx.drive(driver, drive));
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
-        first(waits.chain(rxd.map(|net| cx.changed(net)))).await;
+        first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
 
 impl Regs {
     fn enabled(&self) -> bool {
         self.ctl1 & ctl1::UCSWRST == 0
+    }
+
+    /// Whether UCSYNC selects SPI mode.
+    fn sync(&self) -> bool {
+        self.ctl0 & ctl0::UCSYNC != 0
+    }
+
+    /// Whether SPI mode runs.
+    fn spi_on(&self) -> bool {
+        self.sync() && self.enabled()
+    }
+
+    /// BRCLK is SMCLK, which SCG1 stops.
+    fn halted(&self) -> bool {
+        self.smclk_off && self.line() == Some(Line::Smclk)
+    }
+
+    /// `f` with the SPI and the registers it uses.
+    fn with_spi<T>(&mut self, f: impl FnOnce(&mut Spi, &mut SpiRegisters) -> T) -> T {
+        let halted = self.halted();
+        let mut regs = SpiRegisters {
+            ctl0: self.ctl0,
+            br: self.br,
+            stat: &mut self.stat,
+            rxbuf: &mut self.rxbuf,
+            txbuf: self.txbuf,
+            halted,
+        };
+        f(&mut self.spi, &mut regs)
+    }
+
+    /// `f` with the SPI and a copy of the registers it uses.
+    fn spi_view<T>(&self, f: impl FnOnce(&Spi, &SpiRegisters) -> T) -> T {
+        let (mut stat, mut rxbuf) = (self.stat, self.rxbuf);
+        let regs = SpiRegisters {
+            ctl0: self.ctl0,
+            br: self.br,
+            stat: &mut stat,
+            rxbuf: &mut rxbuf,
+            txbuf: self.txbuf,
+            halted: self.halted(),
+        };
+        f(&self.spi, &regs)
     }
 
     /// The line that UCSSELx selects, if it is ACLK or SMCLK.
@@ -366,14 +421,14 @@ impl Regs {
         }
     }
 
-    /// BRCLK while it runs.
+    /// BRCLK while the UART runs.
     fn running(&self) -> Option<Tick> {
-        let off = self.smclk_off && self.line() == Some(Line::Smclk);
-        self.clock.filter(|_| self.enabled() && !off)
+        self.clock.filter(|_| self.enabled() && !self.sync() && !self.halted())
     }
 
     fn busy(&self) -> bool {
-        self.pending.is_some() || self.sending.is_some() || self.receiving.is_some()
+        let uart = self.pending.is_some() || self.sending.is_some() || self.receiving.is_some();
+        uart || self.spi.busy()
     }
 
     /// The number of data bits.
@@ -441,16 +496,6 @@ impl Regs {
         }
     }
 
-    /// The time `halves` half periods of `clock` after `from`, an edge.
-    fn after(clock: Tick, from: Time, halves: u64) -> Time {
-        let edge = |n| if n == 0 { from } else { clock.nth_after(from, n) };
-        let before = edge(halves / 2);
-        match halves % 2 {
-            0 => before,
-            _ => before + Time::from_ps((edge(halves / 2 + 1) - before).as_ps() / 2),
-        }
-    }
-
     /// When each bit of a frame that starts at `start` starts.
     fn bit_starts(&self, clock: Tick, start: Time) -> Vec<Time> {
         let mut starts = vec![start];
@@ -462,10 +507,11 @@ impl Regs {
     }
 
     /// The level that TXD is driven with: unknown in reset, the bit that
-    /// goes out, and high while the transmitter is idle.
+    /// goes out, high while the transmitter is idle, and none in SPI mode.
     fn drive(&self) -> Drive {
         match &self.sending {
             _ if !self.enabled() => Drive::Unknown,
+            _ if self.sync() => Drive::HighZ,
             Some(sending) if !sending.bits[sending.bit] => Drive::Low,
             _ => Drive::High,
         }
@@ -474,7 +520,7 @@ impl Regs {
     /// The net that the receiver takes RXD from, while it may receive.
     fn rx_net(&self) -> Option<NetId> {
         match self.stat & stat::UCLISTEN {
-            _ if !self.enabled() => None,
+            _ if !self.enabled() || self.sync() => None,
             0 => self.rxd,
             _ => Some(self.txd),
         }
@@ -553,11 +599,11 @@ impl Regs {
     /// of the character, or the end of the deglitch time after a falling
     /// edge.
     fn next_rx(&self, cx: &BusCx) -> Option<Time> {
-        let clock = self.clock.filter(|_| self.enabled())?;
+        let clock = self.clock.filter(|_| self.enabled() && !self.sync())?;
         if let Some(receiving) = self.receiving {
             let starts = self.bit_starts(clock, receiving.start);
             let i = if receiving.started { starts.len() - 1 } else { 0 };
-            return Some(Regs::after(clock, starts[i], self.samples(i)[2]));
+            return Some(clock.halves_after(starts[i], self.samples(i)[2]));
         }
         match self.next_change(cx)? {
             (time, _, Level::Low) => Some(time + DEGLITCH.1),
@@ -599,7 +645,7 @@ impl Regs {
                     self.seen = rise;
                 }
                 _ => {
-                    let start = clock.nth_after(Time::from_ps(at.as_ps().saturating_sub(1)), 1);
+                    let start = clock.at_or_after(at);
                     self.receiving = Some(Receiving { start, started: false });
                 }
             }
@@ -629,7 +675,7 @@ impl Regs {
     fn vote(&self, clock: Tick, start: Time, i: usize, cx: &mut BusCx) -> bool {
         let net = self.rx_net().expect("the receiver runs");
         let highs = self.samples(i).into_iter().filter(|&halves| {
-            let time = Regs::after(clock, start, halves);
+            let time = clock.halves_after(start, halves);
             let level = cx.nets.level_at(net, time);
             if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
                 cx.report(finding);
@@ -683,6 +729,9 @@ impl Regs {
     /// Work the transmitter and the receiver out up to `cx`'s time, each
     /// step in turn.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.spi_on() {
+            return self.with_spi(|spi, regs| spi.catch_up(regs, cx));
+        }
         let to = cx.time();
         loop {
             let tx = self.next_tx().filter(|&time| time <= to);
@@ -702,6 +751,7 @@ impl Regs {
     fn hold(&mut self, cx: &mut BusCx) {
         (self.pending, self.sending, self.receiving) = (None, None, None);
         (self.unread, self.clock) = (false, None);
+        self.spi.stop();
         self.stat &= !(stat::UCRXERR | stat::UCBRK | stat::UCPE | stat::UCOE | stat::UCFE);
         self.abctl &= !TIMEOUTS;
         let shared = cx.shared_mut::<Shared>();
@@ -712,8 +762,15 @@ impl Regs {
 
     /// Check what the registers set up, as UCSWRST is cleared.
     fn check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if self.ctl0 & ctl0::UCSYNC != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "USCI_A's SPI mode, UCSYNC set" });
+        let shared = cx.shared::<Shared>();
+        if shared.sfr[IE2] & (RX | TX) != 0 || shared.sfr[IFG2] & (RX | TX) != TX {
+            return Err(PeripheralFault::Undefined {
+                what: "clearing UCSWRST after USCI's interrupt enables or flags were written \
+                       while it held them reset, which SLAU144K section 15.3.1 does not settle",
+            });
+        }
+        if self.sync() {
+            return self.check_spi(cx);
         }
         if self.ctl0 & ctl0::UCMODE != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -747,22 +804,55 @@ impl Regs {
                 });
             }
         }
-        if shared.sfr[IE2] & (RX | TX) != 0 || shared.sfr[IFG2] & (RX | TX) != TX {
+        Ok(())
+    }
+
+    /// Check what the registers set up for SPI mode, as UCSWRST is cleared.
+    fn check_spi(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.ctl0 & ctl0::UCMODE == ctl0::UCMODE {
             return Err(PeripheralFault::Undefined {
-                what: "clearing UCSWRST after USCI's interrupt enables or flags were written \
-                       while it held them reset, which SLAU144K section 15.3.1 does not settle",
+                what: "UCMODEx = 3 with UCSYNC set, I2C mode, which USCI_A has not",
             });
         }
-        Ok(())
+        if self.mctl != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "UCAxMCTL set in SPI mode, where SLAU144K section 16.3.6 says it should be \
+                       cleared",
+            });
+        }
+        let clock = self.spi_line().and_then(|line| cx.shared::<Shared>().clocks.get(line));
+        if self.ctl0 & spi::ctl0::UCMST != 0 {
+            if self.line().is_none() {
+                return Err(PeripheralFault::Undefined {
+                    what: "an SPI master with UCSSELx = 0, which SLAU144K section 16.4.2 reserves",
+                });
+            }
+            if clock.is_some_and(|clock| clock.phase > cx.time()) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "USCI counting a clock whose crystal is starting",
+                });
+            }
+        }
+        self.spi_view(|_, regs| Spi::check(regs, clock, cx))
+    }
+
+    /// The line that BRCLK comes from in SPI mode: none in slave mode,
+    /// where UCxCLK clocks the module.
+    fn spi_line(&self) -> Option<Line> {
+        self.line().filter(|_| self.ctl0 & spi::ctl0::UCMST != 0)
     }
 
     /// Release the module from reset, as clearing UCSWRST does, and have the
     /// basic clock module keep BRCLK.
     fn release(&mut self, cx: &mut BusCx) {
-        let line = self.line();
+        let line = if self.sync() { self.spi_line() } else { self.line() };
         self.clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
         self.seen = cx.time();
         cx.shared_mut::<Shared>().clocks.count(&self.name, line);
+        if self.sync() {
+            let clock = self.clock;
+            self.with_spi(|spi, regs| spi.start(regs, clock, cx));
+        }
     }
 
     /// The register at `addr`, if the access may be made.
@@ -786,12 +876,12 @@ impl Regs {
     }
 
     fn write_ctl1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & ctl1::UCDORM != 0 {
+        if !self.sync() && value & ctl1::UCDORM != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "UCDORM, the dormant mode of USCI's multiprocessor formats",
             });
         }
-        if value & ctl1::UCTXADDR != 0 {
+        if !self.sync() && value & ctl1::UCTXADDR != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "UCTXADDR, the address of USCI's multiprocessor formats",
             });
@@ -833,10 +923,15 @@ impl Regs {
                 what: "a write to UCAxTXBUF while UCSWRST holds USCI in reset",
             });
         }
-        if self.smclk_off && self.line() == Some(Line::Smclk) {
+        if self.halted() && (!self.sync() || self.spi_line().is_some()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "USCI turning on SMCLK, which SCG1 stops, to transmit",
             });
+        }
+        if self.sync() {
+            self.txbuf = if self.data_bits() == 7 { value & 0x7F } else { value };
+            self.with_spi(|spi, regs| spi.write_txbuf(regs, cx));
+            return Ok(());
         }
         if self.ctl1 & ctl1::UCTXBRK != 0 && value != 0 {
             return Err(PeripheralFault::Undefined {
@@ -857,6 +952,9 @@ impl Regs {
     /// A read of UCAxRXBUF, which clears UCAxRXIFG and the error flags.
     /// Section 15.4.7.
     fn read_rxbuf(&mut self, cx: &mut BusCx) -> u8 {
+        if self.spi_on() {
+            return self.with_spi(|spi, regs| spi.read_rxbuf(regs, cx));
+        }
         self.stat &= !stat::CLEARED_BY_READ;
         self.unread = false;
         cx.shared_mut::<Shared>().sfr[IFG2] &= !RX;
@@ -879,7 +977,10 @@ impl MemoryMapped for Regs {
             Register::Mctl => self.mctl,
             Register::Stat => {
                 // "When UCPEN = 0, UCPE is read as 0."
-                let pe = if self.ctl0 & ctl0::UCPEN == 0 { stat::UCPE } else { 0 };
+                let pe = match self.ctl0 & ctl0::UCPEN {
+                    0 if !self.sync() => stat::UCPE,
+                    _ => 0,
+                };
                 self.stat & !pe | u8::from(self.busy())
             }
             Register::Rxbuf => self.read_rxbuf(cx),
@@ -944,7 +1045,9 @@ impl Registers for Regs {
             return Ok(false);
         }
         self.catch_up(cx)?;
-        if smclk_off && self.busy() && self.line() == Some(Line::Smclk) {
+        let uart = !self.sync() && self.busy();
+        let busy = uart || self.spi_view(Spi::needs_clock);
+        if smclk_off && busy && self.line() == Some(Line::Smclk) {
             return Err(PeripheralFault::Unmodelled {
                 what: "USCI keeping SMCLK on, which SCG1 stops, while it is busy",
             });
@@ -955,4 +1058,4 @@ impl Registers for Regs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

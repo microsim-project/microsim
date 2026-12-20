@@ -397,7 +397,7 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let mut mcu = Standalone::new(config()).unwrap();
     let unmodelled = |p: &&Peripheral| {
         let modelled = ["sfr", "bcs_plus", "wdt_plus", "port", "port_no_interrupt", "timer_a3"];
-        !modelled.contains(&&p.kind[..]) && p.name != "USCI_A0"
+        !modelled.contains(&&p.kind[..]) && !p.name.starts_with("USCI_")
     };
     for peripheral in device().peripherals.iter().filter(unmodelled) {
         for register in &peripheral.registers {
@@ -434,9 +434,8 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
 
 // ---- SFRs ----
 
-/// A change of a flag of an owner without a model would set going what is
-/// not modelled, and so would one of an enable. Reads do not fault, as an
-/// owner without a model keeps its flags as a reset leaves them.
+/// A change of an enable of an owner without a model would enable what is
+/// not modelled.
 #[test]
 fn an_sfr_faults_on_a_change_of_a_bit_of_a_peripheral_without_a_model() {
     let unmodelled = |what| named("SFR", PeripheralFault::Unmodelled { what });
@@ -444,16 +443,6 @@ fn an_sfr_faults_on_a_change_of_a_bit_of_a_peripheral_without_a_model() {
         fault(msp430_asm!("bis.b #0x20, &0x0000\n jmp .")),
         unmodelled("IE1.ACCVIE, the flash controller's access violation interrupt enable")
     );
-    assert_eq!(
-        fault(msp430_asm!("mov.b #4, &0x0001\n jmp .")),
-        unmodelled("IE2.UCB0RXIE, USCI_B0's receive interrupt enable")
-    );
-    assert_eq!(
-        fault(msp430_asm!("mov.b #0x0e, &0x0003\n jmp .")),
-        unmodelled("IFG2.UCB0RXIFG, USCI_B0's receive interrupt flag")
-    );
-    let mcu = run(msp430_asm!("mov.b &0x0003, r5\n jmp ."));
-    assert_eq!(r(&mcu, 5), 0x0A);
 }
 
 /// An enable holds what was written. WDTIE and NMIIE are the WDT+'s, which

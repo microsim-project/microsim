@@ -66,7 +66,7 @@ fn exchange(mcu: &mut Standalone, mut port: SerialPort, bytes: &[u8], count: usi
 
 /// A driver on the chip's pin `name`, as something on the board, which
 /// holds it high.
-fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
+pub(crate) fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
@@ -97,18 +97,18 @@ fn frame(byte: u8, parity: Option<bool>, stop: bool) -> Vec<bool> {
 }
 
 /// `mcu` run to `time`.
-fn run_to(mcu: &mut Standalone, time: Time) {
+pub(crate) fn run_to(mcu: &mut Standalone, time: Time) {
     let stop = mcu.run_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
 /// A byte register, as a debugger reads it.
-fn read(mcu: &mut Standalone, addr: u32) -> u32 {
+pub(crate) fn read(mcu: &mut Standalone, addr: u32) -> u32 {
     mcu.read(addr, Size::Byte).unwrap()
 }
 
 /// The times at which the chip's pin `name` went from high to low or back.
-fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
+pub(crate) fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
     let history = mcu.nets().history(mcu.pin(name).unwrap());
     let changes = history.iter().zip(&history[1..]);
     let edge = |(&(_, before), &(time, level)): (&(Time, Level), &(Time, Level))| {
@@ -119,7 +119,7 @@ fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
 }
 
 /// The spans between successive times, in microseconds.
-fn spans(times: &[Time]) -> Vec<u64> {
+pub(crate) fn spans(times: &[Time]) -> Vec<u64> {
     times.windows(2).map(|pair| (pair[1] - pair[0]).as_ps() / 1_000_000).collect()
 }
 
@@ -141,7 +141,7 @@ fn undefined(elf: &[u8]) -> bool {
 }
 
 /// The finding that `mcu` stops with by `time`.
-fn finding(mcu: &mut Standalone, time: Time) -> FindingKind {
+pub(crate) fn finding(mcu: &mut Standalone, time: Time) -> FindingKind {
     let Err(fault) = mcu.run_to(time) else { panic!("no finding") };
     let ComponentFault::Finding { kind, .. } = of_u1(fault) else { panic!("not a finding") };
     kind
@@ -697,17 +697,11 @@ fn usci_is_in_reset_after_power_on() {
 
 // ---- faults ----
 
-/// SPI mode, the multiprocessor formats and automatic baud rate
+/// The multiprocessor formats and automatic baud rate
 /// detection, the IrDA encoder and decoder, and the clock UCLK are not
 /// modelled.
 #[test]
 fn what_is_not_modelled_faults() {
-    assert!(unmodelled(msp430_asm!(
-        "mov.b #0x01, &0x0060
-         mov.b #104, &0x0062
-         mov.b #0x80, &0x0061
-         jmp ."
-    )));
     assert!(unmodelled(msp430_asm!(
         "mov.b #0x02, &0x0060
          mov.b #104, &0x0062
@@ -792,6 +786,74 @@ fn stopping_smclk_while_usci_uses_it_faults() {
          bic.b #0x01, &0x0061
          mov.b #0x55, &0x0067
          bis #0x00d0, sr
+         jmp ."
+    )));
+}
+
+// ---- SPI ----
+
+/// With UCSYNC set USCI_A0 is an SPI: as a master it makes a cycle of
+/// UCBRx BRCLKs on UCA0CLK, P1.4, for each bit, and shifts 55h out MSB
+/// first on UCA0SIMO, P1.2, changing it at the first edge of each cycle
+/// with UCCKPH clear. SLAU144K sections 16.3.6 and 16.4.1, SLAS735J tables
+/// 16 and 18.
+#[test]
+fn usci_a0_is_an_spi_master_with_ucsync_set() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x14, &0x0026
+         bis.b #0x14, &0x0041
+         mov.b #0x81, &0x0061
+         mov.b #0x29, &0x0060
+         mov.b #4, &0x0062
+         mov.b #0, &0x0064
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(1));
+    let clk = transitions(&mcu, "P1.4");
+    assert_eq!(spans(&clk), [2; 15]);
+    let first: Vec<Time> = clk.iter().step_by(2).skip(1).copied().collect();
+    assert_eq!(transitions(&mcu, "P1.2"), first);
+}
+
+/// With UCLISTEN set, USCI_A0's SPI receives what it sends. SLAU144K
+/// section 16.4.5.
+#[test]
+fn uclisten_feeds_the_spi_transmitter_back_to_the_receiver() {
+    let mcu = run(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x81, &0x0061
+         mov.b #0x29, &0x0060
+         mov.b #2, &0x0062
+         mov.b #0, &0x0064
+         mov.b #0x80, &0x0065
+         bic.b #0x01, &0x0061
+         mov.b #0x5a, &0x0067
+     wait:
+         bit.b #0x01, &0x0003
+         jz wait
+         mov.b &0x0066, r5
+         jmp ."
+    ));
+    assert_eq!(r(&mcu, 5), 0x5A);
+}
+
+/// UCMODEx = 3 is I2C, which USCI_A does not have, and "UCAxMCTL should be
+/// cleared when using SPI mode". SLAU144K sections 16.3.6 and 16.4.1.
+#[test]
+fn spi_settings_that_slau144k_does_not_give_fault() {
+    assert!(undefined(msp430_asm!(
+        "mov.b #0x07, &0x0060
+         mov.b #0x80, &0x0061
+         jmp ."
+    )));
+    assert!(undefined(msp430_asm!(
+        "mov.b #0x29, &0x0060
+         mov.b #2, &0x0062
+         mov.b #0x02, &0x0064
+         mov.b #0x80, &0x0061
          jmp ."
     )));
 }

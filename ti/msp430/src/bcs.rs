@@ -404,6 +404,21 @@ impl Tick {
     pub fn nth_after(self, from: Time, n: u64) -> Time {
         self.clock().time_of_edge(self.edges_through(from) + n - 1)
     }
+
+    /// The time `halves` half periods after `from`, which is an edge.
+    pub fn halves_after(self, from: Time, halves: u64) -> Time {
+        let edge = |n| if n == 0 { from } else { self.nth_after(from, n) };
+        let before = edge(halves / 2);
+        match halves % 2 {
+            0 => before,
+            _ => before + Time::from_ps((edge(halves / 2 + 1) - before).as_ps() / 2),
+        }
+    }
+
+    /// The first edge at or after `time`.
+    pub fn at_or_after(self, time: Time) -> Time {
+        self.nth_after(Time::from_ps(time.as_ps().saturating_sub(1)), 1)
+    }
 }
 
 /// A clock that the BCS+ gives the peripherals.

@@ -29,10 +29,10 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, Timer_A
-//! and USCI_A0 in UART mode have models, see [`crate::port`],
-//! [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`] and
-//! [`crate::usci_a`].
+//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, Timer_A,
+//! USCI_A0 in UART and SPI mode and USCI_B0 in SPI mode have models, see
+//! [`crate::port`], [`crate::bcs`], [`crate::wdt`], [`crate::timer_a`],
+//! [`crate::usci_a`], [`crate::usci_b`] and [`crate::spi`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -76,8 +76,8 @@ use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, timer_a, usci_a,
-    wdt,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, spi, timer_a,
+    usci_a, usci_b, wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -87,7 +87,7 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// The owners of SFR bits that have models.
-const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt, Owner::UsciA0];
+const MODELLED: &[Owner] = &[Owner::Bcs, Owner::Wdt, Owner::UsciA0, Owner::UsciB0];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
@@ -424,17 +424,53 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
     }
-    for peripheral in device.peripherals.iter().filter(|&p| usci_a0(p)) {
-        let (name, output) = (&peripheral.name, format!("{}.TXD", peripheral.name));
-        functions.outputs.insert(output.clone(), sim.add_net(output));
-        functions.inputs.insert(format!("{name}.RXD"));
+    for peripheral in device.peripherals.iter().filter(|&p| usci(p)) {
+        let name = &peripheral.name;
+        let mut outputs = vec!["SIMO", "SOMI", "CLK"];
+        let mut inputs = vec!["SIMO", "SOMI", "CLK", "STE"];
+        if peripheral.kind == "usci_a" {
+            outputs.push("TXD");
+            inputs.push("RXD");
+        }
+        for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
+            functions.outputs.insert(output.clone(), sim.add_net(output));
+        }
+        functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
     functions
 }
 
-/// Whether `peripheral` is USCI_A0, whose UART mode has a model.
-fn usci_a0(peripheral: &PeripheralDescription) -> bool {
-    peripheral.kind == "usci_a" && peripheral.n.as_deref() == Some("0")
+/// The DCO, which runs at `hz` after reset, with the frequencies of
+/// `settings` and `calibrated`.
+fn dco_of(
+    hz: u64,
+    settings: &[(u8, u8, u64)],
+    calibrated: &[(Calibrated, u8, u8, u64)],
+) -> Result<Dco, String> {
+    let mut dco = Dco::new(hz)?;
+    for &(rsel, dcoctl, hz) in settings {
+        dco.give(rsel, dcoctl, hz)?;
+    }
+    for &(at, calbc1, caldco, hz) in calibrated {
+        at.check(calbc1, hz)?;
+        dco.give(calbc1 & bcsctl1::RSEL, caldco, hz)?;
+    }
+    Ok(dco)
+}
+
+/// Whether `peripheral` is USCI_A0 or USCI_B0, whose flags are in IE2 and
+/// IFG2 and which have models.
+fn usci(peripheral: &PeripheralDescription) -> bool {
+    matches!(&peripheral.kind[..], "usci_a" | "usci_b") && peripheral.n.as_deref() == Some("0")
+}
+
+/// The drivers of the SPI outputs of the USCI `name`, on their nets in
+/// `functions`.
+fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Drivers {
+    let net = |signal| functions.outputs[&format!("{name}.{signal}")];
+    let [clk, simo, somi] =
+        ["CLK", "SIMO", "SOMI"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+    spi::Drivers { clk, simo, somi }
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
@@ -690,14 +726,7 @@ impl Core for Processor {
             false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
         };
         let hz = dco_reset(device, &params, sim, sim.component()).map_err(refuse)?;
-        let mut dco = Dco::new(hz).map_err(refuse)?;
-        for &(rsel, dcoctl, hz) in &settings {
-            dco.give(rsel, dcoctl, hz).map_err(refuse)?;
-        }
-        for &(at, calbc1, caldco, hz) in &calibrated {
-            at.check(calbc1, hz).map_err(refuse)?;
-            dco.give(calbc1 & bcsctl1::RSEL, caldco, hz).map_err(refuse)?;
-        }
+        let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
         let functions = functions(device, sim);
         let mut peripherals = Peripherals::new();
@@ -724,10 +753,16 @@ impl Core for Processor {
                     let new = new_timer(device, peripheral, &pins, &functions, sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
-                "usci_a" if usci_a0(peripheral) => {
+                "usci_a" if usci(peripheral) => {
                     let txd = functions.outputs[&format!("{name}.TXD")];
                     let driver = sim.add_driver(txd, INTERNAL);
-                    let new = usci_a::new(device, peripheral, &pins, txd, driver);
+                    let drivers = spi_drivers(name, &functions, sim);
+                    let new = usci_a::new(device, peripheral, &pins, (txd, driver), drivers);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
+                "usci_b" if usci(peripheral) => {
+                    let drivers = spi_drivers(name, &functions, sim);
+                    let new = usci_b::new(device, peripheral, &pins, drivers);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
