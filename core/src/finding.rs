@@ -64,6 +64,11 @@ pub enum FindingKind {
     /// On hardware SRAM powers up holding no known value, so the firmware
     /// works only by luck.
     UnwrittenMemory,
+    /// A CPU read bits of a register that hold no defined value: bits that
+    /// no reset sets and that nothing has written since power-on, such as
+    /// an output register's. On hardware they hold whatever the part
+    /// powered up with, so the firmware works only by luck.
+    UndefinedRegister,
     /// A peripheral raised a request again before the last was served, such
     /// as a timer's DMA request before the DMA acknowledged it. On hardware
     /// one of them is lost, so the firmware keeps up only by luck.
@@ -90,6 +95,7 @@ impl fmt::Display for FindingKind {
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
             FindingKind::UnwrittenMemory => "read RAM that was never written",
+            FindingKind::UndefinedRegister => "read register bits that hold no defined value",
             FindingKind::Overrun => "raised a request again before the last was served",
             FindingKind::Protocol => "broke the protocol of its bus",
         })
@@ -144,6 +150,12 @@ impl Finding<()> {
     /// `by` read `net` at `time`, and it was floating.
     pub fn floating_input(net: NetId, time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::FloatingInput, net: Some(net), time, by, component: () }
+    }
+
+    /// `by`, a register, was read at `time` while bits of it held no defined
+    /// value.
+    pub fn undefined_register(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::UndefinedRegister, net: None, time, by, component: () }
     }
 
     /// `by` read `net` at `time`, and nobody knows its level.
