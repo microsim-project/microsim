@@ -88,7 +88,6 @@ fn kernel_clock_selections_for_unmodelled_peripherals_are_kept_on_the_g0() {
 fn what_the_g0_model_does_not_do_is_refused() {
     let mut b = g0();
     let reserved = refused("setting a reserved bit in an RCC register");
-    assert_eq!(b.write(CR, Size::Word, 0x0100_0500), refused("the PLL (RCC_CR PLLON)"));
     // HSI48ON: the G071 has no HSI48.
     assert_eq!(b.write(CR, Size::Word, 0x0040_0500), reserved);
     // MCOSEL 0001, SYSCLK.
@@ -106,11 +105,213 @@ fn what_the_g0_model_does_not_do_is_refused() {
     assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 30), refusal, "ADCSEL 11");
     // RNGSEL: the G071 has no RNG.
     assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 26), reserved);
-    // Section 5.4.4: PLLCFGR is at offset 0x0C.
-    assert_eq!(b.read(0x0C, Size::Word), no_model("PLLCFGR", 0x0C));
+    let refusal = refused("a system clock other than HSISYS and PLLRCLK (RCC_CFGR SW)");
+    assert_eq!(b.write(CFGR, Size::Word, 0b011), refusal, "LSI");
     b.shared.dbp = true;
     let refusal = refused("the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)");
     assert_eq!(b.write(BDCR, Size::Word, LSEBYP), refusal);
     assert_eq!(b.read(CFGR, Size::Word), Ok(0));
     assert_eq!(b.read(CCIPR, Size::Word), Ok(0));
+}
+
+/// RCC_PLLCFGR with HSI16 as the input, M = `m`, N = `n`, R = `r` and the
+/// outputs of `enables`, with P and Q at 2.
+fn pllcfgr(m: u32, n: u32, r: u32, enables: u32) -> u32 {
+    pll::PLLSRC_HSI16 | (m - 1) << 4 | n << 8 | 1 << 17 | 1 << 25 | (r - 1) << 29 | enables
+}
+
+/// 64 MHz from HSI16: M = 1, N = 8, R = 2, a VCO of 128 MHz.
+const PLL_64_MHZ: u32 = 0b10 | 8 << 8 | 1 << 29 | pll::PLLREN;
+
+/// HCLK cycles at 16 MHz in `us` microseconds.
+fn us(us: u64) -> u64 {
+    16 * us
+}
+
+/// RM0444 rev 6 section 5.4.4: RCC_PLLCFGR resets to 0x0000_1000.
+#[test]
+fn pllcfgr_resets_to_n_16() {
+    let mut b = g0();
+    assert_eq!(b.read(PLLCFGR, Size::Word), Ok(0x0000_1000));
+}
+
+/// PLLRDY rises tLOCK after PLLON, and falls when PLLON is cleared.
+///
+/// RM0444 rev 6 section 5.4.1: PLLON and PLLRDY are RCC_CR's bits 24 and
+/// 25. DS12232 rev 5 table 43: tLOCK is 15 µs typical, which the model
+/// takes.
+#[test]
+fn pllrdy_rises_once_the_pll_locks() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(15) - 1;
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(PLLON));
+    b.cycle += 1;
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(PLLON | PLLRDY));
+    b.write(CR, Size::Word, 0x0000_0500).unwrap();
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(0));
+}
+
+/// RM0444 rev 6 section 5.4.4: the configuration "can be written only when
+/// the PLL is disabled". Section 5.2.4: the output enables "can be modified
+/// at any time without stopping the PLL".
+#[test]
+fn the_pll_configuration_waits_for_pllon_to_clear() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    let refusal = refused("changing RCC_PLLCFGR's configuration while PLLON is set");
+    assert_eq!(b.write(PLLCFGR, Size::Word, PLL_64_MHZ + (1 << 8)), refusal);
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    // P and Q are reserved 0 in PLL_64_MHZ, which is no matter while they
+    // are off.
+    let refusal = refused("the reserved PLLP value 00000 in RCC_PLLCFGR");
+    assert_eq!(b.write(PLLCFGR, Size::Word, PLL_64_MHZ | pll::PLLPEN), refusal);
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ & !pll::PLLREN).unwrap();
+    b.write(CR, Size::Word, 0x0000_0500).unwrap();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ + (1 << 8)).unwrap();
+}
+
+/// The PLL starts only within its limits in range 1.
+///
+/// DS12232 rev 5 table 43: the input after M 2.66 to 16 MHz, the VCO 96 to
+/// 344 MHz, PLLPCLK 3.09 to 122 MHz, PLLQCLK 12 to 128 MHz and PLLRCLK 12
+/// to 64 MHz. RM0444 rev 6 section 5.4.4: PLLN 8 to 86, PLLSRC 00 "No
+/// clock", and PLLP 00000, PLLQ 000 and PLLR 000 reserved.
+#[test]
+fn the_pll_keeps_to_its_limits_in_range_1() {
+    let starts = |pllcfgr: u32| {
+        let mut b = g0();
+        b.write(PLLCFGR, Size::Word, pllcfgr).unwrap();
+        b.write(CR, Size::Word, 0x0100_0500)
+    };
+    let vco =
+        refused("a PLL VCO frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let r =
+        refused("a PLLRCLK frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let p =
+        refused("a PLLPCLK frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let q =
+        refused("a PLLQCLK frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let input = refused("a PLL input frequency after PLLM outside 2.66 to 16 MHz");
+    let n = refused("a reserved PLLN value in RCC_PLLCFGR (8 to 86 exist)");
+    assert_eq!(
+        starts(PLL_64_MHZ & !pll::PLLSRC),
+        refused("starting the PLL with no input clock (RCC_PLLCFGR PLLSRC 00)")
+    );
+    // 16 MHz / 6 is 2.67 MHz, / 7 2.29 MHz.
+    assert_eq!(starts(pllcfgr(6, 36, 8, 0)), Ok(()));
+    assert_eq!(starts(pllcfgr(7, 42, 8, 0)), input);
+    assert_eq!(starts(pllcfgr(1, 7, 2, 0)), n);
+    assert_eq!(starts(pllcfgr(1, 87, 2, 0)), n);
+    // VCO 96 MHz and 344 MHz, then 88 MHz and 352 MHz.
+    assert_eq!(starts(pllcfgr(2, 12, 2, 0)), Ok(()));
+    assert_eq!(starts(pllcfgr(2, 43, 8, 0)), Ok(()));
+    assert_eq!(starts(pllcfgr(2, 11, 2, 0)), vco);
+    assert_eq!(starts(pllcfgr(2, 44, 8, 0)), vco);
+    // PLLRCLK: 128 MHz / 2 is 64 MHz, 144 MHz / 2 72 MHz.
+    assert_eq!(starts(pllcfgr(1, 8, 2, pll::PLLREN)), Ok(()));
+    assert_eq!(starts(pllcfgr(1, 9, 2, pll::PLLREN)), r);
+    // PLLPCLK: 96 MHz / 32 is 3 MHz, 256 MHz / 2 128 MHz.
+    assert_eq!(starts(pllcfgr(2, 12, 2, pll::PLLPEN) | 31 << 17), p);
+    assert_eq!(starts(pllcfgr(1, 16, 2, pll::PLLPEN)), p);
+    assert_eq!(starts(pllcfgr(1, 15, 2, pll::PLLPEN)), Ok(()), "120 MHz");
+    // PLLQCLK: 272 MHz / 2 is 136 MHz.
+    assert_eq!(starts(pllcfgr(1, 17, 2, pll::PLLQEN)), q);
+    assert_eq!(starts(pllcfgr(1, 16, 2, pll::PLLQEN)), Ok(()), "128 MHz");
+    let reserved = refused("the reserved PLLR value 000 in RCC_PLLCFGR");
+    assert_eq!(starts(pllcfgr(1, 8, 2, pll::PLLREN) & !pll::PLLR), reserved);
+    // An output enabled while the PLL runs keeps to its limits too.
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, pllcfgr(1, 16, 2, 0)).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    assert_eq!(b.write(PLLCFGR, Size::Word, pllcfgr(1, 16, 2, pll::PLLREN)), r);
+}
+
+/// In range 2, the VCO runs up to 128 MHz, PLLQCLK up to 32 MHz and
+/// PLLRCLK up to 16 MHz.
+///
+/// DS12232 rev 5 table 43 and RM0444 rev 6 table 36. Sources disagree, and
+/// no hardware test settles it: table 36 gives PLLQCLK 32 MHz in range 2,
+/// table 43 33 MHz. The model takes the lower.
+#[test]
+fn the_pll_keeps_to_its_limits_in_range_2() {
+    let starts = |pllcfgr: u32| {
+        let mut b = g0();
+        b.shared.clocks.set_flash_latency(1).unwrap();
+        b.shared.clocks.set_range(2).unwrap();
+        b.write(PLLCFGR, Size::Word, pllcfgr).unwrap();
+        b.write(CR, Size::Word, 0x0100_0500)
+    };
+    let vco =
+        refused("a PLL VCO frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let r =
+        refused("a PLLRCLK frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    let q =
+        refused("a PLLQCLK frequency outside the voltage range's limits (DS12232 rev 5 table 43)");
+    assert_eq!(starts(pllcfgr(1, 8, 8, pll::PLLREN)), Ok(()));
+    assert_eq!(starts(pllcfgr(1, 9, 8, 0)), vco);
+    assert_eq!(starts(pllcfgr(1, 8, 7, pll::PLLREN)), r);
+    let with_q = |q: u32| pllcfgr(1, 8, 8, pll::PLLQEN) & !pll::PLLQ | (q - 1) << 25;
+    assert_eq!(starts(with_q(4)), Ok(()), "32 MHz");
+    assert_eq!(starts(with_q(3)), q, "42.7 MHz");
+}
+
+/// RM0444 rev 6 section 5.4.4: PLLSRC 01 is reserved, and 11 selects the
+/// HSE, which the model does not have yet.
+#[test]
+fn pllsrc_takes_only_hsi16() {
+    let mut b = g0();
+    let refusal = refused("the reserved PLLSRC value 01 in RCC_PLLCFGR");
+    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1001), refusal);
+    let refusal = refused("the HSE as the PLL's input (RCC_PLLCFGR PLLSRC)");
+    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1003), refusal);
+    let refusal = refused("setting a reserved bit in an RCC register");
+    assert_eq!(b.write(PLLCFGR, Size::Word, 0x1000 | 1 << 7), refusal);
+}
+
+/// With the PLL locked, SW = 010 switches the system clock to PLLRCLK at
+/// once, and SWS shows it. While it does, PLLON may not be cleared and
+/// PLLREN not written.
+///
+/// RM0444 rev 6 section 5.4.3 for SW and SWS, section 5.4.1 for PLLON
+/// ("cannot be reset if the PLL clock is used as the system clock") and
+/// section 5.4.4 for PLLREN ("cannot be written when PLLRCLK output of the
+/// PLL is selected for system clock").
+#[test]
+fn the_system_clock_switches_to_a_locked_pll() {
+    let mut b = g0();
+    b.shared.clocks.set_flash_latency(2).unwrap();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(15);
+    b.write(CFGR, Size::Word, 0b010).unwrap();
+    assert_eq!((b.switched, b.shared.clocks.hclk()), (Some(64_000_000), 64_000_000));
+    assert_eq!(b.read(CFGR, Size::Word), Ok(0b010_010));
+    let refusal = refused("clearing PLLON while the PLL clocks SYSCLK");
+    assert_eq!(b.write(CR, Size::Word, 0x0000_0500), refusal);
+    let refusal = refused("writing PLLREN while PLLRCLK is the system clock");
+    assert_eq!(b.write(PLLCFGR, Size::Word, PLL_64_MHZ & !pll::PLLREN), refusal);
+    b.write(CFGR, Size::Word, 0).unwrap();
+    assert_eq!((b.switched, b.read(CFGR, Size::Word)), (Some(16_000_000), Ok(0)));
+    b.write(CR, Size::Word, 0x0000_0500).unwrap();
+}
+
+/// The switch to PLLRCLK keeps to the flash wait states, and needs PLLREN.
+///
+/// RM0444 rev 6 table 13: 64 MHz needs two wait states in range 1. Section
+/// 5.4.4: PLLREN enables PLLRCLK.
+#[test]
+fn the_switch_to_the_pll_needs_the_wait_states_and_pllren() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ & !pll::PLLREN).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(15);
+    let refusal = refused("PLLRCLK as the system clock with PLLREN clear");
+    assert_eq!(b.write(CFGR, Size::Word, 0b010), refusal);
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.shared.clocks.set_flash_latency(1).unwrap();
+    assert_eq!(b.write(CFGR, Size::Word, 0b010), refused(TOO_FAST));
+    assert_eq!(b.read(CFGR, Size::Word), Ok(0));
 }

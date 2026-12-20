@@ -473,3 +473,36 @@ fn flash_latency_takes_up_to_two_wait_states() {
     let fault = mcu.write(FLASH_ACR, Size::Word, 0x0004_0603).unwrap_err();
     assert!(format!("{fault:?}").contains("a reserved FLASH_ACR LATENCY value"), "{fault:?}");
 }
+
+/// RCC_CR, RCC_CFGR and RCC_PLLCFGR, RM0444 rev 6 sections 5.4.1, 5.4.3 and
+/// 5.4.4.
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_CFGR: u32 = 0x4002_1008;
+const RCC_PLLCFGR: u32 = 0x4002_100C;
+
+/// A switch to PLLRCLK asked for before the PLL locks happens once it
+/// does, and from then on the chip runs at 64 MHz: HSI16 × 8 / 2.
+///
+/// RM0444 rev 6 section 5.2.7: "If a clock source which is not yet ready is
+/// selected, the switch occurs when the clock source becomes ready."
+/// Section 5.4.4 for M, N and R, table 13 for the two wait states that
+/// 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK, 15 µs typical.
+#[test]
+fn the_system_clock_switches_to_the_pll_once_it_locks() {
+    let mut mcu = sleeping();
+    mcu.write(FLASH_ACR, Size::Word, 0x0004_0602).unwrap();
+    mcu.write(RCC_PLLCFGR, Size::Word, 0b10 | 8 << 8 | 1 << 29 | 1 << 28).unwrap();
+    let start = mcu.now();
+    mcu.write(RCC_CR, Size::Word, 0x0100_0500).unwrap();
+    mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010), "SWS is still HSISYS");
+    assert_eq!(mcu.run_to(start + Time::from_us(14)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010));
+    assert_eq!(mcu.run_to(start + Time::from_us(16)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
+    assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 24 & 0b11, 0b11, "PLLON, PLLRDY");
+    let now = mcu.now();
+    let cycle = mcu.chip.clock().edge_at_or_after(now);
+    let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);
+    assert_eq!(period, Time::from_us(1));
+}

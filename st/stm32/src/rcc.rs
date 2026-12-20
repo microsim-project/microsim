@@ -7,6 +7,15 @@
 //! The system clock is HSISYS: the HSI oscillator divided by HSIDIV
 //! (RCC_CR). On the C0 that is the 48 MHz HSI48, divided by 4 after reset.
 //! On the G0 it is the 16 MHz HSI16, divided by 1 (RM0444 section 5.4.1).
+//!
+//! The G0 has a PLL too, from HSI16, whose output PLLRCLK can be the system
+//! clock (RM0444 sections 5.2.4 and 5.4.4): see the `pll` module for its
+//! limits, which RCC checks as the PLL starts and as an output is enabled,
+//! in the voltage range of the moment. PLLRDY rises tLOCK after PLLON.
+//! RCC_CFGR's SW asks for a system clock, and SWS shows the one in use,
+//! which follows SW once the clock asked for is ready (RM0444 section
+//! 5.2.7).
+//!
 //! HCLK is SYSCLK divided by the AHB
 //! prescaler and PCLK is HCLK divided by the APB prescaler (RCC_CFGR).
 //! HCLK is the chip's clock, which the core and every peripheral count,
@@ -58,20 +67,26 @@
 // changes RTCSEL once it is set does (the model: a fault).
 //!
 //! Not modelled, and a fault: the HSE oscillator, the LSE's bypass, system
-//! clocks other than HSISYS, the LSI's and LSE's ready interrupts, the clock
+//! clocks other than HSISYS and PLLRCLK, PLLRCLK as the system clock with
+//! PLLREN clear, the LSI's, LSE's, HSI's and PLL's ready interrupts, the
+//! clock
 //! security system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from
 //! HSE/32, the LSE on a board without a crystal, setting LSEON again before
 //! LSERDY drops, an RTC domain reset while the LSE runs or LSERDY is set, a
 //! write to RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a
 //! USART1 or I2C1 kernel clock other
-//! than PCLK, an HCLK that is not a whole number of hertz (HSIDIV × AHB
-//! prescaler above 1024), and every register not mentioned here, among them
+//! than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV ×
+//! AHB prescaler above 1024), and every register not mentioned here, among them
 //! the peripheral reset registers.
 //! HSIKERDIV and the kernel clock selections of I2S1 and the ADC are kept,
 //! for when those have models.
 
+use std::task::Waker;
+
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
 
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
@@ -81,6 +96,8 @@ use microsim_core::sim::Time;
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
+/// The G0's, RM0444 rev 6 section 5.4.4.
+const PLLCFGR: u32 = 0x0C;
 const CCIPR: u32 = 0x54;
 const CSR1: u32 = 0x5C;
 const CSR2: u32 = 0x60;
@@ -102,6 +119,10 @@ const PLLRDY: u32 = 1 << 25;
 // RCC_CFGR (RM0490 rev 6 section 6.4.3).
 const SW: u32 = 0b111;
 const SWS: u32 = 0b111 << 3;
+/// SW's and SWS's value for HSISYS, and on the G0 for PLLRCLK (RM0444 rev 6
+/// section 5.4.3).
+const SW_HSISYS: u32 = 0b000;
+const SW_PLLRCLK: u32 = 0b010;
 const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
 const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE;
@@ -188,6 +209,8 @@ struct Layout {
     lsedrv: u32,
     /// RCC_CSR1 takes writes only while [`Shared::dbp`] is set.
     dbp: bool,
+    /// The family has the PLL.
+    pll: bool,
 }
 
 /// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
@@ -219,6 +242,7 @@ const C0: Layout = Layout {
     ],
     lsedrv: LSEDRV,
     dbp: false,
+    pll: false,
 };
 
 /// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
@@ -275,6 +299,7 @@ const G0: Layout = Layout {
     ],
     lsedrv: 0b11 << 3,
     dbp: true,
+    pll: true,
 };
 
 impl Layout {
@@ -308,16 +333,22 @@ fn ppre(cfgr: u32) -> u64 {
     }
 }
 
-/// HCLK's frequency, from the oscillator at `hsi`.
-fn hclk(hsi: u64, cr: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
-    let divider = hsidiv(cr) * hpre(cfgr);
-    if !hsi.is_multiple_of(divider) {
+/// HCLK's frequency, from SYSCLK at `numerator / denominator` hertz.
+fn hclk((numerator, denominator): (u64, u64), cfgr: u32) -> Result<u64, PeripheralFault> {
+    let divider = denominator * hpre(cfgr);
+    if !numerator.is_multiple_of(divider) {
         return Err(PeripheralFault::Unmodelled {
-            what: "an HCLK frequency that is not a whole number of hertz (HSIDIV × HPRE above 1024)",
+            what: "an HCLK frequency that is not a whole number of hertz",
         });
     }
-    Ok(hsi / divider)
+    Ok(numerator / divider)
 }
+
+/// DS12232 rev 5 table 43: tLOCK, the PLL's lock time, is 15 µs typical and
+/// 40 µs at most. The model takes the typical.
+// TODO: measure on hardware how long PLLRDY takes after PLLON, and after
+// PLLON is cleared to drop (the model: at once).
+const PLL_LOCK: Time = Time::from_us(15);
 
 /// The RTC's clock, RTCCLK, as RCC_CSR1's RTCSEL selects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,8 +389,19 @@ pub struct Rcc {
     layout: &'static Layout,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
-    /// HPRE and PPRE; SW is always HSISYS.
+    /// HPRE and PPRE.
     cfgr: u32,
+    /// RCC_CFGR's SW: the system clock asked for.
+    sw: u32,
+    /// The system clock, which SWS shows. It follows SW once the clock SW
+    /// asks for is ready.
+    sws: u32,
+    /// RCC_PLLCFGR, on the G0.
+    pllcfgr: u32,
+    /// When PLLON was set, while it is.
+    pll_since: Option<Time>,
+    /// The chip's waker, for a switch of the system clock that waits.
+    waker: Option<Waker>,
     ccipr: u32,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
@@ -390,6 +432,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(G0.cr_reset) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
+    ModelledRegister { name: "PLLCFGR", offset: PLLCFGR, reset: Some(pll::RESET) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "BDCR", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
@@ -473,6 +516,11 @@ impl Rcc {
             layout,
             cr: layout.cr_reset & !HSIRDY,
             cfgr: 0,
+            sw: SW_HSISYS,
+            sws: SW_HSISYS,
+            pllcfgr: pll::RESET,
+            pll_since: None,
+            waker: None,
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
             csr1: 0,
@@ -481,16 +529,62 @@ impl Rcc {
             lsi_since: None,
             enables,
         };
-        let hz = hclk(layout.hsi, rcc.cr, rcc.cfgr);
+        let hz = rcc.hclk(rcc.cr, rcc.sws, rcc.cfgr);
         assert_eq!(hz, Ok(reset_hz), "the chip starts at the reset clock");
         rcc
+    }
+
+    /// SYSCLK's frequency as a fraction, from `source`, with RCC_CR `cr`.
+    fn sysclk(&self, cr: u32, source: u32) -> (u64, u64) {
+        match source {
+            SW_PLLRCLK => pll::r(self.pllcfgr, self.layout.hsi),
+            _ => (self.layout.hsi, hsidiv(cr)),
+        }
+    }
+
+    /// HCLK's frequency from `source`, with RCC_CR `cr` and RCC_CFGR
+    /// `cfgr`.
+    fn hclk(&self, cr: u32, source: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
+        hclk(self.sysclk(cr, source), cfgr)
+    }
+
+    /// When the PLL locks, while PLLON is set.
+    fn pll_ready_at(&self) -> Option<Time> {
+        self.pll_since.map(|since| since + PLL_LOCK)
+    }
+
+    /// Whether the system clock `source` is ready at `now`. HSISYS always
+    /// is: HSION stays set while it is the system clock or the PLL's input.
+    fn ready(&self, source: u32, now: Time) -> bool {
+        match source {
+            SW_PLLRCLK => self.pll_ready_at().is_some_and(|at| now >= at),
+            _ => true,
+        }
+    }
+
+    /// Switch the system clock to the one SW asks for, if it is ready, or
+    /// have the chip poll RCC when it will be.
+    fn follow_sw(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.sw == self.sws {
+            return Ok(());
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if self.ready(self.sw, now) {
+            return self.switch(self.cr, self.sw, self.cfgr, cx);
+        }
+        if let (Some(at), Some(waker)) = (self.pll_ready_at(), &self.waker) {
+            let cycle = cx.clock.edge_at_or_after(at);
+            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
+            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
+        }
+        Ok(())
     }
 
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         match offset {
             CR => Ok(self.cr | HSION | HSIRDY),
-            // SWS follows SW, which stays HSISYS: both read 0.
-            CFGR => Ok(self.cfgr),
+            CFGR => Ok(self.cfgr | self.sw | self.sws << 3),
+            PLLCFGR if self.layout.pll => Ok(self.pllcfgr),
             CCIPR => Ok(self.ccipr),
             CSR1 => Ok(self.csr1),
             CSR2 => Ok(self.csr2),
@@ -515,23 +609,75 @@ impl Rcc {
                 what: "the clock security system (RCC_CR CSSON)",
             });
         }
-        if value & PLLON != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "the PLL (RCC_CR PLLON)" });
-        }
         // HSION is "kept high by hardware as long as the system is clocked
         // with a clock derived from HSI48", which it always is here. RM0444
-        // rev 6 section 5.4.1 has the same of HSI16.
-        let cr = value & self.layout.cr_kept;
-        self.switch(cr, self.cfgr, cx)
+        // rev 6 section 5.4.1 has the same of HSI16, which is also the
+        // PLL's only input in the model.
+        let cr = value & (self.layout.cr_kept | PLLON);
+        let (starts, stops) = (cr & !self.cr & PLLON != 0, self.cr & !cr & PLLON != 0);
+        let range = cx.shared::<Shared>().clocks.range();
+        if starts {
+            pll::check_start(self.pllcfgr, self.layout.hsi, range)?;
+        }
+        // RM0444 rev 6 section 5.4.1: PLLON "cannot be reset if the PLL
+        // clock is used as the system clock".
+        if stops && self.sws == SW_PLLRCLK {
+            return Err(PeripheralFault::Unmodelled {
+                what: "clearing PLLON while the PLL clocks SYSCLK",
+            });
+        }
+        self.switch(cr, self.sws, self.cfgr, cx)?;
+        if starts {
+            self.pll_since = Some(cx.clock.time_of_edge(cx.cycle));
+        } else if stops {
+            self.pll_since = None;
+        }
+        self.follow_sw(cx)
+    }
+
+    /// Take a new RCC_PLLCFGR. RM0444 rev 6 section 5.4.4: the
+    /// configuration "can be written only when the PLL is disabled", and
+    /// PLLREN "cannot be written when PLLRCLK output of the PLL is selected
+    /// for system clock". The other enables may change at any time
+    /// (section 5.2.4).
+    fn write_pllcfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        pll::check_write(value)?;
+        let changed = value ^ self.pllcfgr;
+        if self.cr & PLLON != 0 {
+            if changed & !pll::ENABLES != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "changing RCC_PLLCFGR's configuration while PLLON is set",
+                });
+            }
+            let range = cx.shared::<Shared>().clocks.range();
+            pll::check_outputs(value, changed & value, self.layout.hsi, range)?;
+        }
+        if changed & pll::PLLREN != 0 && self.sws == SW_PLLRCLK {
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing PLLREN while PLLRCLK is the system clock",
+            });
+        }
+        self.pllcfgr = value;
+        Ok(())
     }
 
     fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(CFGR_BITS | self.layout.mco) != 0 {
             return Err(RESERVED);
         }
-        if value & SW != 0 {
+        let sw = value & SW;
+        if self.layout.pll && sw == SW_PLLRCLK {
+            if self.pllcfgr & pll::PLLREN == 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "PLLRCLK as the system clock with PLLREN clear",
+                });
+            }
+        } else if sw != SW_HSISYS {
             return Err(PeripheralFault::Unmodelled {
-                what: "a system clock other than HSISYS (RCC_CFGR SW)",
+                what: match self.family {
+                    Family::C0 => "a system clock other than HSISYS (RCC_CFGR SW)",
+                    Family::G0 => "a system clock other than HSISYS and PLLRCLK (RCC_CFGR SW)",
+                },
             });
         }
         if value & self.layout.mco != 0 {
@@ -542,13 +688,27 @@ impl Rcc {
                 },
             });
         }
-        self.switch(self.cr, value & (HPRE | PPRE), cx)
+        let (old_sw, old_cfgr) = (self.sw, self.cfgr);
+        self.switch(self.cr, self.sws, value & (HPRE | PPRE), cx)?;
+        self.sw = sw;
+        let result = self.follow_sw(cx);
+        if result.is_err() {
+            self.sw = old_sw;
+            self.switch(self.cr, self.sws, old_cfgr, cx).expect("it was allowed before");
+        }
+        result
     }
 
-    /// Take a new RCC_CR and RCC_CFGR, with the clocks they give, or
-    /// refuse them and change nothing.
-    fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let hz = hclk(self.layout.hsi, cr, cfgr)?;
+    /// Take a new RCC_CR, system clock and RCC_CFGR, with the clocks they
+    /// give, or refuse them and change nothing.
+    fn switch(
+        &mut self,
+        cr: u32,
+        source: u32,
+        cfgr: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let hz = self.hclk(cr, source, cfgr)?;
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
@@ -559,7 +719,7 @@ impl Rcc {
             }
             cx.set_frequency(cx.cycle, hz);
         }
-        (self.cr, self.cfgr) = (cr, cfgr);
+        (self.cr, self.sws, self.cfgr) = (cr, source, cfgr);
         Ok(())
     }
 
@@ -856,12 +1016,13 @@ impl Rcc {
         let (mask, shift) = lanes(offset, size);
         let value = value << shift & mask;
         match register {
-            CR | CFGR | CCIPR | CSR1 => {
+            CR | CFGR | CCIPR | CSR1 | PLLCFGR => {
                 // A narrow write keeps the other bytes as they read.
                 let new = (self.register(register)? & !mask) | value;
                 match register {
                     CR => self.write_cr(new, cx),
-                    CFGR => self.write_cfgr(new, cx),
+                    CFGR => self.write_cfgr(new & !SWS, cx),
+                    PLLCFGR => self.write_pllcfgr(new, cx),
                     CSR1 => self.write_csr1(new, cx),
                     _ => self.write_ccipr(new),
                 }
@@ -877,6 +1038,13 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
+        if offset & !3 == CR && size != Size::Byte {
+            let now = cx.clock.time_of_edge(cx.cycle);
+            let ready = self.ready(SW_PLLRCLK, now);
+            let (mask, shift) = lanes(offset, size);
+            let cr = self.register(CR)? | if ready { PLLRDY } else { 0 };
+            return Ok((cr & mask) >> shift);
+        }
         if offset & !3 == CSR1 {
             let ready = self.lse_ready(cx.clock.time_of_edge(cx.cycle));
             let (mask, shift) = lanes(offset, size);
@@ -904,9 +1072,17 @@ impl MemoryMapped for Rcc {
     }
 }
 
-/// Nothing here changes over time.
+/// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        if let Err(fault) = self.follow_sw(cx) {
+            cx.fault(fault);
+        }
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
 
     /// The registers go back to their reset values. The clock tree and the
     /// gates they set are shared, and the chip puts those back itself.
@@ -932,6 +1108,8 @@ impl Peripheral for Rcc {
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY, 0, 0);
+        (self.sw, self.sws, self.pllcfgr, self.pll_since) =
+            (SW_HSISYS, SW_HSISYS, pll::RESET, None);
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
@@ -940,6 +1118,8 @@ impl Peripheral for Rcc {
         Ok(())
     }
 }
+
+mod pll;
 
 #[cfg(test)]
 mod lse_tests;
@@ -1369,9 +1549,7 @@ mod tests {
         assert_eq!(b.write(CFGR, Size::Word, 1 << 15), reserved);
         assert!(b.write(CR, Size::Word, 0x0000_3940).is_ok());
         // 48 MHz / 128 / 512 is not whole hertz.
-        let refusal = refused(
-            "an HCLK frequency that is not a whole number of hertz (HSIDIV × HPRE above 1024)",
-        );
+        let refusal = refused("an HCLK frequency that is not a whole number of hertz");
         assert_eq!(b.write(CFGR, Size::Word, 0b1111 << 8), refusal);
         // USART1 on SYSCLK.
         let refusal = refused("a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)");
