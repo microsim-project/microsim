@@ -456,3 +456,20 @@ fn dbg_has_the_freeze_bits_of_the_g071s_peripherals() {
     let fault = mcu.write(DBG + 0x08, Size::Word, 1 << 2).unwrap_err();
     assert!(format!("{fault:?}").contains("a reserved bit of DBG_APB_FZ1"), "{fault:?}");
 }
+
+/// FLASH_ACR, RM0444 rev 6 section 3.7.1.
+const FLASH_ACR: u32 = 0x4002_2000;
+
+/// FLASH_ACR LATENCY takes 0, 1 and 2 wait states, and the other values are
+/// reserved.
+///
+/// RM0444 rev 6 section 3.7.1: "010: Two wait states", "Others: Reserved".
+#[test]
+fn flash_latency_takes_up_to_two_wait_states() {
+    let mut mcu = sleeping();
+    assert_eq!(mcu.read(FLASH_ACR, Size::Word), Ok(0x0004_0600));
+    mcu.write(FLASH_ACR, Size::Word, 0x0004_0602).unwrap();
+    assert_eq!(mcu.read(FLASH_ACR, Size::Word), Ok(0x0004_0602));
+    let fault = mcu.write(FLASH_ACR, Size::Word, 0x0004_0603).unwrap_err();
+    assert!(format!("{fault:?}").contains("a reserved FLASH_ACR LATENCY value"), "{fault:?}");
+}

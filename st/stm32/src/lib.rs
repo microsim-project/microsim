@@ -102,11 +102,12 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// The clock tree as after reset, with HCLK at `hclk`, no gates, no
-    /// ports, a typical LSI, off, and no LSE.
-    pub fn new(hclk: u64) -> Shared {
+    /// The clock tree as after reset, with HCLK at `hclk` and the flash
+    /// limits of `family`, no gates, no ports, a typical LSI, off, and no
+    /// LSE.
+    pub fn new(hclk: u64, family: Family) -> Shared {
         Shared {
-            clocks: Clocks::new(hclk),
+            clocks: Clocks::new(hclk, clocks::FlashLimits::of(family)),
             gates: Gates::default(),
             inputs: BTreeMap::new(),
             lsi: lsi::Lsi::TYPICAL.oscillator(),
@@ -674,13 +675,15 @@ pub struct Context<'a, 'b> {
 
 impl<'a, 'b> Context<'a, 'b> {
     /// A context with the gates of `gates`, each in its reset state, and
-    /// the clock tree as after reset, with HCLK at the builder's frequency.
+    /// the clock tree of `family` as after reset, with HCLK at the
+    /// builder's frequency.
     pub fn new(
         sim: &'a mut sim::Builder<'b>,
         builder: &'a mut Builder,
+        family: Family,
         gates: &[GateDescription],
     ) -> Self {
-        let mut shared = Shared::new(builder.hz());
+        let mut shared = Shared::new(builder.hz(), family);
         let gates = gates
             .iter()
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
@@ -769,7 +772,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "dma") => (dma::add, dma::REGISTERS, &[]),
         (Family::C0, "dmamux") => (dmamux::add, dmamux::REGISTERS, &[]),
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
-        (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
+        (Family::C0 | Family::G0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0 | Family::G0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         (Family::C0 | Family::G0, "i2c") => {
@@ -1063,7 +1066,7 @@ fn describe(
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
     let board = bond(chip, board)?;
-    let mut cx = Context::new(sim, &mut builder, &chip.gates);
+    let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates);
     cx.board = board;
     cx.bonds = chip.bonds.clone();
     cx.shared.lsi = lsi.oscillator();

@@ -1,10 +1,12 @@
-//! The flash memory interface, as on the STM32C0: RM0490 rev 6 section 4.
+//! The flash memory interface of the STM32C0 and G0: RM0490 rev 6 section 4
+//! and RM0444 rev 6 chapter 3. The sections cited are RM0490's.
 //!
-//! Only the access control register, FLASH_ACR, is modelled. Its LATENCY
-//! sets the wait states a flash read takes, which limit HCLK (RM0490 rev 6
-//! table 14): running HCLK faster than they allow is a fault, as flash
-//! reads would fail on the chip. The check works both ways: RCC refuses to
-//! raise HCLK beyond what LATENCY allows, and FLASH refuses to lower
+//! Only the access control register, FLASH_ACR, is modelled, which the two
+//! families lay out alike (RM0444 section 3.7.1). Its LATENCY sets the wait
+//! states a flash read takes, which limit HCLK in the voltage range (see
+//! [`crate::clocks::FlashLimits`]): running HCLK faster than they allow is a
+//! fault, as flash reads would fail on the chip. The check works both ways: RCC
+//! refuses to raise HCLK beyond what LATENCY allows, and FLASH refuses to lower
 //! LATENCY below what HCLK needs.
 //!
 //! What wait states cost in time is not modelled: instructions take the
@@ -69,10 +71,8 @@ impl Flash {
             });
         }
         let latency = new & LATENCY;
-        if latency > 1 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)",
-            });
+        if latency >= cx.shared::<Shared>().clocks.limits().latencies() {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved FLASH_ACR LATENCY value" });
         }
         if new & ICRST != 0 && new & ICEN != 0 {
             // "This bit can be written only when the instruction cache is
@@ -188,7 +188,7 @@ mod tests {
 
     fn bench() -> Bench {
         let flash = Flash::new(device().peripheral("FLASH").unwrap(), Gate::ALWAYS_ON);
-        let shared = Shared::new(12_000_000);
+        let shared = Shared::new(12_000_000, crate::Family::C0);
         Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, shared }
     }
 
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();
-        let refusal = refused("a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)");
+        let refusal = refused("a reserved FLASH_ACR LATENCY value");
         assert_eq!(b.write(ACR, Size::Word, 0x0004_0602), refusal);
         let refusal =
             refused("resetting the instruction cache while it is enabled (FLASH_ACR ICRST)");

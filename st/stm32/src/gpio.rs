@@ -650,7 +650,7 @@ mod tests {
 
     use super::*;
     use crate::stm32c031::device;
-    use crate::{GateDescription, Shared};
+    use crate::{Family, GateDescription, Shared};
 
     const BASE: u32 = 0x5000_0000;
 
@@ -702,7 +702,7 @@ mod tests {
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut chip = sim.build_component("U1", None).on(rails);
-        let mut cx = Context::new(&mut chip, &mut builder, &gates);
+        let mut cx = Context::new(&mut chip, &mut builder, Family::C0, &gates);
         let gate = cx.gate(name);
         let (regs, pins) = parts(&description, &routes(), &device().pins, &[], &mut cx);
         let shared = cx.shared;

@@ -11,34 +11,94 @@
 
 use microsim_core::PeripheralFault;
 
+use crate::Family;
+
 #[derive(Clone, Debug)]
 pub struct Clocks {
     hclk: u64,
     apb_divider: u64,
     /// FLASH_ACR LATENCY: wait states on a flash read.
     flash_latency: u32,
+    limits: FlashLimits,
+    /// The voltage range of the core's regulator, from 1.
+    range: usize,
     /// Peripherals running now whose timing counts PCLK cycles.
     on_pclk: u32,
 }
 
-/// The highest HCLK frequency for a number of flash wait states (RM0490 rev 6
-/// table 14).
-fn max_hclk(latency: u32) -> u64 {
-    match latency {
-        0 => 24_000_000,
-        _ => 48_000_000,
+/// The highest HCLK frequency for each number of flash wait states, a list
+/// for each voltage range from range 1.
+///
+/// More wait states than a range lists allow no faster a clock than its
+/// last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlashLimits(&'static [&'static [u64]]);
+
+impl FlashLimits {
+    /// RM0490 rev 6 table 14: one range, 24 MHz with no wait state and
+    /// 48 MHz with one.
+    pub const C0: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000]]);
+
+    /// RM0444 rev 6 table 13: in range 1, 24, 48 and 64 MHz with 0, 1 and 2
+    /// wait states, and in range 2, 8 and 16 MHz with 0 and 1. The table
+    /// gives range 2 no frequency for 2 wait states.
+    pub const G0: FlashLimits =
+        FlashLimits(&[&[24_000_000, 48_000_000, 64_000_000], &[8_000_000, 16_000_000]]);
+
+    pub fn of(family: Family) -> FlashLimits {
+        match family {
+            Family::C0 => FlashLimits::C0,
+            Family::G0 => FlashLimits::G0,
+        }
+    }
+
+    /// How many wait states FLASH_ACR LATENCY can set: those range 1
+    /// lists.
+    pub fn latencies(self) -> u32 {
+        self.0[0].len() as u32
+    }
+
+    /// How many voltage ranges there are.
+    pub fn ranges(self) -> usize {
+        self.0.len()
+    }
+
+    /// The highest HCLK frequency in `range` with `latency` wait states.
+    fn max_hclk(self, range: usize, latency: u32) -> u64 {
+        let limits = self.0[range - 1];
+        limits[(latency as usize).min(limits.len() - 1)]
     }
 }
 
 /// What a clock faster than the flash allows is not.
-pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENCY allows (RM0490 rev 6 table 14), at which flash reads fail";
+pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENCY allows in the \
+                                   voltage range, at which flash reads fail";
 
 impl Clocks {
     /// The clocks after reset: HCLK at `hclk`, PCLK the same, no flash
-    /// wait states.
-    pub fn new(hclk: u64) -> Clocks {
-        assert!(hclk <= max_hclk(0), "the reset clock needs no flash wait states");
-        Clocks { hclk, apb_divider: 1, flash_latency: 0, on_pclk: 0 }
+    /// wait states, in voltage range 1, with the flash's `limits`.
+    pub fn new(hclk: u64, limits: FlashLimits) -> Clocks {
+        assert!(hclk <= limits.max_hclk(1, 0), "the reset clock needs no flash wait states");
+        Clocks { hclk, apb_divider: 1, flash_latency: 0, limits, range: 1, on_pclk: 0 }
+    }
+
+    pub fn limits(&self) -> FlashLimits {
+        self.limits
+    }
+
+    /// The voltage range, from 1.
+    pub fn range(&self) -> usize {
+        self.range
+    }
+
+    /// Change the voltage range, if the flash keeps up with HCLK in it.
+    pub fn set_range(&mut self, range: usize) -> Result<(), PeripheralFault> {
+        assert!((1..=self.limits.ranges()).contains(&range), "the chip has range {range}");
+        if self.hclk > self.limits.max_hclk(range, self.flash_latency) {
+            return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
+        }
+        self.range = range;
+        Ok(())
     }
 
     pub fn hclk(&self) -> u64 {
@@ -56,7 +116,7 @@ impl Clocks {
 
     /// Change HCLK, if the flash keeps up with it.
     pub fn set_hclk(&mut self, hz: u64) -> Result<(), PeripheralFault> {
-        if hz > max_hclk(self.flash_latency) {
+        if hz > self.limits.max_hclk(self.range, self.flash_latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.hclk = hz;
@@ -65,7 +125,7 @@ impl Clocks {
 
     /// Change the flash wait states, if they are enough for HCLK.
     pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), PeripheralFault> {
-        if self.hclk > max_hclk(latency) {
+        if self.hclk > self.limits.max_hclk(self.range, latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.flash_latency = latency;
@@ -106,7 +166,7 @@ mod tests {
     /// with one.
     #[test]
     fn hclk_is_limited_by_the_flash_wait_states() {
-        let mut clocks = Clocks::new(12_000_000);
+        let mut clocks = Clocks::new(12_000_000, FlashLimits::C0);
         let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         assert_eq!(clocks.set_hclk(24_000_000), Ok(()));
         assert_eq!(clocks.set_hclk(48_000_000), too_fast);
@@ -122,7 +182,7 @@ mod tests {
     /// counter clock.
     #[test]
     fn the_apb_prescaler_stays_while_a_peripheral_counts_pclk() {
-        let mut clocks = Clocks::new(12_000_000);
+        let mut clocks = Clocks::new(12_000_000, FlashLimits::C0);
         clocks.hold_pclk(true);
         let refusal = PeripheralFault::Unmodelled {
             what: "changing the APB prescaler while a peripheral counts PCLK cycles",
@@ -132,5 +192,43 @@ mod tests {
         clocks.hold_pclk(false);
         assert_eq!(clocks.set_apb_divider(2), Ok(()));
         assert_eq!(clocks.apb_divider(), 2);
+    }
+
+    /// On the G0, in range 1, up to 24 MHz with no wait state, 48 MHz with
+    /// one and 64 MHz with two.
+    ///
+    /// RM0444 rev 6 table 13.
+    #[test]
+    fn the_g0_in_range_1_runs_up_to_64_mhz_with_two_wait_states() {
+        let mut clocks = Clocks::new(16_000_000, FlashLimits::G0);
+        let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
+        for (latency, max) in [(0, 24_000_000), (1, 48_000_000), (2, 64_000_000)] {
+            assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{latency}");
+            assert_eq!(clocks.set_hclk(max + 1), too_fast, "{latency}");
+            assert_eq!(clocks.set_hclk(max), Ok(()), "{latency}");
+        }
+        assert_eq!(clocks.set_flash_latency(1), too_fast);
+        assert_eq!(FlashLimits::G0.latencies(), 3);
+    }
+
+    /// On the G0, in range 2, up to 8 MHz with no wait state and 16 MHz with
+    /// one, or more. The range may not fall while HCLK is above its limit.
+    ///
+    /// RM0444 rev 6 table 13, which gives range 2 no frequency for 2 wait
+    /// states.
+    #[test]
+    fn the_g0_in_range_2_runs_up_to_16_mhz() {
+        let mut clocks = Clocks::new(16_000_000, FlashLimits::G0);
+        let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
+        assert_eq!(clocks.set_range(2), too_fast);
+        assert_eq!(clocks.set_hclk(8_000_000), Ok(()));
+        assert_eq!(clocks.set_range(2), Ok(()));
+        assert_eq!(clocks.set_hclk(8_000_001), too_fast);
+        for latency in [1, 2] {
+            assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{latency}");
+            assert_eq!(clocks.set_hclk(16_000_001), too_fast, "{latency}");
+            assert_eq!(clocks.set_hclk(16_000_000), Ok(()), "{latency}");
+        }
+        assert_eq!(clocks.range(), 2);
     }
 }

@@ -993,7 +993,7 @@ mod tests {
         let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         let mut chip = sim.build_component("U1", None).on(rails);
-        let cx = Context::new(&mut chip, &mut builder, &device.gates);
+        let cx = Context::new(&mut chip, &mut builder, device.family, &device.gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let description = device.peripheral("RCC").unwrap();

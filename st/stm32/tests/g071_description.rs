@@ -134,6 +134,24 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 13.5.13: EMR1 is at 0x84. The SVD makes it an
     // alternate of IMR1, at 0x80.
     "EXTI.EMR1: not in the SVD",
+    // RM0444 rev 6 section 3.7.1: FLASH_ACR resets to 0x0004_0600, with
+    // DBG_SWEN set, and EMPTY as the flash is. Section 3.7.4: SR resets to
+    // 0x000X_0000, with BSY1, BSY2 and CFGBSY in the undefined digit.
+    "FLASH.ACR: reset 0x00040600/0xFFFEFFFF, SVD 0x00000600/0xFFFFFFFF",
+    "FLASH.SR: reset 0x00000000/0xFFF0FFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 sections 3.7.8 to 3.7.14 and 3.7.21: the bits loaded from
+    // the option bytes. The SVD gives 0xF000_0000.
+    "FLASH.OPTR: reset 0xC0800000/0xC0800000, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.PCROP1ASR: reset 0x00000000/0xFFFFFE00, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.PCROP1AER: reset 0x00000000/0x7FFFFE00, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.WRP1AR: reset 0x00000000/0xFF00FF00, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.WRP1BR: reset 0x00000000/0xFF80FF80, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.PCROP1BSR: reset 0x00000000/0xFFFFFE00, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.PCROP1BER: reset 0x00000000/0xFFFFFE00, SVD 0xF0000000/0xFFFFFFFF",
+    "FLASH.SECR: reset 0x00000000/0xFFFEFF00, SVD 0xF0000000/0xFFFFFFFF",
+    // RM0444 rev 6 section 3.7.7: ECCR2 "applies to bank 2 of dual-bank
+    // devices".
+    "FLASH: SVD has ECCR2 at 0x1C",
     // RM0444 rev 6 section 7.5.5: IDR resets to 0x0000_XXXX, its low half the
     // pins' levels. The SVD gives 0.
     "GPIOA.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
