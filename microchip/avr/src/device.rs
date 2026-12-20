@@ -298,6 +298,11 @@ impl Device {
         self.flash_words > PC16_WORDS
     }
 
+    /// Whether the chip has the fuse `name`, such as `"JTAGEN"`.
+    pub fn has_fuse(&self, name: &str) -> bool {
+        fuses::find(self, name).is_some()
+    }
+
     /// The name of the I/O register at a data-space address, if there is
     /// one. A register of two bytes is named by its bytes, as in the
     /// datasheet's register summary: `UBRR0L` and `UBRR0H`.

@@ -31,9 +31,10 @@ hardware has shown it wrong.
   programs and random encodings exercise it beyond the hand-written tests.
 
 All three are compared after every instruction.
-- **Microchip's simulator core** for the ATmega168P, in `microchip/mchp`. It
-  is compiled from Microchip's hardware description of the chip, so it
-  witnesses the peripherals too, where the datasheet says nothing.
+- **Microchip's simulator cores** for the ATmega168P and the ATmega2560, in
+  `microchip/mchp`. Each is compiled from Microchip's hardware description of
+  the chip, so it witnesses the peripherals too, where the datasheet says
+  nothing.
 
 Test suites that others wrote are witnesses too:
 

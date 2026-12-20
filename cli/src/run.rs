@@ -45,13 +45,16 @@ pub struct Args {
 enum Chip {
     Atmega328p,
     Atmega168p,
+    Atmega2560,
+    Atmega32u4,
+    Atmega16u2,
     Stm32c031,
     /// The W65C02S board of `wdc/boards/sbc`, with a W65C22 and a W65C51N.
     W65c02sSbc,
 }
 
 /// The frequency of the AVRs' clock source: the 16 MHz crystal of an
-/// Arduino Uno.
+/// Arduino Uno, Mega 2560 or Leonardo.
 const AVR_CLOCK_HZ: u64 = 16_000_000;
 
 /// The frequency of the W65C02S board's oscillator.
@@ -65,7 +68,11 @@ impl Chip {
     /// The ELF machine its firmware is built for, if it takes ELF files.
     fn machine(self) -> Option<u16> {
         match self {
-            Chip::Atmega328p | Chip::Atmega168p => Some(EM_AVR),
+            Chip::Atmega328p
+            | Chip::Atmega168p
+            | Chip::Atmega2560
+            | Chip::Atmega32u4
+            | Chip::Atmega16u2 => Some(EM_AVR),
             Chip::Stm32c031 => Some(EM_ARM),
             // cc65, the W65C02S's toolchain, writes no ELF files.
             Chip::W65c02sSbc => None,
@@ -78,6 +85,10 @@ impl Chip {
         match self {
             // USART0: RXD and TXD.
             Chip::Atmega328p | Chip::Atmega168p => ("PD0", "PD1"),
+            // USART0: RXD0 and TXD0, the Arduino Mega's USB serial port.
+            Chip::Atmega2560 => ("PE0", "PE1"),
+            // USART1, the only one: RXD1 and TXD1.
+            Chip::Atmega32u4 | Chip::Atmega16u2 => ("PD2", "PD3"),
             // USART2: RX and TX, the pins of the Nucleo's virtual COM port.
             Chip::Stm32c031 => ("PA3", "PA2"),
             // The W65C51N's RxD and TxD.
@@ -96,6 +107,15 @@ pub fn run(args: &Args) -> Result<(), String> {
         Chip::Atmega168p => {
             simulate(avr_chip(avr::atmega168p::device()).map_err(built)?, &segments, args)
         }
+        Chip::Atmega2560 => {
+            simulate(avr_chip(avr::atmega2560::device()).map_err(built)?, &segments, args)
+        }
+        Chip::Atmega32u4 => {
+            simulate(avr_chip(avr::atmega32u4::device()).map_err(built)?, &segments, args)
+        }
+        Chip::Atmega16u2 => {
+            simulate(avr_chip(avr::atmega16u2::device()).map_err(built)?, &segments, args)
+        }
         Chip::Stm32c031 => {
             let mcu = stm32::Standalone::new(stm32::stm32c031::device()).map_err(built)?;
             simulate(mcu, &segments, args)
@@ -111,13 +131,22 @@ pub fn run(args: &Args) -> Result<(), String> {
 
 /// An AVR on its own, on a crystal of [`AVR_CLOCK_HZ`] with an Arduino
 /// Uno's low fuse, 0xFF: the low power crystal oscillator for 8 to 16 MHz,
-/// undivided. Its other fuses are as shipped.
+/// undivided.
+///
+/// JTAGEN and HWBE are unprogrammed where the chip has them, as on the
+/// Arduino boards, so that port F's pins are the port's and a reset starts
+/// the firmware, not a boot loader. The other fuses are as shipped.
 fn avr_chip(device: &'static avr::device::Device) -> Result<avr::mega::Standalone, BuildError> {
-    let config = avr::mega::Config::new(device)
+    let mut config = avr::mega::Config::new(device)
         .crystal(AVR_CLOCK_HZ)
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8");
+    for fuse in ["JTAGEN", "HWBE"] {
+        if device.has_fuse(fuse) {
+            config = config.unprogram(fuse);
+        }
+    }
     avr::mega::Standalone::new(config)
 }
 

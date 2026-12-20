@@ -26,6 +26,22 @@ fn what_the_firmware_sends_is_printed() {
     assert!(stderr(&output).starts_with("halted after 72.1 ms"), "{}", stderr(&output));
 }
 
+/// The ATmega2560 prints on USART0, PE0 and PE1, and the ATmega32U4 and
+/// ATmega16U2 on USART1, PD2 and PD3, their only one.
+#[test]
+fn the_other_avrs_print_on_their_first_usart() {
+    for (chip, name) in
+        [("atmega2560", "ATmega2560"), ("atmega32u4", "ATmega32U4"), ("atmega16u2", "ATmega16U2")]
+    {
+        let firmware = format!("tests/firmware/hello-{chip}.elf");
+        let output = microsim(&["run", "--chip", chip, &firmware, "--uart", "38400"]);
+        assert!(output.status.success(), "{chip}: {}", stderr(&output));
+        let greeting = format!("Hello from the {name}!\n");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), greeting);
+        assert!(stderr(&output).starts_with("halted after"), "{chip}: {}", stderr(&output));
+    }
+}
+
 #[test]
 fn a_serial_port_at_the_wrong_baud_rate_gets_a_warning() {
     let output =

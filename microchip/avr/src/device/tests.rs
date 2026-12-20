@@ -881,3 +881,13 @@ fn a_chip_with_rampz_has_it_in_its_core() {
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]), (0x00, 0x03, 0x5A));
 }
+
+/// A device has the fuses of its description, and no others: the
+/// ATmega328P has CKSEL (DS40002061B table 28-9) and no JTAGEN, which its
+/// fuse bytes lack (tables 28-6 and 28-8).
+#[test]
+fn a_device_has_the_fuses_of_its_description() {
+    let device = atmega328p::device();
+    assert!(device.has_fuse("CKSEL"));
+    assert!(!device.has_fuse("JTAGEN"));
+}

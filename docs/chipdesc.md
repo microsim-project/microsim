@@ -17,14 +17,17 @@ core, memories, parts, pads, packages and fuses.
 
 The files are with the crates that model each family:
 
-| Directory                      | Chips                             |
-| ------------------------------ | --------------------------------- |
-| `st/stm32/chips/c0`            | STM32C031                         |
-| `st/stm32/chips/g0`            | STM32G071                         |
-| `st/stm8/chips/stm8s`          | STM8S103, STM8S003, STM8S105      |
-| `microchip/avr/chips/atmega48` | ATmega328P, ATmega168P            |
-| `rp/chips/rp2040`              | RP2040                            |
-| `wdc/boards/sbc`               | the W65C02S single-board computer |
+| Directory                        | Chips                             |
+| -------------------------------- | --------------------------------- |
+| `st/stm32/chips/c0`              | STM32C031                         |
+| `st/stm32/chips/g0`              | STM32G071                         |
+| `st/stm8/chips/stm8s`            | STM8S103, STM8S003, STM8S105      |
+| `microchip/avr/chips/atmega48`   | ATmega328P, ATmega168P            |
+| `microchip/avr/chips/atmega16u4` | ATmega32U4                        |
+| `microchip/avr/chips/atmega640`  | ATmega2560                        |
+| `microchip/avr/chips/atmega8u2`  | ATmega16U2                        |
+| `rp/chips/rp2040`                | RP2040                            |
+| `wdc/boards/sbc`                 | the W65C02S single-board computer |
 
 A board is described the same way as a chip: the W65C02S board's file is its
 schematic, with each chip where the board decodes it.
