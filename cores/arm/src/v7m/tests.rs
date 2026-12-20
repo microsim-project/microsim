@@ -1841,3 +1841,81 @@ fn a_load_into_the_pc_must_be_last_in_an_it_block() {
     let what = "a branch in an IT block, not as its last instruction";
     assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE + 2, what });
 }
+
+/// A machine with 85 external interrupts, as the STM32F303xE has, that
+/// runs `elf`, which brings its own vector table.
+fn machine_with_85_irqs(elf: &[u8]) -> M4 {
+    let config =
+        super::Config { irq_count: 85, stop_on_hard_fault: true, ..super::Config::cortex_m4f() };
+    let mut m = Machine::with_v7m_config(config);
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    m
+}
+
+/// Interrupt line 84, the STM32F303xE's last, raises IRQ 84 once
+/// NVIC_ISER2 enables it, and the core enters its handler, exception 100.
+///
+/// DDI 0403E.e B3.4.4 and B1.5.2. RM0316 rev 10 table 82: SPI4 at position
+/// 84.
+#[test]
+fn line_84_raises_its_interrupt() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 100
+            .word irq
+            .thumb_func
+        main:
+            str r1, [r0]
+            b .
+            .thumb_func
+        irq:
+            b .
+        "
+    );
+    let mut m = machine_with_85_irqs(elf);
+    m.cpu.r[0] = 0xE000_E108;
+    m.cpu.r[1] = 1 << 20;
+    m.step().unwrap();
+    m.cpu.set_irq_lines(&[0, 1 << 20]);
+    assert_eq!(m.step().unwrap(), 12);
+    assert_eq!(m.cpu.ipsr, 100);
+}
+
+/// With 85 interrupts, ICTR gives three groups of 32. In the third NVIC
+/// register of each bank, the bits of interrupts 85 to 95 are RAZ/WI, as
+/// are their priorities, in the 24 priority registers implemented. The
+/// registers past those are reserved, and stop the run.
+///
+/// DDI 0403E.e B3.4.2, B3.4.4, B3.4.9 and B3.2.24.
+#[test]
+fn nvic_registers_cover_the_implemented_interrupts() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 101
+            .thumb_func
+        main:
+            ldr r2, [r0, #0x004]
+            str r1, [r0, #0x108]
+            ldr r3, [r0, #0x108]
+            str r1, [r0, #0x454]
+            ldr r4, [r0, #0x454]
+            str r1, [r0, #0x45C]
+            ldr r5, [r0, #0x45C]
+            ldr r6, [r0, #0x10C]
+        "
+    );
+    let mut m = machine_with_85_irqs(elf);
+    m.cpu.r[0] = 0xE000_E000;
+    m.cpu.r[1] = u32::MAX;
+    for _ in 0..7 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.cpu.r[2..6], [2, 0x1F_FFFF, 0xF0, 0]);
+    let what = "this System Control Space register";
+    assert_eq!(m.step(), Err(ComponentFault::Unmodelled { what }));
+}

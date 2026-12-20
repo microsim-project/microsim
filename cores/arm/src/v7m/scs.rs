@@ -10,7 +10,8 @@
 //! Registers that belong to features not modelled yet fault when touched:
 //! the configurable faults (SHPR1, SHCSR, CFSR, HFSR, MMFAR, BFAR), the FPU
 //! (CPACR, FPCCR), the MPU, STIR, and priority grouping beyond what the
-//! implemented priority bits make moot.
+//! implemented priority bits make moot. So do the NVIC registers past the
+//! interrupts the chip has, which are reserved.
 
 use microsim_core::ComponentFault;
 
@@ -47,11 +48,13 @@ mod reg {
     pub const ACTLR: u32 = 0x008;
     pub const NVIC_ISER0: u32 = 0x100;
     pub const NVIC_ICER0: u32 = 0x180;
+    pub const NVIC_ICER15: u32 = 0x1BC;
     pub const NVIC_ISPR0: u32 = 0x200;
-    pub const NVIC_ICPR0: u32 = 0x280;
+    pub const NVIC_ICPR15: u32 = 0x2BC;
     pub const NVIC_IABR0: u32 = 0x300;
+    pub const NVIC_IABR15: u32 = 0x33C;
     pub const NVIC_IPR0: u32 = 0x400;
-    pub const NVIC_IPR7: u32 = 0x41C;
+    pub const NVIC_IPR123: u32 = 0x5EC;
     pub const CPUID: u32 = 0xD00;
     pub const ICSR: u32 = 0xD04;
     pub const VTOR: u32 = 0xD08;
@@ -71,6 +74,84 @@ const CCR_RESET: u32 = 0x200;
 /// B3.2.8).
 const UNALIGN_TRP: u32 = 1 << 3;
 
+/// The most external interrupts a Cortex-M4 can have: "The processor
+/// supports a maximum of 240 external interrupts" (100166 0001-04 section
+/// 6.2.2).
+pub const MAX_IRQS: u32 = 240;
+
+/// A set of exception numbers, 0 to 255.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Set([u64; 4]);
+
+impl Set {
+    pub fn contains(&self, n: u32) -> bool {
+        self.0[(n / 64) as usize] >> (n % 64) & 1 != 0
+    }
+
+    pub fn insert(&mut self, n: u32) {
+        self.0[(n / 64) as usize] |= 1 << (n % 64);
+    }
+
+    pub fn remove(&mut self, n: u32) {
+        self.0[(n / 64) as usize] &= !(1 << (n % 64));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == [0; 4]
+    }
+
+    pub fn len(&self) -> u32 {
+        self.0.iter().map(|word| word.count_ones()).sum()
+    }
+
+    /// The members, from the lowest.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().enumerate().flat_map(|(i, &word)| {
+            let mut bits = word;
+            std::iter::from_fn(move || {
+                let bit = (bits != 0).then(|| bits.trailing_zeros())?;
+                bits &= bits - 1;
+                Some(64 * i as u32 + bit)
+            })
+        })
+    }
+
+    pub fn union(self, other: Set) -> Set {
+        Set(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
+    pub fn intersection(self, other: Set) -> Set {
+        Set(std::array::from_fn(|i| self.0[i] & other.0[i]))
+    }
+
+    pub fn difference(self, other: Set) -> Set {
+        Set(std::array::from_fn(|i| self.0[i] & !other.0[i]))
+    }
+
+    /// The 32 members from `start` on, as bits: bit i for `start + i`.
+    fn word(&self, start: u32) -> u32 {
+        (0..32).filter(|&i| start + i < 256 && self.contains(start + i)).map(|i| 1 << i).sum()
+    }
+
+    /// The set of `start + i` for each bit i of `bits`.
+    fn from_word(start: u32, bits: u32) -> Set {
+        let mut set = Set::default();
+        for i in (0..32).filter(|&i| bits >> i & 1 != 0 && start + i < 256) {
+            set.insert(start + i);
+        }
+        set
+    }
+
+    /// The set of external interrupts 0 to `count` - 1.
+    fn irqs(count: u32) -> Set {
+        let mut set = Set::default();
+        for n in IRQ0..IRQ0 + count {
+            set.insert(n);
+        }
+        set
+    }
+}
+
 /// What a register write asks of the core, besides changing state here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -83,15 +164,16 @@ pub struct Requests {
 #[derive(Clone, Debug)]
 pub struct Scs {
     config: Config,
-    /// Bit n: exception n is pending.
-    pending: u64,
-    /// Bit n: exception n is active.
-    active: u64,
-    /// Bit n: external interrupt n is enabled.
-    enabled: u32,
-    /// The interrupt request lines from the chip, bit n for IRQ n.
-    lines: u32,
-    irq_priority: [u8; 32],
+    /// The external interrupts the chip has, by exception number.
+    irqs: Set,
+    pending: Set,
+    active: Set,
+    /// The external interrupts that are enabled, by exception number.
+    enabled: Set,
+    /// The external interrupts whose request line is high, by exception
+    /// number.
+    lines: Set,
+    irq_priority: [u8; MAX_IRQS as usize],
     svcall_priority: u8,
     pendsv_priority: u8,
     systick_priority: u8,
@@ -108,13 +190,18 @@ pub struct Scs {
 
 impl Scs {
     pub fn new(config: Config) -> Scs {
+        assert!(
+            (1..=MAX_IRQS).contains(&config.irq_count),
+            "an ARMv7-M core has 1 to {MAX_IRQS} external interrupts"
+        );
         Scs {
             config,
-            pending: 0,
-            active: 0,
-            enabled: 0,
-            lines: 0,
-            irq_priority: [0; 32],
+            irqs: Set::irqs(config.irq_count),
+            pending: Set::default(),
+            active: Set::default(),
+            enabled: Set::default(),
+            lines: Set::default(),
+            irq_priority: [0; MAX_IRQS as usize],
             svcall_priority: 0,
             pendsv_priority: 0,
             systick_priority: 0,
@@ -129,11 +216,6 @@ impl Scs {
     }
 
     // ---- exception state ----
-
-    /// The external interrupts this chip has.
-    fn irq_mask(&self) -> u32 {
-        if self.config.irq_count >= 32 { u32::MAX } else { (1 << self.config.irq_count) - 1 }
-    }
 
     /// Keep the bits of a priority, or of BASEPRI, that the NVIC
     /// implements. The rest read as zero (DDI 0403E.e B1.5.4).
@@ -159,8 +241,8 @@ impl Scs {
     /// group priority is the whole priority, and grouping changes nothing
     /// here.
     pub fn execution_priority(&self, primask: bool) -> i32 {
-        let active = (0..64).filter(|n| self.active >> n & 1 != 0).map(|n| self.priority(n));
-        let priority = active.min().unwrap_or(THREAD_PRIORITY);
+        let priority = self.active.iter().map(|n| self.priority(n)).min();
+        let priority = priority.unwrap_or(THREAD_PRIORITY);
         if primask { priority.min(0) } else { priority }
     }
 
@@ -168,12 +250,11 @@ impl Scs {
     /// exceptions, and external interrupts that are enabled. Ties go to
     /// the lower exception number.
     pub fn most_urgent_pending(&self) -> Option<u32> {
-        if self.pending == 0 {
+        if self.pending.is_empty() {
             return None;
         }
-        let irqs = u64::from(self.irq_mask()) << IRQ0;
-        let candidates = (self.pending & !irqs) | (self.pending & u64::from(self.enabled) << IRQ0);
-        (0..64).filter(|n| candidates >> n & 1 != 0).min_by_key(|&n| (self.priority(n), n))
+        let candidates = self.pending.difference(self.irqs.difference(self.enabled));
+        candidates.iter().min_by_key(|&n| (self.priority(n), n))
     }
 
     /// The exception to take now, if any preempts the execution priority.
@@ -182,53 +263,81 @@ impl Scs {
     }
 
     pub fn is_active(&self, number: u32) -> bool {
-        self.active >> number & 1 != 0
+        self.active.contains(number)
     }
 
     pub fn is_pending(&self, number: u32) -> bool {
-        self.pending >> number & 1 != 0
+        self.pending.contains(number)
     }
 
     /// How many exceptions are active.
     pub fn active_count(&self) -> u32 {
-        self.active.count_ones()
+        self.active.len()
     }
 
     pub fn set_pending(&mut self, number: u32) {
-        self.pending |= 1 << number;
+        self.pending.insert(number);
     }
 
     /// The core enters the handler.
     pub fn activate(&mut self, number: u32) {
-        self.pending &= !(1 << number);
-        self.active |= 1 << number;
+        self.pending.remove(number);
+        self.active.insert(number);
     }
 
     /// The handler returns.
     pub fn deactivate(&mut self, number: u32) {
-        self.active &= !(1 << number);
+        self.active.remove(number);
     }
 
-    /// The interrupt request lines from the chip, bit n for IRQ n.
+    /// The interrupt request lines from the chip: bit n of word i for IRQ
+    /// 64i + n. Lines the chip does not have are ignored.
     ///
     /// Interrupts are level-sensitive: a line that is high makes its
     /// interrupt pending whenever the interrupt is not active, including
     /// after its handler returns or software clears it.
-    pub fn set_lines(&mut self, lines: u32) -> Requests {
-        self.lines = lines & self.irq_mask();
+    pub fn set_lines(&mut self, lines: &[u64]) -> Requests {
+        let mut set = Set::default();
+        for (i, &word) in lines.iter().enumerate() {
+            for bit in (0..64).filter(|bit| word >> bit & 1 != 0) {
+                let n = IRQ0 + 64 * i as u32 + bit;
+                if n < IRQ0 + MAX_IRQS {
+                    set.insert(n);
+                }
+            }
+        }
+        self.lines = set.intersection(self.irqs);
         self.latch()
     }
 
     /// Make the interrupts of high lines pending.
     pub fn latch(&mut self) -> Requests {
-        let active_irqs = (self.active >> IRQ0) as u32;
-        self.pend_irqs(self.lines & !active_irqs)
+        self.pend_irqs(self.lines.difference(self.active))
     }
 
-    fn pend_irqs(&mut self, irqs: u32) -> Requests {
-        let new = u64::from(irqs & self.irq_mask()) << IRQ0 & !self.pending;
-        self.pending |= new;
-        Requests { event: self.sev_on_pend && new != 0, ..Requests::default() }
+    /// Make the external interrupts in `irqs` pending, of those the chip
+    /// has.
+    fn pend_irqs(&mut self, irqs: Set) -> Requests {
+        let new = irqs.intersection(self.irqs).difference(self.pending);
+        self.pending = self.pending.union(new);
+        Requests { event: self.sev_on_pend && !new.is_empty(), ..Requests::default() }
+    }
+
+    /// The register of an NVIC bank, such as NVIC_ISERn, that `offset`
+    /// is in: the exception number of its first interrupt. `None` past the
+    /// registers the chip implements, which are reserved (DDI 0403E.e
+    /// B3.4.2).
+    fn bank(&self, offset: u32, first: u32) -> Option<u32> {
+        let n = (offset - first) / 4;
+        (n < self.config.irq_count.div_ceil(32)).then_some(IRQ0 + 32 * n)
+    }
+
+    /// The external interrupt whose priority is in byte 0 of NVIC_IPRn at
+    /// `offset`. `None` past the registers the chip implements, which are a
+    /// multiple of eight (B3.4.9).
+    fn priorities(&self, offset: u32) -> Option<usize> {
+        let n = (offset - reg::NVIC_IPR0) / 4;
+        (n < 8 * self.config.irq_count.div_ceil(32)).then_some(4 * n as usize)
     }
 
     /// The highest PRIGROUP whose group priority is still the whole of
@@ -264,17 +373,27 @@ impl Scs {
         if let Some(value) = self.systick.read(offset, cycle) {
             return Ok(value);
         }
-        let pending_irqs = (self.pending >> IRQ0) as u32;
         Ok(match offset {
             // INTLINESNUM: the interrupt lines in groups of 32, less one
             // (DDI 0403E.e B3.2.24).
             reg::ICTR => self.config.irq_count.div_ceil(32).saturating_sub(1),
             reg::ACTLR => 0,
-            reg::NVIC_ISER0 | reg::NVIC_ICER0 => self.enabled,
-            reg::NVIC_ISPR0 | reg::NVIC_ICPR0 => pending_irqs,
-            reg::NVIC_IABR0 => (self.active >> IRQ0) as u32 & self.irq_mask(),
-            reg::NVIC_IPR0..=reg::NVIC_IPR7 => {
-                let first = (offset - reg::NVIC_IPR0) as usize;
+            reg::NVIC_ISER0..=reg::NVIC_ICER15 => {
+                let first = offset & !0x7F;
+                let start = self.bank(offset, first).ok_or(UNMODELLED)?;
+                self.enabled.word(start)
+            }
+            reg::NVIC_ISPR0..=reg::NVIC_ICPR15 => {
+                let first = offset & !0x7F;
+                let start = self.bank(offset, first).ok_or(UNMODELLED)?;
+                self.pending.intersection(self.irqs).word(start)
+            }
+            reg::NVIC_IABR0..=reg::NVIC_IABR15 => {
+                let start = self.bank(offset, reg::NVIC_IABR0).ok_or(UNMODELLED)?;
+                self.active.intersection(self.irqs).word(start)
+            }
+            reg::NVIC_IPR0..=reg::NVIC_IPR123 => {
+                let first = self.priorities(offset).ok_or(UNMODELLED)?;
                 (0..4).map(|i| u32::from(self.irq_priority[first + i]) << (8 * i)).sum()
             }
             reg::CPUID => self.config.cpuid,
@@ -283,11 +402,13 @@ impl Scs {
                 // RETTOBASE is UNKNOWN in Thread mode (B3.2.4). The model
                 // gives what it gives in Handler mode: whether any exception
                 // other than IPSR's is active.
-                let others = self.active & !(1 << ipsr) != 0;
+                let mut others = self.active;
+                others.remove(ipsr);
+                let others = !others.is_empty();
                 u32::from(self.is_active(NMI)) << 31
                     | u32::from(self.is_pending(PENDSV)) << 28
                     | u32::from(self.is_pending(SYSTICK)) << 26
-                    | u32::from(pending_irqs != 0) << 22
+                    | u32::from(!self.pending.intersection(self.irqs).is_empty()) << 22
                     | (vectpending & 0x1FF) << 12
                     | u32::from(!others) << 11
                     | (ipsr & 0x1FF)
@@ -328,19 +449,34 @@ impl Scs {
             reg::ACTLR if value != 0 => {
                 return Err(ComponentFault::Unmodelled { what: "ACTLR's disable bits" });
             }
-            reg::ICTR | reg::ACTLR | reg::CPUID | reg::NVIC_IABR0 => {}
-            reg::NVIC_ISER0 => self.enabled |= value & self.irq_mask(),
-            reg::NVIC_ICER0 => self.enabled &= !value,
-            reg::NVIC_ISPR0 => requests = self.pend_irqs(value),
-            reg::NVIC_ICPR0 => {
-                self.pending &= !(u64::from(value) << IRQ0);
-                // A line still high makes its interrupt pending again.
-                requests = self.latch();
+            reg::ICTR | reg::ACTLR | reg::CPUID => {}
+            reg::NVIC_ISER0..=reg::NVIC_ICPR15 => {
+                let first = offset & !0x7F;
+                let start = self.bank(offset, first).ok_or(UNMODELLED)?;
+                let irqs = Set::from_word(start, value).intersection(self.irqs);
+                match first {
+                    reg::NVIC_ISER0 => self.enabled = self.enabled.union(irqs),
+                    reg::NVIC_ICER0 => self.enabled = self.enabled.difference(irqs),
+                    reg::NVIC_ISPR0 => requests = self.pend_irqs(irqs),
+                    // NVIC_ICPRn.
+                    _ => {
+                        self.pending = self.pending.difference(irqs);
+                        // A line still high makes its interrupt pending again.
+                        requests = self.latch();
+                    }
+                }
             }
-            reg::NVIC_IPR0..=reg::NVIC_IPR7 => {
-                let first = (offset - reg::NVIC_IPR0) as usize;
+            reg::NVIC_IABR0..=reg::NVIC_IABR15 => {
+                self.bank(offset, reg::NVIC_IABR0).ok_or(UNMODELLED)?;
+            }
+            reg::NVIC_IPR0..=reg::NVIC_IPR123 => {
+                let first = self.priorities(offset).ok_or(UNMODELLED)?;
                 for i in 0..4 {
-                    self.irq_priority[first + i] = self.priority_bits(value >> (8 * i));
+                    // The priorities of interrupts the chip does not have
+                    // are RAZ/WI (B3.4.2).
+                    if first + i < self.config.irq_count as usize {
+                        self.irq_priority[first + i] = self.priority_bits(value >> (8 * i));
+                    }
                 }
             }
             reg::ICSR => {
@@ -356,7 +492,7 @@ impl Scs {
                             });
                         }
                         (true, false) => self.set_pending(number),
-                        (false, true) => self.pending &= !(1 << number),
+                        (false, true) => self.pending.remove(number),
                         (false, false) => {}
                     }
                 }

@@ -57,7 +57,7 @@ const LOAD_REFILL: Cycles = 3;
 /// the emulator should treat it.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// External interrupts, at most 32 for now.
+    /// External interrupts, 1 to [`scs::MAX_IRQS`].
     pub irq_count: u32,
     /// Implemented bits of each priority, 3 to 8 (DDI 0403E.e B1.5.4).
     pub priority_bits: u32,
@@ -1020,9 +1020,9 @@ impl Cpu {
 
     // ---- interrupts and sleep ----
 
-    /// Set the interrupt request lines from the chip, bit n for IRQ n. A
-    /// line that is high keeps its interrupt pending.
-    pub fn set_irq_lines(&mut self, lines: u32) {
+    /// Set the interrupt request lines from the chip: bit n of word i for
+    /// IRQ 64i + n. A line that is high keeps its interrupt pending.
+    pub fn set_irq_lines(&mut self, lines: &[u64]) {
         self.event |= self.scs.set_lines(lines).event;
     }
 
