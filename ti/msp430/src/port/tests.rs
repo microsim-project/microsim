@@ -279,14 +279,48 @@ fn an_unbonded_input_floats_and_an_unbonded_output_reads_pxout() {
     assert_eq!(r(&mcu, 5), 0x5A);
 }
 
-/// The port connects no peripheral to its pins, SLAS735J tables 16 to 23,
-/// and P2.6 and P2.7 are XIN and XOUT only together.
+/// P1SEL.0 gives P1.0 to Timer0_A3's TACLK as an input, which has no
+/// model, and with P1DIR.0 set to ACLK as an output, which has none
+/// either. P1SEL2.0 alone gives it to the pin oscillator. SLAS735J table
+/// 16.
 #[test]
-fn selecting_a_peripheral_s_function_faults() {
+fn selecting_a_function_without_a_model_faults() {
     let unmodelled = |elf| matches!(port_fault(elf), PeripheralFault::Unmodelled { .. });
     assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #1, &0x0026\n jmp .")));
+    assert!(unmodelled(msp430_asm!(
+        "mov #0x5a80, &0x0120\n bis.b #1, &0x0022\n bis.b #1, &0x0026\n jmp ."
+    )));
     assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #1, &0x0041\n jmp .")));
-    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bic.b #0x40, &0x002e\n jmp .")));
+}
+
+/// P1.5 has an output at P1SEL, Timer0_A3's TA0, but no input, and P2.6
+/// alone at P2SEL is Timer0_A3's TA1 as an output only. SLAS735J tables 19
+/// and 21.
+#[test]
+fn selecting_a_function_that_the_tables_do_not_give_faults() {
+    let undefined = |elf| matches!(port_fault(elf), PeripheralFault::Undefined { .. });
+    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #0x20, &0x0026\n jmp .")));
+    assert!(undefined(msp430_asm!("mov #0x5a80, &0x0120\n bic.b #0x80, &0x002e\n jmp .")));
+}
+
+/// P2.6 and P2.7 are XIN and XOUT only together, and P2.7 is the port's
+/// with P2SEL.7 alone, as XOUT has no other function. SLAS735J table 22.
+#[test]
+fn p2_7_with_p2sel_7_alone_is_the_port_s() {
+    let mcu = run(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bic.b #0x40, &0x002e
+         mov.b #0x80, &0x0029
+         bis.b #0x80, &0x002a
+         jmp ."
+    ));
+    assert_eq!(level(&mcu, "P2.7"), Level::High);
+}
+
+/// P2SEL is C0h after a PUC, which gives P2.6 and P2.7 to the crystal, and
+/// clears with a write. SLAU144K table 8-2.
+#[test]
+fn p2sel_gives_p2_6_and_p2_7_to_the_crystal_after_a_puc() {
     let mcu = run(msp430_asm!(
         "mov #0x5a80, &0x0120
          mov.b &0x002e, r4

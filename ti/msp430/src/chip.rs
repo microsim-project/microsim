@@ -29,8 +29,9 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The ports, the basic clock module+ and the WDT+ have
-//! models, see [`crate::port`], [`crate::bcs`] and [`crate::wdt`].
+//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+ and
+//! Timer_A have models, see [`crate::port`], [`crate::bcs`],
+//! [`crate::wdt`] and [`crate::timer_a`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -56,20 +57,24 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Range, RangeInclusive};
 
-use microsim_chipdesc::Chip as Description;
+use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription};
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
     StartUp, Step as CoreStep, Wiring,
 };
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{LoadError, Segment};
 
 use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
+use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, wdt};
+use crate::{
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, port, reset, timer_a, wdt,
+};
 
 /// An MSP430G2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
@@ -94,6 +99,10 @@ const NMI: u32 = 30;
 
 /// The bits of SR that select a low-power mode. SLAU144K section 2.3.
 const LOW_POWER: u16 = flag::CPUOFF | flag::OSCOFF | flag::SCG0 | flag::SCG1;
+
+/// The drivers that peripherals drive their outputs' nets with, inside the
+/// chip.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// What the core asks for when a fetch causes a PUC.
 const PUC: &str = "a PUC by an instruction fetch from the peripherals' addresses or from an \
@@ -331,6 +340,71 @@ fn requests(lines: u64) -> Requests {
     Requests { maskable: lines & !(1 << NMI), nonmaskable: lines & 1 << NMI }
 }
 
+/// The package of `device`'s part `part`, which bonds its pads to pins.
+fn package<'a>(
+    device: &'a Description,
+    part: Option<&str>,
+) -> Result<&'a [(u32, Vec<String>)], String> {
+    let Some(part) = part else {
+        let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
+        return Err(format!(
+            "its part decides its pins: give it with Config::part, one of {}",
+            parts.join(", ")
+        ));
+    };
+    let Some(part) = device.parts.iter().find(|candidate| candidate.name == part) else {
+        return Err(format!("it has no part {part}"));
+    };
+    let package = device.packages.iter().find(|package| package.name == part.package);
+    let Some(package) = package else {
+        return Err(format!("it has no package {}", part.package));
+    };
+    Ok(&package.pins)
+}
+
+/// A net for each pad of a port that `package` bonds to a pin, by the
+/// pad's name.
+fn pin_nets(
+    device: &Description,
+    package: &[(u32, Vec<String>)],
+    sim: &mut Builder,
+) -> BTreeMap<String, NetId> {
+    let bonded = |pad: &String| package.iter().any(|(_, pads)| pads.contains(pad));
+    let pads = device.pads.iter().filter(|pad| pad.port.is_some() && bonded(&pad.name));
+    pads.map(|pad| (pad.name.clone(), sim.add_net(&pad.name))).collect()
+}
+
+/// The functions of the pins that models have: the outputs, each on a net
+/// of its own that the port of the pin drives the pin from, and the inputs.
+fn functions(device: &Description, sim: &mut Builder) -> Functions {
+    let mut functions = Functions::default();
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "timer_a3") {
+        let name = &peripheral.name;
+        for x in 0..timer_a::blocks(peripheral) {
+            let output = format!("{name}.OUT{x}");
+            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.inputs.insert(format!("{name}.CCI{x}A"));
+            functions.inputs.insert(format!("{name}.CCI{x}B"));
+        }
+    }
+    functions
+}
+
+/// The timer `peripheral` of `device`, which drives its outputs' nets in
+/// `functions` and reads the pins in `pins`.
+fn new_timer(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    pins: &BTreeMap<String, NetId>,
+    functions: &Functions,
+    sim: &mut Builder,
+) -> Result<timer_a::Timer, String> {
+    let name = &peripheral.name;
+    let outputs = (0..timer_a::blocks(peripheral))
+        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL));
+    timer_a::new(device, peripheral, pins, outputs.collect())
+}
+
 /// What a memory is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -537,21 +611,7 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, part, start_up, dco, settings, calibrated, crystal, vlo } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        let Some(part) = part else {
-            let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
-            return Err(refuse(format!(
-                "its part decides its pins: give it with Config::part, one of {}",
-                parts.join(", ")
-            )));
-        };
-        let Some(part) = device.parts.iter().find(|candidate| candidate.name == part) else {
-            return Err(refuse(format!("it has no part {part}")));
-        };
-        let package = device.packages.iter().find(|package| package.name == part.package);
-        let Some(package) = package else {
-            return Err(refuse(format!("it has no package {}", part.package)));
-        };
-        let mut pins = BTreeMap::new();
+        let pins = pin_nets(device, package(device, part.as_deref()).map_err(refuse)?, sim);
         let delay = reset::delay(start_up).map_err(refuse)?;
         let Some(hz) = dco else {
             return Err(refuse(
@@ -574,6 +634,7 @@ impl Core for Processor {
             dco.give(calbc1 & bcsctl1::RSEL, caldco, hz).map_err(refuse)?;
         }
 
+        let functions = functions(device, sim);
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let mut shared = None;
@@ -591,7 +652,11 @@ impl Core for Processor {
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),
                 "port" | "port_no_interrupt" => {
-                    let new = port::new(device, peripheral, &package.pins, sim, &mut pins);
+                    let new = port::new(device, peripheral, &pins, &functions, sim);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
+                "timer_a3" => {
+                    let new = new_timer(device, peripheral, &pins, &functions, sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),

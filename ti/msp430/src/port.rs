@@ -24,26 +24,43 @@
 //! pin whose PxIES nothing has written sets a flag that reading PxIFG finds
 //! to be undefined, and faults with the pin's interrupt enabled.
 //!
-//! PxSEL and PxSEL2 give a pin to a peripheral's function (section 8.2.5,
-//! SLAS735J tables 16 to 23). After a PUC, P2SEL gives P2.6 and P2.7 to
-//! XIN and XOUT, the crystal's, and the port leaves them alone: see
-//! [`crate::bcs`]. Selecting any other function faults, as the port connects
-//! no peripheral to its pins, and so does giving only one of P2.6 and P2.7
-//! to the crystal. A pin with a function selected sets no PxIFG.
+//! PxSEL and PxSEL2 give a pin to a peripheral's function (section 8.2.5),
+//! which the description numbers by the two bits: 1 for PxSEL alone and 3
+//! for both. Of an input and an output at one number, PxDIR selects one.
+//! SLAS735J tables 16 to 23. A peripheral's output, such as Timer0_A3's
+//! `TA0.OUT1`, is a net of its own, which the port drives the pin from. A
+//! pin given to a peripheral's input is left to it: the port names the
+//! inputs it gives in what the peripherals share, see
+//! [`Shared::inputs`], and the peripheral reads the pin. Selecting a
+//! function that no model has faults, as does a setting that the tables
+//! give no function. A pin with a function selected sets no PxIFG.
+//!
+//! After a PUC, P2SEL gives P2.6 and P2.7 to XIN and XOUT, the crystal's,
+//! and the port leaves them alone: see [`crate::bcs`]. That takes P2SEL.6
+//! and P2SEL.7 both. With P2SEL.6 alone, P2.6 has the function its number
+//! gives, Timer0_A3's TA1, and with P2SEL.7 alone, P2.7 is the port's, as
+//! XOUT has no function of its own. SLAS735J tables 21 and 22.
 //!
 //! Not modelled, and a fault: an output with its pull resistor enabled,
-//! which SLAU144K section 8.2.2 does not settle, and the pin oscillator.
+//! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
+//! that a peripheral has, and the pin oscillator, which PxSEL2 selects
+//! without PxSEL.
 
 // TODO: measure on an MSP430G2553 how long after an edge at a pin PxIFG is
 // set, and how old the level is that a read of PxIN returns. The model has
 // both at the instant of the edge, without the input's synchroniser. Check
-// too what P2IN reads of P2.6 and P2.7 while they are XIN and XOUT: the
-// model reads their nets.
+// too what P2IN reads of P2.6 and P2.7 while they are XIN and XOUT, and of
+// a pin that a peripheral has: the model reads their nets. Measure how long
+// after a peripheral's output changes its pin follows: the model has it a
+// cycle of MCLK later. Check what P2.7
+// is with P2SEL.6 set and P2SEL.7 clear, which SLAS735J table 22 does not
+// list: the model has it the port's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
+use std::sync::Arc;
 
-use microsim_chipdesc::{Chip, Peripheral as Description};
+use microsim_chipdesc::{Chip, Direction, Peripheral as Description};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Builder;
@@ -66,8 +83,40 @@ const ELECTRICAL: Electrical = Electrical {
     max_current: f64::INFINITY,
 };
 
-/// The functions of the pads that the crystal has after a PUC.
-const XIN_XOUT: [&str; 2] = ["XIN", "XOUT"];
+/// The peripheral functions that models have.
+#[derive(Clone, Debug, Default)]
+pub struct Functions {
+    /// The net of each output, by name, such as `TA0.OUT1`.
+    pub outputs: BTreeMap<String, NetId>,
+    /// The inputs, such as `TA0.CCI1A`.
+    pub inputs: BTreeSet<String>,
+}
+
+/// A function that PxSEL2 and PxSEL select for a pin.
+#[derive(Debug)]
+struct Function {
+    /// PxSEL2 and PxSEL as a number, with PxSEL as bit 0.
+    af: u8,
+    /// Its name, like `TA0.OUT1`.
+    name: String,
+    direction: Direction,
+    /// Whether a model has it.
+    modelled: bool,
+    /// The net of an output that a model has.
+    net: Option<NetId>,
+}
+
+impl Function {
+    /// Whether PxDIR selects it: an input with 0 and an output with 1, and
+    /// one whose peripheral sets its direction with either.
+    fn selected_by(&self, output: bool) -> bool {
+        match self.direction {
+            Direction::In => !output,
+            Direction::Out => output,
+            Direction::InOut => true,
+        }
+    }
+}
 
 /// A port's register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,20 +178,26 @@ pub struct Regs {
     vector: Option<u32>,
     /// The pads of XIN and XOUT, one bit each, if the port has them.
     xin: u8,
+    /// The pad of XOUT, if the port has it.
+    xout: u8,
+    /// The functions that PxSEL2 and PxSEL select for each pin, but XIN
+    /// and XOUT.
+    functions: Arc<[Vec<Function>; 8]>,
     /// Each pin's level as the function last saw it, to find edges.
     levels: [Option<bool>; 8],
 }
 
 pub type Port = Async<Regs>;
 
-/// The port `description` of `device`, with a net for each pad of it that
-/// `package` bonds, added to `pins`.
+/// The port `description` of `device`, which drives the nets of its pads in
+/// `pins`, those that the package bonds, and connects them to the
+/// `functions` that models have.
 pub fn new(
     device: &Chip,
     description: &Description,
-    package: &[(u32, Vec<String>)],
+    pins: &BTreeMap<String, NetId>,
+    functions: &Functions,
     sim: &mut Builder,
-    pins: &mut BTreeMap<String, NetId>,
 ) -> Result<Port, String> {
     let name = &description.name;
     let mut registers = Vec::new();
@@ -175,43 +230,70 @@ pub fn new(
         nets: [None; 8],
         vector,
         xin: 0,
+        xout: 0,
+        functions: Arc::default(),
         levels: [None; 8],
     };
     let mut drivers = [None; 8];
+    let mut selected: [Vec<Function>; 8] = Default::default();
     for pad in &device.pads {
         let Some(bit) = pad.port.as_ref().filter(|bit| bit.peripheral == *name).map(|b| b.bit)
         else {
             continue;
         };
         let bit = bit as usize;
-        let crystal = pad.functions.iter().any(|function| {
-            function.peripheral.as_deref() == Some("BCS")
-                && XIN_XOUT.contains(&&function.signal[..])
-        });
-        if crystal {
-            regs.xin |= 1 << bit;
+        for function in &pad.functions {
+            let (Some(af), Some(peripheral), Some(direction)) =
+                (function.af, &function.peripheral, function.direction)
+            else {
+                continue;
+            };
+            match (&peripheral[..], &function.signal[..]) {
+                ("BCS", "XIN") => regs.xin |= 1 << bit,
+                ("BCS", "XOUT") => (regs.xin, regs.xout) = (regs.xin | 1 << bit, 1 << bit),
+                _ => {
+                    let name = format!("{peripheral}.{}", function.signal);
+                    let net = functions.outputs.get(&name).copied();
+                    let modelled = match direction {
+                        Direction::In => functions.inputs.contains(&name),
+                        Direction::Out => net.is_some(),
+                        Direction::InOut => false,
+                    };
+                    selected[bit].push(Function { af, name, direction, modelled, net });
+                }
+            }
         }
-        if !package.iter().any(|(_, pads)| pads.contains(&pad.name)) {
-            continue;
-        }
-        let net = sim.add_net(&pad.name);
-        pins.insert(pad.name.clone(), net);
+        let Some(&net) = pins.get(&pad.name) else { continue };
         regs.nets[bit] = Some(net);
         drivers[bit] = Some(sim.add_driver(net, ELECTRICAL));
     }
+    regs.functions = Arc::new(selected);
     if regs.xin != 0 && regs.sel_reset != regs.xin {
         return Err(format!("{name}SEL does not give XIN and XOUT their pads after a PUC"));
     }
     Ok(Async::new(regs, move |cx| behaviour(cx, drivers)))
 }
 
-/// Drive the pins as the registers say, and set PxIFG on the edges at them:
-/// again after each write, and when a pin changes.
+/// Drive the pins as the registers and the peripherals' outputs say, and
+/// set PxIFG on the edges at them: again after each write, and when a pin
+/// or an output changes.
 async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
     let mut driven = [Drive::HighZ; 8];
-    cx.access(|regs, bus| regs.levels = regs.sample(bus));
+    cx.access(|regs, bus| {
+        regs.levels = regs.sample(bus);
+        // After a reset, which gives the pins back to the port and XIN and
+        // XOUT to the crystal.
+        regs.publish(bus);
+    });
+    let outputs: Vec<NetId> =
+        cx.regs(|regs| regs.functions.iter().flatten().filter_map(|f| f.net).collect());
     loop {
-        let drives: [Drive; 8] = cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin)));
+        let drives: [Drive; 8] = cx.regs(|regs| {
+            std::array::from_fn(|pin| {
+                let output = regs.output(pin).map(|net| cx.level(net));
+                regs.drive_of(pin, output)
+            })
+        });
         for (pin, drive) in drives.into_iter().enumerate() {
             let Some(driver) = drivers[pin] else { continue };
             if drive != driven[pin] {
@@ -220,22 +302,85 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
             }
         }
         cx.access(Regs::edges);
-        let nets: Vec<NetId> = cx.regs(|regs| regs.nets.iter().flatten().copied().collect());
+        let mut nets: Vec<NetId> = cx.regs(|regs| regs.nets.iter().flatten().copied().collect());
+        nets.extend(&outputs);
         first(iter::once(cx.written()).chain(nets.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
 
 impl Regs {
-    /// The pins that have a peripheral's function, one bit each.
-    fn function(&self) -> u8 {
-        self.sel | self.sel2
+    /// Whether P2SEL gives P2.6 and P2.7 to XIN and XOUT.
+    fn crystal(&self) -> bool {
+        self.xin != 0 && self.sel & self.xin == self.xin && self.sel2 & self.xin == 0
     }
 
-    /// What pin `pin` is driven with. SLAU144K sections 8.2.2 to 8.2.4.
-    fn drive_of(&self, pin: usize) -> Drive {
+    /// The pins that have a peripheral's function, one bit each.
+    fn function(&self) -> u8 {
+        let selected = self.sel | self.sel2;
+        match self.crystal() {
+            true => selected,
+            false => selected & !(self.xout & self.sel & !self.sel2),
+        }
+    }
+
+    /// The function that PxSEL2, PxSEL and PxDIR select for pin `pin`, if
+    /// any, but XIN and XOUT.
+    fn selected(&self, pin: usize) -> Option<&Function> {
+        let bit = 1 << pin;
+        if self.function() & bit == 0 || self.crystal() && self.xin & bit != 0 {
+            return None;
+        }
+        let af = (self.sel2 & bit != 0) as u8 * 2 + (self.sel & bit != 0) as u8;
+        let output = self.dir & bit != 0;
+        self.functions[pin].iter().find(|f| f.af == af && f.selected_by(output))
+    }
+
+    /// The net of the peripheral's output that pin `pin` carries, if any.
+    fn output(&self, pin: usize) -> Option<NetId> {
+        self.selected(pin).and_then(|function| function.net)
+    }
+
+    /// Tell the peripherals, in what they share, whether the crystal has its
+    /// pins, and which of their inputs the pins are given to.
+    fn publish(&self, cx: &mut BusCx) {
+        if self.xin != 0 && cx.shared::<Shared>().xin != self.crystal() {
+            cx.shared_mut::<Shared>().xin = self.crystal();
+        }
+        let selected = (0..8).filter_map(|pin| self.selected(pin));
+        let given: BTreeSet<&String> =
+            selected.filter(|f| f.direction == Direction::In).map(|f| &f.name).collect();
+        let all = self.functions.iter().flatten().filter(|f| f.direction == Direction::In);
+        let (mut taken, mut named) = (Vec::new(), Vec::new());
+        let inputs = &cx.shared::<Shared>().inputs;
+        for function in all {
+            match (given.contains(&function.name), inputs.contains(&function.name)) {
+                (true, false) => named.push(function.name.clone()),
+                (false, true) => taken.push(&function.name),
+                _ => {}
+            }
+        }
+        if taken.is_empty() && named.is_empty() {
+            return;
+        }
+        let inputs = &mut cx.shared_mut::<Shared>().inputs;
+        for name in taken {
+            inputs.remove(name);
+        }
+        inputs.extend(named);
+    }
+
+    /// What pin `pin` is driven with, where `output` is the level of the
+    /// peripheral's output that it carries. SLAU144K sections 8.2.2 to
+    /// 8.2.4.
+    fn drive_of(&self, pin: usize, output: Option<Level>) -> Drive {
         let bit = 1 << pin;
         if self.function() & bit != 0 {
-            return Drive::HighZ;
+            return match output {
+                Some(Level::High) => Drive::High,
+                Some(Level::Low) => Drive::Low,
+                Some(_) => Drive::Unknown,
+                None => Drive::HighZ,
+            };
         }
         let out = self.out & bit != 0;
         let known = self.out_known & bit != 0;
@@ -338,11 +483,35 @@ impl Regs {
 
     /// Check what the registers set up, before it takes effect.
     fn check(&self) -> Result<(), PeripheralFault> {
-        let crystal = self.sel & self.xin;
-        if self.sel2 != 0 || self.sel & !self.xin != 0 || (crystal != 0 && crystal != self.xin) {
+        for pin in 0..8 {
+            let bit = 1 << pin;
+            if self.function() & bit == 0 || self.crystal() && self.xin & bit != 0 {
+                continue;
+            }
+            if self.sel & bit == 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the pin oscillator, which PxSEL2 selects without PxSEL",
+                });
+            }
+            match self.selected(pin) {
+                None => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a setting of PxSEL, PxSEL2 and PxDIR for a pin that SLAS735J \
+                               tables 16 to 23 give no function",
+                    });
+                }
+                Some(function) if !function.modelled => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a function that PxSEL and PxSEL2 select for a pin, of a \
+                               peripheral that the port does not connect to it",
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        if self.ren & self.function() != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "a function that PxSEL and PxSEL2 select for a pin, of a peripheral that \
-                       the port does not connect to it",
+                what: "a pull resistor on a pin that a peripheral has (PxSEL and PxREN set)",
             });
         }
         if self.dir & self.ren & !self.function() != 0 {
@@ -463,12 +632,7 @@ impl MemoryMapped for Regs {
             Register::Ren => new.ren = value,
         }
         new.check()?;
-        if new.xin != 0 {
-            let xin = new.sel & new.xin == new.xin;
-            if cx.shared::<Shared>().xin != xin {
-                cx.shared_mut::<Shared>().xin = xin;
-            }
-        }
+        new.publish(cx);
         *self = new;
         Ok(())
     }

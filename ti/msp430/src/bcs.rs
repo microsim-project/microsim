@@ -420,7 +420,7 @@ pub struct Clocks {
     /// ACLK, unless it has no oscillator.
     pub aclk: Option<Tick>,
     /// The peripherals that count a clock, which may not change then.
-    counted: Vec<(Line, &'static str)>,
+    counted: Vec<(Line, String)>,
 }
 
 impl Clocks {
@@ -439,14 +439,14 @@ impl Clocks {
 
     /// The clock that `who` counts, if any.
     pub fn counted_by(&self, who: &str) -> Option<Line> {
-        self.counted.iter().find(|&&(_, by)| by == who).map(|&(line, _)| line)
+        self.counted.iter().find(|(_, by)| by == who).map(|&(line, _)| line)
     }
 
     /// Have `who` count `line`, or nothing.
-    pub fn count(&mut self, who: &'static str, line: Option<Line>) {
-        self.counted.retain(|&(_, by)| by != who);
+    pub fn count(&mut self, who: &str, line: Option<Line>) {
+        self.counted.retain(|(_, by)| by != who);
         if let Some(line) = line {
-            self.counted.push((line, who));
+            self.counted.push((line, who.to_owned()));
         }
     }
 

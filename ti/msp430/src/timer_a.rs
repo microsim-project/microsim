@@ -1,0 +1,928 @@
+//! Timer_A, such as the MSP430G2553's Timer0_A3 and Timer1_A3. SLAU144K
+//! chapter 12.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], which work out the counter and what it does from
+//! the edges of its clock since they last looked, at each access and when
+//! the function wakes for the next count that does something.
+//!
+//! # Counter
+//!
+//! TAR counts the rising edges of the clock that TASSELx selects, ACLK or
+//! SMCLK as the basic clock module gives them (see [`crate::bcs`]), divided
+//! by 1, 2, 4 or 8 as IDx selects (section 12.2.1). MCx selects the mode
+//! (section 12.2.3): up counts from 0 to TACCR0, continuous to 0FFFFh, and
+//! up/down to TACCR0 and back to 0. In up and up/down mode, TACCR0 = 0
+//! stops the timer, and a write of another value then starts it from 0
+//! counting up (section 12.2.2). TACLR clears TAR, the divider and the
+//! direction, and reads as 0. TAIFG is set as the timer counts to 0: from
+//! TACCR0 in up mode, from 0FFFFh in continuous mode and from 1 in up/down
+//! mode. SCG1 turns SMCLK off, SLAU144K section 2.3, which stops a timer
+//! that counts it, and a clock with no oscillator has no edges.
+//!
+//! # Capture/compare blocks
+//!
+//! In compare mode, CAP = 0, the timer counting to TACCRx sets CCIFG and
+//! latches the input CCI in SCCI, and EQUx acts on OUTx as OUTMODx says,
+//! with EQU0 for the modes that reset or set it at TACCR0 (sections 12.2.4.2
+//! and 12.2.5). In up/down mode it does in either direction. OUTx follows
+//! the OUT bit at once in mode 0. Each OUTx is driven on a net of its own,
+//! named like `TA0.OUT1`, which the port of its pin drives the pin from
+//! (see [`crate::port`]).
+//!
+//! In capture mode, CAP = 1, an edge of the input that CCISx selects, as
+//! CMx selects them, copies TAR to TACCRx and sets CCIFG. A second capture
+//! before TACCRx is read sets COV (section 12.2.4). CCIxA and CCIxB are the
+//! pins that carry them, while their port gives the pins to the timer, and
+//! GND and VCC let software capture by switching between them (section
+//! 12.2.4.1). An edge at the same time as a count captures the count after
+//! it.
+//!
+//! # Interrupts
+//!
+//! TACCR0's CCIFG requests the timer's first interrupt, `ccr0`, with CCIE
+//! set, and is cleared as the core enters its handler (section 12.2.6.1).
+//! The other CCIFG and TAIFG request the second, `taiv`, with their enables
+//! set, and TAIV gives the one of them first in priority. An access to
+//! TAIV clears that flag (section 12.2.6.2).
+//!
+//! The registers are of a 16-bit peripheral module, which word instructions
+//! access. A byte read of an even address gives the lower byte, "and the
+//! high byte of the result is always 0", SLAU144K section 1.4.3, which
+//! leaves a byte write unsettled: it faults. They reset with a power-on
+//! reset only, table 12-3, and keep their values through a PUC.
+//!
+//! Not modelled, and a fault: the clocks TACLK and INCLK, an internal
+//! signal as a capture input, such as Timer0_A3's CCI0B, ACLK, a capture
+//! input whose pin its port does not give to the timer, captures that SCS
+//! synchronises to the clock, TACCR0 capturing while it sets the period, a
+//! timer that counts through a PUC, and counting a clock whose crystal is
+//! starting. The basic clock module faults when the clock that the timer
+//! counts changes.
+//!
+//! What SLAU144K leaves unsettled faults too: a change of TASSELx or IDx
+//! while the timer counts, which section 12.2.1 says to stop it for, a
+//! TACCR0 below TAR in up mode, where "one additional count may occur", and
+//! a change of TACCR0 while counting down in up/down mode, which takes effect
+//! later. So do up and up/down mode with TAR above TACCR0, where SLAU144K
+//! does not say whether the restart from 0 sets TAIFG, an output mode that
+//! both EQUx and EQU0 act on at the same count, and a switch between output
+//! modes that "can" glitch, with no OUTMODx bit set throughout (section
+//! 12.2.5.4).
+//!
+//! A read of TAR while the timer counts ACLK, which is not MCLK's clock, is
+//! a finding, as "the results may be unpredictable" (section 12.2.1), as is
+//! a read of CCI in capture mode while the input has no level the timer
+//! knows.
+
+// TODO: measure on an MSP430G2553 how many cycles of MCLK after the count
+// the flags are set and OUTx changes, what a capture with SCS set takes,
+// what CCI and SCCI read of a pin that its port has not given to the timer,
+// what OUTx is with CCRx equal to TACCR0 in modes 2, 3, 6 and 7, and what
+// TAR reads after a write of 0 to TACCR0 has stopped it.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use microsim_chipdesc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::bcs::{Line, Tick};
+use crate::sfr::Shared;
+
+/// TACTL's bits. SLAU144K section 12.3.1, table 12-4.
+pub mod ctl {
+    pub const TASSEL: u16 = 0x0300;
+    pub const TASSEL_ACLK: u16 = 0x0100;
+    pub const TASSEL_SMCLK: u16 = 0x0200;
+    pub const ID: u16 = 0x00C0;
+    pub const MC: u16 = 0x0030;
+    pub const MC_UP: u16 = 0x0010;
+    pub const MC_CONTINUOUS: u16 = 0x0020;
+    pub const MC_UP_DOWN: u16 = 0x0030;
+    pub const TACLR: u16 = 0x0004;
+    pub const TAIE: u16 = 0x0002;
+    pub const TAIFG: u16 = 0x0001;
+}
+
+/// TACCTLx's bits. SLAU144K section 12.3.3, table 12-6.
+pub mod cctl {
+    pub const CM: u16 = 0xC000;
+    pub const CM_RISING: u16 = 0x4000;
+    pub const CM_FALLING: u16 = 0x8000;
+    pub const CCIS: u16 = 0x3000;
+    pub const SCS: u16 = 0x0800;
+    pub const SCCI: u16 = 0x0400;
+    pub const CAP: u16 = 0x0100;
+    pub const OUTMOD: u16 = 0x00E0;
+    pub const CCIE: u16 = 0x0010;
+    pub const CCI: u16 = 0x0008;
+    pub const OUT: u16 = 0x0004;
+    pub const COV: u16 = 0x0002;
+    pub const CCIFG: u16 = 0x0001;
+    /// The bits that hold what is written.
+    pub const WRITTEN: u16 = CM | CCIS | SCS | CAP | OUTMOD | CCIE | OUT | COV | CCIFG;
+}
+
+/// What TAIV reads for TAIFG. SLAU144K table 12-9.
+const TAIV_TAIFG: u16 = 0x0A;
+
+/// What reads of the timer's inputs are reported as.
+const BY: &str = "a Timer_A capture input";
+
+/// A register of the timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Register {
+    Ctl,
+    R,
+    Cctl(usize),
+    Ccr(usize),
+    Iv,
+}
+
+impl Register {
+    /// The register that the description names `name`, of timer `timer`,
+    /// such as TA0CCR1 of TA0.
+    fn named(timer: &str, name: &str) -> Option<Register> {
+        let rest = name.strip_prefix(timer)?;
+        let index = |prefix: &str| rest.strip_prefix(prefix)?.parse().ok();
+        Some(match rest {
+            "CTL" => Register::Ctl,
+            "R" => Register::R,
+            "IV" => Register::Iv,
+            _ => match (index("CCTL"), index("CCR")) {
+                (Some(x), _) => Register::Cctl(x),
+                (_, Some(x)) => Register::Ccr(x),
+                _ => return None,
+            },
+        })
+    }
+}
+
+/// The mode that MCx selects. SLAU144K table 12-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Stop,
+    Up,
+    Continuous,
+    UpDown,
+}
+
+/// A capture/compare block.
+#[derive(Clone, Debug, Default)]
+struct Channel {
+    /// TACCTLx, without SCCI and CCI.
+    cctl: u16,
+    ccr: u16,
+    scci: bool,
+    /// The output unit's OUTx.
+    out: bool,
+    /// A capture that has not been read from TACCRx.
+    captured: bool,
+}
+
+impl Channel {
+    fn capture(&self) -> bool {
+        self.cctl & cctl::CAP != 0
+    }
+
+    /// Whether it captures edges of its input.
+    fn capturing(&self) -> bool {
+        self.capture() && self.cctl & cctl::CM != 0
+    }
+
+    fn outmod(&self) -> u16 {
+        (self.cctl & cctl::OUTMOD) >> 5
+    }
+
+    /// The input that CCISx selects: CCIxA, CCIxB, GND or VCC.
+    fn ccis(&self) -> u16 {
+        (self.cctl & cctl::CCIS) >> 12
+    }
+
+    /// Whether CMx captures at the edge to `level`.
+    fn captures(&self, level: bool) -> bool {
+        let wanted = if level { cctl::CM_RISING } else { cctl::CM_FALLING };
+        self.cctl & wanted != 0
+    }
+}
+
+/// A capture input that a pin may carry.
+#[derive(Clone, Debug)]
+struct Input {
+    /// Its name, like `TA0.CCI1A`.
+    name: String,
+    /// The net of the pin that carries it, if the package bonds one.
+    net: Option<NetId>,
+}
+
+/// The timer's registers.
+#[derive(Clone, Debug)]
+pub struct Regs {
+    /// The timer's name, like TA0, as it counts a clock.
+    name: String,
+    /// Each register's address.
+    registers: Vec<(u32, Register)>,
+    /// TACTL, without TACLR.
+    ctl: u16,
+    tar: u16,
+    /// The latched direction of up/down mode.
+    down: bool,
+    /// The clock's edges since the divider last let one through.
+    prescale: u64,
+    /// The time up to which the registers are worked out, from when the
+    /// chip runs.
+    at: Option<Time>,
+    /// The clock that TASSELx selects, unless it has no oscillator.
+    clock: Option<Tick>,
+    /// SCG1 is set: SMCLK is off.
+    smclk_off: bool,
+    /// A write of 0 to TACCR0 has stopped the timer in up or up/down mode,
+    /// and a write of another value starts it from 0.
+    stopped_by_ccr0: bool,
+    channels: Vec<Channel>,
+    /// CCIxA and CCIxB of each block.
+    inputs: Arc<Vec<[Input; 2]>>,
+    /// The vectors of the interrupts `ccr0` and `taiv`.
+    vectors: [u32; 2],
+    /// The timer counted as a PUC came.
+    through_puc: bool,
+}
+
+pub type Timer = Async<Regs>;
+
+/// The number of capture/compare blocks of the timer `description`: those
+/// of its TACCTLx.
+pub fn blocks(description: &Description) -> usize {
+    let name = &description.name;
+    let cctl = |r: &&RegisterDescription| {
+        matches!(Register::named(name, &r.name), Some(Register::Cctl(_)))
+    };
+    description.registers.iter().filter(cctl).count()
+}
+
+/// The timer `description` of `device`, which reads its capture inputs
+/// from the pins in `pins` and drives OUTx with `drivers`, one for each
+/// block.
+pub fn new(
+    device: &Chip,
+    description: &Description,
+    pins: &BTreeMap<String, NetId>,
+    drivers: Vec<DriverId>,
+) -> Result<Timer, String> {
+    let name = &description.name;
+    let mut registers = Vec::new();
+    for register in &description.registers {
+        let Some(which) = Register::named(name, &register.name) else {
+            return Err(format!("{name} has a register {} that Timer_A has not", register.name));
+        };
+        registers.push((register.address, which));
+    }
+    let blocks = blocks(description);
+    if drivers.len() != blocks {
+        return Err(format!("{name} has {blocks} blocks, but {} outputs", drivers.len()));
+    }
+    let vector = |which: &str| {
+        let interrupt = description.interrupts.iter().find(|i| i.name == which);
+        interrupt.map(|i| i.number).ok_or(format!("{name} has no interrupt {which}"))
+    };
+    let vectors = [vector("ccr0")?, vector("taiv")?];
+    let input = |signal: String| {
+        let carries = |pad: &&Pad| {
+            pad.functions.iter().any(|f| f.peripheral.as_ref() == Some(name) && f.signal == signal)
+        };
+        let net = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
+        Input { name: format!("{name}.{signal}"), net }
+    };
+    let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
+    let regs = Regs {
+        name: name.clone(),
+        registers,
+        ctl: 0,
+        tar: 0,
+        down: false,
+        prescale: 0,
+        at: None,
+        clock: None,
+        smclk_off: false,
+        stopped_by_ccr0: false,
+        channels: vec![Channel::default(); blocks],
+        inputs: Arc::new(inputs.collect()),
+        vectors,
+        through_puc: false,
+    };
+    Ok(Async::new(regs, move |cx| behaviour(cx, drivers.clone())))
+}
+
+/// Start once the chip runs, then keep the registers worked out and drive
+/// the outputs: again after a write, after the core sleeps or wakes, after
+/// MCLK changes, at the next count that does something, and at a change of
+/// a capture input.
+async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
+    cx.running().await;
+    cx.access(Regs::start);
+    let mut driven = vec![None; drivers.len()];
+    loop {
+        let (wake, outputs, inputs) = cx.access(|regs, bus| {
+            if let Err(fault) = regs.catch_up(bus) {
+                bus.fault(fault);
+            }
+            let wake = regs.next_count().map(|time| bus.clock.edge_at_or_after(time));
+            let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
+            (wake, outputs, regs.capture_nets())
+        });
+        for ((out, driven), &driver) in outputs.into_iter().zip(&mut driven).zip(&drivers) {
+            if *driven != Some(out) {
+                *driven = Some(out);
+                cx.drive(driver, if out { Drive::High } else { Drive::Low });
+            }
+        }
+        let waits = [cx.written(), cx.clock_changed()].into_iter();
+        let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
+    }
+}
+
+impl Regs {
+    fn mode(&self) -> Mode {
+        match self.ctl & ctl::MC {
+            0 => Mode::Stop,
+            ctl::MC_UP => Mode::Up,
+            ctl::MC_CONTINUOUS => Mode::Continuous,
+            _ => Mode::UpDown,
+        }
+    }
+
+    /// The line that TASSELx selects, if it is ACLK or SMCLK.
+    fn line(&self) -> Option<Line> {
+        match self.ctl & ctl::TASSEL {
+            ctl::TASSEL_ACLK => Some(Line::Aclk),
+            ctl::TASSEL_SMCLK => Some(Line::Smclk),
+            _ => None,
+        }
+    }
+
+    /// The divider that IDx selects.
+    fn divider(&self) -> u64 {
+        1 << ((self.ctl & ctl::ID) >> 6)
+    }
+
+    fn ccr0(&self) -> u16 {
+        self.channels[0].ccr
+    }
+
+    /// Whether TACCR0 sets the period.
+    fn periodic(&self) -> bool {
+        matches!(self.mode(), Mode::Up | Mode::UpDown)
+    }
+
+    /// Whether the timer counts: in a mode that counts, with a period, and
+    /// with its clock running.
+    fn counting(&self) -> bool {
+        let period = !self.periodic() || self.ccr0() != 0;
+        let off = self.smclk_off && self.line() == Some(Line::Smclk);
+        self.mode() != Mode::Stop && period && self.clock.is_some() && !off
+    }
+
+    /// Start working the registers out, as the chip starts to run.
+    fn start(&mut self, cx: &mut BusCx) {
+        self.at = Some(cx.time());
+        let result = match self.through_puc {
+            true => Err(PeripheralFault::Unmodelled {
+                what: "Timer_A counting through a PUC, which leaves its registers alone",
+            }),
+            false => self.follow(cx),
+        };
+        if let Err(fault) = result {
+            cx.fault(fault);
+        }
+    }
+
+    /// Take the clock that TASSELx selects, and have the basic clock module
+    /// keep it while the timer counts it.
+    fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let running = self.mode() != Mode::Stop;
+        let line = self.line();
+        if running && line.is_none() {
+            return Err(PeripheralFault::Unmodelled { what: "Timer_A counting TACLK or INCLK" });
+        }
+        let clocks = &cx.shared::<Shared>().clocks;
+        self.clock = line.and_then(|line| clocks.get(line));
+        if running && self.clock.is_some_and(|clock| clock.phase > cx.time()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer_A counting a clock whose crystal is starting",
+            });
+        }
+        let counted = line.filter(|_| running);
+        if clocks.counted_by(&self.name) != counted {
+            cx.shared_mut::<Shared>().clocks.count(&self.name, counted);
+        }
+        Ok(())
+    }
+
+    // ---- counting ----
+
+    /// Where the timer is in a period of up/down mode, counting from 0.
+    fn phase(&self) -> u64 {
+        let (tar, c) = (u64::from(self.tar), u64::from(self.ccr0()));
+        if self.down && tar != 0 { 2 * c - tar } else { tar }
+    }
+
+    /// Count `counts` times, past nothing that does anything.
+    fn step(&mut self, counts: u64) {
+        let tar = u64::from(self.tar);
+        match self.mode() {
+            Mode::Stop => {}
+            Mode::Up => self.tar = ((tar + counts) % (u64::from(self.ccr0()) + 1)) as u16,
+            Mode::Continuous => self.tar = ((tar + counts) % 0x1_0000) as u16,
+            Mode::UpDown => {
+                let c = u64::from(self.ccr0());
+                let phase = (self.phase() + counts) % (2 * c);
+                self.down = phase >= c;
+                self.tar = if self.down { 2 * c - phase } else { phase } as u16;
+            }
+        }
+    }
+
+    /// The counts from now to the next that does something: one to 0, or to
+    /// a block's TACCRx in compare mode.
+    fn counts_to_event(&self) -> u64 {
+        let compares = self.channels.iter().filter(|c| !c.capture()).map(|c| c.ccr);
+        let values = std::iter::once(0).chain(compares).map(u64::from);
+        let after = |from: u64, to: u64, period: u64| match (to + period - from) % period {
+            0 => period,
+            counts => counts,
+        };
+        let tar = u64::from(self.tar);
+        let c = u64::from(self.ccr0());
+        let counts = values.filter_map(|v| match self.mode() {
+            Mode::Stop => None,
+            Mode::Continuous => Some(after(tar, v, 0x1_0000)),
+            Mode::Up => (v <= c).then(|| after(tar, v, c + 1)),
+            Mode::UpDown => (v <= c).then(|| {
+                let phase = self.phase();
+                after(phase, v, 2 * c).min(after(phase, (2 * c - v) % (2 * c), 2 * c))
+            }),
+        });
+        counts.min().expect("0 is always among the values")
+    }
+
+    /// The time of the timer's `n`th count after `self.at`, counting from 1.
+    fn time_of_count(&self, clock: Tick, n: u64) -> Time {
+        let at = self.at.expect("the timer runs");
+        let divider = self.divider();
+        clock.nth_after(at, divider - self.prescale + (n - 1) * divider)
+    }
+
+    /// The time of the next count that does something, if the timer counts.
+    fn next_count(&self) -> Option<Time> {
+        let clock = self.clock.filter(|_| self.counting() && self.at.is_some())?;
+        Some(self.time_of_count(clock, self.counts_to_event()))
+    }
+
+    /// Count the clock's edges up to `time`, which pass nothing that does
+    /// anything but the last.
+    fn advance(&mut self, time: Time) {
+        let Some(at) = self.at else { return };
+        if let Some(clock) = self.clock.filter(|_| self.counting()) {
+            let edges = self.prescale + clock.edges_between(at, time);
+            self.prescale = edges % self.divider();
+            self.step(edges / self.divider());
+        }
+        self.at = Some(at.max(time));
+    }
+
+    /// Work the registers out up to `cx`'s time: each count that does
+    /// something, and each edge of a capture input, in turn.
+    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(mut at) = self.at else { return Ok(()) };
+        let to = cx.time();
+        loop {
+            let count = self.next_count().filter(|&time| time <= to);
+            let edges = self.next_edges(at, to, cx)?;
+            // A count and an edge at one time: the edge captures the count.
+            let (time, count, edges) = match (count, edges) {
+                (Some(count), Some((time, edges))) if time < count => (time, false, edges),
+                (Some(count), Some((time, edges))) if time == count => (time, true, edges),
+                (Some(count), _) => (count, true, Vec::new()),
+                (None, Some((time, edges))) => (time, false, edges),
+                (None, None) => break,
+            };
+            self.advance(time);
+            if count {
+                self.counted(cx)?;
+            }
+            for x in edges {
+                self.capture(x);
+            }
+            at = time;
+        }
+        self.advance(to);
+        Ok(())
+    }
+
+    /// See to a count that does something, which has just been counted.
+    /// Sections 12.2.3 to 12.2.5.
+    fn counted(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.tar == 0 {
+            self.ctl |= ctl::TAIFG;
+        }
+        let tar = self.tar;
+        let equ: Vec<bool> = self.channels.iter().map(|c| !c.capture() && c.ccr == tar).collect();
+        for x in 0..self.channels.len() {
+            if !equ[x] && !equ[0] {
+                continue;
+            }
+            if equ[x] {
+                let scci = self.cci(x, cx).unwrap_or(false);
+                let channel = &mut self.channels[x];
+                channel.cctl |= cctl::CCIFG;
+                channel.scci = scci;
+            }
+            let channel = &mut self.channels[x];
+            let (equx, equ0) = (equ[x], equ[0]);
+            let toggled = !channel.out;
+            channel.out = match channel.outmod() {
+                2 | 3 | 6 | 7 if equx && equ0 => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "an output mode that resets or sets OUTx at both TACCRx and \
+                               TACCR0, at a count that is both",
+                    });
+                }
+                1 | 3 if equx => true,
+                5 | 7 if equx => false,
+                2 | 4 | 6 if equx => toggled,
+                2 | 3 if equ0 => false,
+                6 | 7 if equ0 => true,
+                _ => channel.out,
+            };
+        }
+        Ok(())
+    }
+
+    // ---- capture ----
+
+    /// The level of block `x`'s input CCI, if the timer knows it.
+    fn cci(&self, x: usize, cx: &mut BusCx) -> Option<bool> {
+        let channel = &self.channels[x];
+        let input = match channel.ccis() {
+            0 => &self.inputs[x][0],
+            1 => &self.inputs[x][1],
+            ccis => return Some(ccis == 3),
+        };
+        let net = input.net.filter(|_| cx.shared::<Shared>().inputs.contains(&input.name))?;
+        let time = cx.time();
+        match cx.nets.level_at(net, time) {
+            Level::High => Some(true),
+            Level::Low => Some(false),
+            Level::Floating => {
+                cx.report(Finding::floating_input(net, time, BY));
+                None
+            }
+            _ => {
+                cx.report(Finding::unknown_input(net, time, BY));
+                None
+            }
+        }
+    }
+
+    /// The input that block `x` captures from, if it does from a pin.
+    fn capture_input(&self, x: usize) -> Option<&Input> {
+        let channel = &self.channels[x];
+        match channel.ccis() {
+            ccis @ (0 | 1) if channel.capturing() => Some(&self.inputs[x][usize::from(ccis)]),
+            _ => None,
+        }
+    }
+
+    /// The nets of the pins that the blocks capture from.
+    fn capture_nets(&self) -> Vec<NetId> {
+        (0..self.channels.len()).filter_map(|x| self.capture_input(x)?.net).collect()
+    }
+
+    /// The first time after `from`, up to `to`, at which a capture input has
+    /// an edge that its block captures, with the blocks that do.
+    fn next_edges(
+        &self,
+        from: Time,
+        to: Time,
+        cx: &mut BusCx,
+    ) -> Result<Option<(Time, Vec<usize>)>, PeripheralFault> {
+        let mut first: Option<(Time, Vec<usize>)> = None;
+        for x in 0..self.channels.len() {
+            let Some(input) = self.capture_input(x) else { continue };
+            let Some(net) = input.net else {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a Timer_A capture input that no pin of the package carries, or an \
+                           internal signal",
+                });
+            };
+            let history = cx.nets.history(net);
+            let start = history.partition_point(|&(time, _)| time <= from).max(1);
+            let changes = history[start..].iter().zip(&history[start - 1..]);
+            let changes = changes.take_while(|((time, _), _)| *time <= to);
+            for (&(time, level), &(_, before)) in changes {
+                let level = match level {
+                    Level::High => true,
+                    Level::Low => false,
+                    Level::Floating => {
+                        cx.report(Finding::floating_input(net, time, BY));
+                        continue;
+                    }
+                    _ => {
+                        cx.report(Finding::unknown_input(net, time, BY));
+                        continue;
+                    }
+                };
+                let edge = matches!((before, level), (Level::Low, true) | (Level::High, false));
+                if !edge || !self.channels[x].captures(level) {
+                    continue;
+                }
+                if !cx.shared::<Shared>().inputs.contains(&input.name) {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "an edge at a Timer_A capture input whose pin its port has not \
+                               given to the timer",
+                    });
+                }
+                match &mut first {
+                    Some((at, edges)) if *at == time => edges.push(x),
+                    Some((at, _)) if *at < time => {}
+                    _ => first = Some((time, vec![x])),
+                }
+                break;
+            }
+        }
+        Ok(first)
+    }
+
+    /// Capture TAR in block `x`'s TACCRx. Section 12.2.4.
+    fn capture(&mut self, x: usize) {
+        let tar = self.tar;
+        let channel = &mut self.channels[x];
+        if channel.captured {
+            channel.cctl |= cctl::COV;
+        }
+        channel.ccr = tar;
+        channel.captured = true;
+        channel.cctl |= cctl::CCIFG;
+    }
+
+    // ---- interrupts ----
+
+    /// What TAIV reads: the flag first in priority whose interrupt is
+    /// enabled. SLAU144K table 12-9.
+    fn taiv(&self) -> u16 {
+        let enabled = |c: &Channel| c.cctl & cctl::CCIE != 0 && c.cctl & cctl::CCIFG != 0;
+        let block = self.channels.iter().enumerate().skip(1).find(|(_, c)| enabled(c));
+        match block {
+            Some((x, _)) => 2 * x as u16,
+            None if self.ctl & ctl::TAIE != 0 && self.ctl & ctl::TAIFG != 0 => TAIV_TAIFG,
+            None => 0,
+        }
+    }
+
+    /// Clear the flag that TAIV reads, on an access to it.
+    fn clear_taiv(&mut self) -> u16 {
+        let taiv = self.taiv();
+        match taiv {
+            0 => {}
+            TAIV_TAIFG => self.ctl &= !ctl::TAIFG,
+            _ => self.channels[usize::from(taiv / 2)].cctl &= !cctl::CCIFG,
+        }
+        taiv
+    }
+
+    // ---- access ----
+
+    /// The register at `addr`, and whether the access is a byte's.
+    fn register(&self, addr: u32, size: Size) -> Result<(Register, bool), PeripheralFault> {
+        let byte = match size {
+            Size::Half => false,
+            Size::Byte if addr.is_multiple_of(2) => true,
+            _ => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a byte access to the odd address of a 16-bit peripheral's register",
+                });
+            }
+        };
+        let found = self.registers.iter().find(|&&(at, _)| at == addr);
+        found.map(|&(_, register)| (register, byte)).ok_or(PeripheralFault::BadDataAddress { addr })
+    }
+
+    /// Check what the registers set up, as a write leaves them.
+    fn check(&self) -> Result<(), PeripheralFault> {
+        if self.periodic() && self.channels[0].capture() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "TACCR0 capturing while it sets the period, in up or up/down mode",
+            });
+        }
+        if self.channels.iter().any(|c| c.capture() && c.cctl & cctl::SCS != 0) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a Timer_A capture that SCS synchronises to the timer's clock",
+            });
+        }
+        if self.periodic() && self.ccr0() != 0 && self.tar > self.ccr0() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer_A in up or up/down mode with TAR above TACCR0, which SLAU144K \
+                       section 12.2.3.1 restarts from 0 without saying whether that sets TAIFG",
+            });
+        }
+        Ok(())
+    }
+
+    /// Write TACTL.
+    fn write_ctl(&mut self, value: u16) -> Result<(), PeripheralFault> {
+        let changed = (value ^ self.ctl) & (ctl::TASSEL | ctl::ID);
+        if self.mode() != Mode::Stop && value & ctl::MC != 0 && changed != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of Timer_A's clock or divider while it counts, which SLAU144K \
+                       section 12.2.1 says to stop the timer for",
+            });
+        }
+        self.ctl = value & !ctl::TACLR;
+        if value & ctl::TACLR != 0 {
+            (self.tar, self.prescale, self.down) = (0, 0, false);
+        }
+        Ok(())
+    }
+
+    /// Write TACCRx of block `x`. Sections 12.2.2, 12.2.3.2 and 12.2.3.6.
+    fn write_ccr(&mut self, x: usize, value: u16) -> Result<(), PeripheralFault> {
+        if x != 0 || !self.periodic() || self.mode() == Mode::Stop {
+            self.channels[x].ccr = value;
+            return Ok(());
+        }
+        let (old, tar) = (self.ccr0(), self.tar);
+        if value == old {
+            return Ok(());
+        }
+        if value == 0 {
+            self.stopped_by_ccr0 |= old != 0;
+        } else if self.stopped_by_ccr0 || old == 0 {
+            (self.tar, self.down, self.stopped_by_ccr0) = (0, false, false);
+        } else if self.mode() == Mode::UpDown && self.down {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of TACCR0 while Timer_A counts down in up/down mode, which \
+                       takes effect at 0",
+            });
+        } else if value <= tar && value < old {
+            return Err(PeripheralFault::Undefined {
+                what: "a TACCR0 at or below TAR while Timer_A counts up to it, where SLAU144K \
+                       section 12.2.3.2 says one additional count may occur",
+            });
+        }
+        self.channels[x].ccr = value;
+        Ok(())
+    }
+
+    /// Write TACCTLx of block `x`: a capture if the input switches to a
+    /// level that CMx captures at. Sections 12.2.4.1 and 12.2.5.4.
+    fn write_cctl(&mut self, x: usize, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let (old, new) = (self.channels[x].outmod(), (value & cctl::OUTMOD) >> 5);
+        if old != 0 && new != 0 && old & new == 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a switch between output modes with no OUTMODx bit set throughout, which \
+                       SLAU144K section 12.2.5.4 says can glitch",
+            });
+        }
+        let before = self.channels[x].capturing().then(|| self.cci(x, cx)).flatten();
+        let channel = &mut self.channels[x];
+        channel.cctl = value & cctl::WRITTEN;
+        if new == 0 {
+            channel.out = value & cctl::OUT != 0;
+        }
+        if !self.channels[x].capturing() {
+            return Ok(());
+        }
+        let after = self.cci(x, cx);
+        if let (Some(before), Some(after)) = (before, after)
+            && before != after
+            && self.channels[x].captures(after)
+        {
+            self.capture(x);
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let (register, byte) = self.register(addr, size)?;
+        self.catch_up(cx)?;
+        let value = match register {
+            Register::Ctl => self.ctl,
+            Register::R => {
+                if self.counting() && self.line() == Some(Line::Aclk) {
+                    let by = "Timer_A's TAR, while it counts ACLK";
+                    cx.report(Finding::undefined_register(cx.time(), by));
+                }
+                if self.stopped_by_ccr0 && self.tar != 0 {
+                    let by = "Timer_A's TAR, after a write of 0 to TACCR0 stopped it";
+                    cx.report(Finding::undefined_register(cx.time(), by));
+                }
+                self.tar
+            }
+            Register::Cctl(x) => {
+                let cci = self.cci(x, cx);
+                let channel = &self.channels[x];
+                if cci.is_none() && channel.capture() {
+                    cx.report(Finding::undefined_register(cx.time(), "Timer_A's CCI"));
+                }
+                let cci = if cci == Some(true) { cctl::CCI } else { 0 };
+                let scci = if channel.scci { cctl::SCCI } else { 0 };
+                channel.cctl | cci | scci
+            }
+            Register::Ccr(x) => {
+                self.channels[x].captured = false;
+                self.channels[x].ccr
+            }
+            Register::Iv => self.clear_taiv(),
+        };
+        Ok(u32::from(if byte { value & 0xFF } else { value }))
+    }
+
+    /// A write that sets up what is not modelled faults, and changes
+    /// nothing.
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let (register, byte) = self.register(addr, size)?;
+        if byte {
+            return Err(PeripheralFault::Undefined {
+                what: "a byte write to a 16-bit peripheral's register, which SLAU144K section \
+                       1.4.3 does not settle",
+            });
+        }
+        self.catch_up(cx)?;
+        let value = value as u16;
+        let mut new = self.clone();
+        match register {
+            Register::Ctl => new.write_ctl(value)?,
+            Register::R => new.tar = value,
+            Register::Cctl(x) => new.write_cctl(x, value, cx)?,
+            Register::Ccr(x) => new.write_ccr(x, value)?,
+            Register::Iv => {
+                new.clear_taiv();
+            }
+        }
+        new.check()?;
+        if register == Register::Ctl {
+            new.follow(cx)?;
+        }
+        *self = new;
+        Ok(())
+    }
+}
+
+impl Registers for Regs {
+    /// TACCR0's CCIFG requests `ccr0`, and TAIV's flag `taiv`.
+    fn interrupts(&self, _: u64) -> u64 {
+        let ccr0 = self.channels[0].cctl;
+        let ccr0 = ccr0 & cctl::CCIE != 0 && ccr0 & cctl::CCIFG != 0;
+        let [first, second] = self.vectors;
+        u64::from(ccr0) << first | u64::from(self.taiv() != 0) << second
+    }
+
+    /// Entering `ccr0`'s handler clears TACCR0's CCIFG. Section 12.2.6.1.
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+        let ccr0 = &mut self.channels[0].cctl;
+        if vector != self.vectors[0] || *ccr0 & cctl::CCIFG == 0 {
+            return false;
+        }
+        *ccr0 &= !cctl::CCIFG;
+        true
+    }
+
+    /// SCG1 is bit 3 of the mode, see [`crate::chip`].
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let smclk_off = mode.is_some_and(|mode| mode & 0b1000 != 0);
+        if smclk_off == self.smclk_off {
+            return Ok(false);
+        }
+        self.catch_up(cx)?;
+        self.smclk_off = smclk_off;
+        Ok(true)
+    }
+
+    /// The registers are "00h with POR", SLAU144K table 12-3: a PUC leaves
+    /// them alone.
+    fn reset(&mut self, initial: &Self, cause: Reset) {
+        if cause == Reset::PowerOn {
+            self.clone_from(initial);
+            return;
+        }
+        self.through_puc = self.mode() != Mode::Stop;
+        (self.at, self.smclk_off) = (None, false);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -34,6 +34,8 @@
 // present in the device" read as. The model reads them as 0, and ignores
 // writes to them.
 
+use std::collections::BTreeSet;
+
 use microsim_chipdesc::{Chip, Peripheral as Description};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -87,6 +89,9 @@ pub struct Shared {
     /// P2SEL and P2SEL2 give P2.6 and P2.7 to XIN and XOUT, as after a PUC:
     /// see [`crate::port`].
     pub xin: bool,
+    /// The inputs of peripherals that the ports give pins to, named like
+    /// `TA0.CCI1A`: see [`crate::port`].
+    pub inputs: BTreeSet<String>,
 }
 
 impl Shared {
@@ -104,7 +109,7 @@ impl Shared {
             }
             *value = register.reset.value as u8;
         }
-        Ok(Shared { sfr, wdt_interval: false, clocks, xin: true })
+        Ok(Shared { sfr, wdt_interval: false, clocks, xin: true, inputs: BTreeSet::new() })
     }
 }
 
