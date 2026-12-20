@@ -67,8 +67,9 @@ impl Memory {
 }
 
 impl Bus for Memory {
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
-        self.peek_word(addr).ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
+    /// Flash and RAM fill the address space above the peripherals.
+    fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
+        Ok(self.peek_word(addr))
     }
 
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {

@@ -19,9 +19,9 @@ struct Waits {
 }
 
 impl Bus for Waits {
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
         let at = addr as usize;
-        Ok(u16::from_le_bytes([self.mem[at], self.mem[at + 1]]))
+        Ok(Some(u16::from_le_bytes([self.mem[at], self.mem[at + 1]])))
     }
 
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {

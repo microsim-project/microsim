@@ -1,15 +1,20 @@
 //! MSP430 support for Microsim: the MSP430 CPU core, a bare machine with only
-//! flash and RAM for running programs without a chip around it, and the
-//! descriptions of the chips, in [`x2xx`].
+//! flash and RAM for running programs without a chip around it, and the chips
+//! built from their descriptions, such as the [`msp430g2553`].
 //!
 //! The core follows the MSP430F2xx, MSP430G2xx family user's guide,
 //! SLAU144K. See [`cpu`] for what it does and what it leaves to the chip.
 
 mod alu;
 pub mod bare;
+pub mod chip;
 pub mod cpu;
 mod decode;
 mod execute;
+pub mod msp430g2553;
+pub mod reset;
+pub mod sfr;
+mod unmodelled;
 pub mod x2xx;
 
 #[cfg(test)]
@@ -34,8 +39,9 @@ use microsim_core::ComponentFault;
 /// and whoever runs the core performs the access and hands it the result
 /// with [`Cpu::resume`]. Fetches never wait.
 pub trait Bus {
-    /// Read the word of an instruction at `addr`.
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault>;
+    /// Read the word of an instruction at `addr`, or `None` where the chip
+    /// has nothing to fetch from, which causes a PUC.
+    fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault>;
 
     /// Read a byte or a word of data at `addr`.
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault>;

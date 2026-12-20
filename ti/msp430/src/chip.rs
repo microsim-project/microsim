@@ -1,0 +1,566 @@
+//! An MSP430G2xx chip: the core, its memories and its peripherals, built
+//! from its description.
+//!
+//! # Memories
+//!
+//! RAM, flash and the information memory are where the description puts
+//! them, and the core reaches them at once. SRAM holds no known value at
+//! power-on, so a read of RAM that nothing has written is a finding, and so
+//! is a fetch from it a fault. Main flash is erased, and erased flash reads
+//! as 0FFh, SLAU144K section 7.3.2. The information memory holds what each
+//! chip was shipped with: segment A its own calibration data, SLAS735J
+//! "Flash Memory", and segments B to D what SLAS735J does not say. So a
+//! read of it faults until firmware is loaded there. A firmware image goes
+//! into flash and the information memory, as a programmer puts it. A write
+//! by the core to either faults, as it takes the flash controller.
+//!
+//! An instruction fetch from an address with nothing there causes a PUC, as
+//! one from the peripherals' addresses does, SLAS735J table 5, note 1.
+//!
+//! # Peripherals
+//!
+//! Each register of the description is on the bus at its address. Those of
+//! a peripheral with a model work, and touching any other faults, naming
+//! the register. Touching an address of the peripherals with no register
+//! faults with the address. The SFRs are what the peripherals share, see
+//! [`crate::sfr`].
+//!
+//! The peripherals request vector n on line n, and hear when the core
+//! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
+//! are maskable, SLAU144K section 2.2 and table 2-1.
+//!
+//! # Low-power modes
+//!
+//! The peripherals hear of each change of SR's CPUOFF, OSCOFF, SCG0 and
+//! SCG1 as a sleep mode, those four bits shifted down to bits 3:0: with
+//! [`Request::Sleep`]`(None)` when all are clear. Which clocks the bits
+//! stop is the basic clock module's. A reset vector of 0FFFFh puts the CPU
+//! into LPM4, which has all four set, SLAS735J "Interrupt Vector
+//! Addresses".
+//!
+//! # Clock and reset
+//!
+//! MCLK starts from the DCO at fDCO(7,3), which SLAS735J gives only as 0.80
+//! to 1.50 MHz, with no typical value: a chip is built with its DCO's
+//! frequency, see [`Config::dco`]. The chip stays in reset for td(BOR)
+//! after power-on, see [`crate::reset`].
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::{Range, RangeInclusive};
+
+use microsim_chipdesc::Chip as Description;
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
+    StartUp, Step as CoreStep, Wiring,
+};
+use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::sim::Builder;
+use microsim_core::{ComponentFault, FindingKind};
+use microsim_loader::{LoadError, Segment};
+
+use crate::sfr::{Owner, Sfr, Shared};
+use crate::unmodelled::Unmodelled;
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, reset};
+
+/// An MSP430G2xx chip in a simulation.
+pub type Mcu = Machine<Processor>;
+
+/// An MSP430G2xx chip in a simulation of its own.
+pub type Standalone = microsim_core::chip::Standalone<Processor>;
+
+/// What findings of the core name as having noticed them.
+const BY: &str = "the MSP430 core";
+
+/// fDCO(7,3), the DCO's frequency after a PUC, in Hz: BCSCTL1 resets to
+/// 87h and DCOCTL to 60h, SLAU144K table 5-1, which are RSELx = 7, DCOx =
+/// 3 and MODx = 0. SLAS735J "DCO Frequency".
+pub const DCO_RESET: RangeInclusive<u64> = 800_000..=1_500_000;
+
+/// The vector of the NMI, the oscillator fault and the flash access
+/// violation, which GIE does not mask. SLAU144K table 2-1.
+const NMI: u32 = 30;
+
+/// The bits of SR that select a low-power mode. SLAU144K section 2.3.
+const LOW_POWER: u16 = flag::CPUOFF | flag::OSCOFF | flag::SCG0 | flag::SCG1;
+
+/// What the core asks for when a fetch causes a PUC.
+const PUC: &str = "a PUC by an instruction fetch from the peripherals' addresses or from an \
+                   address with nothing there";
+
+/// What a read of the information memory faults with before firmware is
+/// loaded there.
+const UNKNOWN_INFO: ComponentFault = ComponentFault::Undefined {
+    what: "a read of information memory that nothing has written, which holds what the chip \
+           was shipped with",
+};
+
+/// What a fetch from RAM that nothing has written faults with.
+const UNWRITTEN_FETCH: ComponentFault =
+    ComponentFault::Undefined { what: "an instruction fetched from RAM that nothing has written" };
+
+/// What a read of RAM that nothing has written faults with, where it is
+/// not the core's.
+const UNWRITTEN_READ: ComponentFault =
+    ComponentFault::Undefined { what: "a read of RAM that nothing has written" };
+
+/// What an MSP430G2xx chip is built from: the chip, as its description gives
+/// it, how long it stays in reset after power-on, and its DCO's frequency
+/// after reset.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Description,
+    start_up: StartUp,
+    dco: Option<u64>,
+}
+
+impl Config {
+    /// The chip `device`, staying in reset for the typical td(BOR) after
+    /// power-on. Building it fails until it is given its DCO's frequency.
+    pub fn new(device: &'static Description) -> Config {
+        Config { device, start_up: StartUp::Typical, dco: None }
+    }
+
+    /// The DCO's frequency after reset, in Hz, which is fDCO(7,3). Building
+    /// the chip fails if it is outside [`DCO_RESET`].
+    pub fn dco(mut self, hz: u64) -> Config {
+        self.dco = Some(hz);
+        self
+    }
+
+    /// How long the chip stays in reset after power-on. See
+    /// [`crate::reset`].
+    pub fn start_up(mut self, start_up: StartUp) -> Config {
+        self.start_up = start_up;
+        self
+    }
+}
+
+impl From<&'static Description> for Config {
+    fn from(device: &'static Description) -> Config {
+        Config::new(device)
+    }
+}
+
+/// The MSP430 core as the core of a [`Machine`].
+#[derive(Clone, Debug)]
+pub struct Processor {
+    pub cpu: Cpu,
+    /// What the step in progress waits for the chip to do.
+    waiting: Option<Waiting>,
+    /// What the peripherals are still to hear of after the step, in order.
+    tell: VecDeque<Request>,
+    /// What the step comes to once they have.
+    then: CoreStep,
+    /// SR's low-power bits as the peripherals last heard of them.
+    low_power: u16,
+}
+
+/// What a step of the core waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    /// The core does, with the answer.
+    Cpu,
+    /// The finding of a read of RAM at the address that nothing has
+    /// written: the core carries on with what the RAM holds.
+    Unwritten(u32, Width),
+    /// The peripherals hearing of what the step did.
+    Told,
+}
+
+impl Processor {
+    fn new() -> Processor {
+        Processor {
+            cpu: Cpu::new(),
+            waiting: None,
+            tell: VecDeque::new(),
+            then: CoreStep::Running,
+            low_power: 0,
+        }
+    }
+
+    /// What a step of the core comes to for the chip. `before` is the
+    /// registers before a step that did not wait: one that changed none of
+    /// them jumped to itself and touched only memory, so its repetitions
+    /// can be skipped, in whole repetitions, until an interrupt. A step
+    /// that waited touched a peripheral or reported, so it never is.
+    fn stepped(
+        &mut self,
+        step: Step,
+        before: Option<Registers>,
+        mem: &Memory,
+    ) -> Result<CoreStep, ComponentFault> {
+        let now = self.cpu.now();
+        let then = match step {
+            Step::Waiting { cycle, access } => return Ok(self.wait(cycle, access, mem)),
+            Step::Illegal { pc, opcode } => {
+                return Err(ComponentFault::InvalidOpcode {
+                    pc: u32::from(pc),
+                    opcode: u32::from(opcode),
+                });
+            }
+            Step::FetchReset { .. } => return Ok(CoreStep::Waiting(now, Request::Reset(PUC))),
+            Step::Disabled | Step::Asleep => CoreStep::Idle(1),
+            Step::Ran(cycles) if before == Some(self.cpu.registers()) => {
+                CoreStep::Idle(u64::from(cycles))
+            }
+            Step::Started(_) | Step::Ran(_) | Step::Entered { .. } => CoreStep::Running,
+        };
+        let low_power = match step {
+            Step::Disabled => LOW_POWER,
+            _ => self.cpu.registers().sr() & LOW_POWER,
+        };
+        if low_power != self.low_power {
+            self.low_power = low_power;
+            let mode = u32::from(low_power >> 4);
+            self.tell.push_back(Request::Sleep((mode != 0).then_some(mode)));
+        }
+        if let Step::Entered { vector, .. } = step {
+            self.tell.push_back(Request::Acknowledge(vector));
+        }
+        self.then = then;
+        Ok(self.next())
+    }
+
+    /// What the step waits for: the access, or the finding of a read of
+    /// RAM that nothing has written.
+    fn wait(&mut self, cycle: u64, access: Access, mem: &Memory) -> CoreStep {
+        let size = |width| match width {
+            Width::Byte => Size::Byte,
+            Width::Word => Size::Half,
+        };
+        let access = match access {
+            Access::Read(addr, width) if mem.is_ram(addr) => {
+                self.waiting = Some(Waiting::Unwritten(addr, width));
+                return CoreStep::Waiting(cycle, Request::Report(FindingKind::UnwrittenMemory, BY));
+            }
+            Access::Read(addr, width) => IoAccess::Read(addr, size(width)),
+            Access::Write(addr, width, value) => IoAccess::Write(addr, size(width), value.into()),
+        };
+        self.waiting = Some(Waiting::Cpu);
+        CoreStep::Waiting(cycle, Request::Access(access))
+    }
+
+    /// The next thing the peripherals are to hear of, or what the step
+    /// comes to once they have.
+    fn next(&mut self) -> CoreStep {
+        match self.tell.pop_front() {
+            Some(request) => {
+                self.waiting = Some(Waiting::Told);
+                CoreStep::Waiting(self.cpu.now(), request)
+            }
+            None => self.then,
+        }
+    }
+}
+
+/// The interrupt requests of the chip's lines, one bit a vector.
+fn requests(lines: u64) -> Requests {
+    let lines = u32::try_from(lines).expect("the MSP430 has no vector past 31");
+    Requests { maskable: lines & !(1 << NMI), nonmaskable: lines & 1 << NMI }
+}
+
+/// What a memory is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Ram,
+    Info,
+    Flash,
+}
+
+/// A memory the core reaches at once.
+#[derive(Clone, Debug)]
+struct Region {
+    kind: Kind,
+    start: u32,
+    bytes: Vec<u8>,
+    /// Which bytes hold a known value: in RAM, those written since
+    /// power-on, and in the information memory, those loaded.
+    known: Vec<bool>,
+}
+
+/// The memories of a chip.
+#[derive(Clone, Debug)]
+pub struct Memory {
+    regions: Vec<Region>,
+}
+
+impl Memory {
+    /// The memories of `device`: RAM that nothing has written, flash
+    /// erased, and the information memory as shipped.
+    fn new(device: &Description) -> Result<Memory, String> {
+        let mut regions = Vec::new();
+        for memory in &device.memories {
+            let kind = match &memory.name[..] {
+                "ram" => Kind::Ram,
+                "info" => Kind::Info,
+                "flash" => Kind::Flash,
+                name => return Err(format!("its memory {name} has no model")),
+            };
+            let Some(size) = memory.size else {
+                return Err(format!("its memory {} has no size", memory.name));
+            };
+            let size = size as usize;
+            let erased = if kind == Kind::Ram { 0x00 } else { 0xFF };
+            let known = vec![kind == Kind::Flash; size];
+            regions.push(Region { kind, start: memory.start, bytes: vec![erased; size], known });
+        }
+        Ok(Memory { regions })
+    }
+
+    /// The memory that has `addr`, and the offset in it.
+    fn find(&self, addr: u32) -> Option<(&Region, usize)> {
+        self.regions.iter().find_map(|region| {
+            let offset = addr.checked_sub(region.start)? as usize;
+            (offset < region.bytes.len()).then_some((region, offset))
+        })
+    }
+
+    /// Like [`Memory::find`], to change it.
+    fn find_mut(&mut self, addr: u32) -> Option<(&mut Region, usize)> {
+        self.regions.iter_mut().find_map(|region| {
+            let offset = addr.checked_sub(region.start)? as usize;
+            (offset < region.bytes.len()).then_some((region, offset))
+        })
+    }
+
+    /// A byte of RAM, flash or the information memory without side
+    /// effects, for tests and debuggers. `None` where there is none, or
+    /// where it holds no known value.
+    pub fn peek(&self, addr: u32) -> Option<u8> {
+        let (region, offset) = self.find(addr)?;
+        region.known[offset].then(|| region.bytes[offset])
+    }
+
+    /// Whether `addr` is in RAM.
+    fn is_ram(&self, addr: u32) -> bool {
+        self.find(addr).is_some_and(|(region, _)| region.kind == Kind::Ram)
+    }
+
+    /// The addresses of `size` from `addr`, if all of them are memory.
+    fn span(&self, addr: u32, size: Size) -> Option<Range<u32>> {
+        let span = addr..addr.checked_add(size.bytes())?;
+        span.clone().all(|addr| self.find(addr).is_some()).then_some(span)
+    }
+
+    /// The little-endian value of the known bytes `span`, if all are
+    /// known.
+    fn value(&self, span: Range<u32>) -> Option<u32> {
+        let mut value = 0;
+        for (n, addr) in span.enumerate() {
+            value |= u32::from(self.peek(addr)?) << (8 * n);
+        }
+        Some(value)
+    }
+}
+
+impl CoreMemory for Memory {
+    /// Put the segments into flash or the information memory. A segment
+    /// that falls on anything else, or on more than one memory, does not
+    /// fit.
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+        for segment in segments {
+            let out = LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
+            let Some((region, offset)) = self.find_mut(segment.addr) else { return Err(out) };
+            let span = offset..offset + segment.data.len();
+            if region.kind == Kind::Ram || span.end > region.bytes.len() {
+                return Err(out);
+            }
+            region.bytes[span.clone()].copy_from_slice(&segment.data);
+            region.known[span].fill(true);
+        }
+        Ok(())
+    }
+
+    /// The MSP430 is little-endian: the byte at `addr` is the least
+    /// significant. SLAU144K section 1.4.5. Memory that holds no known
+    /// value is left to [`CoreMemory::unclaimed`].
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        self.value(self.span(addr, size)?)
+    }
+
+    /// A debugger writes flash and the information memory too, as a
+    /// programmer does.
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        for (n, addr) in self.span(addr, size)?.enumerate() {
+            let (region, offset) = self.find_mut(addr).unwrap();
+            region.bytes[offset] = (value >> (8 * n)) as u8;
+            region.known[offset] = true;
+        }
+        Some(Ok(()))
+    }
+
+    /// An access to memory reaches here only where it holds no known
+    /// value.
+    fn unclaimed(&mut self, access: IoAccess) -> Result<u32, ComponentFault> {
+        match self.find(access.addr()) {
+            Some((Region { kind: Kind::Ram, .. }, _)) => Err(UNWRITTEN_READ),
+            Some(_) => Err(UNKNOWN_INFO),
+            None => Err(ComponentFault::BadDataAddress { addr: access.addr() }),
+        }
+    }
+}
+
+/// The core's bus on the chip: memory answers at once, and the rest is
+/// left to the chip.
+struct ChipBus<'a> {
+    mem: &'a mut Memory,
+}
+
+impl Bus for ChipBus<'_> {
+    fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
+        let Some((region, _)) = self.mem.find(addr) else { return Ok(None) };
+        match self.mem.value(addr..addr + 2) {
+            Some(word) => Ok(Some(word as u16)),
+            None if region.kind == Kind::Ram => Err(UNWRITTEN_FETCH),
+            None => Err(UNKNOWN_INFO),
+        }
+    }
+
+    /// A read of RAM that nothing has written is left to the chip too, as
+    /// [`Processor::wait`] reports it.
+    fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {
+        let Some((region, _)) = self.mem.find(addr) else { return Ok(Answer::Io) };
+        let bytes = match width {
+            Width::Byte => 1,
+            Width::Word => 2,
+        };
+        match self.mem.value(addr..addr + bytes) {
+            Some(value) => Ok(Answer::Now(value as u16)),
+            None if region.kind == Kind::Ram => Ok(Answer::Io),
+            None => Err(UNKNOWN_INFO),
+        }
+    }
+
+    fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault> {
+        let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
+        if region.kind != Kind::Ram {
+            return Err(ComponentFault::Unmodelled {
+                what: "a write to flash or information memory, which the flash controller \
+                       programs",
+            });
+        }
+        let bytes = match width {
+            Width::Byte => 1,
+            Width::Word => 2,
+        };
+        for (n, byte) in value.to_le_bytes().into_iter().take(bytes).enumerate() {
+            region.bytes[offset + n] = byte;
+            region.known[offset + n] = true;
+        }
+        Ok(Answer::Now(()))
+    }
+}
+
+impl Core for Processor {
+    type Memory = Memory;
+    type Config = Config;
+
+    /// The chip has no pins yet: its ports have no model.
+    fn build(_: &mut Builder, config: Config, _: Wiring) -> Result<Mcu, BuildError> {
+        let Config { device, start_up, dco } = config;
+        let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let delay = reset::delay(start_up).map_err(refuse)?;
+        let Some(hz) = dco else {
+            return Err(refuse(
+                "the datasheet gives fDCO(7,3), the DCO's frequency after reset, no typical \
+                 value, only 0.80 to 1.50 MHz: give it with Config::dco"
+                    .to_owned(),
+            ));
+        };
+        if !DCO_RESET.contains(&hz) {
+            return Err(refuse(format!(
+                "its DCO runs at {hz} Hz after reset, outside fDCO(7,3), 0.80 to 1.50 MHz"
+            )));
+        }
+
+        let present: Vec<Owner> = device.peripherals.iter().filter_map(Owner::of).collect();
+        let mut peripherals = Peripherals::new();
+        let mut map = AddressMap::new();
+        let mut shared = None;
+        for peripheral in &device.peripherals {
+            let name = &peripheral.name;
+            let id = match &peripheral.kind[..] {
+                "sfr" => {
+                    shared = Some(Shared::new(peripheral).map_err(refuse)?);
+                    peripherals.push(name, Sfr::new(&present, &[]))
+                }
+                _ => peripherals.push(name, Unmodelled::new(peripheral)),
+            };
+            for register in &peripheral.registers {
+                map.claim(register.address, register.address + register.size / 8 - 1, id);
+            }
+        }
+        peripherals.push("RESET", reset::new(delay));
+        let Some(shared) = shared else {
+            return Err(refuse("it has no SFRs".to_owned()));
+        };
+
+        let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
+        let memory = Memory::new(device).map_err(refuse)?;
+        Ok(Machine::new(device.name.clone(), Processor::new(), memory, chip, BTreeMap::new()))
+    }
+
+    fn now(&self) -> u64 {
+        self.cpu.now()
+    }
+
+    /// The peripherals reset with the core, so they hear of no low-power
+    /// mode.
+    fn reset(&mut self, _: &mut Memory) {
+        self.waiting = None;
+        self.tell.clear();
+        self.low_power = 0;
+        self.cpu.reset();
+    }
+
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        _: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
+        self.cpu.set_requests(requests(lines));
+        let before = self.cpu.registers();
+        let step = self.cpu.step(&mut ChipBus { mem })?;
+        self.stepped(step, Some(before), mem)
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        mem: &mut Memory,
+        _: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
+        let answer = match self.waiting.take().expect("the core waits for the chip") {
+            Waiting::Told => return answer.map(|_| self.next()),
+            Waiting::Cpu => answer.map(|value| value as u16),
+            Waiting::Unwritten(addr, width) => answer.map(|_| {
+                let bytes = match width {
+                    Width::Byte => 1,
+                    Width::Word => 2,
+                };
+                let at = |addr| mem.find(addr).map_or(0, |(region, offset)| region.bytes[offset]);
+                (0..bytes).fold(0, |value, n| value | u16::from(at(addr + n)) << (8 * n))
+            }),
+        };
+        let step = self.cpu.resume(&mut ChipBus { mem }, answer)?;
+        self.stepped(step, None, mem)
+    }
+
+    fn has_work(&mut self, lines: u64) -> bool {
+        self.cpu.set_requests(requests(lines));
+        self.cpu.next_interrupt().is_some()
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.cpu.skip_until(cycle);
+    }
+}
+
+#[cfg(test)]
+mod tests;

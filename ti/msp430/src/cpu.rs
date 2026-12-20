@@ -37,7 +37,8 @@
 //! section 2.1.2 and table 3-14.
 //!
 //! An instruction fetch from 0h to 01FFh, the peripherals' addresses,
-//! causes a PUC, SLAU144K section 2.1. The core reports it with
+//! causes a PUC, SLAU144K section 2.1, and so does one from an address
+//! where the [`Bus`] has nothing to fetch. The core reports it with
 //! [`Step::FetchReset`] and does nothing more: the chip resets.
 //!
 //! # Interrupts
@@ -149,6 +150,9 @@ pub const RESET_VECTOR: u32 = 0xFFFE;
 /// The address of the lowest vector, vector 0. SLAU144K table 2-1.
 pub const VECTORS: u32 = 0xFFC0;
 
+/// What the core faults with if the bus has no vectors.
+const NO_VECTORS: ComponentFault = ComponentFault::BadProgramAddress { word_addr: VECTORS };
+
 /// The interrupt requests, as the chip gives them to the core: bit n of a
 /// mask asks for vector n.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,9 +202,10 @@ pub enum Step {
     /// The word at `pc` is not an instruction of the CPU. The core is as
     /// it was before it.
     Illegal { pc: u16, opcode: u16 },
-    /// The instruction at the PC would be fetched from the peripherals'
-    /// addresses, 0h to 01FFh, which causes a PUC. The core is as it was
-    /// before it.
+    /// A word of the instruction at the PC would be fetched from the
+    /// peripherals' addresses, 0h to 01FFh, or from where the bus has
+    /// nothing, which causes a PUC. The core is as it was before it, and
+    /// `pc` is the address of the word.
     FetchReset { pc: u16 },
     /// The step waits for `access`, at `cycle`. [`Cpu::resume`] carries on
     /// with its result.
@@ -235,7 +240,8 @@ pub(crate) enum Stop {
     Fault(ComponentFault),
     /// The word is not an instruction.
     Illegal(u16),
-    /// An instruction fetch from 0h to 01FFh.
+    /// An instruction fetch from 0h to 01FFh, or from where the bus has
+    /// nothing.
     FetchReset,
 }
 
@@ -381,7 +387,7 @@ impl Cpu {
     /// Load the PC from the reset vector. SLAU144K section 2.1.2 and table
     /// 3-14.
     fn start<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
-        let vector = bus.fetch(RESET_VECTOR)?;
+        let vector = bus.fetch(RESET_VECTOR)?.ok_or(NO_VECTORS)?;
         if vector == 0xFFFF {
             self.st.disabled = true;
             return Ok(Step::Disabled);
@@ -466,7 +472,7 @@ impl Cpu {
         self.push(bus, sr)?;
         self.st.r[usize::from(SR)] = sr & flag::SCG0;
         self.st.v_known = true;
-        let target = bus.fetch(VECTORS + 2 * vector)?;
+        let target = bus.fetch(VECTORS + 2 * vector)?.ok_or(NO_VECTORS)?;
         self.st.r[usize::from(PC)] = target & !1;
         Ok(())
     }
@@ -557,13 +563,14 @@ impl Cpu {
     // ---- bus accesses ----
 
     /// Fetch the word at the PC, and move the PC past it. A fetch from 0h
-    /// to 01FFh causes a PUC. SLAU144K section 2.1.
+    /// to 01FFh causes a PUC, SLAU144K section 2.1, and so does one where
+    /// the bus has nothing.
     pub(crate) fn fetch<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
         let pc = self.pc();
         if pc < 0x0200 {
             return Err(Stop::FetchReset);
         }
-        let word = bus.fetch(u32::from(pc))?;
+        let word = bus.fetch(u32::from(pc))?.ok_or(Stop::FetchReset)?;
         self.st.r[usize::from(PC)] = pc.wrapping_add(2);
         Ok(word)
     }

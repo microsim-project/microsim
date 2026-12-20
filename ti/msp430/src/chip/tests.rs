@@ -1,0 +1,392 @@
+//! The MSP430G2553 through its bus: its memories, its peripherals without
+//! models, its SFRs, its clock and its resets.
+//!
+//! Programs are written with `msp430_asm!`, which puts them at 0C000h, the
+//! start of the G2553's flash, and points the reset vector there.
+
+use microsim_asm::msp430_asm;
+use microsim_core::chip::{BuildError, StartUp};
+use microsim_core::peripheral::Size;
+use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
+use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
+
+use super::{Config, DCO_RESET, Standalone};
+use crate::msp430g2553::device;
+use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};
+
+/// The most cycles a test program runs.
+const MAX_CYCLES: u64 = 10_000;
+
+/// The DCO's frequency after reset that the tests build the chip with.
+const HZ: u64 = 1_000_000;
+
+/// The G2553, running its first instruction at power-on.
+fn config() -> Config {
+    Config::new(device()).dco(HZ).start_up(StartUp::Skip)
+}
+
+/// The G2553 with `elf` loaded, running its first instruction at power-on.
+fn chip(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config()).unwrap();
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu
+}
+
+/// The fault of U1, the chip under test.
+fn of_u1(fault: Fault) -> ComponentFault {
+    let Fault::Component { component, fault } = fault else { panic!("not U1's: {fault}") };
+    assert_eq!(component.reference, "U1");
+    fault
+}
+
+/// The fault that the program `elf` stops with.
+fn fault(elf: &[u8]) -> ComponentFault {
+    of_u1(chip(elf).run(MAX_CYCLES).unwrap_err())
+}
+
+/// `fault` in `peripheral`, as the chip names it.
+fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+    ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
+}
+
+/// The chip after it ran `elf` to its end.
+fn run(elf: &[u8]) -> Standalone {
+    let mut mcu = chip(elf);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu
+}
+
+/// Register `n` of the core.
+fn r(mcu: &Standalone, n: usize) -> u16 {
+    mcu.cpu.cpu.registers().r[n]
+}
+
+// ---- memories ----
+
+/// 512 bytes of RAM from 0200h to 03FFh. SLAS735J table 8.
+#[test]
+fn firmware_runs_from_flash_and_keeps_its_data_in_ram() {
+    let mcu = run(msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x1234, &0x0200
+         mov #0x5678, &0x03fe
+         jmp ."
+    ));
+    let bytes = [0x0200, 0x0201, 0x03FE, 0x03FF].map(|addr| mcu.mem.peek(addr));
+    assert_eq!(bytes, [Some(0x34), Some(0x12), Some(0x78), Some(0x56)]);
+    assert_eq!(mcu.mem.peek(0x0400), None);
+}
+
+/// Neither memory nor a register is at 0400h, nor at 0004h among the
+/// peripherals' addresses. SLAS735J tables 8 and 15.
+#[test]
+fn a_data_access_where_nothing_is_faults_with_the_address() {
+    let at = |addr| ComponentFault::BadDataAddress { addr };
+    assert_eq!(fault(msp430_asm!("mov &0x0400, r5\n jmp .")), at(0x0400));
+    assert_eq!(fault(msp430_asm!("mov r5, &0x0400\n jmp .")), at(0x0400));
+    assert_eq!(fault(msp430_asm!("mov.b &0x0004, r5\n jmp .")), at(0x0004));
+    assert_eq!(fault(msp430_asm!("mov &0x8000, r5\n jmp .")), at(0x8000));
+}
+
+/// SRAM powers up holding no known value.
+#[test]
+fn a_read_of_ram_that_nothing_has_written_is_a_finding() {
+    let ComponentFault::Finding { kind, by, .. } = fault(msp430_asm!("mov &0x0200, r5\n jmp ."))
+    else {
+        panic!("not a finding");
+    };
+    assert_eq!((kind, by), (FindingKind::UnwrittenMemory, "the MSP430 core"));
+}
+
+/// A byte written is known, and the other byte of its word is not.
+#[test]
+fn a_word_of_ram_with_one_byte_written_is_a_finding() {
+    let ComponentFault::Finding { kind, .. } =
+        fault(msp430_asm!("mov.b #1, &0x0200\n mov &0x0200, r5\n jmp ."))
+    else {
+        panic!("not a finding");
+    };
+    assert_eq!(kind, FindingKind::UnwrittenMemory);
+}
+
+#[test]
+fn a_fetch_from_ram_that_nothing_has_written_faults() {
+    let ComponentFault::Undefined { what } = fault(msp430_asm!("br #0x0200")) else {
+        panic!("not undefined");
+    };
+    assert_eq!(what, "an instruction fetched from RAM that nothing has written");
+}
+
+/// JMP . is 3FFFh.
+#[test]
+fn firmware_runs_from_ram_it_wrote() {
+    let mcu = run(msp430_asm!("mov #0x3fff, &0x0300\n br #0x0300"));
+    assert_eq!(mcu.cpu.cpu.registers().pc(), 0x0300);
+}
+
+/// Erased flash reads as 1s. SLAU144K section 7.3.2.
+#[test]
+fn flash_that_firmware_does_not_fill_is_erased() {
+    let mcu = run(msp430_asm!("mov &0xc100, r5\n mov.b &0xfffd, r6\n jmp ."));
+    assert_eq!((r(&mcu, 5), r(&mcu, 6)), (0xFFFF, 0x00FF));
+}
+
+/// The flash controller programs flash, SLAU144K section 7.3.
+#[test]
+fn a_write_to_flash_or_information_memory_faults() {
+    let what = "a write to flash or information memory, which the flash controller programs";
+    let unmodelled = ComponentFault::Unmodelled { what };
+    assert_eq!(fault(msp430_asm!("mov #0, &0xc100\n jmp .")), unmodelled);
+    assert_eq!(fault(msp430_asm!("mov.b #0, &0x1040\n jmp .")), unmodelled);
+}
+
+/// 256 bytes of information memory from 1000h, SLAS735J table 8. Segment
+/// A holds each chip's calibration data, SLAS735J "Flash Memory".
+#[test]
+fn the_information_memory_faults_until_firmware_is_loaded_there() {
+    let program = msp430_asm!("mov &0x10fe, r5\n jmp .");
+    let ComponentFault::Undefined { what } = fault(program) else { panic!("not undefined") };
+    assert!(what.starts_with("a read of information memory that nothing has written"));
+
+    let mut mcu = chip(program);
+    mcu.load(&[Segment { addr: 0x10FE, data: vec![0x34, 0x12] }]).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(r(&mcu, 5), 0x1234);
+}
+
+#[test]
+fn firmware_goes_only_into_flash_and_information_memory() {
+    let mut mcu = Standalone::new(config()).unwrap();
+    for addr in [0x0200, 0x0400, 0x10FF, 0xBFFF] {
+        let segment = Segment { addr, data: vec![0, 0] };
+        assert_eq!(mcu.load(&[segment]), Err(LoadError::OutOfRange { addr, len: 2 }), "{addr:#x}");
+    }
+    let at = |addr| Segment { addr, data: vec![0, 0] };
+    assert_eq!(mcu.load(&[at(0x1000), at(0x10FE), at(0xC000), at(0xFFFE)]), Ok(()));
+}
+
+/// A debugger reads what firmware may, and faults where firmware would.
+#[test]
+fn a_debugger_reads_known_memory_and_faults_on_the_rest() {
+    let mut mcu = run(msp430_asm!("mov #0x1234, &0x0200\n jmp ."));
+    assert_eq!(mcu.read(0x0200, Size::Half), Ok(0x1234));
+    assert_eq!(mcu.read(0xC000, Size::Half), Ok(0x40B2));
+    let mut undefined = |addr, size| {
+        let fault = of_u1(mcu.read(addr, size).unwrap_err());
+        assert!(matches!(fault, ComponentFault::Undefined { .. }), "{addr:#x}: {fault}");
+    };
+    undefined(0x0202, Size::Byte);
+    undefined(0x1000, Size::Half);
+}
+
+// ---- resets ----
+
+/// "A reset is generated if the CPU tries to fetch instructions from within
+/// the module register memory address range (0h to 01FFh) or from within
+/// unused address ranges". SLAS735J table 5, note 1. RAM keeps what it
+/// holds, and the core starts again from the reset vector.
+#[test]
+fn a_fetch_from_the_peripherals_or_an_unused_address_resets_the_chip() {
+    let puc = |program: &[u8]| {
+        let mut mcu = chip(program);
+        mcu.write(0x0200, Size::Half, 0).unwrap();
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        assert_eq!((r(&mcu, 15), mcu.mem.peek(0x0200)), (0x00AA, Some(1)));
+    };
+    puc(msp430_asm!(
+        "cmp #1, &0x0200
+         jeq done
+         mov #1, &0x0200
+         br #0x01fe
+         done: mov #0xaa, r15
+         jmp ."
+    ));
+    puc(msp430_asm!(
+        "cmp #1, &0x0200
+         jeq done
+         mov #1, &0x0200
+         br #0x0400
+         done: mov #0xaa, r15
+         jmp ."
+    ));
+    puc(msp430_asm!(
+        "cmp #1, &0x0200
+         jeq done
+         mov #1, &0x0200
+         br #0x8000
+         done: mov #0xaa, r15
+         jmp ."
+    ));
+}
+
+/// "During power up, the CPU begins code execution following a period of
+/// td(BOR)", 2000 µs typically. SLAS735J "POR, BOR", note 2.
+#[test]
+fn the_chip_starts_td_bor_after_power_on() {
+    let config = Config::new(device()).dco(HZ);
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
+    assert_eq!(mcu.run_to(Time::from_us(1999)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(r(&mcu, 5), 0x1234);
+    assert!(mcu.now() >= Time::from_us(2000));
+}
+
+/// SLAS735J gives td(BOR) no maximum.
+#[test]
+fn a_chip_is_not_built_to_wait_the_longest_td_bor() {
+    let config = Config::new(device()).dco(HZ).start_up(StartUp::Maximum);
+    let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
+        panic!("built");
+    };
+    assert!(why.contains("td(BOR)"), "{why}");
+}
+
+/// "If the reset vector (located at address 0FFFEh) contains 0FFFFh (for
+/// example, flash is not programmed), the CPU goes into LPM4 immediately
+/// after power-up." SLAS735J "Interrupt Vector Addresses".
+#[test]
+fn a_chip_with_erased_flash_sleeps_in_lpm4() {
+    let mut mcu = Standalone::new(config()).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
+    assert!(mcu.cycles() < 10);
+}
+
+// ---- clock ----
+
+/// fDCO(7,3) is 0.80 to 1.50 MHz, with no typical value. SLAS735J "DCO
+/// Frequency".
+#[test]
+fn a_chip_is_built_with_its_dco_frequency_within_the_datasheet_s() {
+    let built = |config: Config| Standalone::new(config.start_up(StartUp::Skip));
+    let Err(BuildError::Config { why, .. }) = built(Config::new(device())) else {
+        panic!("built without its DCO's frequency");
+    };
+    assert!(why.contains("fDCO(7,3)"), "{why}");
+    assert_eq!((*DCO_RESET.start(), *DCO_RESET.end()), (800_000, 1_500_000));
+    for hz in [799_999, 1_500_001] {
+        assert!(built(Config::new(device()).dco(hz)).is_err(), "{hz}");
+    }
+    for hz in [800_000, 1_500_000] {
+        assert!(built(Config::new(device()).dco(hz)).is_ok(), "{hz}");
+    }
+}
+
+/// MCLK runs from the DCO after reset. SLAU144K section 5.2.
+#[test]
+fn the_core_runs_at_the_dco_s_frequency() {
+    let mut mcu = Standalone::new(config().dco(1_500_000)).unwrap();
+    assert_eq!(mcu.time_of_cycle(3), Time::from_us(2));
+    mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cycles(), 1500);
+}
+
+// ---- peripherals ----
+
+/// Every register of a peripheral without a model faults, naming it.
+#[test]
+fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
+    let mut mcu = Standalone::new(config()).unwrap();
+    for peripheral in device().peripherals.iter().filter(|p| p.kind != "sfr") {
+        for register in &peripheral.registers {
+            let size = if register.size == 16 { Size::Half } else { Size::Byte };
+            let fault = of_u1(mcu.read(register.address, size).unwrap_err());
+            let ComponentFault::Peripheral {
+                peripheral: by,
+                fault: PeripheralFault::NoModel { register: Some(name), .. },
+            } = fault
+            else {
+                panic!("{}: {fault}", register.name);
+            };
+            assert_eq!((&by[..], &name[..]), (&peripheral.name[..], &register.name[..]));
+        }
+    }
+}
+
+/// Firmware that stops the watchdog first, as most does, faults on
+/// WDTCTL. P1OUT is at 21h. SLAS735J tables 14 and 15.
+#[test]
+fn firmware_that_touches_a_peripheral_without_a_model_faults() {
+    let no_model = |register: &str, offset| PeripheralFault::NoModel {
+        register: Some(register.into()),
+        offset,
+    };
+    assert_eq!(
+        fault(msp430_asm!("mov #0x5a80, &0x0120\n jmp .")),
+        named("WDT", no_model("WDTCTL", 0))
+    );
+    assert_eq!(fault(msp430_asm!("bis.b #1, &0x0021\n jmp .")), named("P1", no_model("P1OUT", 1)));
+}
+
+// ---- SFRs ----
+
+/// Every SFR has a bit of a peripheral without a model.
+#[test]
+fn an_sfr_faults_while_the_owner_of_one_of_its_bits_has_no_model() {
+    let unmodelled = |what| named("SFR", PeripheralFault::Unmodelled { what });
+    assert_eq!(
+        fault(msp430_asm!("mov.b &0x0000, r5\n jmp .")),
+        unmodelled("IE1.WDTIE, the WDT+'s interrupt enable")
+    );
+    assert_eq!(
+        fault(msp430_asm!("mov.b #0, &0x0001\n jmp .")),
+        unmodelled("IE2.UCA0RXIE, USCI_A0's receive interrupt enable")
+    );
+    assert_eq!(
+        fault(msp430_asm!("bic.b #2, &0x0002\n jmp .")),
+        unmodelled("IFG1.WDTIFG, the WDT+'s interrupt flag")
+    );
+    assert_eq!(
+        fault(msp430_asm!("mov.b &0x0003, r5\n jmp .")),
+        unmodelled("IFG2.UCA0RXIFG, USCI_A0's receive interrupt flag")
+    );
+}
+
+/// "SFRs must be accessed using byte instructions only". SLAU144K section
+/// 1.4.4.
+#[test]
+fn a_word_access_to_the_sfrs_faults() {
+    let ComponentFault::Peripheral { peripheral, fault: PeripheralFault::Undefined { .. } } =
+        fault(msp430_asm!("mov &0x0002, r5\n jmp ."))
+    else {
+        panic!("not undefined");
+    };
+    assert_eq!(peripheral, "SFR");
+}
+
+/// After power-on PORIFG and OFIFG are set, and so are UCA0TXIFG and
+/// UCB0TXIFG, and a PUC leaves them so. SLAS735J tables 6 and 7.
+#[test]
+fn the_sfrs_are_as_the_datasheet_gives_them_after_power_on_and_a_puc() {
+    let mut expected = [0; 4];
+    expected[IFG1] = ifg1::PORIFG | ifg1::OFIFG;
+    expected[IFG2] = 0x0A;
+    assert_eq!((expected[IE1], expected[IE2]), (0, 0));
+    let mcu = Standalone::new(config()).unwrap();
+    assert_eq!(mcu.chip.shared::<Shared>().sfr, expected);
+    let mut mcu = chip(msp430_asm!(
+        "cmp #1, &0x0300
+         jeq done
+         mov #1, &0x0300
+         br #0x0400
+         done: jmp ."
+    ));
+    mcu.write(0x0300, Size::Half, 0).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0300), Some(1), "the PUC");
+    assert_eq!(mcu.chip.shared::<Shared>().sfr, expected);
+}
+
+// ---- low-power modes ----
+
+/// With CPUOFF set and nothing to wake it, the CPU sleeps. SLAU144K
+/// section 2.3.
+#[test]
+fn the_cpu_sleeps_with_cpuoff_set() {
+    let mcu = run(msp430_asm!("bis #0x0018, sr\n jmp ."));
+    assert!(mcu.cpu.cpu.sleeping());
+}
