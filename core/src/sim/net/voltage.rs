@@ -1147,6 +1147,21 @@ mod tests {
         assert_eq!(nets.voltage(battery.vcc, mains.gnd), Some(8.0));
     }
 
+    /// A driver driving [`Drive::Unknown`] connects its net to a net nobody
+    /// knows, so a net that it drives, and that drivers from two circuits
+    /// force, does not join them.
+    #[test]
+    fn a_net_driven_from_two_circuits_and_unknown_does_not_join_them() {
+        let mut nets = Nets::new();
+        let (mains, battery) = (rails(&mut nets, "mains"), rails(&mut nets, "battery"));
+        nets.add_source(mains.vcc, mains.gnd, 5.0);
+        nets.add_source(battery.vcc, battery.gnd, 3.0);
+        let net = driven(&mut nets, mains, Drive::High);
+        driven_through(&mut nets, net, battery, Drive::Low);
+        driven_through(&mut nets, net, mains, Drive::Unknown);
+        assert_eq!(nets.voltage(battery.gnd, mains.gnd), None);
+    }
+
     /// A net that is a driver's GND rail is not a leaf, though no source
     /// holds it: an output that switches a part's GND puts it at its own
     /// GND, and the part's low output with it. The part's net is added
