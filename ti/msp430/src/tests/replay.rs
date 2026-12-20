@@ -146,3 +146,16 @@ fn an_interrupt_waits_for_its_stack() {
     ));
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Step::Entered { vector: 3, cycles: 6 }));
 }
+
+/// A reset while a step waits for its access, as when the access resets the
+/// chip, abandons the step: the core starts again from the reset vector,
+/// and time keeps counting.
+#[test]
+fn a_reset_abandons_a_step_that_waits() {
+    let (mut cpu, mut bus) = core(msp430_asm!("mov r4, &0x0120\n jmp ."));
+    assert!(matches!(cpu.step(&mut bus), Ok(Step::Waiting { .. })));
+    cpu.reset();
+    assert_eq!(cpu.step(&mut bus), Ok(Step::Started(4)));
+    assert_eq!(cpu.registers().pc(), 0xC000);
+    assert_eq!(cpu.now(), 8);
+}

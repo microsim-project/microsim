@@ -302,9 +302,9 @@ impl Cpu {
     }
 
     /// Reset the core. Time keeps counting. The requests go back to none,
-    /// which the chip has to give again as its flags are.
+    /// which the chip has to give again as its flags are. A step that waits
+    /// for its access is abandoned, as when the access resets the chip.
     pub fn reset(&mut self) {
-        assert!(!self.waiting, "a reset in the middle of a step");
         *self = Cpu { now: self.now, ..Cpu::new() };
     }
 

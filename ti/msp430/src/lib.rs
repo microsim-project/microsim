@@ -15,6 +15,7 @@ pub mod msp430g2553;
 pub mod reset;
 pub mod sfr;
 mod unmodelled;
+pub mod wdt;
 pub mod x2xx;
 
 #[cfg(test)]

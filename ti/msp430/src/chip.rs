@@ -23,7 +23,7 @@
 //! a peripheral with a model work, and touching any other faults, naming
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`].
+//! [`crate::sfr`]. The WDT+ has a model, see [`crate::wdt`].
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -60,13 +60,16 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, reset};
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, reset, wdt};
 
 /// An MSP430G2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
 
 /// An MSP430G2xx chip in a simulation of its own.
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
+
+/// The owners of SFR bits that have models.
+const MODELLED: &[Owner] = &[Owner::Wdt];
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
@@ -478,7 +481,6 @@ impl Core for Processor {
             )));
         }
 
-        let present: Vec<Owner> = device.peripherals.iter().filter_map(Owner::of).collect();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let mut shared = None;
@@ -487,8 +489,9 @@ impl Core for Processor {
             let id = match &peripheral.kind[..] {
                 "sfr" => {
                     shared = Some(Shared::new(peripheral).map_err(refuse)?);
-                    peripherals.push(name, Sfr::new(&present, &[]))
+                    peripherals.push(name, Sfr::new(device, MODELLED).map_err(refuse)?)
                 }
+                "wdt_plus" => peripherals.push(name, wdt::new()),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             for register in &peripheral.registers {
@@ -563,4 +566,4 @@ impl Core for Processor {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
