@@ -63,9 +63,13 @@ mod reg {
 }
 
 /// CCR at reset: STKALIGN set, everything else clear (100166 0001-04 table
-/// 4-1). The other values it can take need configurable faults or a
-/// different stack alignment, which are not modelled yet.
+/// 4-1). Of the other values it can take, only UNALIGN_TRP is modelled: the
+/// rest need configurable faults or a different stack alignment.
 const CCR_RESET: u32 = 0x200;
+
+/// CCR.UNALIGN_TRP: trap unaligned word and halfword accesses (DDI 0403E.e
+/// B3.2.8).
+const UNALIGN_TRP: u32 = 1 << 3;
 
 /// What a register write asks of the core, besides changing state here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +101,8 @@ pub struct Scs {
     pub sleep_on_exit: bool,
     pub sleep_deep: bool,
     sev_on_pend: bool,
+    /// CCR.UNALIGN_TRP.
+    pub unalign_trp: bool,
     systick: SysTick,
 }
 
@@ -117,6 +123,7 @@ impl Scs {
             sleep_on_exit: false,
             sleep_deep: false,
             sev_on_pend: false,
+            unalign_trp: false,
             systick: SysTick::new(config.systick_divider, config.systick_calib),
         }
     }
@@ -292,7 +299,7 @@ impl Scs {
                     | u32::from(self.sleep_deep) << 2
                     | u32::from(self.sev_on_pend) << 4
             }
-            reg::CCR => CCR_RESET,
+            reg::CCR => CCR_RESET | if self.unalign_trp { UNALIGN_TRP } else { 0 },
             reg::SHPR2 => u32::from(self.svcall_priority) << 24,
             reg::SHPR3 => {
                 u32::from(self.systick_priority) << 24 | u32::from(self.pendsv_priority) << 16
@@ -361,10 +368,12 @@ impl Scs {
                 self.sleep_deep = value & 4 != 0;
                 self.sev_on_pend = value & 16 != 0;
             }
-            reg::CCR if value != CCR_RESET => {
-                return Err(ComponentFault::Unmodelled { what: "CCR other than its reset value" });
+            reg::CCR if value & !UNALIGN_TRP != CCR_RESET => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "CCR other than its reset value, apart from UNALIGN_TRP",
+                });
             }
-            reg::CCR => {}
+            reg::CCR => self.unalign_trp = value & UNALIGN_TRP != 0,
             reg::SHPR2 => self.svcall_priority = self.priority_bits(value >> 24),
             // PRI_12, DebugMonitor's priority (B3.2.12).
             reg::SHPR3 if value & 0xFF != 0 => {

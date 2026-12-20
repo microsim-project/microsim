@@ -584,7 +584,8 @@ fn random_multiply(rng: &mut Rng) -> Item {
 
 /// A random 32-bit load or store, of those in DDI 0403E.e tables A5-16 to
 /// A5-21, through r6 and r7 as [`random_item`] keeps them, or relative to
-/// the PC. Writeback to r6 is undone from r8.
+/// the PC. Writeback to r6 is undone from r8. Single loads and stores may
+/// be unaligned.
 fn random_load_store(rng: &mut Rng) -> Item {
     // Registers to load into: r0 to r5 and r9 to r12.
     let dest = |rng: &mut Rng| if rng.below(3) == 0 { 9 + rng.below(4) } else { rng.dest() };
@@ -600,10 +601,15 @@ fn random_load_store(rng: &mut Rng) -> Item {
             let size = rng.below(3);
             let sign = u16::from(load && size != 2 && rng.below(2) == 0);
             let t = if load { dest(rng) } else { source(rng) };
-            let imm8 = rng.below(64) << size;
+            // A quarter of the offsets leave the access unaligned.
+            let offset = |rng: &mut Rng| match rng.below(4) {
+                0 => rng.below(256),
+                _ => rng.below(64) << size,
+            };
+            let imm8 = offset(rng);
             let op1 = 0xF800 | sign << 8 | size << 5 | u16::from(load) << 4 | 6;
             match rng.below(5) {
-                0 => Item::Code(vec![op1 | 0x80, t << 12 | rng.below(64) << size]),
+                0 => Item::Code(vec![op1 | 0x80, t << 12 | offset(rng)]),
                 1 => Item::Code(vec![op1, t << 12 | 0xC00 | imm8]),
                 2 => Item::Code(vec![op1, t << 12 | rng.below(4) << 4 | 7]),
                 3 => Item::Code(vec![op1, t << 12 | 0xE00 | imm8]),

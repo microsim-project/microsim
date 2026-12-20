@@ -242,13 +242,21 @@ fn wide(op: u16) -> bool {
     op >> 11 >= 0b11101
 }
 
+/// Whether `addr` is Device or Strongly-ordered memory in the default
+/// memory map (DDI 0403E.e table B3-1): the Peripheral, Device and System
+/// regions. The MPU, which can change that, is not modelled.
+fn device(addr: u32) -> bool {
+    matches!(addr >> 29, 2 | 5 | 6 | 7)
+}
+
 /// The memory access of an instruction, or what is left of it.
 #[derive(Clone, Copy, Debug)]
 enum Access {
     /// LDR and its byte and halfword forms, sign-extended from `sign` bits
     /// if given.
     /// `user` for LDRT and its kin, which access memory as unprivileged
-    /// code does. `then` is the writeback of the base register.
+    /// code does. `then` is the writeback of the base register. An
+    /// unaligned access is done in aligned parts, as far as `split` says.
     Load {
         reg: usize,
         addr: u32,
@@ -256,6 +264,7 @@ enum Access {
         sign: Option<u32>,
         user: bool,
         then: Then,
+        split: Split,
     },
     Store {
         addr: u32,
@@ -263,6 +272,7 @@ enum Access {
         value: u32,
         user: bool,
         then: Then,
+        split: Split,
     },
     /// LDRD and STRD: `regs` as words from `addr` up. `second` once the
     /// first word is moved.
@@ -278,6 +288,7 @@ enum Access {
     Table {
         addr: u32,
         size: Size,
+        split: Split,
     },
     /// LDM, STM, PUSH and POP: the registers in `list`, as words from
     /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
@@ -294,12 +305,86 @@ enum Access {
 impl Access {
     /// A plain load, without writeback.
     fn load(reg: usize, addr: u32, size: Size, sign: Option<u32>) -> Access {
-        Access::Load { reg, addr, size, sign, user: false, then: Then::Nothing }
+        Access::Load {
+            reg,
+            addr,
+            size,
+            sign,
+            user: false,
+            then: Then::Nothing,
+            split: Split::default(),
+        }
     }
 
     /// A plain store, without writeback.
     fn store(addr: u32, size: Size, value: u32) -> Access {
-        Access::Store { addr, size, value, user: false, then: Then::Nothing }
+        Access::Store {
+            addr,
+            size,
+            value,
+            user: false,
+            then: Then::Nothing,
+            split: Split::default(),
+        }
+    }
+
+    /// The address and size of a single access, which may be unaligned.
+    fn single(&self) -> Option<(u32, Size)> {
+        match *self {
+            Access::Load { addr, size, .. }
+            | Access::Store { addr, size, .. }
+            | Access::Table { addr, size, .. } => Some((addr, size)),
+            _ => None,
+        }
+    }
+}
+
+/// How far a single access, done in aligned parts, has got: the bytes
+/// moved, the parts moved, and the bytes read so far.
+#[derive(Clone, Copy, Debug, Default)]
+struct Split {
+    done: u32,
+    parts: Cycles,
+    value: u32,
+}
+
+impl Split {
+    /// The address and size of the next aligned part of an access of
+    /// `size` at `addr`. An unaligned halfword is two bytes, a word at a
+    /// halfword two halfwords, and a word at an odd address a byte, a
+    /// halfword and a byte (100166 0001-04 section 3.3.3).
+    fn next(&self, addr: u32, size: Size) -> (u32, Size) {
+        let at = addr.wrapping_add(self.done);
+        let left = size.bytes() - self.done;
+        let part = if at.is_multiple_of(4) && left >= 4 {
+            Size::Word
+        } else if at.is_multiple_of(2) && left >= 2 {
+            Size::Half
+        } else {
+            Size::Byte
+        };
+        (at, part)
+    }
+
+    /// Count the part just moved, with `value` read, or 0 for a write.
+    /// Returns everything read once the last part is moved.
+    fn advance(mut self, addr: u32, size: Size, value: u32) -> Result<u32, Split> {
+        let (_, part) = self.next(addr, size);
+        self.value |= value << (8 * self.done);
+        self.done += part.bytes();
+        self.parts += 1;
+        if self.done == size.bytes() { Ok(self.value) } else { Err(self) }
+    }
+
+    /// The number of aligned parts an access of `size` at `addr` takes.
+    fn count(addr: u32, size: Size) -> Cycles {
+        let mut split = Split::default();
+        loop {
+            match split.advance(addr, size, 0) {
+                Ok(_) => return split.parts + 1,
+                Err(rest) => split = rest,
+            }
+        }
     }
 }
 
@@ -643,17 +728,28 @@ impl Cpu {
 
     // ---- memory ----
 
-    /// The alignment rules of single loads and stores (DDI 0403E.e
-    /// A3.2.1). LDR, LDRH, STR and STRH may be unaligned with
-    /// CCR.UNALIGN_TRP clear, as it is at reset, which the core does as
-    /// several aligned accesses: not modelled yet.
-    fn check_alignment(&self, addr: u32, size: Size) -> Result<(), Trap> {
-        if !addr.is_multiple_of(size.bytes()) {
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "an unaligned load or store, which ARMv7-M allows",
-            }
-            .into());
+    /// The rules for an unaligned single load or store, of LDR, LDRH, STR,
+    /// STRH, their T forms and TBH. It traps with CCR.UNALIGN_TRP set, as
+    /// an UNALIGNED UsageFault that escalates (DDI 0403E.e A3.2.1). To
+    /// Device or Strongly-ordered memory, or across a boundary between
+    /// regions, it is UNPREDICTABLE (A3.5.7 and 100166 0001-04 section
+    /// 3.4.3).
+    fn check_unaligned(&self, addr: u32, size: Size) -> Result<(), Trap> {
+        if addr.is_multiple_of(size.bytes()) {
+            return Ok(());
+        }
+        if self.scs.unalign_trp {
+            return Err(Trap::HardFault("an unaligned access with CCR.UNALIGN_TRP set"));
+        }
+        let last = addr.wrapping_add(size.bytes() - 1);
+        if device(addr) || device(last) {
+            return Err(
+                self.unpredictable("an unaligned access to Device or Strongly-ordered memory")
+            );
+        }
+        let bit_band = |a: u32| (0x2200_0000..0x2400_0000).contains(&a);
+        if addr >> 29 != last >> 29 || bit_band(addr) != bit_band(last) {
+            return Err(self.unpredictable("an unaligned access across a region boundary"));
         }
         Ok(())
     }
@@ -693,7 +789,7 @@ impl Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<u32, B::Io>, Trap> {
-        self.check_alignment(addr, size)?;
+        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
@@ -713,7 +809,7 @@ impl Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
-        self.check_alignment(addr, size)?;
+        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
@@ -1037,9 +1133,14 @@ impl Cpu {
             Answer::Io(io) => Answer::Io(io),
         };
         match *access {
-            Access::Load { addr, size, user, .. } => self.load(bus, addr, size, 1, user),
-            Access::Store { addr, size, value, user, .. } => {
-                self.store(bus, addr, size, value, 1, user).map(written)
+            Access::Load { addr, size, user, split, .. } => {
+                let (at, part) = split.next(addr, size);
+                self.load(bus, at, part, 1 + split.parts, user)
+            }
+            Access::Store { addr, size, value, user, split, .. } => {
+                let (at, part) = split.next(addr, size);
+                let value = value >> (8 * split.done) & (u32::MAX >> (32 - 8 * part.bytes()));
+                self.store(bus, at, part, value, 1 + split.parts, user).map(written)
             }
             Access::Double { load, regs, addr, second, .. } => {
                 let (addr, cycle) = if second { (addr.wrapping_add(4), 2) } else { (addr, 1) };
@@ -1050,7 +1151,10 @@ impl Cpu {
                     self.store(bus, addr, Size::Word, value, cycle, false).map(written)
                 }
             }
-            Access::Table { addr, size } => self.load(bus, addr, size, 1, false),
+            Access::Table { addr, size, split } => {
+                let (at, part) = split.next(addr, size);
+                self.load(bus, at, part, 1 + split.parts, false)
+            }
             Access::Multiple { load: true, addr, cycle, .. } => {
                 self.load(bus, addr, Size::Word, cycle, false)
             }
@@ -1065,16 +1169,25 @@ impl Cpu {
     /// a write. Returns what is left of `access`, if anything.
     fn completed(&mut self, access: Access, value: u32) -> Option<Access> {
         match access {
-            Access::Load { reg: PC, then, .. } => {
-                self.then(then, Some(value));
+            Access::Load { reg, addr, size, sign, user, then, split } => {
+                let value = match split.advance(addr, size, value) {
+                    Ok(value) => value,
+                    Err(split) => {
+                        return Some(Access::Load { reg, addr, size, sign, user, then, split });
+                    }
+                };
+                if reg == PC {
+                    self.then(then, Some(value));
+                } else {
+                    self.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
+                    self.then(then, None);
+                }
                 None
             }
-            Access::Load { reg, sign, then, .. } => {
-                self.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
-                self.then(then, None);
-                None
-            }
-            Access::Store { then, .. } => {
+            Access::Store { addr, size, value: data, user, then, split } => {
+                if let Err(split) = split.advance(addr, size, value) {
+                    return Some(Access::Store { addr, size, value: data, user, then, split });
+                }
                 self.then(then, None);
                 None
             }
@@ -1088,10 +1201,13 @@ impl Cpu {
                 }
                 Some(Access::Double { load, regs, addr, second: true, then })
             }
-            Access::Table { .. } => {
-                self.branch_to(self.pc.wrapping_add(2 * value));
-                None
-            }
+            Access::Table { addr, size, split } => match split.advance(addr, size, value) {
+                Ok(value) => {
+                    self.branch_to(self.pc.wrapping_add(2 * value));
+                    None
+                }
+                Err(split) => Some(Access::Table { addr, size, split }),
+            },
             Access::Multiple { load, list, addr, cycle, then } => {
                 let reg = list.trailing_zeros() as usize;
                 let list = list & (list - 1);
@@ -1263,10 +1379,23 @@ impl Cpu {
 
     /// Do an instruction's memory access as far as the bus can at once,
     /// and leave the rest to the slow part. The instruction takes
-    /// `cycles`.
+    /// `cycles`, and a cycle more for each part past the first of an
+    /// unaligned access (100166 0001-04 section 3.3.3).
+    //
+    // TODO: measure on hardware. Section 3.3.3 also says "A STR or STRH
+    // cannot delay the processor because of the write buffer", which may
+    // mean that unaligned stores take no more cycles. The model adds them to
+    // stores too.
     fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, cycles: Cycles) -> Exec {
+        let extra = match access.single() {
+            Some((addr, size)) => {
+                self.check_unaligned(addr, size)?;
+                Split::count(addr, size) - 1
+            }
+            None => 0,
+        };
         self.access = self.proceed(bus, access)?;
-        Ok(cycles)
+        Ok(cycles + extra)
     }
 
     /// The 16-bit Thumb instructions (DDI 0403E.e A5.2).

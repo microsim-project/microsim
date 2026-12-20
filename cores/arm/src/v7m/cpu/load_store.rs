@@ -5,7 +5,7 @@
 //! 2, a load into the PC 2+P, a dual access 1+N and a multiple one 1+N,
 //! plus P where it loads the PC.
 
-use super::{Access, Cpu, Exec, LOAD_REFILL, PC, SP, Then, Trap};
+use super::{Access, Cpu, Exec, LOAD_REFILL, PC, SP, Split, Then, Trap};
 use crate::{Bus, Cycles, Size};
 
 /// The cycles of a store with an immediate offset. Table 3-1 gives 2, but
@@ -80,14 +80,16 @@ impl Cpu {
             } else {
                 2
             };
-            let access = Access::Load { reg: t, addr, size, sign, user, then };
+            let access =
+                Access::Load { reg: t, addr, size, sign, user, then, split: Split::default() };
             self.leave(bus, access, cycles)
         } else {
             if t == PC {
                 return Err(self.unpredictable("a store of the PC"));
             }
             let cycles = if mode == Mode::Register { 2 } else { STORE_IMMEDIATE_CYCLES };
-            let access = Access::Store { addr, size, value: self.reg(t), user, then };
+            let value = self.reg(t);
+            let access = Access::Store { addr, size, value, user, then, split: Split::default() };
             self.leave(bus, access, cycles)
         }
     }
@@ -215,7 +217,7 @@ impl Cpu {
             false => (Size::Byte, self.reg(m)),
         };
         let addr = self.reg(n).wrapping_add(index);
-        self.leave(bus, Access::Table { addr, size }, TABLE_BRANCH_CYCLES)
+        self.leave(bus, Access::Table { addr, size, split: Split::default() }, TABLE_BRANCH_CYCLES)
     }
 
     /// LDM, LDMDB, STM and STMDB, and with SP and writeback POP and PUSH

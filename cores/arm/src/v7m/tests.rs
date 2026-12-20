@@ -398,18 +398,105 @@ fn undefined_instructions_and_bkpt_raise_a_hard_fault() {
 }
 
 /// An unaligned load multiple raises a HardFault, an UNALIGNED UsageFault
-/// that escalates. An unaligned LDR is allowed, but not modelled yet.
+/// that escalates.
 ///
 /// DDI 0403E.e A3.2.1.
 #[test]
-fn unaligned_accesses_fault() {
+fn unaligned_load_multiple_raises_a_hard_fault() {
     let ldm = code(thumb_asm!(cpu = "cortex-m4", "ldmia r1!, {r0, r2}"));
     let why = hard_fault(&ldm, |m| m.cpu.r[1] = RAM_BASE + 2);
     assert_eq!(why, "an unaligned load or store multiple or dual");
+}
+
+/// Unaligned LDR, LDRH, STR and STRH work with CCR.UNALIGN_TRP clear, as
+/// it is at reset. The core does them as aligned parts, which take a cycle
+/// more each past the first: a halfword at an odd address is two bytes, a
+/// word at a halfword two halfwords, and a word at an odd address a byte, a
+/// halfword and a byte.
+///
+/// DDI 0403E.e A3.2.1. 100166 0001-04 section 3.3.3.
+#[test]
+fn unaligned_loads_and_stores_take_a_cycle_per_extra_part() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        str r2, [r1, #1]
+        strh r3, [r1, #7]
+        str r4, [r1, #10]
+        ldr r5, [r1, #1]
+        ldrsh.w r6, [r1, #7]
+        ldr r7, [r1, #10]
+        ldrh r0, [r1, #3]
+        "
+    ));
+    let setup = |m: &mut M4| {
+        m.cpu.r[1] = RAM_BASE;
+        m.cpu.r[2] = 0x4433_2211;
+        m.cpu.r[3] = 0x8866;
+        m.cpu.r[4] = 0xDDCC_BBAA;
+    };
+    let m = run(&code, setup);
+    assert_eq!(
+        m.mem.ram()[..14],
+        [0, 0x11, 0x22, 0x33, 0x44, 0, 0, 0x66, 0x88, 0, 0xAA, 0xBB, 0xCC, 0xDD]
+    );
+    assert_eq!(m.cpu.r[5..8], [0x4433_2211, 0xFFFF_8866, 0xDDCC_BBAA]);
+    assert_eq!(m.cpu.r[0], 0x4433);
+    assert_eq!(cycles(&code, setup), [3, 2, 2, 4, 3, 3, 3]);
+}
+
+/// TBH may read an unaligned table entry.
+///
+/// DDI 0403E.e A3.2.1.
+#[test]
+fn tbh_reads_an_unaligned_entry() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "str r2, [r1]\n tbh [r1, r0, lsl #1]\n movs r3, #1\n movs r4, #1"
+    ));
+    let setup = |m: &mut M4| {
+        m.cpu.r[1] = RAM_BASE + 1;
+        m.cpu.r[2] = 2;
+    };
+    assert_eq!(run(&code, setup).cpu.r[3], 0);
+    assert_eq!(cycles(&code, setup), [3, 7]);
+}
+
+/// With CCR.UNALIGN_TRP set, an unaligned LDR raises an UNALIGNED
+/// UsageFault, which escalates.
+///
+/// DDI 0403E.e A3.2.1 and B3.2.8.
+#[test]
+fn unaligned_accesses_trap_with_unalign_trp_set() {
+    let code = code(thumb_asm!(cpu = "cortex-m4", "str r2, [r3]\n ldr r0, [r1]"));
+    let why = hard_fault(&code, |m| {
+        m.cpu.r[1] = RAM_BASE + 2;
+        m.cpu.r[2] = 0x208;
+        m.cpu.r[3] = CCR;
+    });
+    assert_eq!(why, "an unaligned access with CCR.UNALIGN_TRP set");
+}
+
+/// An unaligned access to Device or Strongly-ordered memory, such as the
+/// peripherals and the System Control Space, is UNPREDICTABLE, and so is
+/// one that crosses into another region or into a bit-band alias.
+///
+/// DDI 0403E.e A3.5.7 and table B3-1. 100166 0001-04 section 3.4.3.
+#[test]
+fn unaligned_accesses_to_devices_or_across_regions_are_unpredictable() {
     let ldr = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]"));
-    let fault = fault(&ldr, |m| m.cpu.r[1] = RAM_BASE + 1);
-    let what = "an unaligned load or store, which ARMv7-M allows";
-    assert_eq!(fault, ComponentFault::Unsupported { pc: CODE, what });
+    let device = "an unaligned access to Device or Strongly-ordered memory";
+    let across = "an unaligned access across a region boundary";
+    for (addr, what) in [
+        (0x4000_0001, device),
+        (CPUID + 2, device),
+        (0x3FFF_FFFE, device),
+        (0x1FFF_FFFE, across),
+        (0x21FF_FFFE, across),
+    ] {
+        let fault = fault(&ldr, |m| m.cpu.r[1] = addr);
+        assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE, what }, "{addr:#x}");
+    }
 }
 
 /// CPUID reads as a Cortex-M4 r0p1.
@@ -428,16 +515,23 @@ fn ictr_counts_the_interrupt_lines() {
     assert_eq!(read(ICTR), 0);
 }
 
-/// CCR resets with STKALIGN set, and takes no other value while the
-/// features its other bits control are not modelled. ACTLR reads as zero
-/// and takes no disable bit.
+/// CCR resets with STKALIGN set, and takes no other value than with
+/// UNALIGN_TRP while the features its other bits control are not modelled.
+/// ACTLR reads as zero and takes no disable bit.
 ///
-/// 100166 0001-04 table 4-1: CCR resets to 0x0000_0200.
+/// 100166 0001-04 table 4-1: CCR resets to 0x0000_0200. DDI 0403E.e B3.2.8.
 #[test]
 fn ccr_and_actlr_keep_their_reset_values() {
     assert_eq!(read(CCR), 0x200);
     assert!(write(CCR, 0x200).is_ok());
-    let unmodelled = ComponentFault::Unmodelled { what: "CCR other than its reset value" };
+    let code = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]"));
+    let m = run(&code, |m| {
+        m.cpu.r[0] = 0x208;
+        m.cpu.r[1] = CCR;
+    });
+    assert_eq!(m.cpu.r[2], 0x208);
+    let what = "CCR other than its reset value, apart from UNALIGN_TRP";
+    let unmodelled = ComponentFault::Unmodelled { what };
     assert_eq!(write(CCR, 0x210).err(), Some(unmodelled));
     assert_eq!(read(ACTLR), 0);
     let unmodelled = ComponentFault::Unmodelled { what: "ACTLR's disable bits" };
