@@ -39,5 +39,17 @@ const STM32C031_FILE: &str = include_str!("../chips/c0/stm32c031.toml");
 
 /// The STM32C031x4/x6, as its description files give it.
 pub fn stm32c031() -> Result<Chip, Error> {
-    Ok(microsim_chipdesc::load(FAMILY, KINDS, STM32C031_FILE)?)
+    chip(STM32C031_FILE)
+}
+
+/// The STM32C031x4/x6 as its description files give it, with `edit` applied
+/// to its chip file.
+#[cfg(test)]
+pub(crate) fn stm32c031_edited(edit: impl Fn(&str) -> String) -> Result<Chip, Error> {
+    chip(&edit(STM32C031_FILE))
+}
+
+/// The chip that `file` describes.
+fn chip(file: &str) -> Result<Chip, Error> {
+    Ok(microsim_chipdesc::load(FAMILY, KINDS, file)?)
 }

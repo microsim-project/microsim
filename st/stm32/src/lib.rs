@@ -183,6 +183,9 @@ pub struct Description {
     /// The pads on the pins of the part's package, such as `"PA5"`. Ports
     /// connect only these to the chip's pins.
     pub pins: Vec<String>,
+    /// The pads that share a pin, a group for each pin that has several.
+    /// The pads of a group are on one net.
+    pub bonds: Vec<Vec<String>>,
     /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
     /// the part's package carries it.
     pub nrst: Option<String>,
@@ -193,6 +196,15 @@ pub struct Description {
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     pub datasheet: Datasheet,
+}
+
+impl Description {
+    /// The pads on the pin that carries `pad`, `pad` among them.
+    pub fn bonded<'a>(&'a self, pad: &'a str) -> impl Iterator<Item = &'a str> {
+        let group = self.bonds.iter().find(|group| group.iter().any(|other| other == pad));
+        let others = group.into_iter().flatten().map(String::as_str);
+        std::iter::once(pad).chain(others.filter(move |&other| other != pad))
+    }
 }
 
 /// What a chip's datasheet gives that its description files do not.
@@ -405,7 +417,7 @@ impl Description {
             }
             peripherals.push(description);
         }
-        let pins = pins(chip, &part.package)?;
+        let (pins, bonds) = pins(chip, &part.package)?;
         Ok(Description {
             name: part.name.clone(),
             family,
@@ -420,6 +432,7 @@ impl Description {
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             datasheet,
             pins,
+            bonds,
             peripherals,
         })
     }
@@ -506,21 +519,15 @@ fn gates(
     Ok(gates)
 }
 
-/// The pads on the pins of `chip`'s package `name`.
-fn pins(chip: &Chip, name: &str) -> Result<Vec<String>, Error> {
+/// The pads on the pins of `chip`'s package `name`, and the groups of them
+/// that share a pin.
+fn pins(chip: &Chip, name: &str) -> Result<(Vec<String>, Vec<Vec<String>>), Error> {
     let Some(package) = chip.packages.iter().find(|package| package.name == name) else {
         return error(format!("{} has no package {name}", chip.name));
     };
-    let mut pins = Vec::new();
-    for (pin, pads) in &package.pins {
-        let [pad] = &pads[..] else {
-            return error(format!(
-                "pin {pin} of the {name} has several pads, which is not modelled"
-            ));
-        };
-        pins.push(pad.clone());
-    }
-    Ok(pins)
+    let pins = package.pins.iter().flat_map(|(_, pads)| pads.iter().cloned()).collect();
+    let bonds = package.pins.iter().filter(|(_, pads)| pads.len() > 1);
+    Ok((pins, bonds.map(|(_, pads)| pads.clone()).collect()))
 }
 
 /// The pad among `pins` that carries NRST, if any.
@@ -654,6 +661,8 @@ pub struct Context<'a, 'b> {
     pub(crate) hardware_watchdog: bool,
     /// The nets of the pins that ports have taken, by pin name.
     pins: HashMap<String, NetId>,
+    /// The pads that share a pin: see [`Description::bonds`].
+    bonds: Vec<Vec<String>>,
     /// Pads that are not GPIO pins, as the option bytes or the board make
     /// them something else, such as `"PF2"` as NRST.
     pub(crate) reserved: Vec<(String, Taken)>,
@@ -673,8 +682,19 @@ impl<'a, 'b> Context<'a, 'b> {
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
         let (signals, board, pins) = (HashMap::new(), BTreeMap::new(), HashMap::new());
-        let (reserved, hardware_watchdog) = (Vec::new(), false);
-        Context { sim, builder, shared, gates, signals, board, pins, hardware_watchdog, reserved }
+        let (reserved, hardware_watchdog, bonds) = (Vec::new(), false, Vec::new());
+        Context {
+            sim,
+            builder,
+            shared,
+            gates,
+            signals,
+            board,
+            pins,
+            bonds,
+            hardware_watchdog,
+            reserved,
+        }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -684,9 +704,13 @@ impl<'a, 'b> Context<'a, 'b> {
     }
 
     /// The net of a pin, such as `"PA5"`: the board's, if the wiring puts
-    /// the pin on one, else a net of its own.
+    /// the pin on one, else a net of its own. Pads that share a pin share
+    /// its net.
     pub fn pin(&mut self, name: &str) -> NetId {
-        let net = self.board.remove(name).unwrap_or_else(|| self.sim.add_net(name));
+        let group = self.bonds.iter().find(|group| group.iter().any(|pad| pad == name));
+        let bonded = group.into_iter().flatten().find_map(|pad| self.pins.get(pad)).copied();
+        let board = self.board.remove(name);
+        let net = bonded.or(board).unwrap_or_else(|| self.sim.add_net(name));
         self.pins.insert(name.into(), net);
         net
     }
@@ -942,7 +966,8 @@ impl Describe for Config {
                 return Err(refused(format!("an LSE crystal on a part without {input}")));
             }
             (Some(_), Some(pads)) => {
-                if let Some(pad) = pads.iter().find(|pad| wiring.pins.contains_key(*pad)) {
+                let mut taken = pads.iter().flat_map(|pad| self.device.bonded(pad));
+                if let Some(pad) = taken.find(|&pad| wiring.pins.contains_key(pad)) {
                     return Err(refused(format!(
                         "a board net on {pad}, which the LSE crystal takes"
                     )));
@@ -964,6 +989,33 @@ impl Describe for &'static Description {
     ) -> Result<Builder, BuildError> {
         Box::new(Config::new(*self)).describe(sim, wiring)
     }
+}
+
+/// The board's nets with each also under the other pads of its pin. Refused
+/// if the board puts a pin's pads on different nets.
+fn bond(
+    chip: &Description,
+    mut board: BTreeMap<String, NetId>,
+) -> Result<BTreeMap<String, NetId>, BuildError> {
+    for group in &chip.bonds {
+        let named: Vec<_> = group.iter().filter_map(|pad| Some((pad, *board.get(pad)?))).collect();
+        match named[..] {
+            [] => {}
+            [(_, net), ..] if named.iter().all(|&(_, other)| other == net) => {
+                for pad in group {
+                    board.insert(pad.clone(), net);
+                }
+            }
+            [(first, _), (second, _), ..] => {
+                return Err(BuildError::Config {
+                    chip: chip.name.clone(),
+                    why: format!("board nets on {first} and {second}, which share a pin"),
+                });
+            }
+            [_] => unreachable!("one net is the same as itself"),
+        }
+    }
+    Ok(board)
 }
 
 /// What a config chooses beyond the pins and the start-up time.
@@ -999,8 +1051,10 @@ fn describe(
         .memory("flash", flash, flash_size, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
+    let board = bond(chip, board)?;
     let mut cx = Context::new(sim, &mut builder, &chip.gates);
     cx.board = board;
+    cx.bonds = chip.bonds.clone();
     cx.shared.lsi = lsi.oscillator();
     cx.hardware_watchdog = hardware_watchdog;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
@@ -1026,6 +1080,11 @@ fn describe(
             }
         }
     }
+    // NRST is a pin whether or not a model of its port takes it.
+    let nrst = chip.nrst.as_ref().map(|pad| match cx.pins.get(pad) {
+        Some(&net) => net,
+        None => cx.pin(pad),
+    });
     if let Some(pin) = cx.board.keys().next() {
         return Err(BuildError::NoSuchPin(NoSuchPin {
             chip: chip.name.clone(),
@@ -1033,7 +1092,6 @@ fn describe(
             pins: chip.pins.clone(),
         }));
     }
-    let nrst = chip.nrst.as_ref().map(|pad| cx.pins[pad]);
     let shared = cx.shared;
     builder.shared(shared);
     let temporization = reset::temporization(start_up, chip.datasheet.temporization);
@@ -1320,10 +1378,13 @@ TSSOP20 = { pins = {} }
     }
 
     #[test]
-    fn a_pin_with_several_pads_is_refused() {
-        let chip = sample(|text| text.replace("pins = {}", r#"pins = { 1 = ["PA2", "PA3"] }"#));
-        let message = chip.unwrap_err().message;
-        assert_eq!(message, "pin 1 of the TSSOP20 has several pads, which is not modelled");
+    fn a_pin_with_several_pads_bonds_them() {
+        let pins = r#"pins = { 1 = ["PA2", "PA3"], 2 = "PA4" }"#;
+        let chip = sample(|text| text.replace("pins = {}", pins)).unwrap();
+        assert_eq!(chip.pins, ["PA2", "PA3", "PA4"]);
+        assert_eq!(chip.bonds, [["PA2", "PA3"]]);
+        assert_eq!(chip.bonded("PA3").collect::<Vec<_>>(), ["PA3", "PA2"]);
+        assert_eq!(chip.bonded("PA4").collect::<Vec<_>>(), ["PA4"]);
     }
 
     #[test]
@@ -1501,6 +1562,74 @@ TSSOP20 = { pins = {} }
                 (Time::from_us(3), Level::Low),
             ]
         );
+    }
+
+    /// The STM32C031F6P with PB8 bonded to pin 1 as well as PB7, and PB10 to
+    /// pin 2 as well as PC14.
+    fn bonded() -> &'static Description {
+        static DEVICE: std::sync::OnceLock<Description> = std::sync::OnceLock::new();
+        DEVICE.get_or_init(|| {
+            let edit = |text: &str| {
+                let text = text.replace(r#"1 = "PB7""#, r#"1 = ["PB7", "PB8"]"#);
+                text.replacen(r#"2 = "PC14""#, r#"2 = ["PC14", "PB10"]"#, 1)
+            };
+            let chip = c0::stm32c031_edited(edit).unwrap();
+            Description::new(Family::C0, &chip, "STM32C031F6P", stm32c031::DATASHEET).unwrap()
+        })
+    }
+
+    /// Pads bonded to one pin are on its net: what one drives, the pin
+    /// carries. RM0490 rev 6 section 6.4.12 for IOPENR, and sections 8.5.1
+    /// and 8.5.6 for MODER and ODR.
+    #[test]
+    fn pads_bonded_to_one_pin_share_its_net() {
+        use microsim_core::sim::net::Level;
+        let mut mcu = Standalone::new(skip(bonded())).unwrap();
+        let pin = mcu.pin("PB7").unwrap();
+        assert_eq!(mcu.pin("PB8"), Ok(pin));
+        mcu.write(0x4002_1034, Size::Word, 0b10).unwrap();
+        mcu.write(0x5000_0414, Size::Word, 1 << 8).unwrap();
+        mcu.write(0x5000_0400, Size::Word, 0xFFFD_FFFF).unwrap();
+        assert_eq!(mcu.nets().level(pin), Level::High);
+    }
+
+    #[test]
+    fn a_board_net_on_one_bonded_pad_is_on_the_others() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let wire = sim.add_net("WIRE");
+        let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", wire);
+        let id = chip.rails(rails).build(&mut sim).unwrap();
+        let mcu = Standalone { sim, id, rails };
+        assert_eq!((mcu.pin("PB7"), mcu.pin("PB8")), (Ok(wire), Ok(wire)));
+    }
+
+    #[test]
+    fn bonded_pads_on_different_board_nets_are_refused() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let (one, other) = (sim.add_net("ONE"), sim.add_net("OTHER"));
+        let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", one);
+        let Err(BuildError::Config { why, .. }) =
+            chip.connect("PB7", other).rails(rails).build(&mut sim)
+        else {
+            panic!("the chip was built");
+        };
+        assert_eq!(why, "board nets on PB7 and PB8, which share a pin");
+    }
+
+    /// The LSE crystal takes its pins, and so every pad bonded to them.
+    #[test]
+    fn a_board_net_on_a_pad_bonded_to_a_crystal_pin_is_refused() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let wire = sim.add_net("WIRE");
+        let lse = lse::Lse { start_up: sim::Time::from_ms(1) };
+        let chip = Mcu::builder("U1", skip(bonded()).lse(lse)).connect("PB10", wire);
+        let Err(BuildError::Config { why, .. }) = chip.rails(rails).build(&mut sim) else {
+            panic!("the chip was built");
+        };
+        assert_eq!(why, "a board net on PB10, which the LSE crystal takes");
     }
 
     /// DS13867 rev 4 table 12: no package has PC0, so no board can wire it.
