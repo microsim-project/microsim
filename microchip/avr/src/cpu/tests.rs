@@ -14,6 +14,9 @@ const RAM_END: u16 = 0x21FF;
 struct Memory {
     flash: Vec<u16>,
     data: Vec<u8>,
+    /// The accesses through the data space, with their cycles:
+    /// [`Bus::data_space`].
+    noted: Vec<(u16, Option<u8>, Cycles)>,
 }
 
 impl Bus for Memory {
@@ -32,6 +35,16 @@ impl Bus for Memory {
     fn write(&mut self, addr: u16, value: u8, _: Cycles) -> Result<(), ComponentFault> {
         let byte = self.data.get_mut(usize::from(addr));
         *byte.ok_or(ComponentFault::BadDataAddress { addr: addr.into() })? = value;
+        Ok(())
+    }
+
+    fn data_space(
+        &mut self,
+        addr: u16,
+        write: Option<u8>,
+        cycle: Cycles,
+    ) -> Result<(), ComponentFault> {
+        self.noted.push((addr, write, cycle));
         Ok(())
     }
 
@@ -73,7 +86,7 @@ fn core(eind_mask: u8, rampz_mask: u8, program: &[(u32, &[u16])]) -> (Cpu, Memor
         let at = at as usize;
         flash[at..at + words.len()].copy_from_slice(words);
     }
-    let memory = Memory { flash, data: vec![0; usize::from(RAM_END) + 1] };
+    let memory = Memory { flash, data: vec![0; usize::from(RAM_END) + 1], noted: Vec::new() };
     (Cpu::new(config), memory)
 }
 
@@ -435,4 +448,46 @@ fn without_rampz_elpm_is_invalid_and_its_address_is_the_buses() {
     memory.data[usize::from(RAMPZ)] = 0xA5;
     cpu.step(&mut memory).unwrap();
     assert_eq!(cpu.r[17], 0xA5);
+}
+
+/// LDS Rd, k. DS40002198B section 6.71.
+fn lds(d: u16, k: u16) -> [u16; 2] {
+    [0x9000 | (d << 4), k]
+}
+
+/// STS k, Rr. DS40002198B section 6.124.
+fn sts(k: u16, r: u16) -> [u16; 2] {
+    [0x9200 | (r << 4), k]
+}
+
+/// LDS and STS are accesses through the data space whatever they reach,
+/// the registers the core holds included, and IN and OUT are not.
+///
+/// DS40002211A section 9.1.1 has only that internal accesses show on the
+/// pins of the external memory interface. On an Arduino Mega 2560 an LDS
+/// of r16, GPIOR0 or SRAM gave an ALE pulse, and an IN or OUT of GPIOR0
+/// none: `tests/firmware/xmem-internal.c`.
+#[test]
+fn lds_and_sts_go_through_the_data_space_and_in_and_out_do_not() {
+    let program = [lds(17, 0x0010), sts(0x1000, 17)].concat();
+    let program = [&program[..], &[input(18, 0x1E), out(0x1E, 18)]].concat();
+    let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
+    memory.data[0x3E] = 0x5A;
+    cpu.r[16] = 0xA5;
+    for _ in 0..4 {
+        cpu.step(&mut memory).unwrap();
+    }
+    assert_eq!(memory.noted, [(0x0010, None, 1), (0x1000, Some(0xA5), 1)]);
+    assert_eq!(cpu.r[18], 0x5A, "IN still reads");
+}
+
+/// RCALL pushes its three bytes through the data space, all in its access
+/// cycle, low byte first.
+#[test]
+fn rcall_pushes_through_the_data_space() {
+    let (mut cpu, mut memory) = atmega2560(&[(0, &[RCALL_PLUS_ONE])]);
+    cpu.step(&mut memory).unwrap();
+    let sp = RAM_END;
+    let pushed = [(sp, Some(0x01), 1), (sp - 1, Some(0x00), 1), (sp - 2, Some(0x00), 1)];
+    assert_eq!(memory.noted, pushed);
 }

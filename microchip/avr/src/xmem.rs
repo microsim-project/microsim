@@ -40,6 +40,24 @@
 //! and the bus keeper, if XMBK is set, holds the last level on them
 //! (section 9.4.2).
 //!
+//! # Internal accesses
+//!
+//! While SRE is set, an access to internal memory through the data space
+//! shows on the pins too, without RD or WR (section 9.1.1). That is any
+//! access LD, ST, LDS, STS, PUSH, POP, a call, a return or an interrupt
+//! entry makes below external memory, to the registers too, but not one of
+//! IN or OUT. It runs the bus cycle of an external access from the same T1
+//! to T3, where a write puts its data out and a read lets AD7:0 go, and
+//! does not lengthen the instruction. The next access cuts it short.
+//!
+//! The datasheet says no more than that. An Arduino Mega 2560 settled the
+//! rest (`tests/firmware/xmem-internal.c`): one ALE pulse for each such
+//! instruction, none for IN and OUT, the address and then the data of a
+//! write on AD7:0, later than for an external one, and after a read the
+//! address. A call or return moves its bytes in the same cycle, so they
+//! give one pulse there too. Which address AD7:0 then show, the hardware
+//! test did not see: the model shows the last byte's.
+//!
 //! Not modelled, and a fault when used: an access to external memory while
 //! SRE is clear, which the datasheet leaves undefined. Section 9.1.1 says
 //! only that the space above SRAM is then not mapped into SRAM.
@@ -47,10 +65,11 @@
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{first, join};
+use std::pin::Pin;
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +90,10 @@ pub const REGISTERS: [ModelledRegister; 2] = [
 // XMCRA
 /// External SRAM/XMEM Enable.
 const SRE: u8 = 1 << 7;
+
+/// Where the chip sends the accesses to internal memory, for the interface
+/// to show them: at this plus their address, outside the data space.
+pub const INTERNAL: u32 = 0x1_0000;
 /// Wait-state Sector Limit, bits 6:4.
 const SRL_SHIFT: u8 = 4;
 /// Wait-state Select Bits for the Upper Sector, bits 3:2.
@@ -124,38 +147,74 @@ async fn behaviour(cx: Cx<Regs>) {
     join(bus(&cx), keeper(&cx)).await;
 }
 
-/// Run a bus cycle for each access to external memory, and answer it at
-/// its end.
+/// What the bus task races: the next access, or the end of a bus cycle.
+type Race<'a> = Pin<Box<dyn Future<Output = Option<Deferred>> + Send + 'a>>;
+
+/// Run a bus cycle for each access, from its T1. One to external memory
+/// is answered at the end of its bus cycle. One to internal memory is
+/// answered at once, and the next access cuts its bus cycle short.
 async fn bus(cx: &Cx<Regs>) {
+    let mut next = cx.deferred().await;
     loop {
-        let access = cx.deferred().await;
-        let t1 = cx.now();
-        let addr = access.addr as u16;
-        let (strobe, idle) = cx.regs(|regs| regs.wait_states(addr));
+        let access = next;
         let write = access.write.map(|value| value as u8);
-        cx.access(|regs, bus| regs.address_out(addr, bus));
-        cx.until(t1 + 1).await;
-        // The port passes AD7:0 on to the pins a step after the interface
-        // drives them. ALE goes the same way, so it falls a step after the
-        // address is on the pins, and a latch on its falling edge takes it.
-        let settled = cx.regs(|regs| regs.wires.settled);
-        let toggle = if cx.level(settled) == Level::High { Drive::Low } else { Drive::High };
-        let toggled = cx.changed(settled);
-        cx.access(|regs, bus| {
-            regs.drive_ad(addr as u8, bus);
-            bus.drive(regs.wires.settle, toggle);
-        });
-        toggled.await;
-        cx.access(|regs, bus| bus.drive(regs.wires.ale, Drive::Low));
-        cx.until(t1 + 2).await;
-        cx.access(|regs, bus| regs.strobe(write, bus));
-        cx.until(t1 + 2 + strobe).await;
-        let value = cx.access(|regs, bus| regs.strobe_ends(write.is_none(), bus));
-        if idle > 0 {
-            cx.until(t1 + 2 + strobe + idle).await;
+        if access.addr < INTERNAL {
+            let value = bus_cycle(cx, access.addr as u16, write, true).await;
+            cx.answer(access, Ok(u32::from(value)));
+            next = cx.deferred().await;
+            continue;
         }
-        cx.answer(access, Ok(u32::from(value)));
+        let addr = (access.addr - INTERNAL) as u16;
+        cx.answer(access, Ok(0));
+        // The next access comes first, so that a bus cycle cut short does
+        // nothing more at the cycle the next one starts.
+        let racing: [Race; 2] = [
+            Box::pin(async { Some(cx.deferred().await) }),
+            Box::pin(async move {
+                bus_cycle(cx, addr, write, false).await;
+                None
+            }),
+        ];
+        next = match first(racing).await {
+            (_, Some(access)) => access,
+            (_, None) => cx.deferred().await,
+        };
     }
+}
+
+/// Run a bus cycle for an access to `addr` from T1, now, and return what a
+/// read takes from AD7:0: 0 for internal memory, which `external` is
+/// false for. Then RD and WR stay high, and the cycle ends in T3 with the
+/// data of a write on AD7:0, or with them let go for a read.
+async fn bus_cycle(cx: &Cx<Regs>, addr: u16, write: Option<u8>, external: bool) -> u8 {
+    let t1 = cx.now();
+    cx.access(|regs, bus| regs.address_out(addr, bus));
+    cx.until(t1 + 1).await;
+    // The port passes AD7:0 on to the pins a step after the interface
+    // drives them. ALE goes the same way, so it falls a step after the
+    // address is on the pins, and a latch on its falling edge takes it.
+    let settled = cx.regs(|regs| regs.wires.settled);
+    let toggle = if cx.level(settled) == Level::High { Drive::Low } else { Drive::High };
+    let toggled = cx.changed(settled);
+    cx.access(|regs, bus| {
+        regs.drive_ad(addr as u8, bus);
+        bus.drive(regs.wires.settle, toggle);
+    });
+    toggled.await;
+    cx.access(|regs, bus| bus.drive(regs.wires.ale, Drive::Low));
+    cx.until(t1 + 2).await;
+    if !external {
+        cx.access(|regs, bus| regs.data_out(write, bus));
+        return 0;
+    }
+    let (strobe, idle) = cx.regs(|regs| regs.wait_states(addr));
+    cx.access(|regs, bus| regs.strobe(write, bus));
+    cx.until(t1 + 2 + strobe).await;
+    let value = cx.access(|regs, bus| regs.strobe_ends(write.is_none(), bus));
+    if idle > 0 {
+        cx.until(t1 + 2 + strobe + idle).await;
+    }
+    value
 }
 
 /// Keep each line of AD7:0 at its last level while XMBK is set.
@@ -202,7 +261,8 @@ fn drive(level: bool) -> Drive {
 }
 
 impl Regs {
-    fn enabled(&self) -> bool {
+    /// Whether the interface is on: SRE.
+    pub(crate) fn enabled(&self) -> bool {
         self.xmcra & SRE != 0
     }
 
@@ -260,19 +320,20 @@ impl Regs {
         self.drive_high_address(bus);
     }
 
-    /// T3: the strobe falls. A read lets AD7:0 go, and a write puts its
-    /// data out.
-    fn strobe(&self, write: Option<u8>, bus: &mut BusCx) {
+    /// T3: a read lets AD7:0 go, and a write puts its data out.
+    fn data_out(&self, write: Option<u8>, bus: &mut BusCx) {
         match write {
-            Some(value) => {
-                self.drive_ad(value, bus);
-                bus.drive(self.wires.wr, Drive::Low);
-            }
-            None => {
-                self.release_ad(bus);
-                bus.drive(self.wires.rd, Drive::Low);
-            }
+            Some(value) => self.drive_ad(value, bus),
+            None => self.release_ad(bus),
         }
+    }
+
+    /// T3 of an access to external memory: [`Regs::data_out`], and the
+    /// strobe falls.
+    fn strobe(&self, write: Option<u8>, bus: &mut BusCx) {
+        self.data_out(write, bus);
+        let strobe = if write.is_some() { self.wires.wr } else { self.wires.rd };
+        bus.drive(strobe, Drive::Low);
     }
 
     /// The strobe rises. A read takes AD7:0 as they are just then, and
@@ -335,6 +396,10 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        if addr >= INTERNAL {
+            cx.defer()?;
+            return Ok(0);
+        }
         let addr = addr as u16;
         if addr >= self.external {
             self.external_access(cx)?;
@@ -355,6 +420,9 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        if addr >= INTERNAL {
+            return cx.defer();
+        }
         let addr = addr as u16;
         if addr >= self.external {
             return self.external_access(cx);

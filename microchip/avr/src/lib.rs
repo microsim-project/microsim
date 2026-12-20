@@ -96,6 +96,23 @@ pub trait Bus {
     /// Write one byte of data memory.
     fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Self::Error>;
 
+    /// Note an access to data memory at `addr`, in `cycle` of the
+    /// instruction, through the data space: one that LD, ST, LDS, STS, PUSH,
+    /// POP, a call, a return or an interrupt entry makes, but not IN, OUT,
+    /// SBI, CBI, SBIC or SBIS. `write` has what a write stores.
+    ///
+    /// It comes just before the access, and for the registers the core
+    /// holds too. The ATmega2560's external memory interface shows such
+    /// accesses on its pins.
+    fn data_space(
+        &mut self,
+        _addr: u16,
+        _write: Option<u8>,
+        _cycle: Cycles,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Change a single bit of an I/O register, as SBI and CBI do.
     ///
     /// This is separate from `write` because on this chip family SBI and CBI

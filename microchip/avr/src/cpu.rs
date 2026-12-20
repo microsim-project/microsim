@@ -396,9 +396,9 @@ impl Cpu {
                 let addr = IO_BASE + (((op >> 5) & 0x30) | (op & 0x0F));
                 self.access_cycle = 0;
                 if op & 0x0800 != 0 {
-                    self.write(bus, addr, self.r[d])?; // OUT
+                    self.write_io(bus, addr, self.r[d])?; // OUT
                 } else {
-                    self.r[d] = self.read(bus, addr)?; // IN
+                    self.r[d] = self.read_io(bus, addr)?; // IN
                 }
                 Ok(1)
             }
@@ -823,8 +823,23 @@ impl Cpu {
         [self.r[low], self.r[low + 1]] = value.to_le_bytes();
     }
 
-    /// Read data memory, including the registers that live inside the core.
+    /// Read data memory through the data space, including the registers
+    /// that live inside the core.
     pub fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
+        bus.data_space(addr, None, self.access_cycle)?;
+        self.read_io(bus, addr)
+    }
+
+    /// Write data memory through the data space, including the registers
+    /// that live inside the core.
+    pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
+        bus.data_space(addr, Some(value), self.access_cycle)?;
+        self.write_io(bus, addr, value)
+    }
+
+    /// Read data memory as IN does, which is not an access through the
+    /// data space: [`Bus::data_space`].
+    fn read_io<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
         match addr {
             0..=31 => Ok(self.r[usize::from(addr)]),
             SPL => Ok(self.sp as u8),
@@ -836,8 +851,8 @@ impl Cpu {
         }
     }
 
-    /// Write data memory, including the registers that live inside the core.
-    pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
+    /// Write data memory as OUT does: [`Cpu::read_io`].
+    fn write_io<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
         match addr {
             0..=31 => self.r[usize::from(addr)] = value,
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),

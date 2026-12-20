@@ -354,6 +354,9 @@ pub struct Memory {
     /// from 0x20, for comparing against simulators that model them that
     /// way. `None`, the default, makes them faults.
     plain_io: Option<Vec<u8>>,
+    /// The external memory interface, which shows accesses to internal
+    /// memory on its pins while it is on.
+    xmem: Option<PeripheralId>,
 }
 
 impl Memory {
@@ -365,6 +368,7 @@ impl Memory {
             data: vec![0; usize::from(device.ram_end) + 1],
             fuses,
             plain_io: None,
+            xmem: None,
         }
     }
 
@@ -646,6 +650,29 @@ impl InstructionBus<'_> {
         Ok(answer)
     }
 
+    /// Show `access` to internal memory, whose access to SRAM is in `cycle`
+    /// of the instruction, on the pins of the external memory interface, if
+    /// the chip has one and it is on. It takes no longer than without.
+    ///
+    /// The interface answers at once. Only what it was asked counts when
+    /// the instruction is done again, as SRE may have changed since.
+    fn internal(&mut self, access: IoAccess, cycle: Cycles) -> Result<(), Stopped> {
+        let Some(xmem) = self.mem.xmem else {
+            return Ok(());
+        };
+        let t1 = (self.start + u64::from(cycle)).saturating_sub(1).max(self.external.end);
+        let request = Request::Access(access);
+        let shown = if self.made < self.answers.len() {
+            self.asked[self.made] == Some((t1, request))
+        } else {
+            self.io.peripherals.typed::<xmem::Xmem>(xmem).regs(xmem::Regs::enabled)
+        };
+        if shown {
+            self.request(t1, request)?;
+        }
+        Ok(())
+    }
+
     /// The core has entered the handler for `vector` at `cycle`.
     fn acknowledge(&mut self, cycle: u64, vector: u32) -> Result<(), Stopped> {
         self.request(cycle, Request::Acknowledge(vector)).map(|_| ())
@@ -684,6 +711,19 @@ impl Bus for InstructionBus<'_> {
         // that same edge still see the old value.
         let edge = self.start + u64::from(cycle) + 1;
         self.request(edge, Request::Access(access)).map(|_| ())
+    }
+
+    fn data_space(&mut self, addr: u16, write: Option<u8>, cycle: Cycles) -> Result<(), Stopped> {
+        // Accesses above SRAM are the interface's anyway.
+        if addr > self.mem.device.ram_end {
+            return Ok(());
+        }
+        let addr = xmem::INTERNAL + u32::from(addr);
+        let access = match write {
+            None => IoAccess::Read(addr, Size::Byte),
+            Some(value) => IoAccess::Write(addr, Size::Byte, u32::from(value)),
+        };
+        self.internal(access, cycle)
     }
 
     fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
@@ -1045,6 +1085,36 @@ impl Wiring<'_> {
 }
 
 /// Add the model `planned` of `device`, as `wiring` wires it.
+/// Give `id` the data-space addresses `addresses`.
+fn claim(map: &mut AddressMap, addresses: impl IntoIterator<Item = u16>, id: PeripheralId) {
+    for address in addresses {
+        map.claim(u32::from(address), u32::from(address), id);
+    }
+}
+
+/// Add the device's models and give them their addresses. Returns the
+/// external memory interface, if the device has one.
+fn add_models(
+    peripherals: &mut Peripherals,
+    map: &mut AddressMap,
+    device: &Device,
+    wiring: &Wiring,
+    clock: fuses::SystemClock,
+    fused: Fused,
+) -> Option<PeripheralId> {
+    let mut xmem = None;
+    for planned in &device.models {
+        let id = add_model(peripherals, planned, device, wiring, clock, fused);
+        claim(map, planned.addresses.iter().copied(), id);
+        if let Model::Xmem { external, .. } = planned.model {
+            claim(map, external..=0xFFFF, id);
+            map.claim(xmem::INTERNAL, xmem::INTERNAL + 0xFFFF, id);
+            xmem = Some(id);
+        }
+    }
+    xmem
+}
+
 fn add_model(
     peripherals: &mut Peripherals,
     planned: &Planned,
@@ -1141,11 +1211,6 @@ impl Core for Cpu {
         let board = wiring.pins;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        let mut claim = |addresses: &mut dyn Iterator<Item = u16>, id| {
-            for address in addresses {
-                map.claim(u32::from(address), u32::from(address), id);
-            }
-        };
 
         let ChipPins { ports: mut pins, names, reset: reset_net, vbus: vbus_net } =
             chip_pins(device, reset_pin, board, sim)?;
@@ -1169,7 +1234,7 @@ impl Core for Cpu {
         for planned in &device.ports {
             let port = pins.remove(&planned.letter).expect("made above");
             let id = peripherals.push(&planned.name[..], gpio::port(port, planned.pinx));
-            claim(&mut (planned.pinx..planned.pinx + 3), id);
+            claim(&mut map, planned.pinx..planned.pinx + 3, id);
         }
 
         let wiring = Wiring {
@@ -1180,13 +1245,7 @@ impl Core for Cpu {
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             xmem,
         };
-        for planned in &device.models {
-            let id = add_model(&mut peripherals, planned, device, &wiring, clock, fused);
-            claim(&mut planned.addresses.iter().copied(), id);
-            if let Model::Xmem { external, .. } = planned.model {
-                claim(&mut (external..=0xFFFF), id);
-            }
-        }
+        let xmem = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
         // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
         // HWBE is programmed.
@@ -1205,7 +1264,8 @@ impl Core for Cpu {
         let chip = Chip::new(Io::new(peripherals, map), clock.hz())
             .with_shared(SharedState::new(crate::Shared::default()));
         let config = core_config(device, reset_vector);
-        let memory = Memory::new(device, fuses);
+        let mut memory = Memory::new(device, fuses);
+        memory.xmem = xmem;
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {
             sim.drive(driver, Drive::PullUp);

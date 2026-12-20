@@ -256,11 +256,12 @@ fn sre_takes_the_control_lines_over_whatever_ddrx_says() {
         history.iter().map(|&(_, level)| level).collect::<Vec<_>>()
     };
     // Floating as inputs, low as the port's outputs, idle as the
-    // interface's, and the port's again.
+    // interface's, and the port's again. The STS that clears SRE is an
+    // access while SRE is still set, which pulses ALE.
     let (floating, low, high) = (Level::Floating, Level::Low, Level::High);
     assert_eq!(levels("PG0"), [floating, low, high, low], "WR");
     assert_eq!(levels("PG1"), [floating, low, high, low], "RD");
-    assert_eq!(levels("PG2"), [floating, low], "ALE, low throughout");
+    assert_eq!(levels("PG2"), [floating, low, high, low], "ALE, one pulse");
 }
 
 /// Table 13-4: while the interface lets AD7:0 go for a read, a pin has its
@@ -385,4 +386,71 @@ fn the_reserved_bits_of_xmcrb_read_as_zero() {
     assert_eq!(mcu.read(0x75, Size::Byte), Ok(0x87));
     mcu.write(0x74, Size::Byte, 0x7F).unwrap();
     assert_eq!(mcu.read(0x74, Size::Byte), Ok(0x7F));
+}
+
+/// A chip that sets XMBK and SRE, with the pull-ups of port A off, then
+/// runs `words` and halts in `rjmp .`.
+fn run_after_sre(words: &[u16]) -> Standalone {
+    // ldi r16, 0x80; sts 0x75, r16; sts 0x74, r16
+    let mut program = vec![0xE800, 0x9300, 0x0075, 0x9300, 0x0074];
+    program.extend(words);
+    program.push(0xCFFF);
+    let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut mcu = Standalone::new(board()).unwrap();
+    mcu.mem.load_flash(0, &bytes).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    mcu
+}
+
+/// Section 9.1.1: while SRE is set, "an internal access will cause
+/// activity on address, data and ALE ports, but the RD and WR strobes will
+/// not toggle". On an Arduino Mega 2560 each instruction that accesses the
+/// data space gave one ALE pulse, also for the registers and the I/O
+/// registers there, calls and returns too, and IN and OUT none:
+/// `tests/firmware/xmem-internal.c`.
+#[test]
+fn internal_accesses_pulse_ale_once_per_instruction_as_on_hardware() {
+    let cases: [(&str, &[u16], usize); 11] = [
+        ("LDS SRAM", &[0x9120, 0x1000], 1),
+        ("STS SRAM", &[0x9210, 0x1000], 1),
+        ("LD X", &[0xE1B0, 0x912C], 1),
+        ("LDS r16", &[0x9120, 0x0010], 1),
+        ("LDS GPIOR0", &[0x9120, 0x003E], 1),
+        ("IN GPIOR0", &[0xB12E], 0),
+        ("OUT GPIOR0", &[0xB81E], 0),
+        ("LDS UBRR0L", &[0x9120, 0x00C4], 1),
+        ("PUSH, POP", &[0x921F, 0x912F], 2),
+        ("RCALL", &[0xD000], 1),
+        ("RCALL, RET", &[0xD001, 0xC001, 0x9508], 2),
+    ];
+    for (name, words, pulses) in cases {
+        let mcu = run_after_sre(words);
+        assert_eq!(changes(&mcu, "PG2", Level::Low).len(), pulses, "{name}: ALE");
+        for strobe in ["PG0", "PG1"] {
+            assert!(changes(&mcu, strobe, Level::Low).is_empty(), "{name}: {strobe}");
+        }
+    }
+}
+
+/// On an Arduino Mega 2560, with the bus keeper on, PINA read right after
+/// an internal STS has the low byte of its address, and three cycles later
+/// its data. After an internal LDS it has the address, not the byte read:
+/// `tests/firmware/xmem-internal.c`.
+#[test]
+fn internal_accesses_leave_the_address_or_data_on_ad7_0_as_on_hardware() {
+    // ldi r16, 0xA5 / 0x96; in r17, PINA; nop
+    let (a5, x96, in_pina, nop) = (0xEA05, 0xE906, 0xB110, 0x0000);
+    let sts = [0x9300, 0x1055];
+    let lds = [0x9100, 0x1034];
+    let sram = [x96, 0x9300, 0x1034];
+    let cases: [(&str, Vec<u16>, u8); 4] = [
+        ("STS, IN", [&[a5][..], &sts, &[in_pina]].concat(), 0x55),
+        ("STS, 3 NOPs, IN", [&[a5][..], &sts, &[nop, nop, nop, in_pina]].concat(), 0xA5),
+        ("LDS, IN", [&sram[..], &lds, &[in_pina]].concat(), 0x34),
+        ("LDS, 3 NOPs, IN", [&sram[..], &lds, &[nop, nop, nop, in_pina]].concat(), 0x34),
+    ];
+    for (name, words, pins) in cases {
+        let mcu = run_after_sre(&words);
+        assert_eq!(mcu.cpu.r[17], pins, "{name}");
+    }
 }

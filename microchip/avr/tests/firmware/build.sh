@@ -33,3 +33,7 @@ avr-gcc -mmcu=atmega2560 -nostartfiles -nostdlib \
 # Times the external memory interface. Also a test to run on an Arduino Mega
 # 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o xmem-timing.elf xmem-timing.c
+
+# What the external memory interface does on its pins during internal
+# accesses. A test to run on an Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o xmem-internal.elf xmem-internal.c
