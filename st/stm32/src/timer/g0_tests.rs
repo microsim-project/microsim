@@ -14,6 +14,8 @@ use crate::stm32g071::{Config, StartUp, device};
 const TIM1: u32 = 0x4001_2C00;
 const TIM2: u32 = 0x4000_0000;
 const TIM3: u32 = 0x4000_0400;
+const TIM6: u32 = 0x4000_1000;
+const TIM7: u32 = 0x4000_1400;
 const TIM16: u32 = 0x4001_4400;
 const TIM17: u32 = 0x4001_4800;
 
@@ -23,8 +25,9 @@ const IOPENR: u32 = 0x4002_1034;
 const APBENR1: u32 = 0x4002_103C;
 const APBENR2: u32 = 0x4002_1040;
 
-/// A G071 with TIM1, TIM2, TIM3, TIM16 and TIM17 clocked, APBENR1's bits 0
-/// and 1 and APBENR2's bits 11, 17 and 18, sleeping in a WFI loop.
+/// A G071 with TIM1, TIM2, TIM3, TIM6, TIM7, TIM16 and TIM17 clocked,
+/// APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11, 17 and 18, sleeping in
+/// a WFI loop.
 fn chip() -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     let elf = thumb_asm!(
@@ -37,7 +40,7 @@ fn chip() -> Standalone {
     "
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    mcu.write(APBENR1, Size::Word, 0b11).unwrap();
+    mcu.write(APBENR1, Size::Word, 0b11_0011).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 11 | 1 << 17 | 1 << 18).unwrap();
     mcu
 }
@@ -322,4 +325,84 @@ fn tim2_drives_pwm_with_a_32_bit_period() {
     // 100 000 counts of 62.5 ns at 16 MHz: high for 70 000 of them.
     assert_eq!(rises[1].0 - rises[0].0, Time::from_us(6250));
     assert_eq!(fall.0 - rises[0].0, Time::from_us(4375));
+}
+
+// ---- TIM6 and TIM7 ----
+
+/// RM0444 rev 6 section 23.3.2: the basic timers count up from 0 to ARR,
+/// and the overflow is an update event, which sets UIF (section 23.4.4).
+/// With UIE (section 23.4.3) it requests the interrupt, on vector 17 for TIM6
+/// and 18 for TIM7 (table 61).
+#[test]
+fn the_basic_timers_count_and_request_their_interrupts() {
+    for (name, base, line) in [("TIM6", TIM6, 17), ("TIM7", TIM7, 18)] {
+        let mut mcu = chip();
+        // PSC = 15: a count per microsecond at 16 MHz. ARR = 9: an update
+        // every 10 µs.
+        write(&mut mcu, base + 0x28, 15).unwrap();
+        write(&mut mcu, base + 0x2C, 9).unwrap();
+        write(&mut mcu, base + 0x14, 1).unwrap();
+        write(&mut mcu, base + 0x10, 0).unwrap();
+        write(&mut mcu, base + 0x0C, 1).unwrap();
+        write(&mut mcu, base, 1).unwrap();
+        let start = mcu.now();
+        assert_eq!(mcu.run_to(start + Time::from_ns(4500)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(4), "{name}");
+        assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(0), "{name}");
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 0, "{name}");
+        assert_eq!(mcu.run_to(start + Time::from_ns(10_500)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(0), "{name}");
+        assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(1), "{name}");
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 1, "{name}");
+    }
+}
+
+/// RM0444 rev 6 section 23.4.3: UDE makes the update event request the DMA,
+/// on TIM6_UP and TIM7_UP (table 55).
+#[test]
+fn the_basic_timers_request_the_dma_at_the_update() {
+    for (name, base) in [("TIM6", TIM6), ("TIM7", TIM7)] {
+        let mut mcu = chip();
+        let request = mcu.nets().find(&format!("{name}_UP_DMA")).unwrap();
+        write(&mut mcu, base + 0x2C, 9).unwrap();
+        write(&mut mcu, base + 0x0C, 1 << 8).unwrap();
+        write(&mut mcu, base, 1).unwrap();
+        assert_eq!(mcu.nets().level(request), Level::Low, "{name}");
+        let start = mcu.now();
+        assert_eq!(mcu.run_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
+        assert_eq!(mcu.nets().level(request), Level::High, "{name}");
+    }
+}
+
+/// RM0444 rev 6 section 23.4 and table 126: the basic timers have no
+/// channels, so no TIMx_CCMRx, TIMx_CCER or TIMx_CCRx, no TIMx_DCR or
+/// TIMx_DMAR, and no TIMx_TISEL. Section 23.4.1: TIMx_CR1 has no CKD, DIR or
+/// CMS.
+#[test]
+fn the_basic_timers_have_no_channels() {
+    let mut mcu = chip();
+    for offset in [0x18, 0x20, 0x34, 0x48, 0x4C, 0x68] {
+        let result = mcu.read(TIM6 + offset, Size::Word);
+        let fault = ComponentFault::Peripheral {
+            peripheral: "TIM6".into(),
+            fault: PeripheralFault::NoModel { register: None, offset },
+        };
+        let component = Component { reference: "U1".into(), value: Some("STM32G071RBT".into()) };
+        assert_eq!(result, Err(Fault::Component { component, fault }), "{offset:#x}");
+    }
+    for value in [1 << 4, 0b11 << 5, 1 << 8] {
+        let reserved = refused("TIM6", "a reserved bit of TIMx_CR1");
+        assert_eq!(write(&mut mcu, TIM6, value), reserved, "{value:#x}");
+    }
+}
+
+/// RM0444 rev 6 section 23.4.2: MMS selects what TRGO carries, to the DAC
+/// and the ADC (sections 9.3.2 and 9.3.4), which have no models.
+#[test]
+fn the_basic_timers_master_mode_is_refused() {
+    let mut mcu = chip();
+    let refusal = refused("TIM6", "timer master mode (MMS)");
+    assert_eq!(write(&mut mcu, TIM6 + 0x04, 0b010 << 4), refusal);
+    let reserved = refused("TIM6", "a reserved bit of TIMx_CR2");
+    assert_eq!(write(&mut mcu, TIM6 + 0x04, 1 << 7), reserved);
 }

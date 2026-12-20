@@ -852,6 +852,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::G0, "tim2") => (timer::add_tim2, timer::G0_TIM2_REGISTERS, TIM3_SIGNALS),
         (Family::C0, "tim3") => (timer::add_tim3, timer::TIM3_REGISTERS, TIM3_SIGNALS),
         (Family::G0, "tim3") => (timer::add_tim3, timer::G0_TIM3_REGISTERS, TIM3_SIGNALS),
+        (Family::G0, "tim6") => (timer::add_tim6, timer::G0_TIM6_REGISTERS, &[]),
         // The model uses TIM14's channel as an output only: input capture is
         // a fault.
         (Family::C0 | Family::G0, "tim14") => {

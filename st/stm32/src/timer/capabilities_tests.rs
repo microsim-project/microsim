@@ -2,12 +2,19 @@
 
 use super::*;
 
-/// Each C0 timer with the registers it lists.
-const C0: &[(&str, &Capabilities, &[ModelledRegister])] = &[
-    ("TIM1", &c0::TIM1, TIM1_REGISTERS),
-    ("TIM3", &c0::TIM3, TIM3_REGISTERS),
-    ("TIM14", &c0::TIM14, TIM14_REGISTERS),
-    ("TIM16", &c0::TIM16, TIM16_REGISTERS),
+/// Each timer with the registers it lists.
+const TIMERS: &[(&str, &Capabilities, &[ModelledRegister])] = &[
+    ("C0 TIM1", &c0::TIM1, TIM1_REGISTERS),
+    ("C0 TIM3", &c0::TIM3, TIM3_REGISTERS),
+    ("C0 TIM14", &c0::TIM14, TIM14_REGISTERS),
+    ("C0 TIM16", &c0::TIM16, TIM16_REGISTERS),
+    ("G0 TIM1", &g0::TIM1, G0_TIM1_REGISTERS),
+    ("G0 TIM2", &g0::TIM2, G0_TIM2_REGISTERS),
+    ("G0 TIM3", &g0::TIM3, G0_TIM3_REGISTERS),
+    ("G0 TIM6", &g0::TIM6, G0_TIM6_REGISTERS),
+    ("G0 TIM14", &g0::TIM14, TIM14_REGISTERS),
+    ("G0 TIM16", &g0::TIM16, TIM16_REGISTERS),
+    ("G0 TIM17", &g0::TIM17, TIM16_REGISTERS),
 ];
 
 /// The reset value of the register at `offset`, if the list has it.
@@ -17,11 +24,16 @@ fn reset(registers: &[ModelledRegister], offset: u32) -> Option<u32> {
 
 #[test]
 fn a_timer_lists_the_registers_its_capabilities_name() {
-    for &(name, caps, registers) in C0 {
+    for &(name, caps, registers) in TIMERS {
         let has = |offset| reset(registers, offset).is_some();
         assert_eq!(has(reg::CR2), caps.cr2 != 0, "{name} CR2");
         assert_eq!(has(reg::SMCR), caps.slave, "{name} SMCR");
-        assert_eq!(has(reg::DCR) && has(reg::DMAR), caps.dma, "{name} DCR and DMAR");
+        assert_eq!(has(reg::DCR), caps.burst, "{name} DCR");
+        assert_eq!(has(reg::DMAR), caps.burst, "{name} DMAR");
+        assert_eq!(has(reg::OR1), caps.or1, "{name} OR1");
+        assert_eq!(has(reg::TISEL), caps.tisel != Tisel::Absent, "{name} TISEL");
+        assert_eq!(has(reg::CCMR1), caps.channels > 0, "{name} CCMR1");
+        assert_eq!(has(reg::CCER), caps.channels > 0, "{name} CCER");
         assert_eq!(has(reg::RCR), caps.rcr != 0, "{name} RCR");
         assert_eq!(has(reg::BDTR), caps.breaks(), "{name} BDTR");
         assert_eq!(has(reg::AF1), caps.af1.is_some(), "{name} AF1");
@@ -37,7 +49,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
 
 #[test]
 fn a_timers_break_inputs_reset_enabled() {
-    for &(name, caps, registers) in C0 {
+    for &(name, caps, registers) in TIMERS {
         let enabled = |offset, bit| reset(registers, offset).map(|value| value & bit != 0);
         if caps.break_inputs > 0 {
             assert_eq!(enabled(reg::AF1, BKINE), Some(true), "{name} BKINE");
@@ -50,9 +62,10 @@ fn a_timers_break_inputs_reset_enabled() {
 
 #[test]
 fn a_timers_outputs_and_breaks_agree() {
-    for &(name, caps, _) in C0 {
+    for &(name, caps, _) in TIMERS {
         assert!(caps.pins <= caps.channels, "{name} pins");
         assert!(caps.complementary <= caps.pins, "{name} complementary outputs");
+        assert!(caps.dma || !caps.burst, "{name} DMA bursts");
         assert_eq!(caps.break_inputs > 0, caps.breaks(), "{name} break inputs");
         assert_eq!(caps.complementary > 0, caps.breaks(), "{name} complementary outputs");
         assert_eq!(caps.af2 != 0, caps.break_inputs > 1, "{name} AF2");

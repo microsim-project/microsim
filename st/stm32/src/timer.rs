@@ -1,6 +1,6 @@
 //! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20, and the STM32G0's, with TIM2, RM0444 rev 6 chapters 21, 22, 24 and
-//! 25 (see [`g0`]). The sections cited are RM0490's.
+//! to 20, and the STM32G0's, with TIM2, TIM6 and TIM7, RM0444 rev 6 chapters
+//! 21 to 25 (see [`g0`]). The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -11,8 +11,10 @@
 //! repetition counter and the main output enable of the break. TIM1 has what
 //! TIM3 and TIM16 have, on four channels, and channels 5 and 6, which compare
 //! but have no pin, with two interrupt lines. The G0's TIM2 is TIM3 with a
-//! 32-bit counter, ARR and CCRx. All are the one model, which
-//! takes the registers and settings its [`Capabilities`] name.
+//! 32-bit counter, ARR and CCRx. Its TIM6 and TIM7 count up and have no
+//! channels, their update requesting the interrupt and the DMA. All are the
+//! one model, which takes the registers and settings its [`Capabilities`]
+//! name.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which count and capture in [`Regs::catch_up`]
@@ -508,6 +510,8 @@ pub mod mode {
 /// How TIMx_TISEL selects the inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tisel {
+    /// No TIMx_TISEL.
+    Absent,
     /// Every value but 0000, the pin, is reserved.
     Reserved,
     /// TI1SEL selects other sources than the pin, which the model refuses.
@@ -539,6 +543,8 @@ pub struct Capabilities {
     pub captures: bool,
     /// Whether it counts down and centre-aligned: DIR and CMS in TIMx_CR1.
     pub up_down: bool,
+    /// TIMx_CR1.
+    pub cr1: u32,
     /// Whether it has TIMx_SMCR, the trigger, and capture from the
     /// neighbouring input and from TRC (CCxS 10 and 11).
     pub slave: bool,
@@ -555,8 +561,10 @@ pub struct Capabilities {
     /// TIMx_EGR.
     pub egr: u32,
     /// Whether it requests the DMA, on the update and on each channel on a
-    /// pin, and has TIMx_DCR and TIMx_DMAR.
+    /// pin.
     pub dma: bool,
+    /// Whether it has TIMx_DCR and TIMx_DMAR, for DMA bursts.
+    pub burst: bool,
     /// TIMx_RCR, the repetition counter.
     pub rcr: u32,
     /// TIMx_BDTR, the break and dead-time register.
@@ -576,7 +584,7 @@ pub struct Capabilities {
     pub break_comparators: u32,
     /// Whether it has TIMx_OR1.
     pub or1: bool,
-    /// TIMx_TISEL.
+    /// TIMx_TISEL, if it has one.
     pub tisel: Tisel,
     /// How many interrupt lines it has.
     pub interrupts: usize,
@@ -600,6 +608,7 @@ pub mod c0 {
         complementary: 3,
         captures: true,
         up_down: true,
+        cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         slave: true,
         ocref_clear: true,
         retriggerable: true,
@@ -639,6 +648,7 @@ pub mod c0 {
         // Section 17.4.6.
         egr: UG | ccg(1) | ccg(2) | ccg(3) | ccg(4) | COMG | TG | BG | B2G,
         dma: true,
+        burst: true,
         // Section 17.4.15.
         rcr: 0xFFFF,
         // Section 17.4.20.
@@ -682,6 +692,7 @@ pub mod c0 {
         complementary: 0,
         captures: true,
         up_down: true,
+        cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         slave: true,
         ocref_clear: true,
         retriggerable: true,
@@ -704,6 +715,7 @@ pub mod c0 {
         // Section 18.4.6.
         egr: UG | ccg(1) | ccg(2) | ccg(3) | ccg(4) | TG,
         dma: true,
+        burst: true,
         rcr: 0,
         bdtr: 0,
         break_inputs: 0,
@@ -727,6 +739,7 @@ pub mod c0 {
         complementary: 0,
         captures: false,
         up_down: false,
+        cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         slave: false,
         ocref_clear: false,
         retriggerable: false,
@@ -737,6 +750,7 @@ pub mod c0 {
         // Section 19.4.4.
         egr: UG | ccg(1),
         dma: false,
+        burst: false,
         rcr: 0,
         bdtr: 0,
         break_inputs: 0,
@@ -760,6 +774,7 @@ pub mod c0 {
         complementary: 1,
         captures: true,
         up_down: false,
+        cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         slave: false,
         ocref_clear: false,
         retriggerable: false,
@@ -771,6 +786,7 @@ pub mod c0 {
         // Section 20.6.5.
         egr: UG | ccg(1) | COMG | BG,
         dma: true,
+        burst: true,
         // Section 20.6.12.
         rcr: 0xFF,
         // Section 20.6.14.
@@ -849,6 +865,46 @@ pub mod g0 {
             (0b0011, "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)"),
         ],
         ..TIM3
+    };
+
+    /// TIM6 and TIM7, the basic timers (chapter 23): a counter counting up,
+    /// with no channels, whose update requests the interrupt and the DMA.
+    pub const TIM6: Capabilities = Capabilities {
+        counter: 0xFFFF,
+        channels: 0,
+        pins: 0,
+        complementary: 0,
+        captures: false,
+        up_down: false,
+        // Section 23.4.1.
+        cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
+        slave: false,
+        ocref_clear: false,
+        retriggerable: false,
+        combined: false,
+        // Section 23.4.2. Its TRGO goes to the DAC and the ADC, which have no
+        // models, so MMS is refused.
+        cr2: MMS,
+        // Section 23.4.3.
+        dier: UIE | UDE,
+        // Section 23.4.5.
+        egr: UG,
+        dma: true,
+        // Table 126 has neither TIMx_DCR nor TIMx_DMAR.
+        burst: false,
+        rcr: 0,
+        bdtr: 0,
+        break_inputs: 0,
+        af1: None,
+        af2: 0,
+        etr_sources: &[],
+        break_comparators: 0,
+        or1: false,
+        tisel: Tisel::Absent,
+        interrupts: 1,
+        // Section 23.4: "The peripheral registers can be accessed by
+        // half-words (16-bit) or words (32-bit)."
+        bytes: false,
     };
 
     /// TIM16 (chapter 25): the C0's, with the comparators as break inputs
@@ -1038,6 +1094,19 @@ pub const G0_TIM3_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of the G0's TIM6 and TIM7, with the reset values of
+/// RM0444 rev 6 section 23.4.
+pub const G0_TIM6_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+];
+
 /// The registers of the G0's TIM2: TIM3's, but for ARR's reset value
 /// (RM0444 rev 6 section 22.4.15).
 pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
@@ -1088,6 +1157,11 @@ pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &m
 /// Add the G0's TIM2, with its CH1 to CH4 signals.
 pub fn add_tim2(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(&g0::TIM2, description, cx);
+}
+
+/// Add the G0's TIM6 or TIM7, which have no signals but their DMA request's.
+pub fn add_tim6(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add(&g0::TIM6, description, cx);
 }
 
 /// Add TIM3, with its CH1 to CH4 signals.
@@ -2103,7 +2177,7 @@ impl Regs {
             reg::CR2 if caps.cr2 != 0 => self.cr2,
             // The model refuses all but the reset value of TIMx_SMCR.
             reg::SMCR if caps.slave => 0,
-            reg::DCR if caps.dma => self.dcr,
+            reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
             reg::OR1 if caps.or1 => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
@@ -2112,17 +2186,17 @@ impl Regs {
             reg::DIER => self.dier,
             reg::SR => self.sr,
             reg::EGR => 0,
-            reg::CCMR1 => self.ccmr[0],
+            reg::CCMR1 if !self.channels.is_empty() => self.ccmr[0],
             reg::CCMR2 if self.channels.len() > 2 => self.ccmr[1],
             reg::CCMR3 if self.channels.len() > 4 => self.ccmr[2],
-            reg::CCER => self.ccer,
+            reg::CCER if !self.channels.is_empty() => self.ccer,
             reg::CNT => self.read_cnt(),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
             offset if self.channel_of(offset).is_some() => {
                 self.channels[self.channel_of(offset).unwrap()].ccr
             }
-            reg::TISEL => self.tisel,
+            reg::TISEL if caps.tisel != Tisel::Absent => self.tisel,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -2155,10 +2229,10 @@ impl Regs {
             // firmware commonly clears a flag by writing its complement.
             reg::SR => self.sr &= value | self.held_flags(),
             reg::EGR => self.write_egr(value, cx)?,
-            reg::CCMR1 => self.write_ccmr(0, value)?,
+            reg::CCMR1 if !self.channels.is_empty() => self.write_ccmr(0, value)?,
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
             reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value)?,
-            reg::CCER => self.write_ccer(value, cx)?,
+            reg::CCER if !self.channels.is_empty() => self.write_ccer(value, cx)?,
             reg::CNT => self.write_cnt(value)?,
             reg::PSC => {
                 reserved(value, 0xFFFF, "a reserved bit of TIMx_PSC")?;
@@ -2189,7 +2263,7 @@ impl Regs {
                 self.rcr = value;
             }
             reg::BDTR if caps.breaks() => self.write_bdtr(value, cx)?,
-            reg::DCR if caps.dma => {
+            reg::DCR if caps.burst => {
                 reserved(value, DBL | DBA, "a reserved bit of TIMx_DCR")?;
                 // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to
                 // "10001: 18 transfers".
@@ -2207,7 +2281,7 @@ impl Regs {
             reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
             reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
             reg::OR1 if caps.or1 => self.write_or1(value)?,
-            reg::TISEL => self.write_tisel(value)?,
+            reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -2398,6 +2472,7 @@ impl Regs {
     /// Take a write of TIMx_TISEL, of which only the pins are modelled.
     fn write_tisel(&mut self, value: u32) -> Result<(), PeripheralFault> {
         match self.caps.tisel {
+            Tisel::Absent => unreachable!("a timer without TIMx_TISEL has no register there"),
             Tisel::Reserved => reserved(value, 0, "a reserved TIMx_TISEL value")?,
             Tisel::Sources => {
                 reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
@@ -2535,11 +2610,7 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let mut known = CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP;
-        if self.caps.up_down {
-            known |= DIR | CMS;
-        }
-        if value & !known != 0 {
+        if value & !self.caps.cr1 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
         }
         if value & OPM != 0 {
@@ -2940,7 +3011,7 @@ impl Regs {
     /// for another register.
     fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, PeripheralFault> {
         let offset = addr - self.base;
-        if !self.caps.dma || offset & !3 != reg::DMAR {
+        if !self.caps.burst || offset & !3 != reg::DMAR {
             return Ok(None);
         }
         self.check_gate(cx)?;
