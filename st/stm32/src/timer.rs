@@ -1,6 +1,6 @@
 //! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20, and the STM32G0's TIM14, RM0444 rev 6 chapter 24 (see [`g0`]). The
-//! sections cited are RM0490's.
+//! to 20, and the STM32G0's, RM0444 rev 6 chapters 21, 22, 24 and 25 (see
+//! [`g0`]). The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -111,6 +111,12 @@
 //! is at a level nobody knows while a channel captures from it is a finding,
 //! and reads as low.
 //!
+//! The G0's TIM1, TIM3, TIM16 and TIM17 are the C0's with COMP1 and COMP2 as
+//! further sources: of ETR, of TI1 and TI2, of the breaks, and of OCREF clear
+//! through TIMx_OR1, which TIM1 and TIM3 have. TIM16's and TIM17's TI1SEL
+//! choose different inputs. Every such source is refused by name, as COMP
+//! has no model.
+//!
 //! A flag raised at one tick requests the interrupt from the next HCLK edge
 //! on. The interrupt is any flag with its enable bit set in TIMx_DIER.
 //!
@@ -186,7 +192,9 @@
 //! the break input filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM),
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
-//! system, and the option bytes as shipped leave the SRAM parity check off),
+//! system, the option bytes as shipped leave the SRAM parity check off, and on
+//! the G0 the PVD and the flash memory's ECC errors break only through
+//! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2),
 //! the commutation event and preloaded control (COMG, CCPC),
 //! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
 //! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
@@ -198,6 +206,12 @@
 //! while the counter runs, writing CNT while centre-aligned counting runs,
 //! which the hints under figure 148 advise against, reserved settings, and the
 //! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
+//!
+//! Errata that cannot arise, as they need what is refused: one-pulse mode in
+//! combined reset and trigger mode (ES0568 rev 4 section 2.6.1, ES0418 rev 6
+//! section 2.8.1), OCREF clear with the counter reset by a slave mode (ES0568
+//! section 2.6.3, ES0418 section 2.8.3) and the bidirectional break (ES0418
+//! section 2.8.4).
 
 use std::iter;
 
@@ -245,6 +259,9 @@ pub mod reg {
     pub const CCR6: u32 = 0x5C;
     pub const AF1: u32 = 0x60;
     pub const AF2: u32 = 0x64;
+    /// The G0's TIM1, TIM2 and TIM3 (RM0444 rev 6 sections 21.4.23 and
+    /// 22.4.23).
+    pub const OR1: u32 = 0x50;
     pub const TISEL: u32 = 0x68;
 
     /// TIMx_CCRn, for channels 1 to 6.
@@ -448,6 +465,25 @@ pub const BKINP: u32 = 1 << 9;
 pub const ETRSEL: u32 = 0xF << 14;
 pub const BK2INE: u32 = 1 << 0;
 pub const BK2INP: u32 = 1 << 9;
+/// The G0's BKCMP1E and BKCMP2E, and BK2CMP1E and BK2CMP2E at the same bits
+/// of TIM1_AF2 (RM0444 rev 6 sections 21.4.27, 21.4.28 and 25.6.17).
+pub const BKCMPE: u32 = 0b11 << 1;
+/// The G0's BKCMP1P and BKCMP2P, and BK2CMP1P and BK2CMP2P.
+pub const BKCMPP: u32 = 0b11 << 10;
+
+/// TIMx_OR1's OCREF_CLR, on the G0.
+pub const OCREF_CLR: u32 = 0b11;
+
+/// A source that a selection field can choose other than the pin: its
+/// value, and the fault that refuses it, which names it.
+pub type Source = (u32, &'static str);
+
+const ADC_AWD: &str = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const COMP1_ETR: &str = "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const COMP2_ETR: &str = "COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const COMP1_TI1: &str = "COMP1 as the timer's TI1 input (TIMx_TISEL TI1SEL)";
+const COMP2_TI2: &str = "COMP2 as the timer's TI2 input (TIMx_TISEL TI2SEL)";
+const BREAK_COMPARATORS: &str = "COMP1 or COMP2 as a timer break input (BKCMPxE, BK2CMPxE)";
 
 /// GC5C1 to GC5C3 in TIM1_CCR5, section 17.4.24.
 pub const GC5C: u32 = 0b111 << 29;
@@ -473,6 +509,9 @@ pub enum Tisel {
     Sources,
     /// TI1SEL goes up to this value. Input capture alone uses it.
     UpTo(u32),
+    /// The sources of each TIxSEL field, TI1SEL first, which the model
+    /// refuses by name. Other values but 0000, the pin, are reserved.
+    Named(&'static [&'static [Source]]),
 }
 
 /// What a timer has: one constant per timer and family describes it, and the
@@ -524,6 +563,14 @@ pub struct Capabilities {
     pub af1: Option<u32>,
     /// TIMx_AF2.
     pub af2: u32,
+    /// The values of ETRSEL in TIMx_AF1 other than 0000, the pin, which the
+    /// model refuses by name. The others are reserved.
+    pub etr_sources: &'static [Source],
+    /// The bits of TIMx_AF1 and TIM1_AF2 that enable a comparator as a
+    /// break input, which the model refuses.
+    pub break_comparators: u32,
+    /// Whether it has TIMx_OR1.
+    pub or1: bool,
     /// TIMx_TISEL.
     pub tisel: Tisel,
     /// How many interrupt lines it has.
@@ -610,6 +657,10 @@ pub mod c0 {
         // Sections 17.4.26 and 17.4.27.
         af1: Some(BKINE | BKINP | ETRSEL),
         af2: BK2INE | BK2INP,
+        // Section 17.4.26.
+        etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
+        break_comparators: 0,
+        or1: false,
         // Section 17.4.28.
         tisel: Tisel::Reserved,
         interrupts: 2,
@@ -654,6 +705,9 @@ pub mod c0 {
         // Section 18.4.23: ETRSEL values but 0000 are reserved.
         af1: Some(0),
         af2: 0,
+        etr_sources: &[],
+        break_comparators: 0,
+        or1: false,
         // Section 18.4.25.
         tisel: Tisel::Reserved,
         interrupts: 1,
@@ -683,6 +737,9 @@ pub mod c0 {
         break_inputs: 0,
         af1: None,
         af2: 0,
+        etr_sources: &[],
+        break_comparators: 0,
+        or1: false,
         // Section 19.4.12: values above 0100 are reserved.
         tisel: Tisel::UpTo(0b0100),
         interrupts: 1,
@@ -717,6 +774,9 @@ pub mod c0 {
         // Sections 20.6.17 and 20.6.19.
         af1: Some(BKINE | BKINP),
         af2: 0,
+        etr_sources: &[],
+        break_comparators: 0,
+        or1: false,
         // Sections 20.6.18 and 20.6.20: TI1SEL also selects clocks, which
         // differ between TIM16 and TIM17.
         tisel: Tisel::Sources,
@@ -735,6 +795,68 @@ pub mod g0 {
     /// the STM32G0B1 and G0C1 only, which have no description, so on the
     /// others 0100 is reserved.
     pub const TIM14: Capabilities = Capabilities { tisel: Tisel::UpTo(0b0011), ..c0::TIM14 };
+
+    /// TI1 from COMP1 and TI2 from COMP2, on TIM1 and TIM3 (sections 21.4.29
+    /// and 22.4.29). TI3SEL's COMP3 is on the G0B1 and G0C1 only.
+    const COMPARATOR_INPUTS: Tisel =
+        Tisel::Named(&[&[(0b0001, COMP1_TI1)], &[(0b0001, COMP2_TI2)], &[], &[]]);
+
+    /// TIM1, the advanced-control timer (chapter 21).
+    ///
+    /// It is the C0's, with the comparators as sources: of ETR (section
+    /// 21.4.27), of TI1 and TI2 (section 21.4.29), of the breaks (sections
+    /// 21.4.27 and 21.4.28) and of OCREF clear through TIM1_OR1 (section
+    /// 21.4.23). COMP3, on the G0B1 and G0C1 only, is reserved.
+    pub const TIM1: Capabilities = Capabilities {
+        af1: Some(BKINE | BKCMPE | BKINP | BKCMPP | ETRSEL),
+        af2: BK2INE | BKCMPE | BK2INP | BKCMPP,
+        etr_sources: &[
+            (0b0001, COMP1_ETR),
+            (0b0010, COMP2_ETR),
+            (0b0011, ADC_AWD),
+            (0b0100, ADC_AWD),
+            (0b0101, ADC_AWD),
+        ],
+        break_comparators: BKCMPE,
+        or1: true,
+        tisel: COMPARATOR_INPUTS,
+        ..c0::TIM1
+    };
+
+    /// TIM3 (chapter 22): the C0's, with the comparators as sources of ETR
+    /// (section 22.4.26), of TI1 and TI2 (section 22.4.29) and of OCREF clear
+    /// through TIM3_OR1 (section 22.4.23).
+    pub const TIM3: Capabilities = Capabilities {
+        af1: Some(ETRSEL),
+        etr_sources: &[(0b0001, COMP1_ETR), (0b0010, COMP2_ETR)],
+        or1: true,
+        tisel: COMPARATOR_INPUTS,
+        ..c0::TIM3
+    };
+
+    /// TIM16 (chapter 25): the C0's, with the comparators as break inputs
+    /// (section 25.6.17), and TI1 from the LSI, the LSE or the RTC's
+    /// wake-up (section 25.6.18). MCO2 is on the G0B1 and G0C1 only.
+    pub const TIM16: Capabilities = Capabilities {
+        af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
+        break_comparators: BKCMPE,
+        tisel: Tisel::Named(&[&[
+            (0b0001, "the LSI as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
+            (0b0010, "the LSE as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
+            (0b0011, "the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
+        ]]),
+        ..c0::TIM16
+    };
+
+    /// TIM17 (chapter 25): TIM16 but for TI1's sources, HSE/32 and MCO
+    /// (section 25.6.20). HSI48/256 and MCO2 are on the G0B1 and G0C1 only.
+    pub const TIM17: Capabilities = Capabilities {
+        tisel: Tisel::Named(&[&[
+            (0b0010, "HSE/32 as TIM17's TI1 input (TIM17_TISEL TI1SEL)"),
+            (0b0011, "MCO as TIM17's TI1 input (TIM17_TISEL TI1SEL)"),
+        ]]),
+        ..TIM16
+    };
 }
 
 impl Capabilities {
@@ -841,12 +963,74 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of the G0's TIM1: the C0's and TIM1_OR1 (RM0444 rev 6
+/// section 21.4).
+pub const G0_TIM1_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "OR1", offset: reg::OR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR3", offset: reg::CCMR3, reset: Some(0) },
+    ModelledRegister { name: "CCR5", offset: reg::CCR5, reset: Some(0) },
+    ModelledRegister { name: "CCR6", offset: reg::CCR6, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
+    ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(BK2INE) },
+    ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
+/// The registers of the G0's TIM3: the C0's and TIM3_OR1 (RM0444 rev 6
+/// section 22.4).
+pub const G0_TIM3_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "OR1", offset: reg::OR1, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(0) },
+    ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
 pub type Timer = Async<Regs>;
 
 /// Add TIM1, with its CH1 to CH4, CH1N to CH3N, BKIN and BKIN2 signals. ETR
 /// is not modelled.
-pub fn add_tim1(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&c0::TIM1, description, cx);
+pub fn add_tim1(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let caps = match chip.family {
+        Family::C0 => &c0::TIM1,
+        Family::G0 => &g0::TIM1,
+    };
+    add(caps, description, cx);
 }
 
 /// Add TIM14, with its CH1 signal.
@@ -859,13 +1043,26 @@ pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &m
 }
 
 /// Add TIM3, with its CH1 to CH4 signals.
-pub fn add_tim3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&c0::TIM3, description, cx);
+pub fn add_tim3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let caps = match chip.family {
+        Family::C0 => &c0::TIM3,
+        Family::G0 => &g0::TIM3,
+    };
+    add(caps, description, cx);
 }
 
 /// Add TIM16 or TIM17, with its CH1, CH1N and BKIN signals.
-pub fn add_tim16(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&c0::TIM16, description, cx);
+///
+/// The two share their kind of peripheral, but on the G0 TI1SEL selects
+/// different sources (RM0444 rev 6 sections 25.6.18 and 25.6.20), so the
+/// peripheral's name chooses between them.
+pub fn add_tim16(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let caps = match (chip.family, description.name.as_str()) {
+        (Family::C0, _) => &c0::TIM16,
+        (Family::G0, "TIM17") => &g0::TIM17,
+        (Family::G0, _) => &g0::TIM16,
+    };
+    add(caps, description, cx);
 }
 
 fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx: &mut Context) {
@@ -1060,6 +1257,8 @@ pub struct Regs {
     rcr: u32,
     af1: u32,
     af2: u32,
+    /// TIMx_OR1, on a timer with it.
+    or1: u32,
     /// The repetition counter, REP_CNT, which counts the overflows down to
     /// the next update event.
     repetitions: u32,
@@ -1160,6 +1359,7 @@ impl Regs {
             rcr: 0,
             af1: if caps.break_inputs > 0 { BKINE } else { 0 },
             af2: if caps.break_inputs > 1 { BK2INE } else { 0 },
+            or1: 0,
             repetitions: 0,
             bdtr_settled: 0,
             breaks,
@@ -1817,6 +2017,7 @@ impl Regs {
             reg::SMCR if caps.slave => 0,
             reg::DCR if caps.dma => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
+            reg::OR1 if caps.or1 => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
@@ -1915,24 +2116,59 @@ impl Regs {
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
             }
-            reg::AF1 if caps.af1.is_some() => {
-                reserved(value, caps.af1.unwrap_or(0), "a reserved bit of TIMx_AF1")?;
-                if value & ETRSEL != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "timer ETR sources other than the pin (ETRSEL)",
-                    });
-                }
-                self.af1 = value;
-                self.look_at_breaks(cx);
-            }
-            reg::AF2 if caps.af2 != 0 => {
-                reserved(value, caps.af2, "a reserved bit of TIMx_AF2")?;
-                self.af2 = value;
-                self.look_at_breaks(cx);
-            }
+            reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
+            reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
+            reg::OR1 if caps.or1 => self.write_or1(value)?,
             reg::TISEL => self.write_tisel(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
+        Ok(())
+    }
+
+    /// Take a write of TIMx_AF1, whose ETR sources and break comparators are
+    /// refused.
+    fn write_af1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let caps = self.caps;
+        reserved(value, caps.af1.unwrap_or(0), "a reserved bit of TIMx_AF1")?;
+        let etrsel = (value & ETRSEL) >> ETRSEL.trailing_zeros();
+        if etrsel != 0 {
+            let source = caps.etr_sources.iter().find(|&&(source, _)| source == etrsel);
+            return Err(PeripheralFault::Unmodelled {
+                what: source.map_or("a reserved TIMx_AF1 ETRSEL value", |&(_, what)| what),
+            });
+        }
+        if value & caps.break_comparators != 0 {
+            return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
+        }
+        self.af1 = value;
+        self.look_at_breaks(cx);
+        Ok(())
+    }
+
+    /// Take a write of TIM1_AF2, whose break comparators are refused.
+    fn write_af2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        reserved(value, self.caps.af2, "a reserved bit of TIMx_AF2")?;
+        if value & self.caps.break_comparators != 0 {
+            return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
+        }
+        self.af2 = value;
+        self.look_at_breaks(cx);
+        Ok(())
+    }
+
+    /// Take a write of TIMx_OR1.
+    ///
+    /// OCREF clear, which OCREF_CLR selects a comparator for, is refused, so
+    /// the selection is kept. 10, COMP3, is on the G0B1 and G0C1 only, and 11
+    /// is reserved.
+    fn write_or1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        reserved(value, OCREF_CLR, "a reserved bit of TIMx_OR1")?;
+        if value > 0b01 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a reserved TIMx_OR1 OCREF_CLR value",
+            });
+        }
+        self.or1 = value;
         Ok(())
     }
 
@@ -2088,6 +2324,19 @@ impl Regs {
                 if value > last {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a reserved TIMx_TISEL TI1SEL value",
+                    });
+                }
+            }
+            Tisel::Named(inputs) => {
+                for input in 0..4 {
+                    let field = value >> (8 * input) & 0xFF;
+                    if field == 0 {
+                        continue;
+                    }
+                    let sources = inputs.get(input).copied().unwrap_or_default();
+                    let source = sources.iter().find(|&&(source, _)| source == field);
+                    return Err(PeripheralFault::Unmodelled {
+                        what: source.map_or("a reserved TIMx_TISEL value", |&(_, what)| what),
                     });
                 }
             }
@@ -2681,6 +2930,8 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod capabilities_tests;
+#[cfg(test)]
+mod g0_tests;
 #[cfg(test)]
 mod tim14_tests;
 #[cfg(test)]

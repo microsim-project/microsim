@@ -193,11 +193,25 @@ const DIFFERENCES: &[&str] = &[
     "SPI2: SVD has SIDR at 0x3FC",
     "SYSCFG: size None, SVD Some(100)",
     "TAMP: interrupts [2], SVD []",
+    // RM0444 rev 6 section 21.4.14: ARR resets to 0xFFFF. The SVD gives 0.
+    "TIM1.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 section 21.4.29: TIM1 has TISEL at 0x68.
+    "TIM1.TISEL: not in the SVD",
     // RM0444 rev 6 section 24.4.10: ARR resets to 0xFFFF. The SVD gives 0.
     "TIM14.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 sections 25.6.11, 25.6.17 and 25.6.19: ARR resets to
+    // 0xFFFF and AF1 to 1. The SVD gives 0 for both.
+    "TIM16.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM16.AF1: reset 0x00000001/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM17.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM17.AF1: reset 0x00000001/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // RM0444 rev 6 table 61: vector 16 is TIM3's.
     "TIM2: interrupts [15], SVD [15, 16]",
     "TIM3: interrupts [16], SVD []",
+    // RM0444 rev 6 section 22.4.15 gives ARR the reset value 0xFFFF_FFFF,
+    // TIM2's, and table 125 gives ARR[31:16] to TIM2 only. TIM3's counter is
+    // 16 bits (section 22.2). The SVD gives 0.
+    "TIM3.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
     "UCPD2: interrupts [8], SVD []",
     // RM0444 rev 6 sections 33.8.9 and 33.8.10: ISR resets to 0x0X80_00C0
     // with the FIFO on and to 0x0000_00C0 with it off, so the bits on which
@@ -213,8 +227,9 @@ const DIFFERENCES: &[&str] = &[
 /// The peripherals whose registers are 16 bits, which the SVD gives 32.
 ///
 /// RM0444 rev 6 table 209 maps SPI's registers as 16 bits, and table 128
-/// TIM14's but CCMR1 and CNT.
-const SIXTEEN_BITS: &[&str] = &["SPI1", "SPI2", "TIM14"];
+/// TIM14's but CCMR1 and CNT. Tables 121, 125 and 134 map most of those of
+/// TIM1, TIM3, TIM16 and TIM17 as 16 bits.
+const SIXTEEN_BITS: &[&str] = &["SPI1", "SPI2", "TIM1", "TIM14", "TIM16", "TIM17", "TIM3"];
 
 /// Whether `difference` is only that the SVD gives a register of
 /// [`SIXTEEN_BITS`] 32 bits: its width, or a reset value whose 16 bits agree.

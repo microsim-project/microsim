@@ -1,11 +1,17 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From TIM1. Nothing is checked.
+# TIM1, the advanced-control timer of the STM32G0 series. RM0444 rev 6 chapter
+# 21.
 
-# RM0444 rev 6 table 61.
+# Section 21.4: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit)." A 16-bit register takes no word access of its
+# own: a word at its offset covers it and the reserved half after it (table
+# 121), so only the 32-bit registers take words.
+widths = [16]
+
+# Table 61: one line for the update, break, trigger and commutation, and one
+# for the captures and compares.
 interrupts = ["BRK_UP_TRG_COM", "CC"]
 
-# RM0444 rev 6 figure 101, and section 21.3.17 for the bidirectional break
-# inputs.
+# Figure 101, and section 21.3.17 for the bidirectional break inputs.
 [signals]
 CH1 = "inout"
 CH2 = "inout"
@@ -19,33 +25,47 @@ BKIN = "inout"
 BKIN2 = "inout"
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-SMCR = { offset = 0x08, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR1_Input,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR2_Input,
-# which resets to 0x0000_0000.
-CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
-CCER = { offset = 0x20, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_0000 }
-RCR = { offset = 0x30, reset = 0x0000_0000 }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-CCR2 = { offset = 0x38, reset = 0x0000_0000 }
-CCR3 = { offset = 0x3C, reset = 0x0000_0000 }
-CCR4 = { offset = 0x40, reset = 0x0000_0000 }
-BDTR = { offset = 0x44, reset = 0x0000_0000 }
-DCR = { offset = 0x48, reset = 0x0000_0000 }
-DMAR = { offset = 0x4C, reset = 0x0000_0000 }
-OR1 = { offset = 0x50, reset = 0x0000_0000 }
-CCMR3_Output = { offset = 0x54, reset = 0x0000_0000 }
-CCR5 = { offset = 0x58, reset = 0x0000_0000 }
-CCR6 = { offset = 0x5C, reset = 0x0000_0000 }
-AF1 = { offset = 0x60, reset = 0x0000_0001 }
-AF2 = { offset = 0x64, reset = 0x0000_0001 }
+CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true } # 21.4.1
+# 21.4.2. OIS5 is bit 16, OIS6 bit 18 and MMS2 bits 23:20.
+CR2 = { offset = 0x04, widths = [16, 32], reset = 0, checked = true }
+# 21.4.3. SMS[3] is bit 16 and TS[4:3] bits 21:20.
+SMCR = { offset = 0x08, widths = [16, 32], reset = 0, checked = true }
+DIER = { offset = 0x0C, size = 16, reset = 0x0000, checked = true }    # 21.4.4
+# 21.4.5. CC5IF and CC6IF are bits 16 and 17.
+SR = { offset = 0x10, widths = [16, 32], reset = 0, checked = true }
+EGR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }   # 21.4.6
+# 21.4.7 to 21.4.10. OC1M[3] to OC4M[3] are bits 16 and 24.
+CCMR1 = { offset = 0x18, widths = [16, 32], reset = 0, checked = true }
+CCMR2 = { offset = 0x1C, widths = [16, 32], reset = 0, checked = true }
+# 21.4.11. CC5E, CC5P, CC6E and CC6P are bits 16, 17, 20 and 21.
+CCER = { offset = 0x20, widths = [16, 32], reset = 0, checked = true }
+# 21.4.12. Bit 31 is UIFCPY.
+CNT = { offset = 0x24, widths = [16, 32], reset = 0, checked = true }
+PSC = { offset = 0x28, size = 16, reset = 0x0000, checked = true }    # 21.4.13
+ARR = { offset = 0x2C, size = 16, reset = 0xFFFF, checked = true }    # 21.4.14
+RCR = { offset = 0x30, size = 16, reset = 0x0000, checked = true }    # 21.4.15
+CCR1 = { offset = 0x34, size = 16, reset = 0x0000, checked = true }   # 21.4.16
+CCR2 = { offset = 0x38, size = 16, reset = 0x0000, checked = true }   # 21.4.17
+CCR3 = { offset = 0x3C, size = 16, reset = 0x0000, checked = true }   # 21.4.18
+CCR4 = { offset = 0x40, size = 16, reset = 0x0000, checked = true }   # 21.4.19
+# 21.4.20. The break 2 settings are bits 29:20.
+BDTR = { offset = 0x44, widths = [16, 32], reset = 0, checked = true }
+DCR = { offset = 0x48, size = 16, reset = 0x0000, checked = true }     # 21.4.21
+# 21.4.22.
+DMAR = { offset = 0x4C, widths = [16, 32], reset = 0, checked = true }
+# 21.4.23. OCREF_CLR is bits 1:0, which section 21.4.3 makes OCREF_CLR_INT's
+# source while SMCR's OCCS is 0.
+OR1 = { offset = 0x50, widths = [16, 32], reset = 0, checked = true }
+# 21.4.24. OC5M[3] and OC6M[3] are bits 16 and 24.
+CCMR3 = { offset = 0x54, widths = [16, 32], reset = 0, checked = true }
+# 21.4.25. GC5C1 to GC5C3 are bits 31:29.
+CCR5 = { offset = 0x58, widths = [16, 32], reset = 0, checked = true }
+CCR6 = { offset = 0x5C, size = 16, reset = 0x0000, checked = true }    # 21.4.26
+# 21.4.27. ETRSEL is bits 17:14, and BKINE resets to 1. BKCMP3E and BKCMP3P
+# are on the G0B1 and G0C1 only.
+AF1 = { offset = 0x60, widths = [16, 32], reset = 0x0000_0001, checked = true }
+# 21.4.28, which draws 32 bits. BK2INE resets to 1. BK2CMP3E and BK2CMP3P are
+# on the G0B1 and G0C1 only.
+AF2 = { offset = 0x64, widths = [16, 32], reset = 0x0000_0001, checked = true }
+# 21.4.29. TI3SEL and TI4SEL are bits 19:16 and 27:24.
+TISEL = { offset = 0x68, widths = [16, 32], reset = 0, checked = true }

@@ -439,10 +439,11 @@ fn unmodelled_settings_and_misuse_are_faults() {
     let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
     assert_eq!(b.write(reg::BDTR, 1 << 27), refused(bidirectional), "BK2DSRM");
     assert_eq!(b.write(reg::BDTR, 1 << 29), refused(bidirectional), "BK2BID");
-    assert_eq!(
-        b.write(reg::AF1, 0b0011 << 14),
-        refused("timer ETR sources other than the pin (ETRSEL)")
-    );
+    // RM0490 rev 6 section 17.4.26: ETRSEL 0011 to 0101 are the ADC's
+    // analog watchdogs, and the others but 0000 reserved.
+    let watchdog = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
+    assert_eq!(b.write(reg::AF1, 0b0011 << 14), refused(watchdog));
+    assert_eq!(b.write(reg::AF1, 0b0001 << 14), refused("a reserved TIMx_AF1 ETRSEL value"));
     assert_eq!(b.write(reg::AF2, 1 << 1), refused("a reserved bit of TIMx_AF2"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
     assert_eq!(

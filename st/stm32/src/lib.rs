@@ -794,6 +794,30 @@ pub struct ModelledRegister {
     pub reset: Option<u32>,
 }
 
+/// TIM1's signals: its channels drive their pins for compare and read them
+/// for capture, CH1N to CH3N are their complementary outputs, and BKIN and
+/// BKIN2 the break inputs. The model refuses ETR's uses.
+const TIM1_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("CH2N", Direction::Out),
+    ("CH3N", Direction::Out),
+    ("BKIN", Direction::In),
+    ("BKIN2", Direction::In),
+];
+
+/// TIM3's signals: its channels drive their pins for compare and read them
+/// for capture. ETR's uses are refused.
+const TIM3_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+];
+
 /// The model for a kind of peripheral, if there is one.
 pub fn model(family: Family, kind: &str) -> Option<Model> {
     use Direction::{Both, In, Out};
@@ -823,38 +847,17 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
         (Family::C0, "syscfg") => (syscfg::add, syscfg::REGISTERS, &[]),
-        // TIM1's channels drive their pins for compare and read them for
-        // capture, CH1N to CH3N are their complementary outputs, and BKIN and
-        // BKIN2 the break inputs. The model refuses ETR's uses.
-        (Family::C0, "tim1") => (
-            timer::add_tim1,
-            timer::TIM1_REGISTERS,
-            &[
-                ("CH1", Both),
-                ("CH2", Both),
-                ("CH3", Both),
-                ("CH4", Both),
-                ("CH1N", Out),
-                ("CH2N", Out),
-                ("CH3N", Out),
-                ("BKIN", In),
-                ("BKIN2", In),
-            ],
-        ),
-        // TIM3's channels drive their pins for compare and read them for
-        // capture. ETR's uses are refused.
-        (Family::C0, "tim3") => (
-            timer::add_tim3,
-            timer::TIM3_REGISTERS,
-            &[("CH1", Both), ("CH2", Both), ("CH3", Both), ("CH4", Both)],
-        ),
+        (Family::C0, "tim1") => (timer::add_tim1, timer::TIM1_REGISTERS, TIM1_SIGNALS),
+        (Family::G0, "tim1") => (timer::add_tim1, timer::G0_TIM1_REGISTERS, TIM1_SIGNALS),
+        (Family::C0, "tim3") => (timer::add_tim3, timer::TIM3_REGISTERS, TIM3_SIGNALS),
+        (Family::G0, "tim3") => (timer::add_tim3, timer::G0_TIM3_REGISTERS, TIM3_SIGNALS),
         // The model uses TIM14's channel as an output only: input capture is
         // a fault.
         (Family::C0 | Family::G0, "tim14") => {
             (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)])
         }
         // CH1N is the complementary output and BKIN the break input.
-        (Family::C0, "tim16") => (
+        (Family::C0 | Family::G0, "tim16") => (
             timer::add_tim16,
             timer::TIM16_REGISTERS,
             &[("CH1", Both), ("CH1N", Out), ("BKIN", In)],
