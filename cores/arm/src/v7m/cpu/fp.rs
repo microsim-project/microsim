@@ -6,7 +6,7 @@
 //!
 //! Cycles are those of 100166 0001-04 table 7-1.
 
-use super::{Access, Cpu, Exec, PC, SP, Then, Trap};
+use super::{Access, Cpu, Exec, PC, PPB_FIRST, PPB_LAST, PRESERVE_CYCLES, SP, Then, Trap};
 use crate::Bus;
 use crate::v7m::scs::{FPDSCR_FIELDS, Fault};
 
@@ -59,6 +59,15 @@ impl Cpu {
         }
     }
 
+    /// Whether CPACR permits the code running to use the FPU.
+    pub(super) fn fp_permitted(&self) -> bool {
+        match self.scs.cp10() {
+            0b11 => true,
+            0b01 => self.privileged(),
+            _ => false,
+        }
+    }
+
     /// CheckVFPEnabled(): CPACR.CP10, which equals CP11, permits the FPU's
     /// use, or only privileged use, or no use, which raises a NOCP
     /// UsageFault (DDI 0403E.e B1.6.3). CPACR does not take different
@@ -75,15 +84,75 @@ impl Cpu {
         }
     }
 
-    /// The rest of ExecuteFPCheck(), once the instruction is known to run:
-    /// with FPCCR.ASPEN, the first floating-point instruction of a context
-    /// sets CONTROL.FPCA, and FPSCR takes FPDSCR's fields (DDI 0403E.e
-    /// B1.6.3). FPCCR.LSPACT stays clear, as lazy state preservation is not
-    /// modelled.
-    fn fp_begin(&mut self) {
+    /// The rest of ExecuteFPCheck(), once the instruction is known to run.
+    /// With FPCCR.LSPACT set, the floating-point state is saved first, and
+    /// then the instruction runs again. With FPCCR.ASPEN, the first
+    /// floating-point instruction of a context sets CONTROL.FPCA, and
+    /// FPSCR takes FPDSCR's fields (DDI 0403E.e B1.6.3).
+    fn fp_begin(&mut self) -> Result<(), Trap> {
+        if self.scs.lspact() {
+            return Err(self.preserve_fp_state());
+        }
         if self.scs.aspen() && !self.fpca {
             self.fpscr = self.fpscr & !FPDSCR_FIELDS | self.scs.fpdscr();
             self.fpca = true;
+        }
+        Ok(())
+    }
+
+    /// PreserveFPState(): store S0 to S15 and FPSCR where FPCAR says, as
+    /// unprivileged code if FPCCR.USER, and clear FPCCR.LSPACT (DDI 0403E.e
+    /// B1.6.3). The save is a step of its own, after which the instruction
+    /// that needed it runs again, as after an exception that interrupts it:
+    /// "The FP state saving operation starts over after that exception
+    /// returns" (100166 0001-04 section 7.2.7).
+    ///
+    /// A save that faults raises MLSPERR or LSPERR (TakePreserveFPException()).
+    /// A MemManage fault needs the MPU, and a bus error from the chip stops
+    /// the run, so only a save to the private peripheral bus could, and that
+    /// is not modelled.
+    fn preserve_fp_state(&mut self) -> Trap {
+        let addr = self.scs.fpcar();
+        let ppb = PPB_FIRST..=PPB_LAST;
+        if ppb.contains(&addr) || ppb.contains(&addr.wrapping_add(0x40)) {
+            return self.unsupported("a lazy save of the floating-point state to the PPB");
+        }
+        self.pc = self.at;
+        self.access = Some(Access::Preserve { addr, done: 0, user: self.scs.fpccr_user() });
+        Trap::Restart(PRESERVE_CYCLES)
+    }
+
+    /// Finish a word of a floating-point load, store or lazy save, with the
+    /// value read, or 0 for a write. Returns what is left of `access`.
+    pub(super) fn completed_float(&mut self, access: Access, value: u32) -> Option<Access> {
+        match access {
+            Access::Float { load, list, addr, cycle, then } => {
+                if load {
+                    self.s[list.trailing_zeros() as usize] = value;
+                }
+                let list = list & (list - 1);
+                if list == 0 {
+                    self.then(then, None);
+                    return None;
+                }
+                Some(Access::Float {
+                    load,
+                    list,
+                    addr: addr.wrapping_add(4),
+                    cycle: cycle + 1,
+                    then,
+                })
+            }
+            // S0 to S15 and FPSCR keep their values, which the architecture
+            // leaves unknown.
+            Access::Preserve { addr, done, user } => {
+                if done < 16 {
+                    return Some(Access::Preserve { addr, done: done + 1, user });
+                }
+                self.scs.set_lspact(false);
+                None
+            }
+            _ => unreachable!("not a floating-point access"),
         }
     }
 
@@ -120,7 +189,7 @@ impl Cpu {
             let base = if n == PC { self.reg(PC) & !3 } else { self.reg(n) };
             let offset = imm8 << 2;
             let addr = if up { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
-            self.fp_begin();
+            self.fp_begin()?;
             let (first, words) =
                 if double { (self.double(first)?, 2) } else { (first as usize, 1) };
             self.check_fp_aligned(addr)?;
@@ -152,7 +221,7 @@ impl Cpu {
         if words == 0 || words > 32 || first + words > 32 {
             return Err(self.unpredictable("VLDM or VSTM of no registers, or past the last"));
         }
-        self.fp_begin();
+        self.fp_begin()?;
         let base = self.reg(n);
         let size = 4 * imm8;
         let addr = if up { base } else { base.wrapping_sub(size) };
@@ -196,7 +265,7 @@ impl Cpu {
                 if t == SP || t == PC {
                     return Err(self.unpredictable("VMOV with SP or PC"));
                 }
-                self.fp_begin();
+                self.fp_begin()?;
                 let n = (v << 1 | op2 >> 7 & 1) as usize;
                 if to_core {
                     self.set_reg(t, self.s[n]);
@@ -214,7 +283,7 @@ impl Cpu {
                 if t == SP || !to_core && t == PC {
                     return Err(self.unpredictable("VMRS or VMSR with SP or PC"));
                 }
-                self.fp_begin();
+                self.fp_begin()?;
                 if !to_core {
                     let value = self.reg(t);
                     if value & !FPSCR_FIELDS != 0 {
@@ -240,7 +309,7 @@ impl Cpu {
                 if t == SP || t == PC {
                     return Err(self.unpredictable("VMOV with SP or PC"));
                 }
-                self.fp_begin();
+                self.fp_begin()?;
                 let n = self.double(op2 >> 3 & 0x10 | v)? + (a & 1) as usize;
                 if to_core {
                     self.set_reg(t, self.s[n]);
@@ -271,7 +340,7 @@ impl Cpu {
         if !double && (vm << 1 | m) == 31 {
             return Err(self.unpredictable("VMOV of S31 and the register after it"));
         }
-        self.fp_begin();
+        self.fp_begin()?;
         let first = if double { self.double(m << 4 | vm)? } else { (vm << 1 | m) as usize };
         if to_core {
             self.set_reg(t, self.s[first]);

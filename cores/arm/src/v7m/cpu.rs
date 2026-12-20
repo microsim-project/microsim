@@ -56,6 +56,18 @@ const RETURN_CYCLES: Cycles = 10;
 /// From the returning instruction to the first instruction of the next
 /// handler, when the core goes straight there (section 3.9.2).
 const TAIL_CHAIN_CYCLES: Cycles = 6;
+/// Exception entry that stacks the floating-point state as well, with lazy
+/// stacking off (section 3.9.2).
+const FP_ENTRY_CYCLES: Cycles = 29;
+/// The return that unstacks the floating-point state as well (section
+/// 3.9.2).
+const FP_RETURN_CYCLES: Cycles = 27;
+/// The lazy save of the floating-point state: a cycle a word, as stacking
+/// it takes on entry.
+//
+// TODO: measure on hardware. 100166 0001-04 does not give the cycles of
+// the lazy save.
+const PRESERVE_CYCLES: Cycles = 17;
 
 /// P, the cycles of a pipeline refill after a branch. See the TODO above.
 const REFILL: Cycles = 1;
@@ -153,6 +165,9 @@ enum Trap {
     Raise(Fault, &'static str),
     /// SVC: a supervisor call.
     Svc,
+    /// Run the instruction again, after the access it left, which takes
+    /// these cycles: the lazy save of the floating-point state.
+    Restart(Cycles),
 }
 
 impl From<ComponentFault> for Trap {
@@ -361,6 +376,23 @@ enum Access {
         cycle: Cycles,
         then: Then,
     },
+    /// The lazy save of the floating-point state: S0 to S15 and FPSCR, as
+    /// words from `addr` up, of which `done` are stored. `user` if as
+    /// unprivileged code (DDI 0403E.e B1.6.3, PreserveFPState()).
+    Preserve {
+        addr: u32,
+        done: u32,
+        user: bool,
+    },
+}
+
+/// What exception entry stacks at `addr`: the first `len` of `words`. That
+/// is the basic frame, and with CONTROL.FPCA set and lazy stacking off,
+/// S0 to S15 and FPSCR after it (DDI 0403E.e B1.5.7 figure B1-4).
+struct Frame {
+    addr: u32,
+    words: [u32; 25],
+    len: usize,
 }
 
 impl Access {
@@ -474,8 +506,9 @@ enum Slow {
 enum Return {
     /// Go straight to the handler of this exception.
     Chain(u32),
-    /// Unstack the registers from `frame`.
-    Unstack { frame: u32, to_handler: bool, use_psp: bool },
+    /// Unstack the registers from `frame`, which has room for the
+    /// floating-point state if `extended`.
+    Unstack { frame: u32, to_handler: bool, use_psp: bool, extended: bool },
     /// The return fails an integrity check: raise an INVPC UsageFault,
     /// with the frame left on the stack.
     Invalid(&'static str),
@@ -500,8 +533,7 @@ impl<Io> Cx<Cpu, Io> {
                     cpu.at = cpu.pc;
                     cpu.pc
                 });
-                self.take_exception(number, pc).await?;
-                ENTRY_CYCLES
+                self.take_exception(number, pc).await?
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -518,7 +550,9 @@ impl<Io> Cx<Cpu, Io> {
     async fn complete(&self, result: Exec) -> Finished {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
-            (Ok(cycles), Some(access)) => self.perform(access).await.map(|()| cycles),
+            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(access)) => {
+                self.perform(access).await.map(|()| cycles)
+            }
             (result, _) => result,
         };
         self.outcome(result).await
@@ -570,33 +604,43 @@ impl<Io> Cx<Cpu, Io> {
                 // (DDI 0403E.e B1.5.4).
                 let (preempts, pc) = self.with(|cpu, _| (cpu.svc_preempts(), cpu.pc));
                 if preempts {
-                    self.take_exception(exception::SVCALL, pc).await?;
-                    Ok(ENTRY_CYCLES)
+                    Ok(self.take_exception(exception::SVCALL, pc).await?)
                 } else {
                     self.raise(None, "SVC where its priority cannot preempt").await
                 }
             }
+            Err(Trap::Restart(cycles)) => Ok(cycles),
         }
     }
 
     /// Stack the registers, and enter the handler for exception `number`.
-    /// `return_address` is where the interrupted code carries on.
-    async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
+    /// `return_address` is where the interrupted code carries on. Returns
+    /// the cycles that took.
+    async fn take_exception(
+        &self,
+        number: u32,
+        return_address: u32,
+    ) -> Result<Cycles, ComponentFault> {
         let use_psp = self.with(|cpu, _| cpu.uses_psp());
-        self.push_stack(return_address, use_psp).await?;
-        self.enter_handler(number).await
+        let cycles = self.push_stack(return_address, use_psp).await?;
+        self.enter_handler(number).await?;
+        Ok(cycles)
     }
 
     /// Stack the registers on the process stack if `use_psp`, else on the
     /// main stack. `return_address` is where the interrupted code carries
-    /// on.
-    async fn push_stack(&self, return_address: u32, use_psp: bool) -> Result<(), ComponentFault> {
-        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address, use_psp))?;
-        for (i, word) in words.into_iter().enumerate() {
-            self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
+    /// on. Returns the cycles of the exception entry.
+    async fn push_stack(
+        &self,
+        return_address: u32,
+        use_psp: bool,
+    ) -> Result<Cycles, ComponentFault> {
+        let frame = self.with(|cpu, _| cpu.exception_frame(return_address, use_psp))?;
+        for (i, &word) in frame.words[..frame.len].iter().enumerate() {
+            self.write(frame.addr + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
-        self.with(|cpu, _| cpu.stacked(frame, use_psp));
-        Ok(())
+        self.with(|cpu, _| cpu.stacked(frame.addr, use_psp));
+        Ok(if frame.len > 8 { FP_ENTRY_CYCLES } else { ENTRY_CYCLES })
     }
 
     /// Switch to Handler mode and branch to the vector. The registers are
@@ -616,20 +660,34 @@ impl<Io> Cx<Cpu, Io> {
                 self.enter_handler(next).await?;
                 Ok(TAIL_CHAIN_CYCLES)
             }
-            Return::Unstack { frame, to_handler, use_psp } => {
+            Return::Unstack { frame, to_handler, use_psp, extended } => {
                 let mut words = [0; 8];
                 for (i, word) in words.iter_mut().enumerate() {
                     *word = self.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
                 }
-                match self.with(|cpu, _| cpu.unstacked(words, frame, to_handler, use_psp))? {
+                // S0 to S15 and FPSCR, unless their lazy save never happened
+                // (PopStack()).
+                let mut fp = None;
+                if extended && self.with(|cpu, _| cpu.fp_to_unstack())? {
+                    let mut state = [0; 17];
+                    for (i, word) in state.iter_mut().enumerate() {
+                        let addr = frame + 0x20 + 4 * i as u32;
+                        *word = self.read(addr, Size::Word, 9 + i as Cycles).await?;
+                    }
+                    fp = Some(state);
+                }
+                let unstacked = self.with(|cpu, _| {
+                    cpu.unstacked(words, fp, frame, (to_handler, use_psp, extended))
+                })?;
+                match unstacked {
                     Unstacked::Done(cycles) => Ok(cycles),
                     Unstacked::Inconsistent { use_psp, why } => {
                         // PushStack "to negate PopStack()" (DDI 0403E.e
                         // B1.5.8, ExceptionReturn()).
                         let pc = self.with(|cpu, _| cpu.pc);
-                        self.push_stack(pc, use_psp).await?;
+                        let entry = self.push_stack(pc, use_psp).await?;
                         self.invalid_return(exc_return, why).await?;
-                        Ok(RETURN_CYCLES + ENTRY_CYCLES)
+                        Ok(RETURN_CYCLES + entry)
                     }
                 }
             }
@@ -661,8 +719,7 @@ impl<Io> Cx<Cpu, Io> {
     async fn raise(&self, fault: Option<Fault>, why: &'static str) -> Finished {
         let (number, at) =
             self.with(|cpu, _| cpu.fault_handler(fault, why).map(|n| (n, cpu.at)))?;
-        self.take_exception(number, at).await?;
-        Ok(ENTRY_CYCLES)
+        self.take_exception(number, at).await
     }
 }
 
@@ -974,38 +1031,51 @@ impl Cpu {
 
     // ---- exceptions ----
 
-    /// Where exception entry stacks the registers, on the process stack if
-    /// `use_psp`, and the words it stacks. `return_address` is where the
-    /// interrupted code carries on. DDI 0403E.e B1.5.6, PushStack().
-    fn exception_frame(
-        &self,
-        return_address: u32,
-        use_psp: bool,
-    ) -> Result<(u32, [u32; 8]), ComponentFault> {
-        // With CONTROL.FPCA set, the frame has the floating-point state too.
-        if self.fpca {
+    /// What exception entry stacks, and where: on the process stack if
+    /// `use_psp`. `return_address` is where the interrupted code carries
+    /// on. DDI 0403E.e B1.5.6, PushStack().
+    fn exception_frame(&self, return_address: u32, use_psp: bool) -> Result<Frame, ComponentFault> {
+        // With CONTROL.FPCA set, the frame has room for the floating-point
+        // state, and is 8-byte aligned whatever CCR.STKALIGN says. Else it is
+        // with CCR.STKALIGN set. Bit 9 of the stacked xPSR says whether a
+        // padding word was added (B1.5.7).
+        let (size, align) = if self.fpca { (0x68, true) } else { (0x20, self.scs.stkalign) };
+        let sp = if use_psp { self.psp } else { self.msp };
+        let padded = align && sp & 4 != 0;
+        let addr = sp.wrapping_sub(size) & if align { !7 } else { !3 };
+        let xpsr = self.xpsr() | u32::from(padded) << 9;
+        let mut words = [0; 25];
+        words[..8].copy_from_slice(&[
+            self.r[0],
+            self.r[1],
+            self.r[2],
+            self.r[3],
+            self.r[12],
+            self.lr,
+            return_address,
+            xpsr,
+        ]);
+        // Without lazy stacking, S0 to S15 and FPSCR follow, if CPACR
+        // permits it (CheckVFPEnabled()).
+        if !self.fpca || self.scs.lspen() {
+            return Ok(Frame { addr, words, len: 8 });
+        }
+        if !self.fp_permitted() {
             return Err(ComponentFault::Unsupported {
                 pc: self.at,
-                what: "an exception entry with CONTROL.FPCA set, which stacks the floating-point \
-                       state",
+                what: "an exception entry that stacks the floating-point state while CPACR \
+                       denies access, which raises a NOCP UsageFault as it stacks",
             });
         }
-        // With CCR.STKALIGN set, the frame is 8-byte aligned, and bit 9 of
-        // the stacked xPSR says whether a padding word was added (B1.5.7).
-        let sp = if use_psp { self.psp } else { self.msp };
-        let align = self.scs.stkalign;
-        let padded = align && sp & 4 != 0;
-        let frame = sp.wrapping_sub(0x20) & if align { !7 } else { !3 };
-        let xpsr = self.xpsr() | u32::from(padded) << 9;
-        let words =
-            [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
-        Ok((frame, words))
+        words[8..24].copy_from_slice(&self.s[..16]);
+        words[24] = self.fpscr;
+        Ok(Frame { addr, words, len: 25 })
     }
 
     /// The registers are stacked at `frame`, on the process stack if
     /// `use_psp`: point that stack at them, and set LR to the EXC_RETURN
-    /// value that returns to the interrupted code, for a frame without
-    /// floating-point state (B1.5.8 table B1-9), as CONTROL.FPCA was clear.
+    /// value that returns to the interrupted code, with bit 4 clear for a
+    /// frame with room for the floating-point state (B1.5.8 table B1-9).
     fn stacked(&mut self, frame: u32, use_psp: bool) {
         // Bits [1:0] of SP are RAZ/WI (B1.4.1).
         if use_psp {
@@ -1013,11 +1083,18 @@ impl Cpu {
         } else {
             self.msp = frame & !3;
         }
-        self.lr = match (use_psp, self.ipsr != 0) {
+        // UpdateFPCCR(): with lazy stacking, the floating-point state is saved
+        // later, into the room left for it (B1.5.6).
+        if self.fpca && self.scs.lspen() {
+            let priority = self.scs.execution_priority(self.masks());
+            self.scs.update_fpccr(frame, self.privileged(), self.ipsr == 0, priority);
+        }
+        let exc_return = match (use_psp, self.ipsr != 0) {
             (true, _) => 0xFFFF_FFFD,
             (false, true) => 0xFFFF_FFF1,
             (false, false) => 0xFFFF_FFF9,
         };
+        self.lr = if self.fpca { exc_return & !0x10 } else { exc_return };
     }
 
     /// Switch to Handler mode for exception `number`. Returns the address
@@ -1053,11 +1130,11 @@ impl Cpu {
         if exc_return & 0x0FFF_FFE0 != 0x0FFF_FFE0 {
             return Err(self.unpredictable_fault("an EXC_RETURN with a bit of [27:5] clear"));
         }
-        if exc_return & 0x10 == 0 {
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "an exception return to a frame with floating-point state",
-            });
+        // Bit 4 clear: the frame has room for the floating-point state, which
+        // only a core with the FP extension stacks.
+        let extended = exc_return & 0x10 == 0;
+        if extended && !self.config.fpu {
+            return Err(self.unpredictable_fault("an EXC_RETURN with bit 4 clear without an FPU"));
         }
         let returning = self.ipsr;
         let inactive = !self.scs.is_active(returning);
@@ -1098,17 +1175,38 @@ impl Cpu {
             return Ok(Return::Chain(next));
         }
         let frame = if use_psp { self.psp } else { self.msp };
-        Ok(Return::Unstack { frame, to_handler, use_psp })
+        Ok(Return::Unstack { frame, to_handler, use_psp, extended })
+    }
+
+    /// Whether an exception return to a frame with room for the
+    /// floating-point state is to unstack it: not if its lazy save never
+    /// happened. Unstacking it checks that CPACR permits it (DDI 0403E.e
+    /// B1.5.8, PopStack()).
+    fn fp_to_unstack(&self) -> Result<bool, ComponentFault> {
+        if self.scs.lspact() {
+            return Ok(false);
+        }
+        if !self.fp_permitted() {
+            return Err(ComponentFault::Unsupported {
+                pc: self.at,
+                what: "an exception return that unstacks the floating-point state while CPACR \
+                       denies access, which raises a NOCP UsageFault as it unstacks",
+            });
+        }
+        Ok(true)
     }
 
     /// The last part of an exception return: carry on with the registers
-    /// unstacked from `frame`.
+    /// unstacked from `frame`, and the floating-point state if `fp`. The
+    /// return is to Handler mode if `to_handler`, using the process stack
+    /// if `use_psp`, from a frame with room for the floating-point state if
+    /// `extended`.
     fn unstacked(
         &mut self,
         words: [u32; 8],
+        fp: Option<[u32; 17]>,
         frame: u32,
-        to_handler: bool,
-        use_psp: bool,
+        (to_handler, use_psp, extended): (bool, bool, bool),
     ) -> Result<Unstacked, ComponentFault> {
         let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
         // PopStack(): "UNPREDICTABLE if the new PC not halfword aligned".
@@ -1135,18 +1233,29 @@ impl Cpu {
         self.thumb = xpsr >> 24 & 1 != 0;
         self.itstate = itstate;
         self.ipsr = ipsr;
-        // PopStack(): the padding word is taken back only with CCR.STKALIGN
-        // set, by setting bit 2.
-        let padded = self.scs.stkalign && xpsr >> 9 & 1 != 0;
-        let top = frame.wrapping_add(0x20) | u32::from(padded) << 2;
+        if extended {
+            match fp {
+                Some(state) => {
+                    self.s[..16].copy_from_slice(&state[..16]);
+                    self.fpscr = state[16];
+                }
+                // The state is still in the registers.
+                None => self.scs.set_lspact(false),
+            }
+        }
+        // PopStack(): the padding word is taken back only where the frame was
+        // aligned to 8 bytes, by setting bit 2.
+        let padded = (self.scs.stkalign || extended) && xpsr >> 9 & 1 != 0;
+        let size = if extended { 0x68 } else { 0x20 };
+        let top = frame.wrapping_add(size) | u32::from(padded) << 2;
         if use_psp {
             self.psp = top;
         } else {
             self.msp = top;
         }
         self.spsel = use_psp;
-        // CONTROL.FPCA = NOT(EXC_RETURN<4>), which is set (PopStack()).
-        self.fpca = false;
+        // CONTROL.FPCA = NOT(EXC_RETURN<4>) (PopStack()).
+        self.fpca = extended;
         if to_handler != (ipsr != 0) {
             return Ok(Unstacked::Inconsistent {
                 use_psp,
@@ -1157,7 +1266,7 @@ impl Cpu {
         if !to_handler && self.scs.sleep_on_exit {
             self.go_to_sleep(Sleep::Interrupt)?;
         }
-        Ok(Unstacked::Done(RETURN_CYCLES))
+        Ok(Unstacked::Done(if fp.is_some() { FP_RETURN_CYCLES } else { RETURN_CYCLES }))
     }
 
     /// Sleep, unless SCR.SLEEPDEEP selects deep sleep, which is not
@@ -1397,6 +1506,11 @@ impl Cpu {
                 let value = self.s[list.trailing_zeros() as usize];
                 self.store(bus, addr, Size::Word, value, cycle, false).map(written)
             }
+            Access::Preserve { addr, done, user } => {
+                let value = if done < 16 { self.s[done as usize] } else { self.fpscr };
+                let addr = addr.wrapping_add(4 * done);
+                self.store(bus, addr, Size::Word, value, 1 + done, user).map(written)
+            }
         }
     }
 
@@ -1463,22 +1577,8 @@ impl Cpu {
                     then,
                 })
             }
-            Access::Float { load, list, addr, cycle, then } => {
-                if load {
-                    self.s[list.trailing_zeros() as usize] = value;
-                }
-                let list = list & (list - 1);
-                if list == 0 {
-                    self.then(then, None);
-                    return None;
-                }
-                Some(Access::Float {
-                    load,
-                    list,
-                    addr: addr.wrapping_add(4),
-                    cycle: cycle + 1,
-                    then,
-                })
+            access @ (Access::Float { .. } | Access::Preserve { .. }) => {
+                self.completed_float(access, value)
             }
         }
     }

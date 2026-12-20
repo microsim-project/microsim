@@ -324,8 +324,7 @@ fn a_new_fp_context_sets_fpca_and_takes_fpdscr() {
 }
 
 /// MSR writes CONTROL.FPCA. Exception entry clears it, and so does the
-/// return to a frame without floating-point state. An exception entry with
-/// FPCA set stacks the floating-point state, which is not modelled yet.
+/// return to a frame without room for the floating-point state.
 ///
 /// DDI 0403E.e B5.2.3, B1.5.6, ExceptionTaken(): "CONTROL.FPCA = '0'", and
 /// B1.5.8, PopStack(): "CONTROL.FPCA = NOT(EXC_RETURN<4>)".
@@ -345,8 +344,7 @@ fn exceptions_clear_fpca() {
             mrs r0, control
             msr control, r5
             svc #0
-            msr control, r4
-            svc #0
+            b .
             .thumb_func
         svc:
             vmov s0, r0
@@ -363,26 +361,21 @@ fn exceptions_clear_fpca() {
         m.step().unwrap();
     }
     assert_eq!((m.cpu.r[0], m.cpu.r[6], m.cpu.control()), (4, 4, 0));
-    m.step().unwrap();
-    let fault = m.step().unwrap_err();
-    assert!(
-        matches!(fault, ComponentFault::Unsupported { what, .. } if what.contains("CONTROL.FPCA")),
-        "{fault:?}"
-    );
 }
 
-/// FPCCR keeps ASPEN and LSPEN. Its other bits are lazy state
-/// preservation's, which is not modelled. Changing ASPEN or LSPEN while
+/// FPCCR keeps its fields, and its reserved bits are not modelled.
+/// Changing ASPEN or LSPEN while
 /// CPACR permits access to the FPU, or with CONTROL.FPCA set, is
 /// UNPREDICTABLE. FPCAR keeps bits [31:3], and FPDSCR its fields.
 ///
 /// DDI 0403E.e B3.2.21 to B3.2.23.
 #[test]
 fn fpccr_fpcar_and_fpdscr_keep_their_fields() {
-    let mut m = write(FPCCR, LSPEN).unwrap();
-    assert_eq!(peek_scs(&mut m, FPCCR), LSPEN);
-    let what = "FPCCR bits other than ASPEN and LSPEN";
-    assert_eq!(write(FPCCR, ASPEN | LSPEN | 1).err(), Some(ComponentFault::Unmodelled { what }));
+    let mut m = write(FPCCR, 0xC000_017B).unwrap();
+    assert_eq!(peek_scs(&mut m, FPCCR), 0xC000_017B);
+    let what = "FPCCR's reserved bits";
+    let reserved = ASPEN | LSPEN | 1 << 2;
+    assert_eq!(write(FPCCR, reserved).err(), Some(ComponentFault::Unmodelled { what }));
 
     let program = code(thumb_asm!(cpu = "cortex-m4", "msr control, r2\n str r0, [r1]"));
     let setup = |cpacr: u32, control: u32| {
@@ -449,4 +442,198 @@ fn fp_transfers_check_their_registers() {
     for (program, what) in cases {
         assert_eq!(fault(&program, enable_fpu), ComponentFault::Unpredictable { pc: CODE, what });
     }
+}
+
+const LSPACT: u32 = 1 << 0;
+const USER: u32 = 1 << 1;
+const THREAD: u32 = 1 << 3;
+const HFRDY: u32 = 1 << 4;
+const MMRDY: u32 = 1 << 5;
+const BFRDY: u32 = 1 << 6;
+
+/// A machine whose Thread mode, with CONTROL from r3, uses the FPU, makes
+/// room for a padding word, and calls SVC. The SVC handler uses the FPU
+/// unless r2 is zero, and returns.
+fn fp_context_machine(setup: impl FnOnce(&mut M4)) -> M4 {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .fpu fpv4-sp-d16
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            msr control, r3
+            vmov s0, r0
+            sub sp, #4
+            svc #0
+            b .
+            .thumb_func
+        svc:
+            cbz r2, 1f
+            vmov s0, r1
+        1:
+            bx lr
+        "
+    );
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    setup(&mut m);
+    enable_fpu(&mut m);
+    m.cpu.s[..16].copy_from_slice(&std::array::from_fn::<u32, 16, _>(|i| i as u32 + 1));
+    m.cpu.fpscr = 0x9F;
+    m.cpu.r[..4].copy_from_slice(&[0x1111, 0x2222, 1, 0]);
+    m
+}
+
+/// The frame of the SVC in [`fp_context_machine`]: room for the basic and
+/// floating-point state, 8-byte aligned below the padding word.
+const FP_FRAME: u32 = STACK_TOP - 4 - 0x6C;
+
+/// The words of a machine's memory from `addr`.
+fn words<const N: usize>(m: &M4, addr: u32) -> [u32; N] {
+    std::array::from_fn(|i| m.mem.peek(addr + 4 * i as u32, Size::Word).unwrap())
+}
+
+/// Without lazy stacking, an exception entry with CONTROL.FPCA set stacks
+/// the extended frame: the basic frame, S0 to S15, FPSCR and a reserved
+/// word, 8-byte aligned whatever CCR.STKALIGN says. EXC_RETURN has bit 4
+/// clear. The entry takes 29 cycles. The return unstacks S0 to S15 and
+/// FPSCR in 27, takes back the padding word, and sets FPCA again.
+///
+/// DDI 0403E.e B1.5.6, PushStack(), B1.5.7 figure B1-4, B1.5.8, PopStack(),
+/// and table B1-9. 100166 0001-04 section 3.9.2: "this maximum latency is
+/// increased to twenty nine cycles" and "the return from interrupt takes
+/// twenty-seven cycles".
+#[test]
+fn an_fp_context_stacks_the_extended_frame() {
+    let mut m = fp_context_machine(|m| {
+        poke_scs(m, CCR, 0);
+        poke_scs(m, FPCCR, ASPEN);
+    });
+    for _ in 0..3 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.step().unwrap(), 29);
+    assert_eq!((m.cpu.msp(), m.cpu.lr, m.cpu.control()), (FP_FRAME, 0xFFFF_FFE9, 0));
+    assert_eq!(m.mem.peek(FP_FRAME + 0x1C, Size::Word).unwrap() >> 9 & 1, 1);
+    let mut stacked = [0x1111, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0x9F].to_vec();
+    stacked.push(0);
+    assert_eq!(words::<18>(&m, FP_FRAME + 0x20).to_vec(), stacked);
+    m.step().unwrap();
+    m.step().unwrap();
+    assert_eq!(m.cpu.s[0], 0x2222);
+    assert_eq!(m.step().unwrap(), 27);
+    assert_eq!((m.cpu.s[0], m.cpu.fpscr, m.cpu.control()), (0x1111, 0x9F, 4));
+    assert_eq!(m.cpu.msp(), STACK_TOP - 4);
+}
+
+/// With lazy stacking, as at reset, an exception entry with CONTROL.FPCA
+/// set makes room for the floating-point state in 12 cycles, and leaves it
+/// to a lazy save: FPCAR points at the room for S0, and FPCCR.LSPACT is
+/// set. The handler's first floating-point instruction saves the state
+/// first, and runs once that is done. The return unstacks it.
+///
+/// DDI 0403E.e B1.5.6, UpdateFPCCR(), B1.5.7, "Lazy context save of FP
+/// state", B1.6.3, ExecuteFPCheck() and PreserveFPState(), and B3.2.22.
+/// 100166 0001-04 table 7-4 for FPCCR's reset value.
+#[test]
+fn lazy_stacking_saves_the_fp_state_on_first_use() {
+    let mut m = fp_context_machine(|_| {});
+    for _ in 0..3 {
+        m.step().unwrap();
+    }
+    assert_eq!(m.step().unwrap(), 12);
+    assert_eq!((m.cpu.msp(), m.cpu.lr), (FP_FRAME, 0xFFFF_FFE9));
+    let fpccr = ASPEN | LSPEN | LSPACT | THREAD | HFRDY;
+    assert_eq!((peek_scs(&mut m, FPCCR), peek_scs(&mut m, FPCAR)), (fpccr, FP_FRAME + 0x20));
+    assert_eq!(words::<17>(&m, FP_FRAME + 0x20), [0; 17]);
+    m.step().unwrap();
+    let handler = m.cpu.pc;
+    assert_eq!(m.step().unwrap(), 17);
+    assert_eq!((m.cpu.pc, m.cpu.s[0]), (handler, 0x1111));
+    assert_eq!(peek_scs(&mut m, FPCCR) & LSPACT, 0);
+    assert_eq!(
+        words::<17>(&m, FP_FRAME + 0x20),
+        [0x1111, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0x9F]
+    );
+    m.step().unwrap();
+    assert_eq!(m.cpu.s[0], 0x2222);
+    assert_eq!(m.step().unwrap(), 27);
+    assert_eq!((m.cpu.s[0], m.cpu.control(), m.cpu.msp()), (0x1111, 4, STACK_TOP - 4));
+}
+
+/// A handler that returns without a floating-point instruction leaves the
+/// lazy save undone: the return clears FPCCR.LSPACT, leaves the state in
+/// the registers, and takes 10 cycles.
+///
+/// DDI 0403E.e B1.5.8, PopStack(): "if FPCCR.LSPACT == '1' then
+/// FPCCR.LSPACT = '0'". 100166 0001-04 section 3.9.2.
+#[test]
+fn a_return_before_the_lazy_save_leaves_the_fp_state() {
+    let mut m = fp_context_machine(|_| {});
+    m.cpu.r[2] = 0;
+    for _ in 0..5 {
+        m.step().unwrap();
+    }
+    m.cpu.s[1] = 0x3333;
+    assert_eq!(m.step().unwrap(), 10);
+    assert_eq!((m.cpu.s[0], m.cpu.s[1], m.cpu.control()), (0x1111, 0x3333, 4));
+    assert_eq!(peek_scs(&mut m, FPCCR) & LSPACT, 0);
+    assert_eq!(words::<17>(&m, FP_FRAME + 0x20), [0; 17]);
+}
+
+/// UpdateFPCCR() records that the code was unprivileged, in Thread mode,
+/// and at a priority at which HardFault, and MemManage and BusFault where
+/// enabled, could have been taken.
+///
+/// DDI 0403E.e B1.5.6, UpdateFPCCR(), and B3.2.21.
+#[test]
+fn lazy_stacking_records_who_was_running() {
+    let mut m = fp_context_machine(|m| poke_scs(m, SHCSR, 3 << 16));
+    m.cpu.r[3] = 1;
+    for _ in 0..4 {
+        m.step().unwrap();
+    }
+    let fpccr = ASPEN | LSPEN | LSPACT | USER | THREAD | HFRDY | MMRDY | BFRDY;
+    assert_eq!(peek_scs(&mut m, FPCCR), fpccr);
+}
+
+/// On a core without the FP extension, EXC_RETURN bit 4 is reserved, and a
+/// return with it clear is UNPREDICTABLE.
+///
+/// DDI 0403E.e B1.5.8: "Bit[4], if the processor does not implement the FP
+/// extension: Reserved, SBOP".
+#[test]
+fn exc_return_bit_4_clear_without_an_fpu_is_unpredictable() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            svc #0
+            .thumb_func
+        svc:
+            mvn r0, #0x16
+            bx r0
+        "
+    );
+    let config = Config { fpu: false, stop_on_hard_fault: true, ..Config::cortex_m4f() };
+    let mut m = Machine::with_v7m_config(config);
+    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    m.step().unwrap();
+    m.step().unwrap();
+    let fault = m.step().unwrap_err();
+    assert!(
+        matches!(fault, ComponentFault::Unpredictable { what, .. } if what.contains("bit 4")),
+        "{fault:?}"
+    );
 }

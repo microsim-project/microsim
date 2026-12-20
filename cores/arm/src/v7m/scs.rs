@@ -317,9 +317,18 @@ pub const FPCCR: u32 = reg::FPCCR;
 /// CPACR's CP10 and CP11 fields, the only coprocessors the core can have
 /// (DDI 0403E.e B3.2.20).
 const CPACR_FPU: u32 = 0x00F0_0000;
-/// FPCCR.ASPEN and LSPEN, which reset to one (B3.2.21).
+/// The bits of FPCCR (B3.2.21). ASPEN and LSPEN reset to one, the rest to
+/// zero (100166 0001-04 table 7-4).
 const ASPEN: u32 = 1 << 31;
 const LSPEN: u32 = 1 << 30;
+const MONRDY: u32 = 1 << 8;
+const BFRDY: u32 = 1 << 6;
+const MMRDY: u32 = 1 << 5;
+const HFRDY: u32 = 1 << 4;
+const THREAD: u32 = 1 << 3;
+const USER: u32 = 1 << 1;
+const LSPACT: u32 = 1 << 0;
+const FPCCR_FIELDS: u32 = ASPEN | LSPEN | MONRDY | BFRDY | MMRDY | HFRDY | THREAD | USER | LSPACT;
 /// FPDSCR's fields: AHP, DN, FZ and RMode (B3.2.23).
 pub const FPDSCR_FIELDS: u32 = 0x07C0_0000;
 /// What MVFR0 and MVFR1 read as on the Cortex-M4 (100166 0001-04 table
@@ -380,7 +389,6 @@ pub struct Scs {
     /// PM0214 rev 10 section 4.6.1 gives, where DDI 0403E.e table B3-4
     /// leaves CPACR unknown.
     cpacr: u32,
-    /// FPCCR.ASPEN and LSPEN, in their place.
     fpccr: u32,
     /// FPCAR. Zero at reset, as PM0214 rev 10 section 4.6.3 gives, where
     /// DDI 0403E.e table B3-5 leaves it unknown.
@@ -444,9 +452,57 @@ impl Scs {
         self.fpdscr
     }
 
+    /// FPCCR.LSPEN: exception entry leaves the floating-point state to a
+    /// lazy save.
+    pub fn lspen(&self) -> bool {
+        self.fpccr & LSPEN != 0
+    }
+
+    /// FPCCR.LSPACT: the lazy save is outstanding.
+    pub fn lspact(&self) -> bool {
+        self.fpccr & LSPACT != 0
+    }
+
+    pub fn set_lspact(&mut self, active: bool) {
+        self.fpccr = self.fpccr & !LSPACT | if active { LSPACT } else { 0 };
+    }
+
+    /// FPCCR.USER: the lazy save is to be made as unprivileged code.
+    pub fn fpccr_user(&self) -> bool {
+        self.fpccr & USER != 0
+    }
+
+    /// FPCAR: where the lazy save stores S0.
+    pub fn fpcar(&self) -> u32 {
+        self.fpcar
+    }
+
     /// Whether writing `value` to FPCCR would change ASPEN or LSPEN.
     pub fn changes_fpccr_mode(&self, value: u32) -> bool {
-        value & (ASPEN | LSPEN) != self.fpccr
+        (value ^ self.fpccr) & (ASPEN | LSPEN) != 0
+    }
+
+    /// UpdateFPCCR(): exception entry stacked a frame at `frame` with room
+    /// for the floating-point state, and leaves it to a lazy save. FPCCR
+    /// records whether the code was privileged and in Thread mode, and
+    /// which faults could have been taken at its execution priority
+    /// `priority` (DDI 0403E.e B1.5.6). MONRDY stays clear, as DEMCR.MON_EN
+    /// is not modelled and resets to zero (B3.2.21).
+    pub fn update_fpccr(&mut self, frame: u32, privileged: bool, thread: bool, priority: i32) {
+        self.fpcar = frame.wrapping_add(0x20) & !7;
+        let ready = |enable: u32, number: u32| {
+            self.fault_enables & enable != 0 && priority > self.priority(number)
+        };
+        let bits = [
+            (true, LSPACT),
+            (!privileged, USER),
+            (thread, THREAD),
+            (priority > -1, HFRDY),
+            (ready(1 << 17, BUS_FAULT), BFRDY),
+            (ready(1 << 16, MEM_MANAGE), MMRDY),
+        ];
+        let state = bits.iter().filter(|&&(set, _)| set).fold(0, |state, &(_, bit)| state | bit);
+        self.fpccr = self.fpccr & (ASPEN | LSPEN) | state;
     }
 
     // ---- exception state ----
@@ -904,12 +960,8 @@ impl Scs {
                 });
             }
             reg::CPACR => self.cpacr = value & CPACR_FPU,
-            // The other bits are lazy state preservation's (B3.2.21), which
-            // is not modelled.
-            reg::FPCCR if self.config.fpu && value & !(ASPEN | LSPEN) != 0 => {
-                return Err(ComponentFault::Unmodelled {
-                    what: "FPCCR bits other than ASPEN and LSPEN",
-                });
+            reg::FPCCR if self.config.fpu && value & !FPCCR_FIELDS != 0 => {
+                return Err(ComponentFault::Unmodelled { what: "FPCCR's reserved bits" });
             }
             // "Software must not change the value of the ASPEN bit or LSPEN
             // bit while" CPACR permits access to the FPU (B3.2.21).
