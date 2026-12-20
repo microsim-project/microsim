@@ -92,6 +92,8 @@ pub struct Chip {
     #[serde(default)]
     pub pad: BTreeMap<String, Pad>,
     #[serde(default)]
+    pub supply: BTreeMap<String, Supply>,
+    #[serde(default)]
     pub package: BTreeMap<String, Package>,
     #[serde(default)]
     pub fuse: BTreeMap<String, Fuse>,
@@ -376,8 +378,19 @@ impl OneOrMore {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Supply {
+    pub role: crate::Role,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Package {
     pub pins: BTreeMap<String, OneOrMore>,
+    pub count: Option<usize>,
+    #[serde(default)]
+    pub unconnected: Vec<String>,
     #[serde(default)]
     pub checked: bool,
 }

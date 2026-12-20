@@ -25,6 +25,8 @@ pub struct Chip {
     /// Registers that several peripherals use.
     pub shared: Vec<Shared>,
     pub pads: Vec<Pad>,
+    /// What the chip is supplied through, in the order of the names.
+    pub supplies: Vec<Supply>,
     pub packages: Vec<Package>,
     /// In the order of their addresses.
     pub fuses: Vec<Fuse>,
@@ -463,7 +465,49 @@ pub enum Direction {
     InOut,
 }
 
-/// A package and the pads on its pins.
+/// Something a chip is supplied through, which pins of its packages carry:
+/// a supply, a ground, or a pin for a reference or a capacitor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supply {
+    /// As the datasheet names it, such as `"VDD"`.
+    pub name: String,
+    pub role: Role,
+    pub checked: bool,
+}
+
+/// What a [`Supply`] is to the chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// The supply of the chip, or of a part of it, such as VCC or UVCC.
+    Positive,
+    /// The supply of the analog part, such as AVCC or VDDA.
+    Analog,
+    /// The supply that keeps a part of the chip running without the others,
+    /// such as VBAT.
+    Backup,
+    /// The ground of any of these, such as GND or VSSA.
+    Ground,
+    /// A reference voltage, such as AREF, that may be left open.
+    Reference,
+    /// A pin for a capacitor of a regulator, such as VCAP or UCAP.
+    Capacitor,
+}
+
+impl Role {
+    /// Whether the chip needs this connected to run: all but a reference and
+    /// a capacitor, which nothing models.
+    pub fn required(self) -> bool {
+        !matches!(self, Role::Reference | Role::Capacitor)
+    }
+
+    /// Whether this is a supply that is positive against the ground.
+    pub fn positive(self) -> bool {
+        matches!(self, Role::Positive | Role::Analog | Role::Backup)
+    }
+}
+
+/// A package: the pads and the supplies on its pins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     /// Such as `"TSSOP20"`.
@@ -473,6 +517,14 @@ pub struct Package {
     /// the others, such as a grid array's `"A1"`, by their letters and then
     /// their number.
     pub pins: Vec<(String, Vec<String>)>,
+    /// Each pin that carries supplies, with their names, in the order of
+    /// the pins. A pin with several has them bonded together.
+    pub supplies: Vec<(String, Vec<String>)>,
+    /// The pins that the datasheet says are not connected.
+    pub unconnected: Vec<String>,
+    /// How many pins the package has, if the description says. Then every
+    /// one of them is among its pins, its supplies or the unconnected.
+    pub count: Option<usize>,
     pub checked: bool,
 }
 
@@ -624,6 +676,9 @@ impl Chip {
         }
         for pad in self.pads.iter().filter(|pad| !pad.checked) {
             unchecked.push(format!("pad {}", pad.name));
+        }
+        for supply in self.supplies.iter().filter(|supply| !supply.checked) {
+            unchecked.push(format!("supply {}", supply.name));
         }
         for package in self.packages.iter().filter(|package| !package.checked) {
             unchecked.push(format!("package {}", package.name));
@@ -977,6 +1032,7 @@ impl Loader<'_> {
         }
         let shared = self.shared(chip)?;
         let pads = self.pads(chip)?;
+        let supplies = supplies(chip)?;
         let packages = self.packages(chip)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
@@ -999,6 +1055,7 @@ impl Loader<'_> {
             peripherals,
             shared,
             pads,
+            supplies,
             packages,
             fuses,
             locks,
@@ -1528,24 +1585,68 @@ impl Loader<'_> {
     fn packages(&self, chip: &file::Chip) -> Result<Vec<Package>, Error> {
         let mut packages = Vec::new();
         for (name, package) in &chip.package {
-            let mut pins = Vec::new();
-            for (pin, pads) in &package.pins {
+            let (mut pins, mut supplies) = (Vec::new(), Vec::new());
+            for pin in package.pins.keys().chain(&package.unconnected) {
                 if !pin_name(pin) {
                     let what = format!("package {name} has a pin {pin:?}");
                     return invalid(CHIP, format!("{what}: a pin is a number, or letters and one"));
                 }
-                for pad in pads.names() {
+            }
+            for (pin, names) in &package.pins {
+                let names = names.names();
+                let supplied = names.iter().filter(|name| chip.supply.contains_key(*name)).count();
+                if supplied == names.len() {
+                    supplies.push((pin.clone(), names.to_vec()));
+                    continue;
+                }
+                if supplied > 0 {
+                    let what = format!("pin {pin} of package {name}");
+                    return invalid(CHIP, format!("{what} carries both a pad and a supply"));
+                }
+                for pad in names {
                     if !chip.pad.contains_key(pad) {
                         self.port(chip, pad)?;
                     }
                 }
-                pins.push((pin.clone(), pads.names().to_vec()));
+                pins.push((pin.clone(), names.to_vec()));
             }
             pins.sort_by_cached_key(|(pin, _)| pin_order(pin));
-            packages.push(Package { name: name.clone(), pins, checked: package.checked });
+            supplies.sort_by_cached_key(|(pin, _)| pin_order(pin));
+            let mut unconnected = package.unconnected.clone();
+            unconnected.sort_by_cached_key(|pin| pin_order(pin));
+            if let Some(pin) = unconnected.iter().find(|pin| package.pins.contains_key(*pin)) {
+                let what = format!("pin {pin} of package {name}");
+                return invalid(CHIP, format!("{what} is unconnected, and carries something"));
+            }
+            if unconnected.windows(2).any(|pair| pair[0] == pair[1]) {
+                return invalid(CHIP, format!("package {name} lists an unconnected pin twice"));
+            }
+            let listed = package.pins.len() + unconnected.len();
+            if package.count.is_some_and(|count| count != listed) {
+                let count = package.count.unwrap_or_default();
+                let what = format!("package {name} has {count} pins, and lists {listed}");
+                return invalid(
+                    CHIP,
+                    format!("{what}: every pin carries a pad or a supply, or is unconnected"),
+                );
+            }
+            let (name, count, checked) = (name.clone(), package.count, package.checked);
+            packages.push(Package { name, pins, supplies, unconnected, count, checked });
         }
         Ok(packages)
     }
+}
+
+/// What the chip is supplied through. A supply is not a pad too.
+fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
+    let mut supplies = Vec::new();
+    for (name, supply) in &chip.supply {
+        if chip.pad.contains_key(name) {
+            return invalid(CHIP, format!("{name} is both a supply and a pad"));
+        }
+        supplies.push(Supply { name: name.clone(), role: supply.role, checked: supply.checked });
+    }
+    Ok(supplies)
 }
 
 /// Whether `pin` names a pin as a package does: a number without leading

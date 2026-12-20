@@ -919,6 +919,102 @@ fn pins_are_in_the_order_of_their_numbers_and_then_of_their_letters() {
     assert_eq!(package.pin("3"), None);
 }
 
+/// The sample's package line.
+const PINS: &str = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }"#;
+
+/// The Arm sample with supplies, and `package` as its package's lines.
+fn supplied(package: &str) -> Result<Chip, Error> {
+    let supply = r#"[supply]
+VDD = { role = "positive", checked = true }
+VDDA = { role = "analog", checked = true }
+VSS = { role = "ground" }
+VREF = { role = "reference", checked = true }
+
+[package.TSSOP20]"#;
+    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", supply), PINS, package);
+    load(ARM_FAMILY, &arm_kinds(), &text)
+}
+
+#[test]
+fn a_package_tells_its_supply_pins_from_those_with_pads() {
+    let package = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2", 5 = "VSS", 4 = ["VDD", "VDDA"] }"#;
+    let chip = supplied(package).unwrap();
+    let names: Vec<_> =
+        chip.supplies.iter().map(|supply| (&supply.name[..], supply.role)).collect();
+    let roles = [Role::Positive, Role::Analog, Role::Reference, Role::Ground];
+    assert_eq!(
+        names,
+        [("VDD", roles[0]), ("VDDA", roles[1]), ("VREF", roles[2]), ("VSS", roles[3])]
+    );
+    let package = &chip.packages[0];
+    assert_eq!(package.pins.len(), 2);
+    let both = vec!["VDD".to_owned(), "VDDA".to_owned()];
+    assert_eq!(
+        package.supplies,
+        [("4".to_owned(), both), ("5".to_owned(), vec!["VSS".to_owned()])]
+    );
+    assert_eq!(package.pin("4"), None, "a supply is no pad");
+    assert!(chip.unchecked().contains(&"supply VSS".to_owned()));
+}
+
+/// A reference may be left open, and nothing models a regulator's
+/// capacitor. The chip needs the others.
+#[test]
+fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
+    let needed = [Role::Positive, Role::Analog, Role::Backup, Role::Ground];
+    assert!(needed.iter().all(|role| role.required()));
+    assert!(!Role::Reference.required() && !Role::Capacitor.required());
+    assert!(needed[..3].iter().all(|role| role.positive()));
+    assert!(!Role::Ground.positive() && !Role::Reference.positive());
+}
+
+#[test]
+fn a_package_with_a_count_accounts_for_every_pin() {
+    let pins = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2", 4 = "VDD", 5 = "VSS" }"#;
+    let chip = supplied(&format!("count = 6\nunconnected = [\"6\", \"2\"]\n{pins}")).unwrap();
+    let package = &chip.packages[0];
+    assert_eq!(
+        (package.count, &package.unconnected[..]),
+        (Some(6), &["2".to_owned(), "6".to_owned()][..])
+    );
+    assert_eq!(supplied(pins).unwrap().packages[0].count, None);
+
+    let message =
+        supplied(&format!("count = 6\nunconnected = [\"2\"]\n{pins}")).unwrap_err().message;
+    assert!(message.contains("package TSSOP20 has 6 pins, and lists 5"), "{message}");
+}
+
+#[test]
+fn a_pin_is_not_a_pad_and_a_supply_or_unconnected_and_something() {
+    let error = |package: &str| supplied(package).unwrap_err().message;
+    let message = error(r#"pins = { 1 = ["PB7", "VDD"] }"#);
+    assert!(
+        message.contains("pin 1 of package TSSOP20 carries both a pad and a supply"),
+        "{message}"
+    );
+    let message = error(
+        r#"unconnected = ["3"]
+pins = { 3 = "PA2" }"#,
+    );
+    assert!(message.contains("pin 3 of package TSSOP20 is unconnected, and carries"), "{message}");
+    let message = error(
+        r#"unconnected = ["2", "2"]
+pins = { 3 = "PA2" }"#,
+    );
+    assert!(message.contains("lists an unconnected pin twice"), "{message}");
+    let message = error(
+        r#"unconnected = ["02"]
+pins = { 3 = "PA2" }"#,
+    );
+    assert!(message.contains("a pin is a number, or letters and one"), "{message}");
+
+    let message = arm_error(
+        "[package.TSSOP20]",
+        "[supply]\nPB7 = { role = \"ground\" }\n\n[package.TSSOP20]",
+    );
+    assert!(message.contains("PB7 is both a supply and a pad"), "{message}");
+}
+
 /// Each pin has one spelling, so that 1 and 01 are not two pins.
 #[test]
 fn a_pin_is_a_number_or_letters_and_a_number() {

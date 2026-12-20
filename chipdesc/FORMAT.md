@@ -10,8 +10,8 @@ A chip is described by three kinds of file:
   the family that has the kind shares the file. The file's name, without
   `.toml`, is the kind's name.
 - A **chip file** describes one chip: its core, its memories, its parts, which
-  peripheral of which kind sits where, its pads and packages, its fuses and
-  lock bits, and the parameters of its datasheet.
+  peripheral of which kind sits where, its pads, supplies and packages, its
+  fuses and lock bits, and the parameters of its datasheet.
 
 [`load`] reads the three and resolves them into a [`Chip`], a plain
 description with nothing of a simulation in it. It checks that they fit
@@ -240,14 +240,28 @@ PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 
-# The packages: which pads each pin carries. A pin is named as the datasheet
-# names it: by its number, or by letters and a number, as a grid array's A1,
-# or by letters alone, as EP for an exposed pad. Pins that carry no pad, such
-# as supplies, are left out. A pin with several pads has them bonded together,
-# as pin 1 of the STM32C091's TSSOP20 has PB7 and PB8. A pad that is a port's
-# bit needs no entry of its own under [pad].
+# What the chip is supplied through, by the datasheet's names, each with its
+# role: positive is a supply, analog the supply of the analog part, backup one
+# that keeps a part of the chip running, as VBAT, and ground the ground of any
+# of them. A chip needs all of these connected. A reference, as AREF, may be
+# left open, and so may a capacitor, a pin for a regulator's capacitor, as
+# VCAP, which nothing models.
+[supply]
+VDD = { role = "positive", checked = true }
+VDDA = { role = "analog", checked = true }
+VSS = { role = "ground", checked = true }
+
+# The packages: what each pin carries, pads or supplies. A pin is named as the
+# datasheet names it: by its number, or by letters and a number, as a grid
+# array's A1, or by letters alone, as EP for an exposed pad. A pin with several
+# pads has them bonded together, as pin 1 of the STM32C091's TSSOP20 has PB7
+# and PB8, and so has one with several supplies. A pad that is a port's bit
+# needs no entry of its own under [pad]. Optional: count is how many pins the
+# package has, and unconnected names those that the datasheet says are not
+# connected. With a count, every pin is in pins or unconnected.
 [package.TSSOP20]
-pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15" }
+count = 20
+pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15", 4 = ["VDD", "VDDA"], 5 = "VSS" }
 checked = true
 
 # The fuses: settings the chip reads as it starts, which a programmer writes.
