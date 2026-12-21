@@ -510,7 +510,18 @@ pub struct Supply {
     /// As the datasheet names it, such as `"VDD"`.
     pub name: String,
     pub role: Role,
+    /// Whether it may be on a net of its own, apart from the other supplies,
+    /// as no modelled pad is on it.
+    pub apart: bool,
     pub checked: bool,
+}
+
+impl Supply {
+    /// What a pin with this supply is to a chip that is built: as its role
+    /// says, or separate from the other supplies if it may be apart.
+    pub fn kind(&self) -> microsim_core::chip::Supply {
+        if self.apart { microsim_core::chip::Supply::Separate } else { self.role.kind() }
+    }
 }
 
 /// What a [`Supply`] is to the chip.
@@ -580,12 +591,17 @@ pub struct Package {
 impl Package {
     /// The package's supply pins as a chip is built with them, for the
     /// chip `chip` that has the package. A pin with several supplies bonded
-    /// together has their names joined, as `"VDD/VDDA"`.
+    /// together has their names joined, as `"VDD/VDDA"`, and is on a net of
+    /// its own only if each of them may be.
     pub fn supply_pins(&self, chip: &Chip) -> Vec<SupplyPin> {
-        let role = |name: &String| chip.supplies.iter().find(|supply| &supply.name == name);
+        let supply = |name: &String| {
+            let supply = chip.supplies.iter().find(|supply| &supply.name == name);
+            supply.expect("a package's supplies are the chip's")
+        };
         let pins = self.supplies.iter().map(|(pin, names)| {
-            let role = role(&names[0]).expect("a package's supplies are the chip's").role;
-            SupplyPin { pin: pin.clone(), name: names.join("/"), kind: role.kind() }
+            let bonded = names.iter().map(supply).find(|supply| !supply.apart);
+            let kind = bonded.unwrap_or_else(|| supply(&names[0])).kind();
+            SupplyPin { pin: pin.clone(), name: names.join("/"), kind }
         });
         pins.collect()
     }
@@ -1750,7 +1766,11 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
         if chip.pad.contains_key(name) {
             return invalid(CHIP, format!("{name} is both a supply and a pad"));
         }
-        supplies.push(Supply { name: name.clone(), role: supply.role, checked: supply.checked });
+        let &file::Supply { role, apart, checked } = supply;
+        if apart && !role.positive() {
+            return invalid(CHIP, format!("{name} is apart, but is no positive supply"));
+        }
+        supplies.push(Supply { name: name.clone(), role, apart, checked });
     }
     Ok(supplies)
 }

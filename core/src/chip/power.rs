@@ -1,6 +1,6 @@
 //! How a chip is powered: its supply pins, and the rails they give it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BuildError, Wiring};
 use crate::sim::net::{NetId, Rails};
@@ -20,6 +20,9 @@ pub struct SupplyPin {
 pub enum Supply {
     /// A supply, which the chip needs: on the positive rail.
     Positive,
+    /// A supply that the chip needs and no modelled pad is on, such as one
+    /// for the core alone. It may be on a net of its own.
+    Separate,
     /// A ground, which the chip needs: on the ground rail.
     Ground,
     /// A pin the chip runs without, such as one for a reference.
@@ -33,6 +36,8 @@ pub struct Power {
     pub rails: Rails,
     /// The net of each supply pin that is on one, by the pin's name.
     pub pins: BTreeMap<String, NetId>,
+    /// The nets of supplies that are not the positive rail.
+    pub separate: BTreeSet<NetId>,
 }
 
 /// Power the chip called `reference` from the nets that `wiring` puts its
@@ -43,7 +48,9 @@ pub struct Power {
 ///
 /// A chip without power does nothing, so a supply or a ground that is on no
 /// net is refused. So are supplies on different nets, and grounds: a chip's
-/// drivers are between one pair of rails, and nothing models another.
+/// drivers are between one pair of rails, and nothing models another. A
+/// [`Supply::Separate`] may be on another net than the rest, but its own pins
+/// may not be apart.
 ///
 /// A chip whose supply pins are not described is powered by the rails as a
 /// whole.
@@ -60,16 +67,18 @@ pub fn power(
     let mut pins = BTreeMap::new();
     let mut positive: Option<(&SupplyPin, NetId)> = None;
     let mut ground: Option<(&SupplyPin, NetId)> = None;
+    let mut separate: BTreeMap<&str, (&SupplyPin, NetId)> = BTreeMap::new();
     for supply in supplies {
         let rail = match supply.kind {
-            Supply::Positive => wiring.rails.map(|rails| rails.vcc),
+            Supply::Positive | Supply::Separate => wiring.rails.map(|rails| rails.vcc),
             Supply::Ground => wiring.rails.map(|rails| rails.gnd),
             Supply::Optional => None,
         };
         let net = wiring.supplies.get(&supply.pin).copied().or(rail);
-        let side = match supply.kind {
-            Supply::Positive => &mut positive,
-            Supply::Ground => &mut ground,
+        let other = match supply.kind {
+            Supply::Positive => positive,
+            Supply::Separate => separate.get(&supply.name[..]).copied(),
+            Supply::Ground => ground,
             Supply::Optional => {
                 pins.extend(net.map(|net| (supply.pin.clone(), net)));
                 continue;
@@ -79,15 +88,19 @@ pub fn power(
         let Some(net) = net else {
             return Err(refused(format!("its pin {pin}, {name}, is not connected")));
         };
-        match *side {
-            Some((other, on)) if on != net => {
-                let (first, its) = (&other.pin, &other.name);
-                return Err(refused(format!(
-                    "its pins {first}, {its}, and {pin}, {name}, are on different nets, which is \
-                     not modelled"
-                )));
-            }
-            _ => *side = Some((supply, net)),
+        if let Some((other, on)) = other
+            && on != net
+        {
+            let (first, its) = (&other.pin, &other.name);
+            return Err(refused(format!(
+                "its pins {first}, {its}, and {pin}, {name}, are on different nets, which is not \
+                 modelled"
+            )));
+        }
+        match supply.kind {
+            Supply::Separate => _ = separate.insert(name, (supply, net)),
+            Supply::Ground => ground = Some((supply, net)),
+            _ => positive = Some((supply, net)),
         }
         pins.insert(pin.clone(), net);
     }
@@ -96,5 +109,6 @@ pub fn power(
         // Not described, or not both sides: the rails power the chip.
         _ => wiring.rails.ok_or(BuildError::NoRails { reference: reference.to_owned() })?,
     };
-    Ok(Power { rails, pins })
+    let separate = separate.values().map(|&(_, net)| net).filter(|&net| net != rails.vcc);
+    Ok(Power { rails, pins, separate: separate.collect() })
 }

@@ -47,6 +47,10 @@ pub enum FindingKind {
     /// output. On hardware it heats up and may be damaged: briefly and a
     /// little over may do no harm, a short circuit will.
     Overcurrent,
+    /// A supply that a chip needs had no power as the chip started: nothing
+    /// held its net above the chip's ground. On hardware the chip, or the
+    /// part of it that the supply is for, does not run.
+    Unpowered,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -91,6 +95,7 @@ impl fmt::Display for FindingKind {
             FindingKind::ClockFrequency => "was clocked faster than its maximum clock frequency",
             FindingKind::Contention => "drove a net that another driver drove too",
             FindingKind::Overcurrent => "carried more current than its absolute maximum rating",
+            FindingKind::Unpowered => "had no power",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",

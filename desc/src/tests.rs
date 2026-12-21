@@ -1025,8 +1025,44 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
     assert!(!Role::Reference.required() && !Role::Capacitor.required());
     assert!(needed[..3].iter().all(|role| role.positive()));
     assert!(!Role::Ground.positive() && !Role::Reference.positive());
-    assert!(needed[..3].iter().all(|role| role.kind() == Supply::Positive));
-    assert_eq!((Role::Ground.kind(), Role::Capacitor.kind()), (Supply::Ground, Supply::Optional));
+    let kind =
+        |role, apart| crate::Supply { name: "VDD".into(), role, apart, checked: true }.kind();
+    assert!(needed[..3].iter().all(|&role| kind(role, false) == Supply::Positive));
+    assert!(needed[..3].iter().all(|&role| kind(role, true) == Supply::Separate));
+    assert_eq!(kind(Role::Ground, false), Supply::Ground);
+    assert_eq!(kind(Role::Capacitor, false), Supply::Optional);
+}
+
+/// The Arm sample with `supply` as its supplies, on pins 4 and 5, pin 4 with
+/// `bonded`.
+fn apart(supply: &str, bonded: &str) -> Result<Chip, Error> {
+    let supply = format!("[supply]\n{supply}\n\n[package.TSSOP20]");
+    let pins = format!(r#"pins = {{ 1 = ["PB7", "PA2"], 3 = "PA2", 4 = {bonded}, 5 = "VDDA" }}"#);
+    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", &supply), PINS, &pins);
+    load(ARM_FAMILY, &arm_kinds(), &with(&text, "count = 2", "count = 4"))
+}
+
+/// A supply is on the net of the others unless the description says that it
+/// may be apart. A pin bonded to one that may not is not apart either.
+#[test]
+fn a_supply_is_apart_only_if_all_that_its_pin_carries_are() {
+    let supply = "VDD = { role = \"positive\" }\nVDDA = { role = \"analog\", apart = true }";
+    let kinds = |bonded| {
+        let chip = apart(supply, bonded).unwrap();
+        chip.packages[0].supply_pins(&chip).iter().map(|pin| pin.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(r#"["VDDA", "VDD"]"#), [Supply::Positive, Supply::Separate]);
+    assert_eq!(kinds(r#""VDDA""#), [Supply::Separate; 2]);
+}
+
+/// A chip's grounds are one rail, and a pin it runs without is on any net.
+#[test]
+fn only_a_positive_supply_may_be_apart() {
+    for role in ["ground", "reference", "capacitor"] {
+        let supply = format!("VDDA = {{ role = \"{role}\", apart = true }}");
+        let message = apart(&supply, r#""VDDA""#).unwrap_err().message;
+        assert!(message.contains("VDDA is apart, but is no positive supply"), "{message}");
+    }
 }
 
 #[test]

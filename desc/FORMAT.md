@@ -245,10 +245,13 @@ PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 # that keeps a part of the chip running, as VBAT, and ground the ground of any
 # of them. A chip needs all of these connected. A reference, as AREF, may be
 # left open, and so may a capacitor, a pin for a regulator's capacitor, as
-# VCAP, which nothing models.
+# VCAP, which nothing models. The supplies must all be on one net, but for one
+# that is apart, which may be on a net of its own. Only a supply that no
+# modelled pad is on may be, as RP2040's DVDD, which is for its core.
 [supply]
 VDD = { role = "positive", checked = true }
 VDDA = { role = "analog", checked = true }
+DVDD = { role = "positive", apart = true, checked = true }
 VSS = { role = "ground", checked = true }
 
 # The packages: what each pin carries, pads or supplies. A pin is named as the

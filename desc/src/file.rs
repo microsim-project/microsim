@@ -397,6 +397,8 @@ impl OneOrMore {
 pub struct Supply {
     pub role: crate::Role,
     #[serde(default)]
+    pub apart: bool,
+    #[serde(default)]
     pub checked: bool,
 }
 

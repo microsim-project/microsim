@@ -17,7 +17,7 @@ use std::task::Waker;
 
 use futures_util::future::{Either, select};
 use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
 use toy::{Config, Done, Op, Toy};
 
@@ -465,6 +465,90 @@ fn supply_pins_of_a_kind_on_different_nets_are_refused() {
     let message = unpowered(packaged().rails(rails).supply("3", other), &mut sim);
     let pins = "its pins 2, GND, and 3, GND, are on different nets, which is not modelled";
     assert_eq!(message, format!("cannot build U1: {pins}"));
+}
+
+/// A toy with VCC on pin 1, GND on pin 2 and VCORE, which may be on a net of
+/// its own, on pins 3 and 4.
+fn with_a_core_supply() -> microsim_core::chip::MachineBuilder<Toy> {
+    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
+    let mut config = config(&[Op::Run(5)], &[], None);
+    config.supplies = vec![
+        pin("1", "VCC", Supply::Positive),
+        pin("2", "GND", Supply::Ground),
+        pin("3", "VCORE", Supply::Separate),
+        pin("4", "VCORE", Supply::Separate),
+    ];
+    Machine::<Toy>::builder("U1", config)
+}
+
+/// The chip's drivers stay on the rails that its pads are on.
+#[test]
+fn a_separate_supply_may_be_on_a_net_of_its_own() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let core = sim.add_net("1V1");
+    let toy = with_a_core_supply().rails(rails).supply("3", core).supply("4", core);
+    let id = toy.build(&mut sim).expect("the chip builds");
+    // Held only once the chip is built: what counts is the power as it starts.
+    sim.add_source(core, rails.gnd, 1.1);
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    let chip = sim.get(id);
+    assert_eq!((chip.supply("1"), chip.supply("3")), (Some(rails.vcc), Some(core)));
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+}
+
+#[test]
+fn rails_power_a_separate_supply_that_is_on_no_net() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let id = with_a_core_supply().rails(rails).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.get(id).supply("3"), Some(rails.vcc));
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+}
+
+#[test]
+fn the_pins_of_a_separate_supply_on_different_nets_are_refused() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let core = sim.add_net("1V1");
+    let toy = with_a_core_supply().rails(rails).supply("3", core);
+    let pins = "its pins 3, VCORE, and 4, VCORE, are on different nets, which is not modelled";
+    assert_eq!(unpowered(toy, &mut sim), format!("cannot build U1: {pins}"));
+}
+
+#[test]
+fn a_separate_supply_on_no_net_is_refused() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let toy = with_a_core_supply().supply("1", rails.vcc).supply("2", rails.gnd);
+    assert_eq!(unpowered(toy, &mut sim), "cannot build U1: its pin 3, VCORE, is not connected");
+}
+
+/// Nothing says what the voltage is of a supply that is only driven high, as
+/// for rails. One that nothing holds, or that is at ground, has no power.
+#[test]
+fn a_separate_supply_without_power_as_the_chip_starts_is_a_finding() {
+    let started = |hold: fn(&mut Sim, Rails, NetId)| {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("3V3", "GND");
+        let core = sim.add_net("1V1");
+        let toy = with_a_core_supply().rails(rails).supply("3", core).supply("4", core);
+        toy.build(&mut sim).expect("the chip builds");
+        hold(&mut sim, rails, core);
+        sim.run_until(Time::from_us(5)).map_err(|fault| fault.to_string())
+    };
+    let finding = "U1 (toy): a supply pin had no power on 1V1 at 0 s (allow Unpowered findings \
+                   if intended)";
+    assert_eq!(started(|_, _, _| ()), Err(finding.into()));
+    let ground = |sim: &mut Sim, rails: Rails, core| _ = sim.add_source(core, rails.gnd, 0.0);
+    assert_eq!(started(ground), Err(finding.into()));
+    let high = |sim: &mut Sim, rails, core| {
+        let mut bench = sim.build_component("bench", None).on(rails);
+        let driver = bench.add_driver(core, Electrical::PLACEHOLDER);
+        let now = bench.now();
+        bench.nets_mut().drive(driver, Drive::High, now);
+    };
+    assert_eq!(started(high), Ok(Stop::Deadline));
 }
 
 #[test]
