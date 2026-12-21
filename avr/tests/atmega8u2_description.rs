@@ -4,6 +4,7 @@
 
 mod witness;
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
@@ -210,6 +211,19 @@ fn supply_pins_are_those_of_figure_1_1() {
         assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), 32));
     }
     assert!(chip.supplies.iter().all(|supply| supply.checked));
+}
+
+/// Atmel-7799E section 30.2.
+#[test]
+fn vcc_is_in_the_range_of_the_ordering_information() {
+    let chip = atmega16u2();
+    let range = |part: &str| {
+        let supplies = chip.supplies_of(chip.part(part).unwrap());
+        let vcc = supplies.iter().find(|supply| supply.name == "VCC").unwrap();
+        vcc.range.map(|range| (range.minimum, range.maximum)).unwrap()
+    };
+    let volts = |mv| Some(Voltage::from_mv(mv));
+    assert_eq!(range("ATmega16U2-AU"), (volts(2700), volts(5500)));
 }
 
 /// Section 2.2: the port pins that the packages have: all of port B and D,

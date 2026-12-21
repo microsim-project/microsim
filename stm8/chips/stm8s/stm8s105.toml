@@ -328,8 +328,10 @@ NRST = { functions = ["RST.NRST"], port = false, checked = true }
 # The supplies. Table 5: VDD is the "Digital power supply", VDDIO_1 and
 # VDDIO_2 are the "I/O power supply", VDDA is the "Analog power supply", each
 # with its ground, and VCAP is the pin of the "1.8 V regulator capacitor".
+#
+# VDD is 2.95 V to 5.5 V (DS5855 rev 16 table 18).
 [supply]
-VDD = { role = "positive", checked = true }
+VDD = { role = "positive", minimum = "2.95 V", maximum = "5.5 V", checked = true }
 VDDIO_1 = { role = "positive", checked = true }
 VDDIO_2 = { role = "positive", checked = true }
 VDDA = { role = "analog", checked = true }

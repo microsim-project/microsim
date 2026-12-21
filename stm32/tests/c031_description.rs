@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use microsim_stm32::stm32c031::device;
 use microsim_stm32::{Direction, Family};
@@ -504,6 +505,23 @@ fn pins_carry_the_pads_table_12_gives_them() {
     assert_eq!(pin("TSSOP20", 20), "PB6");
     assert_eq!(pin("LQFP32", 1), "PB9");
     assert_eq!(pin("UFQFPN32", 1), "PB9");
+}
+
+/// DS13867 rev 4 table 24.
+#[test]
+fn vdd_is_in_the_range_of_table_24() {
+    let chip = description();
+    let ranges: Vec<_> = chip
+        .supplies
+        .iter()
+        .filter_map(|supply| {
+            let mv = |volts: Option<Voltage>| volts.map(|volts| volts.as_uv() / 1000);
+            let range = supply.range?;
+            Some((&supply.name[..], mv(range.minimum), mv(range.typical), mv(range.maximum)))
+        })
+        .collect();
+    let given = [("VDD", Some(2000), None, Some(3600))];
+    assert_eq!(ranges, given);
 }
 
 /// DS13867 rev 4 table 12: VDD/VDDA and VSS/VSSA are on pins 4 and 5 of the

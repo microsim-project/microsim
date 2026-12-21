@@ -405,8 +405,10 @@ af = {}
 checked = true
 
 # The supplies. DS13867 table 12 and section 3.7.1.
+#
+# VDD is 2.0 V to 3.6 V (table 24), and VDDA is on the same pin.
 [supply]
-VDD = { role = "positive", checked = true }
+VDD = { role = "positive", minimum = "2.0 V", maximum = "3.6 V", checked = true }
 VDDA = { role = "analog", checked = true }
 VSS = { role = "ground", checked = true }
 VSSA = { role = "ground", checked = true }

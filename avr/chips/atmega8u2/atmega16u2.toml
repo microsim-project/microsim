@@ -284,8 +284,12 @@ DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
 # The supplies. Atmel-7799E sections 2.2.1 to 2.2.3 and 2.2.9 to 2.2.11. UCAP
 # is the output of the USB pads' regulator, for a capacitor. The chip has no
 # AREF.
+#
+# VCC is 2.7 V to 5.5 V (section 30.2). UVCC has no range here, as the datasheet
+# disagrees with itself: 4 V to 5.5 V in section 26.2, and boards with it at
+# 3 V to 3.6 V in figures 20-4 and 20-6.
 [supply]
-VCC = { role = "positive", checked = true }
+VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", checked = true }
 UVCC = { role = "positive", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }

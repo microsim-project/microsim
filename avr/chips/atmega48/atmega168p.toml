@@ -62,9 +62,9 @@ eeprom = { space = "eeprom", start = 0x0000, size = 0x0200, checked = true }
 ATmega168PV-10AU = { package = "32A", checked = true }
 ATmega168PV-10MU = { package = "32M1-A", checked = true }
 ATmega168PV-10PU = { package = "28P3", checked = true }
-ATmega168P-20AU = { package = "32A", checked = true }
-ATmega168P-20MU = { package = "32M1-A", checked = true }
-ATmega168P-20PU = { package = "28P3", checked = true }
+ATmega168P-20AU = { package = "32A", supply = { VCC = { minimum = "2.7 V" } }, checked = true }
+ATmega168P-20MU = { package = "32M1-A", supply = { VCC = { minimum = "2.7 V" } }, checked = true }
+ATmega168P-20PU = { package = "28P3", supply = { VCC = { minimum = "2.7 V" } }, checked = true }
 
 # Interrupts by VectorNo, table 12-4. Gates are the bits of PRR, section
 # 10.11.3, which stop a peripheral's clock when set and are clear after reset.
@@ -270,8 +270,11 @@ ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 ADC7 = { functions = ["ADC.ADC7"], port = false, checked = true }
 
 # The supplies. DS40002065A sections 1.1.1, 1.1.2, 1.1.7 and 1.1.8.
+#
+# VCC is 1.8 V to 5.5 V for the ATmega168PV and from 2.7 V for the ATmega168P
+# (section 33.3). AVCC is modelled on VCC's net alone.
 [supply]
-VCC = { role = "positive", checked = true }
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }
 AREF = { role = "reference", checked = true }

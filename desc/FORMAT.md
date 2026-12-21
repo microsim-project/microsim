@@ -184,10 +184,12 @@ sram = { start = 0x2000_0000, size = 0x3000 }
 # The parts that are sold: their package and the memory sizes that differ.
 # fuses and locks give the bytes a part is shipped with, by name, where they
 # differ from the chip's, as the ATmega32U4RC's run from the internal RC
-# oscillator and the ATmega32U4's from a crystal.
+# oscillator and the ATmega32U4's from a crystal. supply gives the voltages of
+# a supply that differ from the chip's.
 [part]
 STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true }
 ATmega32U4RC-AU = { package = "44ML", fuses = { LOW = 0x52 }, checked = true }
+ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, checked = true }
 
 # The peripherals. variant names one of the kind's variants. n is the number,
 # or the capital letter, that takes the place of {n} in the kind's register
@@ -248,10 +250,14 @@ PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 # VCAP, which nothing models. The supplies must all be on one net, but for one
 # that is apart, which may be on a net of its own. Only a supply that no
 # modelled pad is on may be, as RP2040's DVDD, which is for its core.
+#
+# minimum, typical and maximum are the voltages above the ground that the
+# datasheet's operating conditions give a supply, as a parameter's are. A
+# supply without them may have any voltage above its ground.
 [supply]
-VDD = { role = "positive", checked = true }
+VDD = { role = "positive", minimum = "2 V", maximum = "3.6 V", checked = true }
 VDDA = { role = "analog", checked = true }
-DVDD = { role = "positive", apart = true, checked = true }
+DVDD = { role = "positive", apart = true, minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
 VSS = { role = "ground", checked = true }
 
 # The packages: what each pin carries, pads or supplies. A pin is named as the

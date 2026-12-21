@@ -593,6 +593,7 @@ impl Describe for Config {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::Size;
+    use microsim_core::units::Voltage;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use super::*;
@@ -892,6 +893,30 @@ mod tests {
             assert!(given.checked);
         }
         assert_eq!(chip.thresholds[0].vcc, 2.5);
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 655, without the two typical
+    /// voltages of IOVDD and VREG_VIN.
+    #[test]
+    fn the_supplies_are_in_the_ranges_of_table_655() {
+        let chip = description().unwrap();
+        let ranges: Vec<_> = chip
+            .supplies
+            .iter()
+            .filter_map(|supply| {
+                let mv = |volts: Option<Voltage>| volts.map(|volts| volts.as_uv() / 1000);
+                let range = supply.range?;
+                Some((&supply.name[..], mv(range.minimum), mv(range.typical), mv(range.maximum)))
+            })
+            .collect();
+        let given = [
+            ("ADC_AVDD", Some(1620), Some(3300), Some(3630)),
+            ("DVDD", Some(1050), Some(1100), Some(1160)),
+            ("IOVDD", Some(1620), None, Some(3630)),
+            ("USB_VDD", Some(3135), Some(3300), Some(3630)),
+            ("VREG_VIN", Some(1620), None, Some(3630)),
+        ];
+        assert_eq!(ranges, given);
     }
 
     /// The supply pins are those of table 642. GND is the central pad, pin 57.

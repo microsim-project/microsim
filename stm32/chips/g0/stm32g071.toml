@@ -554,10 +554,13 @@ checked = true
 # VBAT powers the RTC domain and PC13 to PC15 only without VDD: "If both
 # voltages are valid, the RTC domain is supplied from VDD" (section 3.7.6). The
 # chip is not modelled without VDD.
+#
+# The ranges are those of table 21. That of VDDA is for the ADC, which is the
+# widest: the DAC needs 1.8 V and the reference buffer 2.4 V.
 [supply]
-VDD = { role = "positive", checked = true }
-VDDA = { role = "analog", checked = true }
-VBAT = { role = "backup", apart = true, checked = true }
+VDD = { role = "positive", minimum = "1.7 V", maximum = "3.6 V", checked = true }
+VDDA = { role = "analog", minimum = "1.62 V", maximum = "3.6 V", checked = true }
+VBAT = { role = "backup", apart = true, minimum = "1.55 V", maximum = "3.6 V", checked = true }
 VSS = { role = "ground", checked = true }
 VSSA = { role = "ground", checked = true }
 "VREF+" = { role = "reference", checked = true }

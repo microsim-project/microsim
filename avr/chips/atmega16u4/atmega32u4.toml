@@ -388,8 +388,12 @@ VBUS = { functions = ["USB_DEVICE.VBUS"], port = false, checked = true }
 # The supplies. Atmel-7766J sections 2.2.1, 2.2.2, 2.2.10 to 2.2.12, 2.2.17
 # and 2.2.18, whose names are used. Figure 1-1 spells the USB pads' UVcc, UGnd
 # and UCap. UCAP is the output of their regulator, for a capacitor.
+#
+# VCC is 2.7 V to 5.5 V (section 33.2). The datasheet gives UVCC no range of its
+# own, but voltages from which the regulator's output holds (section 29.2) and
+# a board with it at 3 V (figure 21-4).
 [supply]
-VCC = { role = "positive", checked = true }
+VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", checked = true }
 UVCC = { role = "positive", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }

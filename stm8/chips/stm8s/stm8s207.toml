@@ -367,10 +367,12 @@ NRST = { functions = ["RST.NRST"], port = false, checked = true }
 # VDDIO_2 are the "I/O power supply", VDDA is the "Analog power supply", each
 # with its ground, VREF+ and VREF- are the ADC's reference voltages, and VCAP
 # is the pin of the "1.8 V regulator capacitor".
+#
+# VDD and VDDIO are 2.95 V to 5.5 V (DS5839 rev 13 table 18).
 [supply]
-VDD = { role = "positive", checked = true }
-VDDIO_1 = { role = "positive", checked = true }
-VDDIO_2 = { role = "positive", checked = true }
+VDD = { role = "positive", minimum = "2.95 V", maximum = "5.5 V", checked = true }
+VDDIO_1 = { role = "positive", minimum = "2.95 V", maximum = "5.5 V", checked = true }
+VDDIO_2 = { role = "positive", minimum = "2.95 V", maximum = "5.5 V", checked = true }
 VDDA = { role = "analog", checked = true }
 "VREF+" = { role = "reference", checked = true }
 "VREF-" = { role = "reference", checked = true }

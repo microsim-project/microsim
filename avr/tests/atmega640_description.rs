@@ -4,6 +4,7 @@
 
 mod witness;
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
@@ -232,6 +233,20 @@ fn supply_pins_are_those_of_figure_1_1() {
     ];
     assert_eq!(supply_pins(&chip, "100A"), (pins.map(String::from).to_vec(), 100));
     assert!(chip.supplies.iter().all(|supply| supply.checked));
+}
+
+/// DS40002211A section 35.4: the ATmega2560 needs more than the ATmega2560V.
+#[test]
+fn vcc_is_in_the_range_of_the_ordering_information() {
+    let chip = atmega2560();
+    let range = |part: &str| {
+        let supplies = chip.supplies_of(chip.part(part).unwrap());
+        let vcc = supplies.iter().find(|supply| supply.name == "VCC").unwrap();
+        vcc.range.map(|range| (range.minimum, range.maximum)).unwrap()
+    };
+    let volts = |mv| Some(Voltage::from_mv(mv));
+    assert_eq!(range("ATmega2560V-8AU"), (volts(1800), volts(5500)));
+    assert_eq!(range("ATmega2560-16AU"), (volts(4500), volts(5500)));
 }
 
 /// Section 2.3: every port has eight pins, but port G, which has six.

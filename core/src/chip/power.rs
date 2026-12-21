@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BuildError, Wiring};
+use crate::param::Limits;
 use crate::sim::net::{NetId, Rails};
+use crate::units::Voltage;
 
 /// A pin of a chip's package that it is supplied through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +15,9 @@ pub struct SupplyPin {
     /// What the pin carries, as the datasheet names it, such as `"VCC"`.
     pub name: String,
     pub kind: Supply,
+    /// The voltages above the ground that the datasheet lets the supply
+    /// have, if it gives them.
+    pub range: Option<Limits<Voltage>>,
 }
 
 /// What a [`SupplyPin`] is to the chip.

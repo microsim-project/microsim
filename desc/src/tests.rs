@@ -1010,9 +1010,14 @@ fn a_package_tells_its_supply_pins_from_those_with_pads() {
         [("4".to_owned(), both), ("5".to_owned(), vec!["VSS".to_owned()])]
     );
     assert_eq!(package.pin("4"), None, "a supply is no pad");
-    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
+    let pin = |pin: &str, name: &str, kind| SupplyPin {
+        pin: pin.into(),
+        name: name.into(),
+        kind,
+        range: None,
+    };
     let built = [pin("4", "VDD/VDDA", Supply::Positive), pin("5", "VSS", Supply::Ground)];
-    assert_eq!(package.supply_pins(&chip), built);
+    assert_eq!(package.supply_pins(&chip.supplies), built);
     assert!(chip.unchecked().contains(&"supply VSS".to_owned()));
 }
 
@@ -1025,8 +1030,9 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
     assert!(!Role::Reference.required() && !Role::Capacitor.required());
     assert!(needed[..3].iter().all(|role| role.positive()));
     assert!(!Role::Ground.positive() && !Role::Reference.positive());
-    let kind =
-        |role, apart| crate::Supply { name: "VDD".into(), role, apart, checked: true }.kind();
+    let kind = |role, apart| {
+        crate::Supply { name: "VDD".into(), role, apart, range: None, checked: true }.kind()
+    };
     assert!(needed[..3].iter().all(|&role| kind(role, false) == Supply::Positive));
     assert!(needed[..3].iter().all(|&role| kind(role, true) == Supply::Separate));
     assert_eq!(kind(Role::Ground, false), Supply::Ground);
@@ -1049,7 +1055,7 @@ fn a_supply_is_apart_only_if_all_that_its_pin_carries_are() {
     let supply = "VDD = { role = \"positive\" }\nVDDA = { role = \"analog\", apart = true }";
     let kinds = |bonded| {
         let chip = apart(supply, bonded).unwrap();
-        chip.packages[0].supply_pins(&chip).iter().map(|pin| pin.kind).collect::<Vec<_>>()
+        chip.packages[0].supply_pins(&chip.supplies).iter().map(|pin| pin.kind).collect::<Vec<_>>()
     };
     assert_eq!(kinds(r#"["VDDA", "VDD"]"#), [Supply::Positive, Supply::Separate]);
     assert_eq!(kinds(r#""VDDA""#), [Supply::Separate; 2]);
@@ -1063,6 +1069,64 @@ fn only_a_positive_supply_may_be_apart() {
         let message = apart(&supply, r#""VDDA""#).unwrap_err().message;
         assert!(message.contains("VDDA is apart, but is no positive supply"), "{message}");
     }
+}
+
+/// The range from `minimum` to `maximum` millivolts, with no typical value.
+fn millivolts(minimum: i64, maximum: i64) -> Limits<Voltage> {
+    let [minimum, maximum] = [minimum, maximum].map(|mv| Some(Voltage::from_mv(mv)));
+    Limits { minimum, typical: None, maximum }
+}
+
+/// A pin that carries two supplies has one voltage, which suits both.
+#[test]
+fn the_range_of_bonded_supplies_is_what_lies_in_both() {
+    let supply = "VDD = { role = \"positive\", minimum = \"1.7 V\", maximum = \"3.6 V\" }\n\
+                  VDDA = { role = \"analog\", minimum = \"1.62 V\", maximum = \"3.3 V\" }";
+    let chip = apart(supply, r#"["VDD", "VDDA"]"#).unwrap();
+    let pins = chip.packages[0].supply_pins(&chip.supplies);
+    let ranges: Vec<_> = pins.iter().map(|pin| pin.range).collect();
+    assert_eq!(ranges, [Some(millivolts(1700, 3300)), Some(millivolts(1620, 3300))]);
+}
+
+/// The Arm sample whose VDD is 1.8 V to 5.5 V, with `range` for its part F4.
+fn ranged(range: &str) -> Result<Chip, Error> {
+    let supply = "[supply]\n\
+                  VDD = { role = \"positive\", minimum = \"1.8 V\", maximum = \"5.5 V\" }\n\
+                  VSS = { role = \"ground\" }\n\n[package.TSSOP20]";
+    let pins = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2", 4 = "VDD", 5 = "VSS" }"#;
+    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", supply), PINS, pins);
+    let own = format!("{{ flash = 0x4000 }}, supply = {{ {range} }},");
+    let text = with(&with(&text, "count = 2", "count = 4"), "{ flash = 0x4000 },", &own);
+    load(ARM_FAMILY, &arm_kinds(), &text)
+}
+
+/// Such as the ATmega2560-16AU, which needs 4.5 V, and the ATmega2560V-8AU,
+/// which runs from 1.8 V.
+#[test]
+fn a_part_may_have_a_supply_range_of_its_own() {
+    let chip = ranged(r#"VDD = { minimum = "4.5 V" }"#).unwrap();
+    let range = |part: &str| chip.supply_pins_of(chip.part(part).unwrap())[0].range;
+    assert_eq!(range("SAMPLE32F4"), Some(millivolts(4500, 5500)));
+    assert_eq!(range("SAMPLE32F6"), Some(millivolts(1800, 5500)));
+}
+
+#[test]
+fn a_supply_range_that_cannot_hold_is_refused() {
+    let refused = |range| ranged(range).unwrap_err().message;
+    assert_eq!(
+        refused(r#"VDD = { minimum = "6 V" }"#),
+        "part SAMPLE32F4's supply VDD's minimum, 6 V, is above its maximum, 5.5 V"
+    );
+    assert_eq!(
+        refused(r#"VCC = { minimum = "6 V" }"#),
+        "part SAMPLE32F4 has a range for supply VCC, which the chip lacks"
+    );
+    assert_eq!(
+        refused(r#"VSS = { maximum = "1 V" }"#),
+        "VSS has a voltage, but is no positive supply"
+    );
+    let message = apart(r#"VDDA = { role = "ground", maximum = "1 V" }"#, r#""VDDA""#);
+    assert_eq!(message.unwrap_err().message, "VDDA has a voltage, but is no positive supply");
 }
 
 #[test]

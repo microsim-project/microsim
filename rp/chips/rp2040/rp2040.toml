@@ -395,12 +395,15 @@ checked = true
 # 641 have the digital IO of every pad on IOVDD but the USB's, which is on
 # USB_VDD and has no model. No voltage of the other four has an effect on what
 # is modelled.
+#
+# The ranges are those of table 655. It gives IOVDD and VREG_VIN two typical
+# voltages, 1.8 V and 3.3 V, which are left out.
 [supply]
-IOVDD = { role = "positive", checked = true }
-DVDD = { role = "positive", apart = true, checked = true }
-VREG_VIN = { role = "positive", apart = true, checked = true }
-USB_VDD = { role = "positive", apart = true, checked = true }
-ADC_AVDD = { role = "analog", apart = true, checked = true }
+IOVDD = { role = "positive", minimum = "1.62 V", maximum = "3.63 V", checked = true }
+DVDD = { role = "positive", apart = true, minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
+VREG_VIN = { role = "positive", apart = true, minimum = "1.62 V", maximum = "3.63 V", checked = true }
+USB_VDD = { role = "positive", apart = true, minimum = "3.135 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
+ADC_AVDD = { role = "analog", apart = true, minimum = "1.62 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
 VREG_VOUT = { role = "capacitor", checked = true }
 GND = { role = "ground", checked = true }
 

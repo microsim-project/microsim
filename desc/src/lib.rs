@@ -363,6 +363,9 @@ pub struct Part {
     /// The lock bit bytes it is shipped with where they differ from the
     /// chip's, by name.
     pub locks: BTreeMap<String, u32>,
+    /// The voltages of each supply whose range differs from the chip's, by
+    /// name.
+    pub supplies: BTreeMap<String, Limits<Voltage>>,
     pub checked: bool,
 }
 
@@ -513,6 +516,9 @@ pub struct Supply {
     /// Whether it may be on a net of its own, apart from the other supplies,
     /// as no modelled pad is on it.
     pub apart: bool,
+    /// The voltages above the ground it may have, if the datasheet gives
+    /// them.
+    pub range: Option<Limits<Voltage>>,
     pub checked: bool,
 }
 
@@ -589,19 +595,21 @@ pub struct Package {
 }
 
 impl Package {
-    /// The package's supply pins as a chip is built with them, for the
-    /// chip `chip` that has the package. A pin with several supplies bonded
+    /// The package's supply pins as a chip is built with them, where the
+    /// chip's supplies are `supplies`. A pin with several supplies bonded
     /// together has their names joined, as `"VDD/VDDA"`, and is on a net of
-    /// its own only if each of them may be.
-    pub fn supply_pins(&self, chip: &Chip) -> Vec<SupplyPin> {
+    /// its own only if each of them may be. Its range is what lies in the
+    /// ranges of them all.
+    pub fn supply_pins(&self, supplies: &[Supply]) -> Vec<SupplyPin> {
         let supply = |name: &String| {
-            let supply = chip.supplies.iter().find(|supply| &supply.name == name);
+            let supply = supplies.iter().find(|supply| &supply.name == name);
             supply.expect("a package's supplies are the chip's")
         };
         let pins = self.supplies.iter().map(|(pin, names)| {
             let bonded = names.iter().map(supply).find(|supply| !supply.apart);
             let kind = bonded.unwrap_or_else(|| supply(&names[0])).kind();
-            SupplyPin { pin: pin.clone(), name: names.join("/"), kind }
+            let range = names.iter().filter_map(|name| supply(name).range).reduce(both);
+            SupplyPin { pin: pin.clone(), name: names.join("/"), kind, range }
         });
         pins.collect()
     }
@@ -610,6 +618,18 @@ impl Package {
     /// package has such a pin with a pad.
     pub fn pin(&self, pin: &str) -> Option<&[String]> {
         self.pins.iter().find(|(name, _)| name == pin).map(|(_, pads)| &pads[..])
+    }
+}
+
+/// What lies in both ranges of a voltage.
+fn both(one: Limits<Voltage>, other: Limits<Voltage>) -> Limits<Voltage> {
+    let of = |choose: fn(Voltage, Voltage) -> Voltage, one: Option<_>, other: Option<_>| {
+        one.into_iter().chain(other).reduce(choose)
+    };
+    Limits {
+        minimum: of(Ord::max, one.minimum, other.minimum),
+        typical: one.typical.or(other.typical),
+        maximum: of(Ord::min, one.maximum, other.maximum),
     }
 }
 
@@ -696,7 +716,7 @@ impl Chip {
     /// The supply pins of `part`'s package, as a chip is built with them.
     pub fn supply_pins_of(&self, part: &Part) -> Vec<SupplyPin> {
         let package = self.packages.iter().find(|package| package.name == part.package);
-        package.map_or_else(Vec::new, |package| package.supply_pins(self))
+        package.map_or_else(Vec::new, |package| package.supply_pins(&self.supplies_of(part)))
     }
 
     /// The fuse bytes as `part` is shipped: the chip's, but where the part
@@ -708,6 +728,18 @@ impl Chip {
     /// The lock bit bytes as `part` is shipped, as for [`Chip::fuses_of`].
     pub fn locks_of(&self, part: &Part) -> Vec<Fuse> {
         shipped_as(&self.locks, &part.locks)
+    }
+
+    /// The supplies of `part`: the chip's, but with the part's own ranges
+    /// where it gives them.
+    pub fn supplies_of(&self, part: &Part) -> Vec<Supply> {
+        let mut supplies = self.supplies.clone();
+        for supply in &mut supplies {
+            if let Some(&range) = part.supplies.get(&supply.name) {
+                supply.range = Some(range);
+            }
+        }
+        supplies
     }
 
     pub fn pad(&self, name: &str) -> Option<&Pad> {
@@ -1151,7 +1183,7 @@ impl Loader<'_> {
         let packages = self.packages(chip)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
-        let parts = self.parts(chip, &memories, &fuses, &locks)?;
+        let parts = self.parts(chip, &memories, &fuses, &locks, &supplies)?;
         let mut signal_thresholds = BTreeMap::new();
         for (signal, given) in &chip.signal_thresholds {
             if !chip.signals.contains(signal) {
@@ -1218,6 +1250,7 @@ impl Loader<'_> {
         memories: &[Memory],
         fuses: &[Fuse],
         locks: &[Fuse],
+        supplies: &[Supply],
     ) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         for (name, part) in &chip.part {
@@ -1260,6 +1293,7 @@ impl Loader<'_> {
                 memory: part.memory.clone(),
                 fuses: part.fuses.clone(),
                 locks: part.locks.clone(),
+                supplies: part_supplies(name, part, supplies)?,
                 checked: part.checked,
             });
         }
@@ -1766,11 +1800,19 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
         if chip.pad.contains_key(name) {
             return invalid(CHIP, format!("{name} is both a supply and a pad"));
         }
-        let &file::Supply { role, apart, checked } = supply;
+        let &file::Supply { role, minimum, typical, maximum, apart, checked } = supply;
         if apart && !role.positive() {
             return invalid(CHIP, format!("{name} is apart, but is no positive supply"));
         }
-        supplies.push(Supply { name: name.clone(), role, apart, checked });
+        let range = Limits { minimum, typical, maximum };
+        let range = match (minimum, typical, maximum) {
+            (None, None, None) => None,
+            _ if role.positive() => Some(in_order(&format!("supply {name}"), range)?),
+            _ => {
+                return invalid(CHIP, format!("{name} has a voltage, but is no positive supply"));
+            }
+        };
+        supplies.push(Supply { name: name.clone(), role, apart, range, checked });
     }
     Ok(supplies)
 }
@@ -1853,6 +1895,35 @@ fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>
     Ok(parameters)
 }
 
+/// The range of each supply for which `part`, called `name`, gives values,
+/// with the chip's where it gives none.
+fn part_supplies(
+    name: &str,
+    part: &file::Part,
+    supplies: &[Supply],
+) -> Result<BTreeMap<String, Limits<Voltage>>, Error> {
+    let mut ranges = BTreeMap::new();
+    for (supply, given) in &part.supply {
+        let Some(described) = supplies.iter().find(|described| &described.name == supply) else {
+            return invalid(
+                CHIP,
+                format!("part {name} has a range for supply {supply}, which the chip lacks"),
+            );
+        };
+        if !described.role.positive() {
+            return invalid(CHIP, format!("{supply} has a voltage, but is no positive supply"));
+        }
+        let chips = described.range;
+        let range = Limits {
+            minimum: given.minimum.or(chips.and_then(|range| range.minimum)),
+            typical: given.typical.or(chips.and_then(|range| range.typical)),
+            maximum: given.maximum.or(chips.and_then(|range| range.maximum)),
+        };
+        ranges.insert(supply.clone(), in_order(&format!("part {name}'s supply {supply}"), range)?);
+    }
+    Ok(ranges)
+}
+
 /// The values of the parameter `symbol`: at least one, and none above the
 /// next.
 fn limits<T: Copy + PartialOrd + fmt::Display>(
@@ -1860,22 +1931,28 @@ fn limits<T: Copy + PartialOrd + fmt::Display>(
     given: &file::Limits<T>,
 ) -> Result<Limits<T>, Error> {
     let limits = Limits { minimum: given.minimum, typical: given.typical, maximum: given.maximum };
+    in_order(&format!("parameter {symbol}"), limits)
+}
+
+/// The values of what errors name as `what`: at least one, and none above
+/// the next.
+fn in_order<T: Copy + PartialOrd + fmt::Display>(
+    what: &str,
+    limits: Limits<T>,
+) -> Result<Limits<T>, Error> {
     let named =
         [("minimum", limits.minimum), ("typical", limits.typical), ("maximum", limits.maximum)];
     let present: Vec<(&str, T)> =
         named.iter().filter_map(|&(which, value)| Some((which, value?))).collect();
     if present.is_empty() {
-        return invalid(
-            CHIP,
-            format!("parameter {symbol} has no value: minimum, typical or maximum"),
-        );
+        return invalid(CHIP, format!("{what} has no value: minimum, typical or maximum"));
     }
     for pair in present.windows(2) {
         let ((lower, below), (upper, above)) = (pair[0], pair[1]);
         if below > above {
             return invalid(
                 CHIP,
-                format!("parameter {symbol}'s {lower}, {below}, is above its {upper}, {above}"),
+                format!("{what}'s {lower}, {below}, is above its {upper}, {above}"),
             );
         }
     }

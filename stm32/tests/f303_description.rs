@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use microsim_stm32::Family;
 
@@ -286,4 +287,26 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
     let (name, _) = entry["register ".len()..].split_once('.').unwrap();
     let peripheral = chip.peripherals.iter().find(|peripheral| peripheral.name == name).unwrap();
     microsim_stm32::model(Family::F3, &peripheral.kind).is_some()
+}
+
+/// DocID026415 rev 5 table 19, with VDDA without the DAC and the operational
+/// amplifiers.
+#[test]
+fn the_supplies_are_in_the_ranges_of_table_19() {
+    let chip = description();
+    let ranges: Vec<_> = chip
+        .supplies
+        .iter()
+        .filter_map(|supply| {
+            let mv = |volts: Option<Voltage>| volts.map(|volts| volts.as_uv() / 1000);
+            let range = supply.range?;
+            Some((&supply.name[..], mv(range.minimum), mv(range.typical), mv(range.maximum)))
+        })
+        .collect();
+    let given = [
+        ("VBAT", Some(1650), None, Some(3600)),
+        ("VDD", Some(2000), None, Some(3600)),
+        ("VDDA", Some(2000), None, Some(3600)),
+    ];
+    assert_eq!(ranges, given);
 }

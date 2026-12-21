@@ -2,6 +2,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Sim, Time};
+use microsim_core::units::Voltage;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -162,6 +163,27 @@ fn a_package_has_the_gpio_pins_of_its_pin_count() {
     ] {
         assert_eq!(gpios(package), count, "{package}");
     }
+}
+
+/// DS12232 rev 5 table 21, with VDDA for the ADC.
+#[test]
+fn the_supplies_are_in_the_ranges_of_table_21() {
+    let chip = crate::g0::stm32g071().unwrap();
+    let ranges: Vec<_> = chip
+        .supplies
+        .iter()
+        .filter_map(|supply| {
+            let mv = |volts: Option<Voltage>| volts.map(|volts| volts.as_uv() / 1000);
+            let range = supply.range?;
+            Some((&supply.name[..], mv(range.minimum), mv(range.typical), mv(range.maximum)))
+        })
+        .collect();
+    let given = [
+        ("VBAT", Some(1550), None, Some(3600)),
+        ("VDD", Some(1700), None, Some(3600)),
+        ("VDDA", Some(1620), None, Some(3600)),
+    ];
+    assert_eq!(ranges, given);
 }
 
 /// DS12232 rev 5 table 12: VDD/VDDA and VSS/VSSA are on pins 3 and 4 of the

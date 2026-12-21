@@ -257,9 +257,12 @@ checked = true
 
 # The supplies. SLAS735J table 2, and the pinout of the 32-pin devices for
 # AVSS.
+#
+# VCC is 1.8 V to 3.6 V while a program runs, by the recommended operating
+# conditions. Programming the flash needs 2.2 V.
 [supply]
-DVCC = { role = "positive", checked = true }
-AVCC = { role = "analog", checked = true }
+DVCC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+AVCC = { role = "analog", minimum = "1.8 V", maximum = "3.6 V", checked = true }
 DVSS = { role = "ground", checked = true }
 AVSS = { role = "ground", checked = true }
 

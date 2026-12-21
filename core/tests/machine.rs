@@ -396,10 +396,14 @@ fn a_chip_is_built_only_with_rails() {
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
 }
 
+/// The supply pin called `pin`, which carries `name`.
+fn pin(pin: &str, name: &str, kind: Supply) -> SupplyPin {
+    SupplyPin { pin: pin.into(), name: name.into(), kind, range: None }
+}
+
 /// A toy in a package with VCC on pin 1, GND on pins 2 and 3, and AREF,
 /// which it runs without, on pin 4.
 fn packaged() -> microsim_core::chip::MachineBuilder<Toy> {
-    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
     let mut config = config(&[], &[], None);
     config.supplies = vec![
         pin("1", "VCC", Supply::Positive),
@@ -471,7 +475,6 @@ fn supply_pins_of_a_kind_on_different_nets_are_refused() {
 /// A toy with VCC on pin 1, GND on pin 2 and VCORE, which may be on a net of
 /// its own, on pins 3 and 4.
 fn with_a_core_supply() -> microsim_core::chip::MachineBuilder<Toy> {
-    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
     let mut config = config(&[Op::Run(5)], &[], None);
     config.supplies = vec![
         pin("1", "VCC", Supply::Positive),

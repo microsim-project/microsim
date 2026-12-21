@@ -73,10 +73,13 @@ BOOT0 = { functions = ["BOOT0"], port = false, checked = true }
 # oscillators and the reset block, and VBAT the RTC domain and PC13 to PC15
 # when VDD is not present (RM0316 rev 10 section 7.1 and figure 8). The chip is
 # not modelled without VDD.
+#
+# The ranges are those of table 19. That of VDDA is without the DAC and the
+# operational amplifiers, which need 2.4 V.
 [supply]
-VDD = { role = "positive", checked = true }
-VDDA = { role = "analog", apart = true, checked = true }
-VBAT = { role = "backup", apart = true, checked = true }
+VDD = { role = "positive", minimum = "2 V", maximum = "3.6 V", checked = true }
+VDDA = { role = "analog", apart = true, minimum = "2 V", maximum = "3.6 V", checked = true }
+VBAT = { role = "backup", apart = true, minimum = "1.65 V", maximum = "3.6 V", checked = true }
 VSS = { role = "ground", checked = true }
 VSSA = { role = "ground", checked = true }
 

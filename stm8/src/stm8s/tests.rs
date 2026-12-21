@@ -281,6 +281,19 @@ fn counts(chip: &Chip) -> Vec<(&str, usize, &[String])> {
 // figures 4 and 5: VSS, VCAP and VDD are on pins 7, 8 and 9 of the TSSOP20
 // and the SO20 and on pins 4, 5 and 6 of the UFQFPN20. Every pin carries a
 // pad or a supply.
+/// "Standard operating voltage": DS6120 rev 15 and DS7147 rev 10 table 19, and
+/// DS5855 rev 16 and DS5839 rev 13 table 18.
+#[test]
+fn vdd_is_2_95_to_5_5_volts() {
+    let others = [("STM8S105", stm8s105().unwrap()), ("STM8S207", stm8s207().unwrap())];
+    for (name, chip) in chips().into_iter().chain(others) {
+        let vdd = chip.supplies.iter().find(|supply| supply.name == "VDD").unwrap();
+        let range = vdd.range.unwrap();
+        let limits = [range.minimum, range.maximum].map(|volts| volts.unwrap().to_string());
+        assert_eq!(limits, ["2.95 V", "5.5 V"], "{name}");
+    }
+}
+
 #[test]
 fn the_supply_pins_of_the_20_pin_packages_are_those_of_table_6() {
     for (datasheet, chip) in chips() {

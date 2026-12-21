@@ -1,6 +1,7 @@
 //! The MSP430G2553's description against the tables of SLAS735J and
 //! SLAU144K that it cites.
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Core, Direction, Msp430Core};
 
 use super::msp430g2553;
@@ -271,6 +272,23 @@ fn the_packages_are_those_of_table_2() {
     assert_eq!(pin("RHB32", "P2.7"), Some("25"));
     let pins = |package: &str| chip.packages.iter().find(|p| p.name == package).unwrap().pins.len();
     assert_eq!((pins("N20"), pins("PW20"), pins("PW28"), pins("RHB32")), (18, 18, 26, 26));
+}
+
+/// SLAS735J, recommended operating conditions: VCC during program execution.
+#[test]
+fn the_supplies_are_in_the_range_of_the_recommended_operating_conditions() {
+    let chip = chip();
+    let ranges: Vec<_> = chip
+        .supplies
+        .iter()
+        .filter_map(|supply| {
+            let mv = |volts: Option<Voltage>| volts.map(|volts| volts.as_uv() / 1000);
+            let range = supply.range?;
+            Some((&supply.name[..], mv(range.minimum), mv(range.typical), mv(range.maximum)))
+        })
+        .collect();
+    let given = [("AVCC", Some(1800), None, Some(3600)), ("DVCC", Some(1800), None, Some(3600))];
+    assert_eq!(ranges, given);
 }
 
 /// SLAS735J table 2: DVCC is on pin 1 and DVSS on the last pin of the 20-

@@ -272,7 +272,21 @@ pub struct Part {
     #[serde(default)]
     pub locks: BTreeMap<String, u32>,
     #[serde(default)]
+    pub supply: BTreeMap<String, SupplyRange>,
+    #[serde(default)]
     pub checked: bool,
+}
+
+/// The values of a supply's range that differ from the chip's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyRange {
+    #[serde(default, deserialize_with = "quantity")]
+    pub minimum: Option<Voltage>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub typical: Option<Voltage>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub maximum: Option<Voltage>,
 }
 
 #[derive(Deserialize)]
@@ -396,6 +410,12 @@ impl OneOrMore {
 #[serde(deny_unknown_fields)]
 pub struct Supply {
     pub role: crate::Role,
+    #[serde(default, deserialize_with = "quantity")]
+    pub minimum: Option<Voltage>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub typical: Option<Voltage>,
+    #[serde(default, deserialize_with = "quantity")]
+    pub maximum: Option<Voltage>,
     #[serde(default)]
     pub apart: bool,
     #[serde(default)]

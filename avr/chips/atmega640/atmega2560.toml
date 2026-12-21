@@ -58,7 +58,7 @@ eeprom = { space = "eeprom", start = 0x0000, size = 0x1000, checked = true }
 # 100C1 ball grid array, whose balls are named by row and column, as pin
 # numbers cannot be: they are not described.
 [part]
-ATmega2560-16AU = { package = "100A", checked = true }
+ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, checked = true }
 ATmega2560V-8AU = { package = "100A", checked = true }
 
 # Interrupts by vector number, table 14-1. Gates are the bits of PRR0 and
@@ -485,8 +485,11 @@ XTAL1 = { functions = ["CPU.XTAL1"], port = false, checked = true }
 XTAL2 = { functions = ["CPU.XTAL2"], port = false, checked = true }
 
 # The supplies. DS40002211A sections 2.3.1, 2.3.2, 2.3.17 and 2.3.18.
+#
+# VCC is 1.8 V to 5.5 V for the ATmega2560V and from 4.5 V for the ATmega2560
+# (section 35.4). AVCC is modelled on VCC's net alone.
 [supply]
-VCC = { role = "positive", checked = true }
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }
 AREF = { role = "reference", checked = true }

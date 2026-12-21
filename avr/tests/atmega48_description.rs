@@ -5,6 +5,7 @@
 
 mod witness;
 
+use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
@@ -183,6 +184,26 @@ fn supply_pins_are_those_of_figure_1_1() {
     assert_eq!(supply_pins(&m168p, "28P3"), (dip.map(String::from).to_vec(), 28));
     for chip in [m328p, m168p] {
         assert!(chip.supplies.iter().all(|supply| supply.checked), "{}", chip.name);
+    }
+}
+
+/// The power supply that the ordering information gives each part:
+/// DS40002061B section 38.8 for the ATmega328P, and DS40002065A section 33.3
+/// for the ATmega168P, which needs more than the ATmega168PV.
+#[test]
+fn vcc_is_in_the_range_of_the_ordering_information() {
+    let range = |file: &str, part: &str| {
+        let chip = description(file);
+        let supplies = chip.supplies_of(chip.part(part).unwrap());
+        let vcc = supplies.iter().find(|supply| supply.name == "VCC").unwrap();
+        vcc.range.map(|range| (range.minimum, range.maximum)).unwrap()
+    };
+    let volts = |mv| Some(Voltage::from_mv(mv));
+    assert_eq!(range("atmega328p", "ATmega328P-PU"), (volts(1800), volts(5500)));
+    for package in ["AU", "MU", "PU"] {
+        let part = |speed| format!("ATmega168P{speed}{package}");
+        assert_eq!(range("atmega168p", &part("V-10")), (volts(1800), volts(5500)));
+        assert_eq!(range("atmega168p", &part("-20")), (volts(2700), volts(5500)));
     }
 }
 
