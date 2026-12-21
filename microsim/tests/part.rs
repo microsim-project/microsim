@@ -8,10 +8,10 @@ use microsim::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
 use microsim::{PartBuilder, PartError, part};
 
-/// A simulation with rails and a net for a part's pin.
+/// A simulation with a supply of 3.3 V and a net for a part's pin.
 fn board() -> (Sim, Rails, NetId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let led = sim.add_net("LED");
     (sim, rails, led)
 }
@@ -208,7 +208,7 @@ fn an_rp2040_built_by_name_runs_its_boot_rom() {
 #[test]
 fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
+    let rails = sim.add_supply("3V3", "GND", 3.3);
     let core = sim.add_net("1V1");
     let u1 = part("RP2040")
         .and_then(|part| part.pin("23", core))
@@ -216,7 +216,6 @@ fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
         .and_then(|part| part.memory("rom", &rp2040_rom()))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap();
-    sim.add_source(rails.vcc, rails.gnd, 3.3);
     sim.add_source(core, rails.gnd, 1.1);
     sim.run_until(Time::from_ms(1)).unwrap();
     let gpio25 = u1.pin("GPIO25").unwrap();
@@ -229,14 +228,13 @@ fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
 #[test]
 fn an_rp2040_on_a_single_supply_makes_its_core_supply() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
+    let rails = sim.add_supply("3V3", "GND", 3.3);
     let core = sim.add_net("1V1");
     let mut u1 = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap();
     for pin in ["23", "45", "50"] {
         u1 = u1.pin(pin, core).unwrap();
     }
     u1.rails(rails).build("U1", &mut sim).unwrap();
-    sim.add_source(rails.vcc, rails.gnd, 3.3);
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     let volts = sim.voltage(core, rails.gnd).unwrap();
     assert!((volts - 1.1).abs() < 1e-9, "{volts} V");
@@ -247,7 +245,7 @@ fn an_rp2040_on_a_single_supply_makes_its_core_supply() {
 #[test]
 fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
+    let rails = sim.add_supply("3V3", "GND", 3.3);
     let other = sim.add_net("1V8");
     let error = part("RP2040")
         .and_then(|part| part.pin("10", other))
@@ -676,7 +674,7 @@ fn a_parameters_setting_wins_over_the_parts_and_the_parts_over_the_simulations()
 fn the_same_seed_gives_a_part_the_same_values_in_whatever_order_parts_are_built() {
     let run = |seed, order: [&str; 2]| {
         let mut sim = Sim::with_seed(seed);
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let leds = order.map(|reference| {
             let led = sim.add_net(format!("{reference}.PA5"));
             blinker(&mut sim, rails, led, reference, Ok);

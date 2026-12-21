@@ -237,8 +237,7 @@ mod tests {
     /// the pins.
     fn board(supplies_core: bool) -> (Standalone, NetId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("3V3", "GND");
-        sim.add_source(rails.vcc, rails.gnd, 3.3);
+        let rails = sim.add_supply("3V3", "GND", 3.3);
         let vout = sim.add_net("VOUT");
         let dvdd = if supplies_core {
             vout

@@ -491,8 +491,7 @@ mod tests {
     /// `pin` at `volts` above GND. No driver but the chip's own is on the pin.
     fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        sim.add_source(rails.vcc, rails.gnd, supply);
+        let rails = sim.add_supply("VCC", "GND", supply);
         let net = sim.add_net("HELD");
         let source = sim.add_source(net, rails.gnd, volts);
         // nop, and a branch back to it.

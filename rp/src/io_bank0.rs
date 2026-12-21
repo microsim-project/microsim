@@ -805,7 +805,7 @@ mod interrupt_tests {
     /// drives it high, and the user bank's pads out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("HOST");
         let host =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);

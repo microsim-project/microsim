@@ -81,14 +81,14 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     chip_with(sim, &[], rails)
 }
 
 /// [`chip_with`] with RX wired to TX on the board.
 fn looped() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("MOSI_MISO");
     chip_with(sim, &[("GPIO0", wire), ("GPIO3", wire)], rails)
 }
@@ -96,7 +96,7 @@ fn looped() -> Standalone {
 /// [`chip_with`] with a host on the board that drives RX low.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("MISO");
     let host =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -848,7 +848,7 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
 fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     use microsim_parts::logic::hc595::{self, Pins, Timing};
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut tied = |name: &str, drive: Drive| {

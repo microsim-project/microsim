@@ -464,7 +464,7 @@ fn a_reset_drives_the_outputs_low() {
 /// slice 1, low to begin with.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("HOST");
     let host =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);

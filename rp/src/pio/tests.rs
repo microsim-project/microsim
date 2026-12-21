@@ -81,7 +81,7 @@ const CLOCK: u32 = 5;
 /// so that it floats while PIO0 does not drive it.
 fn chip() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("HOST");
     let host =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -420,7 +420,6 @@ fn wait_follows_a_pin_by_its_voltage() {
     let (mut chip, host) = chip();
     let (wire, rails) = (chip.pin("GPIO3").unwrap(), chip.rails);
     chip.sim.drive(host, Drive::HighZ);
-    chip.sim.add_source(rails.vcc, rails.gnd, 3.3);
     let source = chip.sim.add_source(wire, rails.gnd, 0.8);
     load(&mut chip, &program.instructions);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));

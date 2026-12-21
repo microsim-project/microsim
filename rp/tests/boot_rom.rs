@@ -81,7 +81,7 @@ fn code(elf: &[u8]) -> Vec<u8> {
 /// flash takes in an instruction. The board allows that.
 fn pico(image: &[u8]) -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     pico_with(sim, image, &[], rails)
 }
 
@@ -163,7 +163,7 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let chip_select = sim.add_net("QSPI_SS");
     let button = sim
         .build_component("bench", None)
@@ -326,7 +326,7 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("BUTTON");
     let button =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);

@@ -1134,7 +1134,7 @@ fn a_gate_has_to_be_a_bit_of_clk_pckenr() {
 #[test]
 fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let (led, reset) = (sim.add_net("LED"), sim.add_net("RESET"));
     let chip = || Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
     let id = chip().connect("PB5", led).connect("NRST", reset).build(&mut sim).unwrap();
@@ -1156,7 +1156,7 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
 #[test]
 fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let chip = || Mcu::builder("U1", Config::new(stm8s103::device()));
     let error = chip().supply("9", rails.vcc).build(&mut sim).err();
     let why = "its pin 7, VSS, is not connected".to_owned();

@@ -136,7 +136,7 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     use microsim_core::sim::Sim;
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let ale = sim.nets_mut().add("ALE");
     let id = Mcu::builder("U1", board())
         .connect("PG2", ale)

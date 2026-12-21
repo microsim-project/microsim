@@ -27,6 +27,14 @@ impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {
 type Log<T> = Arc<Mutex<Vec<T>>>;
 
 #[test]
+fn a_supply_holds_its_voltage_between_its_rails() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    assert_eq!(sim.voltage(rails.vcc, rails.gnd), Some(3.3));
+    assert_eq!((sim.nets().name(rails.vcc), sim.nets().name(rails.gnd)), ("VCC", "GND"));
+}
+
+#[test]
 fn a_device_is_polled_at_the_times_it_asks_for() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");

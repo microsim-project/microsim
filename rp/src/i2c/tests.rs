@@ -134,7 +134,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     chip_with(sim, &[], rails)
 }
 
@@ -142,7 +142,7 @@ fn chip() -> Standalone {
 /// P7, and the test bench, which ties its address pins and pulls INT up.
 fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let (scl, sda) = (sim.add_net("SCL"), sim.add_net("SDA"));
     let mut net = |name: String| sim.add_net(name);
     let pins = pcf8574::Pins {
@@ -299,7 +299,7 @@ struct Bench {
 /// which this returns.
 fn chip_with_bench() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let sda = sim.add_net("SDA");
     let driver =
         sim.build_component("bench", None).on(rails).add_driver(sda, Electrical::PLACEHOLDER);
@@ -640,7 +640,7 @@ fn without_restart_en_a_change_of_direction_is_a_stop_and_a_start() {
 #[test]
 fn a_device_holding_scl_low_stretches_the_clock() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let scl = sim.add_net("SCL");
     let holder =
         sim.build_component("bench", None).on(rails).add_driver(scl, Electrical::PLACEHOLDER);

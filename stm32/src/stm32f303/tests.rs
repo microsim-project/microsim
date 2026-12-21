@@ -87,12 +87,12 @@ fn the_lqfp64_has_11_supply_pins() {
 #[test]
 fn the_chip_runs_with_vdda_and_vbat_on_nets_of_their_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VDD", "GND");
+    let rails = sim.add_supply("VDD", "GND", 3.0);
     let (analog, battery) = (sim.add_net("VDDA"), sim.add_net("BAT"));
     let chip = Mcu::builder("U1", Config::new(device()));
     let chip = chip.supply("13", analog).supply("1", battery).rails(rails);
     let id = chip.build(&mut sim).expect("the chip builds");
-    for (net, volts) in [(rails.vcc, 3.0), (analog, 3.3), (battery, 2.8)] {
+    for (net, volts) in [(analog, 3.3), (battery, 2.8)] {
         sim.add_source(net, rails.gnd, volts);
     }
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));

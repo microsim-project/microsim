@@ -221,11 +221,10 @@ fn the_supply_pins_are_those_of_table_12() {
 #[test]
 fn the_chip_runs_with_vbat_on_a_battery() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VDD", "GND");
+    let rails = sim.add_supply("VDD", "GND", 3.3);
     let battery = sim.add_net("BAT");
     let chip = Mcu::builder("U1", Config::new(device())).supply("6", battery);
     let id = chip.rails(rails).build(&mut sim).expect("the chip builds");
-    sim.add_source(rails.vcc, rails.gnd, 3.3);
     sim.add_source(battery, rails.gnd, 3.0);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     assert!(sim.run_until(Time::from_us(100)).is_ok());
@@ -687,7 +686,7 @@ fn the_hse_crystal_takes_its_pins() {
         assert_eq!(write, refused_by("GPIOF", what), "PF{pin}");
     }
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let wire = sim.add_net("WIRE");
     let config = Config::new(device()).hse(hse::Hse::TYPICAL);
     let chip = Mcu::builder("U1", config).connect("PF1", wire).rails(rails);

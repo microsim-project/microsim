@@ -179,7 +179,7 @@ mod tests {
     /// test bench's driver there that drives `run` from power-on.
     fn board(run: Drive) -> (Standalone, NetId, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let net = sim.add_net("RUN");
         let bench =
             sim.build_component("bench", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);

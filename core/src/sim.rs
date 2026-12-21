@@ -352,6 +352,19 @@ impl Sim {
         Rails { vcc: self.nets.add(vcc), gnd: self.nets.add(gnd) }
     }
 
+    /// Add two nets to be rails, named `vcc` and `gnd`, and a source that
+    /// holds `volts` between them: the power supply of a board.
+    pub fn add_supply(
+        &mut self,
+        vcc: impl Into<String>,
+        gnd: impl Into<String>,
+        volts: f64,
+    ) -> Rails {
+        let rails = self.add_rails(vcc, gnd);
+        self.add_source(rails.vcc, rails.gnd, volts);
+        rails
+    }
+
     /// Add a source that holds `positive` at `volts` above `negative`, as a
     /// battery does.
     pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {

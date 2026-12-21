@@ -129,7 +129,7 @@ mod tests {
     /// An RP2040 that loops for ever, with the pins that `wire` puts on nets.
     fn board(wire: impl Fn(&mut Sim, Rails) -> Vec<(&'static str, NetId)>) -> Standalone {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let pins = wire(&mut sim, rails);
         // nop, and a branch back to it.
         let mut chip = Mcu::builder("U1", Config::new(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));

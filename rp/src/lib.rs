@@ -280,7 +280,7 @@ mod tests {
         use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));
         let [clk, cs, di, r#do, wp, hold] = nets;
         let pins = Pins { cs, clk, di, r#do, wp, hold };

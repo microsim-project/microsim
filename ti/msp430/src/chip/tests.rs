@@ -516,7 +516,7 @@ fn the_cpu_sleeps_with_cpuoff_set() {
 #[test]
 fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let (led, xin) = (sim.add_net("LED"), sim.add_net("XIN"));
     let chip = || Mcu::builder("U1", config()).rails(rails);
     let id = chip().connect("P1.0", led).connect("P2.6", xin).build(&mut sim).unwrap();
@@ -536,7 +536,7 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
 #[test]
 fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let error = Mcu::builder("U1", config()).supply("1", rails.vcc).build(&mut sim).err();
     let why = "its pin 20, DVSS, is not connected".to_owned();
     assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));

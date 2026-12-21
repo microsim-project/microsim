@@ -950,7 +950,7 @@ mod tests {
         use microsim_core::sim::Sim;
 
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let chip = || Mcu::builder("U1", Config::new(&rom()));
         let error = chip().supply("1", rails.vcc).build(&mut sim).err();
         let why = "its pin 10, IOVDD, is not connected".to_owned();
@@ -967,7 +967,7 @@ mod tests {
         use microsim_core::sim::Sim;
 
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let xin = sim.add_net("XIN");
         let chip = Mcu::builder("U1", Config::new(&rom()));
         let chip = chip.connect("XIN", xin).rails(rails);

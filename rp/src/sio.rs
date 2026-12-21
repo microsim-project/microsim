@@ -355,7 +355,7 @@ mod pin_tests {
     /// A chip with a part of the board on its pin `name`.
     fn wired(name: &str) -> (Standalone, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -562,7 +562,7 @@ mod pin_tests {
     #[test]
     fn a_board_cannot_wire_a_pin_the_chip_lacks() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let chip = Mcu::builder("U1", Config::new(&rom())).connect("QSPI_SD4", wire);
         let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {

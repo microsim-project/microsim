@@ -237,7 +237,7 @@ fn rtcsel_selects_the_lse() {
 fn a_board_net_on_a_crystal_pin_is_refused() {
     for pin in ["PC14", "PC15"] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let chip = Mcu::builder("U1", crystal()).connect(pin, wire).rails(rails);
         let Err(BuildError::Config { chip, why }) = chip.build(&mut sim) else {

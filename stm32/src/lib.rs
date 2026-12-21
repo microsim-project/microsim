@@ -1911,7 +1911,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -1947,7 +1947,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -1974,7 +1974,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let chip = || Mcu::builder("U1", Config::new(stm32c031::device()));
         let error = chip().supply("6", rails.vcc).build(&mut sim).err();
         let why = "its pin 7, VSS/VSSA, is not connected".to_owned();
@@ -2018,7 +2018,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn a_board_net_on_one_bonded_pad_is_on_the_others() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", wire);
         let id = chip.rails(rails).build(&mut sim).unwrap();
@@ -2029,7 +2029,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn bonded_pads_on_different_board_nets_are_refused() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let (one, other) = (sim.add_net("ONE"), sim.add_net("OTHER"));
         let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", one);
         let Err(BuildError::Config { why, .. }) =
@@ -2044,7 +2044,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn a_board_net_on_a_pad_bonded_to_a_crystal_pin_is_refused() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let lse = lse::Lse { start_up: Time::from_ms(1) };
         let chip = Mcu::builder("U1", skip(bonded()).lse(lse)).connect("PB10", wire);
@@ -2058,7 +2058,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     #[test]
     fn a_board_cannot_wire_a_pin_the_package_lacks() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
         let chip = Mcu::builder("U1", Config::new(stm32c031::device())).connect("PC0", wire);
         let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {

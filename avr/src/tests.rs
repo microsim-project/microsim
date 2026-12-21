@@ -1955,7 +1955,7 @@ fn a_chip_added_later_starts_then() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let other =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
@@ -1993,7 +1993,7 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let driver = Mcu::builder("U1", crystal(16_000_000))
         .connect("PD5", wire)
@@ -2047,7 +2047,7 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     use microsim_core::sim::Sim;
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let supplied = || {
         let chip = Mcu::builder("U1", crystal(16_000_000));
         let chip = chip.supply("4", rails.vcc).supply("6", rails.vcc).supply("18", rails.vcc);
@@ -2067,7 +2067,7 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
 #[test]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     let mut sim = microsim_core::sim::Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let Err(BuildError::NoSuchPin(error)) =
         Mcu::builder("U1", crystal(16_000_000)).connect("PC7", wire).rails(rails).build(&mut sim)
@@ -2180,7 +2180,7 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.add_net("wire");
     let pull_up =
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
