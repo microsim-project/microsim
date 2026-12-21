@@ -61,7 +61,7 @@ use std::ops::Range;
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, Step as CoreStep, Wiring,
+    SharedState, Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
@@ -934,6 +934,10 @@ fn new_flash(
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
+
+    fn supplies(config: &Config) -> Vec<SupplyPin> {
+        config.device.supplies.clone()
+    }
 
     /// The chip adds a net to `sim` for each pin that `wiring` does not
     /// put on a net of the board, named like `PD5`.

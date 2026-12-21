@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use microsim_core::ComponentId;
+use microsim_core::chip::SupplyPin;
 pub use microsim_core::param::Limits;
 use microsim_core::param::{self, Params};
 use microsim_core::sim::Sim;
@@ -505,6 +506,17 @@ impl Role {
     pub fn positive(self) -> bool {
         matches!(self, Role::Positive | Role::Analog | Role::Backup)
     }
+
+    /// What a pin with this role is to a chip that is built: a supply or a
+    /// ground it needs, or a pin it runs without.
+    pub fn kind(self) -> microsim_core::chip::Supply {
+        use microsim_core::chip::Supply;
+        match self {
+            Role::Positive | Role::Analog | Role::Backup => Supply::Positive,
+            Role::Ground => Supply::Ground,
+            Role::Reference | Role::Capacitor => Supply::Optional,
+        }
+    }
 }
 
 /// A package: the pads and the supplies on its pins.
@@ -529,6 +541,18 @@ pub struct Package {
 }
 
 impl Package {
+    /// The package's supply pins as a chip is built with them, for the
+    /// chip `chip` that has the package. A pin with several supplies bonded
+    /// together has their names joined, as `"VDD/VDDA"`.
+    pub fn supply_pins(&self, chip: &Chip) -> Vec<SupplyPin> {
+        let role = |name: &String| chip.supplies.iter().find(|supply| &supply.name == name);
+        let pins = self.supplies.iter().map(|(pin, names)| {
+            let role = role(&names[0]).expect("a package's supplies are the chip's").role;
+            SupplyPin { pin: pin.clone(), name: names.join("/"), kind: role.kind() }
+        });
+        pins.collect()
+    }
+
     /// The pads that the pin called `pin` carries, such as `"19"`, if the
     /// package has such a pin with a pad.
     pub fn pin(&self, pin: &str) -> Option<&[String]> {
@@ -614,6 +638,12 @@ impl Chip {
 
     pub fn part(&self, name: &str) -> Option<&Part> {
         self.parts.iter().find(|part| part.name == name)
+    }
+
+    /// The supply pins of `part`'s package, as a chip is built with them.
+    pub fn supply_pins_of(&self, part: &Part) -> Vec<SupplyPin> {
+        let package = self.packages.iter().find(|package| package.name == part.package);
+        package.map_or_else(Vec::new, |package| package.supply_pins(self))
     }
 
     /// The fuse bytes as `part` is shipped: the chip's, but where the part
@@ -1596,6 +1626,11 @@ impl Loader<'_> {
                 let names = names.names();
                 let supplied = names.iter().filter(|name| chip.supply.contains_key(*name)).count();
                 if supplied == names.len() {
+                    let kind = |name: &String| chip.supply[name].role.kind();
+                    if names.iter().any(|name| kind(name) != kind(&names[0])) {
+                        let what = format!("pin {pin} of package {name}");
+                        return invalid(CHIP, format!("{what} bonds supplies of different kinds"));
+                    }
                     supplies.push((pin.clone(), names.to_vec()));
                     continue;
                 }

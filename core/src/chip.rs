@@ -37,11 +37,13 @@ use crate::sim::{Builder, Clock, DeviceCx, Time};
 
 mod io;
 mod machine;
+mod power;
 mod standalone;
 
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
+pub use power::{Power, Supply, SupplyPin, power};
 pub use standalone::Standalone;
 
 /// What the peripherals of a chip share, see [`BusCx::shared`], and what a
@@ -351,6 +353,12 @@ pub trait Core: Sized + Send + 'static {
     /// What it takes to build the chip.
     type Config;
 
+    /// The supply pins of the chip's package, if its description has them.
+    /// With none, the rails power the chip as a whole.
+    fn supplies(_: &Self::Config) -> Vec<SupplyPin> {
+        Vec::new()
+    }
+
     /// Build the chip, adding its nets to the simulation, with its pins on
     /// the board's nets that `wiring` names. What it adds belongs to the
     /// chip's component.
@@ -469,6 +477,8 @@ pub enum BuildError {
     /// The chip was given no rails to power it. `reference` names it on
     /// the board, such as "U1".
     NoRails { reference: String },
+    /// The chip's supply pins are not wired so that it has power.
+    Power { reference: String, why: String },
     /// The chip's memory does not take the firmware it was to be built
     /// with.
     Load(LoadError),
@@ -482,6 +492,7 @@ impl fmt::Display for BuildError {
             BuildError::NoRails { reference } => {
                 write!(f, "cannot build {reference}: it has no rails")
             }
+            BuildError::Power { reference, why } => write!(f, "cannot build {reference}: {why}"),
             BuildError::Load(error) => write!(f, "cannot load the firmware: {error}"),
         }
     }

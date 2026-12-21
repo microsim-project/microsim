@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
+use microsim_core::chip::SupplyPin;
 use microsim_core::sim::Time;
 
 use crate::gate::Gate;
@@ -41,6 +42,8 @@ pub struct Description {
     pub chip: String,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<Parameter>,
+    /// The supply pins of the part's package.
+    pub supplies: Vec<SupplyPin>,
 }
 
 /// An option byte: a setting the chip loads at reset, which a programmer
@@ -336,6 +339,7 @@ impl Description {
             t_temp: t_temp(chip)?,
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
+            supplies: chip.supply_pins_of(part),
         };
         description.check_overlaps()?;
         Ok(description)

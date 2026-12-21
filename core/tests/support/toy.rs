@@ -2,7 +2,8 @@
 //! list of steps, and notes when it took each.
 
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, SupplyPin,
+    Wiring,
 };
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
@@ -54,6 +55,8 @@ pub struct Config {
     pub shared: SharedState,
     /// The nets of the chip's pins, by name.
     pub pins: BTreeMap<String, NetId>,
+    /// The supply pins of the chip's package.
+    pub supplies: Vec<SupplyPin>,
 }
 
 /// Returns the chip's peripherals and where they are on the bus.
@@ -76,6 +79,10 @@ pub struct Toy {
 impl Core for Toy {
     type Memory = NoMemory;
     type Config = Config;
+
+    fn supplies(config: &Config) -> Vec<SupplyPin> {
+        config.supplies.clone()
+    }
 
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);

@@ -31,7 +31,7 @@ use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_chipdesc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 use microsim_core::PeripheralFault;
-use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
+use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::NetId;
@@ -223,6 +223,8 @@ pub struct Description {
     pub chip: String,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<Parameter>,
+    /// The supply pins of the part's package.
+    pub supplies: Vec<SupplyPin>,
 }
 
 impl Description {
@@ -469,6 +471,7 @@ impl Description {
             temporization: temporization(chip)?,
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
+            supplies: chip.supply_pins_of(part),
             pins,
             bonds,
             peripherals,
@@ -1077,6 +1080,10 @@ impl From<&'static Description> for Config {
 }
 
 impl Describe for Config {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.device.supplies.clone()
+    }
+
     /// The chip, with the pins that `wiring` names, such as `PA5`, on the
     /// board's nets. Fails if the part's package has no such pin.
     fn describe(
@@ -1147,6 +1154,10 @@ fn crystal_pads(
 }
 
 impl Describe for &'static Description {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.supplies.clone()
+    }
+
     fn describe(
         self: Box<Self>,
         sim: &mut sim::Builder,

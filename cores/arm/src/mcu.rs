@@ -17,7 +17,7 @@ use std::convert::Infallible;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, Wiring,
+    self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
 };
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
@@ -274,6 +274,11 @@ pub trait Describe: Send + 'static {
         sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder, BuildError>;
+
+    /// The supply pins of the chip's package, if its description has them.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        Vec::new()
+    }
 }
 
 impl<D: Describe> From<D> for Box<dyn Describe> {
@@ -412,6 +417,10 @@ impl Describe for Builder {
 impl Core for Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe>;
+
+    fn supplies(describe: &Box<dyn Describe>) -> Vec<SupplyPin> {
+        describe.supplies()
+    }
 
     fn build(
         sim: &mut sim::Builder,

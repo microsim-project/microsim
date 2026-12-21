@@ -2,6 +2,7 @@
 //! STM32, one like an AVR. Their values are made up to exercise the format.
 
 use super::*;
+use microsim_core::chip::Supply;
 
 const ARM_FAMILY: &str = r#"
 spaces = ["main"]
@@ -954,6 +955,9 @@ fn a_package_tells_its_supply_pins_from_those_with_pads() {
         [("4".to_owned(), both), ("5".to_owned(), vec!["VSS".to_owned()])]
     );
     assert_eq!(package.pin("4"), None, "a supply is no pad");
+    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
+    let built = [pin("4", "VDD/VDDA", Supply::Positive), pin("5", "VSS", Supply::Ground)];
+    assert_eq!(package.supply_pins(&chip), built);
     assert!(chip.unchecked().contains(&"supply VSS".to_owned()));
 }
 
@@ -966,6 +970,8 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
     assert!(!Role::Reference.required() && !Role::Capacitor.required());
     assert!(needed[..3].iter().all(|role| role.positive()));
     assert!(!Role::Ground.positive() && !Role::Reference.positive());
+    assert!(needed[..3].iter().all(|role| role.kind() == Supply::Positive));
+    assert_eq!((Role::Ground.kind(), Role::Capacitor.kind()), (Supply::Ground, Supply::Optional));
 }
 
 #[test]
@@ -992,6 +998,8 @@ fn a_pin_is_not_a_pad_and_a_supply_or_unconnected_and_something() {
         message.contains("pin 1 of package TSSOP20 carries both a pad and a supply"),
         "{message}"
     );
+    let message = error(r#"pins = { 1 = ["VDD", "VSS"] }"#);
+    assert!(message.contains("pin 1 of package TSSOP20 bonds supplies of different"), "{message}");
     let message = error(
         r#"unconnected = ["3"]
 pins = { 3 = "PA2" }"#,

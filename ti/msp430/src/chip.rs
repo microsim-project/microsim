@@ -61,7 +61,7 @@ use std::ops::Range;
 use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, Step as CoreStep, Wiring,
+    SharedState, Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
@@ -657,6 +657,13 @@ fn dco_reset(
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
+
+    /// The supply pins of the part's package. Without a part, which the
+    /// chip is not built without, there are none.
+    fn supplies(config: &Config) -> Vec<SupplyPin> {
+        let part = config.part.as_deref().and_then(|part| config.device.part(part));
+        part.map_or_else(Vec::new, |part| config.device.supply_pins_of(part))
+    }
 
     /// The chip adds a net to `sim` for each pin of a port that `wiring`
     /// does not put on a net of the board, named like `P1.3`.

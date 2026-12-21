@@ -46,8 +46,14 @@ fn chip(ops: &[Op]) -> Standalone<Toy> {
         (peripherals, map)
     });
     let shared = SharedState::default();
-    let config =
-        Config { hz: 2_000_000, ops: ops.to_vec(), peripherals, shared, pins: BTreeMap::new() };
+    let config = Config {
+        hz: 2_000_000,
+        ops: ops.to_vec(),
+        peripherals,
+        shared,
+        pins: BTreeMap::new(),
+        supplies: Vec::new(),
+    };
     Standalone::new(config).expect("the chip builds")
 }
 

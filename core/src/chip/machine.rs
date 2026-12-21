@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use microsim_loader::{LoadError, Segment};
 
-use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
+use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step, power};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::part::Part;
@@ -28,7 +28,10 @@ pub struct Wiring {
     /// The nets of the board that pins are on, by pin name, such as
     /// `"PB5"`. A pin that is not named gets a net of its own.
     pub pins: BTreeMap<String, NetId>,
-    /// The nets the chip is powered from, which its drivers are between.
+    /// The nets of the board that supply pins are on, by the pin's name in
+    /// the package, such as `"7"`.
+    pub supplies: BTreeMap<String, NetId>,
+    /// The nets that power the supply pins that are not named.
     pub rails: Option<Rails>,
 }
 
@@ -51,8 +54,18 @@ impl<C: Core> MachineBuilder<C> {
         self
     }
 
-    /// Power the chip from `rails`. Building the chip fails without them,
-    /// as nothing powers a chip unless the board does.
+    /// Put the supply pin called `pin` in the chip's package, such as
+    /// `"7"`, on a net of the board. Building the chip fails if it has no
+    /// such supply pin.
+    #[must_use]
+    pub fn supply(mut self, pin: impl Into<String>, net: NetId) -> Self {
+        self.wiring.supplies.insert(pin.into(), net);
+        self
+    }
+
+    /// Power the chip from `rails`: each supply pin that is on no net is
+    /// put on them. Building the chip fails if a supply or a ground is on
+    /// no net, as nothing powers a chip unless the board does.
     #[must_use]
     pub fn rails(mut self, rails: Rails) -> Self {
         self.wiring.rails = Some(rails);
@@ -79,12 +92,11 @@ impl<C: Core> MachineBuilder<C> {
     /// Build the chip and add it to `sim`. It starts at the simulation's
     /// time: its clock's edge 0 is then.
     pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
-        let MachineBuilder { reference, config, wiring, firmware } = self;
-        let Some(rails) = wiring.rails else {
-            return Err(BuildError::NoRails { reference });
-        };
+        let MachineBuilder { reference, config, mut wiring, firmware } = self;
+        let power = power(&reference, &C::supplies(&config), &wiring)?;
+        wiring.rails = Some(power.rails);
         let component = sim.add_component(reference, None);
-        sim.set_rails(component, rails);
+        sim.set_rails(component, power.rails);
         let mut b = sim.build(component);
         let mut machine = C::build(&mut b, config, wiring.clone())?;
         // A core that does not take its pins from the wiring must not
@@ -98,6 +110,7 @@ impl<C: Core> MachineBuilder<C> {
         if !firmware.is_empty() {
             machine.load(&firmware)?;
         }
+        machine.supplies = power.pins;
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
         let id = b.add_cpu(machine);
@@ -132,6 +145,8 @@ pub struct Machine<C: Core> {
     /// access. See [`BusCx::defer`].
     parked: Option<Parked>,
     pins: BTreeMap<String, NetId>,
+    /// The nets of its supply pins, by the pin's name in the package.
+    supplies: BTreeMap<String, NetId>,
 }
 
 impl<C: Core> Machine<C> {
@@ -153,6 +168,7 @@ impl<C: Core> Machine<C> {
             waiting: None,
             parked: None,
             pins,
+            supplies: BTreeMap::new(),
         }
     }
 
@@ -241,6 +257,12 @@ impl<C: Core> Machine<C> {
             pin: name.to_owned(),
             pins: self.pins.keys().cloned().collect(),
         })
+    }
+
+    /// The net of a supply pin, by its name in the package, such as `"7"`,
+    /// if the chip's description has the pin and it is on a net.
+    pub fn supply(&self, pin: &str) -> Option<NetId> {
+        self.supplies.get(pin).copied()
     }
 
     /// The chip's pins and their nets, by name.

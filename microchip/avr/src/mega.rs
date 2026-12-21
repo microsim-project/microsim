@@ -1234,6 +1234,10 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Config;
 
+    fn supplies(config: &Config) -> Vec<chip::SupplyPin> {
+        config.device.supplies.clone()
+    }
+
     /// A chip as its device describes it, clocked as its fuses select. Each
     /// port pin is on the board's net that the wiring gives for it, or else
     /// on a net of its own, named like `PB5`. A port pin that carries RESET

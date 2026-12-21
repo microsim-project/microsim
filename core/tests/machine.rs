@@ -5,7 +5,7 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::{BuildError, Machine, SharedState, Standalone};
+use microsim_core::chip::{BuildError, Machine, SharedState, Standalone, Supply, SupplyPin};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
@@ -163,7 +163,14 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
         (peripherals, map)
     });
     let shared = SharedState::default();
-    Config { hz: 1_000_000, ops: ops.to_vec(), peripherals, shared, pins: BTreeMap::new() }
+    Config {
+        hz: 1_000_000,
+        ops: ops.to_vec(),
+        peripherals,
+        shared,
+        pins: BTreeMap::new(),
+        supplies: Vec::new(),
+    }
 }
 
 /// A chip with one DEV, requesting interrupt 0 from `irq_at`.
@@ -388,6 +395,90 @@ fn a_chip_is_built_only_with_rails() {
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
 }
 
+/// A toy in a package with VCC on pin 1, GND on pins 2 and 3, and AREF,
+/// which it runs without, on pin 4.
+fn packaged() -> microsim_core::chip::MachineBuilder<Toy> {
+    let pin = |pin: &str, name: &str, kind| SupplyPin { pin: pin.into(), name: name.into(), kind };
+    let mut config = config(&[], &[], None);
+    config.supplies = vec![
+        pin("1", "VCC", Supply::Positive),
+        pin("2", "GND", Supply::Ground),
+        pin("3", "GND", Supply::Ground),
+        pin("4", "AREF", Supply::Optional),
+    ];
+    Machine::<Toy>::builder("U1", config)
+}
+
+/// The message of the error that building `toy` gives.
+fn unpowered(toy: microsim_core::chip::MachineBuilder<Toy>, sim: &mut Sim) -> String {
+    let Err(error) = toy.build(sim) else { panic!("the chip was built") };
+    assert!(matches!(error, BuildError::Power { .. }), "{error}");
+    error.to_string()
+}
+
+#[test]
+fn rails_power_the_supply_pins_that_are_on_no_net() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let id = packaged().rails(rails).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    let chip = sim.get(id);
+    let supply = |pin| chip.supply(pin);
+    assert_eq!(
+        (supply("1"), supply("2"), supply("3")),
+        (Some(rails.vcc), Some(rails.gnd), Some(rails.gnd))
+    );
+    assert_eq!(supply("4"), None, "nothing is on AREF");
+}
+
+/// A chip without power does nothing, so it is not built.
+#[test]
+fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let toy = packaged().supply("1", rails.vcc).supply("2", rails.gnd);
+    assert_eq!(unpowered(toy, &mut sim), "cannot build U1: its pin 3, GND, is not connected");
+    assert_eq!(
+        unpowered(packaged(), &mut sim),
+        "cannot build U1: its pin 1, VCC, is not connected"
+    );
+}
+
+#[test]
+fn a_chip_with_every_supply_pin_on_a_net_needs_no_rails() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let aref = sim.add_net("AREF");
+    let toy = packaged().supply("1", rails.vcc).supply("2", rails.gnd).supply("3", rails.gnd);
+    let id = toy.supply("4", aref).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert_eq!(sim.get(id).supply("4"), Some(aref));
+}
+
+/// A chip's drivers are between one pair of rails. Nothing models a
+/// chip with its grounds apart.
+#[test]
+fn supply_pins_of_a_kind_on_different_nets_are_refused() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let other = sim.add_net("AGND");
+    let message = unpowered(packaged().rails(rails).supply("3", other), &mut sim);
+    let pins = "its pins 2, GND, and 3, GND, are on different nets, which is not modelled";
+    assert_eq!(message, format!("cannot build U1: {pins}"));
+}
+
+#[test]
+fn a_supply_pin_the_package_lacks_is_refused() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let message = unpowered(packaged().rails(rails).supply("5", rails.vcc), &mut sim);
+    assert_eq!(message, "cannot build U1: it has no supply pin 5");
+    // A chip whose supply pins are not described has none to wire.
+    let toy = Machine::<Toy>::builder("U1", config(&[], &[], None));
+    let message = unpowered(toy.rails(rails).supply("1", rails.vcc), &mut sim);
+    assert_eq!(message, "cannot build U1: it has no supply pin 1");
+}
+
 /// A run with nothing left to do ends where the core stopped.
 #[test]
 fn a_run_with_nothing_left_to_do_ends_where_the_core_stopped() {
@@ -449,7 +540,7 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let (shared, pins) = (SharedState::default(), BTreeMap::new());
     let mut ops = vec![Op::Run(1); 20];
     ops.push(Op::Read(DEV));
-    let config = Config { hz: 1_000_000, ops, peripherals, shared, pins };
+    let config = Config { hz: 1_000_000, ops, peripherals, shared, pins, supplies: Vec::new() };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
     let bench = chip.sim.add_component("bench", None);
@@ -506,7 +597,14 @@ fn peripherals_that_keep_changing_the_clock_are_caught() {
         (peripherals, map)
     });
     let (shared, pins) = (SharedState::default(), BTreeMap::new());
-    let config = Config { hz: 1_000_000, ops: vec![Op::Read(DEV)], peripherals, shared, pins };
+    let config = Config {
+        hz: 1_000_000,
+        ops: vec![Op::Read(DEV)],
+        peripherals,
+        shared,
+        pins,
+        supplies: Vec::new(),
+    };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let _ = chip.run_until(Time::from_us(1));
 }

@@ -17,6 +17,7 @@ use std::fmt;
 
 use microsim_chipdesc as chipdesc;
 use microsim_chipdesc::Chip;
+use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::{Threshold, Thresholds};
 
 use crate::clock_switch::ClockSwitch;
@@ -70,6 +71,8 @@ pub struct Device {
     pub name: String,
     /// The part's name, such as `"ATmega328P-AU"`.
     pub part: String,
+    /// The supply pins of the part's package.
+    pub supplies: Vec<SupplyPin>,
     /// Flash size in 16-bit words.
     pub flash_words: u32,
     /// Whether the core has the multiply instructions: AVRe+ does, AVRe does
@@ -1367,6 +1370,7 @@ impl<'a> Planner<'a> {
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
+            supplies: self.chip.supply_pins_of(self.part),
             flash_words: self.flash_words,
             multiply: self.multiply,
             ram_start: self.ram_start,
