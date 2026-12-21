@@ -15,6 +15,10 @@
 //! itself, so two circuits that nothing connects have no voltage against
 //! each other.
 //!
+//! A pin may be on one of its own component's rails, as when a board ties
+//! it to VCC. It is at that rail then, whatever pull the component has on
+//! it: the pull is only a load between the rails.
+//!
 //! Nothing has rails unless it is given them, as on a board. A driver
 //! without them that drives is reported by [`Nets::take_unpowered`].
 //!
@@ -222,6 +226,23 @@ impl NetId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DriverId(u32);
 
+/// One of a driver's two rails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rail {
+    Vcc,
+    Gnd,
+}
+
+/// How the drivers whose own rail a net is see it. Few nets have any.
+#[derive(Clone, Copy, Default)]
+struct OwnRail {
+    /// How many drivers of the net have it as their VCC, and as their GND.
+    vcc: u32,
+    gnd: u32,
+    /// How many of them force it to their other rail, which shorts the two.
+    shorted: u32,
+}
+
 /// One driver of a net.
 struct Driver {
     drive: Drive,
@@ -229,6 +250,8 @@ struct Driver {
     component: ComponentId,
     /// The nets it connects its net to, if it was given any.
     rails: Option<Rails>,
+    /// The rail its net is, if its net is one of its own rails.
+    on_rail: Option<Rail>,
     /// What it connects its net to them through.
     electrical: Electrical,
     /// What names it if it is a push-pull output: one that must be the
@@ -261,6 +284,8 @@ struct Net {
     /// How many drivers drive each [`Drive`], by its index: a net may have
     /// thousands of drivers, and is resolved on every change of one.
     counts: Counts,
+    /// The drivers whose own rail it is.
+    own_rail: OwnRail,
     /// Driven in the batch being applied: it is in [`Nets::touched`].
     touched: bool,
     /// Someone wants to be told when this net changes.
@@ -288,6 +313,25 @@ struct Net {
 }
 
 impl Driver {
+    /// What it does to the level and the voltage of its net while it drives
+    /// `drive`. On one of its own rails, a pull does nothing: the net is that
+    /// rail.
+    fn effect(&self, drive: Drive) -> Drive {
+        match drive {
+            Drive::PullDown | Drive::PullUp if self.on_rail.is_some() => Drive::HighZ,
+            drive => drive,
+        }
+    }
+
+    /// Whether driving `drive` connects its two rails, as its net is one and
+    /// it forces the net to the other.
+    fn shorts(&self, drive: Drive) -> bool {
+        matches!(
+            (self.on_rail, drive),
+            (Some(Rail::Vcc), Drive::Low) | (Some(Rail::Gnd), Drive::High)
+        )
+    }
+
     /// The current in amperes it carries, as `potentials` place its net
     /// `net`, if it connects the net to a rail that has a voltage against it.
     fn current(&self, net: NetId, potentials: &Potentials) -> Option<f64> {
@@ -303,6 +347,20 @@ impl Driver {
 }
 
 impl Net {
+    /// The level that its drivers give it. Where they give none, it is at the
+    /// rail that it is to those of its drivers whose own rail it is, if they
+    /// agree.
+    fn resolve(&self) -> Level {
+        if self.own_rail.shorted > 0 {
+            return Level::Conflict;
+        }
+        match (resolve(&self.counts), self.own_rail) {
+            (Level::Floating, OwnRail { vcc: 1.., gnd: 0, .. }) => Level::High,
+            (Level::Floating, OwnRail { vcc: 0, gnd: 1.., .. }) => Level::Low,
+            (level, _) => level,
+        }
+    }
+
     /// The push-pull driver that forces the net while another driver forces
     /// it too, if one does.
     fn contender(&self) -> Option<(&'static str, ComponentId)> {
@@ -456,6 +514,7 @@ impl Nets {
             since: Time::ZERO,
             overs: 0,
             counts: Counts::default(),
+            own_rail: OwnRail::default(),
             touched: false,
             watched: false,
             history: vec![(Time::ZERO, Level::Floating)],
@@ -506,7 +565,7 @@ impl Nets {
 
     /// Attach a new driver to a net, for `component`, that connects the net
     /// to the nets of `rails` with `electrical`. It starts out not
-    /// driving.
+    /// driving. `net` may be one of `rails`: it is at that rail then.
     ///
     /// # Panics
     ///
@@ -541,17 +600,34 @@ impl Nets {
             self.nets[vcc.0 as usize].joined += 1;
             self.nets[gnd.0 as usize].joined += 1;
         }
+        let on_rail = rails.and_then(|rails| match net {
+            net if net == rails.vcc => Some(Rail::Vcc),
+            net if net == rails.gnd => Some(Rail::Gnd),
+            _ => None,
+        });
         let state = &mut self.nets[net.0 as usize];
         let driver = Driver {
             drive: Drive::HighZ,
             component,
             rails,
+            on_rail,
             electrical,
             push_pull: None,
             over: false,
         };
         state.drivers.push(driver);
         state.counts.add(Drive::HighZ);
+        if let Some(rail) = on_rail {
+            match rail {
+                Rail::Vcc => state.own_rail.vcc += 1,
+                Rail::Gnd => state.own_rail.gnd += 1,
+            }
+            // The net was the rail all along: its last level is put right,
+            // rather than changed.
+            let level = state.resolve();
+            state.history.last_mut().expect("never empty").1 = level;
+            self.reread = Reread::All;
+        }
         self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
     }
@@ -655,14 +731,20 @@ impl Nets {
                 component: net.drivers[index].component,
             });
         }
-        net.counts.remove(before);
-        net.counts.add(drive);
         if before != drive {
-            let Driver { rails, electrical, .. } = net.drivers[index];
-            net.tied.count(before, rails, electrical, true);
-            net.tied.count(drive, rails, electrical, false);
+            let driver = &net.drivers[index];
+            let (rails, electrical) = (driver.rails, driver.electrical);
+            let (was, is) = (driver.effect(before), driver.effect(drive));
+            if driver.on_rail.is_some() {
+                net.own_rail.shorted -= u32::from(driver.shorts(before));
+                net.own_rail.shorted += u32::from(driver.shorts(drive));
+            }
+            net.counts.remove(was);
+            net.counts.add(is);
+            net.tied.count(was, rails, electrical, true);
+            net.tied.count(is, rails, electrical, false);
         }
-        let level = resolve(&net.counts);
+        let level = net.resolve();
         let has_inputs = !net.inputs.is_empty();
         if level != last_level {
             if time == last_time {
@@ -942,6 +1024,61 @@ mod tests {
         assert_eq!(resolve(&[Unknown, Low]), Level::Unknown, "not known to oppose: no short");
         assert_eq!(resolve(&[Unknown, High, HighZ]), Level::Unknown);
         assert_eq!(resolve(&[Unknown, High, Low]), Level::Conflict);
+    }
+
+    /// A net that is the own rail of a driver on it is at that rail while
+    /// the driver pulls it either way or does not drive.
+    #[test]
+    fn a_pin_tied_to_its_own_rail_is_at_that_rail_whatever_its_pull() {
+        for drive in [Drive::HighZ, Drive::PullDown, Drive::PullUp] {
+            let mut nets = Nets::new();
+            let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+            for (net, level) in [(rails.vcc, Level::High), (rails.gnd, Level::Low)] {
+                let pin = nets.add_driver_on(net, BENCH, rails, Electrical::PLACEHOLDER);
+                nets.drive(pin, drive, Time::from_ns(10));
+                assert_eq!(nets.level(net), level, "{drive:?}");
+                assert_eq!(nets.history(net), [(Time::ZERO, level)], "{drive:?}");
+            }
+        }
+    }
+
+    /// An output that forces its own rail to its other rail shorts them, until
+    /// it lets go.
+    #[test]
+    fn an_output_that_drives_its_own_rail_the_other_way_is_a_short() {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        for (net, right, wrong) in
+            [(rails.vcc, Drive::High, Drive::Low), (rails.gnd, Drive::Low, Drive::High)]
+        {
+            let pin = nets.add_driver_on(net, BENCH, rails, Electrical::PLACEHOLDER);
+            nets.drive(pin, right, Time::from_ns(10));
+            nets.settle();
+            assert_eq!(nets.take_short(), None);
+            nets.drive(pin, wrong, Time::from_ns(20));
+            nets.settle();
+            assert_eq!(nets.take_short(), Some((net, Time::from_ns(20))));
+            nets.drive(pin, Drive::HighZ, Time::from_ns(30));
+            assert_ne!(nets.level(net), Level::Conflict);
+        }
+    }
+
+    /// A component's supply that another component switches follows the switch,
+    /// also with a pin of the component tied to it.
+    #[test]
+    fn a_switched_supply_with_a_pin_tied_to_it_follows_the_switch() {
+        let mut nets = Nets::new();
+        let board = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        let part = Rails { vcc: nets.add("PART VCC"), gnd: board.gnd };
+        let switch = nets.add_driver_on(part.vcc, BENCH, board, Electrical::PLACEHOLDER);
+        let pin = nets.add_driver_on(part.vcc, BENCH, part, Electrical::PLACEHOLDER);
+        nets.drive(pin, Drive::PullDown, Time::ZERO);
+        nets.drive(switch, Drive::High, Time::from_ns(10));
+        assert_eq!(nets.level(part.vcc), Level::High);
+        assert_eq!(nets.voltage(part.vcc, board.vcc), Some(0.0));
+        nets.drive(switch, Drive::Low, Time::from_ns(20));
+        assert_eq!(nets.level(part.vcc), Level::Low);
+        assert_eq!(nets.voltage(part.vcc, board.gnd), Some(0.0));
     }
 
     #[test]

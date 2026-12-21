@@ -97,6 +97,8 @@ impl Nets {
     /// input's own rails, whoever drives it, pulls that oppose each other
     /// included:
     ///
+    /// - A net that is one of the input's own rails is at that rail, whether or
+    ///   not anything drives it.
     /// - At or below the low threshold it is [`Level::Low`], and at or above
     ///   the high threshold [`Level::High`].
     /// - Between the two it is [`Level::Unknown`]: on hardware the input reads
@@ -111,9 +113,16 @@ impl Nets {
     /// is a net among sources and drivers that disagree.
     pub fn read(&self, net: NetId, rails: Rails, thresholds: &[(f64, Thresholds)]) -> Level {
         let level = self.level(net);
-        if matches!(level, Level::Floating | Level::Conflict)
-            || self.nets[net.0 as usize].counts.has(Drive::Unknown)
-        {
+        if level == Level::Conflict || self.nets[net.0 as usize].counts.has(Drive::Unknown) {
+            return level;
+        }
+        if net == rails.vcc {
+            return Level::High;
+        }
+        if net == rails.gnd {
+            return Level::Low;
+        }
+        if level == Level::Floating {
             return level;
         }
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
@@ -301,6 +310,11 @@ impl Nets {
 }
 
 impl Net {
+    /// Whether a driver forces the net low or high.
+    fn forced(&self) -> bool {
+        self.counts.has(Drive::Low) || self.counts.has(Drive::High)
+    }
+
     /// Call `tie` with each net this net, which is not a leaf, is tied to:
     /// the nets it is at one voltage with, because its drivers connect it
     /// to them. A leaf is placed by the divider its drivers form instead:
@@ -321,7 +335,7 @@ impl Net {
             return;
         }
         let tied = &self.tied;
-        if has(Drive::Low) || has(Drive::High) {
+        if self.forced() {
             let mut last = None;
             for &Tie { to, .. } in &tied.forced {
                 if last.replace(to) != Some(to) {
@@ -452,13 +466,22 @@ impl Potentials {
         // A leaf is placed after the rest, so that it is never what a
         // domain is kept against: see `place`.
         let mut leaves = Vec::new();
+        let mut pulls = Vec::new();
         for (index, net) in nets.nets.iter().enumerate() {
             let id = NetId(index as u32);
             if net.joined == 0 {
                 leaves.push(id);
-            } else {
+            } else if net.forced() {
                 net.ties(|to| join(&mut above, &mut disagree, id, to, 0.0));
+            } else {
+                net.ties(|to| pulls.push((id, to)));
             }
+        }
+        // A pull between nets that sources and forcing drivers join already
+        // is only a load on them.
+        pulls.retain(|&(net, to)| base(&mut above, net.0).0 != base(&mut above, to.0).0);
+        for (net, to) in pulls {
+            join(&mut above, &mut disagree, net, to, 0.0);
         }
         // A leaf that forces nets of several domains joins them where the
         // dividers of its drivers into each agree: no current flows from
@@ -1211,6 +1234,42 @@ mod tests {
         assert_eq!(nets.voltage(pin, board.gnd), Some(5.0));
         drive_through(&mut nets, part.vcc, board, ohms(10_000.0), Drive::PullDown);
         assert_eq!(nets.voltage(pin, board.gnd), None);
+    }
+
+    /// A pin tied to one of its rails reads as that rail, whatever the pull on
+    /// it, and the pull does not change the voltage between the rails.
+    #[test]
+    fn a_pin_tied_to_a_rail_reads_as_the_rail_whatever_its_pull() {
+        for volts in [None, Some(3.3)] {
+            for drive in [Drive::HighZ, Drive::PullDown, Drive::PullUp] {
+                let mut nets = Nets::new();
+                let board = rails(&mut nets, "board");
+                if let Some(volts) = volts {
+                    nets.add_source(board.vcc, board.gnd, volts);
+                }
+                for (net, level) in [(board.vcc, Level::High), (board.gnd, Level::Low)] {
+                    let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+                    drive_through(&mut nets, net, board, ohms(50_000.0), drive);
+                    assert_eq!(nets.reading(input), level, "{volts:?} {drive:?}");
+                    assert_eq!(nets.voltage(board.vcc, board.gnd), volts, "{drive:?}");
+                }
+            }
+        }
+    }
+
+    /// A pull of one component on the supply of another does not change the
+    /// voltage that a source holds there.
+    #[test]
+    fn a_pull_does_not_change_the_voltage_that_a_source_holds() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 3.3);
+        let other = Rails { vcc: nets.add("5V"), gnd: board.gnd };
+        nets.add_source(other.vcc, other.gnd, 5.0);
+        drive_through(&mut nets, other.vcc, board, ohms(50_000.0), Drive::PullDown);
+        assert_eq!(nets.voltage(other.vcc, board.gnd), Some(5.0));
+        assert_eq!(nets.voltage(board.vcc, board.gnd), Some(3.3));
+        assert_eq!(nets.read(other.vcc, board, &CMOS), Level::High);
     }
 
     /// A driver of `net` on `rails` with `electrical`, driving `drive`.
