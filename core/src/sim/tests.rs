@@ -34,6 +34,17 @@ fn a_supply_holds_its_voltage_between_its_rails() {
     assert_eq!((sim.nets().name(rails.vcc), sim.nets().name(rails.gnd)), ("VCC", "GND"));
 }
 
+/// An input that was registered before the source reads the voltage it gives.
+#[test]
+fn a_source_added_after_a_comparator_changes_what_it_reads() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let crossing = sim.add_crossing(rails.vcc, rails.gnd, 1.8);
+    assert_eq!(sim.nets().reading(crossing), Level::Floating);
+    sim.add_source(rails.vcc, rails.gnd, 3.3);
+    assert_eq!(sim.nets().reading(crossing), Level::High);
+}
+
 #[test]
 fn a_device_is_polled_at_the_times_it_asks_for() {
     let mut sim = Sim::new();

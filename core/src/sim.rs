@@ -368,7 +368,10 @@ impl Sim {
     /// Add a source that holds `positive` at `volts` above `negative`, as a
     /// battery does.
     pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
-        self.nets.add_source(positive, negative, volts)
+        let source = self.nets.add_source(positive, negative, volts);
+        // Every input reads again, as when the voltage changes.
+        self.set_source(source, volts);
+        source
     }
 
     /// Change the voltage that a source holds, from now on.
