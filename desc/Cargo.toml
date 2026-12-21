@@ -1,5 +1,5 @@
 [package]
-name = "microsim-chipdesc"
+name = "microsim-desc"
 description = "The file format that describes chips for Microsim"
 version.workspace = true
 edition.workspace = true

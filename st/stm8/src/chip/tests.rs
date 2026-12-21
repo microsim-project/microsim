@@ -4,13 +4,13 @@
 //! Programs start at 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
-use microsim_chipdesc::Limits;
 use microsim_core::chip::{BuildError, Core};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_desc::Limits;
 use microsim_loader::{Segment, parse_ihex};
 
 use super::{Config, Mcu, RESET_HZ, Standalone};
@@ -1025,7 +1025,7 @@ fn a_part_has_the_flash_of_its_size() {
 }
 
 /// The STM8S103 with `edit` made to its description.
-fn edited(edit: impl FnOnce(&mut microsim_chipdesc::Chip)) -> Result<Description, Error> {
+fn edited(edit: impl FnOnce(&mut microsim_desc::Chip)) -> Result<Description, Error> {
     let mut chip = stm8s::stm8s103().unwrap();
     edit(&mut chip);
     Description::new(&chip, stm8s103::PART)

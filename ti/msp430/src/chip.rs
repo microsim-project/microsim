@@ -58,7 +58,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
     SharedState, Step as CoreStep, SupplyPin, Wiring,
@@ -68,6 +67,7 @@ use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
+use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};

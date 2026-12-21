@@ -3,7 +3,7 @@
 //! The files cite their sources: the reference manual RM0444 and the
 //! datasheet of each chip, such as DS12232 for the STM32G071.
 
-use microsim_chipdesc::Chip;
+use microsim_desc::Chip;
 
 use crate::Error;
 
@@ -51,7 +51,7 @@ const STM32G071_FILE: &str = include_str!("../chips/g0/stm32g071.toml");
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
 pub fn load(chip: &str) -> Result<Chip, Error> {
-    Ok(microsim_chipdesc::load(FAMILY, KINDS, chip)?)
+    Ok(microsim_desc::load(FAMILY, KINDS, chip)?)
 }
 
 /// The STM32G071x8/xB, as its description files give it.
@@ -127,7 +127,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     fn sample() -> &'static Description {
         let global = "interrupts = [\"global\"]";
         let kinds = [("port", ""), ("first", global), ("second", global)];
-        let chip = microsim_chipdesc::load(FAMILY, &kinds, CHIP).unwrap();
+        let chip = microsim_desc::load(FAMILY, &kinds, CHIP).unwrap();
         let description = Description::new(Family::G0, &chip, "SAMPLE0B").unwrap();
         Box::leak(Box::new(description))
     }

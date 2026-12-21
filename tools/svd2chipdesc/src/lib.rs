@@ -1,7 +1,7 @@
 //! Drafting Microsim's chip descriptions from a vendor's SVD.
 //!
 //! [`draft`] turns an SVD into a family file, a kind file for each kind of
-//! peripheral and a chip file, in the format of `microsim-chipdesc`. Nothing
+//! peripheral and a chip file, in the format of `microsim-desc`. Nothing
 //! in the draft is checked: each entry has to be compared with the manual
 //! before a model may use it.
 //!

@@ -74,7 +74,7 @@ mod tests {
     fn the_temporization_is_270_us_typical_and_500_us_at_most() {
         let tempo = device().temporization;
         let (typical, maximum) = (Some(Time::from_us(270)), Some(Time::from_us(500)));
-        assert_eq!(tempo, microsim_chipdesc::Limits { minimum: None, typical, maximum });
+        assert_eq!(tempo, microsim_desc::Limits { minimum: None, typical, maximum });
     }
 
     #[test]

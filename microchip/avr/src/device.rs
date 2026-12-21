@@ -15,10 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use microsim_chipdesc as chipdesc;
-use microsim_chipdesc::Chip;
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::{Threshold, Thresholds};
+use microsim_desc as desc;
+use microsim_desc::Chip;
 
 use crate::clock_switch::ClockSwitch;
 use crate::cpu;
@@ -256,7 +256,7 @@ pub(crate) enum Model {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The description's files could not be read.
-    Description(chipdesc::Error),
+    Description(desc::Error),
     /// The description gives something our models do not fit.
     Unsupported(String),
 }
@@ -272,8 +272,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<chipdesc::Error> for Error {
-    fn from(error: chipdesc::Error) -> Self {
+impl From<desc::Error> for Error {
+    fn from(error: desc::Error) -> Self {
         Error::Description(error)
     }
 }
@@ -325,7 +325,7 @@ impl Device {
 }
 
 /// How a model takes a peripheral of its kind.
-type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
+type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
@@ -348,7 +348,7 @@ const MODELS: [(&str, Plan); 16] = [
     ("cpu", plan_cpu),
 ];
 
-fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_port(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let Some(letter) = peripheral.n.as_deref().and_then(single_char) else {
         return unsupported(format!("{name} has no letter"));
@@ -381,7 +381,7 @@ fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
 /// The JTAG interface, of which only the TAP controller's Test-Logic-Reset
 /// state is modelled (`jtag.rs`). It claims no registers: OCDR, which the
 /// on-chip debug system has, stays a fault.
-fn plan_jtag(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_jtag(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if !peripheral.checked {
         return unsupported(format!("peripheral {} is not checked", peripheral.name));
     }
@@ -396,7 +396,7 @@ fn plan_jtag(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
 
 /// The external interrupts INT0 to INT7 and the pin change interrupts in up
 /// to three groups of eight, those the description has vectors for.
-fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_exint(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let has = |vector: &str| peripheral.interrupts.iter().any(|interrupt| interrupt.name == vector);
     let mut vectors = exint::Vectors { int: [None; exint::INTS], pcint: [None; exint::GROUPS] };
@@ -434,7 +434,7 @@ fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
 
 /// The external memory interface, which has the data space from the end of
 /// SRAM on. DS40002211A section 9.1.
-fn plan_xmem(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_xmem(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &xmem::REGISTERS)?;
     let mut ad = Vec::new();
@@ -461,7 +461,7 @@ fn plan_xmem(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
 }
 
 /// The EEPROM, which the description has as a memory of its own.
-fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (start, size) = planner.memory("eeprom", "eeprom")?;
     if start != 0 || !size.is_power_of_two() || size > 0x1_0000 {
@@ -481,21 +481,18 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resu
 }
 
 /// An 8-bit timer.
-fn plan_timer8(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_timer8(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_8_bits(planner, peripheral, false)
 }
 
 /// Timer/Counter2, the 8-bit timer with asynchronous operation.
-fn plan_timer8_async(
-    planner: &mut Planner,
-    peripheral: &chipdesc::Peripheral,
-) -> Result<(), Error> {
+fn plan_timer8_async(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_8_bits(planner, peripheral, true)
 }
 
 fn plan_8_bits(
     planner: &mut Planner,
-    peripheral: &chipdesc::Peripheral,
+    peripheral: &desc::Peripheral,
     asynchronous: bool,
 ) -> Result<(), Error> {
     let name = &peripheral.name;
@@ -514,7 +511,7 @@ fn plan_8_bits(
 
 /// A 16-bit timer, with a third compare unit where the description has
 /// OCRnC.
-fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_timer16(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let n = peripheral.n.as_deref().unwrap_or_default();
     let has = |register: &str| peripheral.registers.iter().any(|r| r.name == register);
@@ -544,7 +541,7 @@ fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
 
 /// The 10-bit high speed timer. Its fault protection interrupt has no
 /// vector in the model, as the unit is not modelled.
-fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_timer10(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &timer10::REGISTERS)?;
     let vector = |vector| planner.vector(peripheral, vector);
@@ -562,7 +559,7 @@ fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
     Ok(())
 }
 
-fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_usart(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &usart::REGISTERS)?;
     let [rx, udre, tx] = usart::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
@@ -574,7 +571,7 @@ fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
 }
 
 /// The SPI, with its four pins.
-fn plan_spi(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_spi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &spi::REGISTERS)?;
     let vector = planner.vector(peripheral, "STC")?;
@@ -586,16 +583,13 @@ fn plan_spi(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
 }
 
 /// The USB device controller, with its VBUS pad, which has no port.
-fn plan_usb(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_usb(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_usb_of(planner, peripheral, usb::Kind::WithVbus)
 }
 
 /// The ATmega16U2's USB controller, which has no VBUS pad (Atmel-7799E
 /// chapter 20).
-fn plan_usb_controller(
-    planner: &mut Planner,
-    peripheral: &chipdesc::Peripheral,
-) -> Result<(), Error> {
+fn plan_usb_controller(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_usb_of(planner, peripheral, usb::Kind::WithoutVbus)
 }
 
@@ -603,7 +597,7 @@ fn plan_usb_controller(
 /// memory: each kind has its family's.
 fn plan_usb_of(
     planner: &mut Planner,
-    peripheral: &chipdesc::Peripheral,
+    peripheral: &desc::Peripheral,
     kind: usb::Kind,
 ) -> Result<(), Error> {
     let name = &peripheral.name;
@@ -623,19 +617,19 @@ fn plan_usb_of(
 
 /// The PLL, whose registers the system model has, as the PLL takes its
 /// input from the clock switch (Atmel-7766J section 6.9.1).
-fn plan_pll(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_pll(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_pll_of(planner, peripheral, pll::Kind::Frequency)
 }
 
 /// The ATmega16U2's PLL, which makes the USB controller's clock only
 /// (Atmel-7799E section 8.10).
-fn plan_usb_pll(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_usb_pll(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_pll_of(planner, peripheral, pll::Kind::Prescaled)
 }
 
 fn plan_pll_of(
     planner: &mut Planner,
-    peripheral: &chipdesc::Peripheral,
+    peripheral: &desc::Peripheral,
     kind: pll::Kind,
 ) -> Result<(), Error> {
     if !peripheral.checked {
@@ -650,14 +644,14 @@ fn plan_pll_of(
 
 /// The CPU's registers are the core's own, and some that our [`System`] and
 /// [`Gpior`] models have. The system model has the PLL's too.
-fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
     }
     // DS40002061B section 7.5.1: the stack pointer starts at RAMEND.
     let sp = planner.register(peripheral, "SP")?;
-    if sp.reset != (chipdesc::Reset { value: planner.ram_end.into(), defined: 0xFFFF }) {
+    if sp.reset != (desc::Reset { value: planner.ram_end.into(), defined: 0xFFFF }) {
         return unsupported(format!(
             "SP resets to {:?}, not the end of SRAM, {:#x}",
             sp.reset, planner.ram_end
@@ -685,8 +679,7 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
         let pll = chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned");
         (pll, *kind)
     });
-    let mut parts: Vec<(&chipdesc::Peripheral, &[ModelledRegister])> =
-        vec![(peripheral, &registers)];
+    let mut parts: Vec<(&desc::Peripheral, &[ModelledRegister])> = vec![(peripheral, &registers)];
     match pll {
         Some(_) if !clock_switch => return unsupported("a PLL without the clock switch"),
         Some((pll, kind)) => parts.push((pll, Pll::registers(kind))),
@@ -705,7 +698,7 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
 /// DS40002211A section 7.6.2: "The actual number of bits is implementation
 /// dependent." The bits that exist are those that reach the flash: EIND0 on
 /// the ATmega2560's 128K words, as chapter 33 has it.
-fn plan_eind(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_eind(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if planner.flash_words <= PC16_WORDS {
         return unsupported("EIND on a chip with a 16-bit program counter");
     }
@@ -729,7 +722,7 @@ fn plan_eind(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
 /// chapter 31 give it RAMPZ, with RAMPZ1 and RAMPZ0, and chapter 32 ELPM, but
 /// section 27.6 says "the RAMPZ register is only implemented when the program
 /// space is larger than 64KB", and it has 32 kB.
-fn plan_rampz(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+fn plan_rampz(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if planner.flash_words <= Z_WORDS {
         return Ok(());
     }
@@ -744,8 +737,8 @@ fn plan_rampz(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
 /// Check that a register resets as its model has it, in the bits the
 /// description defines.
 fn check_reset(
-    peripheral: &chipdesc::Peripheral,
-    register: &chipdesc::Register,
+    peripheral: &desc::Peripheral,
+    register: &desc::Register,
     model: u32,
 ) -> Result<(), Error> {
     let reset = register.reset;
@@ -791,7 +784,7 @@ fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
 /// The fuse bytes as `part` is shipped, which have to be checked bytes at the
 /// addresses from 0, with the fuses the models need and no others than they
 /// know.
-fn fuses(chip: &Chip, part: &chipdesc::Part) -> Result<Vec<FuseByte>, Error> {
+fn fuses(chip: &Chip, part: &desc::Part) -> Result<Vec<FuseByte>, Error> {
     let bytes = fuse_bytes("fuse", &chip.fuses_of(part))?;
     let of_bits = |width| if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
     for field in bytes.iter().flat_map(|byte| &byte.fields) {
@@ -816,7 +809,7 @@ fn fuses(chip: &Chip, part: &chipdesc::Part) -> Result<Vec<FuseByte>, Error> {
 
 /// The bytes of fuses or lock bits, `what`, which have to be checked bytes at
 /// the addresses from 0.
-fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>, Error> {
+fn fuse_bytes(what: &str, described: &[desc::Fuse]) -> Result<Vec<FuseByte>, Error> {
     let mut bytes = Vec::new();
     for (address, fuse) in described.iter().enumerate() {
         let name = &fuse.name;
@@ -867,14 +860,14 @@ fn reset_thresholds(chip: &Chip, has_pin: bool) -> Result<Vec<(f64, Thresholds)>
 fn checked(
     name: &str,
     what: &str,
-    given: &[chipdesc::Thresholds],
+    given: &[desc::Thresholds],
 ) -> Result<Vec<(f64, Thresholds)>, Error> {
     let mut thresholds = Vec::new();
     for given in given {
         if !given.checked {
             return unsupported(format!("{name}'s {what} from {} V are not checked", given.vcc));
         }
-        let threshold = |t: chipdesc::Threshold| Threshold { of_supply: t.of_vcc, volts: t.volts };
+        let threshold = |t: desc::Threshold| Threshold { of_supply: t.of_vcc, volts: t.volts };
         let (low, high) = (threshold(given.low), threshold(given.high));
         thresholds.push((given.vcc, Thresholds { low, high }));
     }
@@ -883,13 +876,13 @@ fn checked(
 
 /// The chip's AVR core, and whether its instruction set has the multiply
 /// instructions.
-fn avr_core(chip: &Chip) -> Result<(&chipdesc::AvrCore, bool), Error> {
+fn avr_core(chip: &Chip) -> Result<(&desc::AvrCore, bool), Error> {
     let name = &chip.name;
     let core = match &chip.core {
-        chipdesc::Core::Avr(core) if !core.checked => {
+        desc::Core::Avr(core) if !core.checked => {
             return unsupported(format!("{name}'s core is not checked"));
         }
-        chipdesc::Core::Avr(core) => core,
+        desc::Core::Avr(core) => core,
         _ => {
             return unsupported(format!("{name} is not an AVR"));
         }
@@ -905,7 +898,7 @@ fn avr_core(chip: &Chip) -> Result<(&chipdesc::AvrCore, bool), Error> {
 
 /// The clock sources that the CKSEL fuses of the chip `name` select from, as
 /// its description gives them.
-fn clocks(name: &str, core: &chipdesc::AvrCore) -> Result<fuses::Clocks, Error> {
+fn clocks(name: &str, core: &desc::AvrCore) -> Result<fuses::Clocks, Error> {
     let Some(clocks) = &core.clocks else {
         return unsupported(format!("{name}'s core does not describe its clock sources"));
     };
@@ -949,7 +942,7 @@ fn clocks(name: &str, core: &chipdesc::AvrCore) -> Result<fuses::Clocks, Error> 
 
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
 /// each in the flash.
-fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
+fn boot_words(name: &str, core: &desc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
     let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
     if sizes.len() != 1 << bootsz {
@@ -976,7 +969,7 @@ fn single_char(text: &str) -> Option<char> {
 struct Planner<'a> {
     chip: &'a Chip,
     /// The part's memory sizes, where its chip leaves them to its parts.
-    part: &'a chipdesc::Part,
+    part: &'a desc::Part,
     /// The pads on the pins of the part's package.
     packaged: BTreeSet<String>,
     /// Who has claimed each address.
@@ -1083,7 +1076,7 @@ impl<'a> Planner<'a> {
     /// addresses.
     fn claim(
         &mut self,
-        peripheral: &chipdesc::Peripheral,
+        peripheral: &desc::Peripheral,
         by: &str,
         registers: &[(String, Option<u32>)],
     ) -> Result<Vec<u16>, Error> {
@@ -1109,7 +1102,7 @@ impl<'a> Planner<'a> {
     /// on this device and every address they cover.
     fn layout(
         &mut self,
-        peripheral: &chipdesc::Peripheral,
+        peripheral: &desc::Peripheral,
         by: &str,
         registers: &[ModelledRegister],
     ) -> Result<(Layout, Vec<u16>), Error> {
@@ -1121,7 +1114,7 @@ impl<'a> Planner<'a> {
     fn layout_of(
         &mut self,
         by: &str,
-        parts: &[(&chipdesc::Peripheral, &[ModelledRegister])],
+        parts: &[(&desc::Peripheral, &[ModelledRegister])],
     ) -> Result<(Layout, Vec<u16>), Error> {
         let mut pairs = Vec::new();
         for &(peripheral, registers) in parts {
@@ -1139,7 +1132,7 @@ impl<'a> Planner<'a> {
     /// has.
     fn pairs(
         &self,
-        peripheral: &chipdesc::Peripheral,
+        peripheral: &desc::Peripheral,
         registers: &[ModelledRegister],
     ) -> Result<Vec<(u16, u16)>, Error> {
         let mut pairs = Vec::new();
@@ -1172,9 +1165,9 @@ impl<'a> Planner<'a> {
     /// A peripheral's register, which has to be checked.
     fn register(
         &self,
-        peripheral: &'a chipdesc::Peripheral,
+        peripheral: &'a desc::Peripheral,
         name: &str,
-    ) -> Result<&'a chipdesc::Register, Error> {
+    ) -> Result<&'a desc::Register, Error> {
         let peripheral_name = &peripheral.name;
         match peripheral.registers.iter().find(|register| register.name == name) {
             Some(register) if register.checked => Ok(register),
@@ -1192,7 +1185,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The number of a peripheral's vector, from 0 for RESET.
-    fn vector(&self, peripheral: &chipdesc::Peripheral, name: &str) -> Result<u32, Error> {
+    fn vector(&self, peripheral: &desc::Peripheral, name: &str) -> Result<u32, Error> {
         if !peripheral.checked {
             return unsupported(format!("{} is not checked", peripheral.name));
         }
@@ -1212,7 +1205,7 @@ impl<'a> Planner<'a> {
     /// The pin of a peripheral's `signal`, if the part has one.
     fn optional_pin(
         &self,
-        peripheral: &chipdesc::Peripheral,
+        peripheral: &desc::Peripheral,
         signal: &str,
     ) -> Result<Option<Pin>, Error> {
         match self.pins_of(peripheral, signal)?[..] {
@@ -1224,12 +1217,8 @@ impl<'a> Planner<'a> {
 
     /// Whether a checked pad of the part's package, one that is not on a
     /// port, carries a peripheral's signal `signal`.
-    fn dedicated_pad(
-        &self,
-        peripheral: &chipdesc::Peripheral,
-        signal: &str,
-    ) -> Result<bool, Error> {
-        let carries = |pad: &&chipdesc::Pad| {
+    fn dedicated_pad(&self, peripheral: &desc::Peripheral, signal: &str) -> Result<bool, Error> {
+        let carries = |pad: &&desc::Pad| {
             pad.functions.iter().any(|function| {
                 function.peripheral.as_ref() == Some(&peripheral.name) && function.signal == signal
             })
@@ -1250,7 +1239,7 @@ impl<'a> Planner<'a> {
     /// The pins on the part's package that carry a peripheral's signal
     /// `signal`, such as `"TXD"` or `"PCINT16"`, each on a port. Their pads
     /// have to be checked.
-    fn pins_of(&self, peripheral: &chipdesc::Peripheral, signal: &str) -> Result<Vec<Pin>, Error> {
+    fn pins_of(&self, peripheral: &desc::Peripheral, signal: &str) -> Result<Vec<Pin>, Error> {
         let mut pins = Vec::new();
         for pad in self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name)) {
             let carries = pad.functions.iter().any(|function| {
@@ -1280,7 +1269,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The one pin that carries a peripheral's signal.
-    fn signal(&self, peripheral: &chipdesc::Peripheral, signal: &str) -> Result<Pin, Error> {
+    fn signal(&self, peripheral: &desc::Peripheral, signal: &str) -> Result<Pin, Error> {
         match self.pins_of(peripheral, signal)?[..] {
             [pin] => Ok(pin),
             [] => unsupported(format!(
@@ -1295,7 +1284,7 @@ impl<'a> Planner<'a> {
     /// `PCINT23` for `"PCINT"`, by number.
     fn signals(
         &self,
-        peripheral: &chipdesc::Peripheral,
+        peripheral: &desc::Peripheral,
         group: &str,
     ) -> Result<Vec<(u32, Pin)>, Error> {
         let mut numbers = BTreeSet::new();
@@ -1416,8 +1405,8 @@ impl<'a> Planner<'a> {
 
     /// The checked pad of the part's package that carries the chip's own
     /// signal `signal`, if one does.
-    fn chip_signal(&self, signal: &str) -> Result<Option<&'a chipdesc::Pad>, Error> {
-        let carries = |pad: &&chipdesc::Pad| {
+    fn chip_signal(&self, signal: &str) -> Result<Option<&'a desc::Pad>, Error> {
+        let carries = |pad: &&desc::Pad| {
             pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == signal)
         };
         let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
@@ -1434,7 +1423,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The port pin of `pad`, which carries `signal`.
-    fn port_pin(&self, pad: &chipdesc::Pad, signal: &str) -> Result<Pin, Error> {
+    fn port_pin(&self, pad: &desc::Pad, signal: &str) -> Result<Pin, Error> {
         let port = pad.port.as_ref();
         let pin = port.and_then(|port| {
             let planned = self.ports.iter().find(|p| p.name == port.peripheral)?;

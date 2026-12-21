@@ -2,13 +2,13 @@
 //! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
-use microsim_chipdesc::Limits;
 use microsim_core::chip::BuildError;
 use microsim_core::param::{self, Param};
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, FindingKind};
+use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;

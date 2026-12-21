@@ -12,7 +12,7 @@ repository.workspace = true
 microsim-svd.workspace = true
 
 [dev-dependencies]
-microsim-chipdesc.workspace = true
+microsim-desc.workspace = true
 
 [lints]
 workspace = true

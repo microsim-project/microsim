@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use microsim_chipdesc::{Chip, Pad};
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
+use microsim_desc::{Chip, Pad};
 use microsim_loader::{EM_AVR, Segment};
 
 use crate::Cpu;

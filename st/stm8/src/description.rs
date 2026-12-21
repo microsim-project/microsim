@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::Time;
+use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
 
 use crate::gate::Gate;
 use crate::{
@@ -188,8 +188,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<microsim_chipdesc::Error> for Error {
-    fn from(error: microsim_chipdesc::Error) -> Error {
+impl From<microsim_desc::Error> for Error {
+    fn from(error: microsim_desc::Error) -> Error {
         Error { message: error.to_string() }
     }
 }
@@ -471,7 +471,7 @@ fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<Strin
         if !pad.checked {
             return error(format!("pad {name} is not checked"));
         }
-        let name_of = |function: &microsim_chipdesc::Function| {
+        let name_of = |function: &microsim_desc::Function| {
             let peripheral = function.peripheral.as_deref().unwrap_or("");
             format!("{peripheral}.{}", function.signal)
         };
@@ -500,7 +500,7 @@ fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<Strin
 /// The clock gate of `peripheral`, if it has one: a bit of CLK_PCKENR1 or
 /// CLK_PCKENR2, which is set to run the clock and is after reset. RM0016 rev
 /// 14, section 9.5.
-fn gate(chip: &Chip, peripheral: &microsim_chipdesc::Peripheral) -> Result<Option<Gate>, Error> {
+fn gate(chip: &Chip, peripheral: &microsim_desc::Peripheral) -> Result<Option<Gate>, Error> {
     let Some(gate) = &peripheral.gate else { return Ok(None) };
     let name = &peripheral.name;
     let clk = chip.peripheral(&gate.peripheral).is_some_and(|owner| owner.kind == "clk");

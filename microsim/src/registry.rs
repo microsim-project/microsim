@@ -11,7 +11,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-use microsim_chipdesc::Chip;
+use microsim_desc::Chip;
 
 /// A family of chips, which one crate models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub struct Listing {
     pub chip: &'static Chip,
     /// The part in the description, with its name as the description
     /// spells it, and its package.
-    pub part: &'static microsim_chipdesc::Part,
+    pub part: &'static microsim_desc::Part,
 }
 
 impl Listing {

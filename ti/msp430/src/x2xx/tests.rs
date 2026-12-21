@@ -1,7 +1,7 @@
 //! The MSP430G2553's description against the tables of SLAS735J and
 //! SLAU144K that it cites.
 
-use microsim_chipdesc::{Chip, Core, Direction, Msp430Core};
+use microsim_desc::{Chip, Core, Direction, Msp430Core};
 
 use super::msp430g2553;
 

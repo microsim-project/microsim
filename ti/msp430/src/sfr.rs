@@ -36,9 +36,9 @@
 
 use std::collections::BTreeSet;
 
-use microsim_chipdesc::{Chip, Peripheral as Description};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::Clocks;
 

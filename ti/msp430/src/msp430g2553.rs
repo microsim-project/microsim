@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use microsim_chipdesc::Chip;
+use microsim_desc::Chip;
 
 pub use crate::bcs::{Calibrated, Crystal};
 pub use crate::chip::{Config, Mcu, Standalone};

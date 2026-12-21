@@ -1,9 +1,9 @@
 # Chip descriptions
 
 Every chip in Microsim is built from a description. These are TOML files in our
-own format, which are read by the `microsim-chipdesc` crate. This page says
+own format, which are read by the `microsim-desc` crate. This page says
 where the descriptions are, how one is written and checked, and how it becomes
-a chip. `chipdesc/FORMAT.md`, which is also the crate's documentation, defines
+a chip. `desc/FORMAT.md`, which is also the crate's documentation, defines
 every key.
 
 ## The files
@@ -36,7 +36,7 @@ schematic, with each chip where the board decodes it.
 ## From files to a chip
 
 A crate compiles its files in with `include_str!` and passes them to
-`microsim_chipdesc::load`. That resolves them into a `Chip`, plain data with
+`microsim_desc::load`. That resolves them into a `Chip`, plain data with
 nothing of a simulation in it. `load` refuses a key it does not know, and
 checks that the files fit together, so nothing in a file is silently ignored.
 

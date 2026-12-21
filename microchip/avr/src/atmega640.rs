@@ -2,7 +2,7 @@
 //! the crate: the ATmega2560 from DS40002211A, in the files of
 //! `chips/atmega640`.
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_desc::{Chip, Error};
 
 const FAMILY: &str = include_str!("../chips/atmega640/family.toml");
 
@@ -31,7 +31,7 @@ pub const ATMEGA2560: &str = include_str!("../chips/atmega640/atmega2560.toml");
 /// A chip of the family from the text of its chip file, such as
 /// [`ATMEGA2560`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, &KINDS, text)
+    microsim_desc::load(FAMILY, &KINDS, text)
 }
 
 /// The ATmega2560's description.

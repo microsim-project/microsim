@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 microsim-arm.workspace = true
-microsim-chipdesc.workspace = true
+microsim-desc.workspace = true
 microsim-core.workspace = true
 
 [dev-dependencies]

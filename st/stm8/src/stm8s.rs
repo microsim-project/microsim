@@ -4,7 +4,7 @@
 //! datasheet of each chip, such as DS6120 for the STM8S103 and DS5855 for the
 //! STM8S105.
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_desc::{Chip, Error};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
@@ -45,23 +45,23 @@ const STM8S207_FILE: &str = include_str!("../chips/stm8s/stm8s207.toml");
 
 /// The STM8S103F2 and STM8S103F3, as their description files give them.
 pub fn stm8s103() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, STM8S103_FILE)
+    microsim_desc::load(FAMILY, KINDS, STM8S103_FILE)
 }
 
 /// The STM8S003F3, as its description files give it.
 pub fn stm8s003() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, STM8S003_FILE)
+    microsim_desc::load(FAMILY, KINDS, STM8S003_FILE)
 }
 
 /// The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6, as their description files
 /// give them.
 pub fn stm8s105() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, STM8S105_FILE)
+    microsim_desc::load(FAMILY, KINDS, STM8S105_FILE)
 }
 
 /// The STM8S207xx, as its description files give it.
 pub fn stm8s207() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, STM8S207_FILE)
+    microsim_desc::load(FAMILY, KINDS, STM8S207_FILE)
 }
 
 #[cfg(test)]

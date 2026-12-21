@@ -2,7 +2,7 @@
 //! Each test file lists the differences it expects, with the section of the
 //! datasheet that decides each.
 
-use microsim_chipdesc::{Chip, Core, Fuse, Reset};
+use microsim_desc::{Chip, Core, Fuse, Reset};
 
 /// Microchip's ATDF of a chip, such as `"ATmega328P"`.
 pub fn atdf(chip: &str) -> microsim_atdf::Device {
@@ -25,7 +25,7 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
 /// Where the registers differ: their names, sizes and reset values, and those
 /// only one side has.
 fn registers(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
-    let ours: Vec<(String, &microsim_chipdesc::Register)> = chip
+    let ours: Vec<(String, &microsim_desc::Register)> = chip
         .peripherals
         .iter()
         .flat_map(|p| p.registers.iter().map(move |r| (format!("{}.{}", p.name, r.name), r)))
@@ -281,7 +281,7 @@ fn package_name(atdf: &str) -> &str {
 }
 
 /// The AVR core of a description.
-pub fn avr_core(chip: &Chip) -> &microsim_chipdesc::AvrCore {
+pub fn avr_core(chip: &Chip) -> &microsim_desc::AvrCore {
     match &chip.core {
         Core::Avr(core) => core,
         _ => panic!("{} is not an AVR", chip.name),

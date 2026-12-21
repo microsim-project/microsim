@@ -65,7 +65,7 @@ mod tests;
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
-pub const CHIPS: &[fn() -> Result<microsim_chipdesc::Chip, microsim_chipdesc::Error>] = &[
+pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = &[
     atmega48::atmega328p,
     atmega48::atmega168p,
     atmega640::atmega2560,

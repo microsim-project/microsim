@@ -1,9 +1,9 @@
 //! A peripheral without a model: touching it stops the run with a fault
 //! that names the register.
 
-use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_desc::Peripheral as Description;
 
 /// A peripheral whose kind has no model, on the bus at its registers.
 #[derive(Clone, Debug)]

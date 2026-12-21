@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use microsim_chipdesc::{Chip, Reset};
+use microsim_desc::{Chip, Reset};
 use microsim_stm32::Family;
 
 /// The G071's description, as the crate's files give it.

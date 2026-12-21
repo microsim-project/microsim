@@ -44,7 +44,7 @@ board = ["parts", "dep:microsim-board"]
 [dependencies]
 microsim-core.workspace = true
 microsim-loader.workspace = true
-microsim-chipdesc.workspace = true
+microsim-desc.workspace = true
 microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }

@@ -1,12 +1,12 @@
 //! What every peripheral of an RP2040 has in common on the bus.
 
-use microsim_chipdesc::Peripheral as Described;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 #[cfg(test)]
 use microsim_core::chip::Wiring;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_desc::Peripheral as Described;
 
 use crate::{BLOCK, Shared};
 

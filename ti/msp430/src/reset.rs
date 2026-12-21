@@ -22,12 +22,12 @@
 // TODO: model the RST/NMI pin, which holds the chip in a POR while it is low
 // in reset mode, and which the WDT+ switches to NMI mode.
 
-use microsim_chipdesc::Chip;
 use microsim_core::param::Params;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentId, PeripheralFault};
+use microsim_desc::Chip;
 
 /// How long `chip`, the component `component` of `sim`, stays in reset
 /// after power-on: td(BOR), its description's checked parameter of that

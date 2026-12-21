@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use microsim_chipdesc::Chip;
+use microsim_desc::Chip;
 
 use super::*;
 
@@ -26,7 +26,7 @@ fn load(atdf: &Device) -> (Draft, Chip) {
         .filter(|(name, _)| name != "family.toml" && *name != chip)
         .map(|(name, text)| (name.strip_suffix(".toml").unwrap(), &text[..]))
         .collect();
-    let loaded = microsim_chipdesc::load(file("family.toml"), &kinds, file(&chip)).unwrap();
+    let loaded = microsim_desc::load(file("family.toml"), &kinds, file(&chip)).unwrap();
     (draft, loaded)
 }
 

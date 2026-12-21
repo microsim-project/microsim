@@ -57,7 +57,7 @@ name = "atdf2chipdesc"
 version = "0.1.0"
 dependencies = [
  "microsim-atdf",
- "microsim-chipdesc",
+ "microsim-desc",
 ]
 
 [[package]]
@@ -251,8 +251,8 @@ dependencies = [
  "microsim-arm",
  "microsim-avr",
  "microsim-board",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
  "microsim-logic",
@@ -298,8 +298,8 @@ version = "0.1.0"
 dependencies = [
  "microsim-asm",
  "microsim-atdf",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
 ]
@@ -312,15 +312,6 @@ dependencies = [
  "microsim-logic",
  "microsim-netlist",
  "microsim-parts",
-]
-
-[[package]]
-name = "microsim-chipdesc"
-version = "0.1.0"
-dependencies = [
- "microsim-core",
- "serde",
- "toml",
 ]
 
 [[package]]
@@ -338,6 +329,15 @@ dependencies = [
  "futures-util",
  "microsim-loader",
  "proptest",
+]
+
+[[package]]
+name = "microsim-desc"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -384,8 +384,8 @@ name = "microsim-msp430"
 version = "0.1.0"
 dependencies = [
  "microsim-asm",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-loader",
 ]
 
@@ -418,8 +418,8 @@ version = "0.1.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
  "microsim-parts",
@@ -431,8 +431,8 @@ version = "0.1.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
  "microsim-logic",
@@ -445,8 +445,8 @@ name = "microsim-stm8"
 version = "0.1.0"
 dependencies = [
  "microsim-asm",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
  "microsim-logic",
@@ -465,8 +465,8 @@ name = "microsim-wdc"
 version = "0.1.0"
 dependencies = [
  "microsim-asm",
- "microsim-chipdesc",
  "microsim-core",
+ "microsim-desc",
  "microsim-devices",
  "microsim-loader",
  "mos6502",
@@ -654,7 +654,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "svd2chipdesc"
 version = "0.1.0"
 dependencies = [
- "microsim-chipdesc",
+ "microsim-desc",
  "microsim-svd",
 ]
 

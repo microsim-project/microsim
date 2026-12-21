@@ -2,7 +2,7 @@
 //! with the crate: the ATmega328P from DS40002061B and the ATmega168P from
 //! DS40002065A, in the files of `chips/atmega48`.
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_desc::{Chip, Error};
 
 const FAMILY: &str = include_str!("../chips/atmega48/family.toml");
 
@@ -32,7 +32,7 @@ pub const ATMEGA168P: &str = include_str!("../chips/atmega48/atmega168p.toml");
 /// A chip of the family from the text of its chip file, such as
 /// [`ATMEGA328P`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, &KINDS, text)
+    microsim_desc::load(FAMILY, &KINDS, text)
 }
 
 /// A chip of the family from the text of its chip file, with the kind file
@@ -43,7 +43,7 @@ pub fn chip_with_kind(kind: &str, kind_text: &str, text: &str) -> Result<Chip, E
     let mut kinds: Vec<(&str, &str)> = KINDS.to_vec();
     let file = kinds.iter_mut().find(|(name, _)| *name == kind).expect("a kind of the family");
     file.1 = kind_text;
-    microsim_chipdesc::load(FAMILY, &kinds, text)
+    microsim_desc::load(FAMILY, &kinds, text)
 }
 
 /// The ATmega328P's description.

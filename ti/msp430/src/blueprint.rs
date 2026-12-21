@@ -1,11 +1,11 @@
 //! MSP430 parts as blueprints: what a builder that knows a part only by its
 //! name builds an MSP430 through.
 
-use microsim_chipdesc::Chip;
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
+use microsim_desc::Chip;
 use microsim_loader::{EM_MSP430, Segment};
 
 use crate::chip::{Config, Processor};

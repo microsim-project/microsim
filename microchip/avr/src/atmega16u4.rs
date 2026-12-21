@@ -1,7 +1,7 @@
 //! The descriptions of the ATmega16U4/32U4 family that come with the crate:
 //! the ATmega32U4 from Atmel-7766J, in the files of `chips/atmega16u4`.
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_desc::{Chip, Error};
 
 const FAMILY: &str = include_str!("../chips/atmega16u4/family.toml");
 
@@ -31,7 +31,7 @@ pub const ATMEGA32U4: &str = include_str!("../chips/atmega16u4/atmega32u4.toml")
 /// A chip of the family from the text of its chip file, such as
 /// [`ATMEGA32U4`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, &KINDS, text)
+    microsim_desc::load(FAMILY, &KINDS, text)
 }
 
 /// The ATmega32U4's description.

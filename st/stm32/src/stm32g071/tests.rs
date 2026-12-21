@@ -38,7 +38,7 @@ fn every_part_with_numbered_pins_is_described() {
 fn the_temporization_is_250_us_typical_and_400_us_at_most() {
     let tempo = device().temporization;
     let (typical, maximum) = (Some(Time::from_us(250)), Some(Time::from_us(400)));
-    assert_eq!(tempo, microsim_chipdesc::Limits { minimum: None, typical, maximum });
+    assert_eq!(tempo, microsim_desc::Limits { minimum: None, typical, maximum });
 }
 
 #[test]

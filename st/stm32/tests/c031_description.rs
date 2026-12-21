@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use microsim_chipdesc::{Chip, Reset};
+use microsim_desc::{Chip, Reset};
 use microsim_stm32::stm32c031::device;
 use microsim_stm32::{Direction, Family};
 

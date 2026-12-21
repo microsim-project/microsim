@@ -4,7 +4,7 @@
 
 mod witness;
 
-use microsim_chipdesc::{Chip, Reset};
+use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
     lock_differences, supply_pins,
@@ -93,7 +93,7 @@ fn the_rc_parts_are_shipped_with_the_atdfs_fuses_and_lock_bits() {
 }
 
 /// The bytes of fuses or lock bits, by name, as a part is shipped.
-fn shipped(bytes: &[microsim_chipdesc::Fuse]) -> Vec<(&str, u32)> {
+fn shipped(bytes: &[microsim_desc::Fuse]) -> Vec<(&str, u32)> {
     bytes.iter().map(|byte| (&byte.name[..], byte.shipped)).collect()
 }
 
@@ -174,7 +174,7 @@ fn the_memories_are_those_of_sections_5_1_to_5_3() {
     assert_eq!(size("eeprom"), (0, 0x0400));
 }
 
-fn register(chip: &Chip, peripheral: &str, name: &str) -> microsim_chipdesc::Register {
+fn register(chip: &Chip, peripheral: &str, name: &str) -> microsim_desc::Register {
     let peripheral = chip.peripheral(peripheral).unwrap();
     peripheral.registers.iter().find(|r| r.name == name).unwrap().clone()
 }

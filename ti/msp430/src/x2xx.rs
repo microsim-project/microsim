@@ -3,7 +3,7 @@
 //! The files cite their sources: the family user's guide SLAU144K and the
 //! data sheet of each chip, such as SLAS735J for the MSP430G2553.
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_desc::{Chip, Error};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/x2xx/family.toml");
@@ -27,7 +27,7 @@ const MSP430G2553_FILE: &str = include_str!("../chips/x2xx/msp430g2553.toml");
 
 /// The MSP430G2553, as its description files give it.
 pub fn msp430g2553() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, MSP430G2553_FILE)
+    microsim_desc::load(FAMILY, KINDS, MSP430G2553_FILE)
 }
 
 #[cfg(test)]

@@ -22,13 +22,13 @@
 
 use std::iter;
 
-use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
+use microsim_desc::Peripheral as Description;
 
 use shift::Shift;
 

@@ -1,6 +1,6 @@
 //! Tests of the STM8S descriptions against the datasheets.
 
-use microsim_chipdesc::{Chip, Core, Register, Reset, Stm8Core};
+use microsim_desc::{Chip, Core, Register, Reset, Stm8Core};
 
 use super::{stm8s003, stm8s103, stm8s105, stm8s207};
 

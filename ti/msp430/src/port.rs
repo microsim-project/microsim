@@ -60,13 +60,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::sync::Arc;
 
-use microsim_chipdesc::{Chip, Direction, Peripheral as Description};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
+use microsim_desc::{Chip, Direction, Peripheral as Description};
 
 use crate::sfr::Shared;
 

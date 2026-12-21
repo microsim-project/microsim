@@ -6,7 +6,7 @@
 //! - The core is at the root: simulation time and nets in [`sim`], [`Fault`],
 //!   [`Finding`], waveform output in [`vcd`], and so on.
 //! - Firmware loading is in [`loader`].
-//! - The format that describes chips is in [`chipdesc`], and the parts of the
+//! - The format that describes chips is in [`desc`], and the parts of the
 //!   enabled chip families, by name, in [`registry`].
 //! - [`part`](part()) builds a part by its name, such as `"ATmega328P-PU"`,
 //!   whatever its family.
@@ -32,8 +32,8 @@
 //! are not, so a build compiles only the chips it needs. `full` turns
 //! everything on.
 
-pub use microsim_chipdesc as chipdesc;
 pub use microsim_core::*;
+pub use microsim_desc as desc;
 pub use microsim_loader as loader;
 
 mod builder;

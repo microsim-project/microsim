@@ -2,12 +2,12 @@
 
 use std::fmt;
 
-use microsim_chipdesc::Package;
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{Blueprint, Part};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{NetId, Rails};
+use microsim_desc::Package;
 use microsim_loader::{LoadError, Segment, parse_elf};
 
 #[cfg(feature = "avr")]

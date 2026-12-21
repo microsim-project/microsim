@@ -7,7 +7,7 @@ still there, and faults when firmware touches it.
 ## Descriptions
 
 A description is a set of TOML files in our own format, which
-`chipdesc/FORMAT.md` defines:
+`desc/FORMAT.md` defines:
 
 - a **family file** with the rules every chip of the family follows
 - a **kind file** for each kind of peripheral, such as the STM32C0's USART,

@@ -3,7 +3,7 @@
 //! The files cite their sources: the reference manual RM0490 and the
 //! datasheet of each chip, such as DS13867 for the STM32C031.
 
-use microsim_chipdesc::Chip;
+use microsim_desc::Chip;
 
 use crate::Error;
 
@@ -51,5 +51,5 @@ pub(crate) fn stm32c031_edited(edit: impl Fn(&str) -> String) -> Result<Chip, Er
 
 /// The chip that `file` describes.
 fn chip(file: &str) -> Result<Chip, Error> {
-    Ok(microsim_chipdesc::load(FAMILY, KINDS, file)?)
+    Ok(microsim_desc::load(FAMILY, KINDS, file)?)
 }

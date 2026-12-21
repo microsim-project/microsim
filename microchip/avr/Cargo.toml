@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-microsim-chipdesc.workspace = true
+microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 

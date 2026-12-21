@@ -22,7 +22,7 @@ fn st(name: &str) -> Device {
 }
 
 /// The draft of the C031, loaded as Microsim would load it.
-fn c031() -> (Draft, microsim_chipdesc::Chip) {
+fn c031() -> (Draft, microsim_desc::Chip) {
     let draft = draft(&st("STM32C031"), "ST's STM32C031.svd").unwrap();
     let file = |name: &str| &draft.files.iter().find(|(n, _)| n == name).unwrap().1[..];
     let kinds: Vec<(&str, &str)> = draft
@@ -31,8 +31,7 @@ fn c031() -> (Draft, microsim_chipdesc::Chip) {
         .filter(|(name, _)| name != "family.toml" && name != "stm32c031.toml")
         .map(|(name, text)| (name.strip_suffix(".toml").unwrap(), &text[..]))
         .collect();
-    let chip =
-        microsim_chipdesc::load(file("family.toml"), &kinds, file("stm32c031.toml")).unwrap();
+    let chip = microsim_desc::load(file("family.toml"), &kinds, file("stm32c031.toml")).unwrap();
     (draft, chip)
 }
 

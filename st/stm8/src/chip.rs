@@ -72,7 +72,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::{Clk, Crystal};
-use microsim_chipdesc::set_param;
+use microsim_desc::set_param;
 
 use crate::description::{Description, MemoryKind, OptionBit, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};

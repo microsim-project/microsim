@@ -84,12 +84,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use microsim_chipdesc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 
 use crate::bcs::{Line, Tick};
 use crate::sfr::Shared;

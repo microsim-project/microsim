@@ -13,8 +13,8 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 
 use super::{Config, Mcu, Standalone};
-use microsim_chipdesc::{Limits, Peripheral};
 use microsim_core::units::Frequency;
+use microsim_desc::{Limits, Peripheral};
 
 use crate::msp430g2553::device;
 use crate::sfr::{IE1, IE2, IFG1, IFG2, Shared, ifg1};

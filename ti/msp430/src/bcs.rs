@@ -77,10 +77,10 @@
 // LFXT1OF is set while P2SEL takes XIN and XOUT for the port, which the model
 // reads from the "LF off" signal of SLAS735J's pin schematic of P2.6.
 
-use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::{Clock, Time};
+use microsim_desc::Peripheral as Description;
 
 use crate::sfr::{IFG1, Shared, ifg1};
 

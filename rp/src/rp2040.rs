@@ -47,11 +47,11 @@
 //! from the watchdog (section 2.4.5.1.1).
 
 use microsim_arm::mcu::{Builder, Describe, Standalone};
-use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
+use microsim_desc::{Chip, Core, Error};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -131,7 +131,7 @@ const CHIP: &str = include_str!("../chips/rp2040/rp2040.toml");
 
 /// The RP2040, as its description files give it.
 pub fn description() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, CHIP)
+    microsim_desc::load(FAMILY, KINDS, CHIP)
 }
 
 /// Whether a kind of peripheral has the aliases for atomic access

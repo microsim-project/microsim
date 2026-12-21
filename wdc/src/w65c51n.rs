@@ -23,13 +23,13 @@
 
 use std::iter;
 
-use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
+use microsim_desc::Peripheral as Description;
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.

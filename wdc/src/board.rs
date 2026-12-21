@@ -26,7 +26,6 @@
 
 use std::collections::BTreeMap;
 
-use microsim_chipdesc::Chip as Description;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
     Step as CoreStep, Wiring,
@@ -37,6 +36,7 @@ use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Si
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
 use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_desc::Chip as Description;
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
@@ -353,7 +353,7 @@ impl Core for Processor {
         let mut board = wiring.pins;
         let name = description.name.clone();
         let refuse = |why: String| BuildError::Config { chip: name.clone(), why };
-        if !matches!(description.core, microsim_chipdesc::Core::W65c02s(_)) {
+        if !matches!(description.core, microsim_desc::Core::W65c02s(_)) {
             return Err(refuse("its core is not a W65C02S".to_owned()));
         }
         if let Some(entry) = description.unchecked().into_iter().next() {

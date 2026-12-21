@@ -15,7 +15,7 @@ members = [
   "ti/msp430",
   "rp",
   "tools/svd",
-  "chipdesc",
+  "desc",
   "netlist",
   "board",
   "tools/svd2chipdesc",
@@ -54,7 +54,7 @@ microsim-stm8 = { path = "st/stm8", version = "0.1.0" }
 microsim-msp430 = { path = "ti/msp430", version = "0.1.0" }
 microsim-rp = { path = "rp", version = "0.1.0" }
 microsim-svd = { path = "tools/svd" }
-microsim-chipdesc = { path = "chipdesc", version = "0.1.0" }
+microsim-desc = { path = "desc", version = "0.1.0" }
 microsim-wdc = { path = "wdc", version = "0.1.0" }
 microsim-logic = { path = "logic", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.1.0" }

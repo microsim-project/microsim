@@ -68,7 +68,7 @@ flowchart TD
     end
 
     stm32 & rp --> arm
-    chips --> chipdesc["chipdesc<br>chip descriptions"]
+    chips --> desc["desc<br>chip descriptions"]
     chips & cores & board --> core["core<br>time, nets, tasks, chips,<br>faults, findings, VCD"]
     core --> loader["loader<br>ELF and Intel HEX"]
 ```
@@ -127,7 +127,7 @@ cross-tested against other simulators. Validating timing and behaviour on
 hardware where the documents are ambiguous is planned.
 
 Every chip is instantiated from a chip description, which is implemented in
-`microsim-chipdesc`. This is similar to SVD files or ATDF files, but has
+`microsim-desc`. This is similar to SVD files or ATDF files, but has
 specific information that Microsim needs. The `svd2chipdesc` and
 `atdf2chipdesc` tools (in `tools/`) draft a chip description from a vendor's
 [SVD][svd] or ATDF file, which `microsim-svd` and `microsim-atdf` read. The vendors'

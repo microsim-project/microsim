@@ -7,7 +7,7 @@
 //! touching it stops the run with a fault naming the register.
 //!
 //! A description is built from a chip's description files, in the format of
-//! [`microsim_chipdesc`]. [`c0`] has the STM32C0 series' files and [`g0`] the
+//! [`microsim_desc`]. [`c0`] has the STM32C0 series' files and [`g0`] the
 //! STM32G0 series'.
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
@@ -29,13 +29,13 @@ use std::fmt;
 
 use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
-use microsim_chipdesc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 use microsim_core::PeripheralFault;
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Time};
+use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 
 pub mod apb;
 pub mod blueprint;
@@ -373,8 +373,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<microsim_chipdesc::Error> for Error {
-    fn from(error: microsim_chipdesc::Error) -> Error {
+impl From<microsim_desc::Error> for Error {
+    fn from(error: microsim_desc::Error) -> Error {
         Error { message: error.to_string() }
     }
 }
@@ -575,8 +575,8 @@ fn pins(chip: &Chip, name: &str) -> Result<(Vec<String>, Vec<Vec<String>>), Erro
 ///
 /// The option bytes have to say what the pad is, with NRST_MODE.
 fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
-    let carries = |pad: &&microsim_chipdesc::Pad| {
-        let nrst = |function: &microsim_chipdesc::Function| {
+    let carries = |pad: &&microsim_desc::Pad| {
+        let nrst = |function: &microsim_desc::Function| {
             function.peripheral.is_none() && function.signal == "NRST"
         };
         pins.contains(&pad.name) && pad.functions.iter().any(nrst)
@@ -609,8 +609,8 @@ fn crystal_pins(
     pins: &[String],
 ) -> Result<Option<[String; 2]>, Error> {
     let pad = |signal: &str| -> Result<Option<String>, Error> {
-        let carries = |pad: &&microsim_chipdesc::Pad| {
-            let function = |function: &microsim_chipdesc::Function| {
+        let carries = |pad: &&microsim_desc::Pad| {
+            let function = |function: &microsim_desc::Function| {
                 function.peripheral.is_none() && function.signal == signal
             };
             pins.contains(&pad.name) && pad.functions.iter().any(function)
@@ -651,8 +651,8 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
             });
             let Some(&(_, direction)) = used else { continue };
             let described = match function.direction {
-                Some(microsim_chipdesc::Direction::In) => Some(Direction::In),
-                Some(microsim_chipdesc::Direction::Out) => Some(Direction::Out),
+                Some(microsim_desc::Direction::In) => Some(Direction::In),
+                Some(microsim_desc::Direction::Out) => Some(Direction::Out),
                 // A signal that goes both ways is routed the way the model
                 // uses it.
                 _ => None,
@@ -1496,7 +1496,7 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
     /// The sample chip, with `edit` applied to its files.
     fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
         let kinds = [("clocks", &edit(RCC)[..]), ("port", &edit(GPIO)), ("usart", &edit(&usart()))];
-        let chip = microsim_chipdesc::load(FAMILY, &kinds, &edit(CHIP))?;
+        let chip = microsim_desc::load(FAMILY, &kinds, &edit(CHIP))?;
         Description::new(Family::C0, &chip, "SAMPLE32F6")
     }
 

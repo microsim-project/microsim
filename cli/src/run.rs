@@ -139,7 +139,7 @@ fn serial_pads(listing: &Listing, args: &Args) -> Result<(String, String), Strin
         return Err(format!("the {} has no USART: give the pins with --uart-pins", listing.name()));
     };
     let pad_of = |signals: [&str; 2]| {
-        let carries = |pad: &&microsim::chipdesc::Pad| {
+        let carries = |pad: &&microsim::desc::Pad| {
             pad.functions.iter().any(|function| {
                 function.peripheral.as_deref() == Some(first)
                     && signals.contains(&&function.signal[..])

@@ -28,7 +28,7 @@ fn unsupported(text: &str, part: &str) -> String {
     }
 }
 
-fn peripheral<'a>(chip: &'a Chip, name: &str) -> &'a chipdesc::Peripheral {
+fn peripheral<'a>(chip: &'a Chip, name: &str) -> &'a desc::Peripheral {
     chip.peripherals.iter().find(|p| p.name == name).unwrap()
 }
 
@@ -418,7 +418,7 @@ fn reads_as_described_after_reset(
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
     let core = CORE_REGISTERS.iter().flat_map(|register| register.bytes.iter().copied());
-    let registers: Vec<(&chipdesc::Peripheral, &chipdesc::Register)> = chip
+    let registers: Vec<(&desc::Peripheral, &desc::Register)> = chip
         .peripherals
         .iter()
         .flat_map(|peripheral| peripheral.registers.iter().map(move |r| (peripheral, r)))
