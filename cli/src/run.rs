@@ -73,7 +73,9 @@ pub fn run(args: &Args) -> Result<(), String> {
     }
     builder = firmware(builder, &args.firmware)?;
     let mut sim = Sim::with_seed(args.seed.unwrap_or_else(new_seed));
-    let rails = sim.add_rails("VCC", "GND");
+    // An Arduino's 5 V, or the 3.3 V that every other family runs at.
+    let volts = if listing.family == Family::Avr { 5.0 } else { 3.3 };
+    let rails = sim.add_supply("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     simulate(sim, rails, &part, listing, args)
 }

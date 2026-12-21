@@ -35,7 +35,7 @@ use crate::stm32;
 /// use microsim::sim::Sim;
 ///
 /// let mut sim = Sim::new();
-/// let rails = sim.add_rails("VCC", "GND");
+/// let rails = sim.add_supply("VCC", "GND", 5.0);
 /// let led = sim.add_net("LED");
 /// let u1 = microsim::part("ATmega328P-PU")?
 ///     .pad("PB5", led)?

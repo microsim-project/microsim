@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BuildError, Wiring};
+use crate::finding::{Finding, FindingKind, interned};
 use crate::param::Limits;
-use crate::sim::net::{NetId, Rails};
+use crate::sim::net::{InputId, Level, NetId, Nets, Rails};
+use crate::sim::{Builder, first};
 use crate::units::Voltage;
 
 /// A pin of a chip's package that it is supplied through.
@@ -45,8 +47,107 @@ pub struct Power {
     pub rails: Rails,
     /// The net of each supply pin that is on one, by the pin's name.
     pub pins: BTreeMap<String, NetId>,
-    /// The nets of supplies that are not the positive rail.
-    pub separate: BTreeSet<NetId>,
+    /// The supplies that the chip needs, each once for all its pins.
+    pub supplies: Vec<Supplied>,
+}
+
+/// A supply that a chip needs, on the net of its pins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supplied {
+    /// As in [`SupplyPin::name`].
+    pub name: String,
+    pub net: NetId,
+    pub range: Option<Limits<Voltage>>,
+}
+
+/// The comparators that watch one supply.
+struct Watched {
+    supply: Supplied,
+    /// High while the supply is at its minimum or above, or has any voltage
+    /// if it has no minimum.
+    enough: InputId,
+    /// High while the supply is above its maximum, if it has one.
+    over: Option<InputId>,
+}
+
+/// The smallest step from no voltage to one, or past a maximum.
+const STEP: Voltage = Voltage::from_uv(1);
+
+impl Watched {
+    /// Start to watch `supply` above `gnd`.
+    fn new(sim: &mut Builder, supply: Supplied, gnd: NetId) -> Self {
+        let now = sim.now();
+        let mut at =
+            |volts: Voltage| sim.nets_mut().add_crossing(supply.net, gnd, volts.as_volts(), now);
+        let enough = at(supply.range.and_then(|range| range.minimum).unwrap_or(STEP));
+        let maximum = supply.range.and_then(|range| range.maximum);
+        let over = maximum.map(|volts| at(Voltage::from_uv(volts.as_uv() + STEP.as_uv())));
+        Watched { supply, enough, over }
+    }
+
+    /// What is wrong with the supply now, if anything.
+    fn wrong(&self, nets: &Nets) -> Option<FindingKind> {
+        let over = self.over.is_some_and(|over| nets.reading(over) == Level::High);
+        let minimum = self.supply.range.and_then(|range| range.minimum);
+        match nets.reading(self.enough) {
+            Level::High if over => Some(FindingKind::SupplyRange),
+            Level::High => None,
+            Level::Low if minimum.is_some() => Some(FindingKind::SupplyRange),
+            _ => Some(FindingKind::Unpowered),
+        }
+    }
+
+    /// What a finding of `kind` calls the supply: its name, and its range
+    /// where the finding is about that.
+    fn name(&self, kind: FindingKind) -> &'static str {
+        let Supplied { name, range, .. } = &self.supply;
+        let range = range.filter(|_| kind == FindingKind::SupplyRange);
+        interned(match range.map(|range| (range.minimum, range.maximum)) {
+            Some((Some(minimum), Some(maximum))) => format!("{name} ({minimum} to {maximum})"),
+            Some((Some(minimum), None)) => format!("{name} (from {minimum})"),
+            Some((None, Some(maximum))) => format!("{name} (up to {maximum})"),
+            _ => name.clone(),
+        })
+    }
+}
+
+/// Watch `supplies` for as long as the chip runs, and report each that has
+/// no known voltage above `gnd`, or one outside its range, whenever that
+/// begins.
+pub(super) fn watch(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
+    if supplies.is_empty() {
+        return;
+    }
+    let nets: BTreeSet<NetId> = supplies.iter().map(|supply| supply.net).collect();
+    let watched: Vec<_> =
+        supplies.into_iter().map(|supply| Watched::new(sim, supply, gnd)).collect();
+    sim.spawn(|cx| async move {
+        let mut before = vec![None; watched.len()];
+        loop {
+            let changes: Vec<_> = nets.iter().map(|&net| cx.changed(net)).collect();
+            for (watched, before) in watched.iter().zip(&mut before) {
+                let wrong = cx.nets(|nets| watched.wrong(nets));
+                if let Some(kind) = wrong
+                    && wrong != *before
+                {
+                    let (net, by) = (Some(watched.supply.net), watched.name(kind));
+                    cx.report(Finding { kind, net, time: cx.now(), by, component: () });
+                }
+                *before = wrong;
+            }
+            first(changes).await;
+        }
+    });
+}
+
+/// The voltage that suits all `supplies` on one net, if they have ranges:
+/// the first typical value that a datasheet gives, or else the lowest
+/// maximum, at which a chip can run at its full speed.
+pub(super) fn nominal(supplies: &[SupplyPin]) -> Option<Voltage> {
+    // One that the chip makes itself is not on the net.
+    let ranges = || supplies.iter().filter(|s| s.from.is_none()).filter_map(|supply| supply.range);
+    let typical = ranges().find_map(|range| range.typical);
+    typical.or_else(|| ranges().filter_map(|range| range.maximum).min())
 }
 
 /// Wire each supply that a chip makes for itself to the pin that it drives.
@@ -152,6 +253,14 @@ pub fn power(
         // Not described, or not both sides: the rails power the chip.
         _ => wiring.rails.ok_or(BuildError::NoRails { reference: reference.to_owned() })?,
     };
-    let separate = separate.values().map(|&(_, net)| net).filter(|&net| net != rails.vcc);
-    Ok(Power { rails, pins, separate: separate.collect() })
+    let needed =
+        supplies.iter().filter(|supply| matches!(supply.kind, Supply::Positive | Supply::Separate));
+    let mut supplies: Vec<Supplied> = Vec::new();
+    for SupplyPin { pin, name, range, .. } in needed {
+        let supplied = Supplied { name: name.clone(), net: pins[pin], range: *range };
+        if !supplies.contains(&supplied) {
+            supplies.push(supplied);
+        }
+    }
+    Ok(Power { rails, pins, supplies })
 }

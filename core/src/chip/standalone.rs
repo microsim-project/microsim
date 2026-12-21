@@ -2,6 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use super::power::nominal;
 use super::{BuildError, Core, IoAccess, Machine, Memory};
 use crate::fault::Fault;
 use crate::peripheral::{Reset, Size};
@@ -15,19 +16,36 @@ use crate::sim::{Id, Sim, Stop, Time};
 pub struct Standalone<C: Core> {
     pub sim: Sim,
     pub id: Id<Machine<C>>,
-    /// The nets that power the chip, called VCC and GND. No source holds a
-    /// voltage between them.
+    /// The nets that power the chip, called VCC and GND.
     pub rails: Rails,
 }
 
 impl<C: Core> Standalone<C> {
     /// Put a chip built from `config` into a simulation of its own, as the
     /// component U1.
+    ///
+    /// It is on the typical voltage that its description gives a supply, or
+    /// else on the highest that suits them all. Where the description gives
+    /// none, no source holds a voltage between the rails. See
+    /// [`Standalone::set_volts`].
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
+        let config = config.into();
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = match nominal(&C::supplies(&config)) {
+            Some(volts) => sim.add_supply("VCC", "GND", volts.as_volts()),
+            None => sim.add_rails("VCC", "GND"),
+        };
         let id = Machine::builder("U1", config).rails(rails).build(&mut sim)?;
         Ok(Standalone { sim, id, rails })
+    }
+
+    /// Put the chip on a supply of `volts`, from now on.
+    pub fn set_volts(&mut self, volts: f64) {
+        let Rails { vcc, gnd } = self.rails;
+        match self.sim.nets().source_between(vcc, gnd) {
+            Some(source) => self.sim.set_source(source, volts),
+            None => _ = self.sim.add_source(vcc, gnd, volts),
+        }
     }
 
     pub fn nets(&self) -> &Nets {

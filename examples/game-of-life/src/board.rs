@@ -94,7 +94,7 @@ impl Board {
         // One copy of the program for all the cells.
         let image = Image::new(device(), &segments).expect("the cell firmware fits the ATmega328P");
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.add_supply("VCC", "GND", 5.0);
         let grid = Grid::new(width, height);
         let controller = sim.add_component("controller", None);
         sim.set_rails(controller, rails);

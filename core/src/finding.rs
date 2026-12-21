@@ -9,7 +9,9 @@
 //! [`Sim::allow`](crate::sim::Sim::allow). Allowed findings are still
 //! recorded, in [`Sim::findings`](crate::sim::Sim::findings).
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use crate::sim::Time;
 use crate::sim::net::{Level, NetId};
@@ -47,10 +49,15 @@ pub enum FindingKind {
     /// output. On hardware it heats up and may be damaged: briefly and a
     /// little over may do no harm, a short circuit will.
     Overcurrent,
-    /// A supply that a chip needs had no power as the chip started: nothing
-    /// held its net above the chip's ground. On hardware the chip, or the
-    /// part of it that the supply is for, does not run.
+    /// A supply that a chip needs had no voltage above the chip's ground, or
+    /// none that is known, such as on a net that only a driver holds high.
+    /// On hardware a chip without power does not run, and nobody can say
+    /// whether one at an unknown voltage does.
     Unpowered,
+    /// A supply that a chip needs was at a voltage outside the operating
+    /// range that its datasheet gives. On hardware the chip may not run, or
+    /// not as the datasheet says, and too high a voltage may damage it.
+    SupplyRange,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -100,7 +107,8 @@ impl fmt::Display for FindingKind {
             FindingKind::ClockFrequency => "was clocked faster than its maximum clock frequency",
             FindingKind::Contention => "drove a net that another driver drove too",
             FindingKind::Overcurrent => "carried more current than its absolute maximum rating",
-            FindingKind::Unpowered => "had no power",
+            FindingKind::Unpowered => "had no known voltage",
+            FindingKind::SupplyRange => "was outside its operating range",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
@@ -248,10 +256,32 @@ impl Finding<()> {
     }
 }
 
+/// `text` for as long as the program runs, for [`Finding::by`] where a
+/// description and not the model has the name.
+///
+/// The same text is kept once, however often it is asked for.
+pub(crate) fn interned(text: String) -> &'static str {
+    static TEXTS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut texts = TEXTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(kept) = texts.get(&text[..]) {
+        return kept;
+    }
+    let kept = Box::leak(text.into_boxed_str());
+    texts.insert(kept);
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sim::net::Nets;
+
+    #[test]
+    fn the_same_text_is_kept_once() {
+        let [one, other] = [(); 2].map(|()| interned("VCORE (1 V to 2 V)".to_owned()));
+        assert_eq!(one, "VCORE (1 V to 2 V)");
+        assert!(std::ptr::eq(one, other));
+    }
 
     #[test]
     fn reading_a_level_is_a_finding_unless_it_is_low_or_high() {

@@ -479,6 +479,12 @@ impl Nets {
         SourceId(self.sources.len() as u32 - 1)
     }
 
+    /// The first source that was added to hold `positive` above `negative`.
+    pub fn source_between(&self, positive: NetId, negative: NetId) -> Option<SourceId> {
+        let of = |source: &Source| (source.positive, source.negative) == (positive, negative);
+        self.sources.iter().position(of).map(|index| SourceId(index as u32))
+    }
+
     /// Change the voltage that a source holds, from `time` on.
     pub fn set_source(&mut self, source: SourceId, volts: f64, time: Time) {
         self.sources[source.0 as usize].volts = volts;

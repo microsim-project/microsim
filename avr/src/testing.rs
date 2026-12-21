@@ -39,7 +39,8 @@ pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
 
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in
 /// PIND, where a part on a supply of `pin` volts drives it high: the bit,
-/// and the findings on the pin. The supplies share their GND.
+/// and the findings on the pin. The supplies share their GND, and the chip's
+/// may be outside its operating range.
 pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
     // PIND is at I/O address 0x09 on every chip here: DS40002061B section
     // 14.4.10, Atmel-7766J section 10.4.12.
@@ -51,6 +52,7 @@ pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind
     mcu.drive(output, Drive::High);
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
+    mcu.sim.allow(FindingKind::SupplyRange);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let on_pin = mcu.sim.findings().iter().filter(|finding| finding.net == Some(pd2));
     let findings = on_pin.map(|finding| finding.kind).collect();
@@ -63,7 +65,7 @@ pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind
 /// supply.
 pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (DriverId, SourceId) {
     let rails = mcu.rails;
-    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
+    mcu.set_volts(supply);
     let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
     let source = mcu.sim.add_source(on.vcc, on.gnd, part);
     let net = mcu.pin(pin).unwrap();
@@ -78,7 +80,7 @@ pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (Driv
 /// that drives it high: the driver.
 pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin: &str) -> DriverId {
     let rails = mcu.rails;
-    mcu.sim.add_source(rails.vcc, rails.gnd, supply);
+    mcu.set_volts(supply);
     let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: mcu.sim.add_net("PART GND") };
     mcu.sim.add_source(on.gnd, rails.gnd, low);
     mcu.sim.add_source(on.vcc, rails.gnd, high);

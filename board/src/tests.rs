@@ -112,6 +112,15 @@ fn a_placed_parts_outputs_are_at_the_voltages_of_the_boards_supply_nets() {
 }
 
 #[test]
+fn a_board_with_a_voltage_holds_it_between_its_supply_nets() {
+    let (netlist, catalogue) = (nand(), standard());
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").volts(3.3).build(&mut sim);
+    let Rails { vcc, gnd } = board.unwrap().rails().unwrap();
+    assert_eq!(sim.voltage(vcc, gnd), Some(3.3));
+}
+
+#[test]
 fn nets_keep_the_netlists_names() {
     let netlist = netlist(
         &[("U1", "74LS00")],

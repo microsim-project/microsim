@@ -5,8 +5,10 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
+use microsim_core::FindingKind;
 use microsim_core::chip::{BuildError, Machine, SharedState, Standalone, Supply, SupplyPin};
 use microsim_core::fault::PeripheralFault;
+use microsim_core::param::Limits;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size, WaitFor, WaitRequest,
@@ -19,6 +21,7 @@ use futures_util::future::{Either, select};
 use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
+use microsim_core::units::Voltage;
 use toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
@@ -541,7 +544,7 @@ fn a_chip_without_rails_does_not_wire_its_own_supply() {
 #[test]
 fn a_separate_supply_may_be_on_a_net_of_its_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
+    let rails = sim.add_supply("3V3", "GND", 3.3);
     let core = sim.add_net("1V1");
     let toy = with_a_core_supply().rails(rails).supply("3", core).supply("4", core);
     let id = toy.build(&mut sim).expect("the chip builds");
@@ -556,7 +559,7 @@ fn a_separate_supply_may_be_on_a_net_of_its_own() {
 #[test]
 fn rails_power_a_separate_supply_that_is_on_no_net() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.add_supply("VCC", "GND", 3.3);
     let id = with_a_core_supply().rails(rails).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.get(id).supply("3"), Some(rails.vcc));
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
@@ -580,31 +583,144 @@ fn a_separate_supply_on_no_net_is_refused() {
     assert_eq!(unpowered(toy, &mut sim), "cannot build U1: its pin 3, VCORE, is not connected");
 }
 
-/// Nothing says what the voltage is of a supply that is only driven high, as
-/// for rails. One that nothing holds, or that is at ground, has no power.
+/// The findings of a toy that runs for 5 us, with VCC of 1.8 V to 5.5 V and
+/// VCORE, whose range the datasheet does not give, on nets that `hold` puts at
+/// a voltage above GND.
+fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let core = sim.add_net("1V1");
+    let mut config = config(&[Op::Run(5)], &[], None);
+    let [minimum, maximum] = [1800, 5500].map(|mv| Some(Voltage::from_mv(mv)));
+    let range = Some(Limits { minimum, typical: None, maximum });
+    config.supplies = vec![
+        SupplyPin { range, ..pin("1", "VCC", Supply::Positive) },
+        SupplyPin { range, ..pin("2", "VCC", Supply::Positive) },
+        pin("3", "GND", Supply::Ground),
+        pin("4", "VCORE", Supply::Separate),
+    ];
+    let toy = Machine::<Toy>::builder("U1", config).rails(rails).supply("4", core);
+    toy.build(&mut sim).expect("the chip builds");
+    sim.allow(FindingKind::Unpowered);
+    sim.allow(FindingKind::SupplyRange);
+    hold(&mut sim, rails, core);
+    sim.run_to(Time::from_us(5)).unwrap();
+    let findings = sim.findings().iter();
+    findings
+        .map(|f| {
+            format!("{} {} on {} at {}", f.by, f.kind, sim.nets().name(f.net.unwrap()), f.time)
+        })
+        .collect()
+}
+
+/// A chip on rails that no source holds apart is no board that works: nobody
+/// knows its voltage. A driver that holds the net high does not say either.
 #[test]
-fn a_separate_supply_without_power_as_the_chip_starts_is_a_finding() {
-    let started = |hold: fn(&mut Sim, Rails, NetId)| {
-        let mut sim = Sim::new();
-        let rails = sim.add_rails("3V3", "GND");
-        let core = sim.add_net("1V1");
-        let toy = with_a_core_supply().rails(rails).supply("3", core).supply("4", core);
-        toy.build(&mut sim).expect("the chip builds");
-        hold(&mut sim, rails, core);
-        sim.run_until(Time::from_us(5)).map_err(|fault| fault.to_string())
-    };
-    let finding = "U1 (toy): a supply pin had no power on 1V1 at 0 s (allow Unpowered findings \
-                   if intended)";
-    assert_eq!(started(|_, _, _| ()), Err(finding.into()));
-    let ground = |sim: &mut Sim, rails: Rails, core| _ = sim.add_source(core, rails.gnd, 0.0);
-    assert_eq!(started(ground), Err(finding.into()));
+fn a_supply_without_a_known_voltage_is_a_finding() {
+    let unpowered = "VCORE had no known voltage on 1V1 at 0 s";
+    let powered = |sim: &mut Sim, rails: Rails| _ = sim.add_source(rails.vcc, rails.gnd, 3.3);
+    assert_eq!(findings(|sim, rails, _| powered(sim, rails)), [unpowered]);
+    let on_vcc = findings(|sim, rails, core| _ = sim.add_source(core, rails.gnd, 1.1));
+    assert_eq!(on_vcc, ["VCC had no known voltage on 3V3 at 0 s"], "once for both its pins");
+    let ground = findings(|sim, rails, core| {
+        powered(sim, rails);
+        sim.add_source(core, rails.gnd, 0.0);
+    });
+    assert_eq!(ground, [unpowered]);
     let high = |sim: &mut Sim, rails, core| {
         let mut bench = sim.build_component("bench", None).on(rails);
         let driver = bench.add_driver(core, Electrical::PLACEHOLDER);
         let now = bench.now();
         bench.nets_mut().drive(driver, Drive::High, now);
     };
-    assert_eq!(started(high), Ok(Stop::Deadline));
+    assert_eq!(findings(high).len(), 2);
+    let supplied = findings(|sim, rails, core| {
+        powered(sim, rails);
+        high(sim, rails, core);
+    });
+    assert_eq!(supplied, [""; 0], "the driver connects it to VCC, whose voltage is known");
+}
+
+/// The limits themselves are in the range.
+#[test]
+fn a_supply_outside_its_operating_range_is_a_finding() {
+    let at = |volts| {
+        findings(|sim, rails, core| {
+            sim.add_source(rails.vcc, rails.gnd, volts);
+            sim.add_source(core, rails.gnd, 9.0);
+        })
+    };
+    let outside = ["VCC (1.8 V to 5.5 V) was outside its operating range on 3V3 at 0 s"];
+    for volts in [1.8, 3.3, 5.5] {
+        assert_eq!(at(volts), [""; 0], "{volts} V");
+    }
+    for volts in [-1.0, 0.0, 1.79, 5.51] {
+        assert_eq!(at(volts), outside, "{volts} V");
+    }
+}
+
+/// Such as a battery that runs down, and is changed.
+#[test]
+fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let mut config = config(&[Op::Run(1); 100], &[], None);
+    let minimum = Some(Voltage::from_mv(1800));
+    let range = Some(Limits { minimum, typical: None, maximum: None });
+    config.supplies = vec![
+        SupplyPin { range, ..pin("1", "VCC", Supply::Positive) },
+        pin("2", "GND", Supply::Ground),
+    ];
+    let toy = Machine::<Toy>::builder("U1", config).rails(rails);
+    toy.build(&mut sim).expect("the chip builds");
+    let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+    sim.run_to(Time::from_us(1)).unwrap();
+    sim.set_source(source, 1.7);
+    let error = sim.run_to(Time::from_us(2)).unwrap_err().to_string();
+    let finding = "U1 (toy): VCC (from 1.8 V) was outside its operating range on VCC at 1 µs";
+    assert!(error.starts_with(finding), "{error}");
+    sim.allow(FindingKind::SupplyRange);
+    for (us, volts) in [(3, 1.6), (4, 2.0), (5, 1.5)] {
+        sim.run_to(Time::from_us(us)).unwrap();
+        sim.set_source(source, volts);
+    }
+    sim.run_to(Time::from_us(6)).unwrap();
+    let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
+    assert_eq!(times, [Time::from_us(1), Time::from_us(5)], "not again while it stays outside");
+}
+
+/// A chip whose description has no supplies has nothing to check.
+#[test]
+fn a_chip_without_described_supplies_runs_on_rails_without_a_voltage() {
+    let mut chip = Standalone::<Toy>::new(config(&[Op::Run(5)], &[], None)).unwrap();
+    assert_eq!(chip.sim.voltage(chip.rails.vcc, chip.rails.gnd), None);
+    run_out(&mut chip);
+    assert!(chip.sim.findings().is_empty());
+}
+
+/// The typical voltage, or else the lowest of the maximums. A supply that the
+/// chip makes itself is not on the rails.
+#[test]
+fn a_chip_of_its_own_is_on_a_voltage_that_suits_its_supplies() {
+    let volts = |supplies: &[(Option<i64>, i64, Option<&str>)]| {
+        let mut config = config(&[Op::Run(5)], &[], None);
+        config.supplies = vec![pin("1", "GND", Supply::Ground), pin("2", "VOUT", Supply::Optional)];
+        for (index, &(typical, maximum, from)) in supplies.iter().enumerate() {
+            let [typical, maximum] = [typical, Some(maximum)].map(|mv| mv.map(Voltage::from_mv));
+            let range = Some(Limits { minimum: None, typical, maximum });
+            let (name, from) = (format!("V{index}"), from.map(str::to_owned));
+            let kind = if from.is_some() { Supply::Separate } else { Supply::Positive };
+            config.supplies.push(SupplyPin { range, from, ..pin(&name, &name, kind) });
+        }
+        let mut chip = Standalone::<Toy>::new(config).unwrap();
+        let volts = chip.sim.voltage(chip.rails.vcc, chip.rails.gnd);
+        chip.set_volts(1.5);
+        assert_eq!(chip.sim.voltage(chip.rails.vcc, chip.rails.gnd), Some(1.5));
+        volts
+    };
+    assert_eq!(volts(&[(None, 5500, None), (None, 3600, None)]), Some(3.6));
+    assert_eq!(volts(&[(None, 3600, None), (Some(3300), 3600, None)]), Some(3.3));
+    assert_eq!(volts(&[(Some(1100), 1160, Some("VOUT")), (None, 3600, None)]), Some(3.6));
 }
 
 #[test]

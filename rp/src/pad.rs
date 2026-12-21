@@ -487,17 +487,22 @@ mod tests {
     /// VIL and VIH by IOVDD: RP2040-datasheet build 4c5ccacb2c2f table 646.
     const TABLE_646: [(f64, f64, f64); 2] = [(2.5, 0.7, 1.7), (3.3, 0.8, 2.0)];
 
-    /// A chip that loops for ever at `supply` volts, with a source that holds
-    /// `pin` at `volts` above GND. No driver but the chip's own is on the pin.
+    /// A chip that loops for ever with its IOVDD at `supply` volts, with a
+    /// source that holds `pin` at `volts` above GND. No driver but the chip's
+    /// own is on the pin. USB_VDD, pin 48, is on 3.3 V of its own, as it needs
+    /// 3.135 V (table 655).
     fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", supply);
         let net = sim.add_net("HELD");
         let source = sim.add_source(net, rails.gnd, volts);
+        let usb = sim.add_net("USB_VDD");
+        sim.add_source(usb, rails.gnd, 3.3);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let id = Mcu::builder("U1", Config::new(&rom))
             .connect(pin, net)
+            .supply("48", usb)
             .rails(rails)
             .build(&mut sim)
             .unwrap();

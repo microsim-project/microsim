@@ -89,6 +89,7 @@ to ask how far it has run.
 family:
 
 ```rust
+let rails = sim.add_supply("VCC", "GND", 5.0);
 let u1 = microsim::part("ATmega328P-PU")?
     .pad("PB5", led)?
     .crystal("PB6", "PB7", 16_000_000)?
@@ -115,8 +116,13 @@ pair of rails, so supplies on different nets are refused, and grounds too. The
 exception is a supply that no modelled pad is on, as an RP2040's DVDD or an
 STM32's VBAT, if the chip's description says so. A supply that the chip can make
 for itself is not on the rails: `rails` leaves an RP2040's DVDD to its
-regulator, by wiring it to VREG_VOUT. If that has no power as the
-chip starts, it is a finding.
+regulator, by wiring it to VREG_VOUT.
+
+The supplies need a voltage, which `Sim::add_supply` holds between the rails it
+adds. While a chip runs, each supply is checked against the operating range that
+the part's datasheet gives. A supply without a known voltage is a finding of the
+kind `Unpowered`, and one outside its range a finding of the kind `SupplyRange`,
+at the start or whenever it happens. `Sim::allow` lets either pass.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

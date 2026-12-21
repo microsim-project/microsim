@@ -147,6 +147,7 @@ pub struct Builder<'a> {
     catalogue: &'a Catalogue,
     vcc: String,
     gnd: String,
+    volts: Option<f64>,
     placed: BTreeMap<String, Part>,
     left_out: BTreeMap<String, String>,
     left_out_values: BTreeMap<String, String>,
@@ -166,10 +167,18 @@ impl<'a> Builder<'a> {
             catalogue,
             vcc: vcc.into(),
             gnd: gnd.into(),
+            volts: None,
             placed: BTreeMap::new(),
             left_out: BTreeMap::new(),
             left_out_values: BTreeMap::new(),
         }
+    }
+
+    /// Hold `volts` between the supply nets. A board with a chip on it needs
+    /// this, as a chip checks its supplies. The logic parts run without.
+    pub fn volts(mut self, volts: f64) -> Self {
+        self.volts = Some(volts);
+        self
     }
 
     /// Place the component `reference` with `part`, whatever its value.
@@ -230,6 +239,9 @@ impl<'a> Builder<'a> {
         };
         let rails = Rails { vcc: supply_net(&self.vcc)?, gnd: supply_net(&self.gnd)? };
         board.rails = Some(rails);
+        if let Some(volts) = self.volts {
+            sim.add_source(rails.vcc, rails.gnd, volts);
+        }
         // The supply that drives VCC and GND is a component of its own.
         let bench = sim.add_component("supply", None);
         sim.set_rails(bench, rails);

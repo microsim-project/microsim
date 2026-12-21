@@ -5,16 +5,14 @@ use std::collections::BTreeMap;
 
 use microsim_loader::{LoadError, Segment};
 
-use super::{
-    BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step, power,
-    wire_own_supplies,
-};
+use super::power::{power, watch, wire_own_supplies};
+use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
 use crate::fault::{ComponentFault, Fault};
-use crate::finding::{Finding, FindingKind};
+use crate::finding::Finding;
 use crate::part::Part;
 use crate::peripheral::Reset;
-use crate::sim::net::{Level, NetId, Rails};
-use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, TaskCx, Time};
+use crate::sim::net::{NetId, Rails};
+use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
 
 /// An instruction that waits for a peripheral to answer its access.
 #[derive(Clone, Copy)]
@@ -69,6 +67,14 @@ impl<C: Core> MachineBuilder<C> {
     /// Power the chip from `rails`: each supply pin that is on no net is
     /// put on them. Building the chip fails if a supply or a ground is on
     /// no net, as nothing powers a chip unless the board does.
+    ///
+    /// While the chip runs, a supply without a known voltage is a
+    /// [`FindingKind::Unpowered`], and one outside the range that the chip's
+    /// description gives a [`FindingKind::SupplyRange`]. So the board needs a
+    /// source between its rails: see [`Sim::add_supply`].
+    ///
+    /// [`FindingKind::Unpowered`]: crate::FindingKind::Unpowered
+    /// [`FindingKind::SupplyRange`]: crate::FindingKind::SupplyRange
     #[must_use]
     pub fn rails(mut self, rails: Rails) -> Self {
         self.wiring.rails = Some(rails);
@@ -116,9 +122,7 @@ impl<C: Core> MachineBuilder<C> {
             machine.load(&firmware)?;
         }
         machine.supplies = power.pins;
-        for net in power.separate {
-            b.spawn(|cx| check_power(cx, net, power.rails.gnd));
-        }
+        watch(&mut b, power.supplies, power.rails.gnd);
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
         let id = b.add_cpu(machine);
@@ -134,22 +138,6 @@ impl<C: Core> MachineBuilder<C> {
         let pins = machine.pins.clone();
         let part = Part::new(sim.component_of(id.device()), machine.name(), pins, Some(id.into()));
         Ok(part)
-    }
-}
-
-/// Report the supply on `net` if it has no power against `gnd` as the chip
-/// starts: neither a voltage nor, where nothing says what that is, a driver
-/// that holds it high.
-// TODO: check the voltage against the supply's operating range, and as the
-// chip runs.
-async fn check_power(cx: TaskCx, net: NetId, gnd: NetId) {
-    let powered = cx.nets(|nets| match nets.voltage(net, gnd) {
-        Some(volts) => volts > 0.0,
-        None => nets.level(net) == Level::High,
-    });
-    if !powered {
-        let (kind, time) = (FindingKind::Unpowered, cx.now());
-        cx.report(Finding { kind, net: Some(net), time, by: "a supply pin", component: () });
     }
 }
 
