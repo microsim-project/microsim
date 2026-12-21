@@ -64,7 +64,7 @@ fn an_stm32_wired_by_pin_number_runs_its_firmware() {
     let (pin, _) = pa5.expect("the LQFP48 has PA5");
     let u1 = builder
         .pin(pin, led)
-        .and_then(|part| part.firmware(&firmware("st/stm32/tests/firmware/blink.elf")))
+        .and_then(|part| part.firmware(&firmware("stm32/tests/firmware/blink.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(u1.pin("PA5"), Ok(led));
@@ -200,7 +200,7 @@ fn an_stm32s_options_are_its_fuses() {
 
 #[test]
 fn firmware_for_another_architecture_is_refused() {
-    let arm = firmware("st/stm32/tests/firmware/blink.elf");
+    let arm = firmware("stm32/tests/firmware/blink.elf");
     let error = refused(part("ATmega328P-PU").unwrap().firmware(&arm));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
@@ -387,7 +387,7 @@ fn an_stm8_built_by_name_runs_its_firmware() {
     let resistor =
         sim.build_component("R1", None).on(rails).add_driver(led, Electrical::PLACEHOLDER);
     sim.drive(resistor, Drive::PullUp);
-    let hex = String::from_utf8(firmware("st/stm8/tests/firmware/blink.ihx")).unwrap();
+    let hex = String::from_utf8(firmware("stm8/tests/firmware/blink.ihx")).unwrap();
     let segments = microsim::loader::parse_ihex(&hex).unwrap();
     let u1 = part("stm8s103f3p")
         .and_then(|part| part.pad("PB5", led))
@@ -433,7 +433,7 @@ fn blinker(
 ) {
     part("STM32C031C6T")
         .and_then(|part| part.pad("PA5", led))
-        .and_then(|part| part.firmware(&firmware("st/stm32/tests/firmware/blink.elf")))
+        .and_then(|part| part.firmware(&firmware("stm32/tests/firmware/blink.elf")))
         .and_then(setup)
         .and_then(|part| part.rails(rails).build(reference, sim))
         .unwrap_or_else(|error| panic!("{error}"));

@@ -84,7 +84,7 @@ fn a_run_is_the_same_for_the_same_seed_and_shows_its_seed() {
     let run = |seed: Option<&str>| {
         let mut args = vec!["run", "--chip", "STM32C031C6T", "--trace", "PA5"];
         args.extend(["--vcd", vcd.to_str().unwrap()]);
-        args.extend(["../st/stm32/tests/firmware/blink.elf", "--for", "1ms"]);
+        args.extend(["../stm32/tests/firmware/blink.elf", "--for", "1ms"]);
         args.extend(seed.map(|seed| ["--seed", seed]).into_iter().flatten());
         let output = microsim(&args);
         assert!(output.status.success(), "{}", stderr(&output));
@@ -131,7 +131,7 @@ fn a_fault_ends_the_run_with_its_message() {
         "run",
         "--chip",
         "STM32C031C6T",
-        "../st/stm32/tests/firmware/echo-no-wait-state.elf",
+        "../stm32/tests/firmware/echo-no-wait-state.elf",
     ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("FLASH_ACR LATENCY"), "{}", stderr(&output));
@@ -177,7 +177,7 @@ fn a_chips_name_is_refused_with_its_parts() {
 /// 20.
 #[test]
 fn a_usart_on_several_pads_needs_its_pins_given() {
-    let echo = "../st/stm32/tests/firmware/echo.elf";
+    let echo = "../stm32/tests/firmware/echo.elf";
     let output = microsim(&["run", "--chip", "STM32C031C6T", echo, "--uart", "115200"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("give the pins with --uart-pins"), "{}", stderr(&output));

@@ -19,7 +19,7 @@ fn description() -> Chip {
 /// missing: a test that skips would pass without checking anything.
 fn svd() -> microsim_svd::Device {
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/stm/stm32g0/svd/STM32G071.svd");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/stm/stm32g0/svd/STM32G071.svd");
     let xml = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
             "cannot read {}: {error}. Fetch it with `git submodule update --init resources`",

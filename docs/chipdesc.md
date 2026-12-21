@@ -19,9 +19,9 @@ The files are with the crates that model each family:
 
 | Directory                        | Chips                             |
 | -------------------------------- | --------------------------------- |
-| `st/stm32/chips/c0`              | STM32C031                         |
-| `st/stm32/chips/g0`              | STM32G071                         |
-| `st/stm8/chips/stm8s`            | STM8S103, STM8S003, STM8S105      |
+| `stm32/chips/c0`              | STM32C031                         |
+| `stm32/chips/g0`              | STM32G071                         |
+| `stm8/chips/stm8s`            | STM8S103, STM8S003, STM8S105      |
 | `microchip/avr/chips/atmega48`   | ATmega328P, ATmega168P            |
 | `microchip/avr/chips/atmega16u4` | ATmega32U4                        |
 | `microchip/avr/chips/atmega640`  | ATmega2560                        |
@@ -120,7 +120,7 @@ Tests hold a description to its sources:
 
 - **The vendor's file is a witness.** A test compares the description with the
   SVD or ATDF, and lists every difference with the section of the manual that
-  decides it. `st/stm32/tests/c031_description.rs` does this for the
+  decides it. `stm32/tests/c031_description.rs` does this for the
   STM32C031, and `microchip/avr/tests/atmega48_description.rs` for the
   ATmega328P and 168P.
 - **What is unchecked is known.** A test pins the list that `Chip::unchecked`
@@ -145,6 +145,6 @@ their direction. Adding one is:
 4. Add the signals' routes to the routes test, checked against the
    datasheet's tables.
 
-The STM8 crate does the same in `st/stm8/src/description.rs`. The AVR
+The STM8 crate does the same in `stm8/src/description.rs`. The AVR
 crate's models claim registers by their names in the description, in
 `microchip/avr/src/device.rs`.

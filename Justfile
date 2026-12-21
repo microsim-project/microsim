@@ -53,7 +53,7 @@ asm crate:
 asm-cache:
   scripts/asm-cache.sh
 
-# Rebuild the test firmware in a directory with a build.sh, such as `st/stm32/tests/firmware`
+# Rebuild the test firmware in a directory with a build.sh, such as `stm32/tests/firmware`
 firmware dir:
   {{dir}}/build.sh
 

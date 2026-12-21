@@ -47,7 +47,7 @@ flowchart TD
     microsim --> chips & cores & board
 
     subgraph chips [Chips]
-        stm32["st/stm32<br>STM32C031"]
+        stm32["stm32<br>STM32C031"]
         rp["rp<br>RP2040"]
         avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
@@ -56,7 +56,7 @@ flowchart TD
     subgraph cores [Cores]
         arm["arm<br>Cortex-M0+, Cortex-M4"]
         riscv["riscv<br>Hazard3"]
-        stm8["st/stm8<br>STM8"]
+        stm8["stm8<br>STM8"]
         msp430["ti/msp430<br>MSP430"]
     end
 
@@ -161,7 +161,7 @@ is in `cores`, and the others stay with their vendor.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
-- `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, a bare machine, and
+- `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and
   its chips.
 - `microsim-msp430` (`ti/msp430`) has the [MSP430][msp430] core, a bare
   machine, and its chips.
