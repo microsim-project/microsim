@@ -8,7 +8,7 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences, supply_pins,
+    lock_differences, speed_grade, supply_pins,
 };
 
 fn atmega2560() -> Chip {
@@ -247,6 +247,14 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
     let volts = |mv| Some(Voltage::from_mv(mv));
     assert_eq!(range("ATmega2560V-8AU"), (volts(1800), volts(5500)));
     assert_eq!(range("ATmega2560-16AU"), (volts(4500), volts(5500)));
+}
+
+/// DS40002211A figure 31-1 for the ATmega2560V and 31-4 for the ATmega2560.
+#[test]
+fn the_speed_grades_are_those_of_section_31_2() {
+    let chip = atmega2560();
+    assert_eq!(speed_grade(&chip, "ATmega2560V-8AU"), [(1800, 4), (2700, 8)]);
+    assert_eq!(speed_grade(&chip, "ATmega2560-16AU"), [(4500, 16)]);
 }
 
 /// Section 2.3: every port has eight pins, but port G, which has six.

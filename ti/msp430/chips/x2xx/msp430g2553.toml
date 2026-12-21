@@ -260,8 +260,11 @@ checked = true
 #
 # VCC is 1.8 V to 3.6 V while a program runs, by the recommended operating
 # conditions. Programming the flash needs 2.2 V.
+#
+# The speed is that of fSYSTEM, "maximum MCLK frequency", in the same table.
+# Figure 1 has it linear between the points.
 [supply]
-DVCC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+DVCC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", speed = { "1.8 V" = "6 MHz", "2.7 V" = "12 MHz", "3.3 V" = "16 MHz" }, checked = true }
 AVCC = { role = "analog", minimum = "1.8 V", maximum = "3.6 V", checked = true }
 DVSS = { role = "ground", checked = true }
 AVSS = { role = "ground", checked = true }

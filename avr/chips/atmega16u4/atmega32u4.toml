@@ -392,8 +392,12 @@ VBUS = { functions = ["USB_DEVICE.VBUS"], port = false, checked = true }
 # VCC is 2.7 V to 5.5 V (section 33.2). The datasheet gives UVCC no range of its
 # own, but voltages from which the regulator's output holds (section 29.2) and
 # a board with it at 3 V (figure 21-4).
+#
+# The speed is that of figure 29-2, 8 MHz at 2.7 V and 16 MHz at 4.5 V, linear
+# in between (section 29.6). The text has it linear up to 5.5 V, where the
+# figure and page 1 have 16 MHz from 4.5 V.
 [supply]
-VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", checked = true }
+VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", speed = { "2.7 V" = "8 MHz", "4.5 V" = "16 MHz" }, checked = true }
 UVCC = { role = "positive", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }

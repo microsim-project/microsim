@@ -1,7 +1,7 @@
 //! The MSP430G2553's description against the tables of SLAS735J and
 //! SLAU144K that it cites.
 
-use microsim_core::units::Voltage;
+use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::{Chip, Core, Direction, Msp430Core};
 
 use super::msp430g2553;
@@ -289,6 +289,20 @@ fn the_supplies_are_in_the_range_of_the_recommended_operating_conditions() {
         .collect();
     let given = [("AVCC", Some(1800), None, Some(3600)), ("DVCC", Some(1800), None, Some(3600))];
     assert_eq!(ranges, given);
+}
+
+/// SLAS735J, recommended operating conditions: fSYSTEM, and figure 1.
+#[test]
+fn the_speed_is_that_of_the_recommended_operating_conditions() {
+    let speed = |supply: &str| {
+        let chip = chip();
+        let supply = chip.supplies.iter().find(|described| described.name == supply).unwrap();
+        supply.speed.clone()
+    };
+    let point = |mv, mhz| (Voltage::from_mv(mv), Frequency::from_mhz(mhz));
+    let given = [point(1800, 6), point(2700, 12), point(3300, 16)];
+    assert_eq!(speed("DVCC").unwrap().points(), given);
+    assert_eq!(speed("AVCC"), None);
 }
 
 /// SLAS735J table 2: DVCC is on pin 1 and DVSS on the last pin of the 20-

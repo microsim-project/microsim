@@ -185,7 +185,7 @@ sram = { start = 0x2000_0000, size = 0x3000 }
 # fuses and locks give the bytes a part is shipped with, by name, where they
 # differ from the chip's, as the ATmega32U4RC's run from the internal RC
 # oscillator and the ATmega32U4's from a crystal. supply gives the voltages of
-# a supply that differ from the chip's.
+# a supply that differ from the chip's, and its speed.
 [part]
 STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true }
 ATmega32U4RC-AU = { package = "44ML", fuses = { LOW = 0x52 }, checked = true }
@@ -259,9 +259,14 @@ PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 # minimum, typical and maximum are the voltages above the ground that the
 # datasheet's operating conditions give a supply, as a parameter's are. A
 # supply without them may have any voltage above its ground.
+#
+# speed gives the highest clock frequency by the supply's voltage, as an AVR
+# datasheet's speed grades do. It is linear between two voltages and constant
+# from the last on. The first is the supply's minimum or below.
 [supply]
 VDD = { role = "positive", minimum = "2 V", maximum = "3.6 V", checked = true }
 VDDA = { role = "analog", checked = true }
+VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", speed = { "2.7 V" = "8 MHz", "4.5 V" = "16 MHz" }, checked = true }
 DVDD = { role = "positive", apart = true, from = "VREG_VOUT", minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
 VSS = { role = "ground", checked = true }
 

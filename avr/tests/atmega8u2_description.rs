@@ -8,7 +8,7 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences, supply_pins,
+    lock_differences, speed_grade, supply_pins,
 };
 
 fn atmega16u2() -> Chip {
@@ -224,6 +224,12 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
     };
     let volts = |mv| Some(Voltage::from_mv(mv));
     assert_eq!(range("ATmega16U2-AU"), (volts(2700), volts(5500)));
+}
+
+/// Atmel-7799E section 26.3, figure 26-1.
+#[test]
+fn the_speed_grades_are_those_of_section_26_3() {
+    assert_eq!(speed_grade(&atmega16u2(), "ATmega16U2-AU"), [(2700, 8), (4500, 16)]);
 }
 
 /// Section 2.2: the port pins that the packages have: all of port B and D,

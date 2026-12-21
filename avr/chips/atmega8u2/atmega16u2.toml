@@ -288,8 +288,11 @@ DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
 # VCC is 2.7 V to 5.5 V (section 30.2). UVCC has no range here, as the datasheet
 # disagrees with itself: 4 V to 5.5 V in section 26.2, and boards with it at
 # 3 V to 3.6 V in figures 20-4 and 20-6.
+#
+# The speed is that of figure 26-1: "linear between 2.7V < VCC < 4.5V" (section
+# 26.3).
 [supply]
-VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", checked = true }
+VCC = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", speed = { "2.7 V" = "8 MHz", "4.5 V" = "16 MHz" }, checked = true }
 UVCC = { role = "positive", checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }

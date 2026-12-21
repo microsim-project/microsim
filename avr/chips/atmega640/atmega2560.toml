@@ -58,7 +58,7 @@ eeprom = { space = "eeprom", start = 0x0000, size = 0x1000, checked = true }
 # 100C1 ball grid array, whose balls are named by row and column, as pin
 # numbers cannot be: they are not described.
 [part]
-ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, checked = true }
+ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V", speed = { "4.5 V" = "16 MHz" } } }, checked = true }
 ATmega2560V-8AU = { package = "100A", checked = true }
 
 # Interrupts by vector number, table 14-1. Gates are the bits of PRR0 and
@@ -488,8 +488,13 @@ XTAL2 = { functions = ["CPU.XTAL2"], port = false, checked = true }
 #
 # VCC is 1.8 V to 5.5 V for the ATmega2560V and from 4.5 V for the ATmega2560
 # (section 35.4). AVCC is modelled on VCC's net alone.
+#
+# The speed is that of figure 31-1 for the ATmega2560V, and of figure 31-4 for
+# the ATmega2560. Figure 31-2 allows the ATmega2560V only 2 MHz at 1.8 V when
+# the No-Read-While-Write section of the flash is used too, which is not
+# described.
 [supply]
-VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", checked = true }
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", speed = { "1.8 V" = "4 MHz", "2.7 V" = "8 MHz" }, checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }
 AREF = { role = "reference", checked = true }

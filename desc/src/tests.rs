@@ -2,7 +2,7 @@
 //! STM32, one like an AVR. Their values are made up to exercise the format.
 
 use super::*;
-use microsim_core::chip::Supply;
+use microsim_core::chip::{SpeedGrade, Supply};
 
 const ARM_FAMILY: &str = r#"
 spaces = ["main"]
@@ -1015,6 +1015,7 @@ fn a_package_tells_its_supply_pins_from_those_with_pads() {
         name: name.into(),
         kind,
         range: None,
+        speed: None,
         from: None,
     };
     let built = [pin("4", "VDD/VDDA", Supply::Positive), pin("5", "VSS", Supply::Ground)];
@@ -1032,8 +1033,8 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
     assert!(needed[..3].iter().all(|role| role.positive()));
     assert!(!Role::Ground.positive() && !Role::Reference.positive());
     let kind = |role, apart| {
-        crate::Supply { name: "VDD".into(), role, apart, from: None, range: None, checked: true }
-            .kind()
+        let (from, range, speed) = (None, None, None);
+        crate::Supply { name: "VDD".into(), role, apart, from, range, speed, checked: true }.kind()
     };
     assert!(needed[..3].iter().all(|&role| kind(role, false) == Supply::Positive));
     assert!(needed[..3].iter().all(|&role| kind(role, true) == Supply::Separate));
@@ -1110,11 +1111,17 @@ fn the_range_of_bonded_supplies_is_what_lies_in_both() {
 
 /// The Arm sample whose VDD is 1.8 V to 5.5 V, with `range` for its part F4.
 fn ranged(range: &str) -> Result<Chip, Error> {
-    let supply = "[supply]\n\
-                  VDD = { role = \"positive\", minimum = \"1.8 V\", maximum = \"5.5 V\" }\n\
-                  VSS = { role = \"ground\" }\n\n[package.TSSOP20]";
+    ranged_as(r#"minimum = "1.8 V", maximum = "5.5 V""#, range)
+}
+
+/// The Arm sample whose VDD is as `vdd` says, with `range` for its part F4.
+fn ranged_as(vdd: &str, range: &str) -> Result<Chip, Error> {
+    let supply = format!(
+        "[supply]\nVDD = {{ role = \"positive\", {vdd} }}\n\
+         VSS = {{ role = \"ground\" }}\n\n[package.TSSOP20]"
+    );
     let pins = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2", 4 = "VDD", 5 = "VSS" }"#;
-    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", supply), PINS, pins);
+    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", &supply), PINS, pins);
     let own = format!("{{ flash = 0x4000 }}, supply = {{ {range} }},");
     let text = with(&with(&text, "count = 2", "count = 4"), "{ flash = 0x4000 },", &own);
     load(ARM_FAMILY, &arm_kinds(), &text)
@@ -1147,6 +1154,60 @@ fn a_supply_range_that_cannot_hold_is_refused() {
     );
     let message = apart(r#"VDDA = { role = "ground", maximum = "1 V" }"#, r#""VDDA""#);
     assert_eq!(message.unwrap_err().message, "VDDA has a voltage, but is no positive supply");
+}
+
+/// The points of a speed grade, in millivolts and kilohertz.
+fn points(speed: Option<&SpeedGrade>) -> Vec<(i64, u64)> {
+    let points = speed.map_or(&[][..], SpeedGrade::points);
+    points.iter().map(|(volts, clock)| (volts.as_uv() / 1000, clock.as_hz() / 1000)).collect()
+}
+
+/// Such as the ATmega168PV, and the ATmega168P, which is faster. The order in
+/// the file does not matter, as 10 V is before 2 V there.
+#[test]
+fn a_supply_gives_the_clock_frequencies_it_allows_by_voltage() {
+    let vdd = r#"maximum = "12 V", speed = { "2 V" = "4 MHz", "10 V" = "10 MHz" }"#;
+    let chip = ranged_as(&format!(r#"minimum = "2 V", {vdd}"#), r#"VDD = { minimum = "3 V" }"#);
+    let of = |chip: &Chip, part: &str| {
+        points(chip.supply_pins_of(chip.part(part).unwrap())[0].speed.as_ref())
+    };
+    let chips = [(2000, 4000), (10_000, 10_000)];
+    let chip = chip.unwrap();
+    assert_eq!((of(&chip, "SAMPLE32F6"), of(&chip, "SAMPLE32F4")), (chips.into(), chips.into()));
+    let own = r#"VDD = { minimum = "3 V", speed = { "3 V" = "20 MHz" } }"#;
+    let chip = ranged_as(&format!(r#"minimum = "2 V", {vdd}"#), own).unwrap();
+    assert_eq!(of(&chip, "SAMPLE32F6"), chips);
+    assert_eq!(of(&chip, "SAMPLE32F4"), [(3000, 20_000)]);
+}
+
+#[test]
+fn a_speed_that_leaves_voltages_out_is_refused() {
+    let refused = |vdd: &str, part: &str| ranged_as(vdd, part).unwrap_err().message;
+    let none = "VDD = {}";
+    let [low, high] = [r#""2 V" = "4 MHz""#, r#""3 V" = "8 MHz""#];
+    assert_eq!(
+        refused(&format!(r#"minimum = "2 V", speed = {{ {high} }}"#), none),
+        "supply VDD's speed: it is given from 3 V, above the minimum, 2 V"
+    );
+    assert_eq!(
+        refused(&format!(r#"maximum = "5 V", speed = {{ {low} }}"#), none),
+        "supply VDD's speed: the supply has no minimum voltage"
+    );
+    let from_low = format!(r#"minimum = "2 V", speed = {{ {low} }}"#);
+    assert_eq!(
+        refused(&from_low, r#"VDD = { minimum = "1.8 V" }"#),
+        "part SAMPLE32F4's supply VDD's speed: it is given from 2 V, above the minimum, 1.8 V"
+    );
+    assert_eq!(
+        refused(r#"minimum = "2 V", speed = { "2 V" = "4 MHz", "2.0 V" = "8 MHz" }"#, none),
+        "supply VDD's speed: 8 MHz at 2 V is not above 4 MHz at 2 V"
+    );
+    for (points, why) in
+        [(r#""2 A" = "4 MHz""#, "\"A\" is not"), (r#""2 V" = "4 MV""#, "\"MV\" is not")]
+    {
+        let message = refused(&format!(r#"minimum = "2 V", speed = {{ {points} }}"#), none);
+        assert!(message.starts_with("supply VDD's speed: ") && message.contains(why), "{message}");
+    }
 }
 
 #[test]

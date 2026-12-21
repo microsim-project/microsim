@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use microsim_core::ComponentId;
-use microsim_core::chip::SupplyPin;
+use microsim_core::chip::{SpeedGrade, SupplyPin};
 pub use microsim_core::param::Limits;
 use microsim_core::param::{self, Params};
 use microsim_core::sim::Sim;
@@ -366,6 +366,9 @@ pub struct Part {
     /// The voltages of each supply whose range differs from the chip's, by
     /// name.
     pub supplies: BTreeMap<String, Limits<Voltage>>,
+    /// The speed grade of each supply where it differs from the chip's, by
+    /// name.
+    pub speeds: BTreeMap<String, SpeedGrade>,
     pub checked: bool,
 }
 
@@ -522,6 +525,9 @@ pub struct Supply {
     /// The voltages above the ground it may have, if the datasheet gives
     /// them.
     pub range: Option<Limits<Voltage>>,
+    /// How fast the chip may be clocked at a voltage of the supply, if the
+    /// datasheet limits it by that.
+    pub speed: Option<SpeedGrade>,
     pub checked: bool,
 }
 
@@ -602,7 +608,7 @@ impl Package {
     /// chip's supplies are `supplies`. A pin with several supplies bonded
     /// together has their names joined, as `"VDD/VDDA"`, and is on a net of
     /// its own only if each of them may be. Its range is what lies in the
-    /// ranges of them all.
+    /// ranges of them all, and its speed grade that of the first with one.
     pub fn supply_pins(&self, supplies: &[Supply]) -> Vec<SupplyPin> {
         let supply = |name: &String| {
             let supply = supplies.iter().find(|supply| &supply.name == name);
@@ -612,12 +618,13 @@ impl Package {
             let bonded = names.iter().map(supply).find(|supply| !supply.apart);
             let kind = bonded.unwrap_or_else(|| supply(&names[0])).kind();
             let range = names.iter().filter_map(|name| supply(name).range).reduce(both);
+            let speed = names.iter().find_map(|name| supply(name).speed.clone());
             // Bonded pins may be on the net only if all of them may.
             let from = match &names[..] {
                 [name] => supply(name).from.clone(),
                 _ => None,
             };
-            SupplyPin { pin: pin.clone(), name: names.join("/"), kind, range, from }
+            SupplyPin { pin: pin.clone(), name: names.join("/"), kind, range, speed, from }
         });
         pins.collect()
     }
@@ -738,13 +745,16 @@ impl Chip {
         shipped_as(&self.locks, &part.locks)
     }
 
-    /// The supplies of `part`: the chip's, but with the part's own ranges
-    /// where it gives them.
+    /// The supplies of `part`: the chip's, but with the part's own ranges and
+    /// speed grades where it gives them.
     pub fn supplies_of(&self, part: &Part) -> Vec<Supply> {
         let mut supplies = self.supplies.clone();
         for supply in &mut supplies {
             if let Some(&range) = part.supplies.get(&supply.name) {
                 supply.range = Some(range);
+            }
+            if let Some(speed) = part.speeds.get(&supply.name) {
+                supply.speed = Some(speed.clone());
             }
         }
         supplies
@@ -1295,13 +1305,15 @@ impl Loader<'_> {
                     }
                 }
             }
+            let ranges = part_supplies(name, part, supplies)?;
             parts.push(Part {
                 name: name.clone(),
                 package: part.package.clone(),
                 memory: part.memory.clone(),
                 fuses: part.fuses.clone(),
                 locks: part.locks.clone(),
-                supplies: part_supplies(name, part, supplies)?,
+                speeds: part_speeds(name, part, supplies, &ranges)?,
+                supplies: ranges,
                 checked: part.checked,
             });
         }
@@ -1808,7 +1820,8 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
         if chip.pad.contains_key(name) {
             return invalid(CHIP, format!("{name} is both a supply and a pad"));
         }
-        let &file::Supply { role, minimum, typical, maximum, apart, ref from, checked } = supply;
+        let &file::Supply { role, minimum, typical, maximum, ref speed, apart, ref from, checked } =
+            supply;
         if apart && !role.positive() {
             return invalid(CHIP, format!("{name} is apart, but is no positive supply"));
         }
@@ -1829,16 +1842,80 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
                 return invalid(CHIP, format!("{name} has a voltage, but is no positive supply"));
             }
         };
+        let speed = speed_grade(&format!("supply {name}"), speed, range)?;
         supplies.push(Supply {
             name: name.clone(),
             role,
             apart,
             from: from.clone(),
             range,
+            speed,
             checked,
         });
     }
     Ok(supplies)
+}
+
+/// The speed grade of what errors name as `what`, from frequencies by
+/// voltage, if there are any. It covers the supply's `range` from its
+/// minimum.
+fn speed_grade(
+    what: &str,
+    given: &BTreeMap<String, String>,
+    range: Option<Limits<Voltage>>,
+) -> Result<Option<SpeedGrade>, Error> {
+    if given.is_empty() {
+        return Ok(None);
+    }
+    let refused =
+        |why: String| Error { file: CHIP.into(), message: format!("{what}'s speed: {why}") };
+    let mut points = Vec::new();
+    for (volts, clock) in given {
+        let volts: Voltage = volts.parse().map_err(|why| refused(format!("{why}")))?;
+        let clock: Frequency = clock.parse().map_err(|why| refused(format!("{why}")))?;
+        points.push((volts, clock));
+    }
+    points.sort_unstable();
+    let speed = SpeedGrade::new(points).map_err(refused)?;
+    covers(&speed, range).map_err(refused)?;
+    Ok(Some(speed))
+}
+
+/// Refuse a speed grade that says nothing of the lowest voltages in `range`.
+fn covers(speed: &SpeedGrade, range: Option<Limits<Voltage>>) -> Result<(), String> {
+    let Some(minimum) = range.and_then(|range| range.minimum) else {
+        return Err("the supply has no minimum voltage".into());
+    };
+    let (from, _) = speed.points()[0];
+    if from > minimum {
+        return Err(format!("it is given from {from}, above the minimum, {minimum}"));
+    }
+    Ok(())
+}
+
+/// The speed grade of each supply for which `part`, called `name`, gives one.
+/// `ranges` are those of [`part_supplies`].
+fn part_speeds(
+    name: &str,
+    part: &file::Part,
+    supplies: &[Supply],
+    ranges: &BTreeMap<String, Limits<Voltage>>,
+) -> Result<BTreeMap<String, SpeedGrade>, Error> {
+    let mut speeds = BTreeMap::new();
+    for (supply, &range) in ranges {
+        let what = format!("part {name}'s supply {supply}");
+        if let Some(own) = speed_grade(&what, &part.supply[supply].speed, Some(range))? {
+            speeds.insert(supply.clone(), own);
+            continue;
+        }
+        let chips = supplies.iter().find(|described| &described.name == supply);
+        if let Some(speed) = chips.and_then(|chips| chips.speed.as_ref())
+            && let Err(why) = covers(speed, Some(range))
+        {
+            return invalid(CHIP, format!("{what}'s speed: {why}"));
+        }
+    }
+    Ok(speeds)
 }
 
 /// Whether `pin` names a pin as a package does: a number without leading

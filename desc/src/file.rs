@@ -277,7 +277,7 @@ pub struct Part {
     pub checked: bool,
 }
 
-/// The values of a supply's range that differ from the chip's.
+/// The values of a supply that differ from the chip's.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplyRange {
@@ -287,6 +287,9 @@ pub struct SupplyRange {
     pub typical: Option<Voltage>,
     #[serde(default, deserialize_with = "quantity")]
     pub maximum: Option<Voltage>,
+    /// Frequencies by voltage, each a quantity.
+    #[serde(default)]
+    pub speed: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -416,6 +419,9 @@ pub struct Supply {
     pub typical: Option<Voltage>,
     #[serde(default, deserialize_with = "quantity")]
     pub maximum: Option<Voltage>,
+    /// Frequencies by voltage, each a quantity.
+    #[serde(default)]
+    pub speed: BTreeMap<String, String>,
     #[serde(default)]
     pub apart: bool,
     pub from: Option<String>,

@@ -8,7 +8,7 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences, supply_pins,
+    lock_differences, speed_grade, supply_pins,
 };
 
 fn atmega32u4() -> Chip {
@@ -261,6 +261,15 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
     };
     let volts = |mv| Some(Voltage::from_mv(mv));
     assert_eq!(range("ATmega32U4-AU"), (volts(2700), volts(5500)));
+}
+
+/// Atmel-7766J section 29.6, figure 29-2, and page 1.
+#[test]
+fn the_speed_grades_are_those_of_section_29_6() {
+    let chip = atmega32u4();
+    for part in ["ATmega32U4-AU", "ATmega32U4RC-AU"] {
+        assert_eq!(speed_grade(&chip, part), [(2700, 8), (4500, 16)], "{part}");
+    }
 }
 
 /// Section 2.2: the port pins that the packages have: all of port B and D,

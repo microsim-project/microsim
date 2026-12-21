@@ -330,3 +330,11 @@ pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, usize) {
     let pins = package.supplies.iter().map(|(pin, names)| format!("{pin} {}", names.join("/")));
     (pins.collect(), package.count)
 }
+
+/// The speed grade of the VCC of `part`, as millivolts and megahertz.
+pub fn speed_grade(chip: &Chip, part: &str) -> Vec<(i64, u64)> {
+    let supplies = chip.supplies_of(chip.part(part).unwrap());
+    let vcc = supplies.iter().find(|supply| supply.name == "VCC").unwrap();
+    let points = vcc.speed.as_ref().unwrap().points().iter();
+    points.map(|(volts, clock)| (volts.as_uv() / 1000, clock.as_hz() / 1_000_000)).collect()
+}

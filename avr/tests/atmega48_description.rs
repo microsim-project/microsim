@@ -9,7 +9,7 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences, supply_pins,
+    lock_differences, speed_grade, supply_pins,
 };
 
 /// A chip's description, as the crate builds it, such as `"atmega328p"`'s.
@@ -204,6 +204,20 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
         let part = |speed| format!("ATmega168P{speed}{package}");
         assert_eq!(range("atmega168p", &part("V-10")), (volts(1800), volts(5500)));
         assert_eq!(range("atmega168p", &part("-20")), (volts(2700), volts(5500)));
+    }
+}
+
+/// DS40002061B figure 29-1 for the ATmega328P, and DS40002065A figure 29-1
+/// for the ATmega168PV and 29-2 for the ATmega168P.
+#[test]
+fn the_speed_grades_are_those_of_section_29_3() {
+    let m328p = [(1800, 4), (2700, 10), (4500, 20)];
+    assert_eq!(speed_grade(&description("atmega328p"), "ATmega328P-PU"), m328p);
+    let m168p = description("atmega168p");
+    for package in ["AU", "MU", "PU"] {
+        let part = |speed| format!("ATmega168P{speed}{package}");
+        assert_eq!(speed_grade(&m168p, &part("V-10")), [(1800, 4), (2700, 10)]);
+        assert_eq!(speed_grade(&m168p, &part("-20")), [(2700, 10), (4500, 20)]);
     }
 }
 

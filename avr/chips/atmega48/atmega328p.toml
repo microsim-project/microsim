@@ -269,8 +269,11 @@ ADC7 = { functions = ["ADC.ADC7"], port = false, checked = true }
 #
 # VCC is 1.8 V to 5.5 V (section 38.8). AVCC, which may differ from it by 0.3 V
 # (section 24.2), is modelled on VCC's net alone.
+#
+# The speed is that of figure 29-1: "linear between 1.8V < VCC < 2.7V and
+# between 2.7V < VCC < 4.5V" (section 29.3).
 [supply]
-VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", checked = true }
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", speed = { "1.8 V" = "4 MHz", "2.7 V" = "10 MHz", "4.5 V" = "20 MHz" }, checked = true }
 AVCC = { role = "analog", checked = true }
 GND = { role = "ground", checked = true }
 AREF = { role = "reference", checked = true }

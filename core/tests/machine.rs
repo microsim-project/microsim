@@ -401,7 +401,7 @@ fn a_chip_is_built_only_with_rails() {
 
 /// The supply pin called `pin`, which carries `name`.
 fn pin(pin: &str, name: &str, kind: Supply) -> SupplyPin {
-    SupplyPin { pin: pin.into(), name: name.into(), kind, range: None, from: None }
+    SupplyPin { pin: pin.into(), name: name.into(), kind, range: None, speed: None, from: None }
 }
 
 /// A toy in a package with VCC on pin 1, GND on pins 2 and 3, and AREF,

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{BuildError, Wiring};
+use super::{BuildError, SpeedGrade, Wiring};
 use crate::finding::{Finding, FindingKind, interned};
 use crate::param::Limits;
 use crate::sim::net::{InputId, Level, NetId, Nets, Rails};
@@ -20,6 +20,9 @@ pub struct SupplyPin {
     /// The voltages above the ground that the datasheet lets the supply
     /// have, if it gives them.
     pub range: Option<Limits<Voltage>>,
+    /// How fast the chip may be clocked at a voltage of the supply, if the
+    /// datasheet limits it by that.
+    pub speed: Option<SpeedGrade>,
     /// The name of the supply pin that the chip itself drives with this
     /// supply, if it can, such as `"VREG_VOUT"` for DVDD. See
     /// [`wire_own_supplies`].
