@@ -1,5 +1,5 @@
 use microsim_asm::thumb_asm;
-use microsim_core::sim::Time;
+use microsim_core::sim::{Sim, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -79,6 +79,24 @@ fn no_port_pin_carries_nrst() {
 fn the_lqfp64_has_11_supply_pins() {
     let supplies = &device().supplies;
     assert_eq!(supplies.len(), 11, "{supplies:?}");
+}
+
+/// "The VDDA supply/reference voltage can be equal to or higher than VDD"
+/// (RM0316 rev 10 section 7.1.1), and VBAT may be a battery's (section 7.1.2).
+/// Every I/O is on VDD (figure 8).
+#[test]
+fn the_chip_runs_with_vdda_and_vbat_on_nets_of_their_own() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VDD", "GND");
+    let (analog, battery) = (sim.add_net("VDDA"), sim.add_net("BAT"));
+    let chip = Mcu::builder("U1", Config::new(device()));
+    let chip = chip.supply("13", analog).supply("1", battery).rails(rails);
+    let id = chip.build(&mut sim).expect("the chip builds");
+    for (net, volts) in [(rails.vcc, 3.0), (analog, 3.3), (battery, 2.8)] {
+        sim.add_source(net, rails.gnd, volts);
+    }
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert!(sim.run_until(Time::from_us(100)).is_ok());
 }
 
 /// DocID026415 rev 5 table 21 gives no tRSTTEMPO, so the chip takes the

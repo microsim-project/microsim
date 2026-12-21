@@ -550,10 +550,14 @@ functions = ["NRST"]
 checked = true
 
 # The supplies. DS12232 rev 5 table 12 and section 3.7.1.
+#
+# VBAT powers the RTC domain and PC13 to PC15 only without VDD: "If both
+# voltages are valid, the RTC domain is supplied from VDD" (section 3.7.6). The
+# chip is not modelled without VDD.
 [supply]
 VDD = { role = "positive", checked = true }
 VDDA = { role = "analog", checked = true }
-VBAT = { role = "backup", checked = true }
+VBAT = { role = "backup", apart = true, checked = true }
 VSS = { role = "ground", checked = true }
 VSSA = { role = "ground", checked = true }
 "VREF+" = { role = "reference", checked = true }

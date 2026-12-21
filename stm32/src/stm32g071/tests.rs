@@ -215,6 +215,22 @@ fn the_supply_pins_are_those_of_table_12() {
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 
+/// VBAT may be a battery's, at another voltage than VDD: DS12232 rev 5
+/// section 3.7.1 gives it 1.55 to 3.6 V. The pads are on VDD. Table 12 has VBAT
+/// on pin 6 of the LQFP64.
+#[test]
+fn the_chip_runs_with_vbat_on_a_battery() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VDD", "GND");
+    let battery = sim.add_net("BAT");
+    let chip = Mcu::builder("U1", Config::new(device())).supply("6", battery);
+    let id = chip.rails(rails).build(&mut sim).expect("the chip builds");
+    sim.add_source(rails.vcc, rails.gnd, 3.3);
+    sim.add_source(battery, rails.gnd, 3.0);
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert!(sim.run_until(Time::from_us(100)).is_ok());
+}
+
 /// DS12232 rev 5 table 12: the LQFP64 has every pad, PC14-OSC32_IN on pin
 /// 4. The UFQFPN28 has no PB9, the GP variant PB1 on pin 15 and the N
 /// variant PB15 there instead.

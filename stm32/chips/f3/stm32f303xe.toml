@@ -68,10 +68,15 @@ NRST = { functions = ["RCC.NRST"], port = false, checked = true }
 BOOT0 = { functions = ["BOOT0"], port = false, checked = true }
 
 # The supplies. DocID026415 rev 5 table 13 and section 3.7.1.
+#
+# The I/Os are on VDD. VDDA powers the analog peripherals, the PLL, the RC
+# oscillators and the reset block, and VBAT the RTC domain and PC13 to PC15
+# when VDD is not present (RM0316 rev 10 section 7.1 and figure 8). The chip is
+# not modelled without VDD.
 [supply]
 VDD = { role = "positive", checked = true }
-VDDA = { role = "analog", checked = true }
-VBAT = { role = "backup", checked = true }
+VDDA = { role = "analog", apart = true, checked = true }
+VBAT = { role = "backup", apart = true, checked = true }
 VSS = { role = "ground", checked = true }
 VSSA = { role = "ground", checked = true }
 

@@ -112,9 +112,9 @@ positive rail and a ground from the ground. A supply or a ground on no net
 fails the build, as a chip without power does nothing. A pin for a reference
 or a regulator's capacitor may stay open. A chip's drivers are between one
 pair of rails, so supplies on different nets are refused, and grounds too. The
-exception is a supply that no modelled pad is on, as an RP2040's DVDD, if the
-chip's description says so. If that has no power as the chip starts, it is a
-finding.
+exception is a supply that no modelled pad is on, as an RP2040's DVDD or an
+STM32's VBAT, if the chip's description says so. If that has no power as the
+chip starts, it is a finding.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on
