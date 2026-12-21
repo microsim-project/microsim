@@ -199,6 +199,12 @@
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
             UCSIM_TRACE = "${tools.ucsim-trace}/bin/ucsim-trace";
             MSP430_TRACE = "${tools.msp430-trace}/bin/msp430-trace";
+            # The linker of riscv32-none-elf-gcc takes neither `-z relro`
+            # nor `-z now`, which nixpkgs' wrapper passes it by default.
+            hardeningDisable = [
+              "relro"
+              "bindnow"
+            ];
             # cargo fmt runs the rustfmt that RUSTFMT names.
             RUSTFMT = "${rustfmt}/bin/rustfmt";
           };
