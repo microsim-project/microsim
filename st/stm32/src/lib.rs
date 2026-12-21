@@ -1771,6 +1771,24 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         );
     }
 
+    /// DS13867 rev 4 table 12: the LQFP48 has VREF+ on pin 5, VDD/VDDA on
+    /// pin 6 and VSS/VSSA on pin 7. A chip without power does nothing, so it
+    /// is not built. VREF+ may stay open.
+    #[test]
+    fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let chip = || Mcu::builder("U1", Config::new(stm32c031::device()));
+        let error = chip().supply("6", rails.vcc).build(&mut sim).err();
+        let why = "its pin 7, VSS/VSSA, is not connected".to_owned();
+        assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+
+        let powered = chip().supply("6", rails.vcc).supply("7", rails.gnd);
+        let id = powered.build(&mut sim).expect("the chip has power");
+        assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+        chip().rails(rails).build(&mut sim).expect("the rails power the chip");
+    }
+
     /// The STM32C031F6P with PB8 bonded to pin 1 as well as PB7, and PB10 to
     /// pin 2 as well as PC14.
     fn bonded() -> &'static Description {

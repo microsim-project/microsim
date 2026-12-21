@@ -505,3 +505,32 @@ fn pins_carry_the_pads_table_12_gives_them() {
     assert_eq!(pin("LQFP32", 1), "PB9");
     assert_eq!(pin("UFQFPN32", 1), "PB9");
 }
+
+/// DS13867 rev 4 table 12: VDD/VDDA and VSS/VSSA are on pins 4 and 5 of the
+/// 20-pin and 32-pin packages, 3 and 4 of the UFQFPN28, and 6 and 7 of the
+/// 48-pin ones, which alone have VREF+, on pin 5. Every pin carries a pad or
+/// a supply.
+#[test]
+fn the_supply_pins_are_those_of_table_12() {
+    let chip = description();
+    let package = |name: &str| chip.packages.iter().find(|p| p.name == name).unwrap();
+    let supplies = |name: &str| -> Vec<(String, String)> {
+        let pins = package(name).supplies.iter();
+        pins.map(|(pin, names)| (pin.clone(), names.join("/"))).collect()
+    };
+    let pair = |pin: u32, name: &str| (pin.to_string(), name.to_owned());
+    for (name, count, vdd) in
+        [("TSSOP20", 20, 4), ("UFQFPN28", 28, 3), ("LQFP32", 32, 4), ("UFQFPN32", 32, 4)]
+    {
+        let pins = [pair(vdd, "VDD/VDDA"), pair(vdd + 1, "VSS/VSSA")];
+        assert_eq!(supplies(name), pins, "{name}");
+        assert_eq!(package(name).count, Some(count), "{name}");
+    }
+    for name in ["LQFP48", "UFQFPN48"] {
+        let pins = [pair(5, "VREF+"), pair(6, "VDD/VDDA"), pair(7, "VSS/VSSA")];
+        assert_eq!(supplies(name), pins, "{name}");
+        assert_eq!(package(name).count, Some(48), "{name}");
+    }
+    assert!(chip.packages.iter().all(|package| package.unconnected.is_empty()));
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
+}

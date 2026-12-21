@@ -149,8 +149,7 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
 
-/// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and its pin 4 is a
-/// supply.
+/// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and no pin 21.
 #[test]
 fn a_pad_or_a_pin_the_package_lacks_is_refused() {
     let (_, _, net) = board();
@@ -159,10 +158,10 @@ fn a_pad_or_a_pin_the_package_lacks_is_refused() {
     assert_eq!((&pad[..], &pads[0][..]), ("PB10", "PB7"));
     assert!(error.to_string().starts_with("the STM32C031F4P has no pad PB10. Its pads are PB7, "));
 
-    let error = refused(part("STM32C031F4P").unwrap().pin("4", net));
+    let error = refused(part("STM32C031F4P").unwrap().pin("21", net));
     assert_eq!(
         error.to_string(),
-        "the STM32C031F4P's package, TSSOP20, has no pin 4 that carries a pad"
+        "the STM32C031F4P's package, TSSOP20, has no pin 21 that carries a pad"
     );
 }
 

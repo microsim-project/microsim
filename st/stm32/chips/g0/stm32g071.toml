@@ -550,6 +550,15 @@ af.0 = "RCC.MCO"
 functions = ["NRST"]
 checked = true
 
+# The supplies. DS12232 rev 5 table 12 and section 3.7.1.
+[supply]
+VDD = { role = "positive", checked = true }
+VDDA = { role = "analog", checked = true }
+VBAT = { role = "backup", checked = true }
+VSS = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+"VREF+" = { role = "reference", checked = true }
+
 # DS12232 rev 5 table 12: the pins of each package, GP and N variants alike.
 # A pin that the table names PA11 [PA9] or PA12 [PA10] carries PA11 or PA12,
 # which SYSCFG_CFGR1 can replace with PA9 or PA10 (note 5).
@@ -557,11 +566,23 @@ checked = true
 # On the 28-pin and 32-pin packages, table 12 gives one pin PC14's functions
 # and PF0's OSC_IN, and another PA4's and PC13's. Each has both pads bonded to
 # it. Whether that is so, or the pin has one pad that switches, is ENG-1227.
+#
+# Only the 48-pin and 64-pin packages have a VBAT and a VREF+ pin. Section
+# 3.7.1: without a VBAT pin, the "VBAT bonding pad is internally bonded to the
+# VDD/VDDA pin", and without a VREF+ pin, "VREF+ is internally connected with
+# VDD". The VDD/VDDA pin of the others is given as table 12 names it, with VDD
+# and VDDA. That it carries VREF+ too, a pin cannot say.
+#
+# Figures 6 and 8 mark the exposed pad of the UFQFPN32 and UFQFPN48 VSS. It
+# has no number and table 12 does not list it: it is left out.
 
 [package.UFQFPN28]
+count = 28
 checked = true
 
 [package.UFQFPN28.pins]
+3 = ["VDD", "VDDA"]
+4 = ["VSS", "VSSA"]
 1 = ["PC14", "PF0"]
 2 = "PC15"
 5 = "PF2"
@@ -590,9 +611,12 @@ checked = true
 28 = "PB8"
 
 [package.UFQFPN28N]
+count = 28
 checked = true
 
 [package.UFQFPN28N.pins]
+3 = ["VDD", "VDDA"]
+4 = ["VSS", "VSSA"]
 1 = ["PC14", "PF0"]
 2 = "PC15"
 5 = "PF2"
@@ -621,9 +645,12 @@ checked = true
 28 = "PB8"
 
 [package.LQFP32]
+count = 32
 checked = true
 
 [package.LQFP32.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = ["PC14", "PF0"]
 3 = "PC15"
@@ -656,9 +683,12 @@ checked = true
 32 = "PB8"
 
 [package.LQFP32N]
+count = 32
 checked = true
 
 [package.LQFP32N.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = ["PC14", "PF0"]
 3 = "PC15"
@@ -691,9 +721,12 @@ checked = true
 32 = "PB8"
 
 [package.UFQFPN32]
+count = 32
 checked = true
 
 [package.UFQFPN32.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = ["PC14", "PF0"]
 3 = "PC15"
@@ -726,9 +759,12 @@ checked = true
 32 = "PB8"
 
 [package.UFQFPN32N]
+count = 32
 checked = true
 
 [package.UFQFPN32N.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = ["PC14", "PF0"]
 3 = "PC15"
@@ -761,9 +797,14 @@ checked = true
 32 = "PB8"
 
 [package.LQFP48]
+count = 48
 checked = true
 
 [package.LQFP48.pins]
+4 = "VBAT"
+5 = "VREF+"
+6 = ["VDD", "VDDA"]
+7 = ["VSS", "VSSA"]
 1 = "PC13"
 2 = "PC14"
 3 = "PC15"
@@ -810,9 +851,14 @@ checked = true
 48 = "PB9"
 
 [package.UFQFPN48]
+count = 48
 checked = true
 
 [package.UFQFPN48.pins]
+4 = "VBAT"
+5 = "VREF+"
+6 = ["VDD", "VDDA"]
+7 = ["VSS", "VSSA"]
 1 = "PC13"
 2 = "PC14"
 3 = "PC15"
@@ -859,9 +905,14 @@ checked = true
 48 = "PB9"
 
 [package.LQFP64]
+count = 64
 checked = true
 
 [package.LQFP64.pins]
+6 = "VBAT"
+7 = "VREF+"
+8 = ["VDD", "VDDA"]
+9 = ["VSS", "VSSA"]
 1 = "PC11"
 2 = "PC12"
 3 = "PC13"

@@ -404,14 +404,32 @@ checked = true
 af = {}
 checked = true
 
-# DS13867 table 12: the pad on each pin of each package. Supplies are left
-# out. The pins of PA11 and PA12 carry PA9 and PA10 instead when SYSCFG_CFGR1's
+# The supplies. DS13867 table 12 and section 3.7.1.
+[supply]
+VDD = { role = "positive", checked = true }
+VDDA = { role = "analog", checked = true }
+VSS = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+"VREF+" = { role = "reference", checked = true }
+
+# DS13867 table 12: the pads and supplies on each pin of each package. The
+# pins of PA11 and PA12 carry PA9 and PA10 instead when SYSCFG_CFGR1's
 # PA11_RMP and PA12_RMP are set, RM0490 section 9.1.1, which the SYSCFG model
 # does.
+#
+# Only the 48-pin packages have a VREF+ pin. Section 3.7.1: "On packages
+# without VREF+ pin, VREF+ is internally connected with VDD", so the VDD/VDDA
+# pin of the others carries it too, which a pin cannot say.
+#
+# Figures 6 and 8 mark the exposed pad of the UFQFPN32 and UFQFPN48 VSS. It has
+# no number and table 12 does not list it: it is left out.
 [package.TSSOP20]
+count = 20
 checked = true
 
 [package.TSSOP20.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB7"
 2 = "PC14"
 3 = "PC15"
@@ -432,9 +450,12 @@ checked = true
 20 = "PB6"
 
 [package.UFQFPN28]
+count = 28
 checked = true
 
 [package.UFQFPN28.pins]
+3 = ["VDD", "VDDA"]
+4 = ["VSS", "VSSA"]
 1 = "PC14"
 2 = "PC15"
 5 = "PF2"
@@ -463,9 +484,12 @@ checked = true
 28 = "PB8"
 
 [package.LQFP32]
+count = 32
 checked = true
 
 [package.LQFP32.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = "PC14"
 3 = "PC15"
@@ -498,9 +522,12 @@ checked = true
 32 = "PB8"
 
 [package.UFQFPN32]
+count = 32
 checked = true
 
 [package.UFQFPN32.pins]
+4 = ["VDD", "VDDA"]
+5 = ["VSS", "VSSA"]
 1 = "PB9"
 2 = "PC14"
 3 = "PC15"
@@ -533,9 +560,13 @@ checked = true
 32 = "PB8"
 
 [package.LQFP48]
+count = 48
 checked = true
 
 [package.LQFP48.pins]
+5 = "VREF+"
+6 = ["VDD", "VDDA"]
+7 = ["VSS", "VSSA"]
 1 = "PC13"
 2 = "PC14"
 3 = "PC15"
@@ -583,9 +614,13 @@ checked = true
 48 = "PB9"
 
 [package.UFQFPN48]
+count = 48
 checked = true
 
 [package.UFQFPN48.pins]
+5 = "VREF+"
+6 = ["VDD", "VDDA"]
+7 = ["VSS", "VSSA"]
 1 = "PC13"
 2 = "PC14"
 3 = "PC15"
