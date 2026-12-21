@@ -4,8 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn run(directory: &Path) -> std::process::Output {
-    let atdf =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../avr/atdf/ATmega328P.atdf");
+    let atdf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../avr/atdf/ATmega328P.atdf");
     Command::new(env!("CARGO_BIN_EXE_atdf2chipdesc"))
         .arg(&atdf)
         .arg("Microchip's ATmega328P.atdf")
