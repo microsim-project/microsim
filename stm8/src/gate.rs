@@ -54,9 +54,9 @@ pub enum Hold {
     /// It is at work, and freezes where it was until its clock runs again.
     /// RM0016 rev 14 section 9.5 has firmware "disable properly the
     /// peripheral using the appropriate bit, before stopping the
-    /// corresponding clock", so closing its gate is a finding. Halt mode
-    /// is not.
-    Working,
+    /// corresponding clock", so closing its gate is a finding, which names
+    /// the peripheral, such as "TIM4". Halt mode is not.
+    Working(&'static str),
     /// It does something without its clock that the model does not cover,
     /// such as an input that a stopped clock would miss edges of. Stopping
     /// its clock faults, with what it does.

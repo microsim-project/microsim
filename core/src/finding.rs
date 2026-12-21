@@ -108,7 +108,7 @@ impl fmt::Display for FindingKind {
             FindingKind::UndefinedRegister => "read register bits that hold no defined value",
             FindingKind::Overrun => "raised a request again before the last was served",
             FindingKind::Protocol => "broke the protocol of its bus",
-            FindingKind::ClockStopped => "stopped the clock of a peripheral at work",
+            FindingKind::ClockStopped => "had its clock stopped while at work",
         })
     }
 }
@@ -226,7 +226,7 @@ impl Finding<()> {
         Finding { kind: FindingKind::Protocol, net: Some(net), time, by, component: () }
     }
 
-    /// `by` stopped the clock of a peripheral at work at `time`.
+    /// `by`, a peripheral at work, had its clock stopped at `time`.
     pub fn clock_stopped(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::ClockStopped, net: None, time, by, component: () }
     }

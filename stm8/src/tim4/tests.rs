@@ -244,12 +244,31 @@ fn gating_off_the_clock_of_a_running_tim4_is_a_finding() {
     else {
         panic!("no finding");
     };
-    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "TIM4"));
 
     let mut mcu = idle();
     start(&mut mcu, 0);
     write(&mut mcu, CR1, 0);
     write(&mut mcu, CLK_PCKENR1, 0xEF);
+}
+
+/// RM0016 rev 14 section 9.5: a write that closes the gates of two
+/// peripherals at work, TIM4 and UART1, is a finding about each, which
+/// names it.
+#[test]
+fn gating_off_two_running_peripherals_names_each() {
+    const UART1_BRR1: u32 = 0x5232;
+    const UART1_CR2: u32 = 0x5235;
+    const TEN: u32 = 1 << 3;
+    let mut mcu = idle();
+    mcu.sim.allow(FindingKind::ClockStopped);
+    start(&mut mcu, 0);
+    write(&mut mcu, UART1_BRR1, 0x0D);
+    write(&mut mcu, UART1_CR2, TEN);
+    write(&mut mcu, CLK_PCKENR1, 0xE7);
+    let named: Vec<_> =
+        mcu.sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(named, [(FindingKind::ClockStopped, "UART1"), (FindingKind::ClockStopped, "TIM4")]);
 }
 
 /// RM0016 rev 14 section 9.5: clearing PCKEN14 stops fMASTER to TIM4, and

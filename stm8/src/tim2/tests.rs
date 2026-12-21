@@ -589,12 +589,12 @@ fn gating_off_the_clock_of_a_timer_that_captures_faults() {
     );
     write(&mut mcu, CCER1, 0);
     write(&mut mcu, CR1, CEN);
-    let Err(ComponentFault::Finding { kind, .. }) =
+    let Err(ComponentFault::Finding { kind, by, .. }) =
         mcu.write(CLK_PCKENR1, Size::Byte, 0xDF).map_err(of_u1)
     else {
         panic!("no finding");
     };
-    assert_eq!(kind, FindingKind::ClockStopped);
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "TIM2"));
 }
 
 #[test]

@@ -874,18 +874,17 @@ impl Regs {
 fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
     let closing = shared.gates[register] & !value;
-    let mut working = false;
+    let mut working = Vec::new();
     for bit in (0..8).filter(|bit| closing & 1 << bit != 0) {
         match shared.holds[register][bit] {
             Hold::Idle => {}
-            Hold::Working => working = true,
+            Hold::Working(name) => working.push(name),
             Hold::Unstoppable(what) => return Err(PeripheralFault::Unmodelled { what }),
         }
     }
-    if working {
-        let by = if register == 0 { "CLK_PCKENR1" } else { "CLK_PCKENR2" };
-        let time = cx.time();
-        cx.report(Finding::clock_stopped(time, by));
+    let time = cx.time();
+    for name in working {
+        cx.report(Finding::clock_stopped(time, name));
     }
     let shared = cx.shared::<Shared>();
     let changed = shared.gates[register] ^ value;

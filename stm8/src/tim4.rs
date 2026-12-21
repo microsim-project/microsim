@@ -338,7 +338,7 @@ impl Regs {
         let cycle = cx.cycle;
         match (old & CEN != 0, value & CEN != 0) {
             (false, true) => {
-                self.gate.hold(cx, Hold::Working);
+                self.gate.hold(cx, Hold::Working("TIM4"));
                 // Section 17.3: the counter starts one CK_PSC cycle after
                 // CEN.
                 let left = self.period() - self.prescaled;

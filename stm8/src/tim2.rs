@@ -296,6 +296,15 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The timer's name: "TIM1", "TIM2" or "TIM3".
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Tim1 => "TIM1",
+            Kind::Tim2(_) => "TIM2",
+            Kind::Tim3 => "TIM3",
+        }
+    }
+
     /// The kind of the kind file `kind` with variant `variant`.
     pub fn of(kind: &str, variant: Option<&str>) -> Option<Kind> {
         match kind {
@@ -897,7 +906,7 @@ impl Regs {
         } else if (0..self.channels.len()).any(|index| self.input(index).is_some()) {
             Hold::Unstoppable("stopping the clock of a timer with a channel that captures")
         } else if self.cr1 & CEN != 0 {
-            Hold::Working
+            Hold::Working(self.kind.name())
         } else {
             Hold::Idle
         }

@@ -1130,7 +1130,7 @@ fn gating_off_the_clock_of_an_enabled_uart1_is_a_finding() {
     else {
         panic!("no finding");
     };
-    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "UART1"));
 
     let (mut mcu, _) = uart(REN);
     write(&mut mcu, CR2, 0);

@@ -975,7 +975,7 @@ impl Regs {
     fn hold(&self) -> Hold {
         match self.mode() {
             Mode::Off => Hold::Idle,
-            Mode::Master => Hold::Working,
+            Mode::Master => Hold::Working("SPI"),
             Mode::Slave => Hold::Unstoppable("stopping the SPI's clock in slave mode"),
         }
     }

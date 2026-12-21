@@ -171,6 +171,15 @@ const UART3_REGISTERS: &[ModelledRegister] = &[
 ];
 
 impl Kind {
+    /// The UART's name: "UART1", "UART2" or "UART3".
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Uart1 => "UART1",
+            Kind::Uart2 => "UART2",
+            Kind::Uart3 => "UART3",
+        }
+    }
+
     /// The kind that the kind file `kind` describes, such as `"uart2"`.
     pub fn of(kind: &str) -> Option<Kind> {
         match kind {
@@ -880,7 +889,10 @@ impl Regs {
             // "Receiver is enabled and begins searching for a start bit".
             self.search_from = cx.cycle;
         }
-        self.gate.hold(cx, if sending || receiving { Hold::Working } else { Hold::Idle });
+        self.gate.hold(
+            cx,
+            if sending || receiving { Hold::Working(self.kind.name()) } else { Hold::Idle },
+        );
         Ok(())
     }
 

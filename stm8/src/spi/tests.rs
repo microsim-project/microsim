@@ -700,7 +700,7 @@ fn gating_off_the_clock_of_an_enabled_spi() {
     let Err(ComponentFault::Finding { kind, by, .. }) = b.write(CLK_PCKENR1, 0xFD) else {
         panic!("no finding");
     };
-    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "SPI"));
 
     let mut b = bench();
     b.set(SPI_CR2, SSM).set(SPI_CR1, SPE);
