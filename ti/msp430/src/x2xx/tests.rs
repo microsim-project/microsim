@@ -273,6 +273,31 @@ fn the_packages_are_those_of_table_2() {
     assert_eq!((pins("N20"), pins("PW20"), pins("PW28"), pins("RHB32")), (18, 18, 26, 26));
 }
 
+/// SLAS735J table 2: DVCC is on pin 1 and DVSS on the last pin of the 20-
+/// and 28-pin packages. The RHB32 has AVCC on pin 29, DVCC on 30, grounds
+/// on 27 and 28, and pins 8 and 32 not connected. Its pinout names pin 27
+/// AVSS, where the table has DVSS.
+#[test]
+fn the_supply_pins_are_those_of_table_2() {
+    let chip = chip();
+    let package = |name: &str| chip.packages.iter().find(|p| p.name == name).unwrap();
+    let supplies = |name: &str| -> Vec<(String, String)> {
+        let pins = package(name).supplies.iter();
+        pins.map(|(pin, names)| (pin.clone(), names.join("/"))).collect()
+    };
+    let pair = |pin: &str, name: &str| (pin.to_owned(), name.to_owned());
+    for (name, last) in [("N20", "20"), ("PW20", "20"), ("PW28", "28")] {
+        assert_eq!(supplies(name), [pair("1", "DVCC"), pair(last, "DVSS")], "{name}");
+        assert!(package(name).unconnected.is_empty());
+    }
+    let rhb32 = [pair("27", "AVSS"), pair("28", "DVSS"), pair("29", "AVCC"), pair("30", "DVCC")];
+    assert_eq!(supplies("RHB32"), rhb32);
+    assert_eq!(package("RHB32").unconnected, ["8", "32"]);
+    let counts: Vec<_> = chip.packages.iter().map(|package| package.count).collect();
+    assert_eq!(counts, [Some(20), Some(20), Some(28), Some(32)]);
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
+}
+
 /// P1.1 carries USCI_A0's RXD and P1.2 its TXD, the UART of the LaunchPad's
 /// back channel. SLAS735J table 2.
 #[test]

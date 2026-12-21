@@ -542,3 +542,19 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
     assert_eq!((&error.chip[..], &error.pin[..]), ("MSP430G2553", "P3.0"));
     assert!(error.pins.contains(&"P1.0".to_owned()) && error.pins.contains(&"P2.7".to_owned()));
 }
+
+/// SLAS735J table 2: the N20 package has DVCC on pin 1 and DVSS on pin 20.
+/// A chip without power does nothing, so it is not built.
+#[test]
+fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let error = Mcu::builder("U1", config()).supply("1", rails.vcc).build(&mut sim).err();
+    let why = "its pin 20, DVSS, is not connected".to_owned();
+    assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+
+    let chip = Mcu::builder("U1", config()).supply("1", rails.vcc).supply("20", rails.gnd);
+    let id = chip.build(&mut sim).expect("the chip has power");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert_eq!(sim.get(id).supply("20"), Some(rails.gnd));
+}

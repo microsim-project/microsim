@@ -98,11 +98,19 @@ let u1 = microsim::part("ATmega328P-PU")?
 
 Each step is checked against the part's description, and fails at once: a
 pad must be on a pin of the part's package, and a fuse must be one the chip
-has. A pin is wired by its pad's name, as firmware has it, or by its number
-in the package, as a netlist has it. The supply pins are not in the
-descriptions yet, so `rails` powers the whole part. A crystal goes between
-two pads that an oscillator of the part is on, and takes them from the board.
-A memory is programmed by its name in the description.
+has. A pin is wired by its pad's name, as firmware has it, or by its name in
+the package, such as `"19"`, as a netlist has it. A crystal goes between two
+pads that an oscillator of the part is on, and takes them from the board. A
+memory is programmed by its name in the description.
+
+A part is powered through its supply pins. Each is wired by its name in the
+package, as any pin, and `rails` powers those that are left: a supply from the
+positive rail and a ground from the ground. A supply or a ground on no net
+fails the build, as a chip without power does nothing. A pin for a reference
+or a regulator's capacitor may stay open. A chip's drivers are between one
+pair of rails, so supplies on different nets are refused, and grounds too. A
+part whose description has no supply pins yet is powered by `rails` as a
+whole.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

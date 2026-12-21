@@ -129,15 +129,21 @@ impl PartBuilder {
     }
 
     /// Put pin `pin` of the package, such as `"19"`, on a net of the board,
-    /// with every pad the pin carries. The pin must carry a pad: the supply
-    /// pins are powered by [`PartBuilder::rails`].
+    /// as a netlist has it: with every pad the pin carries, or as the
+    /// supply pin it is. A pin that the datasheet leaves unconnected may be
+    /// on a net, which does nothing.
     pub fn pin(mut self, pin: &str, net: NetId) -> Result<Self, PartError> {
-        let Some(pads) = self.package.pin(pin) else {
+        if let Some(pads) = self.package.pin(pin) {
+            for pad in pads {
+                self.connect(pad, net)?;
+            }
+        } else if self.package.supplies.iter().any(|(name, _)| name == pin) {
+            if self.wiring.supplies.insert(pin.to_owned(), net).is_some_and(|other| other != net) {
+                return Err(PartError::Supplied { part: self.name().into(), pin: pin.into() });
+            }
+        } else if !self.package.unconnected.iter().any(|name| name == pin) {
             let (part, package) = (self.name().into(), self.package().into());
             return Err(PartError::NoSuchPin { part, package, pin: pin.into() });
-        };
-        for pad in pads {
-            self.connect(pad, net)?;
         }
         Ok(self)
     }
@@ -175,8 +181,10 @@ impl PartBuilder {
         Ok(self)
     }
 
-    /// Power the part from `rails`. Building it fails without them, as
-    /// nothing powers a part unless the board does.
+    /// Power the part from `rails`: each supply pin that [`PartBuilder::pin`]
+    /// put on no net is on them, a supply on the positive and a ground on
+    /// the ground. Building the part fails if a supply or a ground is on no
+    /// net, as nothing powers a part unless the board does.
     #[must_use]
     pub fn rails(mut self, rails: Rails) -> Self {
         self.wiring.rails = Some(rails);
@@ -293,8 +301,11 @@ pub enum PartError {
         /// The pads its package has.
         pads: Vec<String>,
     },
-    /// The part's package has no pin of the number that carries a pad.
+    /// The part's package has no pin of the name that carries a pad or a
+    /// supply.
     NoSuchPin { part: String, package: String, pin: String },
+    /// The supply pin is on another net already.
+    Supplied { part: String, pin: String },
     /// The pad is on another net already.
     Connected { part: String, pad: String },
     /// The crystal cannot be where it was put.
@@ -321,6 +332,9 @@ impl fmt::Display for PartError {
             }
             PartError::NoSuchPin { part, package, pin } => {
                 write!(f, "the {part}'s package, {package}, has no pin {pin} that carries a pad")
+            }
+            PartError::Supplied { part, pin } => {
+                write!(f, "the {part}'s pin {pin} is on another net already")
             }
             PartError::Connected { part, pad } => {
                 write!(f, "the {part}'s pad {pad} is on another net already")

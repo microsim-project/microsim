@@ -255,11 +255,22 @@ functions = ["TEST", "SBWTCK"]
 port = false
 checked = true
 
+# The supplies. SLAS735J table 2, and the pinout of the 32-pin devices for
+# AVSS.
+[supply]
+DVCC = { role = "positive", checked = true }
+AVCC = { role = "analog", checked = true }
+DVSS = { role = "ground", checked = true }
+AVSS = { role = "ground", checked = true }
+
 # The pins. SLAS735J table 2.
 [package.N20]
+count = 20
 checked = true
 
 [package.N20.pins]
+1 = "DVCC"
+20 = "DVSS"
 2 = "P1.0"
 3 = "P1.1"
 4 = "P1.2"
@@ -280,9 +291,12 @@ checked = true
 19 = "P2.6"
 
 [package.PW20]
+count = 20
 checked = true
 
 [package.PW20.pins]
+1 = "DVCC"
+20 = "DVSS"
 2 = "P1.0"
 3 = "P1.1"
 4 = "P1.2"
@@ -303,9 +317,12 @@ checked = true
 19 = "P2.6"
 
 [package.PW28]
+count = 28
 checked = true
 
 [package.PW28.pins]
+1 = "DVCC"
+28 = "DVSS"
 2 = "P1.0"
 3 = "P1.1"
 4 = "P1.2"
@@ -333,10 +350,19 @@ checked = true
 26 = "P2.7"
 27 = "P2.6"
 
+# Table 2 has pins 27 and 28 as DVSS, and no AVSS. The pinout of the 32-pin
+# devices has pin 27 as AVSS and pin 28 as DVSS. Both are grounds. The QFN
+# pad has no number, and "Connection to VSS is recommended": it is left out.
 [package.RHB32]
+count = 32
+unconnected = ["8", "32"]
 checked = true
 
 [package.RHB32.pins]
+27 = "AVSS"
+28 = "DVSS"
+29 = "AVCC"
+30 = "DVCC"
 1 = "P1.1"
 2 = "P1.2"
 3 = "P1.3"

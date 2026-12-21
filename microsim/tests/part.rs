@@ -216,6 +216,32 @@ fn a_part_is_built_only_with_rails() {
     assert_eq!(error, Some(PartError::Build(BuildError::NoRails { reference: "U1".into() })));
 }
 
+/// SLAS735J table 2: the RHB32 has grounds on pins 27 and 28, AVCC on 29
+/// and DVCC on 30, and pins 8 and 32 are not connected. The board has each
+/// by the number of its pin, as a netlist does.
+#[test]
+fn a_part_is_powered_through_its_supply_pins() {
+    let (mut sim, rails, net) = board();
+    let rhb32 = || part("MSP430G2553IRHB32").unwrap();
+    let wired = || {
+        let grounded = rhb32().pin("27", rails.gnd).and_then(|part| part.pin("28", rails.gnd));
+        let wired = grounded.and_then(|part| part.pin("29", rails.vcc)?.pin("8", net));
+        wired.unwrap_or_else(|error| panic!("{error}"))
+    };
+
+    let error = wired().build("U1", &mut sim).expect_err("DVCC is on no net");
+    assert_eq!(error.to_string(), "cannot build U1: its pin 30, DVCC, is not connected");
+    let u1 = wired().pin("30", rails.vcc).and_then(|part| part.build("U1", &mut sim));
+    let u1 = u1.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(sim.rails(u1.component()), Some(rails));
+
+    // The rails power the pins that are left.
+    assert!(rhb32().pin("30", rails.vcc).unwrap().rails(rails).build("U2", &mut sim).is_ok());
+    let error = refused(wired().pin("29", net));
+    assert_eq!(error.to_string(), "the MSP430G2553IRHB32's pin 29 is on another net already");
+    assert!(matches!(refused(rhb32().pin("33", net)), PartError::NoSuchPin { .. }));
+}
+
 /// The ATmega328P has 32 KiB of flash: nothing is at 1 MiB.
 #[test]
 fn firmware_the_memory_does_not_take_fails_the_build() {
