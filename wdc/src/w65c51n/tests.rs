@@ -4,13 +4,15 @@
 //!
 //! The registers are at 0x4000 + RS, table 1: the data registers 0, the
 //! status register 1, the command register 2 and the control register 3.
-//! The board runs PHI2 at 1 MHz, and the crystal on XTLI at 1.8432 MHz.
+//! The board runs PHI2 at 1 MHz, and the crystal on XTLI at 1.8432 MHz,
+//! whose edge 0 is PHI2's.
 
 use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::{Clock, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -48,16 +50,26 @@ fn peek(mcu: &Board, addr: u16) -> u8 {
     mcu.mem.peek(addr).unwrap()
 }
 
-/// The cycles at which `pin` changed, and to what.
-fn edges(mcu: &Board, pin: &str) -> Vec<(u64, Level)> {
-    let history = mcu.nets().history(mcu.pin(pin).unwrap());
-    let cycle = |time: microsim_core::sim::Time| time.as_ps() / (1_000_000_000_000 / HZ);
-    history.iter().map(|&(time, level)| (cycle(time), level)).collect()
+/// The times at which `pin` changed, and to what.
+fn edges(mcu: &Board, pin: &str) -> Vec<(Time, Level)> {
+    mcu.nets().history(mcu.pin(pin).unwrap()).to_vec()
 }
 
-/// The first PHI2 edge at or after `crystal` cycles of XTLI from `cycle`.
-fn after_crystal(cycle: u64, crystal: u64) -> u64 {
-    cycle + (crystal * HZ).div_ceil(XTLI)
+/// The crystal on XTLI.
+fn crystal() -> Clock {
+    Clock::new(XTLI)
+}
+
+/// The crystal's edge at `time`, which has to be one.
+fn crystal_edge(time: Time) -> u64 {
+    let edge = crystal().edge_at_or_after(time);
+    assert_eq!(crystal().time_of_edge(edge), time, "{time:?} is an edge of the crystal");
+    edge
+}
+
+/// The time `crystal` cycles of XTLI after its edge at `time`.
+fn after_crystal(time: Time, crystal: u64) -> Time {
+    self::crystal().time_of_edge(crystal_edge(time) + crystal)
 }
 
 /// Put `bits` on RxD from `cycle`, each `1 / baud` long, and then leave
@@ -68,9 +80,7 @@ fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     let start = mcu.time_of_cycle(cycle).as_ps();
-    let at = |bit: usize| {
-        microsim_core::sim::Time::from_ps(start + bit as u64 * 1_000_000_000_000 / baud)
-    };
+    let at = |bit: usize| Time::from_ps(start + bit as u64 * 1_000_000_000_000 / baud);
     for (bit, &high) in bits.iter().enumerate() {
         mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, at(bit));
     }
@@ -124,7 +134,7 @@ fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
             expected.push((after_crystal(start, bit as u64 * 96), level));
         }
     }
-    let sent: Vec<_> = edges.into_iter().filter(|&(cycle, _)| cycle >= start).collect();
+    let sent: Vec<_> = edges.into_iter().filter(|&(time, _)| time >= start).collect();
     assert_eq!(sent, expected);
 }
 
@@ -154,19 +164,16 @@ fn the_control_register_selects_the_baud_rate() {
             ),
             &[0x10 | select as u8],
         );
-        let low = (9_000_000.0 / rate) as u64;
-        run_to(&mut mcu, low + 1_000).unwrap();
+        let low = 9_000_000.0 / rate;
+        run_to(&mut mcu, low as u64 + 1_000).unwrap();
         let edges = edges(&mcu, "ACIA.TxD");
         let (fell, _) = edges.iter().copied().find(|&(_, level)| level == Level::Low).unwrap();
         let (rose, _) =
-            edges.iter().copied().find(|&(cycle, l)| cycle > fell && l == Level::High).unwrap();
-        // The datasheet rounds 109.92 and 134.58, by up to 0.004 %.
-        let error = ((rose - fell) as f64 - 9_000_000.0 / rate).abs();
-        assert!(
-            error <= 1.0 + 4e-5 * 9_000_000.0 / rate,
-            "{rate} baud: TxD low for {} µs",
-            rose - fell
-        );
+            edges.iter().copied().find(|&(time, l)| time > fell && l == Level::High).unwrap();
+        // The datasheet rounds 109.92 and 134.58, by up to 0.004 %, and the
+        // crystal's edges fall on whole picoseconds.
+        let us = (rose.as_ps() - fell.as_ps()) as f64 / 1e6;
+        assert!((us - low).abs() <= 1e-6 + 4e-5 * low, "{rate} baud: TxD low for {us} µs");
     }
 }
 
@@ -196,7 +203,7 @@ fn the_control_register_selects_the_word_length() {
         let edges = edges(&mcu, "ACIA.TxD");
         let (fell, _) = edges.iter().copied().find(|&(_, level)| level == Level::Low).unwrap();
         let (rose, _) =
-            edges.iter().copied().find(|&(cycle, l)| cycle > fell && l == Level::High).unwrap();
+            edges.iter().copied().find(|&(time, l)| time > fell && l == Level::High).unwrap();
         // At 115,200 baud, a bit is 16 cycles of XTLI.
         assert_eq!(rose, after_crystal(fell, (1 + bits) * 16), "{bits} data bits");
     }
@@ -548,6 +555,38 @@ fn a_received_byte_interrupts_while_dtr_is_set_and_ird_clear() {
     let falls = edges(&mcu, "IRQB").iter().filter(|&&(_, level)| level == Level::Low).count();
     assert_eq!(falls, 1);
     assert_eq!(level(&mcu, "IRQB"), Level::High);
+}
+
+/// A received byte pulls IRQB low in the middle of its first stop bit, at an
+/// edge of the crystal.
+///
+/// The receiver sees RxD fall at 100 µs at the crystal's next edge, and the
+/// middle of the stop bit is 9½ bits of 96 cycles of XTLI after it, at 19,200
+/// baud. The datasheet, "Receiver Data Register Full (Bit 3)" and "Interrupt
+/// Logic".
+#[test]
+fn a_received_byte_pulls_irqb_low_at_an_edge_of_the_crystal() {
+    let mut mcu = board(
+        w65c02_asm!(
+            r#"
+            reset:
+                lda #$1F
+                sta $4003
+                lda #$09
+                sta $4002
+                stp
+            .segment "VECTORS"
+                .word reset, reset, reset
+            "#
+        ),
+        &[],
+    );
+    put_on_rxd(&mut mcu, 100, 19_200, &frame(0x42));
+    run_to(&mut mcu, 1_000).unwrap();
+    let start = crystal().edge_at_or_after(Time::from_us(100));
+    let (fell, _) =
+        edges(&mcu, "IRQB").into_iter().find(|&(_, level)| level == Level::Low).unwrap();
+    assert_eq!(fell, crystal().time_of_edge(start + 9 * 96 + 48));
 }
 
 /// With IRD set, a received byte neither sets the IRQ bit nor pulls IRQB low.

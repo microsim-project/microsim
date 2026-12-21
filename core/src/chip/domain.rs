@@ -1,9 +1,9 @@
 //! Clock domains: the clocks a chip's peripherals count, each the chip's
-//! clock behind gates.
+//! clock behind gates or an oscillator of its own.
 //!
 //! The chip's own clock is the domain [`DomainId::CHIP`]. It never stops:
-//! it is what the core's cycles and the chip's time are counted in. Every
-//! other domain has a parent and a gate, and runs while its gate is open
+//! it is what the core's cycles and the chip's time are counted in. A
+//! gated domain has a parent and a gate, and runs while its gate is open
 //! and its parent runs. A domain that runs has the chip's edges, so a
 //! peripheral in it counts the same cycles as the chip, less those it was
 //! stopped for. A stopped domain has no edges, so whatever counts it is
@@ -12,6 +12,10 @@
 //!
 //! A gate opens or closes from the chip's next edge: the edge at which it
 //! is set is the last one that the domain has, or the last one it lacks.
+//!
+//! An oscillator domain has edges of its own, such as those of a crystal,
+//! which need not fall on the chip's. It starts with the chip's clock, and
+//! runs from then on.
 // TODO: measure on hardware how many cycles a peripheral clock takes to
 // stop and start once its enable bit is written.
 
@@ -36,6 +40,8 @@ impl DomainId {
 pub struct Domains {
     /// [`DomainId::CHIP`] first. A domain comes after its parent.
     domains: Vec<Domain>,
+    /// Whether any of them is an oscillator.
+    oscillators: bool,
 }
 
 struct Domain {
@@ -57,6 +63,8 @@ struct Domain {
     last_reset: Option<(Reset, u64)>,
     /// Its own cycle from which the chip runs, unless it is held in reset.
     running_since: Option<u64>,
+    /// It is an oscillator of its own, not the chip's clock.
+    oscillator: bool,
 }
 
 impl Domains {
@@ -72,14 +80,16 @@ impl Domains {
             start: 0,
             last_reset: None,
             running_since: Some(0),
+            oscillator: false,
         };
-        Domains { domains: vec![chip] }
+        Domains { domains: vec![chip], oscillators: false }
     }
 
     /// Add a domain under `parent`, its gate open or closed at power-on and
     /// after a reset. Only before the chip's clock has counted a cycle.
     pub(super) fn add(&mut self, parent: DomainId, open: bool) -> DomainId {
         assert!(parent.0 < self.domains.len(), "the parent domain is the chip's");
+        assert!(!self.domains[parent.0].oscillator, "an oscillator has no domains under it");
         let id = DomainId(self.domains.len());
         let chip = &self.domains[0];
         let mut domain = Domain {
@@ -92,11 +102,33 @@ impl Domains {
             start: 0,
             last_reset: None,
             running_since: Some(0),
+            oscillator: false,
         };
         if !(open && self.running(parent)) {
             domain.clock.stop(0);
         }
         self.domains.push(domain);
+        id
+    }
+
+    /// Add an oscillator domain of `hz`, whose edge 0 falls on the chip's.
+    /// Only before the chip's clock has counted a cycle.
+    pub(super) fn add_oscillator(&mut self, hz: u64) -> DomainId {
+        let id = DomainId(self.domains.len());
+        self.oscillators = true;
+        let start = self.domains[0].clock.time_of_edge(0);
+        self.domains.push(Domain {
+            parent: DomainId::CHIP,
+            open: true,
+            initial: true,
+            clock: Clock::starting(hz, start),
+            lag: 0,
+            since: 0,
+            start: 0,
+            last_reset: None,
+            running_since: Some(0),
+            oscillator: true,
+        });
         id
     }
 
@@ -107,6 +139,10 @@ impl Domains {
         *chip = Clock::starting(chip.hz(), time);
         let chip = self.domains[0].clock.clone();
         for domain in &mut self.domains[1..] {
+            if domain.oscillator {
+                domain.clock = Clock::starting(domain.clock.hz(), time);
+                continue;
+            }
             let stopped = domain.clock.stopped().is_some();
             domain.clock = chip.clone();
             if stopped {
@@ -140,6 +176,16 @@ impl Domains {
         self.domains.iter().map(|domain| domain.clock.changes()).sum()
     }
 
+    /// Whether the domain is an oscillator of its own.
+    pub fn is_oscillator(&self, id: DomainId) -> bool {
+        self.domains[id.0].oscillator
+    }
+
+    /// Whether any domain is an oscillator of its own.
+    pub fn has_oscillators(&self) -> bool {
+        self.oscillators
+    }
+
     /// Whether the domain has edges now, or from the chip's next edge if it
     /// is to start then.
     pub fn running(&self, id: DomainId) -> bool {
@@ -148,23 +194,51 @@ impl Domains {
 
     /// Whether the domain has an edge at the chip's edge `cycle`, which is
     /// not before its latest start or stop: it started by then, and has not
-    /// stopped before.
+    /// stopped before. An oscillator runs, so a peripheral in it is polled
+    /// whenever the chip is, at the oscillator's last edge.
     pub fn ticks(&self, id: DomainId, cycle: u64) -> bool {
         let domain = &self.domains[id.0];
-        cycle >= domain.start
-            && domain.clock.stopped().is_none_or(|last| cycle <= last + domain.lag)
+        domain.oscillator
+            || cycle >= domain.start
+                && domain.clock.stopped().is_none_or(|last| cycle <= last + domain.lag)
     }
 
     /// The domain's last edge at or before the chip's edge `cycle`, which is
     /// not before its latest start or stop.
     pub fn cycle_at(&self, id: DomainId, cycle: u64) -> u64 {
         let domain = &self.domains[id.0];
+        if domain.oscillator {
+            return self.oscillator_cycle_at(id, cycle);
+        }
         domain.clock.stopped().unwrap_or_else(|| cycle - domain.lag)
     }
 
-    /// The chip's edge of the domain's edge `cycle`, while it runs.
+    /// [`Domains::cycle_at`] for an oscillator, out of the way of the
+    /// chip's domains.
+    // Keeping this and the oscillator's paths of `BusCx` out of line cut what
+    // oscillators cost the STM32C031's toggle benchmark, which has none, from
+    // 1.5% more instructions to 0.9%.
+    #[cold]
+    fn oscillator_cycle_at(&self, id: DomainId, cycle: u64) -> u64 {
+        self.cycle_at_time(id, self.chip().time_of_edge(cycle))
+    }
+
+    /// An oscillator's last edge at or before `time`: its edge 0 before
+    /// that.
+    pub fn cycle_at_time(&self, id: DomainId, time: Time) -> u64 {
+        assert!(self.is_oscillator(id), "only an oscillator has edges off the chip's");
+        let clock = &self.domains[id.0].clock;
+        let edge = clock.edge_at_or_after(time);
+        if edge == 0 || clock.time_of_edge(edge) == time { edge } else { edge - 1 }
+    }
+
+    /// The chip's edge of the domain's edge `cycle`, while it runs. For an
+    /// oscillator, the chip's first edge at or after it.
     pub(crate) fn chip_cycle(&self, id: DomainId, cycle: u64) -> Option<u64> {
         let domain = &self.domains[id.0];
+        if domain.oscillator {
+            return Some(self.chip().edge_at_or_after(domain.clock.time_of_edge(cycle)));
+        }
         self.running(id).then(|| cycle + domain.lag)
     }
 
@@ -183,7 +257,8 @@ impl Domains {
     pub(super) fn change_chip(&mut self, change: ClockChange) {
         let (chip, domains) = self.domains.split_first_mut().expect("the chip's domain");
         chip.clock.change(change);
-        for domain in domains.iter_mut().filter(|domain| domain.clock.stopped().is_none()) {
+        let follow = |domain: &&mut Domain| !domain.oscillator && domain.clock.stopped().is_none();
+        for domain in domains.iter_mut().filter(follow) {
             // A domain that started again after the edge of the change
             // follows from its start.
             let from = (change.from_edge - domain.lag).max(domain.since);
@@ -196,6 +271,7 @@ impl Domains {
     /// `cycle`. Returns the domains that stopped or started, and which.
     pub(super) fn set(&mut self, id: DomainId, open: bool, cycle: u64) -> Vec<(DomainId, bool)> {
         assert_ne!(id, DomainId::CHIP, "the chip's own clock has no gate");
+        assert!(!self.domains[id.0].oscillator, "an oscillator has no gate");
         self.domains[id.0].open = open;
         self.settle(cycle)
     }
@@ -235,6 +311,9 @@ impl Domains {
     fn settle(&mut self, cycle: u64) -> Vec<(DomainId, bool)> {
         let mut changed = Vec::new();
         for index in 1..self.domains.len() {
+            if self.domains[index].oscillator {
+                continue;
+            }
             let parent = self.domains[index].parent;
             let run = self.domains[index].open && self.running(parent);
             let (chip, domains) = self.domains.split_first_mut().expect("the chip's domain");
@@ -417,6 +496,62 @@ mod tests {
         assert_eq!(domains.clock(on).time_of_edge(2), Time::from_us(5));
         assert_eq!(domains.clock(off).time_of_edge(0), Time::from_us(3));
         assert!(!domains.running(off));
+    }
+
+    /// A chip at 1 MHz with a crystal of 1.8432 MHz.
+    fn crystal() -> (Domains, DomainId) {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let crystal = domains.add_oscillator(1_843_200);
+        (domains, crystal)
+    }
+
+    #[test]
+    fn an_oscillator_counts_edges_of_its_own() {
+        let (domains, crystal) = crystal();
+        assert!(domains.is_oscillator(crystal) && !domains.is_oscillator(DomainId::CHIP));
+        let clock = Clock::new(1_843_200);
+        assert_eq!(domains.clock(crystal).time_of_edge(1_000), clock.time_of_edge(1_000));
+        assert!(domains.running(crystal) && domains.ticks(crystal, 7));
+    }
+
+    /// At an edge of the chip, an oscillator is at its last edge at or
+    /// before it, and an edge of the oscillator is seen at the chip's
+    /// first edge at or after it.
+    #[test]
+    fn an_oscillator_meets_the_chip_at_the_edges_around_its_own() {
+        let (domains, crystal) = crystal();
+        // The crystal's edge 18 is at 9.766 µs, 19 at 10.308 µs.
+        assert_eq!(domains.cycle_at(crystal, 10), 18);
+        assert_eq!(domains.chip_cycle(crystal, 19), Some(11));
+        assert_eq!(domains.cycle_at_time(crystal, Time::from_us(10)), 18);
+        let edge = domains.clock(crystal).time_of_edge(19);
+        assert_eq!(domains.cycle_at_time(crystal, edge), 19);
+        assert_eq!(domains.cycle_at(crystal, 0), 0);
+    }
+
+    #[test]
+    fn an_oscillator_keeps_its_frequency_when_the_chips_changes() {
+        let (mut domains, crystal) = crystal();
+        domains.change_chip(ClockChange { from_edge: 40, hz: 3_000_000, phase: None });
+        let clock = Clock::new(1_843_200);
+        assert_eq!(domains.clock(crystal).time_of_edge(500), clock.time_of_edge(500));
+        assert_eq!(domains.reset(50), []);
+        assert!(domains.running(crystal));
+    }
+
+    #[test]
+    fn an_oscillator_starts_with_a_chip_added_later() {
+        let (mut domains, crystal) = crystal();
+        domains.start_at(Time::from_us(3));
+        let clock = Clock::starting(1_843_200, Time::from_us(3));
+        assert_eq!(domains.clock(crystal).time_of_edge(7), clock.time_of_edge(7));
+    }
+
+    #[test]
+    #[should_panic(expected = "an oscillator has no gate")]
+    fn an_oscillator_has_no_gate() {
+        let (mut domains, crystal) = crystal();
+        domains.set(crystal, false, 3);
     }
 
     #[test]

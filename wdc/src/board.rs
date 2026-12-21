@@ -378,6 +378,8 @@ impl Core for Processor {
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
+        // The peripherals with a crystal of their own, and its frequency.
+        let mut crystals = Vec::new();
         peripherals.push("W65C02S", interrupt_pins(irqb, nmib));
         for peripheral in &description.peripherals {
             let name = &peripheral.name;
@@ -406,7 +408,9 @@ impl Core for Processor {
                     let acia_pins = acia_pins(name, &mut pin, nets, component, now, irqb);
                     let acia =
                         w65c51n::new(peripheral, acia_pins, nets, component).map_err(refuse)?;
-                    peripherals.push(name, acia)
+                    let id = peripherals.push(name, acia);
+                    crystals.extend(peripheral.clock.map(|hz| (id, hz)));
+                    id
                 }
                 kind => return Err(refuse(format!("{name} is a {kind}, which has no model"))),
             };
@@ -420,7 +424,11 @@ impl Core for Processor {
             }));
         }
 
-        let chip = Chip::new(Io::new(peripherals, map), hz);
+        let mut chip = Chip::new(Io::new(peripherals, map), hz);
+        for (id, hz) in crystals {
+            let crystal = chip.add_oscillator(hz);
+            chip.place(id, crystal);
+        }
         Ok(Machine::new(name, Processor::default(), memory, chip, pins))
     }
 

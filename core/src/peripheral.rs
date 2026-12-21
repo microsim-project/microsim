@@ -29,7 +29,8 @@ pub mod task;
 /// `cycle` is its last edge, which may be long before [`BusCx::time`].
 pub struct BusCx<'a> {
     /// The cycle being processed of the peripheral's clock: its last edge
-    /// at or before the chip's edge being processed.
+    /// at or before the chip's edge being processed, or for an oscillator
+    /// at or before the time being processed.
     pub cycle: u64,
     pub nets: &'a Nets,
     /// The clock of the peripheral's domain.
@@ -37,8 +38,14 @@ pub struct BusCx<'a> {
     pub effects: &'a mut Vec<Effect>,
     /// The chip's own clock.
     chip_clock: &'a Clock,
-    /// The chip's edge being processed.
+    /// The chip's edge being processed: at or after `at`.
     chip_cycle: u64,
+    /// The time being processed, if it falls between the chip's edges, as
+    /// when the chip is polled at an edge of an oscillator.
+    at: Option<Time>,
+    /// The domain entered is an oscillator: the time is `at`, not the
+    /// chip's edge.
+    own_time: bool,
     /// The chip's clock domains, if it has others than its own.
     domains: Option<&'a Domains>,
     /// The domain of the peripheral being polled or accessed.
@@ -139,6 +146,8 @@ impl<'a> BusCx<'a> {
             effects,
             chip_clock: clock,
             chip_cycle: cycle,
+            at: None,
+            own_time: false,
             domains: None,
             domain: DomainId::CHIP,
             gates: Vec::new(),
@@ -206,6 +215,20 @@ impl<'a> BusCx<'a> {
         self.outside = outside;
     }
 
+    /// For the chip: process the time `at`, between the chip's edge before
+    /// `cycle` and that edge. A peripheral on the chip's clock sees it as
+    /// that edge, and one in an oscillator as its own last edge.
+    pub(crate) fn set_moment(&mut self, at: Time) {
+        assert_eq!(self.domain, DomainId::CHIP, "the moment is set before a domain is entered");
+        self.at = Some(at);
+    }
+
+    /// The time being processed: the chip's edge, or a time before it
+    /// that an oscillator has an edge at.
+    pub(crate) fn moment(&self) -> Time {
+        self.at.unwrap_or_else(|| self.chip_clock.time_of_edge(self.chip_cycle))
+    }
+
     /// For the chip: see everything from the domain `id`, for a peripheral
     /// in it.
     pub(crate) fn enter(&mut self, id: DomainId) {
@@ -216,12 +239,51 @@ impl<'a> BusCx<'a> {
         }
         self.domain = id;
         match self.domains {
+            Some(domains) if domains.is_oscillator(id) => self.enter_oscillator(domains, id),
             Some(domains) => {
+                self.own_time = false;
                 self.cycle = domains.cycle_at(id, self.chip_cycle);
                 self.clock = domains.clock(id);
             }
             None => assert_eq!(id, DomainId::CHIP, "a chip without domains has only its own"),
         }
+    }
+
+    /// [`BusCx::enter`] for an oscillator, kept out of line for the chip's
+    /// domains, as [`Domains::cycle_at`] is.
+    #[cold]
+    fn enter_oscillator(&mut self, domains: &'a Domains, id: DomainId) {
+        self.own_time = true;
+        self.cycle = domains.cycle_at_time(id, self.moment());
+        self.clock = domains.clock(id);
+    }
+
+    /// The time of the edge `cycle` of the oscillator `id`.
+    pub(crate) fn time_of(&self, id: DomainId, cycle: u64) -> Time {
+        let domains = self.domains.expect("a chip with an oscillator has domains");
+        domains.clock(id).time_of_edge(cycle)
+    }
+
+    /// Whether the domain `id` is an oscillator of its own.
+    pub(crate) fn is_oscillator(&self, id: DomainId) -> bool {
+        self.domains.is_some_and(|domains| domains.is_oscillator(id))
+    }
+
+    /// Whether the chip has an oscillator of its own.
+    pub(crate) fn has_oscillators(&self) -> bool {
+        self.domains.is_some_and(Domains::has_oscillators)
+    }
+
+    /// The last of the chip's edges at which the peripheral being polled
+    /// is still at `cycle`, before its domain's next edge.
+    pub(crate) fn last_chip_edge_of_cycle(&self) -> u64 {
+        if self.own_time { self.last_chip_edge_of_own_cycle() } else { self.chip_cycle }
+    }
+
+    /// [`BusCx::last_chip_edge_of_cycle`] in an oscillator.
+    #[cold]
+    fn last_chip_edge_of_own_cycle(&self) -> u64 {
+        self.chip_clock.edge_at_or_after(self.clock.time_of_edge(self.cycle + 1)) - 1
     }
 
     /// The domain of the peripheral being polled or accessed.
@@ -234,14 +296,15 @@ impl<'a> BusCx<'a> {
         id == DomainId::CHIP || self.domains.is_none_or(|domains| domains.running(id))
     }
 
-    /// The chip's edge being processed.
-    pub(crate) fn chip_cycle(&self) -> u64 {
-        self.chip_cycle
-    }
-
-    /// The cycle of the domain `id` at the chip's edge being processed.
+    /// The cycle of the domain `id` at the chip's edge being processed, or
+    /// for an oscillator at the time being processed.
     pub(crate) fn cycle_in(&self, id: DomainId) -> u64 {
-        self.cycle_in_at(id, self.chip_cycle)
+        match self.domains {
+            Some(domains) if domains.has_oscillators() && domains.is_oscillator(id) => {
+                domains.cycle_at_time(id, self.moment())
+            }
+            _ => self.cycle_in_at(id, self.chip_cycle),
+        }
     }
 
     /// The cycle of the domain `id` at the chip's edge `cycle`, which is
@@ -475,10 +538,24 @@ impl<'a> BusCx<'a> {
         self.fault.take()
     }
 
-    /// The time of the chip's edge being processed. For a peripheral whose
-    /// domain runs, that is the time of `cycle`.
+    /// The time being processed. For a peripheral whose domain is the
+    /// chip's clock or gated from it, that is the chip's edge, the time of
+    /// `cycle` while the domain runs. For one in an oscillator, it is the
+    /// time of `cycle` when the chip is polled at that edge, and a time
+    /// after it when the chip is polled for something else, such as a
+    /// register access.
     pub fn time(&self) -> Time {
-        self.chip_clock.time_of_edge(self.chip_cycle)
+        if self.own_time {
+            self.own_moment()
+        } else {
+            self.chip_clock.time_of_edge(self.chip_cycle)
+        }
+    }
+
+    /// [`BusCx::moment`] in an oscillator, kept out of line.
+    #[cold]
+    fn own_moment(&self) -> Time {
+        self.moment()
     }
 
     /// Report something probably wrong. See [`crate::finding`]. The
@@ -487,7 +564,7 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::Finding(finding));
     }
 
-    /// Change a driver at the chip's edge being processed.
+    /// Change a driver at the time being processed, [`BusCx::time`].
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         let time = self.time();
         self.effects.push(Effect::Drive { driver, drive, time });

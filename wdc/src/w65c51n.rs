@@ -11,11 +11,12 @@
 //! of the settings while a byte is being sent or received.
 //!
 //! The baud rate generator runs from the crystal on XTLI, at the frequency
-//! the description gives as the peripheral's `clock`, not from PHI2. Each
-//! bit starts at an exact time of the crystal. TxD changes at the first
-//! PHI2 edge at or after it, so up to a PHI2 cycle late. The receiver
-//! samples RxD at its exact times, from the net's history, and sets its
-//! flags at the first PHI2 edge at or after the sample.
+//! the description gives as the peripheral's `clock`, not from PHI2. The
+//! board puts the model in a clock domain of that crystal, so that it
+//! counts the crystal's cycles, and TxD changes at its edges. The receiver
+//! samples RxD at the crystal's edges, from the net's history, and sets its
+//! flags and IRQB there. A register access comes at a PHI2 edge, which the
+//! model sees at the crystal's last edge.
 //!
 //! The transmit data register empty bit always reads 1, as the datasheet
 //! says: firmware has to wait out each byte. Writing the next byte before
@@ -28,7 +29,7 @@ use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time, first};
+use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
 /// The electrical characteristics of the model's drivers.
@@ -84,8 +85,8 @@ struct Drivers {
     irqb: DriverId,
 }
 
-/// A byte going out: TxD's level from each of these cycles on, and the
-/// cycle at which its stop bits end.
+/// A byte going out: TxD's level from each of these cycles of the crystal
+/// on, and the cycle at which its stop bits end.
 #[derive(Clone, Debug)]
 struct Sending {
     levels: Vec<(u64, bool)>,
@@ -97,9 +98,10 @@ struct Sending {
 enum Receiving {
     /// Waiting for RxD to fall after this time, for a start bit.
     Idle { after: Time },
-    /// A frame whose start bit began at `start`, with bit `next` the next
-    /// to sample, counting the start bit as 0, and the data bits so far.
-    Frame { start: Time, next: u32, data: u8 },
+    /// A frame whose start bit the receiver saw at the crystal's cycle
+    /// `start`, with bit `next` the next to sample, counting the start bit
+    /// as 0, and the data bits so far.
+    Frame { start: u64, next: u32, data: u8 },
 }
 
 /// The registers and the state of a W65C51N.
@@ -108,7 +110,7 @@ pub struct Acia {
     base: u32,
     /// The bytes from one copy of the registers to the next.
     repeat: u32,
-    /// The crystal's frequency.
+    /// The crystal's frequency, which the model's clock has to be.
     xtli: u64,
     pins: Pins,
     drivers: Drivers,
@@ -137,8 +139,10 @@ pub struct Acia {
 }
 
 /// A W65C51N as `description` places it, on `pins`, with its drivers in
-/// `component`. Its registers must be where table 1 puts them, and its
-/// `clock` is the crystal on XTLI.
+/// `component`.
+///
+/// Its registers must be where table 1 puts them, and its `clock` is the
+/// crystal on XTLI, whose clock domain the board puts it in.
 pub fn new(
     description: &Description,
     pins: Pins,
@@ -256,6 +260,7 @@ impl Acia {
     /// Bring everything up to the cycle being processed.
     fn catch_up(&mut self, cx: &mut BusCx) {
         if self.receiving.is_none() {
+            assert_eq!(cx.clock.hz(), self.xtli, "the W65C51N is in a clock domain of its crystal");
             self.receiving = Some(Receiving::Idle { after: cx.time() });
         }
         self.send(cx);
@@ -271,9 +276,7 @@ impl Acia {
             next.or(Some(sending.end).filter(|&end| end > cx.cycle))
         });
         let receive = match self.receiving {
-            Some(Receiving::Frame { start, next, .. }) => {
-                Some(cx.clock.edge_at_or_after(self.sample_time(start, next)))
-            }
+            Some(Receiving::Frame { start, next, .. }) => Some(self.sample_cycle(start, next)),
             _ => None,
         };
         [send, receive].into_iter().flatten().min()
@@ -308,15 +311,16 @@ impl Acia {
         }
     }
 
-    /// When the middle of bit `bit` of a frame whose start bit began at
-    /// `start` is: where the receiver samples it.
+    /// The crystal's cycle in the middle of bit `bit` of a frame whose
+    /// start bit the receiver saw at its cycle `start`: where the receiver
+    /// samples it.
     // TODO: the datasheet does not say where in a bit the receiver samples
     // RxD, nor how soon after RxD falls it takes it for a start bit. This
-    // samples each bit in its middle, counting from the fall. It needs a
-    // test on hardware.
-    fn sample_time(&self, start: Time, bit: u32) -> Time {
-        let crystal = Clock::starting(self.xtli, start);
-        crystal.time_of_edge(u64::from(bit) * self.bit_length() + self.bit_length() / 2)
+    // sees the fall at the crystal's first edge at or after it, and samples
+    // each bit in its middle, counting from there. It needs a test on
+    // hardware.
+    fn sample_cycle(&self, start: u64, bit: u32) -> u64 {
+        start + u64::from(bit) * self.bit_length() + self.bit_length() / 2
     }
 
     /// Receive what RxD carried up to the cycle being processed.
@@ -325,9 +329,10 @@ impl Acia {
         loop {
             match self.receiving.expect("the receiver starts before it receives") {
                 Receiving::Idle { after } => {
-                    let Some(start) = fall(cx.nets.history(self.pins.rxd), after, now) else {
+                    let Some(fell) = fall(cx.nets.history(self.pins.rxd), after, now) else {
                         return;
                     };
+                    let start = cx.clock.edge_at_or_after(fell);
                     self.receiving = Some(Receiving::Frame { start, next: 0, data: 0 });
                     if !self.receiver_at_baud_rate() {
                         // The datasheet's table has control register bit 4
@@ -335,22 +340,23 @@ impl Acia {
                         // and its text "1/16 an XTLI external clock". The
                         // board leaves RxC unconnected.
                         // TODO: settle on hardware which clock it is.
-                        let level = cx.nets.level_at(self.pins.rxc, start);
+                        let level = cx.nets.level_at(self.pins.rxc, fell);
                         let by = "the W65C51N's receive clock, on RxC";
-                        match Finding::unclear_input(level, self.pins.rxc, start, by) {
+                        match Finding::unclear_input(level, self.pins.rxc, fell, by) {
                             Some(finding) => cx.report(finding),
                             None => {
                                 self.unmodelled.get_or_insert("a receiver clocked from RxC");
                             }
                         }
-                        self.receiving = Some(Receiving::Idle { after: start });
+                        self.receiving = Some(Receiving::Idle { after: fell });
                     }
                 }
                 Receiving::Frame { start, next, data } => {
-                    let time = self.sample_time(start, next);
-                    if time > now {
+                    let cycle = self.sample_cycle(start, next);
+                    if cycle > cx.cycle {
                         return;
                     }
+                    let time = cx.clock.time_of_edge(cycle);
                     let level = cx.nets.level_at(self.pins.rxd, time);
                     if let Some(finding) =
                         Finding::unclear_input(level, self.pins.rxd, time, RECEIVER)
@@ -453,9 +459,11 @@ impl Acia {
         (addr - self.base) % self.repeat
     }
 
-    /// Start sending `value` in the cycle being processed.
+    /// Start sending `value` from the crystal's next edge, the first at
+    /// which the transmitter sees the write.
     // TODO: the datasheet does not say how soon after the write the start
-    // bit begins. This begins it at once. It needs a test on hardware.
+    // bit begins. This begins it at the crystal's next edge. It needs a
+    // test on hardware.
     fn start_sending(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.breaking() {
             return Err(PeripheralFault::Unmodelled { what: "a byte to send during a break" });
@@ -473,17 +481,16 @@ impl Acia {
         if self.sending_in(cx.cycle) {
             cx.report(Finding::busy(cx.time(), TRANSMITTER));
         }
-        let crystal = Clock::starting(self.xtli, cx.time());
-        let at = |crystal_cycles| cx.clock.edge_at_or_after(crystal.time_of_edge(crystal_cycles));
+        let start = cx.cycle + 1;
         let bits = self.word_length();
         let length = self.bit_length();
-        let mut levels = vec![(cx.cycle, false)];
+        let mut levels = vec![(start, false)];
         for bit in 0..bits {
-            levels.push((at(u64::from(bit + 1) * length), value & 1 << bit != 0));
+            levels.push((start + u64::from(bit + 1) * length, value & 1 << bit != 0));
         }
-        let stop = u64::from(bits + 1) * length;
-        levels.push((at(stop), true));
-        let end = at(stop + self.stop_halves() * length / 2);
+        let stop = start + u64::from(bits + 1) * length;
+        levels.push((stop, true));
+        let end = stop + self.stop_halves() * length / 2;
         self.sending = Some(Sending { levels, end });
         Ok(())
     }

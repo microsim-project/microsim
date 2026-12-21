@@ -290,8 +290,7 @@ impl<C: Core> Machine<C> {
     /// The next cycle at which something wakes the chip: a peripheral, or
     /// the core itself.
     fn wake_time(&self) -> Option<Time> {
-        let cycle = [self.chip.io.wake(), self.cpu.next_event()].into_iter().flatten().min()?;
-        Some(self.chip.clock().time_of_edge(cycle))
+        self.chip.wake_time(self.cpu.next_event())
     }
 
     /// Do the next thing. Everything due at the current cycle has happened.
@@ -322,8 +321,7 @@ impl<C: Core> Machine<C> {
         let Some((cycle, answer)) = self.chip.answer.take() else {
             // Only a peripheral ends the wait. The core's own events,
             // such as its timer's, wait with the instruction.
-            let wake = self.chip.io.wake().map(|cycle| self.chip.clock().time_of_edge(cycle));
-            return Ok(Activity::Blocked { wake });
+            return Ok(Activity::Blocked { wake: self.chip.wake_time(None) });
         };
         // The access took that much longer, and so does the instruction.
         // The core carries on where the simulation has let the wait get

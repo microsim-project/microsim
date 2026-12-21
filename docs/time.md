@@ -63,6 +63,15 @@ stopped its count holds and it is not polled, and what woke it in the meantime
 waits until the domain runs again. A register access to it sees the domain's
 last edge. `core/src/chip/domain.rs` has them.
 
+A domain can instead be an oscillator of its own, such as the crystal that a
+UART times its bits from, whose edges need not fall on the chip's. A
+peripheral in it counts the oscillator's edges and is polled at those it waits
+for, between the chip's edges, so that what it drives changes at their times.
+The chip sees its interrupt requests at the chip's next edge. A register access
+comes at an edge of the chip, and the peripheral sees it at its own last edge.
+A synchroniser's delay between the two clocks is up to the model, where its
+datasheet gives one.
+
 A clock that several chips share would be a device of its own that drives a
 net.
 

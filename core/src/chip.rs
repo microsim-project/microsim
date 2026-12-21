@@ -105,6 +105,9 @@ pub struct Chip {
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
+    /// The time of a poll between the chip's edges, for an oscillator, until
+    /// the poll takes it.
+    moment: Option<Time>,
     /// Where the core starts, if a peripheral let the chip out of reset
     /// with an address of its own. See [`BusCx::release_reset_from`].
     start_from: Option<u32>,
@@ -135,6 +138,7 @@ impl Chip {
             last_reset: None,
             running_since: Some(0),
             core_reset: false,
+            moment: None,
             start_from: None,
             fault: None,
         }
@@ -171,6 +175,20 @@ impl Chip {
         self.domains.add(parent, open)
     }
 
+    /// Add an oscillator of `hz` as a clock domain, such as a crystal that a
+    /// peripheral times its bits from. It starts with the chip's clock, its
+    /// edge 0 on the chip's, and runs from then on.
+    ///
+    /// A peripheral in it counts its edges, and is polled at those it waits
+    /// for, between the chip's edges: what it drives then changes at that
+    /// time. The chip sees its interrupt requests at its own next edge. An
+    /// access to its registers comes at an edge of the chip, which it sees
+    /// at its own last edge: a synchroniser's delay is the model's to add.
+    pub fn add_oscillator(&mut self, hz: u64) -> DomainId {
+        assert_eq!(self.clock().changes(), 0, "domains are added before the clock runs");
+        self.domains.add_oscillator(hz)
+    }
+
     /// Put a peripheral in a clock domain: it counts that domain's cycles,
     /// and is frozen while the domain is stopped. A peripheral that changes
     /// the chip's clock, halts the core or has to see the nets while the
@@ -197,6 +215,7 @@ impl Chip {
     ) -> R {
         let mut watch = std::mem::take(&mut self.watch);
         self.io.wake_through(cx.waker());
+        let moment = self.moment.take();
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
         bus.set_chip(
             &self.domains,
@@ -205,6 +224,9 @@ impl Chip {
             self.running_since,
             self.outside,
         );
+        if let Some(at) = moment {
+            bus.set_moment(at);
+        }
         let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
             self.io.perform(&mut bus, &mut watch, mem, act);
         let gates = bus.take_gates();
@@ -232,6 +254,9 @@ impl Chip {
                 self.running_since,
                 self.outside,
             );
+            if let Some(at) = moment {
+                bus.set_moment(at);
+            }
             let again = self.io.perform(&mut bus, &mut watch, mem, |_, _| ((), also));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
@@ -251,8 +276,8 @@ impl Chip {
             cx.watch(net);
         }
         self.watch = watch;
-        if let Some(cycle) = self.io.wake() {
-            cx.wake_at(self.clock().time_of_edge(cycle));
+        if let Some(time) = self.wake_time(None) {
+            cx.wake_at(time);
         }
         match reset {
             Some(ResetRequest::Hold(cause)) if !self.held => {
@@ -268,6 +293,18 @@ impl Chip {
             _ => {}
         }
         result
+    }
+
+    /// The next time at which a peripheral has something to do, an
+    /// interrupt request changes, or the core's event at the chip's edge
+    /// `core` comes.
+    pub(super) fn wake_time(&self, core: Option<u64>) -> Option<Time> {
+        let cycle = [self.io.wake(), core].into_iter().flatten().min();
+        let edge = cycle.map(|cycle| self.clock().time_of_edge(cycle));
+        match self.io.oscillator_wake() {
+            Some(time) => Some(edge.map_or(time, |edge| edge.min(time))),
+            None => edge,
+        }
     }
 
     /// Change the chip's clock as `frequency` says, then open and close
@@ -357,9 +394,13 @@ impl Chip {
         self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))
     }
 
-    /// Poll the peripherals that are due at `cx.time`.
+    /// Poll the peripherals that are due at `cx.time`: those on the chip's
+    /// clock at its edge at or after it, and those in an oscillator at it.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
         let cycle = self.clock().edge_at_or_after(cx.time);
+        if self.domains.has_oscillators() && cx.time < self.clock().time_of_edge(cycle) {
+            self.moment = Some(cx.time);
+        }
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 }

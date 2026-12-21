@@ -2,7 +2,8 @@
 //! wait for, when a net they wait on changes, and after an access to their
 //! registers. A peripheral whose clock domain is stopped is not polled: what
 //! woke it waits until the domain runs again, when every peripheral is
-//! polled.
+//! polled. One in an oscillator is polled at the oscillator's edges that it
+//! waits for, between the chip's edges.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -14,8 +15,8 @@ use crate::peripheral::{
     AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitFor,
     WaitRequest,
 };
-use crate::sim::ClockChange;
 use crate::sim::net::NetId;
+use crate::sim::{ClockChange, Time};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +51,14 @@ pub struct Io {
     pub(super) map: AddressMap,
     /// The clock domain of each peripheral.
     domains: Vec<DomainId>,
-    /// The earliest edge of the chip's clock that a wait is for.
+    /// The earliest edge of the chip's clock that a wait is for, in a
+    /// domain of the chip's clock.
     wake: Option<u64>,
+    /// The earliest time that a wait is for, in an oscillator.
+    oscillator_wake: Option<Time>,
+    /// The earliest of the chip's edges after the next at which a
+    /// peripheral in an oscillator requests something new.
+    later: Option<u64>,
     /// The domains that are to start, each with the chip's edge it starts
     /// at, when every peripheral in it is polled.
     starts: Vec<(DomainId, u64)>,
@@ -172,7 +179,9 @@ impl Wake for PeripheralWaker {
 /// next cycle: its requests from then are those of the poll.
 #[derive(Clone, Copy, Default)]
 struct Requests {
-    /// The chip's edge of that poll.
+    /// The last of the chip's edges at the cycle of that poll: that of the
+    /// poll, or for a peripheral in an oscillator, the last before its next
+    /// edge.
     polled: u64,
     /// The cycle of the poll in the peripheral's domain.
     own: u64,
@@ -215,6 +224,8 @@ impl Io {
         Io {
             domains: vec![DomainId::CHIP; peripherals.len()],
             wake: None,
+            oscillator_wake: None,
+            later: None,
             starts: Vec::new(),
             watched: Vec::new(),
             started: false,
@@ -374,8 +385,11 @@ impl Io {
     /// Wake the waits whose cycle has come, and those for a clock, a reset
     /// or a net that has changed since the last poll.
     fn wake_waits(&mut self, cx: &BusCx) {
-        // The waits whose cycle has come, each in its domain.
-        if self.wake.is_some_and(|wake| wake <= cx.cycle) {
+        // The waits whose cycle has come, each in its domain. A wait in an
+        // oscillator can come before the chip's edge being processed.
+        if self.wake.is_some_and(|wake| wake <= cx.cycle)
+            || self.oscillator_wake.is_some_and(|wake| wake <= cx.moment())
+        {
             let mut index = 0;
             while index < self.timers.len() {
                 let Timer { cycle, domain, .. } = self.timers[index];
@@ -437,12 +451,24 @@ impl Io {
         // Without that, every peripheral still requests what it did from
         // the cycle after its poll, which is what the lines were to be
         // from the cycle after the last poll.
+        //
+        // A peripheral in an oscillator may hold its requests past the next
+        // cycle: `later` says until when, and the lines are worked out again
+        // then.
         let (_, now, next) = self.lines;
-        if std::mem::take(&mut self.requests_changed) || now != next {
+        let later = self.later.is_some_and(|later| later <= cx.cycle + 1);
+        if std::mem::take(&mut self.requests_changed) || now != next || later {
             let requests = self.requests.iter();
             let lines =
                 |cycle| requests.clone().fold(0, |lines, requests| lines | requests.at(cycle));
             self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
+            if cx.has_oscillators() {
+                let held = requests.filter(|requests| requests.polled > cx.cycle);
+                self.later = held
+                    .filter(|requests| requests.now != requests.next)
+                    .map(|requests| requests.polled + 1)
+                    .min();
+            }
         } else {
             self.lines = (cx.cycle, next, next);
         }
@@ -456,7 +482,14 @@ impl Io {
         );
         if std::mem::take(&mut self.timers_changed) {
             let at = |timer: &Timer| cx.chip_cycle_of(timer.domain, timer.cycle);
-            self.wake = self.timers.iter().filter_map(at).min();
+            if cx.has_oscillators() {
+                let own = |timer: &&Timer| cx.is_oscillator(timer.domain);
+                self.wake = self.timers.iter().filter(|timer| !own(timer)).filter_map(at).min();
+                let time = |timer: &Timer| cx.time_of(timer.domain, timer.cycle);
+                self.oscillator_wake = self.timers.iter().filter(own).map(time).min();
+            } else {
+                self.wake = self.timers.iter().filter_map(at).min();
+            }
         }
     }
 
@@ -509,7 +542,8 @@ impl Io {
         let next = if cx.running(domain) { next } else { now };
         let before = self.requests[index];
         self.requests_changed |= [now, next, before.now] != [before.next; 3];
-        self.requests[index] = Requests { polled: cx.chip_cycle(), own: cx.cycle, now, next };
+        let polled = cx.last_chip_edge_of_cycle();
+        self.requests[index] = Requests { polled, own: cx.cycle, now, next };
         for request in cx.take_waits() {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {
@@ -704,12 +738,20 @@ impl Io {
         if cycle <= polled { now } else { next }
     }
 
-    /// The next cycle at which a peripheral has something to do, or an
-    /// interrupt request changes.
+    /// The next of the chip's edges at which a peripheral in a domain of
+    /// the chip's clock has something to do, or an interrupt request
+    /// changes.
     pub(super) fn wake(&self) -> Option<u64> {
         let (polled, now, next) = self.lines;
         let starts = self.starts.iter().map(|&(_, start)| start);
-        [self.wake, (now != next).then_some(polled + 1)].into_iter().flatten().chain(starts).min()
+        let changes = [self.wake, (now != next).then_some(polled + 1), self.later];
+        changes.into_iter().flatten().chain(starts).min()
+    }
+
+    /// The next time at which a peripheral in an oscillator has something
+    /// to do.
+    pub(super) fn oscillator_wake(&self) -> Option<Time> {
+        self.oscillator_wake
     }
 
     /// Access a peripheral's register. The value is `None` if no
