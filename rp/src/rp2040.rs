@@ -263,6 +263,8 @@ struct Context<'a, 'b> {
     /// The start and size of the XIP address window, and of the XIP cache
     /// as SRAM.
     windows: [(u32, u32); 2],
+    /// The voltage regulator's output.
+    regulator: chip_reset::Output,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -273,6 +275,13 @@ fn bus<B: Block + Default>(rules: Rules) -> Bus<B> {
 /// Add a peripheral with the registers `B`.
 fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
+}
+
+/// Add the voltage regulator and the chip-level reset.
+fn add_chip_reset(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = ChipReset::new(cx.regulator);
+    let block = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the timer, with an interrupt for each of its four alarms.
@@ -429,7 +438,7 @@ fn model(kind: &str) -> Option<Model> {
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
-        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
+        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add_chip_reset),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
         "xip_ctrl" => model(xip_ctrl::REGISTERS, add::<XipCtrl>),
         "xip_ssi" => model(ssi::REGISTERS, add_ssi),
@@ -515,8 +524,22 @@ impl Describe for Config {
                 Dreq::new(sim, &name, pio::RESET_WORDS[fifo])
             })
         });
-        let mut cx =
-            Context { builder, sim, xip, uart_tx, uart_rx, pio, pwm, spi, i2c, dreqs, windows };
+        let supplies = chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part));
+        let regulator = chip_reset::Output::new(sim, &supplies, &wiring.supplies);
+        let mut cx = Context {
+            builder,
+            sim,
+            xip,
+            uart_tx,
+            uart_rx,
+            pio,
+            pwm,
+            spi,
+            i2c,
+            dreqs,
+            windows,
+            regulator,
+        };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));

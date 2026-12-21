@@ -223,6 +223,25 @@ fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
     assert_eq!(sim.voltage(gpio25, rails.gnd), Some(3.3), "GPIO25 is high at IOVDD's level");
 }
 
+/// A board as in the RP2040 datasheet's figure 16, like a Raspberry Pi Pico:
+/// one supply of 3.3 V, and the regulator's output VREG_VOUT, pin 45, on DVDD,
+/// pins 23 and 50 (section 2.9.7.1, with the pins from table 642).
+#[test]
+fn an_rp2040_on_a_single_supply_makes_its_core_supply() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let core = sim.add_net("1V1");
+    let mut u1 = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap();
+    for pin in ["23", "45", "50"] {
+        u1 = u1.pin(pin, core).unwrap();
+    }
+    u1.rails(rails).build("U1", &mut sim).unwrap();
+    sim.add_source(rails.vcc, rails.gnd, 3.3);
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    let volts = sim.voltage(core, rails.gnd).unwrap();
+    assert!((volts - 1.1).abs() < 1e-9, "{volts} V");
+}
+
 /// IOVDD is the supply of the pads, so its pins are all on one net. Pin 1 and
 /// pin 10 are two of them (table 642).
 #[test]
