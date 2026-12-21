@@ -8,6 +8,7 @@ mod chip_reset;
 mod clocks;
 mod dma;
 mod dreq;
+mod fixed;
 mod i2c;
 mod io_bank0;
 mod io_qspi;
