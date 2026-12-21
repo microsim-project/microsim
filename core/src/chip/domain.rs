@@ -245,10 +245,13 @@ impl Domains {
                     changed.push((DomainId(index), false));
                 }
                 (Some(last), true) => {
+                    // One that stopped after this edge has it still.
+                    if last + domain.lag != cycle {
+                        domain.start = cycle + 1;
+                    }
                     domain.clock.follow(last + 1, &chip.clock, cycle + 1);
                     domain.lag = cycle - last;
                     domain.since = last + 1;
-                    domain.start = cycle + 1;
                     changed.push((DomainId(index), true));
                 }
                 _ => {}
@@ -305,6 +308,19 @@ mod tests {
         assert_eq!(domains.chip_cycle(gated, 12), Some(32));
         assert_eq!(domains.clock(gated).time_of_edge(11), Time::from_us(31));
         assert_eq!(domains.clock(gated).time_of_edge(10), Time::from_us(10));
+    }
+
+    /// A gate that closes at an edge and opens again at the same edge, as
+    /// two writes from outside the core can have it, leaves the domain its
+    /// edges.
+    #[test]
+    fn a_gate_that_closes_and_opens_again_at_one_edge_changes_nothing() {
+        let (mut domains, _, gated) = domains();
+        domains.set(gated, false, 10);
+        assert_eq!(domains.set(gated, true, 10), [(gated, true)]);
+        assert!(domains.ticks(gated, 10) && domains.ticks(gated, 11));
+        assert_eq!(domains.cycle_at(gated, 11), 11);
+        assert_eq!(domains.clock(gated).time_of_edge(11), Time::from_us(11));
     }
 
     #[test]
