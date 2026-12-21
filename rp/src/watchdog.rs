@@ -2,7 +2,7 @@
 //!
 //! The scratch registers, SCRATCH0 to SCRATCH7, hold what is written to
 //! them. The boot ROM looks in the last four for a magic number that
-//! sends it to code elsewhere, and finds none after power-on.
+//! sends it to code elsewhere, and finds none after power-on or a reset by RUN.
 //!
 //! TICK sets up the tick generator, which divides `clk_ref` down "to
 //! generate a tick (nominally 1 μs)" (section 4.7.2) for the watchdog and
@@ -11,7 +11,7 @@
 //! does not have its COUNT field, the generator's count within a tick.
 //! The watchdog's counter has no model.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
 
@@ -64,8 +64,16 @@ impl Block for Watchdog {
         Ok(())
     }
 
-    // The reset controller cannot reset the watchdog (table 203).
+    /// RESETS has no reset for the watchdog (table 203).
     fn reset(&mut self) {}
+
+    /// RUN and power-on "will reset the scratch registers" (section 4.7.4).
+    /// They keep "information between soft resets of the chip".
+    fn chip_reset(&mut self, cause: Reset, _: &mut BusCx) {
+        if matches!(cause, Reset::PowerOn | Reset::External) {
+            *self = Watchdog::default();
+        }
+    }
 }
 
 #[cfg(test)]

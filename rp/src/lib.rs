@@ -18,6 +18,7 @@ mod pio;
 mod pll;
 mod psm;
 mod pwm;
+mod reset;
 mod resets;
 mod rosc;
 pub mod rp2040;

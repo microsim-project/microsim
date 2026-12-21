@@ -23,7 +23,8 @@
 //! the watchdog's tick generator, the timer, and the clocks' wake enables
 //! and the NMI masks, both only as they are after reset. The pins
 //! of the user bank, [`GPIOS`], and of the QSPI bank, [`PINS`], have their
-//! pulls, and the SIO drives and reads them. The UARTs send
+//! pulls, and the SIO drives and reads them. A low level on [`RUN`] resets
+//! the chip and holds it in reset. The UARTs send
 //! and receive characters of 8 bits on the pins of the user bank that have
 //! them as their function. Of the other functions of those pins none has
 //! a model. With the XIP function the pins of the QSPI bank are the
@@ -70,6 +71,7 @@ use crate::pio::{self, Pio};
 use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
+use crate::reset;
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::rtc::{self, Rtc};
@@ -148,12 +150,15 @@ fn has_atomic_aliases(kind: &str) -> bool {
 pub const PART: &str = "RP2040";
 
 /// The pins of the QSPI bank, by the names of the datasheet's section
-/// 2.19.1. The model has a pin for each, and for each of [`GPIOS`]. The
-/// description's other pads have no model.
+/// 2.19.1. The model has a pin for each, for each of [`GPIOS`] and for
+/// [`RUN`]. The description's other pads have no model.
 pub const PINS: [&str; 6] = pad::QSPI;
 
 /// The pins of the user bank, GPIO0 to GPIO29.
 pub const GPIOS: [&str; 30] = pad::GPIOS;
+
+/// The external reset (datasheet section 2.12.5).
+pub const RUN: &str = "RUN";
 
 /// An RP2040 in a simulation of its own, out of reset.
 pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
@@ -426,9 +431,9 @@ impl Describe for Config {
 
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     /// The chip, with the pins that `wiring` names, each one of [`PINS`]
-    /// and [`GPIOS`], on the board's nets. Fails if it has no such pin, or
-    /// if the pin is one of the description's pads that has no model, such
-    /// as RUN: nothing would drive or read the net.
+    /// and [`GPIOS`] or [`RUN`], on the board's nets. Fails if it has no
+    /// such pin, or if the pin is one of the description's pads that has no
+    /// model, such as TESTEN: nothing would drive or read the net.
     fn describe(
         self: Box<Self>,
         sim: &mut sim::Builder,
@@ -512,17 +517,18 @@ impl Describe for Config {
             builder.pin(name, net);
             net
         };
-        let (nets, gpios) = (PINS.map(&mut net), GPIOS.map(&mut net));
+        let (nets, gpios, run) = (PINS.map(&mut net), GPIOS.map(&mut net), net(RUN));
         if let Some(pin) = pins.into_keys().next() {
             if chip.pad(&pin).is_some() {
                 return error(format!("its pin {pin} has no model, so it cannot be on a net"));
             }
-            let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
+            let pins = PINS.iter().chain(&GPIOS).chain(&[RUN]).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
         let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
         builder.shared(shared);
+        reset::add(sim, &mut builder, run);
         builder.starts_as_built();
         Ok(builder)
     }
@@ -850,12 +856,12 @@ mod tests {
         );
     }
 
-    /// The model has a pin for each pad of the user bank and the QSPI bank,
-    /// and the description has those pads.
+    /// The model has a pin for each pad of the user bank and the QSPI bank and
+    /// for RUN, and the description has those pads.
     #[test]
     fn the_models_pins_are_pads_of_the_description() {
         let chip = description().unwrap();
-        for pin in PINS.iter().chain(&GPIOS) {
+        for pin in PINS.iter().chain(&GPIOS).chain(&[RUN]) {
             assert!(chip.pad(pin).is_some(), "{pin}");
         }
     }
@@ -876,9 +882,9 @@ mod tests {
         chip().rails(rails).build(&mut sim).expect("the rails power the chip");
     }
 
-    /// A pad without a model, such as RUN, is not put on a board's net:
-    /// nothing would drive or read it. Table 640: RUN is the "Chip enable /
-    /// reset".
+    /// A pad without a model, such as TESTEN, is not put on a board's net:
+    /// nothing would drive or read it. Table 640: TESTEN is the "Test
+    /// enable".
     #[test]
     fn a_pad_without_a_model_is_not_put_on_a_net() {
         use microsim_arm::mcu::Mcu;
@@ -886,12 +892,12 @@ mod tests {
 
         let mut sim = Sim::new();
         let rails = sim.add_rails("VCC", "GND");
-        let run = sim.add_net("RUN");
-        let chip = Mcu::builder("U1", Config::new(&rom())).connect("RUN", run).rails(rails);
+        let chip = Mcu::builder("U1", Config::new(&rom()));
+        let chip = chip.connect("TESTEN", rails.gnd).rails(rails);
         assert_eq!(
             chip.build(&mut sim).err().map(|error| error.to_string()),
             Some(
-                "cannot build the RP2040: its pin RUN has no model, so it cannot be on a net"
+                "cannot build the RP2040: its pin TESTEN has no model, so it cannot be on a net"
                     .into()
             )
         );
