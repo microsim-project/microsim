@@ -92,9 +92,11 @@ UDR1 = 0xCE
 
 [peripheral.TWI]
 kind = "twi"
-interrupts = { TWI = 37 }
 gate = { register = "CPU.PRR0", bit = 7, off_when = 1, reset = true }
 checked = true
+
+[peripheral.TWI.interrupts]
+TWI = { number = 37, wakeup = ["adc", "down", "save", "standby", "extended"] }
 
 [peripheral.TWI.at]
 TWBR = 0xB8
@@ -167,8 +169,10 @@ DT4 = 0xD4
 
 [peripheral.ADC]
 kind = "adc"
-interrupts = { ADC = 30 }
 gate = { register = "CPU.PRR0", bit = 0, off_when = 1, reset = true }
+
+[peripheral.ADC.interrupts]
+ADC = { number = 30, wakeup = ["adc"] }
 
 [peripheral.ADC.at]
 ADC = 0x78
@@ -231,8 +235,21 @@ TIMSK0 = 0x6E
 
 [peripheral.EXINT]
 kind = "exint"
-interrupts = { INT0 = 2, INT1 = 3, INT2 = 4, INT3 = 5, INT6 = 8, PCINT0 = 10 }
 checked = true
+
+[peripheral.EXINT.interrupts]
+INT0 = { number = 2, wakeup = ["adc", "down", "save", "standby", "extended"] }
+INT1 = { number = 3, wakeup = ["adc", "down", "save", "standby", "extended"] }
+INT2 = { number = 4, wakeup = ["adc", "down", "save", "standby", "extended"] }
+INT3 = { number = 5, wakeup = ["adc", "down", "save", "standby", "extended"] }
+INT6 = { number = 8, wakeup = ["adc", "down", "save", "standby", "extended"] }
+PCINT0 = { number = 10, wakeup = [
+  "adc",
+  "down",
+  "save",
+  "standby",
+  "extended",
+] }
 
 [peripheral.EXINT.at]
 PCIFR = 0x3B
@@ -252,14 +269,18 @@ checked = true
 
 [peripheral.WDT]
 kind = "wdt"
-interrupts = { WDT = 13 }
 at = { WDTCSR = 0x60 }
+
+[peripheral.WDT.interrupts]
+WDT = { number = 13, wakeup = ["adc", "down", "save", "standby", "extended"] }
 
 [peripheral.EEPROM]
 kind = "eeprom"
-interrupts = { EE_READY = 31 }
 at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
 checked = true
+
+[peripheral.EEPROM.interrupts]
+EE_READY = { number = 31, wakeup = ["adc"] }
 
 [peripheral.JTAG]
 kind = "jtag"
@@ -273,9 +294,12 @@ checked = true
 
 [peripheral.USB_DEVICE]
 kind = "usb_device"
-interrupts = { GEN = 11, COM = 12 }
 gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
 checked = true
+
+[peripheral.USB_DEVICE.interrupts]
+GEN = { number = 11, wakeup = ["adc", "down", "save", "standby", "extended"] }
+COM = { number = 12, wakeup = ["adc"] }
 
 [peripheral.USB_DEVICE.at]
 UHWCON = 0xD7
@@ -305,9 +329,11 @@ UEINT = 0xF4
 # Section 4.6 and figure 5-2: SP starts at RAMEND, 0x0AFF.
 [peripheral.CPU]
 kind = "cpu"
-interrupts = { SPM_READY = 38 }
 reset = { SP = 0x0AFF }
 checked = true
+
+[peripheral.CPU.interrupts]
+SPM_READY = { number = 38, wakeup = ["adc"] }
 
 [peripheral.CPU.at]
 GPIOR0 = 0x3E

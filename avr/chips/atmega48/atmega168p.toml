@@ -79,9 +79,11 @@ checked = true
 
 [peripheral.TWI]
 kind = "twi"
-interrupts = { TWI = 25 }
 gate = { register = "CPU.PRR", bit = 7, off_when = 1, reset = true }
 checked = true
+
+[peripheral.TWI.interrupts]
+TWI = { number = 25, wakeup = ["adc", "down", "save", "standby", "extended"] }
 
 [peripheral.TWI.at]
 TWBR = 0xB8
@@ -114,9 +116,13 @@ OCR1B = 0x8A
 [peripheral.TC2]
 kind = "tc8_async"
 n = 2
-interrupts = { COMPA = 8, COMPB = 9, OVF = 10 }
 gate = { register = "CPU.PRR", bit = 6, off_when = 1, reset = true }
 checked = true
+
+[peripheral.TC2.interrupts]
+COMPA = { number = 8, wakeup = ["adc", "save", "extended"] }
+COMPB = { number = 9, wakeup = ["adc", "save", "extended"] }
+OVF = { number = 10, wakeup = ["adc", "save", "extended"] }
 
 [peripheral.TC2.at]
 TIFR2 = 0x37
@@ -130,10 +136,12 @@ ASSR = 0xB6
 
 [peripheral.ADC]
 kind = "adc"
-interrupts = { ADC = 22 }
 gate = { register = "CPU.PRR", bit = 0, off_when = 1, reset = true }
 at = { ADC = 0x78, ADCSRA = 0x7A, ADCSRB = 0x7B, ADMUX = 0x7C, DIDR0 = 0x7E }
 checked = true
+
+[peripheral.ADC.interrupts]
+ADC = { number = 22, wakeup = ["adc"] }
 
 [peripheral.AC]
 kind = "ac"
@@ -179,8 +187,15 @@ TIMSK0 = 0x6E
 
 [peripheral.EXINT]
 kind = "exint"
-interrupts = { INT0 = 2, INT1 = 3, PCINT0 = 4, PCINT1 = 5, PCINT2 = 6 }
+variant = "synchronous_edges"
 checked = true
+
+[peripheral.EXINT.interrupts]
+INT0 = { number = 2, wakeup = ["adc", "down", "save", "standby", "extended"] }
+INT1 = { number = 3, wakeup = ["adc", "down", "save", "standby", "extended"] }
+PCINT0 = { number = 4, wakeup = ["adc", "down", "save", "standby", "extended"] }
+PCINT1 = { number = 5, wakeup = ["adc", "down", "save", "standby", "extended"] }
+PCINT2 = { number = 6, wakeup = ["adc", "down", "save", "standby", "extended"] }
 
 [peripheral.EXINT.at]
 PCIFR = 0x3B
@@ -201,24 +216,30 @@ checked = true
 
 [peripheral.WDT]
 kind = "wdt"
-interrupts = { WDT = 7 }
 at = { WDTCSR = 0x60 }
 checked = true
 
+[peripheral.WDT.interrupts]
+WDT = { number = 7, wakeup = ["adc", "down", "save", "standby", "extended"] }
+
 [peripheral.EEPROM]
 kind = "eeprom"
-interrupts = { EE_READY = 23 }
 at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
 # Section 8.6.1: bits 15 to 9 read as zero, and EEAR8 to 0 are undefined.
 reset = { EEAR = "0b0000_000X_XXXX_XXXX" }
 checked = true
 
+[peripheral.EEPROM.interrupts]
+EE_READY = { number = 23, wakeup = ["adc"] }
+
 # Section 7.5.1 and figure 8-3: SP starts at RAMEND, 0x04FF.
 [peripheral.CPU]
 kind = "cpu"
-interrupts = { SPM_Ready = 26 }
 reset = { SP = 0x04FF }
 checked = true
+
+[peripheral.CPU.interrupts]
+SPM_Ready = { number = 26, wakeup = ["adc"] }
 
 [peripheral.CPU.at]
 GPIOR0 = 0x3E

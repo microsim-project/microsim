@@ -915,3 +915,101 @@ fn a_device_has_the_fuses_of_its_description() {
     assert!(device.has_fuse("CKSEL"));
     assert!(!device.has_fuse("JTAGEN"));
 }
+
+/// The interrupts that wake `chip` from the sleep mode `mode`, as
+/// `PERIPHERAL.INTERRUPT`, in the order of their vectors.
+fn waking(chip: &Chip, mode: &str) -> Vec<String> {
+    let mut waking: Vec<(u32, String)> = Vec::new();
+    for peripheral in &chip.peripherals {
+        for interrupt in &peripheral.interrupts {
+            if interrupt.wakeup.iter().any(|wakes| wakes == mode) {
+                waking.push((interrupt.number, format!("{}.{}", peripheral.name, interrupt.name)));
+            }
+        }
+    }
+    waking.sort();
+    waking.into_iter().map(|(_, name)| name).collect()
+}
+
+/// DS40002061B table 10-1 and DS40002065A table 10-1. The ones of a chip
+/// whose peripheral has no model are described too.
+#[test]
+fn the_atmega328p_and_atmega168p_wake_by_the_interrupts_of_their_sleep_table() {
+    let pins =
+        ["EXINT.INT0", "EXINT.INT1", "EXINT.PCINT0", "EXINT.PCINT1", "EXINT.PCINT2", "WDT.WDT"];
+    let timer2 = ["TC2.COMPA", "TC2.COMPB", "TC2.OVF"];
+    let down = [&pins[..], &["TWI.TWI"]].concat();
+    let save = [&pins[..], &timer2, &["TWI.TWI"]].concat();
+    let adc =
+        [&pins[..], &timer2, &["ADC.ADC", "EEPROM.EE_READY", "TWI.TWI", "CPU.SPM_Ready"]].concat();
+    for chip in [atmega48::atmega328p(), atmega48::atmega168p()] {
+        let chip = chip.unwrap();
+        assert_eq!(waking(&chip, "adc"), adc, "{}", chip.name);
+        assert_eq!(waking(&chip, "down"), down, "{}", chip.name);
+        assert_eq!(waking(&chip, "save"), save, "{}", chip.name);
+        assert_eq!(waking(&chip, "standby"), down, "{}", chip.name);
+        assert_eq!(waking(&chip, "extended"), save, "{}", chip.name);
+    }
+}
+
+/// DS40002211A table 11-1.
+#[test]
+fn the_atmega2560_wakes_by_the_interrupts_of_its_sleep_table() {
+    let chip = crate::atmega640::atmega2560().unwrap();
+    let ints = (0..8).map(|n| format!("EXINT.INT{n}"));
+    let pins: Vec<String> = ints.chain((0..3).map(|n| format!("EXINT.PCINT{n}"))).collect();
+    let and = |others: &[&str]| -> Vec<String> {
+        pins.iter().cloned().chain(others.iter().map(|&name| name.to_owned())).collect()
+    };
+    let down = and(&["WDT.WDT", "TWI.TWI"]);
+    let save = and(&["WDT.WDT", "TC2.COMPA", "TC2.COMPB", "TC2.OVF", "TWI.TWI"]);
+    let adc = and(&[
+        "WDT.WDT",
+        "TC2.COMPA",
+        "TC2.COMPB",
+        "TC2.OVF",
+        "ADC.ADC",
+        "EEPROM.EE_READY",
+        "TWI.TWI",
+        "CPU.SPM_READY",
+    ]);
+    assert_eq!(waking(&chip, "adc"), adc);
+    assert_eq!(waking(&chip, "down"), down);
+    assert_eq!(waking(&chip, "save"), save);
+    assert_eq!(waking(&chip, "standby"), down);
+    assert_eq!(waking(&chip, "extended"), save);
+}
+
+/// Atmel-7766J table 7-1. Its asynchronous USB interrupts, VBUSTI and
+/// WAKEUPI, are of the general interrupt, and its synchronous ones, which
+/// wake the chip from ADC noise reduction mode only, of both.
+#[test]
+fn the_atmega32u4_wakes_by_the_interrupts_of_its_sleep_table() {
+    let chip = crate::atmega16u4::atmega32u4().unwrap();
+    let pins =
+        ["EXINT.INT0", "EXINT.INT1", "EXINT.INT2", "EXINT.INT3", "EXINT.INT6", "EXINT.PCINT0"];
+    let down = [&pins[..], &["USB_DEVICE.GEN", "WDT.WDT", "TWI.TWI"]].concat();
+    let adc = [
+        &pins[..],
+        &["USB_DEVICE.GEN", "USB_DEVICE.COM", "WDT.WDT"],
+        &["ADC.ADC", "EEPROM.EE_READY", "TWI.TWI", "CPU.SPM_READY"],
+    ]
+    .concat();
+    assert_eq!(waking(&chip, "adc"), adc);
+    for mode in ["down", "save", "standby", "extended"] {
+        assert_eq!(waking(&chip, mode), down, "{mode}");
+    }
+}
+
+/// Atmel-7799E table 9-1. Its asynchronous USB interrupt is WAKEUPI, of the
+/// general interrupt. Table 9-2 has no ADC noise reduction mode.
+#[test]
+fn the_atmega16u2_wakes_by_the_interrupts_of_its_sleep_table() {
+    let chip = crate::atmega8u2::atmega16u2().unwrap();
+    let mut pins: Vec<String> = (0..8).map(|n| format!("EXINT.INT{n}")).collect();
+    pins.extend(["EXINT.PCINT0", "EXINT.PCINT1", "USB_DEVICE.GEN", "WDT.WDT"].map(String::from));
+    for mode in ["down", "save", "standby", "extended"] {
+        assert_eq!(waking(&chip, mode), pins, "{mode}");
+    }
+    assert_eq!(waking(&chip, "adc"), Vec::<String>::new());
+}

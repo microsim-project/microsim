@@ -1,5 +1,13 @@
 # The external interrupts. DS40002061B chapter 13.
 
+# Whether an edge on INT0 and INT1 wakes the chip from the sleep modes that stop
+# the I/O clock. DS40002061B chapter 13 has "the edge interrupt on INT2:0" be
+# "detected asynchronously", and table 10-1 has them wake the chip. For the
+# ATmega168P, DS40002065A chapter 13 has the "recognition of falling or rising
+# edge interrupts on INT0 or INT1" require the I/O clock, and note 3 of table
+# 10-1 has only a level wake it.
+variants = ["asynchronous_edges", "synchronous_edges"]
+
 # Table 12-6.
 interrupts = ["INT0", "INT1", "PCINT0", "PCINT1", "PCINT2"]
 

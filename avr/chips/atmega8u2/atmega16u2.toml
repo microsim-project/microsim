@@ -140,16 +140,16 @@ kind = "exint"
 checked = true
 
 [peripheral.EXINT.interrupts]
-INT0 = 2
-INT1 = 3
-INT2 = 4
-INT3 = 5
-INT4 = 6
-INT5 = 7
-INT6 = 8
-INT7 = 9
-PCINT0 = 10
-PCINT1 = 11
+INT0 = { number = 2, wakeup = ["down", "save", "standby", "extended"] }
+INT1 = { number = 3, wakeup = ["down", "save", "standby", "extended"] }
+INT2 = { number = 4, wakeup = ["down", "save", "standby", "extended"] }
+INT3 = { number = 5, wakeup = ["down", "save", "standby", "extended"] }
+INT4 = { number = 6, wakeup = ["down", "save", "standby", "extended"] }
+INT5 = { number = 7, wakeup = ["down", "save", "standby", "extended"] }
+INT6 = { number = 8, wakeup = ["down", "save", "standby", "extended"] }
+INT7 = { number = 9, wakeup = ["down", "save", "standby", "extended"] }
+PCINT0 = { number = 10, wakeup = ["down", "save", "standby", "extended"] }
+PCINT1 = { number = 11, wakeup = ["down", "save", "standby", "extended"] }
 
 [peripheral.EXINT.at]
 PCIFR = 0x3B
@@ -170,8 +170,10 @@ checked = true
 
 [peripheral.WDT]
 kind = "wdt"
-interrupts = { WDT = 14 }
 at = { WDTCSR = 0x60, WDTCKD = 0x62 }
+
+[peripheral.WDT.interrupts]
+WDT = { number = 14, wakeup = ["down", "save", "standby", "extended"] }
 
 [peripheral.EEPROM]
 kind = "eeprom"
@@ -186,9 +188,12 @@ checked = true
 
 [peripheral.USB_DEVICE]
 kind = "usb_controller"
-interrupts = { GEN = 12, COM = 13 }
 gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
 checked = true
+
+[peripheral.USB_DEVICE.interrupts]
+GEN = { number = 12, wakeup = ["down", "save", "standby", "extended"] }
+COM = 13
 
 [peripheral.USB_DEVICE.at]
 REGCR = 0x63

@@ -12,6 +12,12 @@ widths = [8]
 # Table 11-1 counts vectors from 1, for RESET.
 interrupt_base = 1
 
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 9-1. Every interrupt wakes it from idle mode. "down" is power-down,
+# "save" power-save and "extended" extended standby. There is no ADC, and no ADC
+# noise reduction mode.
+sleep_modes = ["down", "save", "standby", "extended"]
+
 # Sections 12.4.2 to 12.4.10: PORTx, DDRx and PINx, x = B, C, D.
 port = "PORT{port}"
 

@@ -12,6 +12,12 @@ widths = [8]
 # Tables 12-1 to 12-6 count vectors from 1, for RESET.
 interrupt_base = 1
 
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 10-1. Every interrupt wakes it from idle mode. "adc" is ADC noise
+# reduction, "down" power-down, "save" power-save and "extended" extended
+# standby. DS40002065A table 10-1 has the same for the ATmega168P.
+sleep_modes = ["adc", "down", "save", "standby", "extended"]
+
 # Sections 14.4.2 to 14.4.10: PORTx, DDRx and PINx, x = B, C, D.
 port = "PORT{port}"
 
