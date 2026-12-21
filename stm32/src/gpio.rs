@@ -751,6 +751,7 @@ mod tests {
             let drives = effects.into_iter().map(|effect| match effect {
                 Effect::Drive { driver, drive, time } => (driver, drive, time),
                 Effect::Finding(finding) => panic!("the port reported {finding:?}"),
+                Effect::MoveCrossing { .. } => unreachable!("a port has no comparator"),
             });
             let drives: Vec<_> = drives.collect();
             self.driven.extend(drives.iter().map(|&(driver, drive, _)| (driver, drive)));

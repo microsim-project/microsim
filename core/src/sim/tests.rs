@@ -3,6 +3,7 @@ use std::task::{Context, Poll};
 
 use super::*;
 use crate::sim::net::{Electrical, Level, Threshold, Thresholds};
+use crate::units::Voltage;
 
 /// The bench, as faults name it.
 fn the_bench() -> Component {
@@ -43,6 +44,46 @@ fn a_source_added_after_a_comparator_changes_what_it_reads() {
     assert_eq!(sim.nets().reading(crossing), Level::Floating);
     sim.add_source(rails.vcc, rails.gnd, 3.3);
     assert_eq!(sim.nets().reading(crossing), Level::High);
+}
+
+/// Another comparator at the same voltage stays where it is.
+#[test]
+fn a_comparator_that_is_moved_reads_against_its_new_voltage() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let mut add = || sim.nets_mut().add_movable_crossing(rails.vcc, rails.gnd, 1.8, Time::ZERO);
+    let (moved, other) = (add(), add());
+    let fixed = sim.add_crossing(rails.vcc, rails.gnd, 1.8);
+    let polls = Log::default();
+    let log = polls.clone();
+    let mut bench = sim.build_component("bench", None);
+    bench.add(Probe(move |cx: &mut DeviceCx| {
+        cx.watch(rails.vcc);
+        log.lock().unwrap().push((cx.time, cx.nets.reading(moved)));
+        match cx.time.as_ps() / 1_000_000 {
+            0 => cx.wake_at(Time::from_us(5)),
+            5 => cx.move_crossing(moved, Voltage::from_mv(3_301)),
+            _ => {}
+        }
+    }));
+    sim.run_until(Time::from_us(10)).unwrap();
+    let at_5 = Time::from_us(5);
+    assert_eq!(
+        *polls.lock().unwrap(),
+        [(Time::ZERO, Level::High), (at_5, Level::High), (at_5, Level::Low)],
+        "polled again as its reading changed"
+    );
+    let read = [moved, other, fixed].map(|crossing| sim.nets().reading(crossing));
+    assert_eq!(read, [Level::Low, Level::High, Level::High]);
+}
+
+#[test]
+#[should_panic(expected = "only a comparator that was registered as movable")]
+fn a_comparator_that_others_may_share_cannot_be_moved() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let crossing = sim.add_crossing(rails.vcc, rails.gnd, 1.8);
+    sim.nets_mut().move_crossing(crossing, 2.0, Time::ZERO);
 }
 
 #[test]

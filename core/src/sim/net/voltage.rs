@@ -82,6 +82,8 @@ enum Compare {
     Thresholds { rails: Rails, thresholds: Vec<(f64, Thresholds)> },
     /// A voltage above another net: see [`Nets::crossing`].
     Crossing { against: NetId, volts: f64 },
+    /// As a crossing, against a voltage that its one owner moves.
+    Movable { against: NetId, volts: f64 },
 }
 
 impl Nets {
@@ -201,11 +203,40 @@ impl Nets {
         self.register(net, Compare::Crossing { against, volts }, time)
     }
 
+    /// Register a comparator as [`Nets::add_crossing`] does, whose `volts`
+    /// can be moved with [`Nets::move_crossing`]. It is a new one each time,
+    /// as moving one must not move another's.
+    pub fn add_movable_crossing(
+        &mut self,
+        net: NetId,
+        against: NetId,
+        volts: f64,
+        time: Time,
+    ) -> InputId {
+        self.register(net, Compare::Movable { against, volts }, time)
+    }
+
+    /// Have `crossing`, which [`Nets::add_movable_crossing`] registered, read
+    /// against `volts` from `time` on. If that changes its reading, it counts
+    /// as a change of its net.
+    pub fn move_crossing(&mut self, crossing: InputId, volts: f64, time: Time) {
+        let input = &mut self.inputs[crossing.0 as usize];
+        let Compare::Movable { volts: at, .. } = &mut input.compare else {
+            panic!("only a comparator that was registered as movable can be moved");
+        };
+        *at = volts;
+        // Not the others on the net, which may be a rail of thousands of
+        // chips, each with a comparator of its own.
+        self.reread_these(&[crossing.0 as usize], time);
+    }
+
     /// Register an input on `net` that reads as `compare` says, or find the
-    /// one that does already. It reads again when `net` changes, and so
-    /// does a comparator when the net it compares against does.
+    /// one that does already unless it is movable. It reads again when `net`
+    /// changes, and so does a comparator when the net it compares against does.
     fn register(&mut self, net: NetId, compare: Compare, time: Time) -> InputId {
-        let same = self.nets[net.0 as usize].inputs.iter().find(|&&index| {
+        let movable = matches!(compare, Compare::Movable { .. });
+        let others = if movable { &[][..] } else { &self.nets[net.0 as usize].inputs };
+        let same = others.iter().find(|&&index| {
             let input = &self.inputs[index as usize];
             input.net == net && input.compare == compare
         });
@@ -214,7 +245,7 @@ impl Nets {
         }
         let reading = self.compare(net, &compare);
         let index = self.inputs.len() as u32;
-        if let Compare::Crossing { against, .. } = compare
+        if let Compare::Crossing { against, .. } | Compare::Movable { against, .. } = compare
             && against != net
         {
             self.nets[against.0 as usize].inputs.push(index);
@@ -228,7 +259,9 @@ impl Nets {
     fn compare(&self, net: NetId, compare: &Compare) -> Level {
         match *compare {
             Compare::Thresholds { rails, ref thresholds } => self.read(net, rails, thresholds),
-            Compare::Crossing { against, volts } => self.crossing(net, against, volts),
+            Compare::Crossing { against, volts } | Compare::Movable { against, volts } => {
+                self.crossing(net, against, volts)
+            }
         }
     }
 
@@ -276,8 +309,13 @@ impl Nets {
             }
             Reread::All => (0..self.inputs.len()).collect(),
         };
+        self.reread_these(&which, time);
+    }
+
+    /// Read the inputs at the places `which` again, as [`Nets::reread`] does.
+    fn reread_these(&mut self, which: &[usize], time: Time) {
         let mut inputs = std::mem::take(&mut self.inputs);
-        for index in which {
+        for &index in which {
             let input = &mut inputs[index];
             let reading = self.compare(input.net, &input.compare);
             let &(since, before) = input.history.last().expect("never empty");

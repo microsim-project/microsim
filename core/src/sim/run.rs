@@ -258,9 +258,13 @@ impl Sim {
     /// run the next time the simulation settles.
     fn apply(&mut self, effects: &mut Vec<Effect>, found: &mut Vec<Finding>) {
         let mut drives = Vec::with_capacity(effects.len());
+        let mut moves = Vec::new();
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
+                Effect::MoveCrossing { crossing, volts, time } => {
+                    moves.push((crossing, volts, time));
+                }
                 Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
         }
@@ -269,6 +273,9 @@ impl Sim {
         }
         drives.sort_by_key(|&(_, _, time)| time);
         self.nets.drive_together(drives);
+        for (crossing, volts, time) in moves {
+            self.nets.move_crossing(crossing, volts.as_volts(), time);
+        }
     }
 
     /// Replace the time at which a device is next polled.

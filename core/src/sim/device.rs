@@ -7,8 +7,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 
-use super::net::{Drive, DriverId, NetId, Nets};
+use super::net::{Drive, DriverId, InputId, NetId, Nets};
 use super::{ComponentFault, ComponentId, EventId, Finding, Time, Woken};
+use crate::units::Voltage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub(super) u32);
@@ -62,6 +63,13 @@ pub enum Effect {
         drive: Drive,
         time: Time,
     },
+    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// against another voltage from `time` on.
+    MoveCrossing {
+        crossing: InputId,
+        volts: Voltage,
+        time: Time,
+    },
     /// Something probably wrong was noticed. See [`crate::finding`]. The
     /// simulation names the component of whoever asked.
     Finding(Finding<()>),
@@ -91,6 +99,13 @@ impl DeviceCx<'_> {
     /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
+    }
+
+    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// against `volts` from this instant on. As with a driver, it reads so
+    /// once the round is over.
+    pub fn move_crossing(&mut self, crossing: InputId, volts: Voltage) {
+        self.effects.push(Effect::MoveCrossing { crossing, volts, time: self.time });
     }
 
     /// Report something probably wrong. The simulation names the
