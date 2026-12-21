@@ -1,6 +1,7 @@
 //! What the peripherals of an STM8 chip share, which a reset puts back.
 
 use crate::clk::CpuClock;
+use crate::gate::ClockDomains;
 use crate::lsi::{Lsi, Oscillator};
 
 /// What one peripheral sets and others act on.
@@ -14,6 +15,9 @@ pub struct Shared {
     pub gates: [u8; 2],
     /// The gates of the peripherals that are running, which stay open.
     pub held: [u8; 2],
+    /// The clock domains of fMASTER and of the gates, which a reset leaves
+    /// as they are.
+    pub domains: ClockDomains,
     /// The LSI, see [`crate::lsi`].
     pub lsi: Oscillator,
     /// The AFR bits of OPT2, which the FLASH loads at reset: see
@@ -33,16 +37,17 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// As after reset, with the LSI `lsi`: SWIM has its pin, every gate is
-    /// open, the LSI and the HSE are off, no port drives a pin, fCPU is
-    /// fMASTER, the WWDG is stopped, and no AFR bit is set and HSECNT is
-    /// 0x00 until the FLASH loads them. RM0016 rev 14, sections 1.3.3, 9.5,
-    /// 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
-    pub fn new(lsi: Lsi) -> Shared {
+    /// As after reset, with the LSI `lsi` and the clock domains `domains`:
+    /// SWIM has its pin, every gate is open, the LSI and the HSE are off, no
+    /// port drives a pin, fCPU is fMASTER, the WWDG is stopped, and no AFR
+    /// bit is set and HSECNT is 0x00 until the FLASH loads them. RM0016 rev 14,
+    /// sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
+    pub fn new(lsi: Lsi, domains: ClockDomains) -> Shared {
         Shared {
             swim_disabled: false,
             gates: [0xFF; 2],
             held: [0; 2],
+            domains,
             lsi: Oscillator::new(lsi),
             afr: 0,
             hsecnt: 0,

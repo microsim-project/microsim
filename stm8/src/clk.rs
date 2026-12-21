@@ -73,6 +73,11 @@
 //!
 //! # Halt and Active-halt mode
 //!
+//! fMASTER stops in both modes, and with it the peripherals it clocks
+//! (sections 10.2.2 and 10.2.3): CLK closes its clock domain as the chip
+//! halts, and opens it as the chip wakes, each from the chip's next edge.
+//! See [`crate::gate`].
+//!
 //! The HSE stops in both modes, and the LSI in Halt mode, unless another
 //! user needs it (section 10.2). The datasheets give the wakeup time only
 //! with the HSI as the clock after wakeup, so the model needs FHWU in
@@ -104,6 +109,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
+use crate::gate::Gate;
 use crate::halt;
 use crate::lsi::User;
 use crate::shared::Shared;
@@ -867,8 +873,17 @@ fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), Periphera
             what: "stopping the clock of a running peripheral (CLK_PCKENRx)",
         });
     }
-    if shared.gates[register] != value {
-        cx.shared_mut::<Shared>().gates[register] = value;
+    let changed = shared.gates[register] ^ value;
+    if changed == 0 {
+        return Ok(());
+    }
+    let domains = shared.domains;
+    cx.shared_mut::<Shared>().gates[register] = value;
+    for bit in (0..8).filter(|bit| changed & 1 << bit != 0) {
+        let gate = Gate { register, bit };
+        if let Some(domain) = domains.of(gate) {
+            cx.gate(domain, value & gate.mask() != 0);
+        }
     }
     Ok(())
 }
@@ -907,13 +922,16 @@ impl Registers for Regs {
         if self.swif && self.swien { 1 << self.irq } else { 0 }
     }
 
-    /// Halt and Active-halt mode stop the oscillators (RM0016 rev 14
-    /// sections 10.2.2 and 10.2.3), and they start again as the chip
-    /// wakes.
+    /// Halt and Active-halt mode stop fMASTER and the oscillators (RM0016
+    /// rev 14 sections 10.2.2 and 10.2.3), and they start again as the
+    /// chip wakes.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         match mode {
             Some(mode) => self.halt(mode, cx)?,
             None => self.wake(cx),
+        }
+        if let Some(master) = cx.shared::<Shared>().domains.master {
+            cx.gate(master, mode.is_none());
         }
         Ok(true)
     }

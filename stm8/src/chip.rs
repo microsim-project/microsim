@@ -47,6 +47,12 @@
 //! chip stays in reset for tTEMP after power-on, and while NRST is low, see
 //! [`crate::reset`].
 //!
+//! fMASTER is a clock domain under the chip's clock, which HALT stops, and
+//! each peripheral clock gate is one under fMASTER's: see [`crate::gate`].
+//! Most peripherals are on fMASTER or behind their gate. The ports, EXTI,
+//! the ITC, CLK, the AWU, the IWDG, the beeper and the reset logic are on
+//! the chip's clock, which goes on through Halt and Active-halt mode.
+//!
 //! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5: the core
 //! asks the chip for a reset, which RST takes, see [`crate::rst`]. Without
 //! RST, the request faults. HALT stops the clocks until an interrupt that
@@ -60,8 +66,8 @@ use std::ops::Range;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, Step as CoreStep, SupplyPin, Wiring,
+    BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
+    Request, SharedState, Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
@@ -76,6 +82,7 @@ use microsim_desc::set_param;
 
 use crate::description::{Description, MemoryKind, OptionBit, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};
+use crate::gate::ClockDomains;
 use crate::itc::Itc;
 use crate::lsi::Lsi;
 use crate::remap::{Remap, Route};
@@ -667,6 +674,11 @@ impl Processor {
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
         match self.cpu.sleeping() {
+            Some(Sleep::Halt) if self.halted.is_none() && self.clk.is_none() => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "HALT on a chip without a CLK, which stops fMASTER",
+                });
+            }
             Some(Sleep::Halt) if self.halted.is_none() => {
                 let mode = if self.awu_enabled(chip) { Mode::ActiveHalt } else { Mode::Halt };
                 if self.would_take(self.lines & !self.wake(mode)) {
@@ -742,6 +754,53 @@ fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetI
 
 /// Where a model's functions are: the pin that carries each, by the AFR bits.
 type Routes<'a> = &'a dyn Fn(&str) -> Result<Route, String>;
+
+/// Put each peripheral of `clocked` in its clock domain, and return the
+/// domains of fMASTER and of the gates, with `clk` if the chip has a CLK to
+/// open and close them. RM0016 rev 14, section 9.5 and figure 20.
+///
+/// fMASTER is a domain under the chip's clock, which goes on through Halt
+/// and Active-halt mode, and each gate that a peripheral has is one under
+/// fMASTER's. Without a CLK, nothing stops fMASTER, which HALT then faults
+/// for, and every peripheral is on the chip's clock.
+fn place(
+    chip: &mut Chip,
+    clocked: &[(PeripheralId, &PeripheralDescription)],
+    clk: bool,
+) -> ClockDomains {
+    let mut domains = ClockDomains::default();
+    if !clk {
+        return domains;
+    }
+    let master = chip.add_domain(DomainId::CHIP, true);
+    domains.master = Some(master);
+    for &(id, peripheral) in clocked {
+        if !on_master(&peripheral.kind) {
+            continue;
+        }
+        let domain = match peripheral.gate {
+            Some(gate) => *domains.gates[gate.register][usize::from(gate.bit)]
+                .get_or_insert_with(|| chip.add_domain(master, true)),
+            None => master,
+        };
+        chip.place(id, domain);
+    }
+    domains
+}
+
+/// Whether a peripheral of `kind` runs on fMASTER, which Halt and
+/// Active-halt mode stop. RM0016 rev 14, section 10.2.2: "the CPU and all
+/// the peripherals clocked by fMASTER or by derived clocks are disabled".
+///
+/// The others stay on the chip's clock. EXTI and the ITC wake the chip, and
+/// the ports pass their pins on to EXTI. CLK starts fMASTER again. The AWU,
+/// the IWDG and the beeper count the LSI or the HSE, which run on in
+/// Active-halt mode (section 10.2.3).
+// TODO: put the AWU, the IWDG and the beeper on a clock of the oscillator
+// that they count, once a chip can have one.
+fn on_master(kind: &str) -> bool {
+    !matches!(kind, "exti" | "itc" | "gpio" | "clk" | "awu" | "iwdg" | "beep")
+}
 
 /// TIM1, TIM2 or TIM3, as `kind` says.
 fn new_timer(
@@ -986,6 +1045,8 @@ impl Core for Processor {
         let outputs = output_nets(device, sim);
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
         let mut exti_base = None;
+        // Each peripheral of the description, for its clock domain.
+        let mut clocked = Vec::new();
         // The ports first, so that the pins have their nets.
         let (ports, others): (Vec<_>, Vec<_>) =
             device.peripherals.iter().partition(|peripheral| peripheral.kind == "gpio");
@@ -997,6 +1058,7 @@ impl Core for Processor {
                 let timer = new_timer(peripheral, kind, sim, &outputs, &route).map_err(refuse)?;
                 let id = peripherals.push(name, timer);
                 map.claim(peripheral.base, peripheral.last(), id);
+                clocked.push((id, peripheral));
                 continue;
             }
             let id = match (&peripheral.kind[..], uart::Kind::of(&peripheral.kind)) {
@@ -1062,6 +1124,7 @@ impl Core for Processor {
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             map.claim(peripheral.base, peripheral.last(), id);
+            clocked.push((id, peripheral));
         }
         // Every package of the STM8S has NRST.
         let Some(pad) = &device.nrst else {
@@ -1076,8 +1139,9 @@ impl Core for Processor {
             return Err(refuse("it has a crystal and no CLK to run it".to_owned()));
         }
 
-        let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
-            .with_shared(SharedState::new(Shared::new(lsi)));
+        let mut chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
+        let domains = place(&mut chip, &clocked, clk.is_some());
+        let chip = chip.with_shared(SharedState::new(Shared::new(lsi, domains)));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor {
             cpu,

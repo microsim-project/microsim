@@ -312,36 +312,46 @@ fn the_wwdg_counter_after_halt_mode_faults() {
     assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("WWDG", what));
 }
 
+/// Send `byte` on RX with `rx` from `from`, as 8N1 at 104 µs a bit: BRR1
+/// 0x0D at the 2 MHz of reset.
+fn send(mcu: &mut Standalone, rx: DriverId, byte: u8, from: Time) {
+    let bit = Time::from_us(104);
+    let bits = std::iter::once(false).chain((0..8).map(|index| byte >> index & 1 != 0));
+    for (index, high) in bits.chain([true]).enumerate() {
+        let drive = if high { Drive::High } else { Drive::Low };
+        mcu.schedule_drive(rx, drive, from + bit * index as u64);
+    }
+}
+
 /// RM0016 rev 14 section 22.5 table 59: "In Halt mode, the UART stops
-/// transmitting/receiving". A receiver that is on halts with the chip, but
-/// a frame that starts while the chip halts faults.
+/// transmitting/receiving until Halt mode is exited". A frame that comes
+/// and goes while the chip halts is lost, and the receiver takes the next
+/// one once the chip wakes.
 #[test]
-fn a_uart_receiving_in_halt_mode_faults() {
-    let receiving = stm8_asm!(
+fn a_uart_loses_a_frame_that_comes_while_the_chip_halts() {
+    let mut mcu = chip(stm8_asm!(
         "int start\n int start\n int start\n int start\n int start\n int start\n\
          int start\n int start\n int pd\n\
          start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
          mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
          mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x04\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
-    );
-    let mut mcu = chip(receiving);
+    ));
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
-    fall_at_edge(&mut mcu, bench);
-    run(&mut mcu, Time::from_ms(2));
-    assert_eq!(read(&mut mcu, 0x0000), 1);
-
-    let mut mcu = chip(receiving);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let rx = driver(&mut mcu, bench, "PD6");
-    mcu.drive(rx, Drive::High);
-    mcu.schedule_drive(rx, Drive::Low, EDGE);
-    let what = "the receiver in Halt mode, which stops its clock";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("UART1", what));
+    send(&mut mcu, rx, 0x55, Time::from_us(200));
+    let pd3 = driver(&mut mcu, bench, "PD3");
+    mcu.schedule_drive(pd3, Drive::Low, Time::from_us(1500));
+    run(&mut mcu, Time::from_us(1600));
+    assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
+    // UART1_SR: RXNE is bit 5. RM0016 rev 14 section 22.7.1.
+    assert_eq!(read(&mut mcu, 0x5230) & 0x20, 0, "the frame in Halt mode is lost");
+    send(&mut mcu, rx, 0xA5, Time::from_ms(2));
+    run(&mut mcu, Time::from_us(3500));
+    assert_eq!(read(&mut mcu, 0x5230) & 0x20, 0x20);
+    assert_eq!(read(&mut mcu, 0x5231), 0xA5);
 }
 
 /// The footnote "Except PA1" to port A's interrupt in DS6120 rev 15 table

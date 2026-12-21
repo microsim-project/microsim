@@ -431,8 +431,6 @@ pub struct Regs {
     /// Counts the times the receiver was disabled, so that a frame being
     /// received then is dropped.
     rx_epoch: u64,
-    /// The chip is in Halt mode, which stops the receiver's clock.
-    halted: bool,
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
@@ -482,7 +480,6 @@ pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: 
         tx_busy: false,
         idle_frame: false,
         rx_epoch: 0,
-        halted: false,
         search_from: 0,
         raised_at: [0; 6],
     };
@@ -532,7 +529,6 @@ async fn receive(cx: &Cx<Regs>) {
         // Find a falling edge since the receiver started looking, and set
         // IDLE if the line stays high for a frame first.
         let first = loop {
-            awake(cx).await;
             let (found, idle_at) = cx.nets(|nets, clock| {
                 cx.regs(|regs| (regs.start_edge(nets, clock), regs.idle_at(nets, clock)))
             });
@@ -564,7 +560,7 @@ async fn receive(cx: &Cx<Regs>) {
         };
         let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
 
-        until_awake(cx, sample(0, 10)).await;
+        cx.until(sample(0, 10)).await;
         if !still_on() {
             continue;
         }
@@ -581,7 +577,7 @@ async fn receive(cx: &Cx<Regs>) {
         let mut stop = true;
         let mut aborted = false;
         for bit in 1..=format.data_bits + 1 {
-            until_awake(cx, sample(bit, 10)).await;
+            cx.until(sample(bit, 10)).await;
             if !still_on() {
                 aborted = true;
                 break;
@@ -601,7 +597,7 @@ async fn receive(cx: &Cx<Regs>) {
         let decided = sample(format.data_bits + 1, 10);
         if cx.regs(|regs| regs.stop_bits()) == 2 {
             // The end of the first stop bit.
-            until_awake(cx, first + (format.data_bits + 2) * div).await;
+            cx.until(first + (format.data_bits + 2) * div).await;
             if !still_on() {
                 continue;
             }
@@ -612,23 +608,6 @@ async fn receive(cx: &Cx<Regs>) {
             regs.frame_end = first + regs.frame_bits() * div;
             regs.receive(word, format, noise, !stop, now);
         });
-    }
-}
-
-/// Wait for `cycle`, and then as [`awake`].
-async fn until_awake(cx: &Cx<Regs>, cycle: u64) {
-    cx.until(cycle).await;
-    awake(cx).await;
-}
-
-/// Stop the machine if the chip is in Halt mode, where the receiver has
-/// something to do that the model cannot stop, and then never return.
-async fn awake(cx: &Cx<Regs>) {
-    if cx.regs(|regs| regs.halted) {
-        cx.fault(PeripheralFault::Unmodelled {
-            what: "the receiver in Halt mode, which stops its clock",
-        });
-        std::future::pending::<()>().await;
     }
 }
 
@@ -1072,18 +1051,16 @@ impl Registers for Regs {
         u64::from(transmitter) << tx | u64::from(receiver) << rx
     }
 
-    /// Halt mode stops fMASTER, which the model cannot stop under a frame
-    /// being sent. A receiver that is on hears of it, and faults if it has
-    /// anything to do while the chip halts, as "the UART stops
+    /// Halt mode stops fMASTER, and with it the UART: "the UART stops
     /// transmitting/receiving until Halt mode is exited", RM0016 rev 14
-    /// section 22.5 table 59.
+    /// section 22.5 table 59. The model cannot stop it under a frame being
+    /// sent.
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && (self.tx_busy || self.tdr.is_some()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Halt mode while the transmitter sends",
             });
         }
-        self.halted = mode.is_some();
         Ok(false)
     }
 }

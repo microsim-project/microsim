@@ -17,7 +17,9 @@ use super::{Config, Mcu, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
 use crate::halt::tests::{in_chip, in_u1, named, of_u1};
+use crate::shared::Shared;
 use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105, stm8s207};
+use microsim_core::chip::DomainId;
 
 /// The most cycles a test program runs.
 const MAX_CYCLES: u64 = 10_000;
@@ -1172,4 +1174,147 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mcu = sim.get(id);
     assert_eq!((mcu.supply("7"), mcu.supply("9")), (Some(rails.gnd), Some(rails.vcc)));
     assert_eq!(mcu.supply("8"), None);
+}
+
+/// Each peripheral of `mcu` and its clock: `"chip"`, `"fMASTER"`, or the
+/// gate under fMASTER, such as `"PCKENR1.7"`.
+fn clocks(mcu: &Standalone) -> Vec<(String, String)> {
+    let chip = &mcu.chip;
+    let domains = chip.shared::<Shared>().domains;
+    let peripherals = &chip.io.peripherals;
+    let clock = |domain: DomainId| {
+        if domain == DomainId::CHIP {
+            return "chip".to_owned();
+        }
+        if Some(domain) == domains.master {
+            return "fMASTER".to_owned();
+        }
+        let gate = (0..2).flat_map(|register| (0..8).map(move |bit| (register, bit)));
+        let (register, bit) = gate
+            .into_iter()
+            .find(|&(register, bit)| domains.gates[register][bit] == Some(domain))
+            .unwrap();
+        format!("PCKENR{}.{bit}", register + 1)
+    };
+    peripherals
+        .ids()
+        .map(|id| (peripherals.name(id).to_owned(), clock(chip.io.domain(id))))
+        .collect()
+}
+
+/// A program that sets up port D's interrupt on PD3 and UART1's receiver,
+/// and halts, as in [`crate::halt`]'s tests.
+const HALTS: &str = stm8_asm!(
+    "int start\n int start\n int start\n int start\n int start\n int start\n\
+     int start\n int start\n int pd\n\
+     start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+     mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+     mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x04\n halt\n loop: jra loop\n\
+     pd: bset 0x500F, #2\n inc 0x0000\n iret"
+);
+
+/// The clock domain of the peripheral `name` of `mcu`.
+fn domain_of(mcu: &Standalone, name: &str) -> DomainId {
+    mcu.chip.io.domain(mcu.chip.io.peripherals.find(name).unwrap())
+}
+
+/// RM0016 rev 14 section 9.5: CLK_PCKENR1 and CLK_PCKENR2 gate fMASTER to
+/// the ADC, the I2C, the SPI, TIM1 to TIM4 and the UARTs, and to the AWU's
+/// registers but not its counter. Section 10.2.2: Halt mode stops fMASTER,
+/// and "all the peripherals clocked by fMASTER or by derived clocks". The
+/// ports, EXTI and the ITC wake the chip from it, CLK starts fMASTER again,
+/// and the AWU, the IWDG and the beeper count the LSI or the HSE (section
+/// 10.2.3), so they stay on the chip's clock, as does the reset logic.
+#[test]
+fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
+    let mcu = Standalone::new(Config::new(stm8s207::device()).skip_start_up()).unwrap();
+    let expected = [
+        ("PA", "chip"),
+        ("PB", "chip"),
+        ("PC", "chip"),
+        ("PD", "chip"),
+        ("PE", "chip"),
+        ("PF", "chip"),
+        ("PG", "chip"),
+        ("PH", "chip"),
+        ("PI", "chip"),
+        ("ADC2", "PCKENR2.3"),
+        ("AWU", "chip"),
+        ("BEEP", "chip"),
+        ("CFG", "fMASTER"),
+        ("CLK", "chip"),
+        ("CPU", "fMASTER"),
+        ("DM", "fMASTER"),
+        ("EXTI", "chip"),
+        ("FLASH", "fMASTER"),
+        ("I2C", "PCKENR1.0"),
+        ("ITC", "chip"),
+        ("IWDG", "chip"),
+        ("RST", "fMASTER"),
+        ("SPI", "PCKENR1.1"),
+        ("SWIM", "fMASTER"),
+        ("TIM1", "PCKENR1.7"),
+        ("TIM2", "PCKENR1.5"),
+        ("TIM3", "PCKENR1.6"),
+        ("TIM4", "PCKENR1.4"),
+        ("UART1", "PCKENR1.2"),
+        ("UART3", "PCKENR1.3"),
+        ("WWDG", "fMASTER"),
+        ("RESET", "chip"),
+    ];
+    let expected: Vec<_> =
+        expected.iter().map(|&(name, clock)| (name.to_owned(), clock.to_owned())).collect();
+    assert_eq!(clocks(&mcu), expected);
+}
+
+/// RM0016 rev 14 section 9.5: clearing a PCKEN bit stops fMASTER to its
+/// peripheral, and setting it starts it again. Section 9.9.7, table 17:
+/// PCKEN12 is UART1's on the STM8S207.
+#[test]
+fn a_pcken_bit_stops_and_starts_its_peripherals_clock() {
+    let mut mcu = Standalone::new(Config::new(stm8s207::device()).skip_start_up()).unwrap();
+    let (uart1, tim1) = (domain_of(&mcu, "UART1"), domain_of(&mcu, "TIM1"));
+    // CLK_PCKENR1.
+    mcu.write(0x50C7, Size::Byte, 0xFB).unwrap();
+    assert!(!mcu.chip.domains().running(uart1));
+    assert!(mcu.chip.domains().running(tim1));
+    mcu.write(0x50C7, Size::Byte, 0xFF).unwrap();
+    assert!(mcu.chip.domains().running(uart1));
+}
+
+/// RM0016 rev 14 section 10.2.2: "In this mode the master clock is
+/// stopped", until an external interrupt wakes the chip. fMASTER stops with
+/// the peripherals under it, and the chip's clock goes on for EXTI.
+#[test]
+fn halt_mode_stops_fmaster_until_the_chip_wakes() {
+    let mut mcu = chip(HALTS);
+    let master = mcu.chip.shared::<Shared>().domains.master.unwrap();
+    let uart1 = domain_of(&mcu, "UART1");
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let pin = mcu.pin("PD3").unwrap();
+    let pd3 = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
+    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(1));
+    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert!(!mcu.chip.domains().running(master));
+    assert!(!mcu.chip.domains().running(uart1));
+    assert_eq!(domain_of(&mcu, "EXTI"), DomainId::CHIP);
+    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.mem.peek(0x0000), Some(1), "the chip woke");
+    assert!(mcu.chip.domains().running(master));
+    assert!(mcu.chip.domains().running(uart1));
+}
+
+/// CLK stops fMASTER in Halt mode, so a chip without one cannot halt.
+#[test]
+fn halt_on_a_chip_without_a_clk_faults() {
+    let device = edited(|chip| {
+        let gated = |peripheral: &microsim_desc::Peripheral| peripheral.gate.is_some();
+        chip.peripherals.retain(|peripheral| peripheral.kind != "clk" && !gated(peripheral));
+    });
+    let device = Box::leak(Box::new(device.unwrap()));
+    let mut mcu = chip_of(device, stm8_asm!("sim\n halt\n jra ."));
+    let what = "HALT on a chip without a CLK, which stops fMASTER";
+    let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
+    assert_eq!(fault, ComponentFault::Unmodelled { what });
 }
