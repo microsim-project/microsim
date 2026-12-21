@@ -1359,6 +1359,8 @@ fn input_thresholds_are_parts_of_vcc_and_volts_by_supply() {
         .collect();
     assert_eq!(given, [(1.8, 0.2, 0.0, 0.7, 0.0, true), (2.7, 0.2, -0.1, 0.2, 0.9, true)]);
     assert_eq!(chip.thresholds[1].high.at(5.0), 1.9);
+    let (vcc, thresholds) = chip.thresholds[1].by_supply();
+    assert_eq!((vcc, thresholds.low.at(5.0), thresholds.high.at(5.0)), (2.7, 0.9, 1.9));
     assert!(arm().thresholds.is_empty());
     let unchecked = with(AVR_CHIP, "volts = 0.9 }\nchecked = true", "volts = 0.9 }");
     let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();

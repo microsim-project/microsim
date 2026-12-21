@@ -641,7 +641,7 @@ impl Pins for Lookahead<'_> {
         self.read |= 1 << pin;
         let pad = &self.pads[pin as usize];
         let time = just_before(self.clock, edge);
-        pad.input_enabled() && self.nets.level_at(pad.net, time) == Level::High
+        pad.input_enabled() && self.nets.reading_at(pad.reads, time) == Level::High
     }
 }
 

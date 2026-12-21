@@ -361,6 +361,27 @@ TESTEN = { port = false, functions = [] }
 USB_DP = { port = false, functions = [] }
 USB_DM = { port = false, functions = [] }
 
+# VIL and VIH of the digital pins, RUN, TESTEN and the debug pins included.
+# Table 646, which gives them at an IOVDD of 2.5 V and of 3.3 V: 0.7 V and
+# 1.7 V, and 0.8 V and 2 V. Between the two they are taken to lie on the line
+# through both. The pins are sure to read low up to VIL and high from VIH.
+#
+# There are none below 2.5 V. "By default the pad input thresholds are valid
+# for an IOVDD voltage between 2.5 V and 3.3 V", and those that table 646 gives
+# at 1.8 V need a 1 in the VOLTAGE_SELECT registers (section 2.19.4), which
+# have no model.
+[[thresholds]]
+vcc = 2.5
+low = { of_vcc = 0.125, volts = 0.3875 }
+high = { of_vcc = 0.375, volts = 0.7625 }
+checked = true
+
+[[thresholds]]
+vcc = 3.3
+low = { volts = 0.8 }
+high = { volts = 2.0 }
+checked = true
+
 # The supplies. Tables 1 and 642, and sections 2.9.1 to 2.9.5.
 #
 # VREG_VOUT is the regulator's output, not a supply. On a board it powers

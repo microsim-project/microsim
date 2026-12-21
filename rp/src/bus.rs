@@ -405,7 +405,7 @@ mod tests {
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart_tx = [nets[0]; 2];
             let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c };
-            let mut shared = Shared::new(sim, nets, gpios, outputs, 6_500_000, None);
+            let mut shared = Shared::new(sim, nets, gpios, &[], outputs, 6_500_000, None);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

@@ -287,9 +287,10 @@ fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
 
 # The input thresholds of the pads that are ports' bits, VIL and VIH, by
-# supply: each applies from its vcc up to the next one's. A threshold is a
-# voltage above GND, of_vcc times VCC and volts more. Either may be left out.
-# At its vcc, each pair must lie between the rails with low below high.
+# supply: each applies from its vcc up to the next one's. On a chip without
+# such pads they are those of all digital pads. A threshold is a voltage above
+# GND, of_vcc times VCC and volts more. Either may be left out. At its vcc,
+# each pair must lie between the rails with low below high.
 [[thresholds]]
 vcc = 1.8
 low = { of_vcc = 0.2 }

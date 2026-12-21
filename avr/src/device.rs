@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use microsim_core::chip::SupplyPin;
-use microsim_core::sim::net::{Threshold, Thresholds};
+use microsim_core::sim::net::Thresholds;
 use microsim_desc as desc;
 use microsim_desc::Chip;
 
@@ -884,9 +884,7 @@ fn checked(
         if !given.checked {
             return unsupported(format!("{name}'s {what} from {} V are not checked", given.vcc));
         }
-        let threshold = |t: desc::Threshold| Threshold { of_supply: t.of_vcc, volts: t.volts };
-        let (low, high) = (threshold(given.low), threshold(given.high));
-        thresholds.push((given.vcc, Thresholds { low, high }));
+        thresholds.push(given.by_supply());
     }
     Ok(thresholds)
 }

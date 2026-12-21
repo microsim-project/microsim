@@ -38,7 +38,7 @@ mod xip_ctrl;
 mod xosc;
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error};
 
@@ -131,24 +131,27 @@ struct Outputs {
 
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
-    /// user bank's on `gpios`, pulling as after reset, and following
-    /// `outputs`. The ring oscillator runs at `rosc_hz` after reset, and
-    /// the board's crystal, if it has one, at `crystal_hz`.
+    /// user bank's on `gpios`, pulling as after reset, reading by
+    /// `thresholds` and following `outputs`. The ring oscillator runs at
+    /// `rosc_hz` after reset, and the board's crystal, if it has one, at
+    /// `crystal_hz`.
     fn new(
         sim: &mut sim::Builder,
         nets: [NetId; 6],
         gpios: [NetId; 30],
+        thresholds: &[(f64, Thresholds)],
         outputs: Outputs,
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
         let Outputs { xip, uart_tx, pio, pwm, spi, i2c } = outputs;
         let qspi = std::array::from_fn(|pin| {
-            pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
+            let signal = pad::Signal::Xip(xip[pin]);
+            pad::Pad::new(sim, nets[pin], thresholds, pad::QSPI_RESET[pin], signal)
         });
         let bank0 = std::array::from_fn(|pin| {
             let signal = pad::Signal::of_gpio(pin, uart_tx);
-            let pad = pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal);
+            let pad = pad::Pad::new(sim, gpios[pin], thresholds, pad::GPIO_RESET, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
             // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0

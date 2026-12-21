@@ -404,6 +404,35 @@ fn wait_follows_a_pin_driven_from_outside() {
     }
 }
 
+/// A WAIT sees a pin that only a supply holds rise past VIH, 2 V at an IOVDD of
+/// 3.3 V (RP2040-datasheet build 4c5ccacb2c2f table 646).
+#[test]
+fn wait_follows_a_pin_by_its_voltage() {
+    let program = pio_asm!(
+        "
+            set pindirs, 1
+            wait 1 gpio 3
+            set pins, 1
+        hang:
+            jmp hang
+        "
+    );
+    let (mut chip, host) = chip();
+    let (wire, rails) = (chip.pin("GPIO3").unwrap(), chip.rails);
+    chip.sim.drive(host, Drive::HighZ);
+    chip.sim.add_source(rails.vcc, rails.gnd, 3.3);
+    let source = chip.sim.add_source(wire, rails.gnd, 0.8);
+    load(&mut chip, &program.instructions);
+    write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+    enable(&mut chip, 1);
+    run_for(&mut chip, 20);
+    let out = chip.pin("GPIO2").unwrap();
+    assert_eq!(chip.nets().level(out), Level::Low);
+    chip.sim.set_source(source, 2.0);
+    run_for(&mut chip, 10);
+    assert_eq!(chip.nets().level(out), Level::High);
+}
+
 /// A state machine that waits for a long time is ready at once when what it
 /// waits for comes: a word pulled in the cycle it is written in drives the pins
 /// at the edge after the OUT.

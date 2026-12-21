@@ -47,7 +47,9 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Thresholds,
+};
 use microsim_core::sim::{self, Time};
 
 use crate::bus::Refused;
@@ -182,12 +184,26 @@ pub(crate) struct PioNets {
     pub oe: NetId,
 }
 
+/// Add the input of a digital pin on `net` to the chip being built, which
+/// reads by the voltage between the chip's rails.
+pub(crate) fn add_input(
+    sim: &mut sim::Builder,
+    net: NetId,
+    thresholds: &[(f64, Thresholds)],
+) -> InputId {
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now)
+}
+
 /// A pad, with the net of its pin.
 #[derive(Clone, Copy)]
 pub(crate) struct Pad {
     pub net: NetId,
     /// The pad's driver on the net.
     pub driver: DriverId,
+    /// What the pad reads the pin as, whether or not its input is enabled.
+    pub reads: InputId,
     /// Bits 7 to 0 of the pad's control register. The others are
     /// reserved.
     pub control: u8,
@@ -213,13 +229,20 @@ pub(crate) struct Pad {
 }
 
 impl Pad {
-    /// A pad on `net` with `control` as its control register, as after
-    /// reset, pulling its pin as that says.
-    pub fn new(sim: &mut sim::Builder, net: NetId, control: u8, signal: Signal) -> Pad {
+    /// A pad on `net` that reads it by `thresholds`, with `control` as its
+    /// control register, as after reset, pulling its pin as that says.
+    pub fn new(
+        sim: &mut sim::Builder,
+        net: NetId,
+        thresholds: &[(f64, Thresholds)],
+        control: u8,
+        signal: Signal,
+    ) -> Pad {
         let driver = sim.add_driver(net, ELECTRICAL);
+        let reads = add_input(sim, net, thresholds);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
-        let pad = Pad { net, driver, control, io, out, oe, pio, pwm, spi, i2c, signal };
+        let pad = Pad { net, driver, reads, control, io, out, oe, pio, pwm, spi, i2c, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -415,8 +438,9 @@ impl Pad {
     /// A floating pin reads as 0, but on hardware it would be noise: if
     /// something on the board is connected to it, that is a finding. A pin
     /// nothing is connected to is usually one the firmware does not look
-    /// at, although it reads the whole register. A pin driven to a level
-    /// nobody knows reads as 0 and is always a finding.
+    /// at, although it reads the whole register. A pin at a voltage between
+    /// the pad's thresholds, or driven to a level nobody knows, reads as 0
+    /// and is always a finding.
     pub fn input(&self, by: &'static str, cx: &mut BusCx) -> Result<bool, Refused> {
         self.input_at(by, cx.time(), cx)
     }
@@ -427,7 +451,7 @@ impl Pad {
         if self.control & IE == 0 {
             return Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"));
         }
-        match cx.nets.level_at(self.net, time) {
+        match cx.nets.reading_at(self.reads, time) {
             Level::High => return Ok(true),
             Level::Low => {}
             Level::Floating => {
@@ -440,5 +464,161 @@ impl Pad {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::mcu::{Mcu, Standalone};
+    use microsim_core::peripheral::Size;
+    use microsim_core::sim::Sim;
+    use microsim_core::sim::net::SourceId;
+    use microsim_core::{ComponentFault, Fault, FindingKind};
+
+    use super::*;
+    use crate::rp2040::{Config, RUN};
+    use crate::tests::{release, rom_with};
+
+    const GPIO_IN: u32 = 0xD000_0004;
+    const GPIO_HI_IN: u32 = 0xD000_0008;
+    const GPIO0_PAD: u32 = 0x4001_C004;
+    const INTR0: u32 = 0x4001_40F0;
+
+    /// VIL and VIH by IOVDD: RP2040-datasheet build 4c5ccacb2c2f table 646.
+    const TABLE_646: [(f64, f64, f64); 2] = [(2.5, 0.7, 1.7), (3.3, 0.8, 2.0)];
+
+    /// A chip that loops for ever at `supply` volts, with a source that holds
+    /// `pin` at `volts` above GND. No driver but the chip's own is on the pin.
+    fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        sim.add_source(rails.vcc, rails.gnd, supply);
+        let net = sim.add_net("HELD");
+        let source = sim.add_source(net, rails.gnd, volts);
+        // nop, and a branch back to it.
+        let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+        let id = Mcu::builder("U1", Config::new(&rom))
+            .connect(pin, net)
+            .rails(rails)
+            .build(&mut sim)
+            .unwrap();
+        (Standalone { sim, id, rails }, source)
+    }
+
+    /// Assert that `result` is the finding of an unknown level on the held pin.
+    fn assert_unknown<T>(result: Result<T, Fault>, what: &str) {
+        let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) = result
+        else {
+            panic!("no finding: {what}")
+        };
+        assert_eq!((kind, net.as_deref()), (FindingKind::UnknownInput, Some("HELD")), "{what}");
+    }
+
+    /// A pin of either bank reads low up to VIL and high from VIH, whatever its
+    /// pull. Table 646. GPIO0 is pulled down after reset, and QSPI_SS up
+    /// (tables 346 and 356).
+    #[test]
+    fn a_pin_reads_low_up_to_vil_and_high_from_vih() {
+        for (supply, vil, vih) in TABLE_646 {
+            for (pin, register, bit) in [("GPIO0", GPIO_IN, 1), ("QSPI_SS", GPIO_HI_IN, 2)] {
+                for (volts, level) in [(0.0, 0), (vil, 0), (vih, bit), (supply, bit)] {
+                    let (mut chip, _) = held(supply, pin, volts);
+                    let read = chip.read(register, Size::Word);
+                    assert_eq!(read, Ok(level), "{pin} at {volts} V of {supply} V");
+                }
+            }
+        }
+    }
+
+    /// A pin between VIL and VIH is a finding, as table 646 does not say what
+    /// it reads as. A 1.8 V output on a chip at 3.3 V is one.
+    #[test]
+    fn a_pin_between_vil_and_vih_is_a_finding() {
+        for (supply, vil, vih) in TABLE_646 {
+            for volts in [vil + 0.01, vih - 0.01] {
+                let (mut chip, _) = held(supply, "GPIO0", volts);
+                assert_unknown(chip.read(GPIO_IN, Size::Word), &format!("{volts} of {supply}"));
+            }
+        }
+        let (mut chip, _) = held(3.3, "GPIO0", 1.8);
+        assert_unknown(chip.read(GPIO_IN, Size::Word), "1.8 of 3.3");
+    }
+
+    /// A chip on less than 2.5 V has no thresholds that the datasheet warrants,
+    /// so it stops at its RUN pin, although the pin is at IOVDD.
+    ///
+    /// Section 2.19.4: "By default the pad input thresholds are valid for an
+    /// IOVDD voltage between 2.5 V and 3.3 V". VOLTAGE_SELECT, which adjusts
+    /// them for 1.8 V, has no model.
+    #[test]
+    fn below_2v5_the_default_thresholds_are_not_valid() {
+        let (mut chip, _) = held(1.8, RUN, 1.8);
+        assert_unknown(chip.run_to(Time::from_us(10)), "RUN at 1.8 V");
+    }
+
+    /// A pin without a pull that only another supply holds has that supply's
+    /// level. Table 346: with 0x40 only the pad's input is enabled.
+    #[test]
+    fn a_pin_without_a_pull_reads_the_supply_it_is_tied_to() {
+        let (mut chip, _) = held(3.3, "GPIO0", 2.5);
+        release(&mut chip, "PADS_BANK0");
+        chip.write(GPIO0_PAD, Size::Word, 0x40).unwrap();
+        assert_eq!(chip.read(GPIO_IN, Size::Word), Ok(1));
+    }
+
+    /// The interrupts see a pin's edges and levels by its voltage too. Table
+    /// 287: bits 0 to 3 of INTR0 are GPIO0's LEVEL_LOW, LEVEL_HIGH, EDGE_LOW
+    /// and EDGE_HIGH.
+    #[test]
+    fn an_interrupt_sees_a_pin_rise_past_vih() {
+        let (mut chip, source) = held(3.3, "GPIO0", 0.8);
+        release(&mut chip, "IO_BANK0");
+        let time = chip.sim.now() + Time::from_us(1);
+        chip.run_to(time).unwrap();
+        assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b0001));
+        // The read took the chip a few cycles past `time`.
+        chip.run_to(time + Time::from_us(1)).unwrap();
+        chip.sim.set_source(source, 2.0);
+        chip.run_to(time + Time::from_us(2)).unwrap();
+        assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b1010));
+    }
+
+    /// RUN holds the chip in reset up to VIL and lets it run from VIH, and
+    /// between them the chip may do either. Table 646, and table 635, which
+    /// has RUN as a digital pin.
+    #[test]
+    fn run_holds_the_chip_in_reset_up_to_vil() {
+        for (supply, vil, vih) in TABLE_646 {
+            for (volts, in_reset) in [(vil, true), (vih, false)] {
+                let (mut chip, _) = held(supply, RUN, volts);
+                chip.run_to(Time::from_us(10)).unwrap();
+                assert_eq!(chip.chip.held_in_reset(), in_reset, "{volts} V of {supply} V");
+            }
+            let (mut chip, _) = held(supply, RUN, vih - 0.01);
+            assert_unknown(chip.run_to(Time::from_us(10)), "RUN");
+        }
+    }
+
+    /// TESTEN enables the test mode from VIH, and the debug pins leave their
+    /// idle level at VIL. Tables 635 and 646.
+    #[test]
+    fn testen_and_the_debug_pins_read_by_their_voltage() {
+        for (supply, vil, vih) in TABLE_646 {
+            for (pin, idle, other) in [("TESTEN", vil, vih), ("SWCLK", vih, vil), ("SWD", vih, vil)]
+            {
+                let run = |volts| held(supply, pin, volts).0.run_to(Time::from_us(10));
+                assert!(run(idle).is_ok(), "{pin} at {idle} V of {supply} V");
+                let fault = run(other).err();
+                let Some(Fault::Component {
+                    fault: ComponentFault::Peripheral { peripheral, .. },
+                    ..
+                }) = fault
+                else {
+                    panic!("{pin} at {other} V of {supply} V does not fault")
+                };
+                assert_eq!(peripheral, pin);
+                assert_unknown(run(vih - 0.01), pin);
+            }
+        }
     }
 }

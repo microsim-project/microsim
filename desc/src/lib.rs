@@ -9,6 +9,7 @@ pub use microsim_core::param::Limits;
 use microsim_core::param::{self, Params};
 use microsim_core::sim::Sim;
 use microsim_core::sim::Time;
+use microsim_core::sim::net;
 use microsim_core::units::{Frequency, Voltage};
 
 mod file;
@@ -34,8 +35,9 @@ pub struct Chip {
     /// The lock bit bytes, in the order of their addresses. They are
     /// described as fuses are.
     pub locks: Vec<Fuse>,
-    /// The input thresholds of the pads that are ports' bits, by supply, in
-    /// the order of their supplies.
+    /// The input thresholds of the pads that are ports' bits, or of all
+    /// digital pads on a chip without such ports, by supply, in the order of
+    /// their supplies.
     pub thresholds: Vec<Thresholds>,
     /// The input thresholds of the chip's own signals, such as RESET, by
     /// signal and supply, where they differ from those of the ports.
@@ -194,6 +196,15 @@ pub struct Thresholds {
     /// VIH, the lowest voltage that is sure to read as high.
     pub high: Threshold,
     pub checked: bool,
+}
+
+impl Thresholds {
+    /// The lowest VCC they apply at, and the thresholds, as
+    /// [`Nets::add_input`](net::Nets::add_input) takes them.
+    pub fn by_supply(&self) -> (f64, net::Thresholds) {
+        let threshold = |t: Threshold| net::Threshold { of_supply: t.of_vcc, volts: t.volts };
+        (self.vcc, net::Thresholds { low: threshold(self.low), high: threshold(self.high) })
+    }
 }
 
 /// A voltage above GND: `of_vcc` times VCC, and `volts` more.

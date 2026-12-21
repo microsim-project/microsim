@@ -25,7 +25,9 @@
 //! of the user bank, [`GPIOS`], and of the QSPI bank, [`PINS`], have their
 //! pulls, and the SIO drives and reads them. A low level on [`RUN`] resets
 //! the chip and holds it in reset. TESTEN and the debug pins, SWCLK and SWD,
-//! have their pulls, and another level there is a fault. The UARTs send
+//! have their pulls, and another level there is a fault. The pins read by
+//! their voltage from an IOVDD of 2.5 V up. Below that, where the default
+//! thresholds are not valid, the chip stops at RUN. The UARTs send
 //! and receive characters of 8 bits on the pins of the user bank that have
 //! them as their function. Of the other functions of those pins none has
 //! a model. With the XIP function the pins of the QSPI bank are the
@@ -55,7 +57,7 @@ use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
-use microsim_desc::{Chip, Core, Error};
+use microsim_desc::{Chip, Core, Error, Thresholds};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -479,6 +481,13 @@ impl Describe for Config {
         if self.crystal_hz.is_some_and(|hz| !CRYSTAL_HZ.contains(&hz)) {
             return error("its crystal is not one of 1 MHz to 15 MHz");
         }
+        if chip.thresholds.is_empty() {
+            return error("its description gives no input thresholds");
+        }
+        if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
+            return error(format!("its thresholds from {} V are not checked", given.vcc));
+        }
+        let thresholds: Vec<_> = chip.thresholds.iter().map(Thresholds::by_supply).collect();
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             irq_count: core.interrupts,
@@ -546,11 +555,12 @@ impl Describe for Config {
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
-        let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
+        let shared =
+            Shared::new(sim, nets, gpios, &thresholds, outputs, core.reset_hz, self.crystal_hz);
         builder.shared(shared);
-        reset::add(sim, &mut builder, run);
+        reset::add(sim, &mut builder, run, &thresholds);
         for (pin, net) in fixed {
-            fixed::add(sim, &mut builder, pin, net);
+            fixed::add(sim, &mut builder, pin, net, &thresholds);
         }
         builder.starts_as_built();
         Ok(builder)
@@ -844,6 +854,21 @@ mod tests {
             .collect();
         assert_eq!(pins, expected);
         assert_eq!(package.count, 57);
+    }
+
+    /// The input thresholds are those of table 646 at an IOVDD of 2.5 V and of
+    /// 3.3 V, and between the two they rise from one to the other. None are
+    /// given for less than 2.5 V.
+    #[test]
+    fn the_input_thresholds_are_those_of_table_646() {
+        let chip = description().unwrap();
+        let near = |volts: f64, expected: f64| (volts - expected).abs() < 1e-9;
+        for (vcc, vil, vih) in [(2.5, 0.7, 1.7), (2.9, 0.75, 1.85), (3.3, 0.8, 2.0)] {
+            let given = chip.thresholds.iter().rfind(|given| given.vcc <= vcc).unwrap();
+            assert!(near(given.low.at(vcc), vil) && near(given.high.at(vcc), vih), "{vcc} V");
+            assert!(given.checked);
+        }
+        assert_eq!(chip.thresholds[0].vcc, 2.5);
     }
 
     /// The supply pins are those of table 642. GND is the central pad, pin 57.

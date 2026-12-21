@@ -25,9 +25,11 @@
 use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
+
+use crate::pad::add_input;
 
 /// The electrical characteristics of the pull-up.
 // TODO: the values from the datasheet.
@@ -36,19 +38,28 @@ const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 /// What a finding of the RUN pin names as having noticed it.
 const BY: &str = "the RUN pin";
 
-/// The reset logic, with the net of the RUN pin.
+/// The reset logic, with the net of the RUN pin and what the pin reads it
+/// as.
 #[derive(Clone)]
 struct Logic {
     run: NetId,
+    reads: InputId,
 }
 
 /// Add the reset logic to the chip being built, with its RUN pin on `run`,
-/// which it pulls up from the moment the chip is built.
-pub(crate) fn add(sim: &mut sim::Builder, builder: &mut Layout, run: NetId) {
+/// which it reads by `thresholds` and pulls up from the moment the chip is
+/// built.
+pub(crate) fn add(
+    sim: &mut sim::Builder,
+    builder: &mut Layout,
+    run: NetId,
+    thresholds: &[(f64, Thresholds)],
+) {
     let driver = sim.add_driver(run, ELECTRICAL);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
-    builder.unmapped("RUN", Async::new(Logic { run }, behaviour));
+    let reads = add_input(sim, run, thresholds);
+    builder.unmapped("RUN", Async::new(Logic { run, reads }, behaviour));
 }
 
 impl MemoryMapped for Logic {
@@ -79,8 +90,8 @@ enum State {
     Unclear(Level, Time),
 }
 
-/// What is to be done at cycle `now` of `clock`, with `history` the history
-/// of RUN's net.
+/// What is to be done at cycle `now` of `clock`, with `history` what RUN
+/// has read as.
 fn state(history: &[(Time, Level)], clock: &Clock, now: u64) -> State {
     let powered = clock.time_of_edge(0);
     let cause = |fell: Time| if fell <= powered { Reset::PowerOn } else { Reset::External };
@@ -103,11 +114,11 @@ fn state(history: &[(Time, Level)], clock: &Clock, now: u64) -> State {
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let run = cx.regs(|logic| logic.run);
+    let Logic { run, reads } = cx.regs(|logic| logic.clone());
     loop {
         let changed = cx.changed(run);
         let now = cx.now();
-        match cx.nets(|nets, clock| state(nets.history(run), clock, now)) {
+        match cx.nets(|nets, clock| state(nets.readings(reads), clock, now)) {
             State::Low(cause) => {
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 changed.await;

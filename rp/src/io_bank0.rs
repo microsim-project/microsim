@@ -191,7 +191,7 @@ impl IoBank0 {
 
     /// Take in what the pins have done up to this cycle.
     ///
-    /// The edges come from the history of the pins' nets, so that no pin
+    /// The edges come from the history of what the pads read, so that no pin
     /// has to be watched for them. If RESETS has had IO_BANK0 in reset
     /// since the pins were last looked at, they count from its release.
     fn sync(&mut self, cx: &BusCx) {
@@ -200,8 +200,8 @@ impl IoBank0 {
             Some(synced) if synced >= shared.bank0_released => synced,
             _ => {
                 self.reset();
-                let high =
-                    |pad: &Pad| cx.nets.level_at(pad.net, shared.bank0_released) == Level::High;
+                let released = shared.bank0_released;
+                let high = |pad: &Pad| cx.nets.reading_at(pad.reads, released) == Level::High;
                 let pins = shared.bank0.iter().enumerate();
                 self.levels =
                     pins.fold(0, |levels, (pin, pad)| levels | u32::from(high(pad)) << pin);
@@ -209,7 +209,7 @@ impl IoBank0 {
             }
         };
         for (pin, pad) in shared.bank0.iter().enumerate() {
-            let history = cx.nets.history(pad.net);
+            let history = cx.nets.readings(pad.reads);
             let first = history.partition_point(|&(time, _)| time <= from);
             let end = history.partition_point(|&(time, _)| time <= now);
             for &(_, level) in &history[first..end] {

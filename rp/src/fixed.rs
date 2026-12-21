@@ -15,8 +15,10 @@ use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Thresholds};
 use microsim_core::{Finding, PeripheralFault};
+
+use crate::pad::add_input;
 
 /// The electrical characteristics of the pulls.
 // TODO: the values from the datasheet.
@@ -54,20 +56,28 @@ const fn debug(name: &'static str) -> Fixed {
     }
 }
 
-/// Add the pin `fixed` to the chip being built, on `net`, which it pulls
-/// from the moment the chip is built.
-pub(crate) fn add(sim: &mut sim::Builder, builder: &mut Layout, fixed: Fixed, net: NetId) {
+/// Add the pin `fixed` to the chip being built, on `net`, which it reads
+/// by `thresholds` and pulls from the moment the chip is built.
+pub(crate) fn add(
+    sim: &mut sim::Builder,
+    builder: &mut Layout,
+    fixed: Fixed,
+    net: NetId,
+    thresholds: &[(f64, Thresholds)],
+) {
     let driver = sim.add_driver(net, ELECTRICAL);
     let now = sim.now();
     sim.nets_mut().drive(driver, fixed.pull, now);
-    builder.unmapped(fixed.name, Async::new(Pin { fixed, net }, watch));
+    let reads = add_input(sim, net, thresholds);
+    builder.unmapped(fixed.name, Async::new(Pin { fixed, net, reads }, watch));
 }
 
-/// A pin of this kind, on its net.
+/// A pin of this kind, on its net, and what it reads the net as.
 #[derive(Clone)]
 struct Pin {
     fixed: Fixed,
     net: NetId,
+    reads: InputId,
 }
 
 impl MemoryMapped for Pin {
@@ -85,15 +95,15 @@ impl Registers for Pin {}
 
 /// Fault if the pin has another level than its pull's.
 async fn watch(cx: Cx<Pin>) {
-    let Pin { fixed, net } = cx.regs(|pin| pin.clone());
+    let Pin { fixed, net, reads } = cx.regs(|pin| pin.clone());
     loop {
         let changed = cx.changed(net);
         // A pulse that came and went since the last look counts too.
         let (at, level) = cx.nets(|nets, clock| {
             let since = clock.time_of_edge(cx.now().saturating_sub(1));
-            let history = nets.history(net);
+            let history = nets.readings(reads);
             let recent = history.iter().rev().take_while(|&&(time, _)| time > since);
-            let last = history.last().expect("a net's history is never empty");
+            let last = history.last().expect("an input has always read something");
             *recent.into_iter().find(|&&(_, level)| level != fixed.level).unwrap_or(last)
         });
         if let Some(finding) = Finding::unclear_input(level, net, at, fixed.name) {
