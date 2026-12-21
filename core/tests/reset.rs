@@ -6,8 +6,10 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::{SharedState, Standalone};
+use microsim_core::FindingKind;
+use microsim_core::chip::{SharedState, SpeedGrade, Standalone, Supply, SupplyPin};
 use microsim_core::fault::PeripheralFault;
+use microsim_core::param::Limits;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
@@ -15,6 +17,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Stop, Time};
+use microsim_core::units::{Frequency, Voltage};
 use std::collections::BTreeMap;
 use toy::{Config, Done, Op, RESET_REQUEST, Toy};
 
@@ -129,17 +132,17 @@ async fn pin(cx: Cx<Rst>) {
 /// A chip at 1 MHz, so that cycle n starts at n µs, running `ops`, with a
 /// counter.
 fn chip(ops: &[Op]) -> Standalone<Toy> {
-    build(ops, None)
+    build(ops, Vec::new(), None)
 }
 
 /// A chip with a counter and a reset pin on NRST.
 fn chip_with_pin(ops: &[Op], rst: impl FnOnce(NetId) -> Rst + 'static) -> Standalone<Toy> {
-    build(ops, Some(Box::new(rst)))
+    build(ops, Vec::new(), Some(Box::new(rst)))
 }
 
 type MakeRst = Box<dyn FnOnce(NetId) -> Rst>;
 
-fn build(ops: &[Op], rst: Option<MakeRst>) -> Standalone<Toy> {
+fn build(ops: &[Op], supplies: Vec<SupplyPin>, rst: Option<MakeRst>) -> Standalone<Toy> {
     let peripherals = Box::new(move |b: &mut Builder| {
         let nrst = b.add_net("NRST");
         let mut peripherals = Peripherals::new();
@@ -158,7 +161,7 @@ fn build(ops: &[Op], rst: Option<MakeRst>) -> Standalone<Toy> {
         peripherals,
         shared,
         pins: BTreeMap::new(),
-        supplies: Vec::new(),
+        supplies,
         setup: toy::as_built(),
     };
     Standalone::new(config).expect("the chip builds")
@@ -183,6 +186,68 @@ fn drive_nrst(chip: &mut Standalone<Toy>, drives: &[(u64, Drive)]) {
 /// Run until the core has done everything and sleeps for good.
 fn run_out(chip: &mut Standalone<Toy>) {
     assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+}
+
+/// Supply pins of which VCC allows half of [`HZ`] from 2 V and [`FAST_HZ`]
+/// from 3 V. That is [`HZ`] from 2.334 V.
+fn graded() -> Vec<SupplyPin> {
+    let volts = Voltage::from_volts;
+    let points = [(volts(2), HZ / 2), (volts(3), FAST_HZ)];
+    let points = points.map(|(volts, hz)| (volts, Frequency::from_hz(hz)));
+    let range = Limits { minimum: Some(volts(2)), typical: None, maximum: None };
+    let pin = |pin: &str, name: &str, kind| SupplyPin {
+        pin: pin.into(),
+        name: name.into(),
+        kind,
+        range: None,
+        speed: None,
+        from: None,
+    };
+    let speed = Some(SpeedGrade::new(points.to_vec()).unwrap());
+    let vcc = SupplyPin { range: Some(range), speed, ..pin("1", "VCC", Supply::Positive) };
+    vec![vcc, pin("2", "GND", Supply::Ground)]
+}
+
+/// When a clock was found too fast for the supply, in microseconds.
+fn too_fast(chip: &Standalone<Toy>) -> Vec<u64> {
+    let findings = chip.sim.findings().iter();
+    let findings = findings.inspect(|finding| assert_eq!(finding.kind, FindingKind::SpeedGrade));
+    findings.map(|finding| finding.time.as_ps() / 1_000_000).collect()
+}
+
+/// Firmware may start on a slow clock at a low voltage, and set a faster one
+/// that needs more. A reset puts the slow one back.
+#[test]
+fn a_clock_that_becomes_too_fast_for_the_supply_is_a_finding() {
+    let ops = [Op::Run(5), Op::Read(FAST), Op::Run(100)];
+    let mut chip = build(&ops, graded(), None);
+    chip.set_volts(2.5);
+    chip.sim.allow(FindingKind::SpeedGrade);
+    run_out(&mut chip);
+    assert_eq!(too_fast(&chip), [5]);
+    chip.reset(Reset::External).unwrap();
+    let again = chip.now().as_ps() / 1_000_000 + 5;
+    run_out(&mut chip);
+    assert_eq!(too_fast(&chip), [5, again]);
+
+    let mut chip = build(&ops, graded(), None);
+    chip.set_volts(3.0);
+    run_out(&mut chip);
+    assert!(too_fast(&chip).is_empty(), "3 V is enough");
+}
+
+/// A supervisor may hold a chip in reset while its supply is too low.
+#[test]
+fn a_chip_held_in_reset_has_no_clock_that_is_too_fast() {
+    let ops = [Op::Run(1); 100];
+    let mut chip = build(&ops, graded(), Some(Box::new(plain)));
+    chip.set_volts(3.0);
+    chip.sim.allow(FindingKind::SpeedGrade);
+    drive_nrst(&mut chip, &[(1, Drive::Low), (10, Drive::High)]);
+    chip.run_to(Time::from_us(5)).unwrap();
+    chip.set_volts(2.0);
+    run_out(&mut chip);
+    assert_eq!(too_fast(&chip), [10]);
 }
 
 /// The core starts again and every peripheral is reset, at the cycle the

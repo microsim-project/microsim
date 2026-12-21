@@ -58,6 +58,10 @@ pub enum FindingKind {
     /// range that its datasheet gives. On hardware the chip may not run, or
     /// not as the datasheet says, and too high a voltage may damage it.
     SupplyRange,
+    /// A chip's clock was faster than its datasheet allows at the voltage of
+    /// its supply, such as 16 MHz on an ATmega328P at 3.3 V. On hardware it
+    /// may run for years, or fail when it is hot.
+    SpeedGrade,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -109,6 +113,7 @@ impl fmt::Display for FindingKind {
             FindingKind::Overcurrent => "carried more current than its absolute maximum rating",
             FindingKind::Unpowered => "had no known voltage",
             FindingKind::SupplyRange => "was outside its operating range",
+            FindingKind::SpeedGrade => "was faster than the supply allows",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",

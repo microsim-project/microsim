@@ -109,23 +109,22 @@ fn the_dco_runs_at_1_mhz_from_its_calibration() {
     );
 }
 
-#[test]
-fn the_dco_runs_at_8_mhz_from_its_calibration() {
-    calibrates(
-        Calibrated::Mhz8,
-        0x8D,
-        0x8B,
-        7_990_000,
-        msp430_asm!(
-            "mov #0x5a80, &0x0120
+/// Runs from the 8 MHz calibration, and reads the settings back.
+fn mhz8() -> &'static [u8] {
+    msp430_asm!(
+        "mov #0x5a80, &0x0120
              clr.b &0x0056
              mov.b &0x10fd, &0x0057
              mov.b &0x10fc, &0x0056
              mov.b &0x0057, r5
              mov.b &0x0056, r6
              jmp ."
-        ),
-    );
+    )
+}
+
+#[test]
+fn the_dco_runs_at_8_mhz_from_its_calibration() {
+    calibrates(Calibrated::Mhz8, 0x8D, 0x8B, 7_990_000, mhz8());
 }
 
 #[test]
@@ -164,6 +163,24 @@ fn the_dco_runs_at_16_mhz_from_its_calibration() {
              jmp ."
         ),
     );
+}
+
+/// SLAS735J, recommended operating conditions: fSYSTEM is at most 6 MHz at
+/// 1.8 V, 12 MHz at 2.7 V and 16 MHz at 3.3 V, and by figure 1 linear in
+/// between, so 8 MHz needs 2.1 V.
+#[test]
+fn an_mclk_beyond_the_safe_operating_area_is_a_finding() {
+    let run = |volts| {
+        let config = config().calibrated(Calibrated::Mhz8, 0x8D, 0x8B, 8_000_000);
+        let mut mcu = built(config, mhz8());
+        mcu.set_volts(volts);
+        mcu.run(1_000).err().map(|fault| fault.to_string())
+    };
+    assert_eq!(run(2.1), None);
+    let fault = run(2.09).unwrap();
+    let finding = "U1 (MSP430G2553): the clock (8 MHz, which needs DVCC at 2.1 V) was faster \
+                   than the supply allows";
+    assert!(fault.starts_with(finding), "{fault}");
 }
 
 /// "1-MHz tolerance overall" is -6 to +6 %, and "the calibrated settings

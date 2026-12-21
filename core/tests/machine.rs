@@ -6,7 +6,9 @@
 mod toy;
 
 use microsim_core::FindingKind;
-use microsim_core::chip::{BuildError, Machine, SharedState, Standalone, Supply, SupplyPin};
+use microsim_core::chip::{
+    BuildError, Machine, SharedState, SpeedGrade, Standalone, Supply, SupplyPin,
+};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::param::Limits;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -19,9 +21,9 @@ use std::task::Waker;
 
 use futures_util::future::{Either, select};
 use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
-use microsim_core::units::Voltage;
+use microsim_core::units::{Frequency, Voltage};
 use toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
@@ -687,6 +689,79 @@ fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
     sim.run_to(Time::from_us(6)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(1), Time::from_us(5)], "not again while it stays outside");
+}
+
+/// A toy at `hz` on a supply of `volts`, which allows 1 MHz from 2 V to
+/// 4 MHz from 5 V.
+fn graded(hz: u64, volts: f64) -> (Sim, SourceId) {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", volts);
+    let range =
+        Some(Limits { minimum: Some(Voltage::from_volts(2)), typical: None, maximum: None });
+    let points = [(2, 1), (5, 4)].map(|(v, f)| (Voltage::from_volts(v), Frequency::from_mhz(f)));
+    let speed = Some(SpeedGrade::new(points.to_vec()).unwrap());
+    let mut config = config(&[Op::Run(1); 100], &[], None);
+    config.hz = hz;
+    config.supplies = vec![
+        SupplyPin { range, speed: speed.clone(), ..pin("1", "VCC", Supply::Positive) },
+        SupplyPin { range, speed, ..pin("2", "VCC", Supply::Positive) },
+        pin("3", "GND", Supply::Ground),
+    ];
+    let toy = Machine::<Toy>::builder("U1", config).rails(rails);
+    toy.build(&mut sim).expect("the chip builds");
+    let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+    (sim, source)
+}
+
+/// A clock may be as fast as a datasheet's figure "Maximum Frequency vs. VCC"
+/// has it, and no faster.
+#[test]
+fn a_clock_faster_than_the_supply_allows_is_a_finding() {
+    let run = |hz, volts| graded(hz, volts).0.run_to(Time::from_us(5));
+    for (hz, volts) in [(1_000, 2.0), (1_000_000, 2.0), (3_000_000, 4.0), (4_000_000, 9.0)] {
+        assert_eq!(run(hz, volts), Ok(Stop::Deadline), "{hz} Hz at {volts} V");
+    }
+    let refused = |hz, volts| {
+        let error = run(hz, volts).unwrap_err().to_string();
+        error.split(" at 0 s").next().unwrap().to_owned()
+    };
+    assert_eq!(
+        refused(3_000_000, 3.9),
+        "U1 (toy): the clock (3 MHz, which needs VCC at 4 V) was faster than the supply allows \
+         on VCC"
+    );
+    assert_eq!(
+        refused(4_100_000, 9.0),
+        "U1 (toy): the clock (4.1 MHz, where VCC allows 4 MHz at most) was faster than the \
+         supply allows on VCC"
+    );
+}
+
+/// The supply is what is wrong then, whatever the clock.
+#[test]
+fn a_supply_outside_its_operating_range_is_no_finding_of_the_clock_too() {
+    let (mut sim, source) = graded(3_000_000, 1.9);
+    sim.allow(FindingKind::SupplyRange);
+    sim.allow(FindingKind::SpeedGrade);
+    let kinds = |sim: &Sim| sim.findings().iter().map(|finding| finding.kind).collect::<Vec<_>>();
+    sim.run_to(Time::from_us(5)).unwrap();
+    assert_eq!(kinds(&sim), [FindingKind::SupplyRange]);
+    sim.set_source(source, 2.1);
+    sim.run_to(Time::from_us(6)).unwrap();
+    assert_eq!(kinds(&sim), [FindingKind::SupplyRange, FindingKind::SpeedGrade]);
+}
+
+#[test]
+fn a_supply_that_becomes_too_low_for_the_clock_is_a_finding_each_time() {
+    let (mut sim, source) = graded(3_000_000, 5.0);
+    sim.allow(FindingKind::SpeedGrade);
+    for (us, volts) in [(1, 3.9), (2, 3.0), (3, 4.0), (4, 3.9)] {
+        sim.run_to(Time::from_us(us)).unwrap();
+        sim.set_source(source, volts);
+    }
+    sim.run_to(Time::from_us(5)).unwrap();
+    let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
+    assert_eq!(times, [Time::from_us(1), Time::from_us(4)], "not again while it stays too low");
 }
 
 /// A chip whose description has no supplies has nothing to check.

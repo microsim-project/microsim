@@ -61,6 +61,7 @@ pub struct Supplied {
     pub name: String,
     pub net: NetId,
     pub range: Option<Limits<Voltage>>,
+    pub speed: Option<SpeedGrade>,
 }
 
 /// The comparators that watch one supply.
@@ -259,8 +260,9 @@ pub fn power(
     let needed =
         supplies.iter().filter(|supply| matches!(supply.kind, Supply::Positive | Supply::Separate));
     let mut supplies: Vec<Supplied> = Vec::new();
-    for SupplyPin { pin, name, range, .. } in needed {
-        let supplied = Supplied { name: name.clone(), net: pins[pin], range: *range };
+    for SupplyPin { pin, name, range, speed, .. } in needed {
+        let supplied =
+            Supplied { name: name.clone(), net: pins[pin], range: *range, speed: speed.clone() };
         if !supplies.contains(&supplied) {
             supplies.push(supplied);
         }

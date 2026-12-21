@@ -1786,6 +1786,36 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
     assert_eq!(mcu.now(), edge(mcu.cycles()));
 }
 
+/// DS40002061B figure 29-1: from 2.7 V, where 10 MHz is allowed, to 4.5 V and
+/// 20 MHz the limit is linear, so 16 MHz needs 3.78 V. Section 9.11: "The
+/// Application software must ensure that a sufficient division factor is
+/// chosen if the selected clock source has a higher frequency than the maximum
+/// frequency of the device at the present operating conditions."
+#[test]
+fn a_clock_beyond_the_speed_grade_at_the_supplys_voltage_is_a_finding() {
+    let run = |config: Config, volts| {
+        let mut mcu = build_for(config, |p| {
+            p.ldi(16, 0x80).ldi(17, 0x00).sts(CLKPR, 16).sts(CLKPR, 17).halt();
+        });
+        mcu.set_volts(volts);
+        let result = mcu.run(100);
+        (result.err().map(|fault| fault.to_string()), mcu.now())
+    };
+    let too_fast = "U1 (ATmega328P): the clock (16 MHz, which needs VCC at 3.78 V) was faster \
+                    than the supply allows on VCC at ";
+    let undivided = || crystal(16_000_000);
+    assert_eq!(run(undivided(), 3.78).0, None);
+    let (fault, at) = run(undivided(), 3.3);
+    assert!(fault.as_ref().is_some_and(|fault| fault.starts_with(too_fast)), "{fault:?}");
+    assert_eq!(at, Time::ZERO);
+    // Divided by 8 it is 2 MHz, until the firmware writes CLKPR.
+    let divided = || undivided().program("CKDIV8");
+    assert_eq!(run(divided(), 5.0).0, None);
+    let (fault, at) = run(divided(), 3.3);
+    assert!(fault.as_ref().is_some_and(|fault| fault.starts_with(too_fast)), "{fault:?}");
+    assert_eq!(at, Time::from_ns(6 * 500), "the write is at edge 6");
+}
+
 /// CLKPS changes only within four cycles of setting CLKPCE.
 ///
 /// DS40002061B section 9.12.2: "CLKPCE is cleared by hardware four cycles

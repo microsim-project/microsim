@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use microsim_loader::{LoadError, Segment};
 
 use super::power::{power, watch, wire_own_supplies};
+use super::speed::SpeedCheck;
 use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
@@ -70,9 +71,11 @@ impl<C: Core> MachineBuilder<C> {
     ///
     /// While the chip runs, a supply without a known voltage is a
     /// [`FindingKind::Unpowered`], and one outside the range that the chip's
-    /// description gives a [`FindingKind::SupplyRange`]. So the board needs a
-    /// source between its rails: see [`Sim::add_supply`].
+    /// description gives a [`FindingKind::SupplyRange`]. A clock that is
+    /// faster than the voltage allows is a [`FindingKind::SpeedGrade`]. So the
+    /// board needs a source between its rails: see [`Sim::add_supply`].
     ///
+    /// [`FindingKind::SpeedGrade`]: crate::FindingKind::SpeedGrade
     /// [`FindingKind::Unpowered`]: crate::FindingKind::Unpowered
     /// [`FindingKind::SupplyRange`]: crate::FindingKind::SupplyRange
     #[must_use]
@@ -122,10 +125,18 @@ impl<C: Core> MachineBuilder<C> {
             machine.load(&firmware)?;
         }
         machine.supplies = power.pins;
-        watch(&mut b, power.supplies, power.rails.gnd);
+        let gnd = power.rails.gnd;
+        let checks =
+            power.supplies.iter().filter_map(|supply| SpeedCheck::new(&mut b, supply, gnd));
+        machine.chip.speeds = checks.collect();
+        let limits: Vec<_> = machine.chip.speeds.iter().map(SpeedCheck::net).collect();
+        watch(&mut b, power.supplies, gnd);
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
         let id = b.add_cpu(machine);
+        for net in limits {
+            sim.watch(net, id.device());
+        }
         sim.set_value(component, name);
         Ok(id)
     }

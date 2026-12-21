@@ -433,7 +433,9 @@ fn firmware_the_memory_does_not_take_fails_the_build() {
 /// 15990784 cycles, 0.999424 s.
 #[test]
 fn an_avr_runs_from_the_crystal_its_fuses_select() {
-    let (mut sim, rails, led) = board();
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let led = sim.add_net("LED");
     part("ATmega328P-PU")
         .and_then(|part| part.pad("PB5", led))
         .and_then(|part| part.crystal("PB6", "PB7", 16_000_000))

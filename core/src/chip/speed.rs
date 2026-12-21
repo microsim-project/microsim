@@ -1,5 +1,9 @@
 //! How fast a chip may be clocked at a supply voltage.
 
+use super::power::Supplied;
+use crate::finding::{Finding, FindingKind, interned};
+use crate::sim::net::{InputId, Level, NetId};
+use crate::sim::{Builder, DeviceCx};
 use crate::units::{Frequency, Voltage};
 
 /// The highest clock frequency that a chip's supply allows, by its voltage.
@@ -62,6 +66,84 @@ impl SpeedGrade {
         let more = (rise * part + whole - 1) / whole;
         let more = i64::try_from(more).expect("no more than between the two points");
         Some(Voltage::from_uv(below.as_uv() + more))
+    }
+}
+
+/// More than any supply has, for a clock that no voltage allows.
+const NEVER: Voltage = Voltage::from_uv(i64::MAX);
+
+/// Watches that a supply allows the frequency of the chip's clock.
+pub(super) struct SpeedCheck {
+    speed: SpeedGrade,
+    supply: Supplied,
+    gnd: NetId,
+    /// The frequency of the chip's clock, or zero while nothing runs from it.
+    clock: Frequency,
+    /// High while the supply is at the lowest voltage for `clock` or above.
+    enough: InputId,
+    /// How often the supply's net had changed at the last check, if there was
+    /// one. A comparator's reading that changes counts as a change.
+    seen: Option<u64>,
+    /// The clock is too fast for the supply, and that has been reported.
+    reported: bool,
+}
+
+impl SpeedCheck {
+    /// Watch `supply` above `gnd`, if it has a speed grade.
+    pub(super) fn new(sim: &mut Builder, supply: &Supplied, gnd: NetId) -> Option<SpeedCheck> {
+        let speed = supply.speed.clone()?;
+        let (clock, now) = (Frequency::from_hz(0), sim.now());
+        let volts = speed.lowest_voltage(clock).unwrap_or(NEVER).as_volts();
+        let enough = sim.nets_mut().add_movable_crossing(supply.net, gnd, volts, now);
+        let supply = supply.clone();
+        Some(SpeedCheck { speed, supply, gnd, clock, enough, seen: None, reported: false })
+    }
+
+    /// The net of the supply. The chip is to be polled when it changes.
+    pub(super) fn net(&self) -> NetId {
+        self.supply.net
+    }
+
+    /// The chip's clock has the frequency `clock` from now on.
+    pub(super) fn set_clock(&mut self, clock: Frequency, cx: &mut DeviceCx) {
+        if clock == self.clock {
+            return;
+        }
+        self.clock = clock;
+        cx.move_crossing(self.enough, self.speed.lowest_voltage(clock).unwrap_or(NEVER));
+    }
+
+    /// Report a clock that has become too fast for the supply. A supply that
+    /// is below its operating range, or has no known voltage, is a finding of
+    /// its own.
+    pub(super) fn check(&mut self, cx: &mut DeviceCx) {
+        let changes = cx.nets.changes(self.supply.net);
+        if self.seen.replace(changes) == Some(changes) {
+            return;
+        }
+        let too_fast = cx.nets.reading(self.enough) == Level::Low && self.in_range(cx);
+        if too_fast && !self.reported {
+            let Supplied { name, net, .. } = &self.supply;
+            let clock = self.clock;
+            let by = interned(match self.speed.lowest_voltage(clock) {
+                Some(volts) => format!("the clock ({clock}, which needs {name} at {volts})"),
+                None => {
+                    let fastest = self.speed.fastest();
+                    format!("the clock ({clock}, where {name} allows {fastest} at most)")
+                }
+            });
+            let kind = FindingKind::SpeedGrade;
+            cx.report(Finding { kind, net: Some(*net), time: cx.time, by, component: () });
+        }
+        self.reported = too_fast;
+    }
+
+    /// Whether the supply has its minimum voltage, if it has one.
+    fn in_range(&self, cx: &DeviceCx) -> bool {
+        let minimum = self.supply.range.and_then(|range| range.minimum);
+        minimum.is_none_or(|minimum| {
+            cx.nets.crossing(self.supply.net, self.gnd, minimum.as_volts()) == Level::High
+        })
     }
 }
 

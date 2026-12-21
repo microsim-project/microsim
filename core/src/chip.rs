@@ -35,6 +35,7 @@ use crate::finding::FindingKind;
 use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Size};
 use crate::sim::net::NetId;
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
+use crate::units::Frequency;
 
 pub mod domain;
 mod io;
@@ -48,6 +49,7 @@ use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
 pub use power::{Power, Supplied, Supply, SupplyPin, power, wire_own_supplies};
+use speed::SpeedCheck;
 pub use speed::SpeedGrade;
 pub use standalone::Standalone;
 
@@ -87,6 +89,8 @@ pub struct Chip {
     hz: u64,
     /// What the peripherals share.
     shared: SharedState,
+    /// What checks the clock against the supplies that limit it.
+    speeds: Vec<SpeedCheck>,
     /// Cycles for which the instruction being executed asked to halt the
     /// core after it. See [`BusCx::halt_core`].
     halt: u64,
@@ -131,6 +135,7 @@ impl Chip {
             domains: Domains::new(Clock::new(hz)),
             hz,
             shared,
+            speeds: Vec::new(),
             halt: 0,
             deferred: false,
             answer: None,
@@ -294,6 +299,12 @@ impl Chip {
             }
             _ => {}
         }
+        // Nothing runs while the chip is held in reset, as by a supervisor
+        // until its supply is up.
+        let hz = if self.held { 0 } else { self.clock().hz() };
+        for speed in &mut self.speeds {
+            speed.set_clock(Frequency::from_hz(hz), cx);
+        }
         result
     }
 
@@ -399,6 +410,10 @@ impl Chip {
     /// Poll the peripherals that are due at `cx.time`: those on the chip's
     /// clock at its edge at or after it, and those in an oscillator at it.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
+        // The nets are as the last round left them, for the clock as it was.
+        for speed in &mut self.speeds {
+            speed.check(cx);
+        }
         let cycle = self.clock().edge_at_or_after(cx.time);
         if self.domains.has_oscillators() && cx.time < self.clock().time_of_edge(cycle) {
             self.moment = Some(cx.time);

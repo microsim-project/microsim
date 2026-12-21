@@ -40,7 +40,7 @@ pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in
 /// PIND, where a part on a supply of `pin` volts drives it high: the bit,
 /// and the findings on the pin. The supplies share their GND, and the chip's
-/// may be outside its operating range.
+/// may be outside its operating range, or too low for its clock.
 pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
     // PIND is at I/O address 0x09 on every chip here: DS40002061B section
     // 14.4.10, Atmel-7766J section 10.4.12.
@@ -53,6 +53,7 @@ pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
     mcu.sim.allow(FindingKind::SupplyRange);
+    mcu.sim.allow(FindingKind::SpeedGrade);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let on_pin = mcu.sim.findings().iter().filter(|finding| finding.net == Some(pd2));
     let findings = on_pin.map(|finding| finding.kind).collect();
