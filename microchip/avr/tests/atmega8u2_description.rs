@@ -7,7 +7,7 @@ mod witness;
 use microsim_chipdesc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences,
+    lock_differences, supply_pins,
 };
 
 fn atmega16u2() -> Chip {
@@ -197,6 +197,19 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
     assert_eq!(pin(29), Some("DP"));
     assert_eq!(pin(30), Some("DM"));
     assert_eq!(pin(32), None, "AVCC");
+}
+
+/// Atmel-7799E figure 1-1: the supply pins, the same in both packages. The
+/// chip has no AREF. No pin is left unconnected, and the centre pad of the
+/// QFN has no number.
+#[test]
+fn supply_pins_are_those_of_figure_1_1() {
+    let chip = atmega16u2();
+    let pins = ["3 GND", "4 VCC", "27 UCAP", "28 UGND", "31 UVCC", "32 AVCC"];
+    for package in ["32A", "32M1-A"] {
+        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), Some(32)));
+    }
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 
 /// Section 2.2: the port pins that the packages have: all of port B and D,

@@ -208,11 +208,14 @@ fn firmware_for_another_architecture_is_refused() {
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
 
+/// DS40002061B figure 1-1: pin 7 of the 28 SPDIP is VCC. Nothing powers a
+/// part unless the board does.
 #[test]
-fn a_part_is_built_only_with_rails() {
+fn a_part_without_power_is_not_built() {
     let (mut sim, _, _) = board();
     let error = part("ATmega328P-PU").unwrap().build("U1", &mut sim).err();
-    assert_eq!(error, Some(PartError::Build(BuildError::NoRails { reference: "U1".into() })));
+    let why = "its pin 7, VCC, is not connected".to_owned();
+    assert_eq!(error, Some(PartError::Build(BuildError::Power { reference: "U1".into(), why })));
 }
 
 /// SLAS735J table 2: the RHB32 has grounds on pins 27 and 28, AVCC on 29

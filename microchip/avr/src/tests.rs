@@ -2039,6 +2039,30 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     assert_eq!(sim.get(reader).cpu.r[20] & 1, 1, "the reader sees the driver's pin");
 }
 
+/// DS40002061B figure 1-1: the 32 TQFP has GND on pins 3, 5 and 21, VCC on 4
+/// and 6 and AVCC on 18. A chip without power does nothing, so it is not
+/// built with one of them on no net. AREF, pin 20, may be left open.
+#[test]
+fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+    use microsim_core::sim::Sim;
+
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let supplied = || {
+        let chip = Mcu::builder("U1", crystal(16_000_000));
+        let chip = chip.supply("4", rails.vcc).supply("6", rails.vcc).supply("18", rails.vcc);
+        chip.supply("3", rails.gnd).supply("5", rails.gnd)
+    };
+    let error = supplied().build(&mut sim).err();
+    let why = "its pin 21, GND, is not connected".to_owned();
+    assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+
+    let id = supplied().rails(rails).build(&mut sim).expect("the chip has power");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert_eq!(sim.get(id).supply("21"), Some(rails.gnd));
+    assert_eq!(sim.get(id).supply("20"), None, "AREF");
+}
+
 /// A board can only wire the pins the chip has. Port C has no PC7.
 #[test]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {

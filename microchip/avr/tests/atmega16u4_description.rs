@@ -7,7 +7,7 @@ mod witness;
 use microsim_chipdesc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences,
+    lock_differences, supply_pins,
 };
 
 fn atmega32u4() -> Chip {
@@ -231,6 +231,22 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
     assert_eq!(pin(32), Some("PC7"));
     assert_eq!(pin(33), Some("PE2"));
     assert_eq!(pin(42), None, "AREF");
+}
+
+/// Atmel-7766J figure 1-1, which is of both packages: the supply pins. The
+/// USB pads have UVCC, UGND and UCAP of their own. No pin is left
+/// unconnected.
+#[test]
+fn supply_pins_are_those_of_figure_1_1() {
+    let chip = atmega32u4();
+    let pins = [
+        "2 UVCC", "5 UGND", "6 UCAP", "14 VCC", "15 GND", "23 GND", "24 AVCC", "34 VCC", "35 GND",
+        "42 AREF", "43 GND", "44 AVCC",
+    ];
+    for package in ["44ML", "44PW"] {
+        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), Some(44)));
+    }
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 
 /// Section 2.2: the port pins that the packages have: all of port B and D,

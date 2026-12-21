@@ -384,15 +384,30 @@ DM = { functions = ["USB_DEVICE.DM"], port = false, checked = true }
 DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
 VBUS = { functions = ["USB_DEVICE.VBUS"], port = false, checked = true }
 
-# 44ML: 44-lead TQFP, figure 1-1. Pins 2 and 5 are UVCC and UGND, 6 UCAP, 14
-# and 34 VCC, 15, 23, 35 and 43 GND, 24 and 44 AVCC, and 42 AREF.
+# The supplies. Atmel-7766J sections 2.2.1, 2.2.2, 2.2.10 to 2.2.12, 2.2.17
+# and 2.2.18, whose names are used. Figure 1-1 spells the USB pads' UVcc, UGnd
+# and UCap. UCAP is the output of their regulator, for a capacitor.
+[supply]
+VCC = { role = "positive", checked = true }
+UVCC = { role = "positive", checked = true }
+AVCC = { role = "analog", checked = true }
+GND = { role = "ground", checked = true }
+UGND = { role = "ground", checked = true }
+AREF = { role = "reference", checked = true }
+UCAP = { role = "capacitor", checked = true }
+
+# 44ML: 44-lead TQFP, figure 1-1.
 [package.44ML]
+count = 44
 checked = true
 
 [package.44ML.pins]
 1 = "PE6"
+2 = "UVCC"
 3 = "DM"
 4 = "DP"
+5 = "UGND"
+6 = "UCAP"
 7 = "VBUS"
 8 = "PB0"
 9 = "PB1"
@@ -400,6 +415,8 @@ checked = true
 11 = "PB3"
 12 = "PB7"
 13 = "RESET"
+14 = "VCC"
+15 = "GND"
 16 = "XTAL2"
 17 = "XTAL1"
 18 = "PD0"
@@ -407,6 +424,8 @@ checked = true
 20 = "PD2"
 21 = "PD3"
 22 = "PD5"
+23 = "GND"
+24 = "AVCC"
 25 = "PD4"
 26 = "PD6"
 27 = "PD7"
@@ -416,21 +435,31 @@ checked = true
 31 = "PC6"
 32 = "PC7"
 33 = "PE2"
+34 = "VCC"
+35 = "GND"
 36 = "PF7"
 37 = "PF6"
 38 = "PF5"
 39 = "PF4"
 40 = "PF1"
 41 = "PF0"
+42 = "AREF"
+43 = "GND"
+44 = "AVCC"
 
-# 44PW: 44-pad QFN, figure 1-1, with the pins of the 44ML.
+# 44PW: 44-pad QFN, figure 1-1, which is of both packages and shows no
+# exposed pad.
 [package.44PW]
+count = 44
 checked = true
 
 [package.44PW.pins]
 1 = "PE6"
+2 = "UVCC"
 3 = "DM"
 4 = "DP"
+5 = "UGND"
+6 = "UCAP"
 7 = "VBUS"
 8 = "PB0"
 9 = "PB1"
@@ -438,6 +467,8 @@ checked = true
 11 = "PB3"
 12 = "PB7"
 13 = "RESET"
+14 = "VCC"
+15 = "GND"
 16 = "XTAL2"
 17 = "XTAL1"
 18 = "PD0"
@@ -445,6 +476,8 @@ checked = true
 20 = "PD2"
 21 = "PD3"
 22 = "PD5"
+23 = "GND"
+24 = "AVCC"
 25 = "PD4"
 26 = "PD6"
 27 = "PD7"
@@ -454,12 +487,17 @@ checked = true
 31 = "PC6"
 32 = "PC7"
 33 = "PE2"
+34 = "VCC"
+35 = "GND"
 36 = "PF7"
 37 = "PF6"
 38 = "PF5"
 39 = "PF4"
 40 = "PF1"
 41 = "PF0"
+42 = "AREF"
+43 = "GND"
+44 = "AVCC"
 
 # Section 28.2: the fuse bytes, tables 28-5, 28-4 and 28-3, with the values
 # the ATmega32U4-AU and -MU are shipped with: from the low power crystal

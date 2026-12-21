@@ -281,14 +281,27 @@ XTAL1 = { functions = ["CPU.XTAL1"], port = false, checked = true }
 DM = { functions = ["USB_DEVICE.DM"], port = false, checked = true }
 DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
 
-# 32A: 32-lead TQFP, figure 1-1. Pin 3 is GND, 4 VCC, 27 UCAP, 28 UGND, 31
-# UVCC and 32 AVCC.
+# The supplies. Atmel-7799E sections 2.2.1 to 2.2.3 and 2.2.9 to 2.2.11. UCAP
+# is the output of the USB pads' regulator, for a capacitor. The chip has no
+# AREF.
+[supply]
+VCC = { role = "positive", checked = true }
+UVCC = { role = "positive", checked = true }
+AVCC = { role = "analog", checked = true }
+GND = { role = "ground", checked = true }
+UGND = { role = "ground", checked = true }
+UCAP = { role = "capacitor", checked = true }
+
+# 32A: 32-lead TQFP, figure 1-1.
 [package.32A]
+count = 32
 checked = true
 
 [package.32A.pins]
 1 = "XTAL1"
 2 = "PC0"
+3 = "GND"
+4 = "VCC"
 5 = "PC2"
 6 = "PD0"
 7 = "PD1"
@@ -311,16 +324,24 @@ checked = true
 24 = "PC1"
 25 = "PC5"
 26 = "PC4"
+27 = "UCAP"
+28 = "UGND"
 29 = "DP"
 30 = "DM"
+31 = "UVCC"
+32 = "AVCC"
 
-# 32M1-A: 32-pad QFN, figure 1-1, with the pins of the 32A.
+# 32M1-A: 32-pad QFN, figure 1-1. Its note gives the centre pad, which is to
+# be soldered to ground, no number: it is not described as a pin.
 [package.32M1-A]
+count = 32
 checked = true
 
 [package.32M1-A.pins]
 1 = "XTAL1"
 2 = "PC0"
+3 = "GND"
+4 = "VCC"
 5 = "PC2"
 6 = "PD0"
 7 = "PD1"
@@ -343,8 +364,12 @@ checked = true
 24 = "PC1"
 25 = "PC5"
 26 = "PC4"
+27 = "UCAP"
+28 = "UGND"
 29 = "DP"
 30 = "DM"
+31 = "UVCC"
+32 = "AVCC"
 
 # Section 25.2: the fuse bytes, tables 25-5, 25-4 and 25-3, with the values
 # the parts are shipped with: from the low power crystal oscillator, divided

@@ -7,7 +7,7 @@ mod witness;
 use microsim_chipdesc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences,
+    lock_differences, supply_pins,
 };
 
 fn atmega2560() -> Chip {
@@ -219,6 +219,19 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
     assert_eq!(pin(97), Some("PF0"));
     assert_eq!(pin(98), None, "AREF");
     assert_eq!(pin(100), None, "AVCC");
+}
+
+/// DS40002211A figure 1-1: the supply pins of the 100-lead TQFP, four of VCC
+/// and five of GND. No pin is left unconnected.
+#[test]
+fn supply_pins_are_those_of_figure_1_1() {
+    let chip = atmega2560();
+    let pins = [
+        "10 VCC", "11 GND", "31 VCC", "32 GND", "61 VCC", "62 GND", "80 VCC", "81 GND", "98 AREF",
+        "99 GND", "100 AVCC",
+    ];
+    assert_eq!(supply_pins(&chip, "100A"), (pins.map(String::from).to_vec(), Some(100)));
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 
 /// Section 2.3: every port has eight pins, but port G, which has six.

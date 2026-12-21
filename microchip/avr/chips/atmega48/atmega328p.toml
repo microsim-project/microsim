@@ -265,14 +265,25 @@ PD7 = { functions = ["AC.AIN1", "EXINT.PCINT23"], checked = true }
 ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 ADC7 = { functions = ["ADC.ADC7"], port = false, checked = true }
 
-# 32A: 32-lead TQFP, figure 1-1's 32 TQFP. Pins 3 and 5 are GND, 4 and 6 VCC,
-# 18 AVCC, 20 AREF and 21 GND.
+# The supplies. DS40002061B sections 1.1.1, 1.1.2, 1.1.7 and 1.1.8.
+[supply]
+VCC = { role = "positive", checked = true }
+AVCC = { role = "analog", checked = true }
+GND = { role = "ground", checked = true }
+AREF = { role = "reference", checked = true }
+
+# 32A: 32-lead TQFP, figure 1-1's 32 TQFP.
 [package.32A]
+count = 32
 checked = true
 
 [package.32A.pins]
 1 = "PD3"
 2 = "PD4"
+3 = "GND"
+4 = "VCC"
+5 = "GND"
+6 = "VCC"
 7 = "PB6"
 8 = "PB7"
 9 = "PD5"
@@ -284,7 +295,10 @@ checked = true
 15 = "PB3"
 16 = "PB4"
 17 = "PB5"
+18 = "AVCC"
 19 = "ADC6"
+20 = "AREF"
+21 = "GND"
 22 = "ADC7"
 23 = "PC0"
 24 = "PC1"
@@ -297,13 +311,19 @@ checked = true
 31 = "PD1"
 32 = "PD2"
 
-# 32M1-A: 32-pad VQFN, figure 1-1's 32 VQFN, with the pins of the 32A.
+# 32M1-A: 32-pad VQFN, figure 1-1's 32 VQFN. The figure gives the bottom pad,
+# which is to be soldered to ground, no number: it is not described as a pin.
 [package.32M1-A]
+count = 32
 checked = true
 
 [package.32M1-A.pins]
 1 = "PD3"
 2 = "PD4"
+3 = "GND"
+4 = "VCC"
+5 = "GND"
+6 = "VCC"
 7 = "PB6"
 8 = "PB7"
 9 = "PD5"
@@ -315,7 +335,10 @@ checked = true
 15 = "PB3"
 16 = "PB4"
 17 = "PB5"
+18 = "AVCC"
 19 = "ADC6"
+20 = "AREF"
+21 = "GND"
 22 = "ADC7"
 23 = "PC0"
 24 = "PC1"
@@ -328,14 +351,17 @@ checked = true
 31 = "PD1"
 32 = "PD2"
 
-# 28M1: 28-pad VQFN, figure 1-1's 28 VQFN. Pin 3 is VCC, 4 GND, 16 AVCC, 17
-# AREF and 18 GND.
+# 28M1: 28-pad VQFN, figure 1-1's 28 VQFN. The figure gives the bottom pad,
+# which is to be soldered to ground, no number: it is not described as a pin.
 [package.28M1]
+count = 28
 checked = true
 
 [package.28M1.pins]
 1 = "PD3"
 2 = "PD4"
+3 = "VCC"
+4 = "GND"
 5 = "PB6"
 6 = "PB7"
 7 = "PD5"
@@ -347,6 +373,9 @@ checked = true
 13 = "PB3"
 14 = "PB4"
 15 = "PB5"
+16 = "AVCC"
+17 = "AREF"
+18 = "GND"
 19 = "PC0"
 20 = "PC1"
 21 = "PC2"
@@ -358,9 +387,9 @@ checked = true
 27 = "PD1"
 28 = "PD2"
 
-# 28P3: 28-lead SPDIP, figure 1-1's 28 SPDIP. Pin 7 is VCC, 8 GND, 20 AVCC,
-# 21 AREF and 22 GND.
+# 28P3: 28-lead SPDIP, figure 1-1's 28 SPDIP.
 [package.28P3]
+count = 28
 checked = true
 
 [package.28P3.pins]
@@ -370,6 +399,8 @@ checked = true
 4 = "PD2"
 5 = "PD3"
 6 = "PD4"
+7 = "VCC"
+8 = "GND"
 9 = "PB6"
 10 = "PB7"
 11 = "PD5"
@@ -381,6 +412,9 @@ checked = true
 17 = "PB3"
 18 = "PB4"
 19 = "PB5"
+20 = "AVCC"
+21 = "AREF"
+22 = "GND"
 23 = "PC0"
 24 = "PC1"
 25 = "PC2"

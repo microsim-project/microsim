@@ -147,7 +147,8 @@ fn parts(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String
     }
 }
 
-/// Where the packages' pins differ, and the packages only one side has.
+/// Where the packages' pins differ, pads and supplies, and the packages only
+/// one side has.
 fn packages(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     for pinout in &atdf.pinouts {
         for name in packages_of(atdf, pinout) {
@@ -155,17 +156,21 @@ fn packages(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<Str
                 differences.push(format!("ATDF has package {}", pinout.name));
                 continue;
             };
-            let mut theirs: Vec<(u32, Vec<String>)> = pinout
-                .pins
-                .iter()
-                .filter(|(_, pad)| !UNDESCRIBED.contains(&&pad[..]))
-                .map(|(pin, pad)| (pin.parse().unwrap(), vec![pad.clone()]))
-                .collect();
-            theirs.sort();
-            let theirs: Vec<_> =
-                theirs.into_iter().map(|(pin, pads)| (pin.to_string(), pads)).collect();
-            if package.pins != theirs {
+            let pins = |supplies: bool| -> Vec<(String, Vec<String>)> {
+                let mut pins: Vec<(u32, Vec<String>)> = pinout
+                    .pins
+                    .iter()
+                    .filter(|(_, pad)| SUPPLIES.contains(&&pad[..]) == supplies)
+                    .map(|(pin, pad)| (pin.parse().unwrap(), vec![pad.clone()]))
+                    .collect();
+                pins.sort();
+                pins.into_iter().map(|(pin, pads)| (pin.to_string(), pads)).collect()
+            };
+            if package.pins != pins(false) {
                 differences.push(format!("package {name}: pins differ from the ATDF's"));
+            }
+            if package.supplies != pins(true) {
+                differences.push(format!("package {name}: supply pins differ from the ATDF's"));
             }
         }
     }
@@ -254,12 +259,11 @@ fn byte_differences(
     differences
 }
 
-/// What the ATDFs' pinouts give that the descriptions leave out: supplies,
-/// and the ADC's reference, as the STM32C031's leave out VREF+. UVCC, UGND
-/// and UCAP are the supply, ground and regulator output of the USB pads,
-/// Atmel-7766J sections 2.2.10 to 2.2.12 and Atmel-7799E sections 2.2.9 to
-/// 2.2.11.
-const UNDESCRIBED: [&str; 7] = ["GND", "VCC", "AVCC", "AREF", "UVCC", "UGND", "UCAP"];
+/// The supplies in the ATDFs' pinouts, which a package has apart from its
+/// pads: supplies, grounds and the ADC's reference. UVCC, UGND and UCAP are
+/// the supply, ground and regulator output of the USB pads, Atmel-7766J
+/// sections 2.2.10 to 2.2.12 and Atmel-7799E sections 2.2.9 to 2.2.11.
+const SUPPLIES: [&str; 7] = ["GND", "VCC", "AVCC", "AREF", "UVCC", "UGND", "UCAP"];
 
 /// The datasheets' name for a package, the drawing code of the ordering
 /// information, where the ATDF names it by its type.
@@ -316,4 +320,13 @@ pub fn atdf_boot_words(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<u32> {
         theirs[value.value as usize] = size;
     }
     theirs
+}
+
+/// The supply pins of the chip's package `package` in the order of its pins,
+/// as `"7 VCC"`, and the number of pins it has.
+pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, Option<usize>) {
+    let package = chip.packages.iter().find(|p| p.name == package).unwrap();
+    assert!(package.unconnected.is_empty(), "{}", package.name);
+    let pins = package.supplies.iter().map(|(pin, names)| format!("{pin} {}", names.join("/")));
+    (pins.collect(), package.count)
 }

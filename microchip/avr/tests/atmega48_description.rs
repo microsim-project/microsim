@@ -8,7 +8,7 @@ mod witness;
 use microsim_chipdesc::{Chip, Reset};
 use witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
-    lock_differences,
+    lock_differences, supply_pins,
 };
 
 /// A chip's description, as the crate builds it, such as `"atmega328p"`'s.
@@ -161,6 +161,29 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
     assert_eq!(pin("32A", 19).as_deref(), Some("ADC6"));
     assert_eq!(pin("32A", 20), None, "AREF");
     assert_eq!(pin("28M1", 28).as_deref(), Some("PD2"));
+}
+
+/// DS40002061B and DS40002065A figure 1-1: the supply pins of each package.
+/// The 32-pin packages have two pins of VCC and three of GND, the 28-pin ones
+/// one of VCC and two of GND. No pin is left unconnected, and the bottom pad
+/// of the VQFNs has no number.
+#[test]
+fn supply_pins_are_those_of_figure_1_1() {
+    let quad = ["3 GND", "4 VCC", "5 GND", "6 VCC", "18 AVCC", "20 AREF", "21 GND"];
+    let dip = ["7 VCC", "8 GND", "20 AVCC", "21 AREF", "22 GND"];
+    let m328p = description("atmega328p");
+    assert_eq!(supply_pins(&m328p, "32A"), (quad.map(String::from).to_vec(), Some(32)));
+    assert_eq!(supply_pins(&m328p, "32M1-A"), (quad.map(String::from).to_vec(), Some(32)));
+    let vqfn = ["3 VCC", "4 GND", "16 AVCC", "17 AREF", "18 GND"];
+    assert_eq!(supply_pins(&m328p, "28M1"), (vqfn.map(String::from).to_vec(), Some(28)));
+    assert_eq!(supply_pins(&m328p, "28P3"), (dip.map(String::from).to_vec(), Some(28)));
+    let m168p = description("atmega168p");
+    assert_eq!(supply_pins(&m168p, "32A"), (quad.map(String::from).to_vec(), Some(32)));
+    assert_eq!(supply_pins(&m168p, "32M1-A"), (quad.map(String::from).to_vec(), Some(32)));
+    assert_eq!(supply_pins(&m168p, "28P3"), (dip.map(String::from).to_vec(), Some(28)));
+    for chip in [m328p, m168p] {
+        assert!(chip.supplies.iter().all(|supply| supply.checked), "{}", chip.name);
+    }
 }
 
 /// DS40002061B section 1.1.9: ADC6 and ADC7 are pins of no port.
