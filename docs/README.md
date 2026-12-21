@@ -54,8 +54,8 @@ flowchart TD
     end
 
     subgraph cores [Cores]
-        arm["cores/arm<br>Cortex-M0+, Cortex-M4"]
-        riscv["cores/riscv<br>Hazard3"]
+        arm["arm<br>Cortex-M0+, Cortex-M4"]
+        riscv["riscv<br>Hazard3"]
         stm8["st/stm8<br>STM8"]
         msp430["ti/msp430<br>MSP430"]
     end
@@ -153,12 +153,12 @@ The chips that are currently implemented are:
 Each CPU core is in its own crate. A core that more than one vendor's chips use
 is in `cores`, and the others stay with their vendor.
 
-- `microsim-arm` (`cores/arm`) has the [Cortex-M0+][cortex-m0plus], and a
+- `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
   and `microsim-rp` fill in. It also has the ARMv7-M core of the
   [Cortex-M4][cortex-m4], a type of its own, which so far runs on a bare
   machine with only flash and RAM.
-- `microsim-riscv` (`cores/riscv`) has the [Hazard3][hazard3] core of the
+- `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
 - `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, a bare machine, and

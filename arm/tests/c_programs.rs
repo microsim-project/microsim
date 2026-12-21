@@ -29,7 +29,7 @@ fn run_arith(name: &str) -> u64 {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
     let expected =
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/arith.expected"))
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected"))
             .unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 

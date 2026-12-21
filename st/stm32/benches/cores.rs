@@ -92,7 +92,7 @@ fn echo(segments: &[Segment]) -> u64 {
 
 fn main() {
     let benches: [(&str, &str, Bench); 4] = [
-        ("arith", "../../cores/arm/tests/firmware/arith-O2.elf", arith),
+        ("arith", "../../arm/tests/firmware/arith-O2.elf", arith),
         ("toggle", "tests/firmware/toggle.elf", toggle),
         ("blink", "tests/firmware/blink.elf", blink),
         ("echo", "tests/firmware/echo.elf", echo),

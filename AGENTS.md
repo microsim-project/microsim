@@ -52,7 +52,7 @@ Only what the names do not say:
 
 - `vendor` has test suites by others as git submodules: those for the
   W65C02S core's ignored tests, and riscv-arch-test, from which
-  `cores/riscv/tests/arch/build.sh` builds the checked-in programs of the
+  `riscv/tests/arch/build.sh` builds the checked-in programs of the
   RISC-V core's tests:
 
   ```sh

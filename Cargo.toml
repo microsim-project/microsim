@@ -8,8 +8,8 @@ members = [
   "microchip/avr",
   "microchip/mchp",
   "wdc",
-  "cores/arm",
-  "cores/riscv",
+  "arm",
+  "riscv",
   "st/stm32",
   "st/stm8",
   "ti/msp430",
@@ -47,8 +47,8 @@ microsim-loader = { path = "loader", version = "0.1.0" }
 microsim-atdf = { path = "microchip/atdf" }
 microsim-avr = { path = "microchip/avr", version = "0.1.0" }
 microsim-devices = { path = "devices", version = "0.1.0" }
-microsim-arm = { path = "cores/arm", version = "0.1.0" }
-microsim-riscv = { path = "cores/riscv", version = "0.1.0" }
+microsim-arm = { path = "arm", version = "0.1.0" }
+microsim-riscv = { path = "riscv", version = "0.1.0" }
 microsim-stm32 = { path = "st/stm32", version = "0.1.0" }
 microsim-stm8 = { path = "st/stm8", version = "0.1.0" }
 microsim-msp430 = { path = "ti/msp430", version = "0.1.0" }
