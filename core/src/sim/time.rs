@@ -223,10 +223,18 @@ impl FromStr for Time {
 ///
 /// A clock remembers every frequency it has had: the time of a past edge
 /// does not change when the frequency does.
+///
+/// A clock can stop, as one behind a gate does, and start again in step
+/// with another clock. While it is stopped its next edge has no time yet.
+/// Edge numbers carry on from where it stopped.
 #[derive(Clone, Debug)]
 pub struct Clock {
     /// Never empty; later segments start at later edges.
     segments: Vec<Segment>,
+    /// The last edge before the clock stopped, while it is stopped.
+    stopped: Option<u64>,
+    /// How often the clock has stopped.
+    stops: usize,
 }
 
 /// A change of a clock's frequency, from an edge on.
@@ -290,37 +298,102 @@ impl Clock {
     /// a simulation that has already run.
     pub fn starting(hz: u64, time: Time) -> Clock {
         Self::check(hz);
-        Clock { segments: vec![Segment::new(hz, 0, time)] }
+        Clock { segments: vec![Segment::new(hz, 0, time)], stopped: None, stops: 0 }
     }
 
     fn check(hz: u64) {
         assert!(hz > 0 && u128::from(hz) <= PS_PER_SECOND, "clock frequency out of range");
     }
 
-    /// The current frequency: that of the latest change.
+    /// The current frequency: that of the latest change. A stopped clock
+    /// has the frequency it ran at.
     pub fn hz(&self) -> u64 {
         self.segments[self.segments.len() - 1].hz
     }
 
-    /// How often the frequency has changed. Lets a copy of a clock tell
-    /// whether it is out of date.
+    /// How often the clock has changed its frequency or stopped. Lets a
+    /// copy of a clock tell whether it is out of date.
     pub fn changes(&self) -> usize {
-        self.segments.len() - 1
+        self.segments.len() - 1 + self.stops
     }
 
-    /// Time of the given edge.
+    /// The last edge before the clock stopped, while it is stopped.
+    pub fn stopped(&self) -> Option<u64> {
+        self.stopped
+    }
+
+    /// Time of the given edge. Panics for an edge after a stopped clock's
+    /// last, which has no time yet.
     pub fn time_of_edge(&self, edge: u64) -> Time {
+        if let Some(last) = self.stopped {
+            assert!(edge <= last, "edge {edge} of a clock stopped after edge {last} has no time");
+        }
         let segment = self.segments.iter().rev().find(|segment| segment.base_edge <= edge);
         segment.expect("the first segment starts at edge 0").time_of_edge(edge)
     }
 
     /// The first edge at or after the given time: edge 0 for a time
-    /// before the clock starts.
+    /// before the clock starts. For a time while the clock was stopped, or
+    /// after it stopped, that is the edge it starts again with.
     pub fn edge_at_or_after(&self, time: Time) -> u64 {
-        let segment = self.segments.iter().rev().find(|segment| segment.base_time <= time);
-        let Some(segment) = segment else { return 0 };
+        let found = self.segments.iter().rposition(|segment| segment.base_time <= time);
+        let Some(index) = found else { return 0 };
+        let segment = &self.segments[index];
+        // The edges of a segment end where the next begins, which is later
+        // than they would reach if the clock stopped between them.
+        let end = match self.segments.get(index + 1) {
+            Some(next) => next.base_edge,
+            None => self.stopped.map_or(u64::MAX, |last| last + 1),
+        };
         let period = Segment::period_at_or_after(segment.phase, segment.hz, time);
-        segment.base_edge.saturating_add(period - segment.periods)
+        segment.base_edge.saturating_add(period - segment.periods).min(end)
+    }
+
+    /// Stop the clock after edge `last`: it has no edges after that until
+    /// [`Clock::follow`] starts it again. Edges up to `last` keep their
+    /// times.
+    pub fn stop(&mut self, last: u64) {
+        assert!(self.stopped.is_none(), "a stopped clock cannot stop again");
+        let base = self.segments[self.segments.len() - 1].base_edge;
+        assert!(last >= base, "a clock's past cannot be changed");
+        self.stopped = Some(last);
+        self.stops += 1;
+    }
+
+    /// From edge `from_edge` on, have the edges fall on those of `other`
+    /// from its edge `other_edge`, at its frequency: edge `from_edge + n` is
+    /// at the time of `other`'s edge `other_edge + n`, to the picosecond.
+    /// That starts a stopped clock again, with `from_edge` the edge after
+    /// its last, or keeps a gated clock in step with the clock it gates
+    /// when that one changes.
+    ///
+    /// Only until `other` next changes: following a change of it takes a
+    /// call of its own.
+    pub fn follow(&mut self, from_edge: u64, other: &Clock, other_edge: u64) {
+        assert!(other.stopped.is_none_or(|last| other_edge <= last), "a stopped clock leads none");
+        let last = self.segments[self.segments.len() - 1];
+        assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
+        if let Some(stopped) = self.stopped {
+            assert_eq!(from_edge, stopped + 1, "a clock starts again with the edge after its last");
+        }
+        let lead = other.segments.iter().rev().find(|segment| segment.base_edge <= other_edge);
+        let lead = lead.expect("the first segment starts at edge 0");
+        let segment = Segment {
+            hz: lead.hz,
+            base_edge: from_edge,
+            base_time: lead.time_of_edge(other_edge),
+            phase: lead.phase,
+            periods: lead.periods + (other_edge - lead.base_edge),
+        };
+        if from_edge > 0 {
+            let before = self.time_of_edge(from_edge - 1);
+            assert!(segment.base_time > before, "a clock's edges come one after another");
+        }
+        self.stopped = None;
+        if from_edge == last.base_edge {
+            self.segments.pop();
+        }
+        self.segments.push(segment);
     }
 
     /// Change the frequency from the given edge onwards. Edges before it
@@ -334,6 +407,7 @@ impl Clock {
     pub fn change(&mut self, change: ClockChange) {
         let ClockChange { from_edge, hz, phase } = change;
         Self::check(hz);
+        assert!(self.stopped.is_none(), "a stopped clock has no frequency to change");
         let last = self.segments[self.segments.len() - 1];
         assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
         let time = last.time_of_edge(from_edge);
@@ -531,10 +605,130 @@ mod tests {
             assert_eq!(clock.edge_at_or_after(time + Time::from_ps(1)), 101 + n);
         }
         assert_eq!(clock.edge_at_or_after(Time::from_us(50)), 100);
+        // A time in the stretched cycle comes before edge 100 too.
+        assert_eq!(clock.edge_at_or_after(Time::from_us(51)), 100);
         // A phase still to come puts the edge at it.
         let mut clock = Clock::new(2_000_000);
         clock.change(ClockChange { from_edge: 4, hz: 120_000, phase: Some(Time::from_us(5)) });
         assert_eq!(clock.time_of_edge(4), Time::from_us(5));
+    }
+
+    #[test]
+    fn a_stopped_clock_keeps_its_edges_and_its_next_one_has_no_time() {
+        let mut clock = Clock::new(1_000_000);
+        clock.stop(10);
+        assert_eq!(clock.stopped(), Some(10));
+        assert_eq!(clock.changes(), 1);
+        assert_eq!(clock.time_of_edge(10), Time::from_us(10));
+        assert_eq!(clock.edge_at_or_after(Time::from_us(10)), 10);
+        // The next edge is 11, whenever the clock starts again.
+        assert_eq!(clock.edge_at_or_after(Time::from_ns(10_001)), 11);
+        assert_eq!(clock.edge_at_or_after(Time::from_secs(5)), 11);
+    }
+
+    #[test]
+    #[should_panic(expected = "edge 11 of a clock stopped after edge 10 has no time")]
+    fn the_time_of_an_edge_a_stopped_clock_has_yet_to_reach_panics() {
+        let mut clock = Clock::new(1_000_000);
+        clock.stop(10);
+        let _ = clock.time_of_edge(11);
+    }
+
+    /// A clock that starts again falls on its leader's edges to the
+    /// picosecond, here those of 3 MHz, whose period is no whole number of
+    /// picoseconds, and the time it was stopped lies between its edges.
+    #[test]
+    fn a_clock_that_starts_again_falls_on_the_edges_of_the_clock_it_follows() {
+        let lead = Clock::new(3_000_000);
+        let mut gated = Clock::new(3_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 25);
+        assert_eq!(gated.stopped(), None);
+        assert_eq!(gated.changes(), 2);
+        assert_eq!(gated.time_of_edge(10), lead.time_of_edge(10));
+        for n in [0, 1, 2, 3, 1000, 123_457] {
+            let time = lead.time_of_edge(25 + n);
+            assert_eq!(gated.time_of_edge(11 + n), time, "edge {}", 11 + n);
+            assert_eq!(gated.edge_at_or_after(time), 11 + n);
+            assert_eq!(gated.edge_at_or_after(time + Time::from_ps(1)), 12 + n);
+        }
+        // A time while it was stopped comes before the edge it started with.
+        for time in [lead.time_of_edge(10) + Time::from_ps(1), lead.time_of_edge(17)] {
+            assert_eq!(gated.edge_at_or_after(time), 11);
+        }
+    }
+
+    /// A clock that follows one which has a phase of its own takes that
+    /// phase too.
+    #[test]
+    fn a_clock_follows_the_phase_of_the_clock_it_follows() {
+        let mut lead = Clock::new(2_000_000);
+        lead.change(ClockChange { from_edge: 100, hz: 120_000, phase: Some(Time::from_us(3)) });
+        let mut gated = Clock::new(2_000_000);
+        gated.follow(40, &lead, 40);
+        gated.follow(100, &lead, 100);
+        for edge in [0, 39, 40, 99, 100, 101, 5000] {
+            assert_eq!(gated.time_of_edge(edge), lead.time_of_edge(edge), "edge {edge}");
+        }
+    }
+
+    /// A gated clock keeps in step with the clock that it gates when that
+    /// one changes its frequency, by following it from the change.
+    #[test]
+    fn a_gated_clock_follows_a_frequency_change_of_its_leader() {
+        let mut lead = Clock::new(16_000_000);
+        let mut gated = Clock::new(16_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 50);
+        lead.set_frequency(200, 1_000_000);
+        gated.follow(161, &lead, 200);
+        for n in [0, 1, 7, 1000] {
+            assert_eq!(gated.time_of_edge(161 + n), lead.time_of_edge(200 + n));
+        }
+        assert_eq!(gated.hz(), 1_000_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "a clock starts again with the edge after its last")]
+    fn a_stopped_clock_starts_again_only_with_the_edge_after_its_last() {
+        let lead = Clock::new(1_000_000);
+        let mut gated = Clock::new(1_000_000);
+        gated.stop(10);
+        gated.follow(12, &lead, 20);
+    }
+
+    #[test]
+    #[should_panic(expected = "a clock's edges come one after another")]
+    fn a_clock_cannot_follow_edges_from_before_its_own() {
+        let lead = Clock::new(1_000_000);
+        let mut gated = Clock::new(1_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 10);
+    }
+
+    #[test]
+    #[should_panic(expected = "a stopped clock has no frequency to change")]
+    fn a_stopped_clock_cannot_change_its_frequency() {
+        let mut clock = Clock::new(1_000_000);
+        clock.stop(10);
+        clock.set_frequency(11, 2_000_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "a stopped clock cannot stop again")]
+    fn a_stopped_clock_cannot_stop_again() {
+        let mut clock = Clock::new(1_000_000);
+        clock.stop(10);
+        clock.stop(12);
+    }
+
+    #[test]
+    #[should_panic(expected = "a stopped clock leads none")]
+    fn a_clock_cannot_follow_a_stopped_one_past_its_last_edge() {
+        let mut lead = Clock::new(1_000_000);
+        lead.stop(10);
+        let mut gated = Clock::new(1_000_000);
+        gated.follow(5, &lead, 11);
     }
 
     // These panic in release builds too, where plain u64 arithmetic would
