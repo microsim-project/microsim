@@ -121,7 +121,7 @@ pub mod bcsctl3 {
 
 /// The bits of the low-power mode, SR's bits 7:4 shifted down, see
 /// [`crate::chip`].
-mod mode {
+pub(crate) mod mode {
     pub const CPUOFF: u32 = 0b0001;
     pub const OSCOFF: u32 = 0b0010;
     pub const SCG1: u32 = 0b1000;

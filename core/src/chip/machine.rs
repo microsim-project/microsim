@@ -437,10 +437,11 @@ impl<C: Core> Cpu for Machine<C> {
                 self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.acknowledge(vector, bus));
                 Ok(0)
             }
-            Request::Sleep(mode) => self
-                .chip
-                .perform(cx, &mut self.mem, cycle, |io, bus| io.sleep(mode, bus))
-                .map(|()| 0),
+            Request::Sleep(mode) => {
+                self.chip.clock_stopped = mode.is_some_and(C::stops_clock);
+                let mem = &mut self.mem;
+                self.chip.perform(cx, mem, cycle, |io, bus| io.sleep(mode, bus)).map(|()| 0)
+            }
             Request::Report(kind, by) => {
                 let time = self.chip.clock().time_of_edge(cycle);
                 cx.report(Finding { kind, net: None, time, by, component: () });

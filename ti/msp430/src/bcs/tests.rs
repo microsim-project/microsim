@@ -7,8 +7,9 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::{Calibrated, Crystal};
@@ -181,6 +182,77 @@ fn an_mclk_beyond_the_safe_operating_area_is_a_finding() {
     let finding = "U1 (MSP430G2553): the clock (8 MHz, which needs DVCC at 2.1 V) was faster \
                    than the supply allows";
     assert!(fault.starts_with(finding), "{fault}");
+}
+
+/// The times, in ms, at which MCLK at 8 MHz was found too fast for a supply
+/// that falls to 2 V at 1 ms. `elf` sleeps before that, and wakes for a rising
+/// edge on P1.3, which comes at 2 ms.
+fn too_fast_around_sleep(elf: &[u8]) -> Vec<u64> {
+    let config = config().calibrated(Calibrated::Mhz8, 0x8D, 0x8B, 8_000_000);
+    let mut mcu = built(config, elf);
+    mcu.set_volts(3.3);
+    mcu.sim.allow(FindingKind::SpeedGrade);
+    let (rails, net) = (mcu.rails, mcu.pin("P1.3").unwrap());
+    let button =
+        mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    mcu.drive(button, Drive::Low);
+    mcu.schedule_drive(button, Drive::High, Time::from_ms(2));
+    mcu.run_to(Time::from_ms(1)).unwrap();
+    assert!(mcu.cpu.cpu.sleeping());
+    mcu.set_volts(2.0);
+    mcu.run_to(Time::from_ms(3)).unwrap();
+    assert_eq!(r(&mcu, 15), 1, "woken once");
+    mcu.sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000_000).collect()
+}
+
+/// SLAU144K table 2-2: MCLK and SMCLK are disabled in LPM3, and SMCLK is
+/// active in LPM0.
+#[test]
+fn mclk_is_not_too_fast_in_a_mode_that_stops_it_and_smclk() {
+    let lpm3 = too_fast_around_sleep(msp430_asm!(
+        "mov #0x0400, sp
+         clr r15
+         mov #0x5a80, &0x0120
+         clr.b &0x0056
+         mov.b &0x10fd, &0x0057
+         mov.b &0x10fc, &0x0056
+         clr.b &0x0024
+         clr.b &0x0023
+         mov.b #0x08, &0x0025
+         bis #0x00d8, sr
+         jmp .
+     isr:
+         clr.b &0x0023
+         inc r15
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 18
+         .word isr
+         "
+    ));
+    assert_eq!(lpm3, [2], "as it wakes");
+    let lpm0 = too_fast_around_sleep(msp430_asm!(
+        "mov #0x0400, sp
+         clr r15
+         mov #0x5a80, &0x0120
+         clr.b &0x0056
+         mov.b &0x10fd, &0x0057
+         mov.b &0x10fc, &0x0056
+         clr.b &0x0024
+         clr.b &0x0023
+         mov.b #0x08, &0x0025
+         bis #0x0018, sr
+         jmp .
+     isr:
+         clr.b &0x0023
+         inc r15
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 18
+         .word isr
+         "
+    ));
+    assert_eq!(lpm0, [1], "as the supply falls");
 }
 
 /// "1-MHz tolerance overall" is -6 to +6 %, and "the calibrated settings

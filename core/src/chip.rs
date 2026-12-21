@@ -104,6 +104,9 @@ pub struct Chip {
     watch: Vec<NetId>,
     /// A peripheral holds the chip in reset: the core does not run.
     held: bool,
+    /// The core sleeps in a mode in which nothing runs from the chip's clock.
+    /// See [`Core::stops_clock`].
+    clock_stopped: bool,
     /// The cause and cycle of the last reset since power-on, if any.
     last_reset: Option<(Reset, u64)>,
     /// The cycle from which the chip runs, unless it is held in reset.
@@ -142,6 +145,7 @@ impl Chip {
             outside: false,
             watch: Vec::new(),
             held: false,
+            clock_stopped: false,
             last_reset: None,
             running_since: Some(0),
             core_reset: false,
@@ -300,8 +304,8 @@ impl Chip {
             _ => {}
         }
         // Nothing runs while the chip is held in reset, as by a supervisor
-        // until its supply is up.
-        let hz = if self.held { 0 } else { self.clock().hz() };
+        // until its supply is up, nor in a sleep mode that stops the clock.
+        let hz = if self.held || self.clock_stopped { 0 } else { self.clock().hz() };
         for speed in &mut self.speeds {
             speed.set_clock(Frequency::from_hz(hz), cx);
         }
@@ -394,6 +398,7 @@ impl Chip {
         self.deferred = false;
         self.answer = None;
         self.core_reset = true;
+        self.clock_stopped = false;
         self.start_from = None;
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
@@ -472,6 +477,13 @@ pub trait Core: Sized + Send + 'static {
     /// With none, the rails power the chip as a whole.
     fn supplies(_: &Self::Config) -> Vec<SupplyPin> {
         Vec::new()
+    }
+
+    /// Whether nothing on the chip runs from its clock while the core sleeps in
+    /// `mode`, as [`Request::Sleep`] numbers it. A supply too low for the
+    /// clock is no finding then.
+    fn stops_clock(_mode: u32) -> bool {
+        false
     }
 
     /// Build the chip, adding its nets to the simulation, with its pins on

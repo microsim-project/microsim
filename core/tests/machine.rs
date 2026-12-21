@@ -13,7 +13,7 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::param::Limits;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
-    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size, WaitFor, WaitRequest,
+    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size, WaitFor, WaitRequest,
 };
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -22,7 +22,7 @@ use std::task::Waker;
 use futures_util::future::{Either, select};
 use microsim_core::sim::net::Electrical;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, SourceId};
-use microsim_core::sim::{Builder, Cpu, Sim, Stop, Time, join};
+use microsim_core::sim::{Builder, Cpu, Id, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
 use toy::{Config, Done, Op, Toy};
 
@@ -694,13 +694,19 @@ fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
 /// A toy at `hz` on a supply of `volts`, which allows 1 MHz from 2 V to
 /// 4 MHz from 5 V.
 fn graded(hz: u64, volts: f64) -> (Sim, SourceId) {
+    let (sim, source, _) = graded_with(&[Op::Run(1); 100], hz, volts);
+    (sim, source)
+}
+
+/// As [`graded`], running `ops`, with the toy.
+fn graded_with(ops: &[Op], hz: u64, volts: f64) -> (Sim, SourceId, Id<Machine<Toy>>) {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", volts);
     let range =
         Some(Limits { minimum: Some(Voltage::from_volts(2)), typical: None, maximum: None });
     let points = [(2, 1), (5, 4)].map(|(v, f)| (Voltage::from_volts(v), Frequency::from_mhz(f)));
     let speed = Some(SpeedGrade::new(points.to_vec()).unwrap());
-    let mut config = config(&[Op::Run(1); 100], &[], None);
+    let mut config = config(ops, &[], None);
     config.hz = hz;
     config.supplies = vec![
         SupplyPin { range, speed: speed.clone(), ..pin("1", "VCC", Supply::Positive) },
@@ -708,9 +714,9 @@ fn graded(hz: u64, volts: f64) -> (Sim, SourceId) {
         pin("3", "GND", Supply::Ground),
     ];
     let toy = Machine::<Toy>::builder("U1", config).rails(rails);
-    toy.build(&mut sim).expect("the chip builds");
+    let id = toy.build(&mut sim).expect("the chip builds");
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    (sim, source)
+    (sim, source, id)
 }
 
 /// A clock may be as fast as a datasheet's figure "Maximum Frequency vs. VCC"
@@ -762,6 +768,47 @@ fn a_supply_that_becomes_too_low_for_the_clock_is_a_finding_each_time() {
     sim.run_to(Time::from_us(5)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(1), Time::from_us(4)], "not again while it stays too low");
+}
+
+/// When the clock of a toy at 2 MHz, which needs 3 V, was found too fast for a
+/// supply that falls to 2.5 V at 5 us, in microseconds. The toy sleeps in
+/// `mode` from 1 us to 10 us.
+fn too_fast_around_sleep(mode: u32) -> Vec<u64> {
+    let asleep = [Op::Run(2), Op::Mode(Some(mode)), Op::Sleep(17), Op::Mode(None), Op::Run(1)];
+    let (mut sim, source, _) = graded_with(&asleep, 2_000_000, 3.0);
+    sim.allow(FindingKind::SpeedGrade);
+    sim.run_to(Time::from_us(5)).unwrap();
+    sim.set_source(source, 2.5);
+    sim.run_to(Time::from_us(20)).unwrap();
+    sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000).collect()
+}
+
+/// Such as a battery that sags while the chip sleeps, and has not recovered
+/// as it wakes.
+#[test]
+fn a_supply_too_low_for_a_stopped_clock_is_a_finding_once_the_chip_wakes() {
+    assert_eq!(too_fast_around_sleep(toy::CLOCK_STOPPED), [10]);
+}
+
+#[test]
+fn a_supply_too_low_for_a_clock_that_runs_on_in_sleep_is_a_finding_at_once() {
+    assert_eq!(too_fast_around_sleep(0), [5]);
+}
+
+/// The core starts again without waking first.
+#[test]
+fn a_reset_starts_a_stopped_clock_again() {
+    let ops = [Op::Run(2), Op::Mode(Some(toy::CLOCK_STOPPED))];
+    let (mut sim, source, id) = graded_with(&ops, 2_000_000, 3.0);
+    sim.allow(FindingKind::SpeedGrade);
+    sim.run_to(Time::from_us(5)).unwrap();
+    sim.set_source(source, 2.5);
+    sim.run_to(Time::from_us(8)).unwrap();
+    assert!(sim.findings().is_empty());
+    Machine::reset_in(&mut sim, id, Reset::External).unwrap();
+    sim.run_to(Time::from_us(20)).unwrap();
+    let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
+    assert_eq!(times, [Time::from_us(8)]);
 }
 
 /// A chip whose description has no supplies has nothing to check.

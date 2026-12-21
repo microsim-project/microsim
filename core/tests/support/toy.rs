@@ -24,10 +24,16 @@ pub enum Op {
     Spin(u64),
     /// Sleep for this many cycles, until a timer of the core's own.
     Sleep(u64),
+    /// Tell the chip of a sleep mode, or of waking with `None`, in an
+    /// instruction of 1 cycle.
+    Mode(Option<u32>),
     /// Ask the chip for a reset, as firmware can. Only the first time: once
     /// the core starts again, it goes past this.
     RequestReset,
 }
+
+/// The sleep mode of [`Op::Mode`] that stops the chip's clock.
+pub const CLOCK_STOPPED: u32 = 1;
 
 /// What [`Op::RequestReset`] says the core was asked to do.
 pub const RESET_REQUEST: &str = "a test's reset request";
@@ -94,6 +100,10 @@ impl Core for Toy {
         config.supplies.clone()
     }
 
+    fn stops_clock(mode: u32) -> bool {
+        mode == CLOCK_STOPPED
+    }
+
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);
         let mut chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
@@ -130,6 +140,7 @@ impl Core for Toy {
             Op::Read(addr) => {
                 Ok(Step::Waiting(self.cycle, Request::Access(IoAccess::Read(addr, Size::Word))))
             }
+            Op::Mode(mode) => Ok(Step::Waiting(self.cycle, Request::Sleep(mode))),
             Op::RequestReset if self.requested => {
                 self.next += 1;
                 Ok(Step::Running)

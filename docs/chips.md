@@ -124,7 +124,8 @@ the part's datasheet gives. A supply without a known voltage is a finding of the
 kind `Unpowered`, and one outside its range a finding of the kind `SupplyRange`,
 at the start or whenever it happens. A clock that is faster than the datasheet
 allows at the supply's voltage, as 16 MHz is for an ATmega328P at 3.3 V, is a
-finding of the kind `SpeedGrade`. `Sim::allow` lets any of them pass.
+finding of the kind `SpeedGrade`, but not while the chip is held in reset or
+sleeps in a mode that stops the clock. `Sim::allow` lets any of them pass.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

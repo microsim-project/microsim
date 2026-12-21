@@ -76,7 +76,7 @@ use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_loader::{LoadError, Segment};
 
-use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, vlo};
+use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, mode, vlo};
 use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
@@ -840,6 +840,13 @@ impl Core for Processor {
     fn supplies(config: &Config) -> Vec<SupplyPin> {
         let part = config.part.as_deref().and_then(|part| config.device.part(part));
         part.map_or_else(Vec::new, |part| config.device.supply_pins_of(part))
+    }
+
+    /// CPUOFF stops MCLK, and SCG1 stops SMCLK, which may run from the same
+    /// oscillator. LPM2 to LPM4 have both set. SLAU144K table 2-2.
+    fn stops_clock(mode: u32) -> bool {
+        let both = mode::CPUOFF | mode::SCG1;
+        mode & both == both
     }
 
     /// The chip adds a net to `sim` for each pin of a port that `wiring`
