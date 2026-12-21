@@ -25,6 +25,8 @@ pub enum Family {
     Stm8,
     /// TI's MSP430, in [`msp430`](crate::msp430).
     Msp430,
+    /// Raspberry Pi's RP2040, in [`rp`](crate::rp).
+    Rp,
 }
 
 /// A part in the registry.
@@ -52,7 +54,13 @@ impl Listing {
 }
 
 /// List the checked parts of a family's chips.
-#[cfg(any(feature = "avr", feature = "stm32", feature = "stm8", feature = "msp430"))]
+#[cfg(any(
+    feature = "avr",
+    feature = "stm32",
+    feature = "stm8",
+    feature = "msp430",
+    feature = "rp"
+))]
 fn list<E: fmt::Display>(
     parts: &mut Vec<Listing>,
     family: Family,
@@ -80,7 +88,13 @@ pub fn parts() -> &'static [Listing] {
     static PARTS: OnceLock<Vec<Listing>> = OnceLock::new();
     PARTS.get_or_init(|| {
         #[cfg_attr(
-            not(any(feature = "avr", feature = "stm32", feature = "stm8", feature = "msp430")),
+            not(any(
+                feature = "avr",
+                feature = "stm32",
+                feature = "stm8",
+                feature = "msp430",
+                feature = "rp"
+            )),
             expect(unused_mut, reason = "nothing is listed with no family enabled")
         )]
         let mut parts = Vec::new();
@@ -92,6 +106,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Stm8, crate::stm8::CHIPS);
         #[cfg(feature = "msp430")]
         list(&mut parts, Family::Msp430, crate::msp430::CHIPS);
+        #[cfg(feature = "rp")]
+        list(&mut parts, Family::Rp, crate::rp::CHIPS);
         parts
     })
 }

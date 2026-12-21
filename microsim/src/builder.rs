@@ -15,6 +15,8 @@ use crate::avr;
 #[cfg(feature = "msp430")]
 use crate::msp430;
 use crate::registry::{self, Listing, NoSuchPart};
+#[cfg(feature = "rp")]
+use crate::rp;
 #[cfg(feature = "stm8")]
 use crate::stm8;
 #[cfg(feature = "stm32")]
@@ -72,7 +74,17 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         registry::Family::Msp430 => {
             msp430::blueprint::blueprint(listing.chip, listing.name()).map_err(not_buildable)
         }
-        #[cfg(not(all(feature = "avr", feature = "stm32", feature = "stm8", feature = "msp430")))]
+        #[cfg(feature = "rp")]
+        registry::Family::Rp => {
+            rp::blueprint::blueprint(listing.chip, listing.name()).map_err(not_buildable)
+        }
+        #[cfg(not(all(
+            feature = "avr",
+            feature = "stm32",
+            feature = "stm8",
+            feature = "msp430",
+            feature = "rp"
+        )))]
         family => Err(not_buildable(format!("{family:?} parts cannot be built by name yet"))),
     }
 }

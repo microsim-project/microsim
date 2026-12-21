@@ -149,6 +149,108 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
 
+/// An RP2040's boot ROM of 16 kB: a vector table with the stack at the top
+/// of the SRAM and the reset vector at 0x100, and there a program that
+/// takes the user bank out of reset, gives GPIO25 to the SIO and drives it
+/// high. Assembled with arm-none-eabi-as for the Cortex-M0+.
+///
+/// RP2040 datasheet build 4c5ccacb2c2f: RESETS is at 0x4000C000 (section
+/// 2.2.2), with an alias at 0x3000 that clears bits (section 2.1.2), and
+/// IO_BANK0 and PADS_BANK0 are its bits 5 and 8 (table 203). GPIO25_CTRL is
+/// at 0x400140CC (table 284), and function 5 is the SIO (table 280). The
+/// SIO's GPIO_OUT_SET and GPIO_OE_SET are at 0xD0000014 and 0xD0000024
+/// (table 17).
+fn rp2040_rom() -> Vec<u8> {
+    let code: [u16; 22] = [
+        0x4805, // ldr r0, =0x4000F000: RESETS, clearing
+        0x4906, // ldr r1, =0x120: IO_BANK0 and PADS_BANK0
+        0x6001, // str r1, [r0]
+        0x4806, // ldr r0, =0x400140CC: GPIO25_CTRL
+        0x2105, // movs r1, #5: the SIO
+        0x6001, // str r1, [r0]
+        0x4805, // ldr r0, =0xD0000000: the SIO
+        0x4906, // ldr r1, =0x02000000: GPIO25
+        0x6241, // str r1, [r0, #0x24]: GPIO_OE_SET
+        0x6141, // str r1, [r0, #0x14]: GPIO_OUT_SET
+        0xE7FE, // b to itself
+        0x0000, // padding to the literal pool
+        0xF000, 0x4000, 0x0120, 0x0000, 0x40CC, 0x4001, 0x0000, 0xD000, 0x0000, 0x0200,
+    ];
+    let mut rom = vec![0; 0x4000];
+    rom[..4].copy_from_slice(&0x2004_2000_u32.to_le_bytes());
+    rom[4..8].copy_from_slice(&0x0000_0101_u32.to_le_bytes());
+    for (word, bytes) in code.iter().zip(rom[0x100..].chunks_mut(2)) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    rom
+}
+
+#[test]
+fn an_rp2040_built_by_name_runs_its_boot_rom() {
+    let (mut sim, rails, led) = board();
+    let u1 = part("rp2040")
+        .and_then(|part| part.pad("GPIO25", led))
+        .and_then(|part| part.memory("rom", &rp2040_rom()))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.name(), "RP2040");
+    assert_eq!(u1.pin("GPIO25"), Ok(led));
+
+    // The program ends in a branch to itself, where nothing can happen any
+    // more.
+    assert_eq!(sim.run_until(Time::from_us(100)), Ok(Stop::Halted));
+    assert_eq!(levels(&sim, led), [Level::High]);
+}
+
+/// The RP2040 runs its boot ROM first, which loads the firmware from the
+/// flash on the board (RP2040 datasheet section 2.8). Section 2.16.1: the
+/// crystal oscillator, on XIN and XOUT (table 638), takes "1 MHz to 15 MHz
+/// crystals".
+#[test]
+fn an_rp2040_takes_its_boot_rom_and_a_crystal_but_no_firmware_fuses_or_parameters() {
+    let rp2040 = || part("RP2040").unwrap();
+    assert!(rp2040().crystal("XOUT", "XIN", 12_000_000).is_ok());
+    let error = refused(rp2040().crystal("XIN", "XOUT", 16_000_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "a crystal of 16000000 Hz: the crystal oscillator takes 1 to 15 MHz");
+    let error = refused(rp2040().crystal("GPIO0", "GPIO1", 12_000_000));
+    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "a crystal between GPIO0 and GPIO1, where no oscillator is");
+
+    let error = refused(rp2040().memory("sram", &[0]));
+    let PartError::Memory { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "sram is not a memory to program: that is rom, the boot ROM");
+    let error = refused(rp2040().fuse("BOOTSEL", 0));
+    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "the RP2040 has no fuse BOOTSEL");
+    let error = refused(rp2040().param("tPOR", microsim::param::Param::Typical));
+    let PartError::Param { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "the RP2040 has no parameter tPOR");
+    let error = refused(rp2040().firmware(&firmware("stm32/tests/firmware/blink.elf")));
+    assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
+}
+
+/// The RP2040's memories are its boot ROM and its SRAM. The firmware is in
+/// the flash on the board, read through the XIP window at 0x10000000
+/// (RP2040 datasheet section 2.6.3).
+#[test]
+fn an_rp2040_is_built_only_with_its_boot_rom_and_nothing_else() {
+    let (mut sim, rails, _) = board();
+    let error = part("RP2040").unwrap().rails(rails).build("U1", &mut sim).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot build the RP2040: its boot ROM's image is not given: it is the memory rom"
+    );
+    let flash = Segment { addr: 0x1000_0000, data: vec![0] };
+    let builder = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap();
+    let error = builder.segments(&[flash]).rails(rails).build("U1", &mut sim).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot build the RP2040: it has no memory for firmware at 0x10000000: its firmware is in \
+         the flash on the board"
+    );
+}
+
 /// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and no pin 21.
 #[test]
 fn a_pad_or_a_pin_the_package_lacks_is_refused() {

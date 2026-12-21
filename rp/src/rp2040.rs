@@ -46,6 +46,8 @@
 //! whatever its CLKSOURCE says. On the chip the reference is a 1 µs tick
 //! from the watchdog (section 2.4.5.1.1).
 
+use std::ops::RangeInclusive;
+
 use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::peripheral::task::Async;
@@ -157,6 +159,10 @@ pub const GPIOS: [&str; 30] = pad::GPIOS;
 pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
     Standalone::new(config)
 }
+
+/// The crystals that the crystal oscillator takes: "1 MHz to 15 MHz
+/// crystals" (datasheet section 2.16.1).
+pub const CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
 
 /// What an RP2040 is built from: the image of its boot ROM, and the
 /// board's crystal.
@@ -449,7 +455,7 @@ impl Describe for Config {
                 self.rom.len()
             ));
         }
-        if self.crystal_hz.is_some_and(|hz| !(1_000_000..=15_000_000).contains(&hz)) {
+        if self.crystal_hz.is_some_and(|hz| !CRYSTAL_HZ.contains(&hz)) {
             return error("its crystal is not one of 1 MHz to 15 MHz");
         }
         let config = microsim_arm::Config {

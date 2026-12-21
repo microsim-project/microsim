@@ -2,6 +2,7 @@
 //!
 //! So far this is the RP2040, in [`rp2040`].
 
+pub mod blueprint;
 mod bus;
 mod chip_reset;
 mod clocks;
@@ -37,6 +38,11 @@ mod xosc;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Time};
+use microsim_desc::{Chip, Error};
+
+/// The descriptions of the chips this crate models, as the registry of
+/// parts by name lists them.
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[rp2040::description];
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of

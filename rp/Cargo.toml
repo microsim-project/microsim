@@ -12,11 +12,11 @@ repository.workspace = true
 microsim-arm.workspace = true
 microsim-desc.workspace = true
 microsim-core.workspace = true
+microsim-loader.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
 microsim-devices.workspace = true
-microsim-loader.workspace = true
 microsim-parts.workspace = true
 
 [lints]
