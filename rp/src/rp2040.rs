@@ -47,7 +47,7 @@
 //! from the watchdog (section 2.4.5.1.1).
 
 use microsim_arm::mcu::{Builder, Describe, Standalone};
-use microsim_core::chip::{BuildError, NoSuchPin, Wiring};
+use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
@@ -142,9 +142,12 @@ fn has_atomic_aliases(kind: &str) -> bool {
     kind != "sio"
 }
 
+/// The name of the RP2040's one part, in its one package.
+pub const PART: &str = "RP2040";
+
 /// The pins of the QSPI bank, by the names of the datasheet's section
-/// 2.19.1.
-// The description cannot name the chip's pads yet, so they are named here.
+/// 2.19.1. The model has a pin for each, and for each of [`GPIOS`]. The
+/// description's other pads have no model.
 pub const PINS: [&str; 6] = pad::QSPI;
 
 /// The pins of the user bank, GPIO0 to GPIO29.
@@ -406,9 +409,20 @@ fn model(kind: &str) -> Option<Model> {
 }
 
 impl Describe for Config {
+    /// The supply pins of the RP2040's package.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        let Ok(chip) = description() else {
+            // Building it fails on the description too, and says why.
+            return Vec::new();
+        };
+        chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part))
+    }
+
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     /// The chip, with the pins that `wiring` names, each one of [`PINS`]
-    /// and [`GPIOS`], on the board's nets. Fails if it has no such pin.
+    /// and [`GPIOS`], on the board's nets. Fails if it has no such pin, or
+    /// if the pin is one of the description's pads that has no model, such
+    /// as RUN: nothing would drive or read the net.
     fn describe(
         self: Box<Self>,
         sim: &mut sim::Builder,
@@ -494,6 +508,9 @@ impl Describe for Config {
         };
         let (nets, gpios) = (PINS.map(&mut net), GPIOS.map(&mut net));
         if let Some(pin) = pins.into_keys().next() {
+            if chip.pad(&pin).is_some() {
+                return error(format!("its pin {pin} has no model, so it cannot be on a net"));
+            }
             let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
@@ -750,6 +767,127 @@ mod tests {
         assert_eq!(
             chip.write(0xD000_1000, Size::Word, 1),
             Err(in_u1(ComponentFault::BadDataAddress { addr: 0xD000_1000 }))
+        );
+    }
+
+    /// The pins of the QFN-56 package and the pads on them.
+    ///
+    /// Tables 636 to 641 give each pad's pin. Table 637 calls QSPI_SS QSPI_CSn,
+    /// and section 2.19.1 QSPI_SS.
+    #[test]
+    fn the_pads_are_on_the_pins_of_tables_636_to_641() {
+        let chip = description().unwrap();
+        let package = chip.packages.iter().find(|package| package.name == "QFN56").unwrap();
+        let gpios = (2..=9).chain(11..=18).chain(27..=32).chain(34..=41);
+        let mut expected: Vec<(String, String)> =
+            gpios.enumerate().map(|(gpio, pin)| (pin.to_string(), format!("GPIO{gpio}"))).collect();
+        let others = [
+            (19, "TESTEN"),
+            (20, "XIN"),
+            (21, "XOUT"),
+            (24, "SWCLK"),
+            (25, "SWD"),
+            (26, "RUN"),
+            (46, "USB_DM"),
+            (47, "USB_DP"),
+            (51, "QSPI_SD3"),
+            (52, "QSPI_SCLK"),
+            (53, "QSPI_SD0"),
+            (54, "QSPI_SD2"),
+            (55, "QSPI_SD1"),
+            (56, "QSPI_SS"),
+        ];
+        expected.extend(others.map(|(pin, pad)| (pin.to_string(), pad.to_owned())));
+        expected.sort_by_key(|(pin, _)| pin.parse::<u32>().unwrap());
+        let pins: Vec<(String, String)> = package
+            .pins
+            .iter()
+            .map(|(pin, pads)| {
+                let [pad] = &pads[..] else { panic!("pin {pin} has one pad") };
+                (pin.clone(), pad.clone())
+            })
+            .collect();
+        assert_eq!(pins, expected);
+        assert_eq!(package.count, 57);
+    }
+
+    /// The supply pins are those of table 642. GND is the central pad, pin 57.
+    /// VREG_VOUT is the regulator's output, which may be left open (section
+    /// 2.9.7.2), and ADC_AVDD the ADC's supply (section 2.9.5).
+    #[test]
+    fn the_supply_pins_are_those_of_table_642() {
+        use microsim_core::chip::Supply;
+
+        let supplies = Describe::supplies(&Config::new(&rom()));
+        let pins: Vec<(&str, &str, Supply)> = supplies
+            .iter()
+            .map(|supply| (&supply.pin[..], &supply.name[..], supply.kind))
+            .collect();
+        let (positive, optional, ground) = (Supply::Positive, Supply::Optional, Supply::Ground);
+        assert_eq!(
+            pins,
+            [
+                ("1", "IOVDD", positive),
+                ("10", "IOVDD", positive),
+                ("22", "IOVDD", positive),
+                ("23", "DVDD", positive),
+                ("33", "IOVDD", positive),
+                ("42", "IOVDD", positive),
+                ("43", "ADC_AVDD", positive),
+                ("44", "VREG_VIN", positive),
+                ("45", "VREG_VOUT", optional),
+                ("48", "USB_VDD", positive),
+                ("49", "IOVDD", positive),
+                ("50", "DVDD", positive),
+                ("57", "GND", ground),
+            ]
+        );
+    }
+
+    /// The model has a pin for each pad of the user bank and the QSPI bank,
+    /// and the description has those pads.
+    #[test]
+    fn the_models_pins_are_pads_of_the_description() {
+        let chip = description().unwrap();
+        for pin in PINS.iter().chain(&GPIOS) {
+            assert!(chip.pad(pin).is_some(), "{pin}");
+        }
+    }
+
+    /// A chip without power does nothing, so one with a supply pin on no net
+    /// is not built. Table 642 has IOVDD on pin 1 and GND on pin 57.
+    #[test]
+    fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+        use microsim_arm::mcu::Mcu;
+        use microsim_core::sim::Sim;
+
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let chip = || Mcu::builder("U1", Config::new(&rom()));
+        let error = chip().supply("1", rails.vcc).build(&mut sim).err();
+        let why = "its pin 10, IOVDD, is not connected".to_owned();
+        assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+        chip().rails(rails).build(&mut sim).expect("the rails power the chip");
+    }
+
+    /// A pad without a model, such as RUN, is not put on a board's net:
+    /// nothing would drive or read it. Table 640: RUN is the "Chip enable /
+    /// reset".
+    #[test]
+    fn a_pad_without_a_model_is_not_put_on_a_net() {
+        use microsim_arm::mcu::Mcu;
+        use microsim_core::sim::Sim;
+
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let run = sim.add_net("RUN");
+        let chip = Mcu::builder("U1", Config::new(&rom())).connect("RUN", run).rails(rails);
+        assert_eq!(
+            chip.build(&mut sim).err().map(|error| error.to_string()),
+            Some(
+                "cannot build the RP2040: its pin RUN has no model, so it cannot be on a net"
+                    .into()
+            )
         );
     }
 

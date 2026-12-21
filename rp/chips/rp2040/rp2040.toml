@@ -302,3 +302,144 @@ base = 0xD000_0000
 size = 0x1000
 interrupts = { IRQ_PROC0 = 15, IRQ_PROC1 = 16 }
 checked = true
+
+# The part: the chip is sold as the RP2040 alone, in one package (section
+# 5.5). The order codes of appendix C.2, SC0914(7) and SC0914(13), are reels
+# of it.
+[part]
+RP2040 = { package = "QFN56", checked = true }
+
+# The pads, by the names of section 2.19.1 and tables 636 to 641. None is a
+# port's bit. What each carries besides itself, the functions of table 279,
+# is not described: the model routes them. So the pads are not checked.
+#
+# Table 637 calls QSPI_SS QSPI_CSn. Table 639 calls the debug data pin SWD,
+# and table 1 SWDIO.
+[pad]
+GPIO0 = { port = false, functions = [] }
+GPIO1 = { port = false, functions = [] }
+GPIO2 = { port = false, functions = [] }
+GPIO3 = { port = false, functions = [] }
+GPIO4 = { port = false, functions = [] }
+GPIO5 = { port = false, functions = [] }
+GPIO6 = { port = false, functions = [] }
+GPIO7 = { port = false, functions = [] }
+GPIO8 = { port = false, functions = [] }
+GPIO9 = { port = false, functions = [] }
+GPIO10 = { port = false, functions = [] }
+GPIO11 = { port = false, functions = [] }
+GPIO12 = { port = false, functions = [] }
+GPIO13 = { port = false, functions = [] }
+GPIO14 = { port = false, functions = [] }
+GPIO15 = { port = false, functions = [] }
+GPIO16 = { port = false, functions = [] }
+GPIO17 = { port = false, functions = [] }
+GPIO18 = { port = false, functions = [] }
+GPIO19 = { port = false, functions = [] }
+GPIO20 = { port = false, functions = [] }
+GPIO21 = { port = false, functions = [] }
+GPIO22 = { port = false, functions = [] }
+GPIO23 = { port = false, functions = [] }
+GPIO24 = { port = false, functions = [] }
+GPIO25 = { port = false, functions = [] }
+GPIO26 = { port = false, functions = [] }
+GPIO27 = { port = false, functions = [] }
+GPIO28 = { port = false, functions = [] }
+GPIO29 = { port = false, functions = [] }
+QSPI_SCLK = { port = false, functions = [] }
+QSPI_SS = { port = false, functions = [] }
+QSPI_SD0 = { port = false, functions = [] }
+QSPI_SD1 = { port = false, functions = [] }
+QSPI_SD2 = { port = false, functions = [] }
+QSPI_SD3 = { port = false, functions = [] }
+XIN = { port = false, functions = [] }
+XOUT = { port = false, functions = [] }
+SWCLK = { port = false, functions = [] }
+SWD = { port = false, functions = [] }
+RUN = { port = false, functions = [] }
+TESTEN = { port = false, functions = [] }
+USB_DP = { port = false, functions = [] }
+USB_DM = { port = false, functions = [] }
+
+# The supplies. Tables 1 and 642, and sections 2.9.1 to 2.9.5.
+#
+# VREG_VOUT is the regulator's output, not a supply. On a board it powers
+# DVDD, and "If an external core supply is used, the output of on-chip voltage
+# regulator (VREG_VOUT) should be left unconnected" (section 2.9.7.2). It is
+# described as a capacitor's pin: "The regulator must have 1 μF capacitors
+# placed close to its input (VREG_VIN) and output (VREG_VOUT) pins" (section
+# 2.10.1), and it may be left open.
+[supply]
+IOVDD = { role = "positive", checked = true }
+DVDD = { role = "positive", checked = true }
+VREG_VIN = { role = "positive", checked = true }
+USB_VDD = { role = "positive", checked = true }
+ADC_AVDD = { role = "analog", checked = true }
+VREG_VOUT = { role = "capacitor", checked = true }
+GND = { role = "ground", checked = true }
+
+# The pins. Tables 636 to 642. Unlike most QFN packages, the RP2040's central
+# pad has a number: table 642 gives GND as pin 57, the "Common ground
+# connection via central pad".
+[package.QFN56]
+count = 57
+checked = true
+
+[package.QFN56.pins]
+1 = "IOVDD"
+10 = "IOVDD"
+22 = "IOVDD"
+33 = "IOVDD"
+42 = "IOVDD"
+49 = "IOVDD"
+23 = "DVDD"
+50 = "DVDD"
+43 = "ADC_AVDD"
+44 = "VREG_VIN"
+45 = "VREG_VOUT"
+48 = "USB_VDD"
+57 = "GND"
+2 = "GPIO0"
+3 = "GPIO1"
+4 = "GPIO2"
+5 = "GPIO3"
+6 = "GPIO4"
+7 = "GPIO5"
+8 = "GPIO6"
+9 = "GPIO7"
+11 = "GPIO8"
+12 = "GPIO9"
+13 = "GPIO10"
+14 = "GPIO11"
+15 = "GPIO12"
+16 = "GPIO13"
+17 = "GPIO14"
+18 = "GPIO15"
+19 = "TESTEN"
+20 = "XIN"
+21 = "XOUT"
+24 = "SWCLK"
+25 = "SWD"
+26 = "RUN"
+27 = "GPIO16"
+28 = "GPIO17"
+29 = "GPIO18"
+30 = "GPIO19"
+31 = "GPIO20"
+32 = "GPIO21"
+34 = "GPIO22"
+35 = "GPIO23"
+36 = "GPIO24"
+37 = "GPIO25"
+38 = "GPIO26"
+39 = "GPIO27"
+40 = "GPIO28"
+41 = "GPIO29"
+46 = "USB_DM"
+47 = "USB_DP"
+51 = "QSPI_SD3"
+52 = "QSPI_SCLK"
+53 = "QSPI_SD0"
+54 = "QSPI_SD2"
+55 = "QSPI_SD1"
+56 = "QSPI_SS"
