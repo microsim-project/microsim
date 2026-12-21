@@ -516,6 +516,9 @@ pub struct Supply {
     /// Whether it may be on a net of its own, apart from the other supplies,
     /// as no modelled pad is on it.
     pub apart: bool,
+    /// The name of the pin that the chip itself drives with this supply, if
+    /// it can, such as `"VREG_VOUT"` for DVDD.
+    pub from: Option<String>,
     /// The voltages above the ground it may have, if the datasheet gives
     /// them.
     pub range: Option<Limits<Voltage>>,
@@ -609,7 +612,12 @@ impl Package {
             let bonded = names.iter().map(supply).find(|supply| !supply.apart);
             let kind = bonded.unwrap_or_else(|| supply(&names[0])).kind();
             let range = names.iter().filter_map(|name| supply(name).range).reduce(both);
-            SupplyPin { pin: pin.clone(), name: names.join("/"), kind, range }
+            // Bonded pins may be on the net only if all of them may.
+            let from = match &names[..] {
+                [name] => supply(name).from.clone(),
+                _ => None,
+            };
+            SupplyPin { pin: pin.clone(), name: names.join("/"), kind, range, from }
         });
         pins.collect()
     }
@@ -1800,9 +1808,18 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
         if chip.pad.contains_key(name) {
             return invalid(CHIP, format!("{name} is both a supply and a pad"));
         }
-        let &file::Supply { role, minimum, typical, maximum, apart, checked } = supply;
+        let &file::Supply { role, minimum, typical, maximum, apart, ref from, checked } = supply;
         if apart && !role.positive() {
             return invalid(CHIP, format!("{name} is apart, but is no positive supply"));
+        }
+        if let Some(from) = from {
+            if chip.supply.get(from).is_none_or(|supply| supply.role != Role::Capacitor) {
+                let message = format!("{name} is from {from}, which is not a capacitor's pin");
+                return invalid(CHIP, message);
+            }
+            if !apart {
+                return invalid(CHIP, format!("{name} is from {from}, but is not apart"));
+            }
         }
         let range = Limits { minimum, typical, maximum };
         let range = match (minimum, typical, maximum) {
@@ -1812,7 +1829,14 @@ fn supplies(chip: &file::Chip) -> Result<Vec<Supply>, Error> {
                 return invalid(CHIP, format!("{name} has a voltage, but is no positive supply"));
             }
         };
-        supplies.push(Supply { name: name.clone(), role, apart, range, checked });
+        supplies.push(Supply {
+            name: name.clone(),
+            role,
+            apart,
+            from: from.clone(),
+            range,
+            checked,
+        });
     }
     Ok(supplies)
 }

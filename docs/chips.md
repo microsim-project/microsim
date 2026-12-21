@@ -113,7 +113,9 @@ fails the build, as a chip without power does nothing. A pin for a reference
 or a regulator's capacitor may stay open. A chip's drivers are between one
 pair of rails, so supplies on different nets are refused, and grounds too. The
 exception is a supply that no modelled pad is on, as an RP2040's DVDD or an
-STM32's VBAT, if the chip's description says so. If that has no power as the
+STM32's VBAT, if the chip's description says so. A supply that the chip can make
+for itself is not on the rails: `rails` leaves an RP2040's DVDD to its
+regulator, by wiring it to VREG_VOUT. If that has no power as the
 chip starts, it is a finding.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes

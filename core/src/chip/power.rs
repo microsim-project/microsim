@@ -18,6 +18,10 @@ pub struct SupplyPin {
     /// The voltages above the ground that the datasheet lets the supply
     /// have, if it gives them.
     pub range: Option<Limits<Voltage>>,
+    /// The name of the supply pin that the chip itself drives with this
+    /// supply, if it can, such as `"VREG_VOUT"` for DVDD. See
+    /// [`wire_own_supplies`].
+    pub from: Option<String>,
 }
 
 /// What a [`SupplyPin`] is to the chip.
@@ -43,6 +47,40 @@ pub struct Power {
     pub pins: BTreeMap<String, NetId>,
     /// The nets of supplies that are not the positive rail.
     pub separate: BTreeSet<NetId>,
+}
+
+/// Wire each supply that a chip makes for itself to the pin that it drives.
+///
+/// Such as the RP2040's DVDD to VREG_VOUT, as the rails are not at a voltage
+/// for it. It is so where `wiring` has rails and puts none of the supply's
+/// pins on a net. If the pin that is driven is on no net, it gets one from
+/// `add_net`, which is given its name.
+pub fn wire_own_supplies(
+    supplies: &[SupplyPin],
+    wiring: &mut Wiring,
+    mut add_net: impl FnMut(&str) -> NetId,
+) {
+    if wiring.rails.is_none() {
+        return;
+    }
+    let pins = |name: &str| -> Vec<&String> {
+        supplies.iter().filter(|supply| supply.name == name).map(|supply| &supply.pin).collect()
+    };
+    let made: BTreeMap<&str, &str> = supplies
+        .iter()
+        .filter_map(|supply| Some((&supply.name[..], supply.from.as_deref()?)))
+        .collect();
+    for (name, from) in made {
+        let (own, driven) = (pins(name), pins(from));
+        if own.iter().any(|&pin| wiring.supplies.contains_key(pin)) {
+            continue;
+        }
+        let net = driven.iter().find_map(|&pin| wiring.supplies.get(pin).copied());
+        let net = net.unwrap_or_else(|| add_net(from));
+        for pin in own.into_iter().chain(driven) {
+            wiring.supplies.entry(pin.clone()).or_insert(net);
+        }
+    }
 }
 
 /// Power the chip called `reference` from the nets that `wiring` puts its

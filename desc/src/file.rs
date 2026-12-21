@@ -418,6 +418,7 @@ pub struct Supply {
     pub maximum: Option<Voltage>,
     #[serde(default)]
     pub apart: bool,
+    pub from: Option<String>,
     #[serde(default)]
     pub checked: bool,
 }

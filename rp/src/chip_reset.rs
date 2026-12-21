@@ -270,6 +270,17 @@ mod tests {
         assert_eq!(millivolts(&chip, vout), Some(1100.0));
     }
 
+    /// Figure 16, a chip powered from a single 3.3 V supply, has DVDD on
+    /// VREG_VOUT. Table 642: DVDD is on pins 23 and 50, VREG_VOUT on 45.
+    #[test]
+    fn a_chip_on_rails_alone_has_its_core_on_its_regulator() {
+        let mut chip = crate::tests::chip();
+        let [dvdd, other, vout] = ["23", "50", "45"].map(|pin| chip.supply(pin).unwrap());
+        assert_eq!((dvdd, other), (vout, vout));
+        chip.run_to(Time::from_us(10)).unwrap();
+        assert_eq!(millivolts(&chip, dvdd), Some(1100.0));
+    }
+
     /// Section 2.10.2.2: in the high impedance mode VREG_VOUT "is set to a high
     /// impedance state", and section 2.10.4: "ROK will also go low".
     #[test]
@@ -331,7 +342,7 @@ mod tests {
     #[test]
     fn turning_the_regulator_on_again_is_not_modelled() {
         for off in [0xB3, 0xB0] {
-            let mut chip = crate::tests::chip();
+            let (mut chip, _) = board(false);
             assert_eq!(chip.write(VREG, Size::Word, off), Ok(()));
             let fault = unmodelled("the start of the regulator once turned off");
             assert_eq!(chip.write(VREG, Size::Word, 0xB1), Err(fault));

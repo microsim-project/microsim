@@ -1015,6 +1015,7 @@ fn a_package_tells_its_supply_pins_from_those_with_pads() {
         name: name.into(),
         kind,
         range: None,
+        from: None,
     };
     let built = [pin("4", "VDD/VDDA", Supply::Positive), pin("5", "VSS", Supply::Ground)];
     assert_eq!(package.supply_pins(&chip.supplies), built);
@@ -1031,7 +1032,8 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
     assert!(needed[..3].iter().all(|role| role.positive()));
     assert!(!Role::Ground.positive() && !Role::Reference.positive());
     let kind = |role, apart| {
-        crate::Supply { name: "VDD".into(), role, apart, range: None, checked: true }.kind()
+        crate::Supply { name: "VDD".into(), role, apart, from: None, range: None, checked: true }
+            .kind()
     };
     assert!(needed[..3].iter().all(|&role| kind(role, false) == Supply::Positive));
     assert!(needed[..3].iter().all(|&role| kind(role, true) == Supply::Separate));
@@ -1059,6 +1061,24 @@ fn a_supply_is_apart_only_if_all_that_its_pin_carries_are() {
     };
     assert_eq!(kinds(r#"["VDDA", "VDD"]"#), [Supply::Positive, Supply::Separate]);
     assert_eq!(kinds(r#""VDDA""#), [Supply::Separate; 2]);
+}
+
+/// Such as the RP2040's DVDD, which its regulator drives VREG_VOUT with.
+#[test]
+fn a_supply_that_the_chip_makes_names_the_pin_it_drives() {
+    let made = |vdda: &str| {
+        let vdda = format!("VDDA = {{ role = \"analog\", {vdda} }}");
+        apart(&format!("VCAP = {{ role = \"capacitor\" }}\n{vdda}"), r#""VCAP""#)
+    };
+    let chip = made(r#"apart = true, from = "VCAP""#).unwrap();
+    let pins = chip.packages[0].supply_pins(&chip.supplies);
+    let from: Vec<_> = pins.iter().map(|pin| (&pin.name[..], pin.from.as_deref())).collect();
+    assert_eq!(from, [("VCAP", None), ("VDDA", Some("VCAP"))]);
+    let refused = |vdda| made(vdda).unwrap_err().message;
+    let message = "VDDA is from VDD, which is not a capacitor's pin";
+    assert_eq!(refused(r#"apart = true, from = "VDD""#), message);
+    let message = "VDDA is from VCAP, but is not apart";
+    assert_eq!(refused(r#"from = "VCAP""#), message);
 }
 
 /// A chip's grounds are one rail, and a pin it runs without is on any net.

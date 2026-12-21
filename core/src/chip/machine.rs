@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use microsim_loader::{LoadError, Segment};
 
-use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step, power};
+use super::{
+    BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step, power,
+    wire_own_supplies,
+};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Finding, FindingKind};
 use crate::part::Part;
@@ -93,7 +96,9 @@ impl<C: Core> MachineBuilder<C> {
     /// time: its clock's edge 0 is then.
     pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
         let MachineBuilder { reference, config, mut wiring, firmware } = self;
-        let power = power(&reference, &C::supplies(&config), &wiring)?;
+        let supplies = C::supplies(&config);
+        wire_own_supplies(&supplies, &mut wiring, |name| sim.add_net(name));
+        let power = power(&reference, &supplies, &wiring)?;
         wiring.rails = Some(power.rails);
         let component = sim.add_component(reference, None);
         sim.set_rails(component, power.rails);

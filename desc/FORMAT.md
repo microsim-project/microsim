@@ -251,13 +251,18 @@ PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 # that is apart, which may be on a net of its own. Only a supply that no
 # modelled pad is on may be, as RP2040's DVDD, which is for its core.
 #
+# from names the pin that the chip drives with a supply it makes itself, as the
+# RP2040's regulator drives VREG_VOUT. The supply is wired to that pin unless
+# the board says otherwise. The pin's role is capacitor, and the supply is
+# apart.
+#
 # minimum, typical and maximum are the voltages above the ground that the
 # datasheet's operating conditions give a supply, as a parameter's are. A
 # supply without them may have any voltage above its ground.
 [supply]
 VDD = { role = "positive", minimum = "2 V", maximum = "3.6 V", checked = true }
 VDDA = { role = "analog", checked = true }
-DVDD = { role = "positive", apart = true, minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
+DVDD = { role = "positive", apart = true, from = "VREG_VOUT", minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
 VSS = { role = "ground", checked = true }
 
 # The packages: what each pin carries, pads or supplies. A pin is named as the

@@ -46,7 +46,7 @@ pub use domain::{DomainId, Domains};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
-pub use power::{Power, Supply, SupplyPin, power};
+pub use power::{Power, Supply, SupplyPin, power, wire_own_supplies};
 pub use standalone::Standalone;
 
 /// What the peripherals of a chip share, see [`BusCx::shared`], and what a

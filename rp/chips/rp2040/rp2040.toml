@@ -389,7 +389,8 @@ checked = true
 # regulator (VREG_VOUT) should be left unconnected" (section 2.9.7.2). It is
 # described as a capacitor's pin: "The regulator must have 1 μF capacitors
 # placed close to its input (VREG_VIN) and output (VREG_VOUT) pins" (section
-# 2.10.1), and it may be left open.
+# 2.10.1), and it may be left open. DVDD is on it unless the board says
+# otherwise, as on the single supply of figure 16.
 #
 # "RP2040 requires five separate power supplies" (section 2.9). Tables 636 to
 # 641 have the digital IO of every pad on IOVDD but the USB's, which is on
@@ -400,7 +401,7 @@ checked = true
 # voltages, 1.8 V and 3.3 V, which are left out.
 [supply]
 IOVDD = { role = "positive", minimum = "1.62 V", maximum = "3.63 V", checked = true }
-DVDD = { role = "positive", apart = true, minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
+DVDD = { role = "positive", apart = true, from = "VREG_VOUT", minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
 VREG_VIN = { role = "positive", apart = true, minimum = "1.62 V", maximum = "3.63 V", checked = true }
 USB_VDD = { role = "positive", apart = true, minimum = "3.135 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
 ADC_AVDD = { role = "analog", apart = true, minimum = "1.62 V", typical = "3.3 V", maximum = "3.63 V", checked = true }

@@ -398,7 +398,7 @@ fn a_chip_is_built_only_with_rails() {
 
 /// The supply pin called `pin`, which carries `name`.
 fn pin(pin: &str, name: &str, kind: Supply) -> SupplyPin {
-    SupplyPin { pin: pin.into(), name: name.into(), kind, range: None }
+    SupplyPin { pin: pin.into(), name: name.into(), kind, range: None, from: None }
 }
 
 /// A toy in a package with VCC on pin 1, GND on pins 2 and 3, and AREF,
@@ -483,6 +483,58 @@ fn with_a_core_supply() -> microsim_core::chip::MachineBuilder<Toy> {
         pin("4", "VCORE", Supply::Separate),
     ];
     Machine::<Toy>::builder("U1", config)
+}
+
+/// [`with_a_core_supply`] with a pin VOUT, pin 5, that the chip drives with
+/// VCORE.
+fn with_a_regulator() -> microsim_core::chip::MachineBuilder<Toy> {
+    let mut config = config(&[Op::Run(5)], &[], None);
+    let core =
+        |name| SupplyPin { from: Some("VOUT".into()), ..pin(name, "VCORE", Supply::Separate) };
+    config.supplies = vec![
+        pin("1", "VCC", Supply::Positive),
+        pin("2", "GND", Supply::Ground),
+        core("3"),
+        core("4"),
+        pin("5", "VOUT", Supply::Optional),
+    ];
+    Machine::<Toy>::builder("U1", config)
+}
+
+/// The rails are not at a voltage for a supply that the chip makes itself.
+#[test]
+fn rails_leave_a_supply_that_the_chip_makes_to_the_pin_it_drives() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let vout = sim.add_net("1V1");
+    let id = with_a_regulator().rails(rails).build(&mut sim).unwrap();
+    let wired = with_a_regulator().rails(rails).supply("5", vout).build(&mut sim).unwrap();
+    let nets = |id| ["3", "4", "5"].map(|pin| sim.get::<Machine<Toy>>(id).supply(pin).unwrap());
+    let [own, ..] = nets(id);
+    assert_eq!(nets(id), [own; 3]);
+    assert_eq!(sim.nets().name(own), "VOUT");
+    assert_eq!(nets(wired), [vout; 3]);
+}
+
+#[test]
+fn a_supply_that_the_chip_makes_may_be_on_another_net() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let core = sim.add_net("1V1");
+    let toy = with_a_regulator().rails(rails).supply("3", core).supply("4", core);
+    let id = toy.build(&mut sim).unwrap();
+    let chip = sim.get(id);
+    assert_eq!((chip.supply("3"), chip.supply("5")), (Some(core), None));
+}
+
+/// Without rails, the board says what every pin is on.
+#[test]
+fn a_chip_without_rails_does_not_wire_its_own_supply() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let toy = with_a_regulator().supply("1", rails.vcc).supply("2", rails.gnd);
+    let message = unpowered(toy, &mut sim);
+    assert_eq!(message, "cannot build U1: its pin 3, VCORE, is not connected");
 }
 
 /// The chip's drivers stay on the rails that its pads are on.
