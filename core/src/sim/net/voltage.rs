@@ -91,11 +91,11 @@ impl Nets {
     /// applies from its supply voltage up to the next one's, as a
     /// datasheet gives them for ranges of VCC.
     ///
-    /// A net that nothing drives reads as floating, one that drivers force
-    /// both ways as a conflict, and one that a driver drives to a level
-    /// nobody knows as unknown. Any other reads by its voltage against the
-    /// input's own rails, whoever drives it, pulls that oppose each other
-    /// included:
+    /// A net that nothing drives and no source holds reads as floating, one
+    /// that drivers force both ways as a conflict, and one that a driver
+    /// drives to a level nobody knows as unknown. Any other reads by its
+    /// voltage against the input's own rails, whoever drives it, pulls that
+    /// oppose each other included:
     ///
     /// - A net that is one of the input's own rails is at that rail, whether or
     ///   not anything drives it.
@@ -122,7 +122,9 @@ impl Nets {
         if net == rails.gnd {
             return Level::Low;
         }
-        if level == Level::Floating {
+        // A net that is nobody's rail, and on no source, has no voltage
+        // without a driver.
+        if level == Level::Floating && self.nets[net.0 as usize].joined == 0 {
             return level;
         }
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
@@ -1270,6 +1272,23 @@ mod tests {
         assert_eq!(nets.voltage(other.vcc, board.gnd), Some(5.0));
         assert_eq!(nets.voltage(board.vcc, board.gnd), Some(3.3));
         assert_eq!(nets.read(other.vcc, board, &CMOS), Level::High);
+    }
+
+    /// A net that no driver drives is at the voltage that a source holds it
+    /// at, and floats if the source is not connected to the input's rails.
+    #[test]
+    fn a_net_that_only_a_source_holds_reads_by_its_voltage() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 3.3);
+        let apart = rails(&mut nets, "apart");
+        nets.add_source(apart.vcc, apart.gnd, 5.0);
+        for (volts, level) in [(5.0, Level::High), (1.5, Level::Unknown), (0.2, Level::Low)] {
+            let net = nets.add(format!("{volts} V"));
+            nets.add_source(net, board.gnd, volts);
+            assert_eq!(nets.read(net, board, &CMOS), level, "{volts}");
+        }
+        assert_eq!(nets.read(apart.vcc, board, &CMOS), Level::Floating);
     }
 
     /// A driver of `net` on `rails` with `electrical`, driving `drive`.
