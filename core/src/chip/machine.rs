@@ -234,7 +234,7 @@ impl<C: Core> Machine<C> {
     pub fn reset_in(sim: &mut Sim, id: Id<Self>, cause: Reset) -> Result<(), Fault> {
         let machine = sim.get(id);
         let cycle = machine.cycles();
-        let time = machine.chip.clock.time_of_edge(cycle);
+        let time = machine.chip.clock().time_of_edge(cycle);
         sim.settle(time)?;
         sim.round_of(id, time, |machine, cx| {
             // The core starts again, and may have been blocked: polling it
@@ -298,7 +298,7 @@ impl<C: Core> Machine<C> {
     /// the core itself.
     fn wake_time(&self) -> Option<Time> {
         let cycle = [self.chip.io.wake(), self.cpu.next_event()].into_iter().flatten().min()?;
-        Some(self.chip.clock.time_of_edge(cycle))
+        Some(self.chip.clock().time_of_edge(cycle))
     }
 
     /// Do the next thing. Everything due at the current cycle has happened.
@@ -329,7 +329,7 @@ impl<C: Core> Machine<C> {
         let Some((cycle, answer)) = self.chip.answer.take() else {
             // Only a peripheral ends the wait. The core's own events,
             // such as its timer's, wait with the instruction.
-            let wake = self.chip.io.wake().map(|cycle| self.chip.clock.time_of_edge(cycle));
+            let wake = self.chip.io.wake().map(|cycle| self.chip.clock().time_of_edge(cycle));
             return Ok(Activity::Blocked { wake });
         };
         // The access took that much longer, and so does the instruction.
@@ -345,7 +345,7 @@ impl<C: Core> Machine<C> {
     fn activity(&mut self, step: Step) -> Activity {
         if let Step::Waiting(cycle, request) = step {
             self.waiting = Some((cycle, request));
-            return Activity::Waiting(self.chip.clock.time_of_edge(cycle));
+            return Activity::Waiting(self.chip.clock().time_of_edge(cycle));
         }
         // The instruction is over: a halt it asked for starts now.
         let halt = std::mem::take(&mut self.chip.halt);
@@ -396,7 +396,7 @@ impl<C: Core> Device for Machine<C> {
 
 impl<C: Core> Cpu for Machine<C> {
     fn local_time(&self) -> Time {
-        self.chip.clock.time_of_edge(self.cycles())
+        self.chip.clock().time_of_edge(self.cycles())
     }
 
     fn cycles(&self) -> u64 {
@@ -410,7 +410,7 @@ impl<C: Core> Cpu for Machine<C> {
     fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
         // Until the core waits for the chip, nothing outside it can change,
         // so neither can the limit, in cycles.
-        let limit = self.chip.clock.edge_at_or_after(limit);
+        let limit = self.chip.clock().edge_at_or_after(limit);
         loop {
             let activity = self.advance()?;
             if activity != Activity::Running || self.cpu.now() >= limit {
@@ -440,7 +440,7 @@ impl<C: Core> Cpu for Machine<C> {
                 .perform(cx, &mut self.mem, cycle, |io, bus| io.sleep(mode, bus))
                 .map(|()| 0),
             Request::Report(kind, by) => {
-                let time = self.chip.clock.time_of_edge(cycle);
+                let time = self.chip.clock().time_of_edge(cycle);
                 cx.report(Finding { kind, net: None, time, by, component: () });
                 Ok(0)
             }
@@ -461,7 +461,7 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn idle_until(&mut self, until: Time) {
-        let target = self.chip.clock.edge_at_or_after(until);
+        let target = self.chip.clock().edge_at_or_after(until);
         // The core's own clock stays where its instruction began, until
         // the answer says how long the instruction took.
         if let Some(parked) = &mut self.parked {

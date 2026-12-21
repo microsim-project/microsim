@@ -159,6 +159,7 @@ fn build(ops: &[Op], rst: Option<MakeRst>) -> Standalone<Toy> {
         shared,
         pins: BTreeMap::new(),
         supplies: Vec::new(),
+        setup: toy::as_built(),
     };
     Standalone::new(config).expect("the chip builds")
 }

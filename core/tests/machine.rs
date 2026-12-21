@@ -170,6 +170,7 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
         shared,
         pins: BTreeMap::new(),
         supplies: Vec::new(),
+        setup: toy::as_built(),
     }
 }
 
@@ -624,7 +625,15 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let (shared, pins) = (SharedState::default(), BTreeMap::new());
     let mut ops = vec![Op::Run(1); 20];
     ops.push(Op::Read(DEV));
-    let config = Config { hz: 1_000_000, ops, peripherals, shared, pins, supplies: Vec::new() };
+    let config = Config {
+        hz: 1_000_000,
+        ops,
+        peripherals,
+        shared,
+        pins,
+        supplies: Vec::new(),
+        setup: toy::as_built(),
+    };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
     let bench = chip.sim.add_component("bench", None);
@@ -671,7 +680,7 @@ impl Peripheral for Restless {
 /// Models that change the clock at one cycle without end are caught: on
 /// hardware, a cycle passes.
 #[test]
-#[should_panic(expected = "peripherals keep changing the clock at cycle 0")]
+#[should_panic(expected = "peripherals keep changing the clocks at cycle 0")]
 fn peripherals_that_keep_changing_the_clock_are_caught() {
     let peripherals = Box::new(|_: &mut Builder| {
         let mut peripherals = Peripherals::new();
@@ -688,6 +697,7 @@ fn peripherals_that_keep_changing_the_clock_are_caught() {
         shared,
         pins,
         supplies: Vec::new(),
+        setup: toy::as_built(),
     };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let _ = chip.run_until(Time::from_us(1));

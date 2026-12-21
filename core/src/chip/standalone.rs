@@ -121,7 +121,7 @@ impl<C: Core> Standalone<C> {
             IoAccess::WriteBit(..) => {}
         }
         let cycle = machine.cycles();
-        let time = machine.chip.clock.time_of_edge(cycle);
+        let time = machine.chip.clock().time_of_edge(cycle);
         self.sim.settle(time)?;
         let value = self.sim.round_of(self.id, time, |machine, cx| {
             // The core may have something to do now: polling it lets it

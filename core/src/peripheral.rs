@@ -1,5 +1,5 @@
 //! What a chip is made of besides its CPU core: peripherals with registers
-//! on the bus, counting the cycles of the chip's clock.
+//! on the bus, counting the cycles of their clock.
 //!
 //! A peripheral is written in one of two ways. Most are a set of registers
 //! plus an `async` function for what happens over time: see [`task`]. One
@@ -12,7 +12,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::task::Waker;
 
-use crate::chip::IoAccess;
+use crate::chip::{DomainId, Domains, IoAccess};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
@@ -22,12 +22,29 @@ pub mod task;
 
 /// What a peripheral gets to work with, on a register access or when it is
 /// polled: a read-only view of the world, and a place for what it wants.
+///
+/// A peripheral counts the cycles of its clock domain, which is the chip's
+/// clock unless the chip put it in another: see [`crate::chip::domain`].
+/// `cycle` and `clock` are its domain's. While the domain is stopped,
+/// `cycle` is its last edge, which may be long before [`BusCx::time`].
 pub struct BusCx<'a> {
-    /// The cycle of the chip's clock being processed.
+    /// The cycle being processed of the peripheral's clock: its last edge
+    /// at or before the chip's edge being processed.
     pub cycle: u64,
     pub nets: &'a Nets,
+    /// The clock of the peripheral's domain.
     pub clock: &'a Clock,
     pub effects: &'a mut Vec<Effect>,
+    /// The chip's own clock.
+    chip_clock: &'a Clock,
+    /// The chip's edge being processed.
+    chip_cycle: u64,
+    /// The chip's clock domains, if it has others than its own.
+    domains: Option<&'a Domains>,
+    /// The domain of the peripheral being polled or accessed.
+    domain: DomainId,
+    /// The gates the peripherals asked to open or close.
+    gates: Vec<(DomainId, bool)>,
     /// What the chip's peripherals share. See [`BusCx::shared`].
     shared: Option<&'a mut (dyn Any + Send)>,
     /// A register access borrowed what is shared to change it.
@@ -120,6 +137,11 @@ impl<'a> BusCx<'a> {
             nets,
             clock,
             effects,
+            chip_clock: clock,
+            chip_cycle: cycle,
+            domains: None,
+            domain: DomainId::CHIP,
+            gates: Vec::new(),
             shared: None,
             shared_changed: false,
             woken: None,
@@ -161,6 +183,107 @@ impl<'a> BusCx<'a> {
         self
     }
 
+    /// For the chip: with its clock domains, of which `clock` is the chip's
+    /// own, what its peripherals share, its last reset, the cycle from which
+    /// it runs and whether the access is from outside.
+    ///
+    /// It sets them in place: a chain of `with_` calls moves the context at
+    /// each step, which cost the STM32C031's toggle benchmark 1% more
+    /// instructions.
+    pub(crate) fn set_chip(
+        &mut self,
+        domains: &'a Domains,
+        shared: &'a mut (dyn Any + Send),
+        last_reset: Option<(Reset, u64)>,
+        running_since: Option<u64>,
+        outside: bool,
+    ) {
+        assert!(std::ptr::eq(domains.chip(), self.clock), "the clock is the chip's");
+        self.domains = Some(domains);
+        self.shared = Some(shared);
+        self.last_reset = last_reset;
+        self.running_since = running_since;
+        self.outside = outside;
+    }
+
+    /// For the chip: see everything from the domain `id`, for a peripheral
+    /// in it.
+    pub(crate) fn enter(&mut self, id: DomainId) {
+        // Most peripherals are on the chip's clock, which `cycle` and
+        // `clock` are from the start.
+        if id == self.domain {
+            return;
+        }
+        self.domain = id;
+        match self.domains {
+            Some(domains) => {
+                self.cycle = domains.cycle_at(id, self.chip_cycle);
+                self.clock = domains.clock(id);
+            }
+            None => assert_eq!(id, DomainId::CHIP, "a chip without domains has only its own"),
+        }
+    }
+
+    /// The domain of the peripheral being polled or accessed.
+    pub fn domain(&self) -> DomainId {
+        self.domain
+    }
+
+    /// Whether the domain `id` has edges now.
+    pub fn running(&self, id: DomainId) -> bool {
+        id == DomainId::CHIP || self.domains.is_none_or(|domains| domains.running(id))
+    }
+
+    /// The chip's edge being processed.
+    pub(crate) fn chip_cycle(&self) -> u64 {
+        self.chip_cycle
+    }
+
+    /// The cycle of the domain `id` at the chip's edge being processed.
+    pub(crate) fn cycle_in(&self, id: DomainId) -> u64 {
+        self.cycle_in_at(id, self.chip_cycle)
+    }
+
+    /// The cycle of the domain `id` at the chip's edge `cycle`, which is
+    /// not before the domain's latest start or stop.
+    pub(crate) fn cycle_in_at(&self, id: DomainId, cycle: u64) -> u64 {
+        self.domains.map_or(cycle, |domains| domains.cycle_at(id, cycle))
+    }
+
+    /// The chip's edge of the domain `id`'s edge `cycle`, while the domain
+    /// runs.
+    pub(crate) fn chip_cycle_of(&self, id: DomainId, cycle: u64) -> Option<u64> {
+        self.domains.map_or(Some(cycle), |domains| domains.chip_cycle(id, cycle))
+    }
+
+    /// Whether the domain `id` has an edge at the chip's edge being
+    /// processed.
+    pub(crate) fn ticks(&self, id: DomainId) -> bool {
+        id == DomainId::CHIP
+            || self.domains.is_none_or(|domains| domains.ticks(id, self.chip_cycle))
+    }
+
+    /// How often the clock of any domain has changed or stopped.
+    pub(crate) fn clock_changes(&self) -> usize {
+        self.domains.map_or_else(|| self.clock.changes(), Domains::changes)
+    }
+
+    /// Open or close the gate of the domain `id`, from the chip's next edge,
+    /// as a clock controller does when a register write sets an enable
+    /// bit. The chip does it once the access or poll is over, and polls
+    /// every peripheral if a domain starts.
+    pub fn gate(&mut self, id: DomainId, open: bool) {
+        self.gates.push((id, open));
+    }
+
+    /// The gates that were asked to open or close, in order.
+    pub(crate) fn take_gates(&mut self) -> Vec<(DomainId, bool)> {
+        // Most accesses and polls ask for none, and taking an empty `Vec`
+        // still writes it. Looking first made the STM32C031's toggle
+        // benchmark 2% faster.
+        if self.gates.is_empty() { Vec::new() } else { std::mem::take(&mut self.gates) }
+    }
+
     /// Lend the peripherals what they share.
     pub fn with_shared(mut self, shared: &'a mut (dyn Any + Send)) -> Self {
         self.shared = Some(shared);
@@ -175,13 +298,16 @@ impl<'a> BusCx<'a> {
     }
 
     /// The chip's last reset, its cause and the cycle it began, if it had
-    /// one since power-on.
+    /// one since power-on. The cycle is the peripheral's domain's.
     ///
     /// A peripheral that a reset starts again, but that goes on through the
     /// reset on the chip, such as reset logic that drives a pulse on the
     /// reset pin, works out from it what is left to do.
     pub fn last_reset(&self) -> Option<(Reset, u64)> {
-        self.last_reset
+        match self.domains {
+            Some(domains) if self.domain != DomainId::CHIP => domains.last_reset(self.domain),
+            _ => self.last_reset,
+        }
     }
 
     /// With the cycle from which the chip runs, or `None` while it is held
@@ -196,9 +322,13 @@ impl<'a> BusCx<'a> {
     /// reset.
     ///
     /// For a peripheral that counts from the end of the reset, as the
-    /// chip's logic is held while the reset lasts.
+    /// chip's logic is held while the reset lasts. The cycle is the
+    /// peripheral's domain's.
     pub fn running_since(&self) -> Option<u64> {
-        self.running_since
+        match self.domains {
+            Some(domains) if self.domain != DomainId::CHIP => domains.running_since(self.domain),
+            _ => self.running_since,
+        }
     }
 
     /// What the chip's peripherals share, such as a clock tree that one
@@ -345,9 +475,10 @@ impl<'a> BusCx<'a> {
         self.fault.take()
     }
 
-    /// The time of the cycle being processed.
+    /// The time of the chip's edge being processed. For a peripheral whose
+    /// domain runs, that is the time of `cycle`.
     pub fn time(&self) -> Time {
-        self.clock.time_of_edge(self.cycle)
+        self.chip_clock.time_of_edge(self.chip_cycle)
     }
 
     /// Report something probably wrong. See [`crate::finding`]. The
@@ -356,13 +487,10 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::Finding(finding));
     }
 
-    /// Change a driver at the cycle being processed.
+    /// Change a driver at the chip's edge being processed.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
-        self.effects.push(Effect::Drive {
-            driver,
-            drive,
-            time: self.clock.time_of_edge(self.cycle),
-        });
+        let time = self.time();
+        self.effects.push(Effect::Drive { driver, drive, time });
     }
 
     /// Whether the peripheral being polled is polled because its waker was

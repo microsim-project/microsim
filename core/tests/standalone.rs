@@ -53,6 +53,7 @@ fn chip(ops: &[Op]) -> Standalone<Toy> {
         shared,
         pins: BTreeMap::new(),
         supplies: Vec::new(),
+        setup: toy::as_built(),
     };
     Standalone::new(config).expect("the chip builds")
 }

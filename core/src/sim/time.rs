@@ -352,10 +352,17 @@ impl Clock {
     /// Stop the clock after edge `last`: it has no edges after that until
     /// [`Clock::follow`] starts it again. Edges up to `last` keep their
     /// times.
+    ///
+    /// `last` may be the edge before the latest change, which then never
+    /// happens, as when a gate closes again before the edge it opened for.
     pub fn stop(&mut self, last: u64) {
         assert!(self.stopped.is_none(), "a stopped clock cannot stop again");
         let base = self.segments[self.segments.len() - 1].base_edge;
-        assert!(last >= base, "a clock's past cannot be changed");
+        if last + 1 == base && self.segments.len() > 1 {
+            self.segments.pop();
+        } else {
+            assert!(last >= base, "a clock's past cannot be changed");
+        }
         self.stopped = Some(last);
         self.stops += 1;
     }
@@ -686,6 +693,29 @@ mod tests {
             assert_eq!(gated.time_of_edge(161 + n), lead.time_of_edge(200 + n));
         }
         assert_eq!(gated.hz(), 1_000_000);
+    }
+
+    /// A clock that stops again before the edge it started again with
+    /// never has that edge, and is as it was before it started.
+    #[test]
+    fn a_clock_that_stops_before_the_edge_it_started_with_never_has_it() {
+        let lead = Clock::new(3_000_000);
+        let mut gated = Clock::new(3_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 25);
+        gated.stop(10);
+        assert_eq!(gated.stopped(), Some(10));
+        assert_eq!(gated.edge_at_or_after(lead.time_of_edge(30)), 11);
+        gated.follow(11, &lead, 40);
+        assert_eq!(gated.time_of_edge(11), lead.time_of_edge(40));
+    }
+
+    #[test]
+    #[should_panic(expected = "a clock's past cannot be changed")]
+    fn a_clock_cannot_stop_before_its_latest_change() {
+        let mut clock = Clock::new(1_000_000);
+        clock.set_frequency(20, 2_000_000);
+        clock.stop(18);
     }
 
     #[test]

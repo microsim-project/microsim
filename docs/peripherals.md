@@ -14,7 +14,7 @@ What happens over time is one `async` function. It gets a `Cx`, through
 which it reaches the registers and waits:
 
 - `cx.written()` for a write to the registers
-- `cx.clocks(n)` and `cx.until(cycle)` for cycles of the chip's clock
+- `cx.clocks(n)` and `cx.until(cycle)` for cycles of its clock
 - `cx.changed(net)` for a change on a net
 - `cx.deferred()` for an access that the registers left for it to answer
 

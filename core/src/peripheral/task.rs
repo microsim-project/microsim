@@ -3,8 +3,8 @@
 //! An async peripheral is two things: its registers, a plain struct that
 //! implements [`Registers`] for what a bus access does; and one `async`
 //! function for everything that happens over time. The function gets a
-//! [`Cx`], through which it reaches the registers, waits for cycles of the
-//! chip's clock, for nets and for register writes, and drives pins.
+//! [`Cx`], through which it reaches the registers, waits for cycles of its
+//! clock, for nets and for register writes, and drives pins.
 //!
 //! ```ignore
 //! async fn transmit(cx: &Cx<Regs>) {
@@ -164,7 +164,8 @@ const ELSEWHERE: &str = "a peripheral's context only works in its own function";
 /// An async peripheral's handle to its registers, its chip and the nets.
 /// It is `Copy`: pass it around freely.
 ///
-/// Its own methods count time in cycles of the chip's clock. Through
+/// Its own methods count time in cycles of its clock: the chip's, or that
+/// of the clock domain it is in. Through
 /// [`AsyncCx`], it counts in [`Time`], as a task does.
 pub struct Cx<R> {
     /// The [`Async`] this belongs to.
@@ -227,7 +228,7 @@ impl<R> Cx<R> {
         self.with_shared(|shared| self.with_bus(|bus| access(&mut shared.regs, bus)))
     }
 
-    /// The cycle of the chip's clock being processed.
+    /// The cycle of its clock being processed.
     pub fn now(&self) -> u64 {
         self.with_bus(|bus| bus.cycle)
     }
@@ -244,8 +245,7 @@ impl<R> Cx<R> {
         self.with_bus(|bus| bus.running_since())
     }
 
-    /// Look at the nets, with the chip's clock to tell when its cycles
-    /// were.
+    /// Look at the nets, with its clock to tell when its cycles were.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets, &Clock) -> T) -> T {
         let (pointer, restore) = self.take(&BUS);
         // SAFETY: see above `with_shared`. Only the references to the nets
@@ -303,7 +303,7 @@ impl<R> Cx<R> {
         self.wait(On::Cycle(cycle))
     }
 
-    /// Wait for `count` cycles of the chip's clock, however long they are.
+    /// Wait for `count` cycles of its clock, however long they are.
     pub fn clocks(&self, count: u64) -> Wait<'_, R> {
         self.until(self.now() + count)
     }
@@ -327,9 +327,9 @@ impl<R> Cx<R> {
         }
     }
 
-    /// Wait for the chip's clock to change its frequency, counting from
-    /// this call: for a peripheral that counts another clock, whose edges
-    /// then fall at other cycles.
+    /// Wait for its clock to change its frequency, or to stop or start,
+    /// counting from this call: for a peripheral that counts another clock,
+    /// whose edges then fall at other cycles.
     pub fn clock_changed(&self) -> Wait<'_, R> {
         self.wait(On::Clock(self.nets(|_, clock| clock.changes())))
     }
@@ -369,7 +369,7 @@ impl<R> Cx<R> {
 }
 
 impl<R> AsyncCx for Cx<R> {
-    /// The time of the edge of the chip's clock being processed.
+    /// The time of the edge of its clock being processed.
     fn now(&self) -> Time {
         self.with_bus(|bus| bus.clock.time_of_edge(bus.cycle))
     }
@@ -394,7 +394,7 @@ impl<R> AsyncCx for Cx<R> {
         self.fault(PeripheralFault::Undefined { what });
     }
 
-    /// Wait for the first edge of the chip's clock at or after `time`.
+    /// Wait for the first edge of its clock at or after `time`.
     async fn until(&self, time: Time) {
         loop {
             // A change of the clock's frequency moves its edges, so the edge

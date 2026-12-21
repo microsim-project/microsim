@@ -55,6 +55,14 @@ moves with it. The chip's peripherals and its core all count its cycles.
 Its edge 0 is when the chip is added to the simulation, which may be after
 the simulation has run.
 
+A chip's peripherals can sit in clock domains under its clock, each behind a
+gate, as a clock controller's enable bits or a sleep mode stop them. A domain
+runs while its gate and every gate above it are open, on the edges of the
+chip's clock. A peripheral counts its own domain's cycles: while the domain is
+stopped its count holds and it is not polled, and what woke it in the meantime
+waits until the domain runs again. A register access to it sees the domain's
+last edge. `core/src/chip/domain.rs` has them.
+
 A clock that several chips share would be a device of its own that drives a
 net.
 

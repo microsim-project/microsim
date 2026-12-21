@@ -57,10 +57,20 @@ pub struct Config {
     pub pins: BTreeMap<String, NetId>,
     /// The supply pins of the chip's package.
     pub supplies: Vec<SupplyPin>,
+    /// Sets up the chip once it is built, such as its clock domains.
+    pub setup: Setup,
 }
 
 /// Returns the chip's peripherals and where they are on the bus.
 pub type Build = Box<dyn FnOnce(&mut Builder) -> (Peripherals, AddressMap)>;
+
+/// Sets up a chip once it is built.
+pub type Setup = Box<dyn FnOnce(&mut Chip)>;
+
+/// Leaves the chip as it is built.
+pub fn as_built() -> Setup {
+    Box::new(|_| {})
+}
 
 /// The core.
 pub struct Toy {
@@ -86,7 +96,8 @@ impl Core for Toy {
 
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);
-        let chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
+        let mut chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
+        (config.setup)(&mut chip);
         let core = Toy {
             ops: config.ops,
             next: 0,

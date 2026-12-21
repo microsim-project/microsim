@@ -5,8 +5,9 @@
 //! memory the core reaches directly. [`Machine`] does the rest, the same
 //! for every chip:
 //!
-//! - It owns the chip's clock. Peripherals count its cycles. What they wait
-//!   for, and what the core sleeps until, become times for the simulation.
+//! - It owns the chip's clock. Peripherals count its cycles, or those of a
+//!   clock domain gated from it (see [`domain`]). What they wait for, and what
+//!   the core sleeps until, become times for the simulation.
 //! - An access to a peripheral happens in the simulation as it is at that
 //!   cycle. The core waits for it while everything due by then happens, and
 //!   everything the access sets off at that instant happens before the core
@@ -31,15 +32,17 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::fault::ComponentFault;
 use crate::finding::FindingKind;
-use crate::peripheral::{BusCx, PeekCx, Reset, ResetRequest, Size};
+use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Size};
 use crate::sim::net::NetId;
-use crate::sim::{Builder, Clock, DeviceCx, Time};
+use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
 
+pub mod domain;
 mod io;
 mod machine;
 mod power;
 mod standalone;
 
+pub use domain::{DomainId, Domains};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
@@ -75,8 +78,9 @@ impl Default for SharedState {
 /// Everything on the chip except the core and its memory.
 pub struct Chip {
     pub io: Io,
-    /// The core clock, which is also what the peripherals count.
-    clock: Clock,
+    /// The core clock, which the peripherals count, and the domains gated
+    /// from it.
+    domains: Domains,
     /// The clock's frequency at power-on, which a reset returns to.
     hz: u64,
     /// What the peripherals share.
@@ -119,7 +123,7 @@ impl Chip {
         let shared = SharedState::default();
         Chip {
             io,
-            clock: Clock::new(hz),
+            domains: Domains::new(Clock::new(hz)),
             hz,
             shared,
             halt: 0,
@@ -151,13 +155,34 @@ impl Chip {
     }
 
     pub fn clock(&self) -> &Clock {
-        &self.clock
+        self.domains.chip()
+    }
+
+    /// The clock domains: the chip's clock, and those gated from it.
+    pub fn domains(&self) -> &Domains {
+        &self.domains
+    }
+
+    /// Add a clock domain under `parent`, its gate open or closed at
+    /// power-on and after a reset. A peripheral asks for it to open or
+    /// close with [`BusCx::gate`].
+    pub fn add_domain(&mut self, parent: DomainId, open: bool) -> DomainId {
+        assert_eq!(self.clock().changes(), 0, "domains are added before the clock runs");
+        self.domains.add(parent, open)
+    }
+
+    /// Put a peripheral in a clock domain: it counts that domain's cycles,
+    /// and is frozen while the domain is stopped. A peripheral that changes
+    /// the chip's clock, halts the core or has to see the nets while the
+    /// clocks are stopped stays on the chip's clock.
+    pub fn place(&mut self, peripheral: PeripheralId, domain: DomainId) {
+        assert!(domain.index() < self.domains.len(), "the chip has the domain");
+        self.io.place(peripheral, domain);
     }
 
     /// Start the clock at `time`, before anything has counted it.
     fn start_at(&mut self, time: Time) {
-        assert_eq!(self.clock.changes(), 0, "the clock has not been changed yet");
-        self.clock = Clock::starting(self.clock.hz(), time);
+        self.domains.start_at(time);
     }
 
     /// Do something to the peripherals at `cycle`, then poll those it
@@ -172,42 +197,48 @@ impl Chip {
     ) -> R {
         let mut watch = std::mem::take(&mut self.watch);
         self.io.wake_through(cx.waker());
-        let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
-            .with_shared(&mut *self.shared.value)
-            .with_last_reset(self.last_reset)
-            .with_running_since(self.running_since);
-        if self.outside {
-            bus = bus.from_outside();
-        }
+        let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
+        bus.set_chip(
+            &self.domains,
+            &mut *self.shared.value,
+            self.last_reset,
+            self.running_since,
+            self.outside,
+        );
         let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
             self.io.perform(&mut bus, &mut watch, mem, act);
+        let gates = bus.take_gates();
         if let Some(fault) = fault {
             self.fault.get_or_insert(fault);
         }
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
-        let (mut frequency, mut changes) = (frequency, 0);
-        while let Some(change) = frequency.take() {
+        let (mut frequency, mut gates, mut changes) = (frequency, gates, 0);
+        while frequency.is_some() || !gates.is_empty() {
             changes += 1;
-            assert!(changes <= 100, "peripherals keep changing the clock at cycle {cycle}");
-            self.clock.change(change);
-            // The peripherals were polled with the clock as it was. Poll
-            // those that wait for it to change, so that one that counts
-            // another clock sees at which cycles that clock's edges now fall.
-            let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
-                .with_shared(&mut *self.shared.value)
-                .with_last_reset(self.last_reset)
-                .with_running_since(self.running_since);
-            if self.outside {
-                bus = bus.from_outside();
-            }
-            let again = self.io.perform(&mut bus, &mut watch, mem, |_, _| ((), Also::Nothing));
+            assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
+            let started = self.change_clocks(frequency.take(), &gates, cycle);
+            // The peripherals were polled with the clocks as they were.
+            // Poll those that wait for a clock to change, so that one that
+            // counts another clock sees at which cycles that clock's edges
+            // now fall, and every one if a domain started, for those that
+            // were woken while it was stopped.
+            let also = if started { Also::All } else { Also::Nothing };
+            let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
+            bus.set_chip(
+                &self.domains,
+                &mut *self.shared.value,
+                self.last_reset,
+                self.running_since,
+                self.outside,
+            );
+            let again = self.io.perform(&mut bus, &mut watch, mem, |_, _| ((), also));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
             if let Some(fault) = again.fault {
                 self.fault.get_or_insert(fault);
             }
-            frequency = again.frequency;
+            (frequency, gates) = (again.frequency, bus.take_gates());
         }
         self.halt += halt;
         self.deferred |= deferred;
@@ -221,7 +252,7 @@ impl Chip {
         }
         self.watch = watch;
         if let Some(cycle) = self.io.wake() {
-            cx.wake_at(self.clock.time_of_edge(cycle));
+            cx.wake_at(self.clock().time_of_edge(cycle));
         }
         match reset {
             Some(ResetRequest::Hold(cause)) if !self.held => {
@@ -239,6 +270,27 @@ impl Chip {
         result
     }
 
+    /// Change the chip's clock as `frequency` says, then open and close
+    /// `gates` in order, from the edge after `cycle`. Returns whether a
+    /// domain started.
+    fn change_clocks(
+        &mut self,
+        frequency: Option<ClockChange>,
+        gates: &[(DomainId, bool)],
+        cycle: u64,
+    ) -> bool {
+        if let Some(change) = frequency {
+            self.domains.change_chip(change);
+        }
+        let mut started = false;
+        for &(domain, open) in gates {
+            let changed = self.domains.set(domain, open, cycle);
+            started |= changed.iter().any(|&(_, runs)| runs);
+            self.io.domains_changed(&changed, cycle);
+        }
+        started
+    }
+
     /// Let the chip out of reset at `cycle`, its core starting from
     /// `start_from` if given, and poll the peripherals that wait for that.
     fn release(
@@ -250,6 +302,7 @@ impl Chip {
     ) {
         self.held = false;
         self.running_since = Some(cycle);
+        self.domains.note_running(cycle);
         self.start_from = start_from;
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
@@ -263,7 +316,8 @@ impl Chip {
     /// every instruction costs too much.
     pub fn peek(&self, addr: u32, size: Size, cycle: u64) -> Option<u32> {
         let id = self.io.map.find(addr)?;
-        self.io.peripherals.get(id).peek(addr, size, &PeekCx::new(cycle, &*self.shared.value))
+        let own = self.domains.cycle_at(self.io.domain(id), cycle);
+        self.io.peripherals.get(id).peek(addr, size, &PeekCx::new(own, &*self.shared.value))
     }
 
     /// Whether a peripheral holds the chip in reset.
@@ -293,16 +347,19 @@ impl Chip {
         self.start_from = None;
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
-        if self.clock.hz() != self.hz {
-            self.clock.set_frequency(cycle, self.hz);
+        if self.clock().hz() != self.hz {
+            self.domains.change_chip(ClockChange { from_edge: cycle, hz: self.hz, phase: None });
         }
+        let changed = self.domains.reset(cycle);
+        self.io.domains_changed(&changed, cycle);
+        self.domains.note_reset(cause, cycle, self.held);
         self.shared.reset();
         self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))
     }
 
     /// Poll the peripherals that are due at `cx.time`.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
-        let cycle = self.clock.edge_at_or_after(cx.time);
+        let cycle = self.clock().edge_at_or_after(cx.time);
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 }

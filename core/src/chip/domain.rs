@@ -1,0 +1,412 @@
+//! Clock domains: the clocks a chip's peripherals count, each the chip's
+//! clock behind gates.
+//!
+//! The chip's own clock is the domain [`DomainId::CHIP`]. It never stops:
+//! it is what the core's cycles and the chip's time are counted in. Every
+//! other domain has a parent and a gate, and runs while its gate is open
+//! and its parent runs. A domain that runs has the chip's edges, so a
+//! peripheral in it counts the same cycles as the chip, less those it was
+//! stopped for. A stopped domain has no edges, so whatever counts it is
+//! frozen: its count, its waits for cycles and its interrupt requests hold
+//! until it runs again.
+//!
+//! A gate opens or closes from the chip's next edge: the edge at which it
+//! is set is the last one that the domain has, or the last one it lacks.
+// TODO: measure on hardware how many cycles a peripheral clock takes to
+// stop and start once its enable bit is written.
+
+use crate::peripheral::Reset;
+use crate::sim::{Clock, ClockChange, Time};
+
+/// A clock domain of a chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DomainId(usize);
+
+impl DomainId {
+    /// The chip's own clock, which every other domain is gated from.
+    pub const CHIP: DomainId = DomainId(0);
+
+    /// Its place among the chip's domains, counted from the chip's own.
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
+/// The clock domains of a chip.
+pub struct Domains {
+    /// [`DomainId::CHIP`] first. A domain comes after its parent.
+    domains: Vec<Domain>,
+}
+
+struct Domain {
+    parent: DomainId,
+    /// Whether its own gate is open.
+    open: bool,
+    /// Whether its gate is open after a reset.
+    initial: bool,
+    /// Its edges: those of the chip's clock, from `since` on, while it runs.
+    clock: Clock,
+    /// The edge of the chip's clock of each of its own is that edge plus
+    /// this, while it runs.
+    lag: u64,
+    /// The edge from which it last followed the chip's clock.
+    since: u64,
+    /// The chip's edge from which it last started.
+    start: u64,
+    /// The cause and its own cycle of the chip's last reset.
+    last_reset: Option<(Reset, u64)>,
+    /// Its own cycle from which the chip runs, unless it is held in reset.
+    running_since: Option<u64>,
+}
+
+impl Domains {
+    /// The chip's clock, and no other domain.
+    pub(super) fn new(clock: Clock) -> Domains {
+        let chip = Domain {
+            parent: DomainId::CHIP,
+            open: true,
+            initial: true,
+            clock,
+            lag: 0,
+            since: 0,
+            start: 0,
+            last_reset: None,
+            running_since: Some(0),
+        };
+        Domains { domains: vec![chip] }
+    }
+
+    /// Add a domain under `parent`, its gate open or closed at power-on and
+    /// after a reset. Only before the chip's clock has counted a cycle.
+    pub(super) fn add(&mut self, parent: DomainId, open: bool) -> DomainId {
+        assert!(parent.0 < self.domains.len(), "the parent domain is the chip's");
+        let id = DomainId(self.domains.len());
+        let chip = &self.domains[0];
+        let mut domain = Domain {
+            parent,
+            open,
+            initial: open,
+            clock: chip.clock.clone(),
+            lag: 0,
+            since: 0,
+            start: 0,
+            last_reset: None,
+            running_since: Some(0),
+        };
+        if !(open && self.running(parent)) {
+            domain.clock.stop(0);
+        }
+        self.domains.push(domain);
+        id
+    }
+
+    /// Start the chip's clock, and every domain with it, at `time`.
+    pub(super) fn start_at(&mut self, time: Time) {
+        let chip = &mut self.domains[0].clock;
+        assert_eq!(chip.changes(), 0, "the clock has not been changed yet");
+        *chip = Clock::starting(chip.hz(), time);
+        let chip = self.domains[0].clock.clone();
+        for domain in &mut self.domains[1..] {
+            let stopped = domain.clock.stopped().is_some();
+            domain.clock = chip.clone();
+            if stopped {
+                domain.clock.stop(0);
+            }
+        }
+    }
+
+    /// The chip's own clock.
+    pub fn chip(&self) -> &Clock {
+        &self.domains[0].clock
+    }
+
+    /// The clock of a domain.
+    pub fn clock(&self, id: DomainId) -> &Clock {
+        &self.domains[id.0].clock
+    }
+
+    /// How many domains there are, the chip's own included.
+    pub fn len(&self) -> usize {
+        self.domains.len()
+    }
+
+    /// Whether the chip has no domains but its own clock.
+    pub fn is_empty(&self) -> bool {
+        self.domains.len() == 1
+    }
+
+    /// How often any domain's clock has changed or stopped.
+    pub fn changes(&self) -> usize {
+        self.domains.iter().map(|domain| domain.clock.changes()).sum()
+    }
+
+    /// Whether the domain has edges now, or from the chip's next edge if it
+    /// is to start then.
+    pub fn running(&self, id: DomainId) -> bool {
+        self.domains[id.0].clock.stopped().is_none()
+    }
+
+    /// Whether the domain has an edge at the chip's edge `cycle`, which is
+    /// not before its latest start or stop: it started by then, and has not
+    /// stopped before.
+    pub fn ticks(&self, id: DomainId, cycle: u64) -> bool {
+        let domain = &self.domains[id.0];
+        cycle >= domain.start
+            && domain.clock.stopped().is_none_or(|last| cycle <= last + domain.lag)
+    }
+
+    /// The domain's last edge at or before the chip's edge `cycle`, which is
+    /// not before its latest start or stop.
+    pub fn cycle_at(&self, id: DomainId, cycle: u64) -> u64 {
+        let domain = &self.domains[id.0];
+        domain.clock.stopped().unwrap_or_else(|| cycle - domain.lag)
+    }
+
+    /// The chip's edge of the domain's edge `cycle`, while it runs.
+    pub(crate) fn chip_cycle(&self, id: DomainId, cycle: u64) -> Option<u64> {
+        let domain = &self.domains[id.0];
+        self.running(id).then(|| cycle + domain.lag)
+    }
+
+    /// The chip's last reset, its cause and its cycle in the domain.
+    pub fn last_reset(&self, id: DomainId) -> Option<(Reset, u64)> {
+        self.domains[id.0].last_reset
+    }
+
+    /// The domain's cycle from which the chip runs, `None` while it is held
+    /// in reset.
+    pub fn running_since(&self, id: DomainId) -> Option<u64> {
+        self.domains[id.0].running_since
+    }
+
+    /// Change the chip's clock, and every domain that runs with it.
+    pub(super) fn change_chip(&mut self, change: ClockChange) {
+        let (chip, domains) = self.domains.split_first_mut().expect("the chip's domain");
+        chip.clock.change(change);
+        for domain in domains.iter_mut().filter(|domain| domain.clock.stopped().is_none()) {
+            // A domain that started again after the edge of the change
+            // follows from its start.
+            let from = (change.from_edge - domain.lag).max(domain.since);
+            domain.clock.follow(from, &chip.clock, from + domain.lag);
+            domain.since = from;
+        }
+    }
+
+    /// Open or close the gate of a domain, from the chip's edge after
+    /// `cycle`. Returns the domains that stopped or started, and which.
+    pub(super) fn set(&mut self, id: DomainId, open: bool, cycle: u64) -> Vec<(DomainId, bool)> {
+        assert_ne!(id, DomainId::CHIP, "the chip's own clock has no gate");
+        self.domains[id.0].open = open;
+        self.settle(cycle)
+    }
+
+    /// Open every gate that is open after a reset, and close the others,
+    /// from the chip's edge after `cycle`. Returns the domains that stopped
+    /// or started.
+    pub(super) fn reset(&mut self, cycle: u64) -> Vec<(DomainId, bool)> {
+        for domain in &mut self.domains {
+            domain.open = domain.initial;
+        }
+        self.settle(cycle)
+    }
+
+    /// Note a reset of the chip after `cause` at its edge `cycle`, and
+    /// whether it is held in reset, in every domain's cycles.
+    pub(super) fn note_reset(&mut self, cause: Reset, cycle: u64, held: bool) {
+        for index in 0..self.domains.len() {
+            let own = self.cycle_at(DomainId(index), cycle);
+            let domain = &mut self.domains[index];
+            domain.last_reset = Some((cause, own));
+            domain.running_since = (!held).then_some(own);
+        }
+    }
+
+    /// Note that the chip runs from its edge `cycle`, in every domain's
+    /// cycles.
+    pub(super) fn note_running(&mut self, cycle: u64) {
+        for index in 0..self.domains.len() {
+            let own = self.cycle_at(DomainId(index), cycle);
+            self.domains[index].running_since = Some(own);
+        }
+    }
+
+    /// Start or stop the domains whose gates and parents say so, from the
+    /// chip's edge after `cycle`.
+    fn settle(&mut self, cycle: u64) -> Vec<(DomainId, bool)> {
+        let mut changed = Vec::new();
+        for index in 1..self.domains.len() {
+            let parent = self.domains[index].parent;
+            let run = self.domains[index].open && self.running(parent);
+            let (chip, domains) = self.domains.split_first_mut().expect("the chip's domain");
+            let domain = &mut domains[index - 1];
+            match (domain.clock.stopped(), run) {
+                (None, false) => {
+                    domain.clock.stop(cycle - domain.lag);
+                    changed.push((DomainId(index), false));
+                }
+                (Some(last), true) => {
+                    domain.clock.follow(last + 1, &chip.clock, cycle + 1);
+                    domain.lag = cycle - last;
+                    domain.since = last + 1;
+                    domain.start = cycle + 1;
+                    changed.push((DomainId(index), true));
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chip at 1 MHz, with a domain under it and one under that.
+    fn domains() -> (Domains, DomainId, DomainId) {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let master = domains.add(DomainId::CHIP, true);
+        let gated = domains.add(master, true);
+        (domains, master, gated)
+    }
+
+    #[test]
+    fn a_domain_that_runs_counts_the_chips_cycles() {
+        let (domains, master, gated) = domains();
+        for id in [DomainId::CHIP, master, gated] {
+            assert!(domains.running(id));
+            assert_eq!(domains.cycle_at(id, 25), 25);
+            assert_eq!(domains.clock(id).time_of_edge(25), Time::from_us(25));
+        }
+    }
+
+    /// A gate set at an edge closes from the next: the domain has the edge
+    /// it was closed at, and none after until it opens again. Then its
+    /// cycles carry on from where they stopped, on the chip's edges.
+    #[test]
+    fn a_domain_whose_gate_closes_holds_its_count_until_it_opens() {
+        let (mut domains, _, gated) = domains();
+        assert_eq!(domains.set(gated, false, 10), [(gated, false)]);
+        assert!(!domains.running(gated));
+        assert!(
+            domains.ticks(gated, 10) && !domains.ticks(gated, 11),
+            "it has the edge it closed at"
+        );
+        assert_eq!(domains.cycle_at(gated, 10), 10);
+        assert_eq!(domains.cycle_at(gated, 15), 10);
+        assert_eq!(domains.chip_cycle(gated, 12), None);
+        assert_eq!(domains.set(gated, true, 30), [(gated, true)]);
+        assert!(
+            !domains.ticks(gated, 30) && domains.ticks(gated, 31),
+            "it starts at the next edge"
+        );
+        assert_eq!(domains.cycle_at(gated, 30), 10);
+        assert_eq!(domains.cycle_at(gated, 31), 11);
+        assert_eq!(domains.chip_cycle(gated, 12), Some(32));
+        assert_eq!(domains.clock(gated).time_of_edge(11), Time::from_us(31));
+        assert_eq!(domains.clock(gated).time_of_edge(10), Time::from_us(10));
+    }
+
+    #[test]
+    fn a_domain_stops_with_its_parent_and_starts_with_it() {
+        let (mut domains, master, gated) = domains();
+        assert_eq!(domains.set(master, false, 10), [(master, false), (gated, false)]);
+        assert_eq!(domains.set(gated, false, 12), []);
+        assert_eq!(domains.set(master, true, 20), [(master, true)]);
+        assert!(!domains.running(gated), "its own gate is closed");
+        assert_eq!(domains.set(gated, true, 25), [(gated, true)]);
+        assert_eq!(domains.cycle_at(master, 25), 15);
+        assert_eq!(domains.cycle_at(gated, 26), 11);
+    }
+
+    /// A gate that closes at the edge it opened at leaves the domain as it
+    /// was.
+    #[test]
+    fn a_gate_that_opens_and_closes_at_one_edge_changes_nothing() {
+        let (mut domains, _, gated) = domains();
+        domains.set(gated, false, 10);
+        domains.set(gated, true, 20);
+        domains.set(gated, false, 20);
+        assert_eq!(domains.cycle_at(gated, 40), 10);
+        domains.set(gated, true, 40);
+        assert_eq!(domains.cycle_at(gated, 41), 11);
+    }
+
+    /// The chip's clock changing its frequency changes that of the domains
+    /// that run, from the same edge, and a domain that is stopped takes it
+    /// when it starts again.
+    #[test]
+    fn a_domain_keeps_to_the_edges_of_the_chip_when_its_frequency_changes() {
+        let (mut domains, master, gated) = domains();
+        domains.set(gated, false, 10);
+        domains.set(gated, true, 19);
+        domains.set(master, false, 30);
+        domains.change_chip(ClockChange { from_edge: 40, hz: 3_000_000, phase: None });
+        assert_eq!(domains.clock(gated).stopped(), Some(21));
+        assert_eq!(domains.clock(gated).time_of_edge(21), Time::from_us(30));
+        domains.set(master, true, 50);
+        domains.change_chip(ClockChange { from_edge: 60, hz: 7_000_000, phase: None });
+        let chip = domains.chip().clone();
+        for edge in [51, 52, 59, 60, 61, 1000] {
+            assert_eq!(domains.clock(master).time_of_edge(edge - 20), chip.time_of_edge(edge));
+            assert_eq!(domains.clock(gated).time_of_edge(edge - 29), chip.time_of_edge(edge));
+        }
+    }
+
+    /// A change of the chip's clock from an edge before a domain's start
+    /// leaves the domain to start at the edge it was to.
+    #[test]
+    fn a_domain_that_starts_after_a_change_of_the_chip_follows_it_from_its_start() {
+        let (mut domains, _, gated) = domains();
+        domains.set(gated, false, 10);
+        domains.set(gated, true, 20);
+        domains.change_chip(ClockChange { from_edge: 20, hz: 2_000_000, phase: None });
+        let chip = domains.chip().clone();
+        assert_eq!(domains.clock(gated).time_of_edge(11), chip.time_of_edge(21));
+        assert_eq!(domains.clock(gated).time_of_edge(20), chip.time_of_edge(30));
+    }
+
+    #[test]
+    fn a_reset_sets_every_gate_as_at_power_on() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let on = domains.add(DomainId::CHIP, true);
+        let off = domains.add(DomainId::CHIP, false);
+        assert!(!domains.running(off));
+        domains.set(on, false, 5);
+        domains.set(off, true, 5);
+        assert_eq!(domains.reset(8), [(on, true), (off, false)]);
+        assert!(domains.running(on) && !domains.running(off));
+    }
+
+    /// Each domain notes a reset in its own cycles.
+    #[test]
+    fn a_reset_is_noted_in_the_cycles_of_each_domain() {
+        let (mut domains, _, gated) = domains();
+        domains.set(gated, false, 10);
+        domains.set(gated, true, 19);
+        domains.note_reset(Reset::External, 30, true);
+        assert_eq!(domains.last_reset(DomainId::CHIP), Some((Reset::External, 30)));
+        assert_eq!(domains.last_reset(gated), Some((Reset::External, 21)));
+        assert_eq!(domains.running_since(gated), None);
+        domains.note_running(40);
+        assert_eq!(domains.running_since(gated), Some(31));
+    }
+
+    #[test]
+    fn a_chip_added_later_starts_its_domains_with_its_clock() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let on = domains.add(DomainId::CHIP, true);
+        let off = domains.add(DomainId::CHIP, false);
+        domains.start_at(Time::from_us(3));
+        assert_eq!(domains.clock(on).time_of_edge(2), Time::from_us(5));
+        assert_eq!(domains.clock(off).time_of_edge(0), Time::from_us(3));
+        assert!(!domains.running(off));
+    }
+
+    #[test]
+    #[should_panic(expected = "the chip's own clock has no gate")]
+    fn the_chips_own_clock_has_no_gate() {
+        let (mut domains, ..) = domains();
+        domains.set(DomainId::CHIP, false, 3);
+    }
+}

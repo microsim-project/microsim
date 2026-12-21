@@ -1,12 +1,14 @@
 //! The peripherals of a chip, and when each is polled: at the cycles they
 //! wait for, when a net they wait on changes, and after an access to their
-//! registers.
+//! registers. A peripheral whose clock domain is stopped is not polled: what
+//! woke it waits until the domain runs again, when every peripheral is
+//! polled.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 
-use super::Memory;
+use super::{DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::peripheral::{
     AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitFor,
@@ -46,15 +48,20 @@ pub(super) enum Also {
 pub struct Io {
     pub peripherals: Peripherals,
     pub(super) map: AddressMap,
-    /// The earliest cycle a wait is for.
+    /// The clock domain of each peripheral.
+    domains: Vec<DomainId>,
+    /// The earliest edge of the chip's clock that a wait is for.
     wake: Option<u64>,
+    /// The domains that are to start, each with the chip's edge it starts
+    /// at, when every peripheral in it is polled.
+    starts: Vec<(DomainId, u64)>,
     /// The nets that waits are for.
     pub(super) watched: Vec<Watched>,
     /// The waits for a change of the clock, each with the waker it left.
     pub(super) clock_waits: Vec<(WaitKey, Waker)>,
     /// The waits for the chip to leave reset, each with the waker it left.
     pub(super) running_waits: Vec<(WaitKey, Waker)>,
-    /// The clock's change count at the last poll.
+    /// The clocks' change count at the last poll.
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.
     fault: Option<ComponentFault>,
@@ -114,9 +121,10 @@ pub(super) struct Watched {
 /// Which wait of which peripheral.
 type WaitKey = (PeripheralId, u64);
 
-/// A wait for a cycle, with the waker it left.
+/// A wait for a cycle of a domain, with the waker it left.
 pub(super) struct Timer {
     cycle: u64,
+    domain: DomainId,
     wait: WaitKey,
     waker: Waker,
 }
@@ -159,10 +167,15 @@ impl Wake for PeripheralWaker {
 
 /// What a peripheral said of its interrupt requests when it was last
 /// polled.
+///
+/// A peripheral whose domain stopped at the edge it was polled at has no
+/// next cycle: its requests from then are those of the poll.
 #[derive(Clone, Copy, Default)]
 struct Requests {
-    /// The cycle of that poll.
+    /// The chip's edge of that poll.
     polled: u64,
+    /// The cycle of the poll in the peripheral's domain.
+    own: u64,
     /// The requests at that cycle, one bit per line.
     now: u64,
     /// The requests from the cycle after, until it is polled again.
@@ -174,9 +187,10 @@ impl Requests {
         if cycle <= self.polled { self.now } else { self.next }
     }
 
-    /// The cycle the requests at `cycle` were asked for.
+    /// The cycle of the peripheral's domain that the requests at the
+    /// chip's edge `cycle` were asked for.
     fn asked(self, cycle: u64) -> u64 {
-        if cycle <= self.polled { self.polled } else { self.polled + 1 }
+        if cycle <= self.polled { self.own } else { self.own + 1 }
     }
 }
 
@@ -199,7 +213,9 @@ impl Io {
             peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
         }
         Io {
+            domains: vec![DomainId::CHIP; peripherals.len()],
             wake: None,
+            starts: Vec::new(),
             watched: Vec::new(),
             started: false,
             requests: vec![Requests::default(); peripherals.len()],
@@ -224,6 +240,39 @@ impl Io {
             timers_changed: true,
             accesses: Vec::new(),
             answers: Vec::new(),
+        }
+    }
+
+    /// Put a peripheral in a clock domain. See [`super::Chip::add_domain`].
+    pub(super) fn place(&mut self, id: PeripheralId, domain: DomainId) {
+        self.domains[id.index()] = domain;
+        self.timers_changed = true;
+    }
+
+    /// The clock domain of a peripheral.
+    pub fn domain(&self, id: PeripheralId) -> DomainId {
+        self.domains[id.index()]
+    }
+
+    /// Some domains started or stopped at the chip's edge `cycle`. A
+    /// peripheral polled at that edge in one that stopped requests from then
+    /// on what it requested at it. Those in one that starts are polled at its
+    /// first edge, the chip's next. Every wait for a cycle is to be worked
+    /// out again.
+    pub(super) fn domains_changed(&mut self, changed: &[(DomainId, bool)], cycle: u64) {
+        self.timers_changed = true;
+        for &(domain, runs) in changed {
+            self.starts.retain(|&(starting, _)| starting != domain);
+            if runs {
+                self.starts.push((domain, cycle + 1));
+            }
+        }
+        for (index, requests) in self.requests.iter_mut().enumerate() {
+            let stopped = changed.contains(&(self.domains[index], false));
+            if stopped && requests.polled >= cycle && requests.next != requests.now {
+                requests.next = requests.now;
+                self.requests_changed = true;
+            }
         }
     }
 
@@ -300,8 +349,14 @@ impl Io {
                 while bits != 0 {
                     let bit = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
+                    let id = PeripheralId::from_index(64 * word + bit);
+                    // Without a clock edge, nothing happens. The domain's
+                    // start polls it.
+                    if !cx.ticks(self.domains[id.index()]) {
+                        continue;
+                    }
                     cx.set_woken(woken[word] >> bit & 1 != 0);
-                    self.poll_one(PeripheralId::from_index(64 * word + bit), cx, watch);
+                    self.poll_one(id, cx, watch);
                     // A poll that changed what the peripherals share makes
                     // them all due, as an access that did does.
                     if cx.take_shared_changed() {
@@ -319,11 +374,12 @@ impl Io {
     /// Wake the waits whose cycle has come, and those for a clock, a reset
     /// or a net that has changed since the last poll.
     fn wake_waits(&mut self, cx: &BusCx) {
-        // The waits whose cycle has come.
+        // The waits whose cycle has come, each in its domain.
         if self.wake.is_some_and(|wake| wake <= cx.cycle) {
             let mut index = 0;
             while index < self.timers.len() {
-                if self.timers[index].cycle <= cx.cycle {
+                let Timer { cycle, domain, .. } = self.timers[index];
+                if cycle <= cx.cycle_in(domain) {
                     self.timers_changed = true;
                     self.timers.swap_remove(index).waker.wake();
                 } else {
@@ -331,8 +387,25 @@ impl Io {
                 }
             }
         }
-        // The waits for the clock, if it has changed since the last poll.
-        if std::mem::replace(&mut self.clock_seen, cx.clock.changes()) != cx.clock.changes() {
+        // The peripherals of the domains that start.
+        let mut index = 0;
+        while index < self.starts.len() {
+            let (domain, start) = self.starts[index];
+            if start > cx.cycle {
+                index += 1;
+                continue;
+            }
+            self.starts.swap_remove(index);
+            for (peripheral, &its) in self.domains.iter().enumerate() {
+                if its == domain {
+                    let word = &self.wakes_through.woken[peripheral / 64];
+                    word.fetch_or(1 << (peripheral % 64), Ordering::AcqRel);
+                }
+            }
+        }
+        // The waits for the clock, if one has changed since the last poll.
+        let changes = cx.clock_changes();
+        if std::mem::replace(&mut self.clock_seen, changes) != changes {
             for (_, waker) in self.clock_waits.drain(..) {
                 waker.wake();
             }
@@ -377,18 +450,28 @@ impl Io {
         // all of them must give the same.
         debug_assert_eq!(
             (self.lines.1, self.lines.2),
-            (self.ask(cx.cycle), self.ask(cx.cycle + 1)),
+            (self.ask(cx, cx.cycle), self.ask(cx, cx.cycle + 1)),
             "a peripheral's interrupt requests changed without it being polled, at cycle {}",
             cx.cycle
         );
         if std::mem::take(&mut self.timers_changed) {
-            self.wake = self.timers.iter().map(|timer| timer.cycle).min();
+            let at = |timer: &Timer| cx.chip_cycle_of(timer.domain, timer.cycle);
+            self.wake = self.timers.iter().filter_map(at).min();
         }
     }
 
     /// Poll one peripheral, and take in what it says and asks for.
     fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<NetId>) {
         let index = id.index();
+        let domain = self.domains[index];
+        cx.enter(domain);
+        self.poll_in_domain(id, cx, watch);
+        cx.enter(DomainId::CHIP);
+    }
+
+    /// Poll one peripheral, with `cx` seen from its domain.
+    fn poll_in_domain(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<NetId>) {
+        let (index, domain) = (id.index(), cx.domain());
         // The peripheral's answers, for its poll. Those it does not take
         // stay for a later one.
         let answered = self.answers.iter().any(|&((asker, _), _)| asker == id);
@@ -402,6 +485,7 @@ impl Io {
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
         if let Some(change) = cx.take_frequency() {
+            assert_eq!(domain, DomainId::CHIP, "only a peripheral on the chip's clock changes it");
             let gone_by = change.from_edge < cx.cycle;
             assert!(!gone_by, "a peripheral changes the clock from an edge gone by");
             self.frequency = Some(change);
@@ -421,9 +505,11 @@ impl Io {
         let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
         // Nothing new is the same request as at its last poll, now and from
         // the next cycle on.
+        // A domain that is stopped has no next cycle.
+        let next = if cx.running(domain) { next } else { now };
         let before = self.requests[index];
         self.requests_changed |= [now, next, before.now] != [before.next; 3];
-        self.requests[index] = Requests { polled: cx.cycle, now, next };
+        self.requests[index] = Requests { polled: cx.chip_cycle(), own: cx.cycle, now, next };
         for request in cx.take_waits() {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {
@@ -431,7 +517,7 @@ impl Io {
                     match on {
                         WaitFor::Cycle(cycle) => {
                             self.timers_changed = true;
-                            self.timers.push(Timer { cycle, wait: key, waker });
+                            self.timers.push(Timer { cycle, domain, wait: key, waker });
                         }
                         WaitFor::Net(net) => self.watched(net, cx, watch).waits.push((key, waker)),
                         WaitFor::Clock => self.clock_waits.push((key, waker)),
@@ -555,10 +641,19 @@ impl Io {
         &mut self.watched[index]
     }
 
-    /// The interrupt requests at `cycle`, asking every peripheral.
-    fn ask(&self, cycle: u64) -> u64 {
+    /// The interrupt requests at the chip's edge `cycle`, asking every
+    /// peripheral for its domain's cycle then. One in a domain that is to
+    /// start holds what it requested until it is polled at the start.
+    fn ask(&self, cx: &BusCx, cycle: u64) -> u64 {
         let ids = self.peripherals.ids();
-        ids.fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle))
+        ids.fold(0, |lines, id| {
+            let domain = self.domains[id.index()];
+            if self.starts.iter().any(|&(starting, _)| starting == domain) {
+                return lines | self.requests[id.index()].at(cycle);
+            }
+            let own = cx.cycle_in_at(domain, cycle);
+            lines | self.peripherals.get(id).interrupts(own)
+        })
     }
 
     /// Do something to the peripherals at `cx.cycle`, then poll those it
@@ -613,10 +708,8 @@ impl Io {
     /// interrupt request changes.
     pub(super) fn wake(&self) -> Option<u64> {
         let (polled, now, next) = self.lines;
-        match (self.wake, (now != next).then_some(polled + 1)) {
-            (Some(wake), Some(lines)) => Some(wake.min(lines)),
-            (wake, lines) => wake.or(lines),
-        }
+        let starts = self.starts.iter().map(|&(_, start)| start);
+        [self.wake, (now != next).then_some(polled + 1)].into_iter().flatten().chain(starts).min()
     }
 
     /// Access a peripheral's register. The value is `None` if no
@@ -629,6 +722,7 @@ impl Io {
         let Some(id) = self.map.find(access.addr()) else { return (Ok(None), Also::Nothing) };
         let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
         cx.set_interrupt_sources(sources);
+        cx.enter(self.domains[id.index()]);
         let peripheral = self.peripherals.get_mut(id);
         let result = match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx).map(Some),
@@ -639,6 +733,7 @@ impl Io {
                 peripheral.write_bit(addr, bit, value, cx).map(|()| Some(0))
             }
         };
+        cx.enter(DomainId::CHIP);
         cx.set_interrupt_sources(None);
         (result.map_err(|fault| self.named(id, fault)), Also::One(id))
     }
@@ -662,8 +757,12 @@ impl Io {
     /// Offer every peripheral the core's request for a reset, until one
     /// takes it. Whether one did.
     pub(super) fn reset_requested(&mut self, cx: &mut BusCx) -> (bool, Also) {
-        let taken =
-            self.peripherals.ids().any(|id| self.peripherals.get_mut(id).reset_requested(cx));
+        let taken = self.peripherals.ids().any(|id| {
+            cx.enter(self.domains[id.index()]);
+            let taken = self.peripherals.get_mut(id).reset_requested(cx);
+            cx.enter(DomainId::CHIP);
+            taken
+        });
         (taken, Also::All)
     }
 
@@ -671,8 +770,10 @@ impl Io {
     /// `vector`, for those that clear their flag then.
     pub(super) fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> ((), Also) {
         for id in self.peripherals.ids() {
+            cx.enter(self.domains[id.index()]);
             self.peripherals.get_mut(id).acknowledge(vector, cx);
         }
+        cx.enter(DomainId::CHIP);
         ((), Also::All)
     }
 
@@ -684,7 +785,10 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<(), ComponentFault>, Also) {
         for id in self.peripherals.ids() {
-            if let Err(fault) = self.peripherals.get_mut(id).sleep(mode, cx) {
+            cx.enter(self.domains[id.index()]);
+            let slept = self.peripherals.get_mut(id).sleep(mode, cx);
+            cx.enter(DomainId::CHIP);
+            if let Err(fault) = slept {
                 return (Err(self.named(id, fault)), Also::All);
             }
         }
@@ -714,7 +818,10 @@ impl Io {
         self.timers_changed = true;
         self.requests_changed = true;
         for id in self.peripherals.ids() {
-            if let Err(fault) = self.peripherals.get_mut(id).reset(cause, cx) {
+            cx.enter(self.domains[id.index()]);
+            let reset = self.peripherals.get_mut(id).reset(cause, cx);
+            cx.enter(DomainId::CHIP);
+            if let Err(fault) = reset {
                 return (Err(self.named(id, fault)), Also::All);
             }
         }
