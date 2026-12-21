@@ -18,18 +18,19 @@ fn a_part_has_the_flash_of_its_size() {
 }
 
 /// DS12232 rev 5 section 4: the 28-pin and 32-pin packages come in a GP and
-/// an N variant, and table 2 gives every combination of size and package.
-/// The WLCSP25 and UFBGA64 parts are left out, as their pins are named by
-/// ball.
+/// an N variant, and table 2 gives every combination of size and package,
+/// the WLCSP25 with 128 Kbytes only. Section 7: E is 25 pins, I a UFBGA and
+/// Y a WLCSP.
 #[test]
-fn every_part_with_numbered_pins_is_described() {
+fn every_part_is_described() {
     let parts = [
-        "G8U", "GBU", "G8UN", "GBUN", "K8T", "KBT", "K8TN", "KBTN", "K8U", "KBU", "K8UN", "KBUN",
-        "C8T", "CBT", "C8U", "CBU", "R8T", "RBT",
+        "EBY", "G8U", "GBU", "G8UN", "GBUN", "K8T", "KBT", "K8TN", "KBTN", "K8U", "KBU", "K8UN",
+        "KBUN", "C8T", "CBT", "C8U", "CBU", "R8T", "RBT", "R8I", "RBI",
     ];
     for name in parts.map(|part| format!("STM32G071{part}")) {
         assert!(part(&name).is_ok(), "{name}");
     }
+    assert!(part("STM32G071E8Y").is_err());
 }
 
 /// DS12232 rev 5 table 23: tRSTTEMPO, the "POR temporization when VDD
@@ -135,9 +136,10 @@ fn the_ram_parity_check_is_refused() {
     assert_eq!(error, Some(refused));
 }
 
-/// DS12232 rev 5 table 2: 26 GPIOs on the 28-pin parts, 30 on the 32-pin,
-/// 44 on the 48-pin and 60 on the 64-pin. Table 12: a pin carries at most
-/// one GPIO, but for the pins that carry two pads' functions.
+/// DS12232 rev 5 table 2: 23 GPIOs on the 25-pin part, 26 on the 28-pin
+/// parts, 30 on the 32-pin, 44 on the 48-pin and 60 on the 64-pin. Table 12: a
+/// pin carries at most one GPIO, but for the pins that carry two pads'
+/// functions.
 #[test]
 fn a_package_has_the_gpio_pins_of_its_pin_count() {
     let chip = crate::g0::stm32g071().unwrap();
@@ -146,6 +148,7 @@ fn a_package_has_the_gpio_pins_of_its_pin_count() {
         package.pins.len()
     };
     for (package, count) in [
+        ("WLCSP25", 23),
         ("UFQFPN28", 26),
         ("UFQFPN28N", 26),
         ("LQFP32", 30),
@@ -155,6 +158,7 @@ fn a_package_has_the_gpio_pins_of_its_pin_count() {
         ("LQFP48", 44),
         ("UFQFPN48", 44),
         ("LQFP64", 60),
+        ("UFBGA64", 60),
     ] {
         assert_eq!(gpios(package), count, "{package}");
     }
@@ -163,8 +167,10 @@ fn a_package_has_the_gpio_pins_of_its_pin_count() {
 /// DS12232 rev 5 table 12: VDD/VDDA and VSS/VSSA are on pins 3 and 4 of the
 /// 28-pin packages, 4 and 5 of the 32-pin ones, 6 and 7 of the 48-pin ones
 /// and 8 and 9 of the LQFP64. The 48-pin and 64-pin packages alone have VBAT
-/// and VREF+, on the two pins before these. Every pin carries a pad or a
-/// supply.
+/// and VREF+, on the two pins before these. Figures 3 and 10: the WLCSP25
+/// has VDD/VDDA and VSS/VSSA on balls C5 and D5, and the UFBGA64 VDD/VDDA,
+/// VREF+ and VBAT on D1 to D3 and VSS/VSSA on E1. Every pin carries a pad or
+/// a supply.
 #[test]
 fn the_supply_pins_are_those_of_table_12() {
     let chip = crate::g0::stm32g071().unwrap();
@@ -196,7 +202,15 @@ fn the_supply_pins_are_those_of_table_12() {
         assert_eq!(supplies(name), pins, "{name}");
         assert_eq!(package(name).count, count, "{name}");
     }
-    assert_eq!(chip.packages.len(), 9);
+    let balls = |pins: &[(&str, &str)]| -> Vec<(String, String)> {
+        pins.iter().map(|&(pin, name)| (pin.to_owned(), name.to_owned())).collect()
+    };
+    assert_eq!(supplies("WLCSP25"), balls(&[("C5", "VDD/VDDA"), ("D5", "VSS/VSSA")]));
+    assert_eq!(package("WLCSP25").count, 25);
+    let ufbga = [("D1", "VDD/VDDA"), ("D2", "VREF+"), ("D3", "VBAT"), ("E1", "VSS/VSSA")];
+    assert_eq!(supplies("UFBGA64"), balls(&ufbga));
+    assert_eq!(package("UFBGA64").count, 64);
+    assert_eq!(chip.packages.len(), 11);
     assert!(chip.packages.iter().all(|package| package.unconnected.is_empty()));
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
@@ -218,12 +232,45 @@ fn a_part_has_only_the_pins_of_its_package() {
     assert!(n.pins.iter().any(|pad| pad == "PB15") && !n.pins.iter().any(|pad| pad == "PB1"));
 }
 
-/// DS12232 rev 5 table 12: on the 28-pin and 32-pin packages, one pin
-/// carries PC14's functions and PF0's OSC_IN, and another PA4's and PC13's
-/// TAMP_IN1, RTC_TS, RTC_OUT1 and WKUP2. Each pin has both pads.
+/// DS12232 rev 5 table 12: the UFBGA64 carries the LQFP64's pads, each on
+/// one ball. Figure 10, a sample: PC11 on A1, PA5 on G4, PB11 on H8, PF0 on
+/// F1 and PA12 on B8.
+#[test]
+fn the_ufbga64_carries_the_pads_of_the_lqfp64_by_ball() {
+    let chip = crate::g0::stm32g071().unwrap();
+    let package = |name: &str| chip.packages.iter().find(|p| p.name == name).unwrap();
+    let pads = |name: &str| {
+        let mut pads: Vec<String> =
+            package(name).pins.iter().flat_map(|(_, p)| p.clone()).collect();
+        pads.sort();
+        pads
+    };
+    assert_eq!(pads("UFBGA64"), pads("LQFP64"));
+    let ufbga = package("UFBGA64");
+    for (ball, pad) in
+        [("A1", "PC11"), ("G4", "PA5"), ("H8", "PB11"), ("F1", "PF0"), ("B8", "PA12")]
+    {
+        assert_eq!(ufbga.pin(ball), Some(&[pad.to_owned()][..]), "{ball}");
+    }
+    let mut rbi = part("STM32G071RBI").unwrap().pins;
+    rbi.sort();
+    let mut rbt = device().pins.clone();
+    rbt.sort();
+    assert_eq!(rbi, rbt);
+}
+
+/// DS12232 rev 5 table 12: on the WLCSP25 and the 28-pin and 32-pin
+/// packages, one pin carries PC14's functions and PF0's OSC_IN, and another
+/// PA4's and PC13's TAMP_IN1, RTC_TS, RTC_OUT1 and WKUP2. Each pin has both
+/// pads. On the WLCSP25 they are balls A5 and D3.
 #[test]
 fn the_small_packages_bond_two_pads_to_a_pin() {
-    for name in ["STM32G071GBU", "STM32G071GBUN", "STM32G071KBT", "STM32G071KBUN"] {
+    let chip = crate::g0::stm32g071().unwrap();
+    let wlcsp = chip.packages.iter().find(|package| package.name == "WLCSP25").unwrap();
+    assert_eq!(wlcsp.pin("A5"), Some(&["PC14".to_owned(), "PF0".to_owned()][..]));
+    assert_eq!(wlcsp.pin("D3"), Some(&["PA4".to_owned(), "PC13".to_owned()][..]));
+    let small = ["STM32G071EBY", "STM32G071GBU", "STM32G071GBUN", "STM32G071KBT", "STM32G071KBUN"];
+    for name in small {
         let part = part(name).unwrap();
         assert_eq!(part.bonds, [["PC14", "PF0"], ["PA4", "PC13"]], "{name}");
     }
@@ -269,7 +316,8 @@ fn pads_carry_the_alternate_functions_of_the_tables() {
 /// and PC15-OSC32_OUT, the LSE's pins, too.
 #[test]
 fn every_part_has_nrst_and_the_lse_pins() {
-    for name in ["STM32G071GBU", "STM32G071KBTN", "STM32G071CBU", "STM32G071RBT"] {
+    let parts = ["STM32G071EBY", "STM32G071GBU", "STM32G071KBTN", "STM32G071CBU", "STM32G071RBI"];
+    for name in parts {
         let part = part(name).unwrap();
         assert_eq!(part.nrst.as_deref(), Some("PF2"), "{name}");
         assert_eq!(part.lse_pins, Some(["PC14".into(), "PC15".into()]), "{name}");
@@ -585,16 +633,18 @@ fn with_hse() -> Standalone {
 const GPIOF_MODER: u32 = 0x5000_1400;
 
 /// The HSE crystal goes on OSC_IN and OSC_OUT, PF0 and PF1, on the parts
-/// that have both. The 28-pin and 32-pin parts have OSC_IN alone, which can
-/// take an external clock but no crystal.
+/// that have both. The 25-pin, 28-pin and 32-pin parts have OSC_IN alone,
+/// which can take an external clock but no crystal.
 ///
 /// DS12232 rev 5 table 12: PF0-OSC_IN and PF1-OSC_OUT on the 48-pin and
 /// 64-pin packages, and no PF1 on the smaller ones.
 #[test]
 fn the_hse_crystal_goes_on_osc_in_and_osc_out() {
     assert_eq!(device().hse_pins, Some(["PF0".into(), "PF1".into()]));
-    assert_eq!(part("STM32G071CBU").unwrap().hse_pins, Some(["PF0".into(), "PF1".into()]));
-    for name in ["STM32G071GBU", "STM32G071KBTN"] {
+    for name in ["STM32G071CBU", "STM32G071RBI"] {
+        assert_eq!(part(name).unwrap().hse_pins, Some(["PF0".into(), "PF1".into()]), "{name}");
+    }
+    for name in ["STM32G071EBY", "STM32G071GBU", "STM32G071KBTN"] {
         let part: &'static Description = Box::leak(Box::new(part(name).unwrap()));
         assert_eq!(part.hse_pins, None, "{name}");
         let config = Config::new(part).hse(hse::Hse::TYPICAL);

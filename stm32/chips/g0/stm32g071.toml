@@ -55,12 +55,9 @@ sram = { start = 0x2000_0000, size = 0x9000, checked = true }
 # 32-pin packages come in a GP and an N variant, the N one ordered with an N
 # after the temperature range digit. A part name here leaves out the
 # temperature range and ends in N for the N variant, whose package has its
-# own pinout.
-#
-# Not described: the WLCSP25 part STM32G071EBY and the UFBGA64 parts
-# STM32G071R8I and STM32G071RBI, whose pins are named by ball (figures 3 and
-# 10), which a package's pins cannot be yet.
+# own pinout. The WLCSP25 part comes with 128 Kbytes only.
 [part]
+STM32G071EBY = { package = "WLCSP25", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071G8U = { package = "UFQFPN28", memory = { flash = 0x1_0000 }, checked = true }
 STM32G071GBU = { package = "UFQFPN28", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071G8UN = { package = "UFQFPN28N", memory = { flash = 0x1_0000 }, checked = true }
@@ -79,6 +76,8 @@ STM32G071C8U = { package = "UFQFPN48", memory = { flash = 0x1_0000 }, checked = 
 STM32G071CBU = { package = "UFQFPN48", memory = { flash = 0x2_0000 }, checked = true }
 STM32G071R8T = { package = "LQFP64", memory = { flash = 0x1_0000 }, checked = true }
 STM32G071RBT = { package = "LQFP64", memory = { flash = 0x2_0000 }, checked = true }
+STM32G071R8I = { package = "UFBGA64", memory = { flash = 0x1_0000 }, checked = true }
+STM32G071RBI = { package = "UFBGA64", memory = { flash = 0x2_0000 }, checked = true }
 
 # DS12232 rev 5 tables 13 to 17: what each pad carries, by alternate
 # function. A function that the tables give two names, such as
@@ -563,9 +562,13 @@ VSSA = { role = "ground", checked = true }
 # A pin that the table names PA11 [PA9] or PA12 [PA10] carries PA11 or PA12,
 # which SYSCFG_CFGR1 can replace with PA9 or PA10 (note 5).
 #
-# On the 28-pin and 32-pin packages, table 12 gives one pin PC14's functions
-# and PF0's OSC_IN, and another PA4's and PC13's. Each has both pads bonded to
-# it. Whether that is so, or the pin has one pad that switches, is ENG-1227.
+# On the WLCSP25 and the 28-pin and 32-pin packages, table 12 gives one pin
+# PC14's functions and PF0's OSC_IN, and another PA4's and PC13's. Each has
+# both pads bonded to it. Whether that is so, or the pin has one pad that
+# switches, is ENG-1227.
+#
+# The WLCSP25 and the UFBGA64 name their pins by ball, as figures 3 and 10
+# and table 12 do.
 #
 # Only the 48-pin and 64-pin packages have a VBAT and a VREF+ pin. Section
 # 3.7.1: without a VBAT pin, the "VBAT bonding pad is internally bonded to the
@@ -575,6 +578,37 @@ VSSA = { role = "ground", checked = true }
 #
 # Figures 6 and 8 mark the exposed pad of the UFQFPN32 and UFQFPN48 VSS. It
 # has no number and table 12 does not list it: it is left out.
+
+[package.WLCSP25]
+count = 25
+checked = true
+
+[package.WLCSP25.pins]
+C5 = ["VDD", "VDDA"]
+D5 = ["VSS", "VSSA"]
+A1 = "PA15"
+A2 = "PA14"
+A3 = "PB5"
+A4 = "PB7"
+A5 = ["PC14", "PF0"]
+B1 = "PA12"
+B2 = "PA13"
+B3 = "PB6"
+B4 = "PB8"
+B5 = "PC15"
+C1 = "PA11"
+C2 = "PA6"
+C3 = "PA3"
+C4 = "PA0"
+D1 = "PA8"
+D2 = "PA7"
+D3 = ["PA4", "PC13"]
+D4 = "PA1"
+E1 = "PB1"
+E2 = "PB0"
+E3 = "PA5"
+E4 = "PA2"
+E5 = "PF2"
 
 [package.UFQFPN28]
 count = 28
@@ -973,6 +1007,76 @@ checked = true
 62 = "PB8"
 63 = "PB9"
 64 = "PC10"
+
+[package.UFBGA64]
+count = 64
+checked = true
+
+[package.UFBGA64.pins]
+D3 = "VBAT"
+D2 = "VREF+"
+D1 = ["VDD", "VDDA"]
+E1 = ["VSS", "VSSA"]
+A1 = "PC11"
+A2 = "PC10"
+A3 = "PB7"
+A4 = "PB6"
+A5 = "PD6"
+A6 = "PD2"
+A7 = "PD0"
+A8 = "PC8"
+B1 = "PC15"
+B2 = "PC12"
+B3 = "PB8"
+B4 = "PB3"
+B5 = "PD5"
+B6 = "PD1"
+B7 = "PC9"
+B8 = "PA12"
+C1 = "PC14"
+C2 = "PC13"
+C3 = "PB9"
+C4 = "PB4"
+C5 = "PD4"
+C6 = "PA15"
+C7 = "PA14"
+C8 = "PA11"
+D4 = "PB5"
+D5 = "PD3"
+D6 = "PA10"
+D7 = "PA13"
+D8 = "PD9"
+E2 = "PF2"
+E3 = "PC0"
+E4 = "PA7"
+E5 = "PC7"
+E6 = "PA9"
+E7 = "PC6"
+E8 = "PD8"
+F1 = "PF0"
+F2 = "PC1"
+F3 = "PA3"
+F4 = "PA6"
+F5 = "PB0"
+F6 = "PB14"
+F7 = "PB15"
+F8 = "PA8"
+G1 = "PF1"
+G2 = "PC2"
+G3 = "PA2"
+G4 = "PA5"
+G5 = "PB1"
+G6 = "PB10"
+G7 = "PB12"
+G8 = "PB13"
+H1 = "PC3"
+H2 = "PA0"
+H3 = "PA1"
+H4 = "PA4"
+H5 = "PC4"
+H6 = "PC5"
+H7 = "PB2"
+H8 = "PB11"
 
 # Table 61: ADC/COMP. The comparators reach the vector through EXTI lines 17
 # and 18, configurable lines (table 65), so EXTI raises it for them.

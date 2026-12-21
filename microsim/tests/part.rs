@@ -241,6 +241,25 @@ fn a_part_is_powered_through_its_supply_pins() {
     assert!(matches!(refused(rhb32().pin("33", net)), PartError::NoSuchPin { .. }));
 }
 
+/// DS12232 rev 5 figure 10: the UFBGA64 has VDD/VDDA on ball D1, VBAT on
+/// D3, VSS/VSSA on E1 and PA5 on G4, and no row J. The board has each by its
+/// ball, as a netlist does.
+#[test]
+fn a_ball_grid_part_is_wired_by_ball() {
+    let (mut sim, rails, led) = board();
+    let ufbga64 = || part("STM32G071RBI").unwrap();
+    let u1 = ufbga64()
+        .pin("D1", rails.vcc)
+        .and_then(|part| part.pin("D3", rails.vcc))
+        .and_then(|part| part.pin("E1", rails.gnd))
+        .and_then(|part| part.pin("G4", led))
+        .and_then(|part| part.build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.pin("PA5"), Ok(led));
+    let error = refused(ufbga64().pin("J1", led));
+    assert_eq!(error.to_string(), "the STM32G071RBI's package, UFBGA64, has no pin J1");
+}
+
 /// The ATmega328P has 32 KiB of flash: nothing is at 1 MiB.
 #[test]
 fn firmware_the_memory_does_not_take_fails_the_build() {
