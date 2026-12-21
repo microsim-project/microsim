@@ -258,11 +258,22 @@ PD5 = { functions = ["ADC1.AIN5", "UART1.TX", "EXTI.PD"], checked = true }
 PD6 = { functions = ["ADC1.AIN6", "UART1.RX", "EXTI.PD"], checked = true }
 NRST = { functions = ["RST.NRST"], port = false, checked = true }
 
+# The supplies. Table 6: VSS is the "Digital ground", VDD the "Digital power
+# supply" and VCAP the pin of the "1.8 V regulator capacitor".
+[supply]
+VDD = { role = "positive", checked = true }
+VSS = { role = "ground", checked = true }
+VCAP = { role = "capacitor", checked = true }
+
 # Table 6 and figures 4 and 5.
 [package.TSSOP20]
+count = 20
 checked = true
 
 [package.TSSOP20.pins]
+7 = "VSS"
+8 = "VCAP"
+9 = "VDD"
 1 = "PD4"
 2 = "PD5"
 3 = "PD6"
@@ -282,9 +293,13 @@ checked = true
 20 = "PD3"
 
 [package.UFQFPN20]
+count = 20
 checked = true
 
 [package.UFQFPN20.pins]
+4 = "VSS"
+5 = "VCAP"
+6 = "VDD"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"

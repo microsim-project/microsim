@@ -363,11 +363,40 @@ PI6 = { functions = [], checked = true }
 PI7 = { functions = [], checked = true }
 NRST = { functions = ["RST.NRST"], port = false, checked = true }
 
+# The supplies. Table 6: VDD is the "Digital power supply", VDDIO_1 and
+# VDDIO_2 are the "I/O power supply", VDDA is the "Analog power supply", each
+# with its ground, VREF+ and VREF- are the ADC's reference voltages, and VCAP
+# is the pin of the "1.8 V regulator capacitor".
+[supply]
+VDD = { role = "positive", checked = true }
+VDDIO_1 = { role = "positive", checked = true }
+VDDIO_2 = { role = "positive", checked = true }
+VDDA = { role = "analog", checked = true }
+"VREF+" = { role = "reference", checked = true }
+"VREF-" = { role = "reference", checked = true }
+VSS = { role = "ground", checked = true }
+VSSIO_1 = { role = "ground", checked = true }
+VSSIO_2 = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+VCAP = { role = "capacitor", checked = true }
+
 # Table 6 and figures 3 to 7.
 [package.LQFP80]
+count = 80
 checked = true
 
 [package.LQFP80.pins]
+4 = "VSSIO_1"
+5 = "VSS"
+6 = "VCAP"
+7 = "VDD"
+8 = "VDDIO_1"
+22 = "VREF+"
+23 = "VDDA"
+24 = "VSSA"
+25 = "VREF-"
+48 = "VSSIO_2"
+49 = "VDDIO_2"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"
@@ -439,9 +468,21 @@ checked = true
 80 = "PD7"
 
 [package.LQFP64]
+count = 64
 checked = true
 
 [package.LQFP64.pins]
+4 = "VSSIO_1"
+5 = "VSS"
+6 = "VCAP"
+7 = "VDD"
+8 = "VDDIO_1"
+18 = "VREF+"
+19 = "VDDA"
+20 = "VSSA"
+21 = "VREF-"
+39 = "VSSIO_2"
+40 = "VDDIO_2"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"
@@ -497,9 +538,19 @@ checked = true
 64 = "PD7"
 
 [package.LQFP48]
+count = 48
 checked = true
 
 [package.LQFP48.pins]
+4 = "VSSIO_1"
+5 = "VSS"
+6 = "VCAP"
+7 = "VDD"
+8 = "VDDIO_1"
+13 = "VDDA"
+14 = "VSSA"
+31 = "VSSIO_2"
+32 = "VDDIO_2"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"
@@ -541,9 +592,19 @@ checked = true
 48 = "PD7"
 
 [package.LQFP44]
+count = 44
 checked = true
 
 [package.LQFP44.pins]
+4 = "VSSIO_1"
+5 = "VSS"
+6 = "VCAP"
+7 = "VDD"
+8 = "VDDIO_1"
+12 = "VDDA"
+13 = "VSSA"
+28 = "VSSIO_2"
+29 = "VDDIO_2"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"
@@ -580,10 +641,18 @@ checked = true
 43 = "PD6"
 44 = "PD7"
 
+# Table 6 names the I/O supply VDDIO_1, where figure 7 has VDDIO.
 [package.LQFP32]
+count = 32
 checked = true
 
 [package.LQFP32.pins]
+4 = "VSS"
+5 = "VCAP"
+6 = "VDD"
+7 = "VDDIO_1"
+9 = "VDDA"
+10 = "VSSA"
 1 = "NRST"
 2 = "PA1"
 3 = "PA2"

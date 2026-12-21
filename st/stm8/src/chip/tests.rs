@@ -1146,3 +1146,30 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
     assert_eq!((&error.chip[..], &error.pin[..]), ("STM8S103F3P", "PB9"));
     assert!(error.pins.contains(&"NRST".to_owned()) && error.pins.contains(&"PB5".to_owned()));
 }
+
+/// A chip is built only with its supply and its ground connected, by the
+/// wiring or by the rails. DS6120 rev 15 table 6: the TSSOP20 has VSS on pin
+/// 7, VCAP on 8 and VDD on 9. VCAP is for the regulator's capacitor, which
+/// is not modelled, and may stay open.
+#[test]
+fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let chip = || Mcu::builder("U1", Config::new(stm8s103::device()));
+    let error = chip().supply("9", rails.vcc).build(&mut sim).err();
+    let why = "its pin 7, VSS, is not connected".to_owned();
+    assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+    let error = chip().supply("7", rails.gnd).build(&mut sim).err();
+    let why = "its pin 9, VDD, is not connected".to_owned();
+    assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
+
+    let id = chip().supply("9", rails.vcc).supply("7", rails.gnd).build(&mut sim);
+    let id = id.expect("the chip has power");
+    assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
+    assert_eq!(sim.get(id).supply("8"), None);
+
+    let id = chip().rails(rails).build(&mut sim).expect("the chip has power");
+    let mcu = sim.get(id);
+    assert_eq!((mcu.supply("7"), mcu.supply("9")), (Some(rails.gnd), Some(rails.vcc)));
+    assert_eq!(mcu.supply("8"), None);
+}

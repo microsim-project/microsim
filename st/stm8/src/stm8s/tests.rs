@@ -258,6 +258,53 @@ fn the_20_pin_packages_carry_the_same_pads() {
     assert_eq!(so20.pins, tssop20.pins);
 }
 
+/// The supplies on the pins of `package`, as `(pin, name)`, in the order of
+/// the pins.
+fn supplies(chip: &Chip, package: &str) -> Vec<(String, String)> {
+    let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
+    package.supplies.iter().map(|(pin, names)| (pin.clone(), names.join("/"))).collect()
+}
+
+/// `pins` as [`supplies`] gives them.
+fn supply_pins(pins: &[(u32, &str)]) -> Vec<(String, String)> {
+    pins.iter().map(|&(pin, name)| (pin.to_string(), name.to_owned())).collect()
+}
+
+/// The pins that each package of `chip` has, and those of them that are not
+/// connected.
+fn counts(chip: &Chip) -> Vec<(&str, Option<usize>, &[String])> {
+    let packages = chip.packages.iter();
+    packages.map(|package| (&package.name[..], package.count, &package.unconnected[..])).collect()
+}
+
+// DS6120 rev 15 table 6 and figures 5 and 6, and DS7147 rev 10 table 6 and
+// figures 4 and 5: VSS, VCAP and VDD are on pins 7, 8 and 9 of the TSSOP20
+// and the SO20 and on pins 4, 5 and 6 of the UFQFPN20. Every pin carries a
+// pad or a supply.
+#[test]
+fn the_supply_pins_of_the_20_pin_packages_are_those_of_table_6() {
+    for (datasheet, chip) in chips() {
+        let names: Vec<_> = chip.supplies.iter().map(|supply| &supply.name[..]).collect();
+        assert_eq!(names, ["VCAP", "VDD", "VSS"], "{datasheet}");
+        assert!(chip.supplies.iter().all(|supply| supply.checked), "{datasheet}");
+        for package in &chip.packages {
+            let pins: &[_] = match &package.name[..] {
+                "UFQFPN20" => &[(4, "VSS"), (5, "VCAP"), (6, "VDD")],
+                _ => &[(7, "VSS"), (8, "VCAP"), (9, "VDD")],
+            };
+            let name = &package.name;
+            assert_eq!(supplies(&chip, name), supply_pins(pins), "{datasheet} {name}");
+            assert_eq!(package.count, Some(20), "{datasheet} {name}");
+            assert!(package.unconnected.is_empty(), "{datasheet} {name}");
+        }
+    }
+    let names = |chip: &Chip| -> Vec<String> {
+        chip.packages.iter().map(|package| package.name.clone()).collect()
+    };
+    assert_eq!(names(&stm8s103().unwrap()), ["SO20", "TSSOP20", "UFQFPN20"]);
+    assert_eq!(names(&stm8s003().unwrap()), ["TSSOP20", "UFQFPN20"]);
+}
+
 // DS6120 rev 15 tables 6 and 14, and DS7147 rev 10 tables 6 and 15: PC3
 // carries TIM1_CH3, and TLI and TIM1_CH1N with AFR3 and AFR7, and has an
 // external interrupt. PC5 carries TIM2_CH1 with AFR0, and PD2 TIM2_CH3 with
@@ -547,6 +594,58 @@ fn the_stm8s105s_packages_carry_the_ports_table_1_counts() {
     assert_eq!(pin("SDIP32", 32).as_deref(), Some("PD2"));
 }
 
+// DS5855 rev 16 table 5: the supply pins, by package. The 32-pin packages
+// have one I/O supply, without a ground of its own, which the table names
+// VDDIO_1 and figures 5 and 6 VDDIO. No pin is unconnected.
+#[test]
+fn the_stm8s105s_supply_pins_are_those_of_table_5() {
+    let chip = stm8s105().unwrap();
+    let head = [(4, "VSSIO_1"), (5, "VSS"), (6, "VCAP"), (7, "VDD"), (8, "VDDIO_1")];
+    let with = |rest: [(u32, &'static str); 4]| supply_pins(&[&head[..], &rest[..]].concat());
+    let lqfp48 = with([(13, "VDDA"), (14, "VSSA"), (31, "VSSIO_2"), (32, "VDDIO_2")]);
+    let lqfp44 = with([(12, "VDDA"), (13, "VSSA"), (28, "VSSIO_2"), (29, "VDDIO_2")]);
+    let lqfp32 = supply_pins(&[
+        (4, "VSS"),
+        (5, "VCAP"),
+        (6, "VDD"),
+        (7, "VDDIO_1"),
+        (9, "VDDA"),
+        (10, "VSSA"),
+    ]);
+    let sdip32 = supply_pins(&[
+        (9, "VSS"),
+        (10, "VCAP"),
+        (11, "VDD"),
+        (12, "VDDIO_1"),
+        (14, "VDDA"),
+        (15, "VSSA"),
+    ]);
+    assert_eq!(supplies(&chip, "LQFP48"), lqfp48);
+    assert_eq!(supplies(&chip, "LQFP44"), lqfp44);
+    assert_eq!(supplies(&chip, "LQFP32"), lqfp32);
+    assert_eq!(supplies(&chip, "UFQFPN32"), lqfp32);
+    assert_eq!(supplies(&chip, "SDIP32"), sdip32);
+    let mut counts = counts(&chip);
+    counts.sort();
+    let none: &[String] = &[];
+    assert_eq!(
+        counts,
+        [
+            ("LQFP32", Some(32), none),
+            ("LQFP44", Some(44), none),
+            ("LQFP48", Some(48), none),
+            ("SDIP32", Some(32), none),
+            ("UFQFPN32", Some(32), none),
+        ]
+    );
+    let names: Vec<_> = chip.supplies.iter().map(|supply| &supply.name[..]).collect();
+    assert_eq!(
+        names,
+        ["VCAP", "VDD", "VDDA", "VDDIO_1", "VDDIO_2", "VSS", "VSSA", "VSSIO_1", "VSSIO_2"]
+    );
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
+}
+
 // DS5855 rev 16 tables 5 and 13: UART2 on PD5 and PD6, its clock on PC1, and
 // the remapped functions next to the default ones, such as PD0's TIM1_BKIN
 // with AFR3 and CLK_CCO with AFR2. PE1 and PE2 are true open drain, "T" in
@@ -824,6 +923,70 @@ fn the_stm8s207s_pads_carry_the_functions_of_table_6() {
     let open_drain: Vec<_> =
         chip.pads.iter().filter(|pad| pad.open_drain).map(|pad| &pad.name[..]).collect();
     assert_eq!(open_drain, ["PE1", "PE2"]);
+}
+
+// DS5839 rev 13 table 6: the supply pins, by package. The 80-pin and 64-pin
+// packages have the ADC's references, VREF+ and VREF-, on pins of their own.
+// The 32-pin package has one I/O supply, without a ground of its own, which
+// the table names VDDIO_1 and figure 7 VDDIO. No pin is unconnected.
+#[test]
+fn the_stm8s207s_supply_pins_are_those_of_table_6() {
+    let chip = stm8s207().unwrap();
+    let head = [(4, "VSSIO_1"), (5, "VSS"), (6, "VCAP"), (7, "VDD"), (8, "VDDIO_1")];
+    let with = |rest: &[(u32, &'static str)]| supply_pins(&[&head[..], rest].concat());
+    let lqfp80 = with(&[
+        (22, "VREF+"),
+        (23, "VDDA"),
+        (24, "VSSA"),
+        (25, "VREF-"),
+        (48, "VSSIO_2"),
+        (49, "VDDIO_2"),
+    ]);
+    let lqfp64 = with(&[
+        (18, "VREF+"),
+        (19, "VDDA"),
+        (20, "VSSA"),
+        (21, "VREF-"),
+        (39, "VSSIO_2"),
+        (40, "VDDIO_2"),
+    ]);
+    let lqfp48 = with(&[(13, "VDDA"), (14, "VSSA"), (31, "VSSIO_2"), (32, "VDDIO_2")]);
+    let lqfp44 = with(&[(12, "VDDA"), (13, "VSSA"), (28, "VSSIO_2"), (29, "VDDIO_2")]);
+    let lqfp32 = supply_pins(&[
+        (4, "VSS"),
+        (5, "VCAP"),
+        (6, "VDD"),
+        (7, "VDDIO_1"),
+        (9, "VDDA"),
+        (10, "VSSA"),
+    ]);
+    assert_eq!(supplies(&chip, "LQFP80"), lqfp80);
+    assert_eq!(supplies(&chip, "LQFP64"), lqfp64);
+    assert_eq!(supplies(&chip, "LQFP48"), lqfp48);
+    assert_eq!(supplies(&chip, "LQFP44"), lqfp44);
+    assert_eq!(supplies(&chip, "LQFP32"), lqfp32);
+    let mut counts = counts(&chip);
+    counts.sort();
+    let none: &[String] = &[];
+    assert_eq!(
+        counts,
+        [
+            ("LQFP32", Some(32), none),
+            ("LQFP44", Some(44), none),
+            ("LQFP48", Some(48), none),
+            ("LQFP64", Some(64), none),
+            ("LQFP80", Some(80), none),
+        ]
+    );
+    let names: Vec<_> = chip.supplies.iter().map(|supply| &supply.name[..]).collect();
+    assert_eq!(
+        names,
+        [
+            "VCAP", "VDD", "VDDA", "VDDIO_1", "VDDIO_2", "VREF+", "VREF-", "VSS", "VSSA",
+            "VSSIO_1", "VSSIO_2"
+        ]
+    );
+    assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 
 // DS5839 rev 13 table 6: ports A to E have external interrupts, but for PA1,
