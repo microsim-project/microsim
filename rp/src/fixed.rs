@@ -15,7 +15,7 @@ use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 /// The electrical characteristics of the pulls.
@@ -30,8 +30,6 @@ pub(crate) struct Fixed {
     level: Level,
     /// What the other level does, which has no model.
     what: &'static str,
-    /// The same, of a pin on the rail of that level.
-    on_rail: &'static str,
 }
 
 /// The pins of this kind.
@@ -41,7 +39,6 @@ pub(crate) const FIXED: [Fixed; 3] = [
         pull: Drive::PullDown,
         level: Level::Low,
         what: "the factory test mode, which a high level enables",
-        on_rail: "enables the factory test mode",
     },
     debug("SWCLK"),
     debug("SWD"),
@@ -54,37 +51,6 @@ const fn debug(name: &'static str) -> Fixed {
         pull: Drive::PullUp,
         level: Level::High,
         what: "the debug port, which a low level reaches",
-        on_rail: "reaches the debug port",
-    }
-}
-
-/// Refuse `pin`, pulled to one of the chip's `rails` as `pull` says, on the
-/// other one, where it `does` something with no model.
-///
-/// The level of a rail's net is what drives it says, which there is only the
-/// pin's own pull: the pin would read as if it were open.
-pub(crate) fn refuse_other_rail(
-    pin: &str,
-    net: NetId,
-    rails: Rails,
-    pull: Drive,
-    does: &str,
-) -> Result<(), String> {
-    let (other, on) = match pull {
-        Drive::PullUp => (rails.gnd, "GND"),
-        _ => (rails.vcc, "the supply"),
-    };
-    match net == other {
-        true => Err(format!("its pin {pin} is on {on}, which {does}: that is not modelled")),
-        false => Ok(()),
-    }
-}
-
-impl Fixed {
-    /// Refuse the pin on `net` if that is the rail of the level that has no
-    /// model.
-    pub(crate) fn check(&self, net: NetId, rails: Rails) -> Result<(), String> {
-        refuse_other_rail(self.name, net, rails, self.pull, self.on_rail)
     }
 }
 
@@ -142,13 +108,13 @@ async fn watch(cx: Cx<Pin>) {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
-    use microsim_core::sim::net::DriverId;
+    use microsim_core::sim::net::{DriverId, Rails};
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault};
 
     use super::*;
     use crate::rp2040::{Config, RUN, USB};
-    use crate::tests::{in_u1, rom, rom_with};
+    use crate::tests::{in_u1, rom_with};
 
     /// An RP2040 that loops for ever, with the pins that `wire` puts on nets.
     fn board(wire: impl Fn(&mut Sim, Rails) -> Vec<(&'static str, NetId)>) -> Standalone {
@@ -216,26 +182,23 @@ mod tests {
         assert_eq!(chip.run_to(Time::from_us(10)).err(), Some(fault));
     }
 
-    /// A chip with one of the pins on the rail of the other level is not
-    /// built: the pull cannot be told from a short there, and the level has
-    /// no model. RUN on GND would hold the chip in reset for ever (section
-    /// 2.12.5).
+    /// A pin tied to the rail of the other level is a fault as well, and a
+    /// chip whose RUN is on GND stays in reset (section 2.12.5).
     #[test]
-    fn a_pin_on_the_wrong_rail_is_refused() {
-        for (pin, on_vcc) in [("TESTEN", true), ("SWCLK", false), ("SWD", false), (RUN, false)] {
-            let mut sim = Sim::new();
-            let rails = sim.add_rails("VCC", "GND");
-            let rail = if on_vcc { rails.vcc } else { rails.gnd };
-            let chip = Mcu::builder("U1", Config::new(&rom())).connect(pin, rail).rails(rails);
-            let error = chip.build(&mut sim).err().map(|error| error.to_string());
-            let (on, does) = match pin {
-                "TESTEN" => ("the supply", "enables the factory test mode"),
-                RUN => ("GND", "holds it in reset for ever"),
-                _ => ("GND", "reaches the debug port"),
-            };
-            let why = format!("its pin {pin} is on {on}, which {does}: that is not modelled");
-            assert_eq!(error, Some(format!("cannot build the RP2040: {why}")));
+    fn a_pin_tied_to_the_other_rail_has_its_level() {
+        let testen = "the factory test mode, which a high level enables";
+        let debug = "the debug port, which a low level reaches";
+        for (pin, on_vcc, what) in
+            [("TESTEN", true, testen), ("SWCLK", false, debug), ("SWD", false, debug)]
+        {
+            let mut chip =
+                board(|_, rails| vec![(pin, if on_vcc { rails.vcc } else { rails.gnd })]);
+            let fault = chip.run_to(Time::from_us(10)).err();
+            assert_eq!(fault, Some(unmodelled(pin, what)), "{pin}");
         }
+        let mut chip = board(|_, rails| vec![(RUN, rails.gnd)]);
+        chip.run_to(Time::from_us(10)).unwrap();
+        assert!(chip.chip.held_in_reset());
     }
 
     /// A debugger that drives SWCLK or SWD low meets a debug port without a

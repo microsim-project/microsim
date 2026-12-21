@@ -53,7 +53,7 @@ use std::ops::RangeInclusive;
 use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::peripheral::task::Async;
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
 use microsim_desc::{Chip, Core, Error};
 
@@ -544,13 +544,6 @@ impl Describe for Config {
             }
             let pins = self::pins().map(Into::into).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
-        }
-        if let Some(rails) = sim.rails(sim.component()) {
-            let does = "holds it in reset for ever";
-            fixed::refuse_other_rail(RUN, run, rails, Drive::PullUp, does).or_else(error)?;
-            for (pin, net) in fixed {
-                pin.check(net, rails).or_else(error)?;
-            }
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
         let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
