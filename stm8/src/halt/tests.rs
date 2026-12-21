@@ -258,24 +258,21 @@ fn halt_with_an_interrupt_pending_that_cannot_wake_the_chip_faults() {
 }
 
 /// RM0016 rev 14 section 10.2.2: Halt mode stops fMASTER, and with it the
-/// peripherals it clocks, which the model cannot stop. Each program sets
-/// one going and halts.
+/// peripherals it clocks. A peripheral that does what the model cannot stop
+/// faults. Each program sets one going and halts.
 #[test]
-fn halt_while_a_peripheral_runs_on_fmaster_faults() {
+fn halt_while_a_peripheral_does_what_the_model_cannot_stop_faults() {
     let halts = |device, hex| fault_by(&mut chip_of(device, hex), Time::from_ms(1));
-    // TIM4 counting.
-    let fault = unmodelled_in("TIM4", "Halt mode while the counter runs");
-    assert_eq!(halts(stm8s103::device(), stm8_asm!("mov 0x5340, #0x01\n halt")), fault);
-    // UART1 sending, at 9600 Bd.
-    let sending = stm8_asm!(
-        "mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x08\n mov 0x5231, #0x55\n halt"
-    );
-    let fault = unmodelled_in("UART1", "Halt mode while the transmitter sends");
-    assert_eq!(halts(stm8s103::device(), sending), fault);
-    // The SPI enabled, as a master with software NSS.
-    let spi = stm8_asm!("mov 0x5201, #0x03\n mov 0x5200, #0x44\n halt");
-    let fault = unmodelled_in("SPI", "Halt mode with the SPI enabled");
-    assert_eq!(halts(stm8s103::device(), spi), fault);
+    // TIM2 capturing on channel 1, from PD4 pulled up, which would miss its
+    // input's edges.
+    let capturing = stm8_asm!("mov 0x5012, #0x12\n mov 0x5307, #0x01\n mov 0x530A, #0x01\n halt");
+    let what = "stopping the clock of a timer with a channel that captures";
+    assert_eq!(halts(stm8s103::device(), capturing), unmodelled_in("TIM2", what));
+    // The SPI as a slave with software NSS, which section 20.3.10 table 45
+    // has go on detecting SCK.
+    let slave = stm8_asm!("mov 0x5201, #0x02\n mov 0x5200, #0x40\n halt");
+    let what = "stopping the SPI's clock in slave mode";
+    assert_eq!(halts(stm8s103::device(), slave), unmodelled_in("SPI", what));
     // The I2C enabled, for 100 kHz at 2 MHz.
     let i2c = stm8_asm!(
         "mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n halt"
@@ -289,6 +286,75 @@ fn halt_while_a_peripheral_runs_on_fmaster_faults() {
     let programming = stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4000, #0x55\n halt");
     let fault = unmodelled_in("FLASH", "Halt mode while a memory is programmed");
     assert_eq!(halts(stm8s105::device(), programming), fault);
+}
+
+/// RM0016 rev 14 section 10.2.2: "In this mode the master clock is stopped.
+/// This means that the CPU and all the peripherals clocked by fMASTER or by
+/// derived clocks are disabled." TIM4, counting fMASTER from CEN, holds its
+/// count until the chip wakes, and then counts on.
+#[test]
+fn halt_mode_holds_tim4s_count_until_the_chip_wakes() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x5340, #0x01\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    fall_at_edge(&mut mcu, bench);
+    // TIM4_CNTR, which wraps every 256 cycles, or 128 µs.
+    run(&mut mcu, Time::from_us(500));
+    let held = read(&mut mcu, 0x5346);
+    run(&mut mcu, Time::from_us(900));
+    assert_eq!(read(&mut mcu, 0x5346), held);
+    run(&mut mcu, EDGE + Time::from_us(100));
+    assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
+    let counting = read(&mut mcu, 0x5346);
+    run(&mut mcu, EDGE + Time::from_us(105));
+    assert_eq!(read(&mut mcu, 0x5346), (counting + 10) % 256);
+}
+
+/// RM0016 rev 14 section 22.5 table 59: "In Halt mode, the UART stops
+/// transmitting/receiving until Halt mode is exited". A frame being sent
+/// holds where it was, and goes on once the chip wakes: here the idle frame
+/// that TEN sends first, so that the byte after it starts only after the
+/// wakeup.
+#[test]
+fn halt_mode_holds_a_frame_being_sent_until_the_chip_wakes() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x3E\n mov 0x5013, #0x08\n\
+         mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x08\n mov 0x5231, #0x55\n\
+         halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    fall_at_edge(&mut mcu, bench);
+    run(&mut mcu, Time::from_ms(4));
+    assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
+    let pd5 = mcu.pin("PD5").unwrap();
+    let changes: Vec<_> = mcu
+        .nets()
+        .history(pd5)
+        .iter()
+        .skip_while(|&&(_, level)| level != Level::Low)
+        .copied()
+        .collect();
+    // The idle frame of 11 bits of 104 µs, which started as the chip
+    // halted, ends 1144 µs of fMASTER later: after the wakeup, as tWU(H)
+    // after EDGE. Then the 10 bits of 0x55 alternate.
+    assert_eq!(changes.len(), 10, "{changes:?}");
+    assert!(changes[0].0 > EDGE + Time::from_us(1144), "{changes:?}");
+    for (pair, bit) in changes.windows(2).zip(0..) {
+        assert_eq!(pair[1].0 - pair[0].0, Time::from_us(104), "bit {bit}");
+        assert_ne!(pair[0].1, pair[1].1);
+    }
 }
 
 /// RM0016 rev 14 section 15.3: the WWDG's counter "counts down even if the

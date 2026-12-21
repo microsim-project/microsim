@@ -64,11 +64,15 @@
 //! The interrupt is TXE & TXIE, RXNE & RXIE, OVR or MODF with ERRIE, from
 //! the cycle after the flag rises (section 20.3.11).
 //!
-//! The registers work only while the SPI's gate in CLK_PCKENR1 is open, and
-//! the gate stays open while SPE is set: see [`crate::gate`]. A mode fault
-//! that the NSS pin causes clears SPE between register accesses, which
-//! cannot change the gates, so the gate stays held until the next access to
-//! the SPI's registers.
+//! The registers work only while the SPI's gate in CLK_PCKENR1 is open.
+//! Closing it while a master has SPE set is a finding. Behind a closed gate
+//! or in Halt mode, which stops fMASTER, a master holds where it was, and
+//! "communication resumes when the device is woken up" (section 20.3.10
+//! table 45). Stopping a slave's clock faults, as table 45 has a slave go on
+//! detecting SCK in Halt mode, which the model does not. See
+//! [`crate::gate`]. A mode fault that the NSS pin causes clears SPE between
+//! register accesses, which cannot change what the gate holds, so that
+//! holds until the next access to the SPI's registers.
 //!
 //! Not modelled, and a fault: CRC, 1-line bidirectional mode (BDM),
 //! receive-only mode (RXONLY), the wakeup from Halt, which is not modelled,
@@ -88,7 +92,7 @@ use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::remap::Route;
 
 const CR1: u32 = 0x00;
@@ -230,8 +234,9 @@ pub struct Regs {
     /// A master's byte is under way, or the next is about to start.
     shifting: bool,
     slave: Slave,
-    /// The gate is held open, as SPE was set at the last register access.
-    held: bool,
+    /// What stopping its clock does to the SPI, as of the last register
+    /// access.
+    held: Hold,
     /// Counts SPE being set or cleared, so that what runs can tell that it
     /// changed.
     enabled: u64,
@@ -287,7 +292,7 @@ pub fn new(base: u32, gate: Gate, irq: u32, pins: Pins) -> Option<Spi> {
         modf_seen: false,
         shifting: false,
         slave,
-        held: false,
+        held: Hold::Idle,
         enabled: 0,
         requested_before: false,
         changed_at: 0,
@@ -956,12 +961,22 @@ impl Regs {
 }
 
 impl Regs {
-    /// Hold the gate open while SPE is set, at a register access.
+    /// Tell the gate what stopping its clock does to the SPI, at a
+    /// register access.
     fn hold_gate(&mut self, cx: &mut BusCx) {
-        let on = self.cr1 & SPE != 0;
-        if on != self.held {
-            self.held = on;
-            self.gate.hold(cx, on);
+        let hold = self.hold();
+        if hold != self.held {
+            self.held = hold;
+            self.gate.hold(cx, hold);
+        }
+    }
+
+    /// What stopping its clock does to the SPI. See [`crate::gate`].
+    fn hold(&self) -> Hold {
+        match self.mode() {
+            Mode::Off => Hold::Idle,
+            Mode::Master => Hold::Working,
+            Mode::Slave => Hold::Unstoppable("stopping the SPI's clock in slave mode"),
         }
     }
 }
@@ -1005,13 +1020,14 @@ impl Registers for Regs {
         u64::from(requested) << self.irq
     }
 
-    /// Halt mode stops fMASTER. The model neither stops the SPI nor wakes
-    /// the chip as a slave, RM0016 rev 14 section 20.3.10 table 45.
+    /// Halt mode stops fMASTER: a master holds, and a slave faults, as the
+    /// model does not have it go on in Halt mode and wake the chip. RM0016
+    /// rev 14 section 20.3.10 table 45.
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.cr1 & SPE != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "Halt mode with the SPI enabled" });
+        match (mode, self.hold()) {
+            (Some(_), Hold::Unstoppable(what)) => Err(PeripheralFault::Unmodelled { what }),
+            _ => Ok(false),
         }
-        Ok(false)
     }
 }
 

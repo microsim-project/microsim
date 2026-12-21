@@ -675,8 +675,7 @@ fn a_read_of_rxcrcr_or_txcrcr_is_undefined() {
     }
 }
 
-/// The registers need the SPI's clock, PCKEN11 in CLK_PCKENR1, and the
-/// clock stays on while SPE is set.
+/// The registers need the SPI's clock, PCKEN11 in CLK_PCKENR1.
 ///
 /// RM0016 rev 14 section 9.9.7, table 17: PCKEN11 gates the SPI.
 #[test]
@@ -687,8 +686,57 @@ fn the_spi_needs_its_clock_gate() {
         b.write(SPI_CR2, 0),
         refused("an access with the SPI's clock gated off in CLK_PCKENR1")
     );
-    b.set(CLK_PCKENR1, 0xFF).set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE);
-    assert!(b.write(CLK_PCKENR1, 0xFD).is_err());
+}
+
+/// RM0016 rev 14 section 9.5: firmware has to "disable properly the
+/// peripheral using the appropriate bit, before stopping the corresponding
+/// clock", so closing the gate of a master with SPE set is a finding.
+/// Section 20.3.10 table 45 has a slave go on detecting SCK without fMASTER
+/// in Halt mode, which the model does not, so closing a slave's faults.
+#[test]
+fn gating_off_the_clock_of_an_enabled_spi() {
+    let mut b = bench();
+    b.set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE);
+    let Err(ComponentFault::Finding { kind, by, .. }) = b.write(CLK_PCKENR1, 0xFD) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+
+    let mut b = bench();
+    b.set(SPI_CR2, SSM).set(SPI_CR1, SPE);
+    let what = "stopping the SPI's clock in slave mode";
+    assert_eq!(
+        b.write(CLK_PCKENR1, 0xFD),
+        Err(ComponentFault::Peripheral {
+            peripheral: "CLK".into(),
+            fault: PeripheralFault::Unmodelled { what }
+        })
+    );
+}
+
+/// RM0016 rev 14 section 20.3.10 table 45: in Halt mode, which stops
+/// fMASTER, "communication resumes when the device is woken up", as it does
+/// behind a closed gate (section 9.5). Closing the gate in the middle of a
+/// byte holds SCK, and the byte goes on once the gate opens, each from the
+/// chip's next edge.
+#[test]
+fn a_master_holds_its_byte_while_its_clock_is_stopped() {
+    let mut b = master(0);
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    let written = b.now();
+    b.set(SPI_DR, 0xA5);
+    let start = written + 2;
+    let closed = start + 3 * HALF;
+    b.at(closed).set(CLK_PCKENR1, 0xFD);
+    b.at(closed + 40).set(CLK_PCKENR1, 0xFF);
+    let held = clock(start, HALF, 8, Level::Low);
+    let held = held.into_iter().map(|(cycle, level)| match cycle > closed {
+        true => (cycle + 40, level),
+        false => (cycle, level),
+    });
+    b.at(start + 16 * HALF + 41);
+    assert_eq!(b.edges(b.sck, written), held.collect::<Vec<_>>());
+    assert_eq!(b.read(SPI_DR), 0xA5);
 }
 
 /// Reads the W25Q16JV's JEDEC ID at fMASTER / 2, with /CS on PA4, and shows

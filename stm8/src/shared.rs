@@ -1,7 +1,7 @@
 //! What the peripherals of an STM8 chip share, which a reset puts back.
 
 use crate::clk::CpuClock;
-use crate::gate::ClockDomains;
+use crate::gate::{ClockDomains, Hold};
 use crate::lsi::{Lsi, Oscillator};
 
 /// What one peripheral sets and others act on.
@@ -13,8 +13,8 @@ pub struct Shared {
     /// CLK_PCKENR1 and CLK_PCKENR2: the peripheral clock gates, see
     /// [`crate::gate`].
     pub gates: [u8; 2],
-    /// The gates of the peripherals that are running, which stay open.
-    pub held: [u8; 2],
+    /// What stopping its clock does to the peripheral behind each gate.
+    pub holds: [[Hold; 8]; 2],
     /// The clock domains of fMASTER and of the gates, which a reset leaves
     /// as they are.
     pub domains: ClockDomains,
@@ -38,15 +38,16 @@ pub struct Shared {
 
 impl Shared {
     /// As after reset, with the LSI `lsi` and the clock domains `domains`:
-    /// SWIM has its pin, every gate is open, the LSI and the HSE are off, no
-    /// port drives a pin, fCPU is fMASTER, the WWDG is stopped, and no AFR
-    /// bit is set and HSECNT is 0x00 until the FLASH loads them. RM0016 rev 14,
-    /// sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
+    /// SWIM has its pin, every gate is open with its peripheral idle, the LSI
+    /// and the HSE are off, no port drives a pin, fCPU is fMASTER, the WWDG is
+    /// stopped, and no AFR bit is set and HSECNT is 0x00 until the FLASH loads
+    /// them. RM0016 rev 14, sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and
+    /// 15.9.1.
     pub fn new(lsi: Lsi, domains: ClockDomains) -> Shared {
         Shared {
             swim_disabled: false,
             gates: [0xFF; 2],
-            held: [0; 2],
+            holds: [[Hold::Idle; 8]; 2],
             domains,
             lsi: Oscillator::new(lsi),
             afr: 0,

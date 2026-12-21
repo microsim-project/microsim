@@ -100,8 +100,13 @@
 // with MOE clear for a channel with CCiE and CCiNE clear, where table 38
 // says any and section 17.7.30, OSSI, those with CCiE set.
 //!
-//! The registers work only while the gate in CLK_PCKENR1 is open, and the
-//! gate stays open while the counter runs: see [`crate::gate`].
+//! The registers work only while the gate in CLK_PCKENR1 is open. Closing it
+//! while the counter runs is a finding, and the timer holds until the gate
+//! opens, as it does in Halt mode, which stops fMASTER (RM0016 rev 14
+//! section 10.2.2): see [`crate::gate`]. Stopping the clock of a timer with
+//! a channel that captures faults, as the model would see the input's edges
+//! that the timer missed, and so does stopping TIM1's with BKE set, as the
+//! break acts "even if no clock is provided to the timer" (section 17.5.8).
 //!
 //! Not modelled, and a fault when selected: OPM, which TIM2 and TIM3 lack
 //! but whose bit stops the counter (section 18.6.1), the input filters, a
@@ -129,7 +134,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::remap::Route;
 use crate::tim4::Layout;
 use output::{Control, Output};
@@ -885,6 +890,19 @@ impl Regs {
         self.raised_at[flag.trailing_zeros() as usize] = cycle;
     }
 
+    /// What stopping the timer's clock does to it. See [`crate::gate`].
+    fn hold(&self) -> Hold {
+        if self.break_input().is_some() {
+            Hold::Unstoppable("stopping TIM1's clock with its break enabled (BKE)")
+        } else if (0..self.channels.len()).any(|index| self.input(index).is_some()) {
+            Hold::Unstoppable("stopping the clock of a timer with a channel that captures")
+        } else if self.cr1 & CEN != 0 {
+            Hold::Working
+        } else {
+            Hold::Idle
+        }
+    }
+
     // ---- inputs ----
 
     /// The pin channel `index` captures from, while it captures.
@@ -1348,13 +1366,11 @@ impl Regs {
         let cycle = cx.cycle;
         match (old & CEN != 0, value & CEN != 0) {
             (false, true) => {
-                self.gate.hold(cx, true);
                 // Section 17.3: the counter starts one CK_PSC cycle after
                 // CEN.
                 self.next_tick = Some(cycle + self.period() - self.prescaled);
             }
             (true, false) => {
-                self.gate.hold(cx, false);
                 let next = self.next_tick.take().expect("a running counter has a next tick");
                 self.prescaled = cycle + self.period() - next;
             }
@@ -1584,6 +1600,7 @@ impl MemoryMapped for Regs {
         self.pins = self.routes.inputs.each_ref().map(|route| route.now(cx));
         self.bkin = self.routes.bkin.now(cx);
         self.write_register(register, value as u8, cx)?;
+        self.gate.hold(cx, self.hold());
         self.refresh(cx.cycle);
         self.check_pins()?;
         self.check_idle_states()
@@ -1604,13 +1621,13 @@ impl Registers for Regs {
         update | channels
     }
 
-    /// Halt mode stops fMASTER, which the model cannot stop under a counter
-    /// that runs. RM0016 rev 14 section 10.2.2.
+    /// Halt mode stops fMASTER (RM0016 rev 14 section 10.2.2): the timer
+    /// holds, unless it does what the model cannot stop.
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.cr1 & CEN != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "Halt mode while the counter runs" });
+        match (mode, self.hold()) {
+            (Some(_), Hold::Unstoppable(what)) => Err(PeripheralFault::Unmodelled { what }),
+            _ => Ok(false),
         }
-        Ok(false)
     }
 }
 

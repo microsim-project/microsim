@@ -34,6 +34,7 @@ const CCRH: u32 = I2C + 0x0C;
 const TRISER: u32 = I2C + 0x0D;
 const PECR: u32 = I2C + 0x0E;
 const CLK_CKDIVR: u32 = 0x50C6;
+const CLK_PCKENR1: u32 = 0x50C7;
 
 /// The I2C's interrupt. DS6120 rev 15 table 10.
 const IRQ: u32 = 19;
@@ -328,6 +329,23 @@ fn the_registers_reset_to_rm0016s_values() {
 /// RM0016 rev 14 section 21.4.2: the interface "switches from Slave to
 /// Master mode" only on a START, and section 21.7.1, PE: "0: Peripheral
 /// disable".
+/// The I2C catches up with the bus from what its pins did, which a stopped
+/// clock would miss, and the model does not: closing its gate, PCKEN10
+/// (RM0016 rev 14 section 9.9.7, table 17), with PE set faults.
+#[test]
+fn gating_off_the_clock_of_an_enabled_i2c_faults() {
+    let mut b = bench(false);
+    b.standard_mode();
+    let what = "stopping the I2C's clock with PE set";
+    assert_eq!(
+        b.write(CLK_PCKENR1, 0xFE),
+        Err(ComponentFault::Peripheral {
+            peripheral: "CLK".into(),
+            fault: PeripheralFault::Unmodelled { what }
+        })
+    );
+}
+
 #[test]
 fn a_disabled_i2c_leaves_the_lines_to_the_pull_ups() {
     let mut b = board(stm8_asm!("wfi"), false);

@@ -9,7 +9,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{Kind, Register};
@@ -1120,20 +1120,43 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
 
 /// RM0016 rev 14 section 9.5: "you have to disable properly the peripheral
 /// using the appropriate bit, before stopping the corresponding clock".
+/// Closing the gate of a UART whose receiver is on is a finding, and of one
+/// that is off is not.
 #[test]
-fn gating_off_the_clock_of_an_enabled_uart1_faults() {
+fn gating_off_the_clock_of_an_enabled_uart1_is_a_finding() {
     let (mut mcu, _) = uart(REN);
-    assert_eq!(
-        mcu.write(CLK_PCKENR1, Size::Byte, 0xF7),
-        Err(in_u1(named(
-            "CLK",
-            PeripheralFault::Unmodelled {
-                what: "stopping the clock of a running peripheral (CLK_PCKENRx)"
-            }
-        )))
-    );
+    let Err(ComponentFault::Finding { kind, by, .. }) =
+        mcu.write(CLK_PCKENR1, Size::Byte, 0xF7).map_err(of_u1)
+    else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+
+    let (mut mcu, _) = uart(REN);
     write(&mut mcu, CR2, 0);
     write(&mut mcu, CLK_PCKENR1, 0xF7);
+}
+
+/// RM0016 rev 14 section 9.5: clearing PCKEN13 stops fMASTER to UART1 on
+/// the STM8S103. A frame that comes and goes behind the closed gate is
+/// lost, and the receiver takes the next once the gate opens.
+#[test]
+fn a_frame_sent_to_a_gated_uart_is_lost() {
+    let (mut mcu, _) = uart(REN);
+    mcu.sim.allow(FindingKind::ClockStopped);
+    let driver = line(&mut mcu);
+    write(&mut mcu, CLK_PCKENR1, 0xF7);
+    let start = mcu.cycles() + DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0x55, true));
+    run_to(&mut mcu, start, 11 * DIV);
+    write(&mut mcu, CLK_PCKENR1, 0xFF);
+    after(&mut mcu, DIV);
+    assert_eq!(read(&mut mcu, SR) & RXNE, 0);
+    let start = mcu.cycles() + DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA5, true));
+    run_to(&mut mcu, start, 10 * DIV);
+    assert_eq!(read(&mut mcu, SR) & RXNE, RXNE);
+    assert_eq!(read(&mut mcu, DR), 0xA5);
 }
 
 // ---- what is not modelled ----

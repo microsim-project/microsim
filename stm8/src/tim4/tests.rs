@@ -6,11 +6,11 @@ use microsim_asm::stm8_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
-use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::{in_chip, in_u1, named};
+use crate::halt::tests::{in_chip, in_u1, named, of_u1};
 use crate::{stm8s103, stm8s105};
 
 const CR1: u32 = 0x5340;
@@ -233,21 +233,40 @@ fn tim4_with_its_clock_gated_off_faults() {
 
 /// RM0016 rev 14 section 9.5: "you have to disable properly the peripheral
 /// using the appropriate bit, before stopping the corresponding clock".
+/// Closing the gate of a counter that runs is a finding, and of a stopped
+/// one is not.
 #[test]
-fn gating_off_the_clock_of_a_running_tim4_faults() {
+fn gating_off_the_clock_of_a_running_tim4_is_a_finding() {
     let mut mcu = idle();
     start(&mut mcu, 0);
-    assert_eq!(
-        mcu.write(CLK_PCKENR1, Size::Byte, 0xEF),
-        Err(in_u1(named(
-            "CLK",
-            PeripheralFault::Unmodelled {
-                what: "stopping the clock of a running peripheral (CLK_PCKENRx)"
-            }
-        )))
-    );
+    let Err(ComponentFault::Finding { kind, by, .. }) =
+        mcu.write(CLK_PCKENR1, Size::Byte, 0xEF).map_err(of_u1)
+    else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::ClockStopped, "CLK_PCKENR1"));
+
+    let mut mcu = idle();
+    start(&mut mcu, 0);
     write(&mut mcu, CR1, 0);
     write(&mut mcu, CLK_PCKENR1, 0xEF);
+}
+
+/// RM0016 rev 14 section 9.5: clearing PCKEN14 stops fMASTER to TIM4, and
+/// setting it starts it again. The counter holds behind the closed gate,
+/// and counts on once it opens, each from the chip's next edge.
+#[test]
+fn tim4_holds_its_count_behind_a_closed_gate() {
+    let mut mcu = idle();
+    mcu.sim.allow(FindingKind::ClockStopped);
+    let cen = start(&mut mcu, 0);
+    run_to(&mut mcu, cen, 10);
+    write(&mut mcu, CLK_PCKENR1, 0xEF);
+    run_to(&mut mcu, cen, 30);
+    write(&mut mcu, CLK_PCKENR1, 0xFF);
+    assert_eq!(read(&mut mcu, CNTR), 10);
+    run_to(&mut mcu, cen, 35);
+    assert_eq!(read(&mut mcu, CNTR), 15);
 }
 
 /// What the model leaves out faults. RM0016 rev 14 sections 19.6.1 to

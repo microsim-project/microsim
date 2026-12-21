@@ -12,7 +12,7 @@ use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
 use crate::description::Description;
-use crate::halt::tests::{in_chip, in_u1, named};
+use crate::halt::tests::{in_chip, in_u1, named, of_u1};
 use crate::{stm8s103, stm8s105};
 
 /// TIM2's registers on the STM8S103F3. DS6120 rev 15 table 8.
@@ -571,6 +571,30 @@ fn tim2_with_its_clock_gated_off_faults() {
             }
         )))
     );
+}
+
+/// A channel that captures sees the edges of its input at the cycles of
+/// fMASTER after them (section 17.5.3), which a stopped clock would miss,
+/// and the model does not: closing the gate of a timer that captures
+/// faults, and of one that counts is a finding (section 9.5).
+#[test]
+fn gating_off_the_clock_of_a_timer_that_captures_faults() {
+    let mut mcu = idle();
+    write(&mut mcu, CCMR1, 0x01);
+    write(&mut mcu, CCER1, 0x01);
+    let what = "stopping the clock of a timer with a channel that captures";
+    assert_eq!(
+        mcu.write(CLK_PCKENR1, Size::Byte, 0xDF),
+        Err(in_u1(named("CLK", PeripheralFault::Unmodelled { what })))
+    );
+    write(&mut mcu, CCER1, 0);
+    write(&mut mcu, CR1, CEN);
+    let Err(ComponentFault::Finding { kind, .. }) =
+        mcu.write(CLK_PCKENR1, Size::Byte, 0xDF).map_err(of_u1)
+    else {
+        panic!("no finding");
+    };
+    assert_eq!(kind, FindingKind::ClockStopped);
 }
 
 #[test]

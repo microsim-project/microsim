@@ -88,11 +88,15 @@
 //! TODO: test on hardware whether LSIEN alone keeps the LSI running in Halt
 //! mode, and whether the HSE starts again on wakeup with HSEEN set.
 //!
-//! # Not modelled
+//! # Peripheral clock gates
 //!
-//! The peripheral clock gates, CLK_PCKENR1 and CLK_PCKENR2, are in what the
-//! peripherals share (section 9.5, see [`crate::gate`]). Closing the gate of
-//! a peripheral that is running faults, as the model would go on running.
+//! CLK_PCKENR1 and CLK_PCKENR2 are in what the peripherals share (section
+//! 9.5, see [`crate::gate`]). Clearing a bit stops its peripheral's clock
+//! from the chip's next edge, and setting it starts it again. Closing the
+//! gate of a peripheral at work is a finding, and of one that does what the
+//! model cannot stop a fault.
+//!
+//! # Not modelled
 //!
 //! What is not modelled faults: changing CPUDIV while the WWDG runs, a
 //! master clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
@@ -104,12 +108,13 @@
 //! faults too, and switching to the LSI with LSI_EN clear is undefined.
 
 use microsim_core::PeripheralFault;
+use microsim_core::finding::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::halt;
 use crate::lsi::User;
 use crate::shared::Shared;
@@ -868,11 +873,21 @@ impl Regs {
 /// Set the gates of CLK_PCKENR1, `register` 0, or CLK_PCKENR2, 1.
 fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
-    if shared.held[register] & !value != 0 {
-        return Err(PeripheralFault::Unmodelled {
-            what: "stopping the clock of a running peripheral (CLK_PCKENRx)",
-        });
+    let closing = shared.gates[register] & !value;
+    let mut working = false;
+    for bit in (0..8).filter(|bit| closing & 1 << bit != 0) {
+        match shared.holds[register][bit] {
+            Hold::Idle => {}
+            Hold::Working => working = true,
+            Hold::Unstoppable(what) => return Err(PeripheralFault::Unmodelled { what }),
+        }
     }
+    if working {
+        let by = if register == 0 { "CLK_PCKENR1" } else { "CLK_PCKENR2" };
+        let time = cx.time();
+        cx.report(Finding::clock_stopped(time, by));
+    }
+    let shared = cx.shared::<Shared>();
     let changed = shared.gates[register] ^ value;
     if changed == 0 {
         return Ok(());

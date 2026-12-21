@@ -82,6 +82,11 @@ pub enum FindingKind {
     /// what the specification allows. On hardware the receiver ignores or
     /// misreads it, so a link that works does so by luck.
     Protocol,
+    /// Firmware stopped the clock of a peripheral that was at work, where
+    /// its datasheet says to disable the peripheral first. On hardware the
+    /// peripheral freezes where it was, and what it drives holds until its
+    /// clock runs again, which the firmware may not expect.
+    ClockStopped,
 }
 
 impl fmt::Display for FindingKind {
@@ -103,6 +108,7 @@ impl fmt::Display for FindingKind {
             FindingKind::UndefinedRegister => "read register bits that hold no defined value",
             FindingKind::Overrun => "raised a request again before the last was served",
             FindingKind::Protocol => "broke the protocol of its bus",
+            FindingKind::ClockStopped => "stopped the clock of a peripheral at work",
         })
     }
 }
@@ -218,6 +224,11 @@ impl Finding<()> {
     /// `net`, noticed at `time`.
     pub fn protocol(net: NetId, time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::Protocol, net: Some(net), time, by, component: () }
+    }
+
+    /// `by` stopped the clock of a peripheral at work at `time`.
+    pub fn clock_stopped(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::ClockStopped, net: None, time, by, component: () }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

@@ -27,8 +27,10 @@
 //! The registers are where the product puts them, in one of two layouts: see
 //! [`Layout`].
 //!
-//! The registers work only while the gate in CLK_PCKENR1 is open, and the
-//! gate stays open while the counter runs: see [`crate::gate`].
+//! The registers work only while the gate in CLK_PCKENR1 is open. Closing it
+//! while the counter runs is a finding, and the counter holds until the gate
+//! opens, as it does in Halt mode, which stops fMASTER (RM0016 rev 14
+//! section 10.2.2): see [`crate::gate`].
 //!
 //! Not modelled, and a fault when selected: one-pulse mode, CNTR written
 //! above ARR, ARR written below CNTR without preload, ARR = 0, which RM0016
@@ -42,7 +44,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 
 use crate::description::ModelledRegister;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 
 // The offsets of the spaced layout. The compact one has each register after CR1
 // two bytes lower.
@@ -336,14 +338,14 @@ impl Regs {
         let cycle = cx.cycle;
         match (old & CEN != 0, value & CEN != 0) {
             (false, true) => {
-                self.gate.hold(cx, true);
+                self.gate.hold(cx, Hold::Working);
                 // Section 17.3: the counter starts one CK_PSC cycle after
                 // CEN.
                 let left = self.period() - self.prescaled;
                 self.next_tick = Some(cycle + left);
             }
             (true, false) => {
-                self.gate.hold(cx, false);
+                self.gate.hold(cx, Hold::Idle);
                 let next = self.next_tick.take().expect("a running counter has a next tick");
                 let last = next - self.period();
                 self.prescaled = cycle - last;
@@ -417,15 +419,6 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         if self.uif && self.ier & UIE != 0 && self.raised_at < cycle { 1 << self.irq } else { 0 }
-    }
-
-    /// Halt mode stops fMASTER, which the model cannot stop under a counter
-    /// that runs. RM0016 rev 14 section 10.2.2.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.cr1 & CEN != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "Halt mode while the counter runs" });
-        }
-        Ok(false)
     }
 }
 

@@ -10,13 +10,14 @@
 //!
 //! HALT stops fMASTER, and with it the core and the peripherals it clocks.
 //! The chip tells the peripherals with [`Request::Sleep`] and [`HALT`], and
-//! CLK stops fMASTER's clock domain: see [`crate::clk`]. A UART's receiver
-//! then waits for its clock, and a frame that comes and goes meanwhile is
-//! lost. Other peripherals that run on fMASTER fault if they have anything
-//! to do while the chip halts: a timer that counts, a UART that sends, the
-//! SPI or the I2C enabled, the WWDG, whose counter runs even while the
-//! watchdog is stopped, and the FLASH while it programs. The IWDG runs on
-//! the LSI, and on in Halt mode.
+//! CLK stops fMASTER's clock domain: see [`crate::clk`]. A peripheral on
+//! fMASTER holds where it was until the chip wakes: a timer its count, a
+//! UART the frame it sends, and an SPI master its byte. A frame that comes
+//! and goes meanwhile is lost. One that does what the model cannot stop
+//! faults (see [`crate::gate`]): a timer whose channel captures, TIM1 with
+//! its break enabled, the SPI as a slave, the I2C enabled, the WWDG, whose
+//! counter runs even while the watchdog is stopped, and the FLASH while it
+//! programs. The IWDG runs on the LSI, and on in Halt mode.
 //!
 //! Only the interrupts that the datasheets' interrupt tables mark as
 //! "Wakeup from halt mode", or "Wakeup from active-halt mode", wake the

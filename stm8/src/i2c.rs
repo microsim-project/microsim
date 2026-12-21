@@ -76,8 +76,10 @@
 //! ITERREN, from the cycle after the flag rises (section 21.6). Both share
 //! the I2C's vector.
 //!
-//! The registers work only while the I2C's gate in CLK_PCKENR1 is open, and
-//! the gate stays open while PE is set: see [`crate::gate`].
+//! The registers work only while the I2C's gate in CLK_PCKENR1 is open.
+//! Closing it with PE set faults, as the I2C catches up with the bus from
+//! what its pins did, which it would miss without its clock: see
+//! [`crate::gate`].
 //!
 //! Not modelled, and a fault: slave mode, which a START by another device
 //! while PE is set would need, 10-bit addresses, PEC (PECR), the software
@@ -99,7 +101,7 @@ use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::remap::Route;
 
 const CR1: u32 = 0x00;
@@ -267,7 +269,7 @@ pub struct Regs {
     free_at: u64,
     /// The master is on the bus, from its START to its STOP.
     own: bool,
-    /// The gate is held open, as PE was set at the last register access.
+    /// The gate is held, as PE was set at the last register access.
     held: bool,
     /// Counts PE being set or cleared, so that a transfer can tell.
     enabled: u64,
@@ -1198,12 +1200,13 @@ impl Regs {
         Ok(addr - self.base)
     }
 
-    /// Hold the gate open while PE is set.
+    /// Hold the gate while PE is set.
     fn hold_gate(&mut self, cx: &mut BusCx) {
         let on = self.cr1 & PE != 0;
         if on != self.held {
             self.held = on;
-            self.gate.hold(cx, on);
+            let hold = Hold::Unstoppable("stopping the I2C's clock with PE set");
+            self.gate.hold(cx, if on { hold } else { Hold::Idle });
         }
     }
 }

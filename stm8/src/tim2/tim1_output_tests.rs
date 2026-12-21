@@ -262,6 +262,21 @@ fn clearing_moe_takes_the_idle_levels_after_the_dead_time_with_ossi() {
     }
 }
 
+/// RM0016 rev 14 section 17.5.8: the break acts "even if no clock is
+/// provided to the timer", which the model does not: closing TIM1's gate,
+/// PCKEN17, with BKE set faults.
+#[test]
+fn gating_off_tim1s_clock_with_its_break_enabled_faults() {
+    let mut mcu = idle();
+    break_input(&mut mcu);
+    write(&mut mcu, BKR, BKE);
+    let what = "stopping TIM1's clock with its break enabled (BKE)";
+    assert_eq!(
+        mcu.write(0x50C7, Size::Byte, 0x7F),
+        Err(in_chip("STM8S207MBT", named("CLK", PeripheralFault::Unmodelled { what })))
+    );
+}
+
 /// RM0016 rev 14 section 17.5.8: with BKE set, the break input at its active
 /// level, low with BKP clear, clears MOE and sets BIF, which requests the
 /// update interrupt with BIE (DS5839 rev 13 table 11). While it stays

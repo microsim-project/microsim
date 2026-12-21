@@ -91,8 +91,12 @@
 // counts; whether an idle frame sets RXNE, as "the same procedure as a data
 // received character" (section 22.3.3) might mean.
 //!
-//! The registers work only while the UART's gate in CLK_PCKENR1 is open, and
-//! the gate stays open while the transmitter or the receiver is enabled: see
+//! The registers work only while the UART's gate in CLK_PCKENR1 is open.
+//! Closing it while the transmitter or the receiver is enabled is a finding.
+//! Behind a closed gate or in Halt mode, which stops fMASTER, the UART holds
+//! where it was: "the UART stops transmitting/receiving until Halt mode is
+//! exited" (section 22.5 table 59). A frame being sent goes on once the clock
+//! runs again, and a frame that comes and goes meanwhile is lost: see
 //! [`crate::gate`].
 //!
 //! Not modelled, and a fault when selected: the UARTD low-power stop, mute
@@ -110,7 +114,7 @@ use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 
 /// A kind of UART: the STM8S's UART1, UART2 or UART3. RM0016 rev 14
 /// section 22.1, table 52.
@@ -876,7 +880,7 @@ impl Regs {
             // "Receiver is enabled and begins searching for a start bit".
             self.search_from = cx.cycle;
         }
-        self.gate.hold(cx, sending || receiving);
+        self.gate.hold(cx, if sending || receiving { Hold::Working } else { Hold::Idle });
         Ok(())
     }
 
@@ -1049,19 +1053,6 @@ impl Registers for Regs {
             || on(self.idle, ILIEN, Flag::Idle)
             || parity_error;
         u64::from(transmitter) << tx | u64::from(receiver) << rx
-    }
-
-    /// Halt mode stops fMASTER, and with it the UART: "the UART stops
-    /// transmitting/receiving until Halt mode is exited", RM0016 rev 14
-    /// section 22.5 table 59. The model cannot stop it under a frame being
-    /// sent.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && (self.tx_busy || self.tdr.is_some()) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Halt mode while the transmitter sends",
-            });
-        }
-        Ok(false)
     }
 }
 

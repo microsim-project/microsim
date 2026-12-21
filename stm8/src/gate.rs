@@ -6,7 +6,9 @@
 //!
 //! Each gate that a peripheral has is a clock domain under fMASTER's, which
 //! is under the chip's clock: see [`ClockDomains`]. CLK opens and closes
-//! them, and fMASTER's too, which Halt and Active-halt mode stop.
+//! them, and fMASTER's too, which Halt and Active-halt mode stop. A
+//! peripheral behind a closed gate holds where it was, and each says what
+//! that does to it with a [`Hold`].
 
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::BusCx;
@@ -31,13 +33,34 @@ impl Gate {
         cx.shared::<Shared>().gates[self.register] & self.mask() != 0
     }
 
-    /// The peripheral starts or stops running. While it runs, its gate
-    /// stays open: CLK refuses to close it, as the model would go on
-    /// running without its clock.
-    pub fn hold(self, cx: &mut BusCx, running: bool) {
-        let held = &mut cx.shared_mut::<Shared>().held[self.register];
-        *held = if running { *held | self.mask() } else { *held & !self.mask() };
+    /// What stopping the peripheral's clock does to it from now on, until
+    /// it says otherwise.
+    pub fn hold(self, cx: &mut BusCx, hold: Hold) {
+        let bit = usize::from(self.bit);
+        // Borrowing what is shared to change it has every peripheral polled.
+        if cx.shared::<Shared>().holds[self.register][bit] != hold {
+            cx.shared_mut::<Shared>().holds[self.register][bit] = hold;
+        }
     }
+}
+
+/// What stopping a peripheral's clock, by closing its gate or in Halt mode,
+/// does to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    /// It is idle, and waits for its clock.
+    #[default]
+    Idle,
+    /// It is at work, and freezes where it was until its clock runs again.
+    /// RM0016 rev 14 section 9.5 has firmware "disable properly the
+    /// peripheral using the appropriate bit, before stopping the
+    /// corresponding clock", so closing its gate is a finding. Halt mode
+    /// is not.
+    Working,
+    /// It does something without its clock that the model does not cover,
+    /// such as an input that a stopped clock would miss edges of. Stopping
+    /// its clock faults, with what it does.
+    Unstoppable(&'static str),
 }
 
 /// The clock domains of fMASTER and of the gates, which the chip has from
