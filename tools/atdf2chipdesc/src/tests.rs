@@ -10,7 +10,7 @@ use super::*;
 /// The ATDF of `name`, such as `"ATmega328P"`.
 fn atdf(name: &str) -> Device {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../microchip/avr/atdf")
+        .join("../../avr/atdf")
         .join(format!("{name}.atdf"));
     microsim_atdf::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

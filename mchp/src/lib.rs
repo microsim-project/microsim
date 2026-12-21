@@ -32,7 +32,7 @@ unsafe extern "C" {
 const RTLD_NOW: c_int = 2;
 
 /// Where the pack keeps the cores, from this crate's directory.
-const DIR: &str = "../../resources/microchip/ATmega_DFP/simulator/linux64";
+const DIR: &str = "../resources/microchip/ATmega_DFP/simulator/linux64";
 
 /// A core of the pack.
 struct Core {

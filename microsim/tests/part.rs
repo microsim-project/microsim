@@ -41,7 +41,7 @@ fn an_avr_built_by_name_runs_its_firmware_on_the_boards_net() {
     let u1 = part("atmega328p-pu")
         .and_then(|part| part.pad("PB5", led))
         .and_then(|part| part.fuse("CKDIV8", 1))
-        .and_then(|part| part.firmware(&firmware("microchip/avr/tests/firmware/blink-sleep.elf")))
+        .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(u1.name(), "ATmega328P");
@@ -144,7 +144,7 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
     let PartError::Crystal { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "a crystal by name: its start-up time is the crystal's, which is not given");
 
-    let elf = firmware("microchip/avr/tests/firmware/blink.elf");
+    let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(n20().firmware(&elf));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
@@ -264,7 +264,7 @@ fn an_avr_runs_from_the_crystal_its_fuses_select() {
         .and_then(|part| part.fuse("CKSEL", 0b1111))
         .and_then(|part| part.fuse("SUT", 0b11))
         .and_then(|part| part.fuse("CKDIV8", 1))
-        .and_then(|part| part.firmware(&firmware("microchip/avr/tests/firmware/blink-sleep.elf")))
+        .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(sim.run_until(Time::from_ms(900)), Ok(Stop::Deadline));
@@ -341,7 +341,7 @@ fn a_crystal_on_pins_two_oscillators_share_is_told_by_its_frequency() {
 /// The firmware as a programmer writes it into flash, not as an ELF file.
 #[test]
 fn a_memory_is_programmed_by_its_name() {
-    let elf = firmware("microchip/avr/tests/firmware/blink-sleep.elf");
+    let elf = firmware("avr/tests/firmware/blink-sleep.elf");
     let segments = microsim::loader::parse_elf(&elf, microsim::loader::EM_AVR).unwrap();
     let mut flash = Vec::new();
     for segment in &segments {
@@ -418,7 +418,7 @@ fn an_stm8_takes_a_crystal_and_its_memories_but_no_fuses_or_elf_files() {
     let PartError::Fuse { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "ROP is not set by name: an STM8's option bytes are its memory option");
 
-    let elf = firmware("microchip/avr/tests/firmware/blink.elf");
+    let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(tssop20().firmware(&elf));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
 }
