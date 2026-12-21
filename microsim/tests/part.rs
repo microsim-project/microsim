@@ -202,6 +202,44 @@ fn an_rp2040_built_by_name_runs_its_boot_rom() {
     assert_eq!(levels(&sim, led), [Level::High]);
 }
 
+/// A board as in the RP2040 datasheet's figure 17: 3.3 V on every supply but
+/// DVDD, pins 23 and 50, which has 1.1 V of its own (section 2.9.7.2, with the
+/// pins from table 642).
+#[test]
+fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let core = sim.add_net("1V1");
+    let u1 = part("RP2040")
+        .and_then(|part| part.pin("23", core))
+        .and_then(|part| part.pin("50", core))
+        .and_then(|part| part.memory("rom", &rp2040_rom()))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap();
+    sim.add_source(rails.vcc, rails.gnd, 3.3);
+    sim.add_source(core, rails.gnd, 1.1);
+    sim.run_until(Time::from_ms(1)).unwrap();
+    let gpio25 = u1.pin("GPIO25").unwrap();
+    assert_eq!(sim.voltage(gpio25, rails.gnd), Some(3.3), "GPIO25 is high at IOVDD's level");
+}
+
+/// IOVDD is the supply of the pads, so its pins are all on one net. Pin 1 and
+/// pin 10 are two of them (table 642).
+#[test]
+fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("3V3", "GND");
+    let other = sim.add_net("1V8");
+    let error = part("RP2040")
+        .and_then(|part| part.pin("10", other))
+        .and_then(|part| part.memory("rom", &rp2040_rom()))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .err()
+        .unwrap();
+    let pins = "its pins 1, IOVDD, and 10, IOVDD, are on different nets, which is not modelled";
+    assert!(error.to_string().ends_with(pins), "{error}");
+}
+
 /// The RP2040 runs its boot ROM first, which loads the firmware from the
 /// flash on the board (RP2040 datasheet section 2.8). Section 2.16.1: the
 /// crystal oscillator, on XIN and XOUT (table 638), takes "1 MHz to 15 MHz

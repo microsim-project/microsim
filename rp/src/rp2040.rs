@@ -873,7 +873,9 @@ mod tests {
 
     /// The supply pins are those of table 642. GND is the central pad, pin 57.
     /// VREG_VOUT is the regulator's output, which may be left open (section
-    /// 2.9.7.2), and ADC_AVDD the ADC's supply (section 2.9.5).
+    /// 2.9.7.2), and ADC_AVDD the ADC's supply (section 2.9.5). All but IOVDD
+    /// may be on nets of their own: "RP2040 requires five separate power
+    /// supplies" (section 2.9).
     #[test]
     fn the_supply_pins_are_those_of_table_642() {
         use microsim_core::chip::Supply;
@@ -883,22 +885,23 @@ mod tests {
             .iter()
             .map(|supply| (&supply.pin[..], &supply.name[..], supply.kind))
             .collect();
-        let (positive, optional, ground) = (Supply::Positive, Supply::Optional, Supply::Ground);
+        let (positive, separate) = (Supply::Positive, Supply::Separate);
+        let (optional, ground) = (Supply::Optional, Supply::Ground);
         assert_eq!(
             pins,
             [
                 ("1", "IOVDD", positive),
                 ("10", "IOVDD", positive),
                 ("22", "IOVDD", positive),
-                ("23", "DVDD", positive),
+                ("23", "DVDD", separate),
                 ("33", "IOVDD", positive),
                 ("42", "IOVDD", positive),
-                ("43", "ADC_AVDD", positive),
-                ("44", "VREG_VIN", positive),
+                ("43", "ADC_AVDD", separate),
+                ("44", "VREG_VIN", separate),
                 ("45", "VREG_VOUT", optional),
-                ("48", "USB_VDD", positive),
+                ("48", "USB_VDD", separate),
                 ("49", "IOVDD", positive),
-                ("50", "DVDD", positive),
+                ("50", "DVDD", separate),
                 ("57", "GND", ground),
             ]
         );

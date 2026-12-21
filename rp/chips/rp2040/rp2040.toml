@@ -390,12 +390,17 @@ checked = true
 # described as a capacitor's pin: "The regulator must have 1 μF capacitors
 # placed close to its input (VREG_VIN) and output (VREG_VOUT) pins" (section
 # 2.10.1), and it may be left open.
+#
+# "RP2040 requires five separate power supplies" (section 2.9). Tables 636 to
+# 641 have the digital IO of every pad on IOVDD but the USB's, which is on
+# USB_VDD and has no model. No voltage of the other four has an effect on what
+# is modelled.
 [supply]
 IOVDD = { role = "positive", checked = true }
-DVDD = { role = "positive", checked = true }
-VREG_VIN = { role = "positive", checked = true }
-USB_VDD = { role = "positive", checked = true }
-ADC_AVDD = { role = "analog", checked = true }
+DVDD = { role = "positive", apart = true, checked = true }
+VREG_VIN = { role = "positive", apart = true, checked = true }
+USB_VDD = { role = "positive", apart = true, checked = true }
+ADC_AVDD = { role = "analog", apart = true, checked = true }
 VREG_VOUT = { role = "capacitor", checked = true }
 GND = { role = "ground", checked = true }
 
