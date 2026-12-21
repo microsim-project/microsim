@@ -301,8 +301,7 @@ pub enum PartError {
         /// The pads its package has.
         pads: Vec<String>,
     },
-    /// The part's package has no pin of the name that carries a pad or a
-    /// supply.
+    /// The part's package has no pin of the name.
     NoSuchPin { part: String, package: String, pin: String },
     /// The supply pin is on another net already.
     Supplied { part: String, pin: String },
@@ -331,7 +330,7 @@ impl fmt::Display for PartError {
                 write!(f, "the {part} has no pad {pad}. Its pads are {}", pads.join(", "))
             }
             PartError::NoSuchPin { part, package, pin } => {
-                write!(f, "the {part}'s package, {package}, has no pin {pin} that carries a pad")
+                write!(f, "the {part}'s package, {package}, has no pin {pin}")
             }
             PartError::Supplied { part, pin } => {
                 write!(f, "the {part}'s pin {pin} is on another net already")

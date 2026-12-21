@@ -272,7 +272,7 @@ fn supply_pins(pins: &[(u32, &str)]) -> Vec<(String, String)> {
 
 /// The pins that each package of `chip` has, and those of them that are not
 /// connected.
-fn counts(chip: &Chip) -> Vec<(&str, Option<usize>, &[String])> {
+fn counts(chip: &Chip) -> Vec<(&str, usize, &[String])> {
     let packages = chip.packages.iter();
     packages.map(|package| (&package.name[..], package.count, &package.unconnected[..])).collect()
 }
@@ -294,7 +294,7 @@ fn the_supply_pins_of_the_20_pin_packages_are_those_of_table_6() {
             };
             let name = &package.name;
             assert_eq!(supplies(&chip, name), supply_pins(pins), "{datasheet} {name}");
-            assert_eq!(package.count, Some(20), "{datasheet} {name}");
+            assert_eq!(package.count, 20, "{datasheet} {name}");
             assert!(package.unconnected.is_empty(), "{datasheet} {name}");
         }
     }
@@ -631,11 +631,11 @@ fn the_stm8s105s_supply_pins_are_those_of_table_5() {
     assert_eq!(
         counts,
         [
-            ("LQFP32", Some(32), none),
-            ("LQFP44", Some(44), none),
-            ("LQFP48", Some(48), none),
-            ("SDIP32", Some(32), none),
-            ("UFQFPN32", Some(32), none),
+            ("LQFP32", 32, none),
+            ("LQFP44", 44, none),
+            ("LQFP48", 48, none),
+            ("SDIP32", 32, none),
+            ("UFQFPN32", 32, none),
         ]
     );
     let names: Vec<_> = chip.supplies.iter().map(|supply| &supply.name[..]).collect();
@@ -971,11 +971,11 @@ fn the_stm8s207s_supply_pins_are_those_of_table_6() {
     assert_eq!(
         counts,
         [
-            ("LQFP32", Some(32), none),
-            ("LQFP44", Some(44), none),
-            ("LQFP48", Some(48), none),
-            ("LQFP64", Some(64), none),
-            ("LQFP80", Some(80), none),
+            ("LQFP32", 32, none),
+            ("LQFP44", 44, none),
+            ("LQFP48", 48, none),
+            ("LQFP64", 64, none),
+            ("LQFP80", 80, none),
         ]
     );
     let names: Vec<_> = chip.supplies.iter().map(|supply| &supply.name[..]).collect();

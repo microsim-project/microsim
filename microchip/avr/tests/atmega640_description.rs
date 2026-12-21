@@ -230,7 +230,7 @@ fn supply_pins_are_those_of_figure_1_1() {
         "10 VCC", "11 GND", "31 VCC", "32 GND", "61 VCC", "62 GND", "80 VCC", "81 GND", "98 AREF",
         "99 GND", "100 AVCC",
     ];
-    assert_eq!(supply_pins(&chip, "100A"), (pins.map(String::from).to_vec(), Some(100)));
+    assert_eq!(supply_pins(&chip, "100A"), (pins.map(String::from).to_vec(), 100));
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 

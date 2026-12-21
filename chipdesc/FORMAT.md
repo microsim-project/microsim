@@ -256,9 +256,10 @@ VSS = { role = "ground", checked = true }
 # array's A1, or by letters alone, as EP for an exposed pad. A pin with several
 # pads has them bonded together, as pin 1 of the STM32C091's TSSOP20 has PB7
 # and PB8, and so has one with several supplies. A pad that is a port's bit
-# needs no entry of its own under [pad]. Optional: count is how many pins the
-# package has, and unconnected names those that the datasheet says are not
-# connected. With a count, every pin is in pins or unconnected.
+# needs no entry of its own under [pad]. count is how many pins the package
+# has. Every one of them is in pins or, if the datasheet says it is not
+# connected, in unconnected, so that no pin is left out. A pad without a number,
+# such as the exposed pad of many QFN packages, is not a pin.
 [package.TSSOP20]
 count = 20
 pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15", 4 = ["VDD", "VDDA"], 5 = "VSS" }

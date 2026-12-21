@@ -207,7 +207,7 @@ fn supply_pins_are_those_of_figure_1_1() {
     let chip = atmega16u2();
     let pins = ["3 GND", "4 VCC", "27 UCAP", "28 UGND", "31 UVCC", "32 AVCC"];
     for package in ["32A", "32M1-A"] {
-        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), Some(32)));
+        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), 32));
     }
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }

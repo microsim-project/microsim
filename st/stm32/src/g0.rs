@@ -118,7 +118,7 @@ PC14 = { functions = ["OSC32_IN"], checked = true }
 PC15 = { functions = ["OSC32_OUT"], checked = true }
 
 [package]
-PKG4 = { pins = { 1 = "PC14", 2 = "PC15" } }
+PKG4 = { count = 2, pins = { 1 = "PC14", 2 = "PC15" } }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }

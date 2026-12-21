@@ -184,7 +184,7 @@ fn the_supply_pins_are_those_of_table_12() {
     ] {
         let pins = [pair(vdd, "VDD/VDDA"), pair(vdd + 1, "VSS/VSSA")];
         assert_eq!(supplies(name), pins, "{name}");
-        assert_eq!(package(name).count, Some(count), "{name}");
+        assert_eq!(package(name).count, count, "{name}");
     }
     for (name, count, vbat) in [("LQFP48", 48, 4), ("UFQFPN48", 48, 4), ("LQFP64", 64, 6)] {
         let pins = [
@@ -194,7 +194,7 @@ fn the_supply_pins_are_those_of_table_12() {
             pair(vbat + 3, "VSS/VSSA"),
         ];
         assert_eq!(supplies(name), pins, "{name}");
-        assert_eq!(package(name).count, Some(count), "{name}");
+        assert_eq!(package(name).count, count, "{name}");
     }
     assert_eq!(chip.packages.len(), 9);
     assert!(chip.packages.iter().all(|package| package.unconnected.is_empty()));

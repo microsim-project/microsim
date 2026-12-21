@@ -294,7 +294,7 @@ fn the_supply_pins_are_those_of_table_2() {
     assert_eq!(supplies("RHB32"), rhb32);
     assert_eq!(package("RHB32").unconnected, ["8", "32"]);
     let counts: Vec<_> = chip.packages.iter().map(|package| package.count).collect();
-    assert_eq!(counts, [Some(20), Some(20), Some(28), Some(32)]);
+    assert_eq!(counts, [20, 20, 28, 32]);
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }
 

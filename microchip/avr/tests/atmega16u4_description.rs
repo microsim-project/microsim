@@ -244,7 +244,7 @@ fn supply_pins_are_those_of_figure_1_1() {
         "42 AREF", "43 GND", "44 AVCC",
     ];
     for package in ["44ML", "44PW"] {
-        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), Some(44)));
+        assert_eq!(supply_pins(&chip, package), (pins.map(String::from).to_vec(), 44));
     }
     assert!(chip.supplies.iter().all(|supply| supply.checked));
 }

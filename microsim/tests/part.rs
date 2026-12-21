@@ -159,10 +159,7 @@ fn a_pad_or_a_pin_the_package_lacks_is_refused() {
     assert!(error.to_string().starts_with("the STM32C031F4P has no pad PB10. Its pads are PB7, "));
 
     let error = refused(part("STM32C031F4P").unwrap().pin("21", net));
-    assert_eq!(
-        error.to_string(),
-        "the STM32C031F4P's package, TSSOP20, has no pin 21 that carries a pad"
-    );
+    assert_eq!(error.to_string(), "the STM32C031F4P's package, TSSOP20, has no pin 21");
 }
 
 #[test]

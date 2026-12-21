@@ -172,15 +172,15 @@ fn supply_pins_are_those_of_figure_1_1() {
     let quad = ["3 GND", "4 VCC", "5 GND", "6 VCC", "18 AVCC", "20 AREF", "21 GND"];
     let dip = ["7 VCC", "8 GND", "20 AVCC", "21 AREF", "22 GND"];
     let m328p = description("atmega328p");
-    assert_eq!(supply_pins(&m328p, "32A"), (quad.map(String::from).to_vec(), Some(32)));
-    assert_eq!(supply_pins(&m328p, "32M1-A"), (quad.map(String::from).to_vec(), Some(32)));
+    assert_eq!(supply_pins(&m328p, "32A"), (quad.map(String::from).to_vec(), 32));
+    assert_eq!(supply_pins(&m328p, "32M1-A"), (quad.map(String::from).to_vec(), 32));
     let vqfn = ["3 VCC", "4 GND", "16 AVCC", "17 AREF", "18 GND"];
-    assert_eq!(supply_pins(&m328p, "28M1"), (vqfn.map(String::from).to_vec(), Some(28)));
-    assert_eq!(supply_pins(&m328p, "28P3"), (dip.map(String::from).to_vec(), Some(28)));
+    assert_eq!(supply_pins(&m328p, "28M1"), (vqfn.map(String::from).to_vec(), 28));
+    assert_eq!(supply_pins(&m328p, "28P3"), (dip.map(String::from).to_vec(), 28));
     let m168p = description("atmega168p");
-    assert_eq!(supply_pins(&m168p, "32A"), (quad.map(String::from).to_vec(), Some(32)));
-    assert_eq!(supply_pins(&m168p, "32M1-A"), (quad.map(String::from).to_vec(), Some(32)));
-    assert_eq!(supply_pins(&m168p, "28P3"), (dip.map(String::from).to_vec(), Some(28)));
+    assert_eq!(supply_pins(&m168p, "32A"), (quad.map(String::from).to_vec(), 32));
+    assert_eq!(supply_pins(&m168p, "32M1-A"), (quad.map(String::from).to_vec(), 32));
+    assert_eq!(supply_pins(&m168p, "28P3"), (dip.map(String::from).to_vec(), 28));
     for chip in [m328p, m168p] {
         assert!(chip.supplies.iter().all(|supply| supply.checked), "{}", chip.name);
     }

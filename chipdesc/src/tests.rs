@@ -108,6 +108,7 @@ PA2 = { af = { 0 = ["USART1.CK", "EVENTOUT"], 1 = "USART2.TX" }, checked = true 
 PB7 = { af = { 0 = "USART1.RX" } }
 
 [package.TSSOP20]
+count = 2
 pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }
 checked = true
 
@@ -232,6 +233,7 @@ PD6 = { functions = ["TC0.OCA", "EXINT.PCINT22"], checked = true }
 ADC6 = { functions = [], port = false, checked = true }
 
 [package.TQFP32]
+count = 3
 pins = { 19 = "ADC6", 30 = "PD0", 31 = "PD1" }
 checked = true
 
@@ -911,7 +913,7 @@ fn an_msp430_s_interrupts_are_its_vectors_below_reset() {
 fn pins_are_in_the_order_of_their_numbers_and_then_of_their_letters() {
     let pins =
         r#"pins = { 10 = "PA2", EP = "PA2", A10 = "PA2", 2 = "PA2", A2 = "PA2", B1 = "PA2" }"#;
-    let text = with(ARM_CHIP, r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }"#, pins);
+    let text = with(&with(ARM_CHIP, "count = 2", "count = 6"), PINS, pins);
     let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
     let package = &chip.packages[0];
     let names: Vec<&str> = package.pins.iter().map(|(pin, _)| &pin[..]).collect();
@@ -923,7 +925,8 @@ fn pins_are_in_the_order_of_their_numbers_and_then_of_their_letters() {
 /// The sample's package line.
 const PINS: &str = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }"#;
 
-/// The Arm sample with supplies, and `package` as its package's lines.
+/// The Arm sample with supplies, and `package` as its package's lines, with
+/// its count.
 fn supplied(package: &str) -> Result<Chip, Error> {
     let supply = r#"[supply]
 VDD = { role = "positive", checked = true }
@@ -932,14 +935,15 @@ VSS = { role = "ground" }
 VREF = { role = "reference", checked = true }
 
 [package.TSSOP20]"#;
-    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", supply), PINS, package);
+    let counted = format!("count = 2\n{PINS}");
+    let text = with(&with(ARM_CHIP, "[package.TSSOP20]", supply), &counted, package);
     load(ARM_FAMILY, &arm_kinds(), &text)
 }
 
 #[test]
 fn a_package_tells_its_supply_pins_from_those_with_pads() {
     let package = r#"pins = { 1 = ["PB7", "PA2"], 3 = "PA2", 5 = "VSS", 4 = ["VDD", "VDDA"] }"#;
-    let chip = supplied(package).unwrap();
+    let chip = supplied(&format!("count = 4\n{package}")).unwrap();
     let names: Vec<_> =
         chip.supplies.iter().map(|supply| (&supply.name[..], supply.role)).collect();
     let roles = [Role::Positive, Role::Analog, Role::Reference, Role::Ground];
@@ -981,9 +985,10 @@ fn a_package_with_a_count_accounts_for_every_pin() {
     let package = &chip.packages[0];
     assert_eq!(
         (package.count, &package.unconnected[..]),
-        (Some(6), &["2".to_owned(), "6".to_owned()][..])
+        (6, &["2".to_owned(), "6".to_owned()][..])
     );
-    assert_eq!(supplied(pins).unwrap().packages[0].count, None);
+    let message = supplied(pins).unwrap_err().message;
+    assert!(message.contains("missing field `count`"), "{message}");
 
     let message =
         supplied(&format!("count = 6\nunconnected = [\"2\"]\n{pins}")).unwrap_err().message;
@@ -992,7 +997,7 @@ fn a_package_with_a_count_accounts_for_every_pin() {
 
 #[test]
 fn a_pin_is_not_a_pad_and_a_supply_or_unconnected_and_something() {
-    let error = |package: &str| supplied(package).unwrap_err().message;
+    let error = |package: &str| supplied(&format!("count = 1\n{package}")).unwrap_err().message;
     let message = error(r#"pins = { 1 = ["PB7", "VDD"] }"#);
     assert!(
         message.contains("pin 1 of package TSSOP20 carries both a pad and a supply"),

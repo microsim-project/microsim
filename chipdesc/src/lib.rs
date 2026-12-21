@@ -534,9 +534,9 @@ pub struct Package {
     pub supplies: Vec<(String, Vec<String>)>,
     /// The pins that the datasheet says are not connected.
     pub unconnected: Vec<String>,
-    /// How many pins the package has, if the description says. Then every
-    /// one of them is among its pins, its supplies or the unconnected.
-    pub count: Option<usize>,
+    /// How many pins the package has. Every one of them is among its pins,
+    /// its supplies or the unconnected.
+    pub count: usize,
     pub checked: bool,
 }
 
@@ -1657,15 +1657,15 @@ impl Loader<'_> {
                 return invalid(CHIP, format!("package {name} lists an unconnected pin twice"));
             }
             let listed = package.pins.len() + unconnected.len();
-            if package.count.is_some_and(|count| count != listed) {
-                let count = package.count.unwrap_or_default();
+            let count = package.count;
+            if count != listed {
                 let what = format!("package {name} has {count} pins, and lists {listed}");
                 return invalid(
                     CHIP,
                     format!("{what}: every pin carries a pad or a supply, or is unconnected"),
                 );
             }
-            let (name, count, checked) = (name.clone(), package.count, package.checked);
+            let (name, checked) = (name.clone(), package.checked);
             packages.push(Package { name, pins, supplies, unconnected, count, checked });
         }
         Ok(packages)

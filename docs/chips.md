@@ -108,9 +108,7 @@ package, as any pin, and `rails` powers those that are left: a supply from the
 positive rail and a ground from the ground. A supply or a ground on no net
 fails the build, as a chip without power does nothing. A pin for a reference
 or a regulator's capacitor may stay open. A chip's drivers are between one
-pair of rails, so supplies on different nets are refused, and grounds too. A
-part whose description has no supply pins yet is powered by `rails` as a
-whole.
+pair of rails, so supplies on different nets are refused, and grounds too.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

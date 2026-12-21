@@ -388,7 +388,7 @@ pub struct Supply {
 #[serde(deny_unknown_fields)]
 pub struct Package {
     pub pins: BTreeMap<String, OneOrMore>,
-    pub count: Option<usize>,
+    pub count: usize,
     #[serde(default)]
     pub unconnected: Vec<String>,
     #[serde(default)]

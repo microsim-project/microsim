@@ -1487,7 +1487,7 @@ gate = { register = "RCC.APBENR2", bit = 14 }
 PA2 = { af = { 1 = "USART1.TX", 2 = "USART1.CK", 7 = "EVENTOUT" } }
 
 [package]
-TSSOP20 = { pins = {} }
+TSSOP20 = { count = 0, pins = {} }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
@@ -1580,14 +1580,17 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
 
     #[test]
     fn a_part_has_the_pads_on_its_packages_pins() {
-        let chip = sample(|text| text.replace("pins = {}", r#"pins = { 1 = "PA2" }"#)).unwrap();
+        let chip = sample(|text| {
+            text.replace("count = 0, pins = {}", r#"count = 1, pins = { 1 = "PA2" }"#)
+        })
+        .unwrap();
         assert_eq!(chip.pins, ["PA2"]);
     }
 
     #[test]
     fn a_pin_with_several_pads_bonds_them() {
-        let pins = r#"pins = { 1 = ["PA2", "PA3"], 2 = "PA4" }"#;
-        let chip = sample(|text| text.replace("pins = {}", pins)).unwrap();
+        let pins = r#"count = 2, pins = { 1 = ["PA2", "PA3"], 2 = "PA4" }"#;
+        let chip = sample(|text| text.replace("count = 0, pins = {}", pins)).unwrap();
         assert_eq!(chip.pins, ["PA2", "PA3", "PA4"]);
         assert_eq!(chip.bonds, [["PA2", "PA3"]]);
         assert_eq!(chip.bonded("PA3").collect::<Vec<_>>(), ["PA3", "PA2"]);

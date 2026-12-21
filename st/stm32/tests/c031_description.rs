@@ -524,12 +524,12 @@ fn the_supply_pins_are_those_of_table_12() {
     {
         let pins = [pair(vdd, "VDD/VDDA"), pair(vdd + 1, "VSS/VSSA")];
         assert_eq!(supplies(name), pins, "{name}");
-        assert_eq!(package(name).count, Some(count), "{name}");
+        assert_eq!(package(name).count, count, "{name}");
     }
     for name in ["LQFP48", "UFQFPN48"] {
         let pins = [pair(5, "VREF+"), pair(6, "VDD/VDDA"), pair(7, "VSS/VSSA")];
         assert_eq!(supplies(name), pins, "{name}");
-        assert_eq!(package(name).count, Some(48), "{name}");
+        assert_eq!(package(name).count, 48, "{name}");
     }
     assert!(chip.packages.iter().all(|package| package.unconnected.is_empty()));
     assert!(chip.supplies.iter().all(|supply| supply.checked));

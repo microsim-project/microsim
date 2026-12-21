@@ -324,7 +324,7 @@ pub fn atdf_boot_words(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<u32> {
 
 /// The supply pins of the chip's package `package` in the order of its pins,
 /// as `"7 VCC"`, and the number of pins it has.
-pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, Option<usize>) {
+pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, usize) {
     let package = chip.packages.iter().find(|p| p.name == package).unwrap();
     assert!(package.unconnected.is_empty(), "{}", package.name);
     let pins = package.supplies.iter().map(|(pin, names)| format!("{pin} {}", names.join("/")));
