@@ -41,13 +41,17 @@
 //! time.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::{check_frequency, check_pulse};
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HCT;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -158,6 +162,18 @@ impl Timing {
         disable: Time::from_ns(42),
         requirements: Requirements::AT_125C_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_q: time("tPLH,tPHL"),
+            enable: time("tPZL,tPZH"),
+            disable: time("tPLZ,tPHZ"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name each flip-flop's D, its timing and its Q by.
@@ -195,80 +211,113 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn(move |cx| async move {
-        let mut register = Bits::UNKNOWN;
-        // From power-up, enabled outputs are driven, to a level nobody
-        // knows.
-        for (bit, pin) in q.iter_mut().enumerate() {
-            pin.drive_after(output(register, bit, oe.level()), Time::ZERO);
-        }
-        let mut before = (oe.level(), cp.level(), d.map(In::level));
-        // When CP last rose, for the hold time and the clock frequency.
-        let mut clocked_at: Option<Time> = None;
-        loop {
-            first([oe, cp].into_iter().chain(d).map(In::changed)).await;
-            let now = (oe.level(), cp.level(), d.map(In::level));
-            let at = cx.now();
-            let pulse = required.clock_pulse;
-            let (low, high) = (("CP low", pulse), ("CP high", pulse));
-            check_pulse(cx, cp, before.1, Some(low), Some(high));
-            for ((input, [.., after, _]), (was, is)) in
-                d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
-            {
-                if was != is && clocked_at.is_some_and(|edge| at - edge < required.d_after_cp) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
+    sim.spawn_powered(move |cx| {
+        let mut q = q.clone();
+        async move {
+            let mut register = Bits::UNKNOWN;
+            // From power-up, enabled outputs are driven, to a level nobody
+            // knows.
+            for (bit, pin) in q.iter_mut().enumerate() {
+                pin.drive_after(output(register, bit, oe.level()), Time::ZERO);
             }
-            let cp_rose = before.1 == Level::Low && now.1 == Level::High;
-            let cp_unclear = !matches!(now.1, Level::Low | Level::High);
-            let oe_changed = before.0 != now.0;
-            let held = register;
-            let was_oe = before.0;
-            before = now;
-
-            if cp_rose {
-                let by = "CP frequency";
-                check_frequency(cx, cp, clocked_at, required.max_clock_hz, by);
-                for (&input, [_, before_cp, ..]) in d.iter().zip(NAMES) {
-                    if at - input.changed_at() < required.d_before_cp {
-                        cx.report(Finding::setup_time(input.net(), at, before_cp));
+            let mut before = (oe.level(), cp.level(), d.map(In::level));
+            // When CP last rose, for the hold time and the clock frequency.
+            let mut clocked_at: Option<Time> = None;
+            loop {
+                first([oe, cp].into_iter().chain(d).map(In::changed)).await;
+                let now = (oe.level(), cp.level(), d.map(In::level));
+                let at = cx.now();
+                let pulse = required.clock_pulse;
+                let (low, high) = (("CP low", pulse), ("CP high", pulse));
+                check_pulse(cx, cp, before.1, Some(low), Some(high));
+                for ((input, [.., after, _]), (was, is)) in
+                    d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
+                {
+                    if was != is && clocked_at.is_some_and(|edge| at - edge < required.d_after_cp) {
+                        cx.report(Finding::hold_time(input.net(), at, after));
                     }
                 }
-                clocked_at = Some(at);
-                register = Bits::new(d.map(|input| match input.level() {
-                    Level::Unknown => None,
-                    _ => Some(input.is_high()),
-                }));
-            } else if cp_unclear {
-                register = Bits::UNKNOWN;
-            }
+                let cp_rose = before.1 == Level::Low && now.1 == Level::High;
+                let cp_unclear = !matches!(now.1, Level::Low | Level::High);
+                let oe_changed = before.0 != now.0;
+                let held = register;
+                let was_oe = before.0;
+                before = now;
 
-            let delay = match (oe_changed, now.0) {
-                (true, Level::High) => timing.disable,
-                (true, _) => timing.enable,
-                (false, _) => timing.clock_to_q,
-            };
-            for (bit, pin) in q.iter_mut().enumerate() {
-                let (was, is) = (output(held, bit, was_oe), output(register, bit, now.0));
-                if was != is {
-                    pin.drive_after(is, delay);
+                if cp_rose {
+                    let by = "CP frequency";
+                    check_frequency(cx, cp, clocked_at, required.max_clock_hz, by);
+                    for (&input, [_, before_cp, ..]) in d.iter().zip(NAMES) {
+                        if at - input.changed_at() < required.d_before_cp {
+                            cx.report(Finding::setup_time(input.net(), at, before_cp));
+                        }
+                    }
+                    clocked_at = Some(at);
+                    register = Bits::new(d.map(|input| match input.level() {
+                        Level::Unknown => None,
+                        _ => Some(input.is_high()),
+                    }));
+                } else if cp_unclear {
+                    register = Bits::UNKNOWN;
+                }
+
+                let delay = match (oe_changed, now.0) {
+                    (true, Level::High) => timing.disable,
+                    (true, _) => timing.enable,
+                    (false, _) => timing.clock_to_q,
+                };
+                for (bit, pin) in q.iter_mut().enumerate() {
+                    let (was, is) = (output(held, bit, was_oe), output(register, bit, now.0));
+                    if was != is {
+                        pin.drive_after(is, delay);
+                    }
                 }
             }
         }
     });
 }
 
-/// The pins of the CD74HCT574's DW, N and PW packages: 20, with VCC on 20
-/// and GND on 10.
-pub const PACKAGE: Package = Package::dip(20);
+/// The CD74HCT574's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most at
+/// VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+pub const CD74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tPLH,tPHL", TYPICAL.clock_to_q, MAX.clock_to_q),
+            Row::delay("tPZL,tPZH", TYPICAL.enable, MAX.enable),
+            Row::delay("tPLZ,tPHZ", TYPICAL.disable, MAX.disable),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// TI's CD74HCT574, from sections 4, 5.2, 5.5 and 5.6 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static CD74HCT574: Description = Description {
+    names: &[("CD74HCT574E", "N20"), ("CD74HCT574M", "DW20"), ("CD74HCT574PW", "PW20")],
+    pins: &[
+        "OE", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "GND", "CP", "Q7", "Q6", "Q5", "Q4",
+        "Q3", "Q2", "Q1", "Q0", "VCC",
+    ],
+    supply: HCT,
+    columns: &[Column {
+        from: Voltage::from_mv(4500),
+        parameters: CD74_4V5,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_85C_4V5, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HCT574`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        oe: pin(1),
-        cp: pin(11),
-        d: [2, 3, 4, 5, 6, 7, 8, 9].map(&pin),
-        q: [19, 18, 17, 16, 15, 14, 13, 12].map(&pin),
+        oe: pin("OE"),
+        cp: pin("CP"),
+        d: NAMES.map(|[d, ..]| pin(d)),
+        q: NAMES.map(|[.., q]| pin(q)),
     }
 }
 

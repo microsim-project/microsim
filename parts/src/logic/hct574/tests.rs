@@ -454,11 +454,31 @@ fn d_must_be_steady_around_cp_rising() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{CD74HCT574, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let wiring = CD74HCT574.wiring(package_nets(CD74HCT574.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!([pins.oe, pins.cp].map(pin_number), [1, 11]);
     assert_eq!(pins.d.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.q.map(pin_number), [19, 18, 17, 16, 15, 14, 13, 12]);
-    check_pinout(PACKAGE, [pins.oe, pins.cp].into_iter().chain(pins.d).chain(pins.q));
+    check_pinout(CD74HCT574.package(), [pins.oe, pins.cp].into_iter().chain(pins.d).chain(pins.q));
+}
+
+/// Section 5.6: each delay, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{CD74_4V5, Requirements, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::AT_85C_4V5;
+    let typical = of(CD74_4V5, Param::Typical, requirements);
+    assert_eq!(typical, Timing { requirements, ..Timing::TYPICAL_5V });
+    assert_eq!(of(CD74_4V5, Param::Maximum, requirements), Timing::MAX_85C_4V5);
 }

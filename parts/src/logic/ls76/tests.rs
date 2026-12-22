@@ -553,14 +553,35 @@ fn edges_while_preset_is_low_do_not_count_towards_the_frequency() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{SN74LS76A, pinout};
 
-    assert_eq!((PACKAGE.pins, PACKAGE.vcc, PACKAGE.gnd), (16, Some(5), Some(13)));
-    let flip_flops = pinout(package_nets(PACKAGE.pins));
+    let wiring = SN74LS76A.wiring(package_nets(SN74LS76A.package().pins));
+    let package = SN74LS76A.package();
+    assert_eq!((package.pins, package.vcc, package.gnd), (16, Some(5), Some(13)));
+    let flip_flops = pinout(&|pin| wiring.pins[pin]);
     let pins = |f: Pins| [f.j, f.k, f.clk, f.pre, f.clr, f.q, f.q_bar];
     assert_eq!(
         flip_flops.map(|f| pins(f).map(pin_number)),
         [[4, 16, 1, 2, 3, 15, 14], [9, 12, 6, 7, 8, 11, 10]]
     );
-    check_pinout(PACKAGE, flip_flops.into_iter().flat_map(pins));
+    check_pinout(SN74LS76A.package(), flip_flops.into_iter().flat_map(pins));
+}
+
+/// Page 6: each delay, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, TABLE, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74LS76A;
+    let typical = of(TABLE, Param::Typical, requirements);
+    assert_eq!(typical, Timing { requirements, ..Timing::TYPICAL_5V });
+    assert_eq!(of(TABLE, Param::Maximum, requirements), Timing::MAX_5V);
 }

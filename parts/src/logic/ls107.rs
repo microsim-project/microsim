@@ -32,12 +32,15 @@
 //! edge samples it is a finding: TTL inputs left open tend to read high,
 //! but the datasheet gives them no level.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 use microsim_logic::Delays;
-use microsim_logic::package::Package;
 
 use super::jk;
+use super::supply::LS;
+use crate::description::{Column, Description};
 
 /// The nets one flip-flop's pins are on, by the names of the datasheet's
 /// page 1 without the flip-flop's number.
@@ -104,6 +107,13 @@ impl Timing {
     /// The maximum, with the requirements.
     pub const MAX_5V: Timing =
         Timing { to_q: Delays::ns(20, 20), requirements: Requirements::SN74LS107A };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing { to_q: Delays { rise: time("tPLH"), fall: time("tPHL") }, requirements }
+    }
 }
 
 /// What findings name each flip-flop's pins and requirements by.
@@ -175,16 +185,48 @@ pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS107A's D and N packages: 14, with VCC on 14 and GND on
-/// 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74LS107A's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH", TYPICAL.to_q.rise, MAX.to_q.rise),
+            Row::delay("tPHL", TYPICAL.to_q.fall, MAX.to_q.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Pins; 2] {
-    [
-        Pins { j: pin(1), k: pin(4), clk: pin(12), clr: pin(13), q: pin(3), q_bar: pin(2) },
-        Pins { j: pin(8), k: pin(11), clk: pin(9), clr: pin(10), q: pin(5), q_bar: pin(6) },
-    ]
+/// TI's SN74LS107A, from pages 1 and 5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS107A: Description = Description {
+    names: &[("SN74LS107AD", "D14"), ("SN74LS107AN", "N14")],
+    pins: &[
+        "1J", "1Q_BAR", "1Q", "1K", "2Q", "2Q_BAR", "GND", "2J", "2CLK", "2CLR", "2K", "1CLK",
+        "1CLR", "VCC",
+    ],
+    supply: LS,
+    columns: &[Column {
+        from: Voltage::from_mv(4750),
+        parameters: TABLE,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS107A, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS107A`] by
+/// name: flip-flop 1, then flip-flop 2.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> [Pins; 2] {
+    NAMES.map(|names| Pins {
+        j: pin(names.j),
+        k: pin(names.k),
+        clk: pin(names.clk),
+        clr: pin(names.clr),
+        q: pin(names.q),
+        q_bar: pin(&format!("{}_BAR", names.q)),
+    })
 }
 
 #[cfg(test)]

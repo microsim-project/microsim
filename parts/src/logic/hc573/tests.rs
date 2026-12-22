@@ -397,3 +397,68 @@ fn d_must_be_steady_around_le_falling() {
         assert_eq!(d(EDGE + ns(5)), OK);
     }
 }
+
+/// Section 6.6, the SN74HC573A at 2 V: LE high for 100 ns, and D steady from
+/// 63 ns before LE↓ to 24 ns after it.
+#[test]
+fn at_2_v_the_sn74hc573a_asks_for_more() {
+    let timing = Timing { requirements: super::Requirements::SN74_2V, ..Timing::MAX_SN74_4V5 };
+    let edge = |rise, d| le_and_d(timing, rise, d);
+    assert_eq!(edge(EDGE - ns(100), EDGE - ns(63)), OK);
+    let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
+    let short = found(FindingKind::PulseDuration, "LE", EDGE, "LE high");
+    assert_eq!(edge(EDGE - ns(99), EDGE - ns(63)), short);
+    let late = found(setup, "2D", EDGE, "2D before LE↓");
+    assert_eq!(edge(EDGE - ns(100), EDGE - ns(62)), late);
+    let early = found(hold, "2D", EDGE + ns(23), "2D after LE↓");
+    assert_eq!(edge(EDGE - ns(100), EDGE + ns(23)), early);
+    assert_eq!(edge(EDGE - ns(100), EDGE + ns(24)), OK);
+}
+
+/// Section 5: OE on pin 1, 1D to 8D on 2 to 9, LE on 11 and 8Q to 1Q on 12 to
+/// 19, with GND on 10 and VCC on 20.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{SN74HC573A, pinout};
+
+    let wiring = SN74HC573A.wiring(package_nets(SN74HC573A.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
+    assert_eq!([pins.oe, pins.le].map(pin_number), [1, 11]);
+    assert_eq!(pins.d.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(pins.q.map(pin_number), [19, 18, 17, 16, 15, 14, 13, 12]);
+    check_pinout(SN74HC573A.package(), [pins.oe, pins.le].into_iter().chain(pins.d).chain(pins.q));
+}
+
+/// Section 6.7: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74_4V5;
+    let typical = of(SN74_4V5, Param::Typical, requirements);
+    assert_eq!(typical, Timing { requirements, ..Timing::TYPICAL_4V5 });
+    assert_eq!(of(SN74_4V5, Param::Maximum, requirements), Timing::MAX_SN74_4V5);
+
+    let requirements = Requirements::SN74_2V;
+    let typical =
+        Timing { d_to_q: ns(77), le_to_q: ns(87), enable: ns(68), disable: ns(47), requirements };
+    assert_eq!(of(SN74_2V, Param::Typical, requirements), typical);
+    let maximum = Timing {
+        d_to_q: ns(220),
+        le_to_q: ns(220),
+        enable: ns(190),
+        disable: ns(190),
+        requirements,
+    };
+    assert_eq!(of(SN74_2V, Param::Maximum, requirements), maximum);
+}

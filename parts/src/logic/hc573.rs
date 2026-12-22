@@ -31,12 +31,17 @@
 //! one that floats is a finding when LE falls and the latch holds it.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -92,6 +97,13 @@ impl Requirements {
         d_after_le: Time::from_ns(5),
     };
 
+    /// The SN74HC573A's minimum over its temperature range, at VCC = 2 V.
+    pub const SN74_2V: Requirements = Requirements {
+        le_pulse: Time::from_ns(100),
+        d_before_le: Time::from_ns(63),
+        d_after_le: Time::from_ns(24),
+    };
+
     /// The SN74HC573A's minimum over its temperature range, at VCC = 4.5 V.
     pub const SN74_4V5: Requirements = Requirements {
         le_pulse: Time::from_ns(20),
@@ -120,6 +132,19 @@ impl Timing {
         disable: Time::from_ns(38),
         requirements: Requirements::SN74_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            d_to_q: time("tpd(D-Q)"),
+            le_to_q: time("tpd(LE-Q)"),
+            enable: time("ten"),
+            disable: time("tdis"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name each latch's D, its timing and its Q by.
@@ -155,70 +180,144 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn(move |cx| async move {
-        // What the latches hold while LE is high: D, followed without
-        // findings. Those come when LE falls.
-        let transparent = || Bits::new(d.map(In::bit));
-        let mut latches = if le.level() == Level::High { transparent() } else { Bits::UNKNOWN };
-        // From power-up, enabled outputs are driven, to what the latches
-        // hold or to a level nobody knows.
-        for (bit, pin) in q.iter_mut().enumerate() {
-            pin.drive_after(output(latches, bit, oe.level()), Time::ZERO);
-        }
-        let mut before = (oe.level(), le.level(), d.map(In::level));
-        // When LE last fell, for the hold time.
-        let mut latched_at: Option<Time> = None;
-        loop {
-            first([oe, le].into_iter().chain(d).map(In::changed)).await;
-            let now = (oe.level(), le.level(), d.map(In::level));
-            let at = cx.now();
-            check_pulse(cx, le, before.1, None, Some(("LE high", required.le_pulse)));
-            for ((input, [.., after, _]), (was, is)) in
-                d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
-            {
-                if was != is && latched_at.is_some_and(|edge| at - edge < required.d_after_le) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-            let le_rose = before.1 != Level::High && now.1 == Level::High;
-            let le_fell = before.1 == Level::High && now.1 != Level::High;
-            let oe_changed = before.0 != now.0;
-            let held = latches;
-            let was_oe = before.0;
-            before = now;
-
-            match now.1 {
-                Level::High => latches = transparent(),
-                Level::Low if le_fell => {
-                    for (&input, [_, before_le, ..]) in d.iter().zip(NAMES) {
-                        if at - input.changed_at() < required.d_before_le {
-                            cx.report(Finding::setup_time(input.net(), at, before_le));
-                        }
-                    }
-                    latched_at = Some(at);
-                    latches = Bits::new(d.map(|input| match input.level() {
-                        Level::Unknown => None,
-                        _ => Some(input.is_high()),
-                    }));
-                }
-                Level::Low => {}
-                _ => latches = Bits::UNKNOWN,
-            }
-
-            let delay = match (oe_changed, now.0) {
-                (true, Level::High) => timing.disable,
-                (true, _) => timing.enable,
-                (false, _) if le_rose => timing.le_to_q,
-                (false, _) => timing.d_to_q,
-            };
+    sim.spawn_powered(move |cx| {
+        let mut q = q.clone();
+        async move {
+            // What the latches hold while LE is high: D, followed without
+            // findings. Those come when LE falls.
+            let transparent = || Bits::new(d.map(In::bit));
+            let mut latches = if le.level() == Level::High { transparent() } else { Bits::UNKNOWN };
+            // From power-up, enabled outputs are driven, to what the latches
+            // hold or to a level nobody knows.
             for (bit, pin) in q.iter_mut().enumerate() {
-                let (was, is) = (output(held, bit, was_oe), output(latches, bit, now.0));
-                if was != is {
-                    pin.drive_after(is, delay);
+                pin.drive_after(output(latches, bit, oe.level()), Time::ZERO);
+            }
+            let mut before = (oe.level(), le.level(), d.map(In::level));
+            // When LE last fell, for the hold time.
+            let mut latched_at: Option<Time> = None;
+            loop {
+                first([oe, le].into_iter().chain(d).map(In::changed)).await;
+                let now = (oe.level(), le.level(), d.map(In::level));
+                let at = cx.now();
+                check_pulse(cx, le, before.1, None, Some(("LE high", required.le_pulse)));
+                for ((input, [.., after, _]), (was, is)) in
+                    d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
+                {
+                    if was != is && latched_at.is_some_and(|edge| at - edge < required.d_after_le) {
+                        cx.report(Finding::hold_time(input.net(), at, after));
+                    }
+                }
+                let le_rose = before.1 != Level::High && now.1 == Level::High;
+                let le_fell = before.1 == Level::High && now.1 != Level::High;
+                let oe_changed = before.0 != now.0;
+                let held = latches;
+                let was_oe = before.0;
+                before = now;
+
+                match now.1 {
+                    Level::High => latches = transparent(),
+                    Level::Low if le_fell => {
+                        for (&input, [_, before_le, ..]) in d.iter().zip(NAMES) {
+                            if at - input.changed_at() < required.d_before_le {
+                                cx.report(Finding::setup_time(input.net(), at, before_le));
+                            }
+                        }
+                        latched_at = Some(at);
+                        latches = Bits::new(d.map(|input| match input.level() {
+                            Level::Unknown => None,
+                            _ => Some(input.is_high()),
+                        }));
+                    }
+                    Level::Low => {}
+                    _ => latches = Bits::UNKNOWN,
+                }
+
+                let delay = match (oe_changed, now.0) {
+                    (true, Level::High) => timing.disable,
+                    (true, _) => timing.enable,
+                    (false, _) if le_rose => timing.le_to_q,
+                    (false, _) => timing.d_to_q,
+                };
+                for (bit, pin) in q.iter_mut().enumerate() {
+                    let (was, is) = (output(held, bit, was_oe), output(latches, bit, now.0));
+                    if was != is {
+                        pin.drive_after(is, delay);
+                    }
                 }
             }
         }
     });
+}
+
+/// The SN74HC573A's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd(D-Q)", Time::from_ns(77), Time::from_ns(220)),
+        Row::delay("tpd(LE-Q)", Time::from_ns(87), Time::from_ns(220)),
+        Row::delay("ten", Time::from_ns(68), Time::from_ns(190)),
+        Row::delay("tdis", Time::from_ns(47), Time::from_ns(190)),
+    ],
+};
+
+/// The SN74HC573A's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(D-Q)", TYPICAL.d_to_q, MAX.d_to_q),
+            Row::delay("tpd(LE-Q)", TYPICAL.le_to_q, MAX.le_to_q),
+            Row::delay("ten", TYPICAL.enable, MAX.enable),
+            Row::delay("tdis", TYPICAL.disable, MAX.disable),
+        ],
+    }
+};
+
+/// TI's SN74HC573A, from sections 5, 6.3, 6.6 and 6.7 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC573A: Description = Description {
+    names: &[
+        ("SN74HC573ADB", "DB20"),
+        ("SN74HC573ADW", "DW20"),
+        ("SN74HC573AN", "N20"),
+        ("SN74HC573APW", "PW20"),
+    ],
+    pins: &[
+        "OE", "1D", "2D", "3D", "4D", "5D", "6D", "7D", "8D", "GND", "LE", "8Q", "7Q", "6Q", "5Q",
+        "4Q", "3Q", "2Q", "1Q", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column {
+            from: Voltage::from_volts(2),
+            parameters: SN74_2V,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+            },
+        },
+        Column {
+            from: Voltage::from_mv(4500),
+            parameters: SN74_4V5,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC573A`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        oe: pin("OE"),
+        le: pin("LE"),
+        d: NAMES.map(|[d, ..]| pin(d)),
+        q: NAMES.map(|[.., q]| pin(q)),
+    }
 }
 
 #[cfg(test)]

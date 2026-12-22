@@ -21,7 +21,8 @@ pub struct Description {
     /// package. All packages have the same pins.
     pub names: &'static [(&'static str, &'static str)],
     /// The name of each pin, from pin 1 on, in ASCII. A bar over a name is
-    /// left out.
+    /// left out, unless another pin has the name without it: next to 1Q, 1Q̄ is
+    /// `1Q_BAR`.
     pub pins: &'static [&'static str],
     pub supply: Supply,
     /// What its datasheet gives for each supply voltage, from the lowest on,

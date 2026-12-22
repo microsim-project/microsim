@@ -30,13 +30,17 @@
 //! datasheet gives them no level.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use super::supply::LS;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -106,6 +110,17 @@ impl Timing {
         clear_to_q: Time::from_ns(27),
         requirements: Requirements::SN74LS273,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_q: Delays { rise: time("tPLH"), fall: time("tPHL(CLK-Q)") },
+            clear_to_q: time("tPHL(CLR-Q)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name each flip-flop's pins by: D, D before CLK↑, D after
@@ -152,82 +167,115 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn(move |cx| async move {
-        // From power-up, every Q is driven, to what CLR says or to a level
-        // nobody knows.
-        let mut held = cleared(clr.bit(), Bits::UNKNOWN);
-        for (bit, pin) in q.iter_mut().enumerate() {
-            pin.drive_after(held.drive(bit), Time::ZERO);
-        }
-        let mut before = (clr.level(), clk.level(), d.map(In::level));
-        // When CLK last clocked the flip-flops, for the hold time.
-        let mut clocked_at: Option<Time> = None;
-        loop {
-            // Changes are found here rather than waited for one by one, so
-            // that changes at the same instant are all seen.
-            first([clr, clk].into_iter().chain(d).map(In::changed)).await;
-            let now = (clr.level(), clk.level(), d.map(In::level));
-            let at = cx.now();
-            let pulse = required.pulse;
-            check_pulse(cx, clr, before.0, Some(("CLR low", pulse)), None);
-            let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
-            check_pulse(cx, clk, before.1, Some(low), Some(high));
-            for ((input, [_, _, after, _]), (was, is)) in
-                d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
-            {
-                if was != is && clocked_at.is_some_and(|edge| at - edge < required.d_after_clk) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
+    sim.spawn_powered(move |cx| {
+        let mut q = q.clone();
+        async move {
+            // From power-up, every Q is driven, to what CLR says or to a level
+            // nobody knows.
+            let mut held = cleared(clr.bit(), Bits::UNKNOWN);
+            for (bit, pin) in q.iter_mut().enumerate() {
+                pin.drive_after(held.drive(bit), Time::ZERO);
             }
-            let clr_changed = before.0 != now.0;
-            let clk_rose = before.1 != Level::High && now.1 == Level::High;
-            before = now;
-
-            let was = held;
-            // CLR drives Q low, or to a level nobody knows while it is not a
-            // plain 0 or 1, after the same delay.
-            let mut delays = Delays { rise: timing.clear_to_q, fall: timing.clear_to_q };
-            if clr_changed {
-                held = cleared(clr.bit(), held);
-            }
-            // A clock edge counts only while CLR is high.
-            if clk_rose && clr.is_high() {
-                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                for (&input, [_, before_clk, ..]) in d.iter().zip(NAMES) {
-                    if too_soon(input, required.d_before_clk) {
-                        cx.report(Finding::setup_time(input.net(), at, before_clk));
+            let mut before = (clr.level(), clk.level(), d.map(In::level));
+            // When CLK last clocked the flip-flops, for the hold time.
+            let mut clocked_at: Option<Time> = None;
+            loop {
+                // Changes are found here rather than waited for one by one, so
+                // that changes at the same instant are all seen.
+                first([clr, clk].into_iter().chain(d).map(In::changed)).await;
+                let now = (clr.level(), clk.level(), d.map(In::level));
+                let at = cx.now();
+                let pulse = required.pulse;
+                check_pulse(cx, clr, before.0, Some(("CLR low", pulse)), None);
+                let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
+                check_pulse(cx, clk, before.1, Some(low), Some(high));
+                for ((input, [_, _, after, _]), (was, is)) in
+                    d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
+                {
+                    if was != is && clocked_at.is_some_and(|edge| at - edge < required.d_after_clk)
+                    {
+                        cx.report(Finding::hold_time(input.net(), at, after));
                     }
                 }
-                if too_soon(clr, required.clr_before_clk) {
-                    let by = "CLR inactive before CLK↑";
-                    cx.report(Finding::setup_time(clr.net(), at, by));
+                let clr_changed = before.0 != now.0;
+                let clk_rose = before.1 != Level::High && now.1 == Level::High;
+                before = now;
+
+                let was = held;
+                // CLR drives Q low, or to a level nobody knows while it is not a
+                // plain 0 or 1, after the same delay.
+                let mut delays = Delays { rise: timing.clear_to_q, fall: timing.clear_to_q };
+                if clr_changed {
+                    held = cleared(clr.bit(), held);
                 }
-                held = Bits::new(d.map(take));
-                clocked_at = Some(at);
-                delays = timing.clock_to_q;
-            }
-            if held == was {
-                continue;
-            }
-            for (bit, pin) in q.iter_mut().enumerate() {
-                let drive = held.drive(bit);
-                pin.drive_after(drive, delays.to(drive));
+                // A clock edge counts only while CLR is high.
+                if clk_rose && clr.is_high() {
+                    let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+                    for (&input, [_, before_clk, ..]) in d.iter().zip(NAMES) {
+                        if too_soon(input, required.d_before_clk) {
+                            cx.report(Finding::setup_time(input.net(), at, before_clk));
+                        }
+                    }
+                    if too_soon(clr, required.clr_before_clk) {
+                        let by = "CLR inactive before CLK↑";
+                        cx.report(Finding::setup_time(clr.net(), at, by));
+                    }
+                    held = Bits::new(d.map(take));
+                    clocked_at = Some(at);
+                    delays = timing.clock_to_q;
+                }
+                if held == was {
+                    continue;
+                }
+                for (bit, pin) in q.iter_mut().enumerate() {
+                    let drive = held.drive(bit);
+                    pin.drive_after(drive, delays.to(drive));
+                }
             }
         }
     });
 }
 
-/// The pins of the SN74LS273's DW and N packages: 20, with VCC on 20 and GND on
-/// 10.
-pub const PACKAGE: Package = Package::dip(20);
+/// The SN74LS273's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH", TYPICAL.clock_to_q.rise, MAX.clock_to_q.rise),
+            Row::delay("tPHL(CLK-Q)", TYPICAL.clock_to_q.fall, MAX.clock_to_q.fall),
+            Row::delay("tPHL(CLR-Q)", TYPICAL.clear_to_q, MAX.clear_to_q),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// TI's SN74LS273, from pages 1, 4 and 5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS273: Description = Description {
+    names: &[("SN74LS273DW", "DW20"), ("SN74LS273N", "N20")],
+    pins: &[
+        "CLR", "1Q", "1D", "2D", "2Q", "3Q", "3D", "4D", "4Q", "GND", "CLK", "5Q", "5D", "6D",
+        "6Q", "7Q", "7D", "8D", "8Q", "VCC",
+    ],
+    supply: LS,
+    columns: &[Column {
+        from: Voltage::from_mv(4750),
+        parameters: TABLE,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS273, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS273`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        clr: pin(1),
-        clk: pin(11),
-        d: [3, 4, 7, 8, 13, 14, 17, 18].map(&pin),
-        q: [2, 5, 6, 9, 12, 15, 16, 19].map(&pin),
+        clr: pin("CLR"),
+        clk: pin("CLK"),
+        d: NAMES.map(|[d, ..]| pin(d)),
+        q: NAMES.map(|[.., q]| pin(q)),
     }
 }
 

@@ -622,6 +622,41 @@ fn over_its_temperature_range_the_sn74hc74_asks_for_more() {
     assert_eq!(run(CLK - ns(5), HALF, ns(20)), found(setup, "1PRE", CLK, by));
 }
 
+/// Section 6.7, the SN74HC74 at 2 V: CLK high for 100 ns, PRE low for 125 ns, D
+/// 125 ns before CLK↑ and PRE inactive 30 ns before it.
+#[test]
+fn at_2_v_the_sn74hc74_asks_for_more() {
+    const CLK: Time = ns(500);
+    // PRE is low for `pre_low`, until `inactive` before CLK rises for
+    // `clk_high`. D rises `d_before` CLK.
+    let run = |pre_low: u64, inactive: u64, d_before: u64, clk_high: u64| {
+        let requirements = super::Requirements::SN74_2V;
+        let timing = Timing { requirements, ..Timing::MAX_SN74_4V5 };
+        run_bench_with(timing, move |cx, one| async move {
+            let pre_high = CLK - ns(inactive);
+            let mut events = [
+                (pre_high - ns(pre_low), one.pre, Drive::Low),
+                (pre_high, one.pre, Drive::High),
+                (CLK - ns(d_before), one.d, Drive::High),
+                (CLK, one.clk, Drive::High),
+                (CLK + ns(clk_high), one.clk, Drive::Low),
+            ];
+            events.sort_by_key(|&(at, _, _)| at);
+            for (at, driver, drive) in events {
+                cx.delay(at - cx.now()).await;
+                cx.drive(driver, drive);
+            }
+        })
+    };
+    let (setup, pulse) = (FindingKind::SetupTime, FindingKind::PulseDuration);
+    assert_eq!(run(125, 30, 125, 100), OK);
+    assert_eq!(run(124, 30, 125, 100), found(pulse, "1PRE", CLK - ns(30), "1PRE low"));
+    let by = "1PRE inactive before 1CLK↑";
+    assert_eq!(run(125, 29, 125, 100), found(setup, "1PRE", CLK, by));
+    assert_eq!(run(125, 30, 124, 100), found(setup, "1D", CLK, "1D before 1CLK↑"));
+    assert_eq!(run(125, 30, 125, 99), found(pulse, "1CLK", CLK + ns(99), "1CLK high"));
+}
+
 /// Another driver on an output is a contention.
 ///
 /// Section 8.3.1: the outputs are "Balanced CMOS Push-Pull Outputs".
@@ -650,13 +685,39 @@ fn another_driver_on_an_output_is_a_contention() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{SN74HC74, pinout};
 
-    let flip_flops = pinout(package_nets(PACKAGE.pins));
+    let wiring = SN74HC74.wiring(package_nets(SN74HC74.package().pins));
+    let flip_flops = pinout(&|pin| wiring.pins[pin]);
     let pins = |pins: Pins| [pins.clr, pins.d, pins.clk, pins.pre, pins.q, pins.q_bar];
     assert_eq!(
         flip_flops.map(|flip_flop| pins(flip_flop).map(pin_number)),
         [[1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, 8]]
     );
-    check_pinout(PACKAGE, flip_flops.into_iter().flat_map(pins));
+    check_pinout(SN74HC74.package(), flip_flops.into_iter().flat_map(pins));
+}
+
+/// Section 6.9: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74_4V5;
+    let typical = of(SN74_4V5, Param::Typical, requirements);
+    assert_eq!(typical, Timing { requirements, ..Timing::TYPICAL_4V5 });
+    assert_eq!(of(SN74_4V5, Param::Maximum, requirements), Timing::MAX_SN74_4V5);
+
+    let requirements = Requirements::SN74_2V;
+    let typical = Timing { preset_clear_to_q: ns(70), clock_to_q: ns(70), requirements };
+    assert_eq!(of(SN74_2V, Param::Typical, requirements), typical);
+    let maximum = Timing { preset_clear_to_q: ns(290), clock_to_q: ns(220), requirements };
+    assert_eq!(of(SN74_2V, Param::Maximum, requirements), maximum);
 }

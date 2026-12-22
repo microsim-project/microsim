@@ -27,13 +27,17 @@
 //! edge.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::drive;
 use microsim_logic::check::check_pulse;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -93,6 +97,14 @@ impl Requirements {
         inactive_before_clk: Time::from_ns(5),
     };
 
+    /// The SN74HC74's minimum over its temperature range, at VCC = 2 V.
+    pub const SN74_2V: Requirements = Requirements {
+        clock_pulse: Time::from_ns(100),
+        preset_clear_pulse: Time::from_ns(125),
+        d_before_clk: Time::from_ns(125),
+        inactive_before_clk: Time::from_ns(30),
+    };
+
     /// The SN74HC74's minimum over its temperature range, at VCC = 4.5 V.
     pub const SN74_4V5: Requirements = Requirements {
         clock_pulse: Time::from_ns(20),
@@ -118,6 +130,17 @@ impl Timing {
         clock_to_q: Time::from_ns(44),
         requirements: Requirements::SN74_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            preset_clear_to_q: time("tpd(PRE,CLR-Q)"),
+            clock_to_q: time("tpd(CLK-Q)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name each flip-flop's pins by.
@@ -203,86 +226,146 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
     let clk = In::new(sim, pins.clk).named(names.clk);
     let pre = In::new(sim, pins.pre).named(names.pre);
     let clr = In::new(sim, pins.clr).named(names.clr);
-    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q, ELECTRICAL).push_pull(sim, names.q);
-    let mut q_bar =
+    let q = Out::delayed(sim, pins.q, timing.clock_to_q, ELECTRICAL).push_pull(sim, names.q);
+    let q_bar =
         Out::delayed(sim, pins.q_bar, timing.clock_to_q, ELECTRICAL).push_pull(sim, names.q_bar);
 
     let required = timing.requirements;
-    sim.spawn(move |cx| async move {
-        let controls = [clk, pre, clr];
-        let mut before = controls.map(In::level);
-        // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
-        // levels nobody knows. `held` is what the flip-flop holds, if anyone
-        // knows.
-        let (mut held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), None);
-        q.drive_after(drive(q_now), Time::ZERO);
-        q_bar.drive_after(drive(q_bar_now), Time::ZERO);
-        loop {
-            // Edges are found here rather than waited for one by one, so
-            // that edges at the same instant, as of PRE and CLR rising
-            // together, are all seen.
-            first(controls.map(In::changed)).await;
-            let now = controls.map(In::level);
-            let clk_rose = before[0] != Level::High && now[0] == Level::High;
-            let clock = required.clock_pulse;
-            check_pulse(
-                cx,
-                clk,
-                before[0],
-                Some((names.clk_low, clock)),
-                Some((names.clk_high, clock)),
-            );
-            let preset_clear_pulse = required.preset_clear_pulse;
-            check_pulse(cx, pre, before[1], Some((names.pre_low, preset_clear_pulse)), None);
-            check_pulse(cx, clr, before[2], Some((names.clr_low, preset_clear_pulse)), None);
-            let preset_or_clear_changed = before[1..] != now[1..];
-            before = now;
-            if preset_or_clear_changed {
-                let (q_now, q_bar_now);
-                (held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), held);
-                q.drive_after(drive(q_now), timing.preset_clear_to_q);
-                q_bar.drive_after(drive(q_bar_now), timing.preset_clear_to_q);
-            }
-            if !clk_rose {
-                continue;
-            }
-
-            // A clock edge, which counts only while PRE and CLR are high.
-            let (pre_high, clr_high) = (pre.is_high(), clr.is_high());
-            if !(pre_high && clr_high) {
-                continue;
-            }
-            let at = cx.now();
-            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-            if too_soon(d, required.d_before_clk) {
-                cx.report(Finding::setup_time(d.net(), at, names.d_before_clk));
-            }
-            for (input, by) in [(pre, names.pre_before_clk), (clr, names.clr_before_clk)] {
-                if too_soon(input, required.inactive_before_clk) {
-                    cx.report(Finding::setup_time(input.net(), at, by));
+    sim.spawn_powered(move |cx| {
+        let (mut q, mut q_bar) = (q.clone(), q_bar.clone());
+        async move {
+            let controls = [clk, pre, clr];
+            let mut before = controls.map(In::level);
+            // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
+            // levels nobody knows. `held` is what the flip-flop holds, if anyone
+            // knows.
+            let (mut held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), None);
+            q.drive_after(drive(q_now), Time::ZERO);
+            q_bar.drive_after(drive(q_bar_now), Time::ZERO);
+            loop {
+                // Edges are found here rather than waited for one by one, so
+                // that edges at the same instant, as of PRE and CLR rising
+                // together, are all seen.
+                first(controls.map(In::changed)).await;
+                let now = controls.map(In::level);
+                let clk_rose = before[0] != Level::High && now[0] == Level::High;
+                let clock = required.clock_pulse;
+                check_pulse(
+                    cx,
+                    clk,
+                    before[0],
+                    Some((names.clk_low, clock)),
+                    Some((names.clk_high, clock)),
+                );
+                let preset_clear_pulse = required.preset_clear_pulse;
+                check_pulse(cx, pre, before[1], Some((names.pre_low, preset_clear_pulse)), None);
+                check_pulse(cx, clr, before[2], Some((names.clr_low, preset_clear_pulse)), None);
+                let preset_or_clear_changed = before[1..] != now[1..];
+                before = now;
+                if preset_or_clear_changed {
+                    let (q_now, q_bar_now);
+                    (held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), held);
+                    q.drive_after(drive(q_now), timing.preset_clear_to_q);
+                    q_bar.drive_after(drive(q_bar_now), timing.preset_clear_to_q);
                 }
+                if !clk_rose {
+                    continue;
+                }
+
+                // A clock edge, which counts only while PRE and CLR are high.
+                let (pre_high, clr_high) = (pre.is_high(), clr.is_high());
+                if !(pre_high && clr_high) {
+                    continue;
+                }
+                let at = cx.now();
+                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+                if too_soon(d, required.d_before_clk) {
+                    cx.report(Finding::setup_time(d.net(), at, names.d_before_clk));
+                }
+                for (input, by) in [(pre, names.pre_before_clk), (clr, names.clr_before_clk)] {
+                    if too_soon(input, required.inactive_before_clk) {
+                        cx.report(Finding::setup_time(input.net(), at, by));
+                    }
+                }
+                held = match d.level() {
+                    Level::Unknown => None,
+                    _ => Some(d.is_high()),
+                };
+                q.drive_after(drive(held), timing.clock_to_q);
+                q_bar.drive_after(drive(held.map(|bit| !bit)), timing.clock_to_q);
             }
-            held = match d.level() {
-                Level::Unknown => None,
-                _ => Some(d.is_high()),
-            };
-            q.drive_after(drive(held), timing.clock_to_q);
-            q_bar.drive_after(drive(held.map(|bit| !bit)), timing.clock_to_q);
         }
     });
 }
 
-/// The pins of the SN74HC74's D, DB, N, NS and PW packages: 14, with VCC
-/// on 14 and GND on 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74HC74's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd(PRE,CLR-Q)", Time::from_ns(70), Time::from_ns(290)),
+        Row::delay("tpd(CLK-Q)", Time::from_ns(70), Time::from_ns(220)),
+    ],
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin:
-/// flip-flop 1, then flip-flop 2.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Pins; 2] {
-    [
-        Pins { clr: pin(1), d: pin(2), clk: pin(3), pre: pin(4), q: pin(5), q_bar: pin(6) },
-        Pins { q_bar: pin(8), q: pin(9), pre: pin(10), clk: pin(11), d: pin(12), clr: pin(13) },
-    ]
+/// The SN74HC74's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(PRE,CLR-Q)", TYPICAL.preset_clear_to_q, MAX.preset_clear_to_q),
+            Row::delay("tpd(CLK-Q)", TYPICAL.clock_to_q, MAX.clock_to_q),
+        ],
+    }
+};
+
+/// TI's SN74HC74, from sections 5, 6.3, 6.7 and 6.9 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC74: Description = Description {
+    names: &[
+        ("SN74HC74D", "D14"),
+        ("SN74HC74DB", "DB14"),
+        ("SN74HC74N", "N14"),
+        ("SN74HC74NS", "NS14"),
+        ("SN74HC74PW", "PW14"),
+    ],
+    pins: &[
+        "1CLR", "1D", "1CLK", "1PRE", "1Q", "1Q_BAR", "GND", "2Q_BAR", "2Q", "2PRE", "2CLK", "2D",
+        "2CLR", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column {
+            from: Voltage::from_volts(2),
+            parameters: SN74_2V,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+            },
+        },
+        Column {
+            from: Voltage::from_mv(4500),
+            parameters: SN74_4V5,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC74`] by
+/// name: flip-flop 1, then flip-flop 2.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> [Pins; 2] {
+    NAMES.map(|names| Pins {
+        d: pin(names.d),
+        clk: pin(names.clk),
+        pre: pin(names.pre),
+        clr: pin(names.clr),
+        q: pin(names.q),
+        q_bar: pin(&format!("{}_BAR", names.q)),
+    })
 }
 
 #[cfg(test)]

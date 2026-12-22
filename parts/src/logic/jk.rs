@@ -146,75 +146,89 @@ pub(crate) fn add(
     let clk = In::new(sim, pins.clk).named(names.clk);
     let clr = In::new(sim, pins.clr).named(names.clr);
     let pre = pins.pre.map(|net| In::new(sim, net).named(names.pre));
-    let mut q = Out::delayed(sim, pins.q, Time::ZERO, ELECTRICAL).push_pull(sim, names.q);
-    let mut q_bar =
-        Out::delayed(sim, pins.q_bar, Time::ZERO, ELECTRICAL).push_pull(sim, names.q_bar);
+    let q = Out::delayed(sim, pins.q, Time::ZERO, ELECTRICAL).push_pull(sim, names.q);
+    let q_bar = Out::delayed(sim, pins.q_bar, Time::ZERO, ELECTRICAL).push_pull(sim, names.q_bar);
 
-    sim.spawn(move |cx| async move {
-        // Without PRE, the flip-flop is as one whose PRE is high.
-        let pre_bit = || pre.map_or(Some(true), In::bit);
-        let mut show = |shown: (Option<bool>, Option<bool>), delays: Delays| {
-            for (pin, bit) in [(&mut q, shown.0), (&mut q_bar, shown.1)] {
-                let level = drive(bit);
-                pin.drive_after(level, delays.to(level));
-            }
-        };
-        // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
-        // levels nobody knows. `held` is what the flip-flop holds, if anyone
-        // knows.
-        let (mut held, q_now, q_bar_now) = preset_clear(pre_bit(), clr.bit(), None);
-        let mut shown = (q_now, q_bar_now);
-        show(shown, Delays::ns(0, 0));
-        let inputs: Vec<In> = [clk, clr, j, k].into_iter().chain(pre).collect();
-        let mut before: Vec<Level> = inputs.iter().map(|input| input.level()).collect();
-        // When CLK last clocked the flip-flop, for the hold time and the
-        // clock frequency.
-        let mut clocked_at: Option<Time> = None;
-        loop {
-            // Changes are found here rather than waited for one by one, so
-            // that changes at the same instant are all seen.
-            first(inputs.iter().map(|input| input.changed())).await;
-            let now: Vec<Level> = inputs.iter().map(|input| input.level()).collect();
-            let at = cx.now();
-            check_pulse(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
-            check_pulse(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
-            if let Some(pre) = pre {
-                check_pulse(cx, pre, before[4], Some((names.pre_low, required.preset_low)), None);
-            }
-            let soon_after = clocked_at.is_some_and(|edge| at - edge < required.data_after_clk);
-            for (input, by, index) in [(j, names.j_after_clk, 2), (k, names.k_after_clk, 3)] {
-                if before[index] != now[index] && soon_after {
-                    cx.report(Finding::hold_time(input.net(), at, by));
+    sim.spawn_powered(move |cx| {
+        let (mut q, mut q_bar) = (q.clone(), q_bar.clone());
+        async move {
+            // Without PRE, the flip-flop is as one whose PRE is high.
+            let pre_bit = || pre.map_or(Some(true), In::bit);
+            let mut show = |shown: (Option<bool>, Option<bool>), delays: Delays| {
+                for (pin, bit) in [(&mut q, shown.0), (&mut q_bar, shown.1)] {
+                    let level = drive(bit);
+                    pin.drive_after(level, delays.to(level));
                 }
-            }
-            let clk_fell = before[0] != Level::Low && now[0] == Level::Low;
-            before = now;
-
-            // A clock edge counts only while PRE and CLR are high.
-            if clk_fell && clr.is_high() && pre.is_none_or(In::is_high) {
-                check_frequency(cx, clk, clocked_at, required.max_clock_hz, names.clk_frequency);
-                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                for (input, by) in [(j, names.j_before_clk), (k, names.k_before_clk)] {
-                    if too_soon(input, required.data_before_clk) {
-                        cx.report(Finding::setup_time(input.net(), at, by));
+            };
+            // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
+            // levels nobody knows. `held` is what the flip-flop holds, if anyone
+            // knows.
+            let (mut held, q_now, q_bar_now) = preset_clear(pre_bit(), clr.bit(), None);
+            let mut shown = (q_now, q_bar_now);
+            show(shown, Delays::ns(0, 0));
+            let inputs: Vec<In> = [clk, clr, j, k].into_iter().chain(pre).collect();
+            let mut before: Vec<Level> = inputs.iter().map(|input| input.level()).collect();
+            // When CLK last clocked the flip-flop, for the hold time and the
+            // clock frequency.
+            let mut clocked_at: Option<Time> = None;
+            loop {
+                // Changes are found here rather than waited for one by one, so
+                // that changes at the same instant are all seen.
+                first(inputs.iter().map(|input| input.changed())).await;
+                let now: Vec<Level> = inputs.iter().map(|input| input.level()).collect();
+                let at = cx.now();
+                check_pulse(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
+                check_pulse(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
+                if let Some(pre) = pre {
+                    check_pulse(
+                        cx,
+                        pre,
+                        before[4],
+                        Some((names.pre_low, required.preset_low)),
+                        None,
+                    );
+                }
+                let soon_after = clocked_at.is_some_and(|edge| at - edge < required.data_after_clk);
+                for (input, by, index) in [(j, names.j_after_clk, 2), (k, names.k_after_clk, 3)] {
+                    if before[index] != now[index] && soon_after {
+                        cx.report(Finding::hold_time(input.net(), at, by));
                     }
                 }
-                if too_soon(clr, required.clr_before_clk) {
-                    cx.report(Finding::setup_time(clr.net(), at, names.clr_before_clk));
+                let clk_fell = before[0] != Level::Low && now[0] == Level::Low;
+                before = now;
+
+                // A clock edge counts only while PRE and CLR are high.
+                if clk_fell && clr.is_high() && pre.is_none_or(In::is_high) {
+                    check_frequency(
+                        cx,
+                        clk,
+                        clocked_at,
+                        required.max_clock_hz,
+                        names.clk_frequency,
+                    );
+                    let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+                    for (input, by) in [(j, names.j_before_clk), (k, names.k_before_clk)] {
+                        if too_soon(input, required.data_before_clk) {
+                            cx.report(Finding::setup_time(input.net(), at, by));
+                        }
+                    }
+                    if too_soon(clr, required.clr_before_clk) {
+                        cx.report(Finding::setup_time(clr.net(), at, names.clr_before_clk));
+                    }
+                    if let Some(pre) = pre
+                        && too_soon(pre, required.pre_before_clk)
+                    {
+                        cx.report(Finding::setup_time(pre.net(), at, names.pre_before_clk));
+                    }
+                    held = clocked(take(j), take(k), held);
+                    clocked_at = Some(at);
                 }
-                if let Some(pre) = pre
-                    && too_soon(pre, required.pre_before_clk)
-                {
-                    cx.report(Finding::setup_time(pre.net(), at, names.pre_before_clk));
+                let (q_now, q_bar_now);
+                (held, q_now, q_bar_now) = preset_clear(pre_bit(), clr.bit(), held);
+                if (q_now, q_bar_now) != shown {
+                    shown = (q_now, q_bar_now);
+                    show(shown, to_q);
                 }
-                held = clocked(take(j), take(k), held);
-                clocked_at = Some(at);
-            }
-            let (q_now, q_bar_now);
-            (held, q_now, q_bar_now) = preset_clear(pre_bit(), clr.bit(), held);
-            if (q_now, q_bar_now) != shown {
-                shown = (q_now, q_bar_now);
-                show(shown, to_q);
             }
         }
     });

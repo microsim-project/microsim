@@ -1,9 +1,10 @@
 //! The parts of `microsim-parts` that a board can be built from.
 //!
 //! [`standard`] has each part with a package under the part number its
-//! datasheet gives, such as `74LS00`. The delays of a gate or a 74HC595 are
-//! parameters, which the board and the simulation choose, and its supply is
-//! checked: see [`Part::described`].
+//! datasheet gives, such as `74LS00`. The delays of a part with a
+//! [`Description`](microsim_parts::description::Description) are parameters,
+//! which the board and the simulation choose, and its supply is checked: see
+//! [`Part::described`].
 //! The others are at the datasheet's maximum delays: a board that only works
 //! with faster parts than those is not one to rely on. For 74HC and 74HCT
 //! parts, those are the maximum over −40 °C to 85 °C at VCC = 4.5 V, the
@@ -21,9 +22,9 @@
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Resistance};
 use microsim_parts::logic::{
-    hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc153, hc154, hc161, hc283, hc540, hc595, hct04,
-    hct138, hct139, hct151, hct161, hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138,
-    ls139, ls157, ls161, ls173, ls245, ls273, ls283, ls593,
+    hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc153, hc154, hc161, hc283, hc540, hc573, hc595,
+    hct04, hct138, hct139, hct151, hct161, hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107,
+    ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
 use microsim_parts::passive::{capacitor, crystal, resistor};
@@ -56,30 +57,31 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HC283", part!(hc283, MAX_85C_4V5));
     catalogue.insert("74HC32", Part::described(&hc32::SN74HC32));
     catalogue.insert("74HC540", part!(hc540, MAX_SN74_4V5));
+    catalogue.insert("74HC573", Part::described(&hc573::SN74HC573A));
     catalogue.insert("74HC595", Part::described(&hc595::SN74HC595));
-    catalogue.insert("74HC74", part!(hc74, MAX_SN74_4V5));
+    catalogue.insert("74HC74", Part::described(&hc74::SN74HC74));
     catalogue.insert("74HC86", Part::described(&hc86::SN74HC86));
     catalogue.insert("74HCT04", Part::described(&hct04::SN74HCT04));
     catalogue.insert("74HCT138", part!(hct138, MAX_85C_4V5));
     catalogue.insert("74HCT139", part!(hct139, MAX_85C_4V5));
     catalogue.insert("74HCT151", part!(hct151, MAX_85C_4V5));
     catalogue.insert("74HCT161", part!(hct161, MAX_85C_4V5));
-    catalogue.insert("74HCT574", part!(hct574, MAX_85C_4V5));
+    catalogue.insert("74HCT574", Part::described(&hct574::CD74HCT574));
     catalogue.insert("74LS00", Part::described(&ls00::SN74LS00));
     catalogue.insert("74LS02", Part::described(&ls02::SN74LS02));
     catalogue.insert("74LS04", Part::described(&ls04::SN74LS04));
     catalogue.insert("74LS08", Part::described(&ls08::SN74LS08));
     catalogue.insert("74LS32", Part::described(&ls32::SN74LS32));
-    catalogue.insert("74LS76", part!(ls76));
+    catalogue.insert("74LS76", Part::described(&ls76::SN74LS76A));
     catalogue.insert("74LS86", Part::described(&ls86::SN74LS86A));
-    catalogue.insert("74LS107", part!(ls107));
+    catalogue.insert("74LS107", Part::described(&ls107::SN74LS107A));
     catalogue.insert("74LS138", part!(ls138));
     catalogue.insert("74LS139", part!(ls139));
     catalogue.insert("74LS157", part!(ls157));
     catalogue.insert("74LS161", part!(ls161));
-    catalogue.insert("74LS173", part!(ls173));
+    catalogue.insert("74LS173", Part::described(&ls173::SN74LS173A));
     catalogue.insert("74LS245", part!(ls245));
-    catalogue.insert("74LS273", part!(ls273));
+    catalogue.insert("74LS273", Part::described(&ls273::SN74LS273));
     catalogue.insert("74LS283", part!(ls283));
     catalogue.insert("74LS593", part!(ls593));
     catalogue.insert("74F189", part!(f189));
