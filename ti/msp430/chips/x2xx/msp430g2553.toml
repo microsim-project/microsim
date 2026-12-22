@@ -502,6 +502,16 @@ maximum = "20 kHz"
 conditions = "VCC = 3 V, TA = -40 to 85 C"
 checked = true
 
+# SLAS735J, "Crystal Oscillator, XT1, Low-Frequency Mode": the duty cycle in LF
+# mode, which has no symbol there, measured at P2.0/ACLK.
+[parameter."DC(LFXT1,LF)"]
+type = "ratio"
+minimum = "30 %"
+typical = "50 %"
+maximum = "70 %"
+conditions = "XTS = 0, measured at P2.0/ACLK, fLFXT1,LF = 32768 Hz, VCC = 2.2 V"
+checked = true
+
 # SLAS735J, "Outputs, Ports Px": VOH and VOL, which are in the column of typical
 # values. Note 1 limits all outputs together to 48 mA for them to hold. "Absolute
 # Maximum Ratings" has no current for a pin, but for its diodes, so there is no

@@ -9,13 +9,17 @@
 //! runs at 1 MHz.
 
 use microsim_asm::msp430_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_loader::{EM_MSP430, parse_elf};
 
-use crate::chip::Standalone;
-use crate::chip::tests::{chip, fault, of_u1, r, run};
+use crate::chip::tests::{
+    chip, config, fault, named, of_u1, place_crystal, r, run, standalone, watch_crystal,
+};
+use crate::chip::{Config, Standalone};
 use crate::sfr::Shared;
 
 const TA0CTL: u32 = 0x0160;
@@ -449,12 +453,13 @@ fn switching_between_gnd_and_vcc_captures() {
 }
 
 /// A capture input that no pin carries and no model drives, such as
-/// Timer0_A3's CCI0B, ACLK, is not modelled. SLAS735J table 12.
+/// Timer0_A3's CCI2B, the pin oscillator, is not modelled. SLAS735J table
+/// 12.
 #[test]
 fn capturing_an_internal_signal_faults() {
     assert!(unmodelled(msp430_asm!(
         "mov #0x5a80, &0x0120
-         mov #0x5100, &0x0162
+         mov #0x5100, &0x0166
          mov #0x0220, &0x0160
          jmp ."
     )));
@@ -844,4 +849,252 @@ fn tactl_and_taiv_are_undefined_after_a_watchdog_puc_until_a_mov_to_tactl() {
          jmp ."
     ));
     assert_eq!((r(&mcu, 5), r(&mcu, 6)), (0x0200, 0));
+}
+
+// ---- capturing ACLK ----
+
+const TA0CCR0: u32 = 0x0172;
+
+/// Timer0_A3 counting SMCLK continuously, with block 0 capturing ACLK,
+/// CCI0B, at its rises: CMx = 01, CCISx = 01, CAP. SLAS735J table 12.
+fn capturing_rises() -> &'static [u8] {
+    msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0220, &0x0160
+         mov #0x5100, &0x0162
+         jmp ."
+    )
+}
+
+/// [`capturing_rises`] at both edges, CMx = 11.
+fn capturing_both() -> &'static [u8] {
+    msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0220, &0x0160
+         mov #0xd100, &0x0162
+         jmp ."
+    )
+}
+
+/// The chip built from `config` with a watch crystal on its pins that starts
+/// up at 1 ms, and `elf` loaded.
+fn on_crystal(config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = standalone(config).unwrap();
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    place_crystal(&mut mcu, watch_crystal(Time::from_ms(1)));
+    mcu
+}
+
+/// TACCR0, with CCI as a debugger reads it, each time TACCR0 changes, read
+/// every microsecond for `us` microseconds from `from`.
+fn captures(mcu: &mut Standalone, from: Time, us: u64) -> Vec<(u32, bool)> {
+    let mut seen: Vec<(u32, bool)> = Vec::new();
+    for us in 0..us {
+        let stop = mcu.run_to(from + Time::from_us(us));
+        assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+        let (ccr, cci) = (read(mcu, TA0CCR0), read(mcu, TA0CCTL0) & 0x0008 != 0);
+        if seen.last().is_none_or(|&(last, _)| last != ccr) {
+            seen.push((ccr, cci));
+        }
+    }
+    seen[1..].to_vec()
+}
+
+/// The counts between successive captures.
+fn between(captures: &[(u32, bool)]) -> Vec<u32> {
+    captures.windows(2).map(|pair| pair[1].0 - pair[0].0).collect()
+}
+
+/// ACLK from the watch crystal has 32768 rises a second, each a capture of
+/// TAR, which counts SMCLK at 1 MHz: 30 or 31 counts apart, and 976 or 977
+/// over 32 of them. SLAU144K section 12.2.4, SLAS735J table 12.
+#[test]
+fn timer0_a3_captures_the_rises_of_aclk_from_the_crystal() {
+    let mut mcu = on_crystal(config(), capturing_rises());
+    let captures = captures(&mut mcu, Time::from_us(1_100), 1_100);
+    assert!(captures.len() > 33, "{captures:?}");
+    assert!(between(&captures).iter().all(|&counts| counts == 30 || counts == 31));
+    let counts = captures[32].0 - captures[0].0;
+    assert!(counts == 976 || counts == 977, "{counts}");
+    assert!(captures.iter().all(|&(_, cci)| cci), "CCI is high just after a rise");
+}
+
+/// LFXT1's duty cycle in LF mode is 30 to 70%, measured at ACLK: ACLK falls
+/// that far into each period of 30.52 µs. A capture at both edges, CMx = 11,
+/// has the fall as far after the rise. SLAS735J "Crystal Oscillator, XT1,
+/// Low-Frequency Mode".
+#[test]
+fn aclk_from_the_crystal_falls_at_its_duty_cycle() {
+    for (param, high) in
+        [(Param::Minimum, 9..=10), (Param::Typical, 15..=16), (Param::Maximum, 21..=22)]
+    {
+        let config = config().param("DC(LFXT1,LF)", param).unwrap();
+        let mut mcu = on_crystal(config, capturing_both());
+        let captures = captures(&mut mcu, Time::from_us(1_100), 200);
+        let rise = captures.iter().position(|&(_, cci)| cci).unwrap();
+        let (rise, fall) = (captures[rise], captures[rise + 1]);
+        assert!(!fall.1, "{param:?}: CCI is low just after a fall");
+        assert!(high.contains(&(fall.0 - rise.0)), "{param:?}: {captures:?}");
+    }
+}
+
+/// A test can set the duty cycle to one of its own, within the 30 to 70%.
+#[test]
+fn aclk_s_duty_cycle_is_a_parameter() {
+    assert!(config().param("DC(LFXT1,LF)", "80 %").is_err());
+    let mut mcu = on_crystal(config().param("DC(LFXT1,LF)", "40 %").unwrap(), capturing_both());
+    let captures = captures(&mut mcu, Time::from_us(1_100), 200);
+    let rise = captures.iter().position(|&(_, cci)| cci).unwrap();
+    assert!((12..=13).contains(&(captures[rise + 1].0 - captures[rise].0)), "{captures:?}");
+}
+
+/// ACLK from the VLO, at 12 kHz as the tests choose it, has a rise each
+/// 83.3 µs, 1000 counts of SMCLK over 12 of them. LFXT1Sx = 10 selects it.
+/// SLAU144K section 5.2.2, SLAS735J "Internal Very-Low-Power Low-Frequency
+/// Oscillator (VLO)".
+#[test]
+fn timer0_a3_captures_the_rises_of_aclk_from_the_vlo() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         mov #0x0220, &0x0160
+         mov #0x5100, &0x0162
+         jmp ."
+    ));
+    let captures = captures(&mut mcu, Time::from_us(100), 1_100);
+    let counts = captures[12].0 - captures[0].0;
+    assert!((999..=1001).contains(&counts), "{counts}");
+}
+
+/// SLAS735J gives no duty cycle of the VLO, so its level is not known: CCI
+/// reads 0, which firmware that waits for CCIFG reads along with it, and
+/// that is no finding.
+#[test]
+fn cci_of_aclk_from_the_vlo_reads_0() {
+    let mcu = run(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         mov #0x0220, &0x0160
+         mov #0x5100, &0x0162
+         clr r5
+         mov #3, r6
+     wait:
+         mov &0x0162, r4
+         bis r4, r5
+         bit #1, r4
+         jz wait
+         bic #1, &0x0162
+         dec r6
+         jnz wait
+         jmp ."
+    ));
+    assert_eq!(r(&mcu, 5) & 0x0008, 0);
+}
+
+/// A capture of ACLK's falls needs its duty cycle, which SLAS735J does not
+/// give for the VLO, nor for ACLK divided by DIVAx.
+#[test]
+fn capturing_the_falls_of_aclk_without_a_duty_cycle_faults() {
+    assert!(unmodelled(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         mov #0x0220, &0x0160
+         mov #0x9100, &0x0162
+         jmp ."
+    )));
+    assert!(unmodelled(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         mov #0x0220, &0x0160
+         mov #0xd100, &0x0162
+         jmp ."
+    )));
+    let divided = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x10, &0x0057
+         mov #0x0220, &0x0160
+         mov #0x9100, &0x0162
+         jmp ."
+    );
+    let mut mcu = on_crystal(config(), divided);
+    let fault = of_u1(mcu.run_to(Time::from_ms(2)).unwrap_err());
+    assert!(matches!(
+        fault,
+        ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. }
+    ));
+}
+
+/// Switching a capturing block from GND to ACLK captures if ACLK is at the
+/// level CMx captures at, which is not known of ACLK from the VLO.
+#[test]
+fn switching_a_capture_to_aclk_from_the_vlo_faults() {
+    assert!(unmodelled(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         mov #0x0220, &0x0160
+         mov #0x6100, &0x0162
+         mov #0x5100, &0x0162
+         jmp ."
+    )));
+}
+
+/// The timer works the captures out from ACLK as the basic clock module
+/// gives it, so a change of ACLK while a block captures it is not modelled.
+#[test]
+fn a_change_of_aclk_while_capturing_it_faults() {
+    let mut mcu = on_crystal(config(), capturing_rises());
+    let stop = mcu.run_to(Time::from_us(1_200));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    let fault = of_u1(mcu.write(0x0053, Size::Byte, 0x20).unwrap_err());
+    let what = "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts or \
+                captures ACLK";
+    assert_eq!(fault, named("BCS", PeripheralFault::Unmodelled { what }));
+}
+
+/// A capture sets CCIFG, which requests TACCR0's interrupt with CCIE set,
+/// and wakes the core from LPM0: one for each of ACLK's 33 rises from the
+/// crystal's start at 1 ms up to 2 ms, 30.52 µs apart. SLAU144K section
+/// 12.2.6.1.
+#[test]
+fn each_capture_of_aclk_requests_an_interrupt() {
+    let elf = msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x5a80, &0x0120
+         clr r15
+         mov #0x0220, &0x0160
+         mov #0x5110, &0x0162
+         bis #0x0018, sr
+         jmp .
+     isr:
+         inc r15
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 25
+         .word isr
+         "
+    );
+    let mut mcu = on_crystal(config(), elf);
+    let stop = mcu.run_to(Time::from_ms(2));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    assert_eq!(r(&mcu, 15), 33);
+}
+
+/// A PUC keeps the registers, and so the capture of ACLK, of a stopped timer.
+/// SLAU144K table 12-3.
+#[test]
+fn a_puc_keeps_a_capture_of_aclk() {
+    let elf = msp430_asm!(
+        "bit.b #1, &0x0002
+         jnz second
+         mov #0x5a80, &0x0120
+         mov #0x5100, &0x0162
+         mov #0, &0x0120
+     second:
+         mov #0x5a80, &0x0120
+         jmp ."
+    );
+    let mut mcu = on_crystal(config(), elf);
+    let stop = mcu.run_to(Time::from_us(1_100));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 1);
 }

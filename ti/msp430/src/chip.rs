@@ -88,6 +88,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
+use microsim_core::units::Ratio;
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
     Chip as Description, Function, Pad, PadDrivers, Peripheral as PeripheralDescription,
@@ -864,9 +865,9 @@ fn write_segment_a(
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
-/// `functions` and reads the pins in `pins`. Timer0_A3's CCI1B is
-/// Comparator_A+'s CAOUT, read against `rails` by the ports' thresholds.
-/// SLAS735J table 12.
+/// `functions` and reads the pins in `pins`. Timer0_A3's CCI0B is ACLK, and
+/// its CCI1B Comparator_A+'s CAOUT, read against `rails` by the ports'
+/// thresholds. SLAS735J table 12.
 fn new_timer(
     device: &Description,
     peripheral: &PeripheralDescription,
@@ -885,7 +886,10 @@ fn new_timer(
         let thresholds = device.thresholds.iter().map(Thresholds::by_supply).collect();
         let now = sim.now();
         let input = sim.nets_mut().add_input(net, rails, thresholds, now);
-        internal.insert("CCI1B".to_owned(), Pin { net, input });
+        internal.insert("CCI1B".to_owned(), timer_a::Signal::Output(Pin { net, input }));
+    }
+    if peripheral.n.as_deref() == Some("0") {
+        internal.insert("CCI0B".to_owned(), timer_a::Signal::Aclk);
     }
     timer_a::new(device, peripheral, (pins, &internal), outputs)
 }
@@ -1178,6 +1182,22 @@ fn voltage(
     Ok(parameter.voltage_in(params, sim, component)?.as_volts())
 }
 
+/// The ratio `symbol` of `device`, as `params` choose it for `component` in
+/// `sim`: its description's checked parameter of that name.
+fn ratio(
+    device: &Description,
+    symbol: &str,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<Ratio, String> {
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+    let Some(parameter) = parameter.filter(|parameter| parameter.ratio().is_some()) else {
+        return Err(format!("its description needs a checked parameter {symbol}, a ratio"));
+    };
+    parameter.ratio_in(params, sim, component)
+}
+
 /// The time `symbol` of `device`, as `params` choose it for `component` in
 /// `sim`: its description's checked parameter of that name.
 fn time(
@@ -1241,6 +1261,8 @@ impl Core for Processor {
         let chosen =
             |symbol| frequency(device, symbol, &params, sim, sim.component()).map_err(refuse);
         let (hz, vlo) = (chosen("fDCO(7,3)")?, chosen("fVLO")?);
+        let lf_duty =
+            ratio(device, "DC(LFXT1,LF)", &params, sim, sim.component()).map_err(refuse)?;
         let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
@@ -1257,7 +1279,7 @@ impl Core for Processor {
                     peripherals.push(name, Sfr::new(device, MODELLED).map_err(refuse)?)
                 }
                 "bcs_plus" => {
-                    let bcs = Bcs::new(peripheral, dco.clone(), vlo).map_err(refuse)?;
+                    let bcs = Bcs::new(peripheral, dco.clone(), (vlo, lf_duty)).map_err(refuse)?;
                     peripherals.push(name, bcs)
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),

@@ -55,6 +55,11 @@
 //! MCLK is the DCO or the low-frequency oscillator, by SELMx, divided by
 //! DIVMx. SMCLK is the DCO or the low-frequency oscillator, by SELS,
 //! divided by DIVSx. ACLK is the low-frequency oscillator divided by DIVAx.
+//! Its edges are where it rises. While it is LFXT1's crystal, undivided, it
+//! is high for the duty cycle that a test chooses within SLAS735J's 30 to
+//! 70% "measured at P2.0/ACLK" from each of them, and falls then. SLAS735J
+//! gives no duty cycle of the VLO, nor of a divided ACLK, so it has none
+//! then.
 //! A change of MCLK takes effect from the cycle of the write, at the next
 //! edge of the oscillator switched to, section 5.2.8. SMCLK and ACLK are in
 //! what the peripherals share, as [`Clocks`]. The peripherals that count
@@ -114,6 +119,7 @@ use microsim_core::chip::OscillatorSource;
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::{Clock, Time};
+use microsim_core::units::Ratio;
 use microsim_desc::Peripheral as Description;
 
 use crate::reset;
@@ -420,6 +426,31 @@ impl Tick {
     pub fn at_or_after(self, time: Time) -> Time {
         self.nth_after(Time::from_ps(time.as_ps().saturating_sub(1)), 1)
     }
+
+    /// The time the clock falls after its `n`th edge, counting from 0, with
+    /// the clock high for `duty` of each period from its edge.
+    fn fall(self, n: u64, duty: Ratio) -> Time {
+        let (rise, next) = (self.clock().time_of_edge(n), self.clock().time_of_edge(n + 1));
+        let high = u128::from((next - rise).as_ps()) * u128::from(duty.as_ppm()) / 1_000_000;
+        rise + Time::from_ps(high.try_into().expect("within a period"))
+    }
+
+    /// The first time after `from` that the clock falls, high for `duty` of
+    /// each period from its edges.
+    pub fn fall_after(self, from: Time, duty: Ratio) -> Time {
+        let edges = self.edges_through(from);
+        match edges.checked_sub(1).map(|last| self.fall(last, duty)) {
+            Some(fall) if fall > from => fall,
+            _ => self.fall(edges, duty),
+        }
+    }
+
+    /// Whether the clock is high at `time`: from an edge for `duty` of the
+    /// period. Low before its first edge.
+    pub fn high_at(self, time: Time, duty: Ratio) -> bool {
+        let edges = self.edges_through(time);
+        edges.checked_sub(1).is_some_and(|last| time < self.fall(last, duty))
+    }
 }
 
 /// The clock domain of a peripheral that counts SMCLK or ACLK.
@@ -489,6 +520,9 @@ pub struct Clocks {
     pub smclk: Option<Tick>,
     /// ACLK, unless it has no oscillator.
     pub aclk: Option<Tick>,
+    /// ACLK's duty cycle, high from each edge, while SLAS735J gives it: as
+    /// LFXT1's crystal, undivided.
+    pub aclk_duty: Option<Ratio>,
     /// MCLK runs from the DCO, not from LFXT1 or the VLO.
     pub mclk_dco: bool,
     /// The DCO's wake-up time from LPM3 and LPM4 at its setting, unless
@@ -504,7 +538,7 @@ impl Clocks {
     pub fn new(dco: u64) -> Clocks {
         let smclk = Some(Tick { hz: dco, phase: Time::ZERO });
         let dco_wake = dco_wake(7, dco);
-        Clocks { smclk, aclk: None, mclk_dco: true, dco_wake, counted: Vec::new() }
+        Clocks { smclk, aclk: None, aclk_duty: None, mclk_dco: true, dco_wake, counted: Vec::new() }
     }
 
     pub fn get(&self, line: Line) -> Option<Tick> {
@@ -573,6 +607,8 @@ pub struct Bcs {
     bcsctl3: u8,
     dco: Dco,
     vlo: u64,
+    /// LFXT1's duty cycle in LF mode, as measured at ACLK.
+    lf_duty: Ratio,
     /// The low-power mode, see [`mode`].
     mode: u32,
     /// LFXT1 is switched on, for a crystal.
@@ -614,8 +650,13 @@ fn bcl12_rsel(from: u8, to: u8) -> Result<(), PeripheralFault> {
 }
 
 impl Bcs {
-    /// The BCS+ of the description, with its oscillators, as at power-on.
-    pub fn new(description: &Description, dco: Dco, vlo: u64) -> Result<Bcs, String> {
+    /// The BCS+ of the description, with its oscillators, as at power-on:
+    /// the DCO, the VLO at `vlo` Hz, and LFXT1 with `lf_duty`.
+    pub fn new(
+        description: &Description,
+        dco: Dco,
+        (vlo, lf_duty): (u64, Ratio),
+    ) -> Result<Bcs, String> {
         let Some(base) = description.base else {
             return Err(format!("{} has no base address", description.name));
         };
@@ -629,6 +670,7 @@ impl Bcs {
             mclk: Mclk::Dco(dco.reset_hz()),
             dco,
             vlo,
+            lf_duty,
             mode: 0,
             lfxt1_on: false,
             connected: None,
@@ -740,6 +782,10 @@ impl Bcs {
         };
         let diva = divider(self.bcsctl1 & bcsctl1::DIVA, 4);
         let aclk = low.map(|low| low.divided(diva));
+        // SLAS735J gives the duty cycle of LFXT1 in LF mode, measured at
+        // ACLK, and none of the VLO's or of a divided ACLK.
+        let crystal = self.connected.is_some_and(|connected| connected.crystal.is_some());
+        let aclk_duty = (crystal && diva == 1).then_some(self.lf_duty);
 
         let clocks = &cx.shared::<Shared>().clocks;
         let smclk = match smclk_from {
@@ -748,6 +794,7 @@ impl Bcs {
             SmclkFrom::Low(tick) => tick,
         };
         let changed = |line, tick| fresh || clocks.get(line) != tick;
+        let duty_changed = clocks.aclk_duty != aclk_duty;
         let (smclk_changed, aclk_changed) =
             (changed(Line::Smclk, smclk), changed(Line::Aclk, aclk));
         if smclk_changed && clocks.counted(Line::Smclk) {
@@ -758,15 +805,16 @@ impl Bcs {
         if aclk_changed && clocks.counted(Line::Aclk) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts \
-                       ACLK",
+                       or captures ACLK",
             });
         }
         self.smclk = Some(smclk_from);
         self.publish_dco(cx)?;
-        if smclk_changed || aclk_changed {
+        if smclk_changed || aclk_changed || duty_changed {
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.smclk = smclk;
             clocks.aclk = aclk;
+            clocks.aclk_duty = aclk_duty;
         }
         Ok(())
     }

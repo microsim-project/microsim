@@ -41,6 +41,13 @@
 //! table 12, see [`crate::comp_a`]). An edge at the same time as a count
 //! captures the count after it.
 //!
+//! Timer0_A3's CCI0B is ACLK, which rises at its edges and falls as its duty
+//! cycle says, while the basic clock module gives it one (see
+//! [`crate::bcs`]). Without one, as from the VLO, CCI reads 0, with no
+//! finding, as firmware that waits for CCIFG reads CCI along with it. While a
+//! block captures ACLK, the basic clock module keeps it, as it does for a
+//! peripheral that counts it.
+//!
 //! # Interrupts
 //!
 //! TACCR0's CCIFG requests the timer's first interrupt, `ccr0`, with CCIE
@@ -56,8 +63,10 @@
 //! reset only, table 12-3, and keep their values through a PUC.
 //!
 //! Not modelled, and a fault: the clocks TACLK and INCLK, another internal
-//! signal as a capture input, such as Timer0_A3's CCI0B, ACLK, a capture
-//! input whose pin its port does not give to the timer, captures that SCS
+//! signal as a capture input, such as Timer0_A3's CCI2B, the pin oscillator,
+//! a capture of the falls of ACLK without a duty cycle, a switch of a
+//! capturing block to or from such an ACLK, a capture input whose pin its
+//! port does not give to the timer, captures that SCS
 //! synchronises to the clock, TACCR0 capturing while it sets the period, a
 //! timer that counts through a PUC, and counting a clock whose crystal is
 //! starting. The basic clock module faults when the clock that the timer
@@ -150,6 +159,17 @@ const TAIV_TAIFG: u16 = 0x0A;
 /// What reads of the timer's inputs are reported as.
 const BY: &str = "a Timer_A capture input";
 
+/// ACLK's level at `cx`'s time, while it has a duty cycle: see
+/// [`crate::bcs`]. Low while it has no oscillator, or before its first edge.
+fn aclk_level(cx: &BusCx) -> Option<bool> {
+    let clocks = &cx.shared::<Shared>().clocks;
+    match (clocks.aclk, clocks.aclk_duty) {
+        (None, _) => Some(false),
+        (Some(tick), Some(duty)) => Some(tick.high_at(cx.time(), duty)),
+        (Some(_), None) => None,
+    }
+}
+
 /// A register of the timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Register {
@@ -227,23 +247,50 @@ impl Channel {
     }
 }
 
-/// A capture input that a pin may carry, or another peripheral's output.
+/// A capture input that is no pin's, which no port gives to the timer.
+#[derive(Clone, Copy, Debug)]
+pub enum Signal {
+    /// Another peripheral's output, on the net of this input.
+    Output(Pin),
+    /// ACLK, as the basic clock module gives it.
+    Aclk,
+}
+
+/// A capture input that a pin may carry, or another signal of the chip.
 #[derive(Clone, Debug)]
 struct Input {
     /// Its name, like `TA0.CCI1A`.
     name: String,
-    /// The pin that carries it, if the package bonds one, or the net of the
-    /// output.
-    pin: Option<Pin>,
-    /// It is another peripheral's output, which no port gives to the timer.
-    internal: bool,
+    /// The pin that carries it, if the package bonds one, or the signal.
+    source: Source,
+}
+
+/// What a capture input is.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    Pin(Option<Pin>),
+    Signal(Signal),
 }
 
 impl Input {
     /// Whether the timer has it: a pin's while its port gives it to the
     /// timer.
     fn given(&self, cx: &BusCx) -> bool {
-        self.internal || cx.shared::<Shared>().inputs.contains(&self.name)
+        matches!(self.source, Source::Signal(_))
+            || cx.shared::<Shared>().inputs.contains(&self.name)
+    }
+
+    /// The net it is read from, if it has one.
+    fn pin(&self) -> Option<Pin> {
+        match self.source {
+            Source::Pin(pin) => pin,
+            Source::Signal(Signal::Output(pin)) => Some(pin),
+            Source::Signal(Signal::Aclk) => None,
+        }
+    }
+
+    fn aclk(&self) -> bool {
+        matches!(self.source, Source::Signal(Signal::Aclk))
     }
 }
 
@@ -307,11 +354,11 @@ pub fn blocks(description: &Description) -> usize {
 /// each block.
 ///
 /// It reads its capture inputs from the pins in `pins`, or from the
-/// outputs in `internal`, by the input's signal, such as `CCI1B`.
+/// signals in `internal`, by the input's name, such as `CCI1B`.
 pub fn new(
     device: &Chip,
     description: &Description,
-    (pins, internal): (&Pins, &BTreeMap<String, Pin>),
+    (pins, internal): (&Pins, &BTreeMap<String, Signal>),
     drivers: Vec<DriverId>,
 ) -> Result<Timer, String> {
     let name = &description.name;
@@ -332,14 +379,14 @@ pub fn new(
     };
     let vectors = [vector("ccr0")?, vector("taiv")?];
     let input = |signal: String| {
-        if let Some(&pin) = internal.get(&signal) {
-            return Input { name: format!("{name}.{signal}"), pin: Some(pin), internal: true };
+        if let Some(&internal) = internal.get(&signal) {
+            return Input { name: format!("{name}.{signal}"), source: Source::Signal(internal) };
         }
         let carries = |pad: &&Pad| {
             pad.functions.iter().any(|f| f.peripheral.as_ref() == Some(name) && f.signal == signal)
         };
         let pin = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
-        Input { name: format!("{name}.{signal}"), pin, internal: false }
+        Input { name: format!("{name}.{signal}"), source: Source::Pin(pin) }
     };
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
     let regs = Regs {
@@ -380,7 +427,9 @@ async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
             }
             let clock = regs.clock.filter(|_| regs.mode() != Mode::Stop);
             regs.counting.follow(clock, bus);
-            let wake = regs.next_count().map(|time| bus.clock.edge_at_or_after(time));
+            regs.hold_aclk(bus);
+            let wake = regs.next_count().into_iter().chain(regs.next_aclk_edge(bus)).min();
+            let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
             let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
             (wake, outputs, regs.capture_nets())
         });
@@ -639,7 +688,10 @@ impl Regs {
             1 => &self.inputs[x][1],
             ccis => return Some(ccis == 3),
         };
-        let pin = input.pin.filter(|_| input.given(cx))?;
+        if input.aclk() {
+            return aclk_level(cx);
+        }
+        let pin = input.pin().filter(|_| input.given(cx))?;
         let (Pin { net, input }, time) = (pin, cx.time());
         match cx.nets.reading_at(input, time) {
             Level::High => Some(true),
@@ -666,7 +718,7 @@ impl Regs {
 
     /// The nets of the pins that the blocks capture from.
     fn capture_nets(&self) -> Vec<NetId> {
-        (0..self.channels.len()).filter_map(|x| Some(self.capture_input(x)?.pin?.net)).collect()
+        (0..self.channels.len()).filter_map(|x| Some(self.capture_input(x)?.pin()?.net)).collect()
     }
 
     /// The first time after `from`, up to `to`, at which a capture input has
@@ -680,7 +732,17 @@ impl Regs {
         let mut first: Option<(Time, Vec<usize>)> = None;
         for x in 0..self.channels.len() {
             let Some(input) = self.capture_input(x) else { continue };
-            let Some(Pin { net, input: reads }) = input.pin else {
+            if input.aclk() {
+                let edge = self.aclk_edge(x, from, cx)?.filter(|&time| time <= to);
+                match (&mut first, edge) {
+                    (_, None) => {}
+                    (Some((at, edges)), Some(time)) if *at == time => edges.push(x),
+                    (Some((at, _)), Some(time)) if *at < time => {}
+                    (_, Some(time)) => first = Some((time, vec![x])),
+                }
+                continue;
+            }
+            let Some(Pin { net, input: reads }) = input.pin() else {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a Timer_A capture input that no pin of the package carries, or an \
                            internal signal",
@@ -720,6 +782,46 @@ impl Regs {
             }
         }
         Ok(first)
+    }
+
+    /// The first edge of ACLK after `from` that block `x`, which captures
+    /// ACLK, captures, if ACLK runs. A fall faults unless ACLK has a duty
+    /// cycle.
+    fn aclk_edge(&self, x: usize, from: Time, cx: &BusCx) -> Result<Option<Time>, PeripheralFault> {
+        let clocks = &cx.shared::<Shared>().clocks;
+        let Some(tick) = clocks.aclk else { return Ok(None) };
+        let channel = &self.channels[x];
+        let rise = channel.captures(true).then(|| tick.nth_after(from, 1));
+        let fall = match (channel.captures(false), clocks.aclk_duty) {
+            (false, _) => None,
+            (true, Some(duty)) => Some(tick.fall_after(from, duty)),
+            (true, None) => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a Timer_A capture of the falls of ACLK from the VLO or divided, whose \
+                           duty cycle SLAS735J does not give",
+                });
+            }
+        };
+        Ok(rise.into_iter().chain(fall).min())
+    }
+
+    /// The next edge of ACLK that a block captures, after `cx`'s time.
+    fn next_aclk_edge(&self, cx: &BusCx) -> Option<Time> {
+        let capturing =
+            (0..self.channels.len()).filter(|&x| self.capture_input(x).is_some_and(Input::aclk));
+        capturing.filter_map(|x| self.aclk_edge(x, cx.time(), cx).ok().flatten()).min()
+    }
+
+    /// Have the basic clock module keep ACLK while a block captures it, as
+    /// the timer works its edges out from it.
+    fn hold_aclk(&self, cx: &mut BusCx) {
+        let who = format!("{}.CCI", self.name);
+        let capturing =
+            (0..self.channels.len()).any(|x| self.capture_input(x).is_some_and(Input::aclk));
+        let line = capturing.then_some(Line::Aclk);
+        if cx.shared::<Shared>().clocks.counted_by(&who) != line {
+            cx.shared_mut::<Shared>().clocks.count(&who, line);
+        }
     }
 
     /// Capture TAR in block `x`'s TACCRx. Section 12.2.4.
@@ -862,7 +964,9 @@ impl Regs {
                        SLAU144K section 12.2.5.4 says can glitch",
             });
         }
-        let before = self.channels[x].capturing().then(|| self.cci(x, cx)).flatten();
+        let was_capturing = self.channels[x].capturing();
+        let was_aclk = self.capture_input(x).is_some_and(Input::aclk);
+        let before = was_capturing.then(|| self.cci(x, cx)).flatten();
         let channel = &mut self.channels[x];
         channel.cctl = value & cctl::WRITTEN;
         if new == 0 {
@@ -872,6 +976,16 @@ impl Regs {
             return Ok(());
         }
         let after = self.cci(x, cx);
+        let unsettled = before.is_some() != after.is_some();
+        if was_capturing
+            && unsettled
+            && (was_aclk || self.capture_input(x).is_some_and(Input::aclk))
+        {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a switch of a capturing Timer_A block to or from ACLK, from the VLO or \
+                       divided, whose level SLAS735J does not settle",
+            });
+        }
         if let (Some(before), Some(after)) = (before, after)
             && before != after
             && self.channels[x].captures(after)
@@ -908,7 +1022,8 @@ impl MemoryMapped for Regs {
             Register::Cctl(x) => {
                 let cci = self.cci(x, cx);
                 let channel = &self.channels[x];
-                if cci.is_none() && channel.capture() {
+                let aclk = self.inputs[x].get(usize::from(channel.ccis())).is_some_and(Input::aclk);
+                if cci.is_none() && channel.capture() && !aclk {
                     cx.report(Finding::undefined_register(cx.time(), "Timer_A's CCI"));
                 }
                 let cci = if cci == Some(true) { cctl::CCI } else { 0 };
