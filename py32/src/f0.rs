@@ -217,6 +217,7 @@ fn model(kind: &str) -> Option<Model> {
         "led" => (led::add, led::REGISTERS, led::SIGNALS),
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "lptim_f002b" => (lptim::add_f002b, lptim::REGISTERS, &[]),
+        "lptim_f002b_c" => (lptim::add_f002b_c, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
         "pwr_f002a" => (f002a::add_pwr, f002a::PWR_REGISTERS, &[]),
         "pwr_f002b" => (f002b::add_pwr, pwr::F002B_REGISTERS, &[]),

@@ -391,3 +391,134 @@ fn the_py32f002b_has_none_of_the_errata_of_the_others() {
     b.read(reg::CNT);
     assert_eq!(found(&b), Vec::<&str>::new());
 }
+
+// ---- the PY32F002B-C ----
+
+/// Its LPTIM on PCLK with a prescaler of 2, and LPTIM_ARR at `arr`. What is
+/// written at cycle 100 arrives at 107: the LPTIM is enabled two counter clocks
+/// later, and the kernel takes three cycles more.
+fn f002b_c(cfgr: u32, arr: u32) -> Bench {
+    let config = Config::new(crate::py32f002b_c::device());
+    let mut b = Bench::with(config, LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    b.at(100).set(reg::IER, ARRM).set(reg::CFGR, 1 << 9 | cfgr).set(reg::CR, ENABLE);
+    b.set(reg::ARR, arr);
+    b
+}
+
+/// The counter at each of `cycles`.
+fn counts<const N: usize>(b: &mut Bench, cycles: [u64; N]) -> [u32; N] {
+    cycles.map(|cycle| b.at(cycle).read(reg::CNT))
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.3.4: in continuous mode "the
+/// timer is free running, the timer is started from a trigger event and never
+/// stops until the timer is disabled". Section 17.6.5: CNTSTRT "will be
+/// automatically reset by hardware".
+#[test]
+fn cntstrt_has_the_counter_run_until_it_is_disabled() {
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT);
+    assert_eq!(b.at(106).read(reg::CR), ENABLE | CNTSTRT);
+    assert_eq!(b.at(107).read(reg::CR), ENABLE);
+    assert_eq!(counts(&mut b, [108, 109, 112, 113, 114, 115, 117]), [0, 1, 2, 3, 3, 0, 1]);
+    for round in 0..3 {
+        let matched = 121 + 8 * round;
+        b.at(matched - 1).set(reg::ICR, ARRM);
+        assert_eq!(b.read(reg::ISR) & ARRM, 0);
+        assert_eq!(b.at(matched).read(reg::ISR) & ARRM, ARRM, "round {round}");
+        assert!(b.at(matched + 1).requests(IRQ));
+    }
+    b.set(reg::CR, 0).set(reg::ICR, ARRM);
+    assert_eq!((b.at(200).read(reg::CNT), b.read(reg::ISR) & ARRM), (0, 0));
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.3.4: "If the Continuous mode
+/// was previously selected, setting SNGSTRT will switch the LPTIM to the
+/// One-shot mode. The counter (if active) will stop as soon as it reaches ARR."
+#[test]
+fn sngstrt_ends_the_continuous_mode_at_arr() {
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT).at(116).set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(counts(&mut b, [119, 121, 123, 200]), [2, 3, 3, 3]);
+    // The next start counts from 0 again: section 17.3.4, "A new trigger event
+    // will re-start the timer".
+    b.set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(counts(&mut b, [203, 205, 209, 300]), [0, 1, 3, 3]);
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.6.5, CNTSTRT: "If this bit is
+/// set when a single pulse mode counting is ongoing, then the timer will not
+/// stop at the next match".
+#[test]
+fn cntstrt_has_a_single_count_go_on() {
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | SNGSTRT).at(108).set(reg::CR, ENABLE | CNTSTRT);
+    assert_eq!(counts(&mut b, [113, 115, 117, 121, 123]), [3, 0, 1, 3, 0]);
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.3.5: with PRELOAD, LPTIM_ARR is
+/// updated "at the end of the current period, if the timer has been already
+/// started", and "immediately" without.
+#[test]
+fn preload_holds_arr_until_the_period_ends() {
+    let mut b = f002b_c(PRELOAD, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT).at(108).set(reg::ARR, 1);
+    assert_eq!(b.at(111).read(reg::ISR), ARROK);
+    assert_eq!(counts(&mut b, [113, 115, 117, 119, 121]), [3, 0, 1, 0, 1]);
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT).at(108).set(reg::ARR, 5);
+    assert_eq!(counts(&mut b, [113, 115, 117, 119]), [3, 4, 5, 0]);
+    // The model does not say what a new LPTIM_ARR does to the last count.
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT).at(111).set(reg::ARR, 5);
+    let time = b.mcu.chip.clock().time_of_edge(120);
+    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    assert!(fault.contains("LPTIM_CNT is at the last"), "{fault}");
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.3.7: "a delay of 3 clock cycles
+/// of the kernel clock is needed to synchronize the reset signal". Section
+/// 17.6.5: COUNTRST is "set by software and cleared by hardware", and "must
+/// never be set to '1' by software before it is already cleared to '0' by
+/// hardware".
+#[test]
+fn countrst_sets_the_counter_to_0_after_3_kernel_cycles() {
+    let mut b = f002b_c(0, 100);
+    b.set(reg::CR, ENABLE | CNTSTRT).at(120).set(reg::CR, ENABLE | COUNTRST);
+    assert_eq!(b.at(122).read(reg::CR), ENABLE | COUNTRST);
+    assert_eq!(b.read(reg::CNT), 7);
+    let text = b.refused(reg::CR, ENABLE | COUNTRST);
+    assert!(text.contains("before the last reset has arrived"), "{text}");
+    assert_eq!((b.at(123).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
+    assert_eq!(b.at(143).read(reg::CNT), 10);
+    // One that has stopped stays so.
+    let mut b = f002b_c(0, 3);
+    b.set(reg::CR, ENABLE | SNGSTRT).at(120).set(reg::CR, ENABLE | COUNTRST);
+    assert_eq!(counts(&mut b, [122, 123, 200]), [3, 0, 0]);
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.3.3: "When LPTIM_KER_CK selects
+/// PCLK (configured via RCC_CCIPR.LPTIMSEL), the prescaler must be set to a
+/// division factor of 2 or higher."
+#[test]
+fn the_py32f002b_c_needs_a_prescaler_with_pclk() {
+    let config = || Config::new(crate::py32f002b_c::device());
+    let chip = || Bench::with(config(), LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    assert!(chip().refused(reg::CR, ENABLE).contains("prescaler of 1"));
+    chip().set(reg::CFGR, 1 << 9).set(reg::CR, ENABLE);
+    // The LSI needs none.
+    chip().or(RCC_CCIPR, LPTIM_LSI).or(RCC_CSR, 1).set(reg::CR, ENABLE);
+}
+
+/// PY32F002B-C Reference Manual V1.0 section 17.6.5: CNTSTRT and SNGSTRT "can
+/// be set only when the LPTIM is enabled". No section says what both do.
+#[test]
+fn a_start_needs_enable_and_one_mode() {
+    let mut b = f002b_c(0, 3);
+    assert!(b.refused(reg::CR, ENABLE | CNTSTRT | SNGSTRT).contains("at once"));
+    b.at(110).set(reg::CR, 0);
+    for bit in [CNTSTRT, SNGSTRT, COUNTRST] {
+        assert!(b.refused(reg::CR, ENABLE | bit).contains("while ENABLE is clear"), "{bit:#x}");
+    }
+    assert!(b.refused(reg::CR, 1 << 5).contains("reserved"));
+}

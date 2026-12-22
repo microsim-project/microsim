@@ -46,7 +46,27 @@
 // TODO: check on hardware when ARROK rises, and whether it does without a start.
 // Puya's header has two more bits in the PY32F002B's LPTIM_CR, which the manual
 // does not: CNTSTRT, bit 2, for the continuous mode of section 17.3.5, and
-// COUNTRST, bit 3. They are a fault.
+// COUNTRST, bit 3. They are a fault there.
+//!
+//! The PY32F002B-C has ARROK and both of those bits (PY32F002B-C Reference
+//! Manual V1.0 sections 17.3.4, 17.3.7 and 17.6.5):
+//!
+//! - CNTSTRT starts the counter in continuous mode, in which it goes on from 0
+//!   a counter clock after it was at LPTIM_ARR. Set while the counter counts
+//!   once, it has it go on in the same way. SNGSTRT set in continuous mode has
+//!   the counter stop at the next LPTIM_ARR. With PRELOAD, an LPTIM_ARR that
+//!   has arrived takes effect as the counter goes to 0.
+//! - COUNTRST sets the counter to 0 three kernel cycles later, and reads as 1
+//!   until then. Setting it again before is a fault.
+//! - A kernel clock of PCLK needs a prescaler of 2 or more, so enabling the
+//!   LPTIM with 1 is a fault (section 17.3.3).
+//!
+//! Setting CNTSTRT and SNGSTRT at once is a fault, and so is an LPTIM_ARR that
+//! arrives without PRELOAD while the counter is at the last one.
+// TODO: check on hardware on the PY32F002B-C: that the counter is at LPTIM_ARR
+// for a whole counter clock, as "restart as soon as it reaches ARR" could also
+// mean that it is not, and whether COUNTRST restarts the prescaler, as the model
+// has it.
 //!
 //! What Puya's application note AN1065 V1.6 section 16 warns of is a finding,
 //! an [`Erratum`](microsim_core::FindingKind::Erratum). The model then goes on
@@ -108,6 +128,9 @@ pub const PRELOAD: u32 = 1 << 22;
 // LPTIM_CR, section 21.6.5.
 pub const ENABLE: u32 = 1 << 0;
 pub const SNGSTRT: u32 = 1 << 1;
+/// On the PY32F002B-C alone, as COUNTRST is.
+pub const CNTSTRT: u32 = 1 << 2;
+pub const COUNTRST: u32 = 1 << 3;
 pub const RSTARE: u32 = 1 << 4;
 
 /// The LPTIM's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
@@ -135,13 +158,21 @@ pub const REGISTERS: &[ModelledRegister] = &[
 struct Traits {
     /// The flags of LPTIM_ISR.
     flags: u32,
+    /// The bits of LPTIM_CR.
+    cr: u32,
     /// Whether AN1065 is about the chip.
     an1065: bool,
+    /// The least prescaler with PCLK as the kernel clock.
+    least_on_pclk: u64,
 }
 
-const F030: Traits = Traits { flags: ARRM, an1065: true };
+const F030: Traits =
+    Traits { flags: ARRM, cr: ENABLE | SNGSTRT | RSTARE, an1065: true, least_on_pclk: 1 };
 
-const F002B: Traits = Traits { flags: ARRM | ARROK, an1065: false };
+const F002B: Traits = Traits { flags: ARRM | ARROK, an1065: false, ..F030 };
+
+/// PY32F002B-C Reference Manual V1.0 sections 17.3.3 and 17.6.5.
+const F002B_C: Traits = Traits { cr: F030.cr | CNTSTRT | COUNTRST, least_on_pclk: 2, ..F002B };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -151,6 +182,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// Add the PY32F002B's LPTIM.
 pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B, cx);
+}
+
+/// Add the PY32F002B-C's LPTIM, with its continuous mode.
+pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F002B_C, cx);
 }
 
 fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Context) {
@@ -171,6 +207,9 @@ fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Contex
         pending: None,
         preload: None,
         start: None,
+        continue_at: None,
+        reset: None,
+        continuous: false,
         counter: Counter::Stopped(0),
         read_at: None,
         cleared_at: None,
@@ -236,13 +275,18 @@ enum Counter {
     Stopped(u16),
     /// The kernel edge at which it was 0.
     Running(u64),
+    /// At LPTIM_ARR in continuous mode: the kernel edge at which it goes to 0.
+    Full(u64),
 }
 
 /// What happens next. Of those at one edge, the first happens first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Event {
     ArrArrives,
+    Reset,
+    Restart,
     Start,
+    Continue,
     Match,
 }
 
@@ -269,6 +313,11 @@ pub struct Regs {
     preload: Option<u16>,
     /// A start on its way: the edge at which it arrives.
     start: Option<u64>,
+    /// The same of a start in continuous mode, and of COUNTRST.
+    continue_at: Option<u64>,
+    reset: Option<u64>,
+    /// The counter goes on after LPTIM_ARR.
+    continuous: bool,
     counter: Counter,
     /// When LPTIM_CNT was last read with RSTARE set.
     read_at: Option<Time>,
@@ -291,6 +340,7 @@ impl Regs {
         match (self.counter, edge) {
             (Counter::Stopped(count), _) => count,
             (Counter::Running(origin), Some(edge)) => ((edge - origin) / self.prescaler()) as u16,
+            (Counter::Full(_), _) => self.arr,
             (Counter::Running(_), None) => unreachable!("the counter runs from an edge"),
         }
     }
@@ -306,11 +356,18 @@ impl Regs {
     fn next_event(&self) -> Option<(u64, Event)> {
         let matches = match self.counter {
             Counter::Running(origin) => Some(origin + u64::from(self.arr) * self.prescaler()),
-            Counter::Stopped(_) => None,
+            Counter::Stopped(_) | Counter::Full(_) => None,
+        };
+        let restarts = match self.counter {
+            Counter::Full(at) => Some(at),
+            Counter::Stopped(_) | Counter::Running(_) => None,
         };
         let events = [
             self.pending.map(|at| (at, Event::ArrArrives)),
+            self.reset.map(|at| (at, Event::Reset)),
+            restarts.map(|at| (at, Event::Restart)),
             self.start.map(|at| (at, Event::Start)),
+            self.continue_at.map(|at| (at, Event::Continue)),
             matches.map(|at| (at, Event::Match)),
         ];
         events.into_iter().flatten().min()
@@ -329,30 +386,61 @@ impl Regs {
                     if self.traits.flags & ARROK != 0 {
                         self.arrok.raise(kernel.cycle_of(at, cx));
                     }
-                    if matches!(self.counter, Counter::Stopped(_)) {
-                        self.arr = self.written;
-                    } else if self.cfgr & PRELOAD != 0 {
-                        self.preload = Some(self.written);
-                    } else if self.written <= self.count_at(Some(at)) {
-                        return refused("an LPTIM_ARR that LPTIM_CNT has passed, without PRELOAD");
-                    } else {
-                        self.arr = self.written;
-                    }
+                    self.take_arr(at)?;
                 }
-                Event::Start => {
-                    self.start = None;
+                Event::Reset => {
+                    self.reset = None;
+                    self.counter = match self.counter {
+                        Counter::Stopped(_) => Counter::Stopped(0),
+                        Counter::Running(_) => Counter::Running(at),
+                        Counter::Full(_) => self.restart(at),
+                    };
+                }
+                Event::Restart => self.counter = self.restart(at),
+                Event::Start | Event::Continue => {
+                    let of =
+                        if event == Event::Start { &mut self.start } else { &mut self.continue_at };
+                    *of = None;
+                    self.continuous = event == Event::Continue;
                     if matches!(self.counter, Counter::Stopped(_)) {
                         self.counter = Counter::Running(at);
                     }
                 }
                 Event::Match => {
-                    self.counter = Counter::Stopped(self.arr);
-                    self.arr = self.preload.take().unwrap_or(self.arr);
                     self.arrm.raise(kernel.cycle_of(at, cx));
+                    if self.continuous {
+                        self.counter = Counter::Full(at + self.prescaler());
+                    } else {
+                        self.counter = Counter::Stopped(self.arr);
+                        self.arr = self.preload.take().unwrap_or(self.arr);
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Take the LPTIM_ARR that has arrived at kernel edge `at`.
+    fn take_arr(&mut self, at: u64) -> Result<(), PeripheralFault> {
+        match self.counter {
+            Counter::Stopped(_) => self.arr = self.written,
+            _ if self.cfgr & PRELOAD != 0 => self.preload = Some(self.written),
+            Counter::Full(_) => {
+                return refused("an LPTIM_ARR while LPTIM_CNT is at the last, without PRELOAD");
+            }
+            Counter::Running(_) if self.written <= self.count_at(Some(at)) => {
+                return refused("an LPTIM_ARR that LPTIM_CNT has passed, without PRELOAD");
+            }
+            Counter::Running(_) => self.arr = self.written,
+        }
+        Ok(())
+    }
+
+    /// The counter as it goes from LPTIM_ARR to 0 at kernel edge `at`, which
+    /// ends the period.
+    fn restart(&mut self, at: u64) -> Counter {
+        self.arr = self.preload.take().unwrap_or(self.arr);
+        Counter::Running(at)
     }
 
     /// When to wake next: at the next event, and at the cycle after a flag
@@ -435,18 +523,48 @@ impl Regs {
         Ok(kernel)
     }
 
+    fn cr(&self) -> u32 {
+        let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+        bit(self.enabled.is_some(), ENABLE)
+            | bit(self.start.is_some(), SNGSTRT)
+            | bit(self.continue_at.is_some(), CNTSTRT)
+            | bit(self.reset.is_some(), COUNTRST)
+            | bit(self.rstare, RSTARE)
+    }
+
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(ENABLE | SNGSTRT | RSTARE) != 0 {
+        if value & !self.traits.cr != 0 {
             return refused("a reserved bit of LPTIM_CR");
+        }
+        // What a read-modify-write writes back is not set again.
+        let starts = value & !self.cr() & (SNGSTRT | CNTSTRT);
+        if starts == SNGSTRT | CNTSTRT {
+            return refused("setting SNGSTRT and CNTSTRT of LPTIM_CR at once");
+        }
+        if value & COUNTRST != 0 && self.reset.is_some() {
+            // PY32F002B-C Reference Manual V1.0 section 17.6.5: "COUNTRST must
+            // never be set to '1' by software before it is already cleared".
+            return refused("setting LPTIM_CR's COUNTRST before the last reset has arrived");
         }
         match (self.enabled, value & ENABLE != 0) {
             // Section 21.6.5: SNGSTRT "can only be set when LPTIM is enabled".
             (None, _) if value & SNGSTRT != 0 => {
                 return refused("setting LPTIM_CR's SNGSTRT while ENABLE is clear");
             }
+            (None, _) if value & CNTSTRT != 0 => {
+                return refused("setting LPTIM_CR's CNTSTRT while ENABLE is clear");
+            }
+            // The kernel does not run, so the reset would never arrive.
+            (None, _) if value & COUNTRST != 0 => {
+                return refused("setting LPTIM_CR's COUNTRST while ENABLE is clear");
+            }
             (None, false) => {}
             (None, true) => {
                 let kernel = Regs::kernel(cx)?;
+                let on_pclk = matches!(kernel, Kernel::Pclk { .. });
+                if on_pclk && self.prescaler() < self.traits.least_on_pclk {
+                    return refused("enabling the LPTIM on PCLK with a prescaler of 1");
+                }
                 self.check_kernel(kernel, cx);
                 let from = kernel.after(2 * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
@@ -458,13 +576,23 @@ impl Regs {
                 }
                 self.arr = self.preload.take().unwrap_or(self.arr);
                 (self.enabled, self.start) = (None, None);
+                (self.continue_at, self.reset, self.continuous) = (None, None, false);
                 self.counter = Counter::Stopped(0);
                 kernel.hold(self.gate, false, cx);
             }
             (Some(enabled), true) => {
-                let stopped = matches!(self.counter, Counter::Stopped(_));
-                if value & SNGSTRT != 0 && stopped && self.start.is_none() {
-                    self.start = Some(self.arrival(enabled, cx));
+                let arrival = Some(self.arrival(enabled, cx));
+                // One that would change nothing does not show in LPTIM_CR.
+                let counts = !matches!(self.counter, Counter::Stopped(_));
+                let once = counts && !self.continuous && self.continue_at.is_none();
+                if value & SNGSTRT != 0 && !once && self.start.is_none() {
+                    self.start = arrival;
+                }
+                if value & CNTSTRT != 0 && self.continue_at.is_none() {
+                    self.continue_at = arrival;
+                }
+                if value & COUNTRST != 0 {
+                    self.reset = arrival;
                 }
             }
         }
@@ -503,6 +631,7 @@ impl Regs {
             self.read_at = Some(cx.time());
             self.counter = match (self.counter, now) {
                 (Counter::Running(_), Some(now)) => Counter::Running(now),
+                (Counter::Full(_), Some(now)) => self.restart(now),
                 _ => Counter::Stopped(0),
             };
         }
@@ -531,11 +660,7 @@ impl MemoryMapped for Regs {
             reg::ICR => 0,
             reg::IER => bit(self.arrm.enabled, ARRM) | bit(self.arrok.enabled, ARROK),
             reg::CFGR => self.cfgr,
-            reg::CR => {
-                bit(self.enabled.is_some(), ENABLE)
-                    | bit(self.start.is_some(), SNGSTRT)
-                    | bit(self.rstare, RSTARE)
-            }
+            reg::CR => self.cr(),
             reg::ARR => u32::from(self.written),
             reg::CNT => self.read_cnt(cx),
             offset => return Err(self.names.no_model(offset)),
