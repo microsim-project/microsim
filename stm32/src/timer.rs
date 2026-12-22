@@ -245,10 +245,19 @@
 //! to an offset without a register is let through, as "A null value can be
 //! written to the reserved registers". An event of the burst's request from
 //! the acknowledge of an item to the access of the burst's next is an
-//! overrun too: the burst raises the request for its next item anyway.
-// TODO: measure on hardware: whether a write of TIMx_DCR starts the burst
-// again at index 0 (the model: it does), and whether an event of another
-// request in the middle of a burst moves on the same index.
+//! overrun too: the burst raises the request for its next item anyway. A
+//! write of TIMx_DCR starts the burst again at index 0, as a revision B
+//! STM32G071 does.
+//!
+//! An access to TIMx_DMAR reaches the register with its own size. RM0444 rev
+//! 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also for TIM2, but on a
+//! revision B STM32G071 a word moves all 32 bits of TIM2's CNT, ARR and CCRx,
+//! a halfword written lands in both halves and a halfword read is the low
+//! half. The G071's core may access TIMx_DMAR of TIM1, TIM2 and TIM3 as well,
+//! as the chip lets it: the core's accesses reach the registers and move the
+//! index as the DMA's do, and raise no request.
+// TODO: measure on hardware: whether an event of another request in the
+// middle of a burst moves on the same index.
 //!
 //! [`Overrun`]: microsim_core::FindingKind::Overrun
 // TODO: measure on hardware: the phase of CK_PSC against HCLK when the APB
@@ -307,9 +316,9 @@
 //! comparator, retriggerable one-pulse mode 2 counting down, a combined PWM
 //! mode whose neighbour is not in the opposite PWM mode,
 //! the core's accesses to TIMx_DMAR, which the
-//! manual describes only for the DMA, a burst that reaches TIMx_DCR or
-//! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
-//! narrow for, CCxNE on a channel that captures,
+//! manual describes only for the DMA, but for the G071's TIM1, TIM2 and TIM3,
+//! and on those in the middle of a DMA burst, a burst that reaches TIMx_DCR
+//! or TIMx_DMAR, CCxNE on a channel that captures,
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
@@ -811,6 +820,9 @@ pub struct Capabilities {
     /// Whether SYSCLK clocks it in place of TIMPCLK, an erratum of the G071's
     /// revision B.
     pub on_sysclk: bool,
+    /// Whether the core may access TIMx_DMAR, as the G071's TIM1, TIM2 and
+    /// TIM3 let it.
+    pub core_dmar: bool,
     /// How many interrupt lines it has.
     pub interrupts: usize,
     /// Whether its registers take byte accesses.
@@ -918,6 +930,7 @@ pub mod c0 {
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
+        core_dmar: false,
         interrupts: 2,
         bytes: false,
     };
@@ -982,6 +995,7 @@ pub mod c0 {
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
+        core_dmar: false,
         interrupts: 1,
         bytes: false,
     };
@@ -1033,6 +1047,7 @@ pub mod c0 {
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
+        core_dmar: false,
         interrupts: 1,
         bytes: true,
     };
@@ -1088,6 +1103,7 @@ pub mod c0 {
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
+        core_dmar: false,
         interrupts: 1,
         bytes: false,
     };
@@ -1151,6 +1167,7 @@ pub mod g0 {
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
         misses_breaks: true,
+        core_dmar: true,
         ..c0::TIM1
     };
 
@@ -1165,6 +1182,7 @@ pub mod g0 {
         tisel: COMPARATOR_INPUTS,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
+        core_dmar: true,
         ..c0::TIM3
     };
 
@@ -1227,6 +1245,7 @@ pub mod g0 {
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
+        core_dmar: false,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
@@ -1284,6 +1303,7 @@ pub mod g0 {
         misses_matches: true,
         misses_breaks: true,
         on_sysclk: false,
+        core_dmar: false,
         // Section 25.5.20.
         tisel: Tisel::Sources(&[
             &[
@@ -2032,9 +2052,11 @@ pub struct Regs {
     /// The request the DMA acknowledged last, by index, which a burst
     /// raises again for its next item.
     acknowledged: Option<usize>,
-    /// TIMx_DCR, and the index of the burst's next item.
+    /// TIMx_DCR, the index of the burst's next item, and whether the DMA
+    /// moved it there.
     dcr: u32,
     burst: u32,
+    burst_by_dma: bool,
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
@@ -2192,6 +2214,7 @@ impl Regs {
             ti1_sources,
             requests,
             acknowledged: None,
+            burst_by_dma: false,
             dcr: 0,
             burst: 0,
             cr1: 0,
@@ -3372,6 +3395,7 @@ impl Regs {
                 }
                 self.dcr = value;
                 self.burst = 0;
+                self.burst_by_dma = false;
             }
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
@@ -4389,10 +4413,15 @@ impl Regs {
             return Ok(None);
         }
         self.check_gate(cx)?;
-        if !cx.outside() {
+        if !cx.outside() && !self.caps.core_dmar {
             return Err(PeripheralFault::Unmodelled {
                 what: "an access to TIMx_DMAR from the core, which the manual describes for DMA \
                        bursts only",
+            });
+        }
+        if !cx.outside() && self.burst_by_dma {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to TIMx_DMAR from the core in the middle of a DMA burst",
             });
         }
         // Sections 17.4.22, 18.4.21 and 20.6.16: "(TIMx_CR1 address) + (DBA +
@@ -4404,22 +4433,19 @@ impl Regs {
             });
         }
         // RM0444 rev 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also
-        // for TIM2, so how a burst moves TIM2's 32-bit registers is open.
-        let wide = target == reg::CNT || target == reg::ARR || self.channel_of(target).is_some();
-        if self.caps.counter > 0xFFFF && wide {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a timer DMA burst that reaches a 32-bit TIMx_CNT, TIMx_ARR or TIMx_CCRx",
-            });
-        }
+        // for TIM2, but the access reaches the register as it is, all 32 bits
+        // of TIM2's CNT, ARR and CCRx for a word.
         Ok(Some(self.base + target + (offset & 3)))
     }
 
-    /// Move a burst on after an access to TIMx_DMAR: raise the request of
-    /// the burst again for its next item, or start again after the last.
-    fn burst_step(&mut self) {
+    /// Move a burst on after an access to TIMx_DMAR, by the DMA if `dma`:
+    /// raise the request of the burst again for its next item, or start
+    /// again after the last. The core's accesses move the index alone.
+    fn burst_step(&mut self, dma: bool) {
         if self.burst < (self.dcr & DBL) >> 8 {
             self.burst += 1;
-            if let Some(index) = self.acknowledged {
+            self.burst_by_dma = dma;
+            if let Some(index) = self.acknowledged.filter(|_| dma) {
                 // A request raised already has had an event since the DMA
                 // acknowledged the item, which the burst's next item takes.
                 let request = &mut self.requests[index];
@@ -4430,6 +4456,7 @@ impl Regs {
             }
         } else {
             self.burst = 0;
+            self.burst_by_dma = false;
         }
     }
 
@@ -4449,7 +4476,10 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let value = match self.burst_target(addr, cx) {
-            Ok(Some(target)) => self.read_register(target, size, cx).inspect(|_| self.burst_step()),
+            Ok(Some(target)) => {
+                let dma = cx.outside();
+                self.read_register(target, size, cx).inspect(|_| self.burst_step(dma))
+            }
             Ok(None) => self.read_register(addr, size, cx),
             Err(fault) => Err(fault),
         };
@@ -4466,11 +4496,12 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let written = match self.burst_target(addr, cx) {
             Ok(Some(target)) if self.null_to_reserved(target, value) => {
-                self.burst_step();
+                self.burst_step(cx.outside());
                 Ok(())
             }
             Ok(Some(target)) => {
-                self.write_sized(target, size, value, cx).inspect(|()| self.burst_step())
+                let dma = cx.outside();
+                self.write_sized(target, size, value, cx).inspect(|()| self.burst_step(dma))
             }
             Ok(None) => self.write_sized(addr, size, value, cx),
             Err(fault) => Err(fault),

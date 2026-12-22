@@ -282,20 +282,105 @@ fn tim2_etrsel_names_the_lse() {
 }
 
 /// RM0444 rev 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also for
-/// TIM2, so a burst that reaches its 32-bit CNT, ARR or CCRx is refused.
-/// Section 22.4.20: DBA counts words from TIMx_CR1.
+/// TIM2, but on a revision B STM32G071 on a NUCLEO-G071RB a burst's word
+/// moves all 32 bits of TIM2's ARR and CCRx, a halfword written lands in both
+/// halves, and a halfword read is the low half. The bench's accesses stand in
+/// for the DMA's. Section 22.4.20: DBA counts words from TIMx_CR1.
 #[test]
-fn a_tim2_burst_to_a_32_bit_register_is_refused() {
+fn a_tim2_burst_moves_all_32_bits_of_a_register() {
     let mut mcu = chip();
-    let refusal =
-        refused("TIM2", "a timer DMA burst that reaches a 32-bit TIMx_CNT, TIMx_ARR or TIMx_CCRx");
-    for register in [0x24, 0x2C, 0x34, 0x40] {
-        write(&mut mcu, TIM2 + 0x48, register / 4).unwrap();
-        assert_eq!(mcu.write(TIM2 + 0x4C, Size::Half, 1), refusal, "{register:#x}");
-    }
-    write(&mut mcu, TIM2 + 0x48, 0x28 / 4).unwrap();
-    assert_eq!(mcu.write(TIM2 + 0x4C, Size::Half, 3), Ok(()));
-    assert_eq!(mcu.read(TIM2 + 0x28, Size::Word), Ok(3));
+    write(&mut mcu, TIM2 + reg::DCR, reg::ARR / 4).unwrap();
+    write(&mut mcu, TIM2 + reg::DMAR, 0x1234_5678).unwrap();
+    assert_eq!(mcu.read(TIM2 + reg::ARR, Size::Word), Ok(0x1234_5678));
+    mcu.write(TIM2 + reg::DMAR, Size::Half, 0xBEEF).unwrap();
+    assert_eq!(mcu.read(TIM2 + reg::ARR, Size::Word), Ok(0xBEEF_BEEF));
+    write(&mut mcu, TIM2 + reg::CCR1, 0xAABB_CCDD).unwrap();
+    write(&mut mcu, TIM2 + reg::DCR, reg::CCR1 / 4).unwrap();
+    assert_eq!(mcu.read(TIM2 + reg::DMAR, Size::Word), Ok(0xAABB_CCDD));
+    assert_eq!(mcu.read(TIM2 + reg::DMAR, Size::Half), Ok(0xCCDD));
+}
+
+/// A G071 running `elf`, with the timers clocked as [`chip`] has them.
+fn running(elf: &[u8]) -> Standalone {
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.write(APBENR1, Size::Word, 0b11_0011).unwrap();
+    mcu.write(APBENR2, Size::Word, 1 << 11 | 0b111 << 16).unwrap();
+    mcu
+}
+
+/// RM0444 rev 6 section 22.4.21 describes TIMx_DMAR for the DMA. A revision B
+/// STM32G071 on a NUCLEO-G071RB lets the core use it as well, on TIM1, TIM2
+/// and TIM3: its accesses reach the registers from DBA on and move the index,
+/// which goes back to 0 after DBL.
+#[test]
+fn the_core_may_use_tim2_dmar() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40000000 @ TIM2
+            ldr r1, =(1 << 8) | 13 @ DBL 1, DBA CCR1
+            str r1, [r0, #0x48]
+            movs r1, #0x55
+            str r1, [r0, #0x4C]
+            movs r1, #0x66
+            str r1, [r0, #0x4C]
+            ldr r1, [r0, #0x4C]
+            ldr r2, =0x20000800
+            str r1, [r2]
+            b .
+        "
+    );
+    let mut mcu = running(elf);
+    assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM2 + reg::CCR1, Size::Word), Ok(0x55));
+    assert_eq!(mcu.read(TIM2 + reg::CCR2, Size::Word), Ok(0x66));
+    assert_eq!(mcu.read(0x2000_0800, Size::Word), Ok(0x55));
+}
+
+/// The core's accesses to TIM15_DMAR, which were not measured, are refused.
+#[test]
+fn the_core_may_not_use_tim15_dmar() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x4001404C @ TIM15_DMAR
+            ldr r1, [r0]
+            b .
+        "
+    );
+    let mut mcu = running(elf);
+    let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
+                only";
+    assert_eq!(mcu.run_to(Time::from_us(10)).map(|_| ()), refused("TIM15", what));
+}
+
+/// The core's access to TIMx_DMAR in the middle of a burst that the DMA
+/// serves, whose index both move, is refused. The bench's access stands in
+/// for the DMA's.
+#[test]
+fn the_core_may_not_use_dmar_in_the_middle_of_a_dma_burst() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x4000004C @ TIM2_DMAR
+            movs r1, #0x22
+            str r1, [r0]
+            b .
+        "
+    );
+    let mut mcu = running(elf);
+    write(&mut mcu, TIM2 + reg::DCR, (1 << 8) | (reg::CCR1 / 4)).unwrap();
+    write(&mut mcu, TIM2 + reg::DMAR, 0x11).unwrap();
+    let what = "an access to TIMx_DMAR from the core in the middle of a DMA burst";
+    assert_eq!(mcu.run_to(Time::from_us(10)).map(|_| ()), refused("TIM2", what));
 }
 
 /// TIM2 drives PWM with a period of more than 16 bits on its pin.
