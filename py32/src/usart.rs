@@ -51,6 +51,11 @@
 //! receiver is on and RXNE clear, and high otherwise. The port has the pin
 //! while UE is clear.
 //!
+//! Half-duplex mode (section 26.3.9): with HDSEL, the receiver listens to the
+//! pin of TX, and the transmitter drives the pin only during a data frame. So
+//! the receiver hears what the transmitter sends, unless RE is clear. The line
+//! needs a pull-up: a start bit on one that floated is a finding, and no frame.
+//!
 //! # Flags
 //!
 //! Reading USART_SR and then USART_DR clears PE, FE, NE, ORE and IDLE, and
@@ -83,8 +88,8 @@
 //! # Not modelled
 //!
 //! A fault when selected: oversampling by 8, mute mode, break characters,
-//! automatic baud rate detection, synchronous and half-duplex modes, and
-//! disabling the transmitter while it is sending.
+//! automatic baud rate detection, synchronous mode, disabling the transmitter
+//! while it is sending, and changing HDSEL while UE is set.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
 // a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
 // the end of a single stop bit, the phase of the receiver's samples against the
@@ -106,6 +111,7 @@ use microsim_stm32::dmamux::Requests;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
 };
 
 /// The electrical characteristics of the model's driver on the TX signal
@@ -171,13 +177,13 @@ const CR2_UNMODELLED: &[(u32, &str)] = &[
 
 // USART_CR3.
 const EIE: u32 = 1 << 0;
+pub const HDSEL: u32 = 1 << 3;
 pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
 pub const RTSE: u32 = 1 << 8;
 pub const CTSE: u32 = 1 << 9;
 pub const CTSIE: u32 = 1 << 10;
 const CR3_UNMODELLED: &[(u32, &str)] = &[
-    (1 << 3, "USART half-duplex mode (HDSEL)"),
     (1 << 11, "USART oversampling by 8 (OVER8)"),
     (0b111 << 12, "USART automatic baud rate detection (ABREN, ABRMOD)"),
     (!0x7FFF | 0b11 << 4 | 0b11 << 1, "a reserved bit of USART_CR3"),
@@ -194,7 +200,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// The signals of a USART that the model has.
 pub const SIGNALS: &[(&str, Direction)] = &[
-    ("TX", Direction::Out),
+    ("TX", Direction::Both),
     ("RX", Direction::In),
     ("CTS", Direction::In),
     ("RTS", Direction::Out),
@@ -205,10 +211,12 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let name = &description.name;
     let [tx, rx, cts, rts] =
         ["TX", "RX", "CTS", "RTS"].map(|signal| cx.signal(&format!("{name}_{signal}")));
+    let tx_in = cx.signal(&input_signal(&format!("{name}_TX")));
     let [tx, rts] = [tx, rts].map(|signal| cx.sim.add_driver(signal, INTERNAL));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let requests = Requests::add(name, cx);
-    let regs = Regs::new(description, cx.gate(name), irq, Pins { tx, rx, cts, rts }, requests);
+    let regs =
+        Regs::new(description, cx.gate(name), irq, Pins { tx, tx_in, rx, cts, rts }, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -244,6 +252,7 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.clocks(frame.stop_bits * frame.bit()).await;
         }
         let now = cx.now();
+        cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
         cx.regs(|regs| regs.transmitter_idle(sent, now));
     }
 }
@@ -282,10 +291,10 @@ async fn watch_cts(cx: &Cx<Regs>) {
 }
 
 async fn receive(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.pins.rx);
     loop {
         // Find a falling edge since the receiver started looking.
-        let start = loop {
+        let (rx, start) = loop {
+            let rx = cx.regs(|regs| regs.rx());
             let now = cx.now();
             let missed = cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now)));
             if let Some(fault) = missed {
@@ -297,7 +306,12 @@ async fn receive(cx: &Cx<Regs>) {
                 cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
             });
             if let Some(start) = found {
-                break start;
+                break (rx, start);
+            }
+            let unclear =
+                cx.nets(|nets, clock| cx.regs(|regs| regs.unclear_start(nets, clock, now)));
+            if let Some(finding) = unclear {
+                cx.report(finding);
             }
             let waits = [cx.changed(rx), cx.written()].into_iter();
             first(waits.chain(idle.map(|cycle| cx.until(cycle)))).await;
@@ -443,6 +457,8 @@ impl Frame {
 #[derive(Clone, Copy)]
 struct Pins {
     tx: DriverId,
+    /// The level of TX's pin.
+    tx_in: NetId,
     rx: NetId,
     cts: NetId,
     rts: DriverId,
@@ -498,6 +514,16 @@ pub struct Regs {
 
 /// What the transmitter and the receiver do with the registers.
 impl Regs {
+    /// What the receiver listens to.
+    fn rx(&self) -> NetId {
+        if self.cr3 & HDSEL != 0 { self.pins.tx_in } else { self.pins.rx }
+    }
+
+    /// What the transmitter drives TX with between frames.
+    fn tx_at_rest(&self) -> Drive {
+        if self.transmitter_on() && self.cr3 & HDSEL == 0 { Drive::High } else { Drive::HighZ }
+    }
+
     fn new(
         description: &PeripheralDescription,
         gate: Gate,
@@ -647,7 +673,7 @@ impl Regs {
         };
         let stop = (Bound::Excluded(clock.time_of_edge(last)), end);
         let changed = |net| nets.changes_in(net, stop).next().is_some();
-        if self.receiver_on() && changed(self.pins.rx) {
+        if self.receiver_on() && changed(self.rx()) {
             return Some(unmodelled("a change of RX in Stop mode with a USART's receiver on"));
         }
         if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 && changed(self.pins.cts) {
@@ -662,10 +688,25 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.changes_in(self.pins.rx, ..=now).next_back()?;
+        let last = nets.changes_in(self.rx(), ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
         (fell && edge >= self.search_from).then_some(edge)
+    }
+
+    /// The finding of a line that went low from a level nobody knows, with the
+    /// receiver on: whether that starts a frame depends on luck.
+    fn unclear_start(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<Finding<()>> {
+        if self.cr3 & HDSEL == 0 || !self.receiver_on() {
+            return None;
+        }
+        let last = nets.changes_in(self.rx(), ..=clock.time_of_edge(now)).next_back()?;
+        let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
+        if last.to != Level::Low || edge < self.search_from {
+            return None;
+        }
+        self.search_from = edge + 1;
+        Finding::unclear_input(last.from, self.rx(), last.time, "a USART receiver")
     }
 
     /// Set IDLE if RX has been high for a frame since the last character. If it
@@ -674,7 +715,7 @@ impl Regs {
     /// A frame that starts right at that cycle comes after an idle one.
     fn idle_line(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<u64> {
         let end = self.character_end.filter(|_| self.receiver_on())?;
-        let mut changes = nets.changes_in(self.pins.rx, ..=clock.time_of_edge(now)).rev();
+        let mut changes = nets.changes_in(self.rx(), ..=clock.time_of_edge(now)).rev();
         let last = changes.next()?;
         let (rose, fell) = match (last.from, last.to) {
             (_, Level::High) => (Some(last), None),
@@ -761,11 +802,10 @@ impl Regs {
             self.cr1 = old;
             return Err(unmodelled(what));
         }
-        if was_sending && !sending {
-            cx.drive(self.pins.tx, Drive::HighZ);
+        if was_sending != sending {
+            cx.drive(self.pins.tx, self.tx_at_rest());
         }
         if !was_sending && sending {
-            cx.drive(self.pins.tx, Drive::High);
             self.idle_frame = true;
             self.sending = true;
         }
@@ -850,6 +890,9 @@ impl Regs {
             }
             reg::CR3 => {
                 check(value, CR3_UNMODELLED)?;
+                if (self.cr3 ^ value) & HDSEL != 0 && self.cr1 & UE != 0 {
+                    return Err(unmodelled("changing USART_CR3's HDSEL while UE is set"));
+                }
                 if value & !self.cr3 & CTSE != 0 {
                     self.cts_seen = cx.cycle;
                 }

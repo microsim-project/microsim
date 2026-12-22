@@ -678,6 +678,74 @@ fn with_rtse_rts_is_low_while_the_receiver_can_take_data() {
     assert_eq!(rts(b.at(1501)), Level::Low);
 }
 
+// ---- half-duplex ----
+
+/// The bench in half-duplex mode, with PA2 an open-drain output, and a driver
+/// on it, which the board also pulls up if `pulled`.
+fn half_duplex(pulled: bool) -> (Bench, DriverId) {
+    let mut b = bench();
+    let peer = b.mcu.sim.add_component("peer", None);
+    b.mcu.sim.set_rails(peer, b.mcu.rails);
+    let tx = b.tx;
+    let [pull, line] =
+        [0; 2].map(|_| b.mcu.nets_mut().add_driver(tx, peer, Electrical::PLACEHOLDER));
+    if pulled {
+        b.mcu.drive(pull, Drive::PullUp);
+    }
+    b.mcu.write(0x5000_0004, Size::Word, 1 << 2).unwrap(); // GPIOA_OTYPER
+    b.set(reg::CR3, HDSEL);
+    (b, line)
+}
+
+/// RM section 26.3.9: "The TX pin is always released when no data is
+/// transmitted." PA2 in push-pull mode, to tell a high level from a release.
+#[test]
+fn in_half_duplex_mode_tx_is_released_between_frames() {
+    let mut b = bench();
+    b.set(reg::CR3, HDSEL);
+    b.enable(100, TE);
+    b.at(300).set(reg::DR, 0x41);
+    b.at(700);
+    let mut expected = frame(300, 0x41, 8);
+    expected.push((460, Level::Floating));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// RM section 26.3.9: "the TX and RX lines are internally connected", and "The
+/// RX pin is no longer used". So the receiver hears the transmitter too, unless
+/// software clears RE.
+#[test]
+fn in_half_duplex_mode_the_receiver_listens_to_the_pin_of_tx() {
+    let (mut b, line) = half_duplex(true);
+    b.enable(100, TE | RE);
+    // A frame on PA3 is not received.
+    b.send(300, 0x55, 8, true);
+    assert_eq!(b.at(500).sr() & RXNE, 0);
+    b.set(reg::DR, 0x41);
+    assert_eq!(b.at(700).sr() & (RXNE | ERRORS), RXNE);
+    assert_eq!(b.read(reg::DR), 0x41);
+    // The other end of the line answers.
+    b.sender = line;
+    b.send(1000, 0x42, 8, true);
+    assert_eq!(b.at(1200).sr() & (RXNE | ERRORS), RXNE);
+    assert_eq!(b.read(reg::DR), 0x42);
+    b.set(reg::CR1, UE | TE);
+    b.mcu.drive(line, Drive::HighZ);
+    b.at(1300).set(reg::DR, 0x43);
+    assert_eq!(b.at(1500).sr() & RXNE, 0);
+}
+
+/// RM section 26.3.9: the line needs "an external pull-up".
+#[test]
+fn a_half_duplex_line_without_a_pull_up_is_a_finding() {
+    let (mut b, line) = half_duplex(false);
+    b.enable(100, RE);
+    b.mcu.drive(line, Drive::Low);
+    let time = b.mcu.time_of_cycle(400);
+    let text = b.mcu.run_to(time).unwrap_err().to_string();
+    assert!(text.contains("a USART receiver"), "{text}");
+}
+
 /// RM section 26.4 and the register descriptions: what has no model is refused
 /// by name.
 #[test]
@@ -688,7 +756,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR1, 1 << 15, "reserved"),
         (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),
-        (reg::CR3, 1 << 3, "HDSEL"),
         (reg::CR3, 1 << 11, "OVER8"),
         (reg::CR3, 1 << 12, "ABREN"),
         (reg::DR, 0, "transmitter is disabled"),

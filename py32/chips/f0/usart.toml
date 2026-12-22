@@ -4,9 +4,10 @@
 # RM section 12.1.3.
 interrupts = ["global"]
 
-# DS V1.8 sections 3.1 to 3.3.
+# DS V1.8 sections 3.1 to 3.3. TX is both the output and the input in
+# half-duplex mode, RM V1.6 section 26.3.9.
 [signals]
-TX = "out"
+TX = "inout"
 RX = "in"
 CTS = "in"
 RTS = "out"
