@@ -5,10 +5,11 @@
 //! peripheral that does not differ is the PY32F002B's (see [`crate::f002b`]).
 //! Where one has something else, the peripheral's own module has that.
 
-use microsim_stm32::{Context, PeripheralDescription, lacking};
+use microsim_stm32::lacking::{self, Lack};
+use microsim_stm32::{Context, PeripheralDescription};
 
 use crate::f002b::{PWR_LACKS, SYSCFG_LACKS, TIM14_LACKS, add_boot};
-use crate::{Description, dbg, flash, pwr, syscfg, timer};
+use crate::{Description, dbg, flash, pwr, spi, syscfg, timer};
 
 /// Add DBG, whose DBG_IDCODE is known.
 pub fn add_dbg(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -25,6 +26,17 @@ pub fn add_flash(description: &PeripheralDescription, chip: &Description, cx: &m
 pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     pwr::add_f002b_c(description, cx);
     lacking::add(description, PWR_LACKS, cx);
+}
+
+/// Add the SPI. Section 21.4.2: SPI_CR2 has only TXEIE, RXNEIE, ERRIE,
+/// CLRTXFIFO and SSOE.
+///
+/// Section 21.3.7 has "the DS bit" of SPI_CR2 select the size of a frame, but
+/// sections 21.3.6.2, 21.4.1 and 21.4.2 have DFF in SPI_CR1 alone.
+pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    const BITS: u32 = spi::TXEIE | spi::RXNEIE | spi::ERRIE | spi::CLRTXFIFO | spi::SSOE;
+    spi::add_f002b_c(description, cx);
+    lacking::add(description, &[(spi::reg::CR2, Lack::Bits(0xFFFF & !BITS))], cx);
 }
 
 /// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 lacks the same bits as the

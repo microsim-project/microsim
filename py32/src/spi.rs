@@ -105,6 +105,21 @@
 // the header calls CLRTXFIFO and the manual reserves. The model has SLVFM and
 // refuses bit 4.
 //!
+//! The PY32F002B-C's (PY32F002B-C Reference Manual V1.0 chapter 21) is that
+//! one's but for this:
+//!
+//! - SPI_CR2 has CLRTXFIFO, which empties TXFIFO while SPE is clear, and not
+//!   SLVFM. SCK can be as fast as fPCLK / 8 for a target (section 21.4.1).
+//! - Each FIFO holds two frames, of 8 bits too (sections 21.2 and 21.3.9.1).
+//!   TXE is set while TXFIFO holds one or none, so a half-word with two frames
+//!   of 8 bits needs it empty, and is a fault otherwise.
+//! - FTLVL and FRLVL have one bit each, 0 for an empty FIFO (section 21.4.3).
+//!   The model has 1 for any other.
+// TODO: check on hardware on the PY32F002B-C: how many frames of 8 bits a FIFO
+// holds, as section 21.3.9.1 speaks of FIFOs of 32 bits too, and what FTLVL and
+// FRLVL have with one frame, as section 21.4.3 calls their 1 "FIFO full" and
+// figure 21-10 still has two bits for each.
+//!
 //! No document says what a register does with the clock off in RCC. Puya's HAL
 //! clears bits in SPI_CR1, as it deinitialises an SPI, before it has ever
 //! enabled the clock. The model has that work while the register is 0: it reads
@@ -171,6 +186,8 @@ pub const BIDIMODE: u32 = 1 << 15;
 pub const RXDMAEN: u32 = 1 << 0;
 pub const TXDMAEN: u32 = 1 << 1;
 pub const SSOE: u32 = 1 << 2;
+/// Of the PY32F002B-C alone: its reference manual V1.0 section 21.4.2.
+pub const CLRTXFIFO: u32 = 1 << 4;
 pub const ERRIE: u32 = 1 << 5;
 pub const RXNEIE: u32 = 1 << 6;
 pub const TXEIE: u32 = 1 << 7;
@@ -232,16 +249,39 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(description, false, cx);
+    add_with(description, &F030, cx);
 }
 
 /// Add the PY32F002B's SPI interface, but for the bits that [`crate::f002b`]
 /// takes away.
 pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(description, true, cx);
+    add_with(description, &F002B, cx);
 }
 
-fn add_with(description: &PeripheralDescription, has_dff: bool, cx: &mut Context) {
+/// Add the PY32F002B-C's SPI interface, but for the bits that
+/// [`crate::f002b_c`] takes away.
+pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
+    add_with(description, &F002B_C, cx);
+}
+
+/// What the interfaces of the chips differ in.
+struct Traits {
+    /// DFF in SPI_CR1 gives the size of a frame, and of what sets RXNE, in
+    /// place of DS and FRXTH in SPI_CR2.
+    has_dff: bool,
+    /// A FIFO holds two frames of either size, and not 32 bits. FTLVL and FRLVL
+    /// have one bit each, and SPI_CR2 has CLRTXFIFO.
+    two_frames: bool,
+    /// What fPCLK is divided by for the fastest SCK of a target, without SLVFM,
+    /// and whether SCK can be as fast as that.
+    target_limit: (u64, bool),
+}
+
+const F030: Traits = Traits { has_dff: false, two_frames: false, target_limit: (4, false) };
+const F002B: Traits = Traits { has_dff: true, ..F030 };
+const F002B_C: Traits = Traits { two_frames: true, target_limit: (8, true), ..F002B };
+
+fn add_with(description: &PeripheralDescription, traits: &'static Traits, cx: &mut Context) {
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
@@ -257,7 +297,7 @@ fn add_with(description: &PeripheralDescription, has_dff: bool, cx: &mut Context
     };
     let pins = Pins { sck, mosi, miso, nss, sck_net, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
-    let regs = Regs { has_dff, ..Regs::new(description, cx.gate(name), irq, pins, requests) };
+    let regs = Regs { traits, ..Regs::new(description, cx.gate(name), irq, pins, requests) };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -498,9 +538,7 @@ pub struct Regs {
     requests: Requests,
     /// The numbers of its DMA requests in SYSCFG_CFGR3, TX first.
     lines: [u32; 2],
-    /// Whether DFF in SPI_CR1 gives the size of a frame, and of what sets RXNE,
-    /// in place of DS and FRXTH in SPI_CR2.
-    has_dff: bool,
+    traits: &'static Traits,
     cr1: u32,
     cr2: u32,
     tx: VecDeque<u8>,
@@ -550,7 +588,7 @@ impl Regs {
             pins,
             requests,
             lines: ["TX", "RX"].map(|of| dma::request(&description.name, of)),
-            has_dff: false,
+            traits: &F030,
             cr1: 0,
             cr2: 0,
             tx: VecDeque::new(),
@@ -573,13 +611,18 @@ impl Regs {
 
     /// The bits of a frame, from DS or DFF.
     fn bits(&self) -> u32 {
-        let sixteen = if self.has_dff { self.cr1 & DFF } else { self.cr2 & DS };
+        let sixteen = if self.traits.has_dff { self.cr1 & DFF } else { self.cr2 & DS };
         if sixteen != 0 { 16 } else { 8 }
     }
 
     /// The bytes a frame takes in the FIFOs.
     fn frame_bytes(&self) -> usize {
         self.bits() as usize / 8
+    }
+
+    /// The bytes that each FIFO holds.
+    fn capacity(&self) -> usize {
+        if self.traits.two_frames { 2 * self.frame_bytes() } else { FIFO }
     }
 
     fn running(&self) -> bool {
@@ -632,7 +675,7 @@ impl Regs {
     fn receive(&mut self, frame: u16) {
         let bytes = frame.to_le_bytes();
         let bytes = &bytes[..self.frame_bytes()];
-        if self.ovr || self.rx.len() + bytes.len() > FIFO {
+        if self.ovr || self.rx.len() + bytes.len() > self.capacity() {
             self.ovr = true;
             return;
         }
@@ -640,14 +683,14 @@ impl Regs {
     }
 
     fn txe(&self) -> bool {
-        self.tx.len() <= FIFO / 2
+        self.tx.len() <= self.capacity() / 2
     }
 
     fn rxne(&self) -> bool {
         // Section 27.3.9.7, note 7: LDMA_RX changes the threshold to 8 bits
         // "when the last data frame is processed".
         let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
-        let threshold = match self.has_dff {
+        let threshold = match self.traits.has_dff {
             true => self.frame_bytes(),
             false if self.cr2 & FRXTH != 0 || last => 1,
             false => 2,
@@ -673,8 +716,9 @@ impl Regs {
 
     /// A FIFO's level as FTLVL and FRLVL give it: empty, a quarter, a
     /// half, or full, which section 27.4.3 says FTLVL is above a half.
-    fn level(fifo: &VecDeque<u8>) -> u32 {
-        fifo.len().min(3) as u32
+    fn level(&self, fifo: &VecDeque<u8>) -> u32 {
+        let most = if self.traits.two_frames { 1 } else { 3 };
+        fifo.len().min(most) as u32
     }
 
     fn sr(&self) -> u32 {
@@ -684,8 +728,8 @@ impl Regs {
             | bit(self.modf, MODF)
             | bit(self.ovr, OVR)
             | bit(self.bsy(), BSY)
-            | Regs::level(&self.rx) << 9
-            | Regs::level(&self.tx) << 11
+            | self.level(&self.rx) << 9
+            | self.level(&self.tx) << 11
     }
 
     // ---- interrupts ----
@@ -870,6 +914,11 @@ impl Regs {
             // full", so it "can only store up to three" frames of 8 bits.
             return Err(PeripheralFault::Unmodelled { what: "writing SPI_DR with TXFIFO full" });
         }
+        if self.tx.len() + bytes > self.capacity() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing two frames to SPI_DR with room for one in TXFIFO",
+            });
+        }
         self.tx.extend(&(value as u16).to_le_bytes()[..bytes]);
         Ok(())
     }
@@ -891,7 +940,7 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let reserved = if self.has_dff { CR1_RESERVED & !DFF } else { CR1_RESERVED };
+        let reserved = if self.traits.has_dff { CR1_RESERVED & !DFF } else { CR1_RESERVED };
         if value & reserved != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR1" });
         }
@@ -993,6 +1042,15 @@ impl Regs {
     }
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let mut value = value;
+        if self.traits.two_frames && value & CLRTXFIFO != 0 {
+            // PY32F002B-C Reference Manual V1.0 section 21.4.2: "Set by
+            // software and reset by hardware", and "written only when SPI is
+            // disabled (SPE = '0') for valid operation".
+            self.while_disabled(CLRTXFIFO, "setting CLRTXFIFO while SPE is set")?;
+            self.tx.clear();
+            value &= !CLRTXFIFO;
+        }
         if let Some(&(_, what)) = CR2_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }

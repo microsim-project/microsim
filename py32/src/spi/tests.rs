@@ -17,6 +17,7 @@ use super::*;
 use crate::py32f030::{Config, Standalone, device};
 
 mod f002b;
+mod f002b_c;
 mod target;
 
 const SPI1: u32 = 0x4001_3000;

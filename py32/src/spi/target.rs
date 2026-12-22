@@ -22,9 +22,10 @@
 //!
 //! These are findings: an SCK that is not at a known level while the target is
 //! selected, a frame whose SCK is faster than fPCLK / 4, or as fast without
-//! SLVFM (section 27.4.2), and an NSS that falls less than tsu(NSS) before SCK
-//! or rises less than th(NSS) after it. As the GPIO passes edges on up to a
-//! period of HCLK late, each is reported only if it is certain.
+//! SLVFM (section 27.4.2), or on the PY32F002B-C faster than fPCLK / 8, and an
+//! NSS that falls less than tsu(NSS) before SCK or rises less than th(NSS)
+//! after it. As the GPIO passes edges on up to a period of HCLK late, each is
+//! reported only if it is certain.
 // TODO: check on hardware when a target takes a frame from TXFIFO, what MISO
 // has between frames, when BSY clears with CPHA set, where the model has it low
 // for half a period of SCK and section 27.3.10.3 has "at least one SPI clock
@@ -371,10 +372,11 @@ impl Regs {
     /// `time`, against SLVFM (section 27.4.2).
     fn check_speed(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let taken = cycles(self.target.first_edge, time, cx);
-        // At fPCLK / 4.
-        let limit = u64::from(self.bits() - 1) * 4 * self.pclk;
+        // At the limit, which is fPCLK / 4 on a chip with SLVFM.
+        let (divider, inclusive) = self.traits.target_limit;
+        let limit = u64::from(self.bits() - 1) * divider * self.pclk;
         let fast = self.cr2 & SLVFM != 0;
-        if taken < limit || (taken == limit && !fast) {
+        if taken < limit || (taken == limit && !fast && !inclusive) {
             cx.report(Finding::clock_frequency(self.pins.sck_in, time, BY));
         }
         if fast && taken > limit + 1 {

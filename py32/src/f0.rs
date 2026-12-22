@@ -231,6 +231,7 @@ fn model(kind: &str) -> Option<Model> {
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "spi_f002a" => (f002a::add_spi, spi::REGISTERS, spi::SIGNALS),
         "spi_f002b" => (f002b::add_spi, spi::REGISTERS, spi::SIGNALS),
+        "spi_f002b_c" => (f002b_c::add_spi, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
         "syscfg_f002a" => (f002a::add_syscfg, f002a::SYSCFG_REGISTERS, &[]),
         "syscfg_f002b" => (f002b::add_syscfg, syscfg::F002B_REGISTERS, &[]),
