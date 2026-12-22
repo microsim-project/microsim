@@ -14,7 +14,8 @@
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
 //! Of the functions of the user bank's pins (table 280), the SIO, the
-//! SPIs, the UARTs' data, the I2Cs, PWM and the PIO blocks have a model. A pin
+//! SPIs, the UARTs' data, the I2Cs, PWM, the PIO blocks and the clock outputs
+//! have a model. A pin
 //! that is an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
 //! inside the chip, with its output enabled. A pin that is its RX is an
 //! input, which the SPI samples. A pin that is a UART's
@@ -30,7 +31,9 @@
 //! two nets inside the chip. A pin with PWM as its function drives the
 //! level of the slice's output for it, a net inside the chip, with its
 //! output enabled. Where the slice does not drive the net, as B of a slice
-//! whose B pin is an input, the output is not enabled.
+//! whose B pin is an input, the output is not enabled. One of the four pins
+//! with a clock output as its function carries the clock of its net, which
+//! cannot be inverted.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
@@ -47,7 +50,7 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds, Wave};
 use microsim_core::sim::{self, Time};
 use microsim_desc::Pulls;
 
@@ -105,7 +108,8 @@ const FUNCSEL: u32 = 0x1F;
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
 /// has the SIO as its function 5 too, an SPI as its function 1, a UART as
 /// its function 2, an I2C as its function 3, PWM as its function 4, PIO0 and
-/// PIO1 as its functions 6 and 7, and no XIP (table 280).
+/// PIO1 as its functions 6 and 7, and no XIP (table 280). The clocks are
+/// function 8 of some.
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_SPI: u32 = 1;
 const FUNCSEL_UART: u32 = 2;
@@ -114,6 +118,7 @@ const FUNCSEL_PWM: u32 = 4;
 const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_PIO0: u32 = 6;
 const FUNCSEL_PIO1: u32 = 7;
+const FUNCSEL_CLOCK: u32 = 8;
 const FUNCSEL_NULL: u32 = 31;
 
 /// OD: "Output disable. Has priority over output enable from peripherals".
@@ -227,6 +232,9 @@ pub(crate) struct Pad {
     /// The net of the I2C's SCL or SDA that the pin is with an I2C as its
     /// function, which only the user bank's pins have.
     pub i2c: Option<NetId>,
+    /// The clock output that the pin has as its function 8, and its net, if
+    /// it has one.
+    pub clock: Option<(usize, NetId)>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -244,9 +252,21 @@ impl Pad {
     ) -> Pad {
         let driver = sim.add_driver(net, characteristics.pulls.of(name));
         let reads = add_input(sim, net, &characteristics.thresholds);
-        let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
-        let io = IO_RESET;
-        let pad = Pad { net, driver, reads, control, io, out, oe, pio, pwm, spi, i2c, signal };
+        let pad = Pad {
+            net,
+            driver,
+            reads,
+            control,
+            io: IO_RESET,
+            out: false,
+            oe: false,
+            pio: None,
+            pwm: None,
+            spi: None,
+            i2c: None,
+            clock: None,
+            signal,
+        };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -271,6 +291,11 @@ impl Pad {
             )
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
+            (FUNCSEL_CLOCK, _) if self.clock.is_some() => {
+                if io >> OUTOVER & 3 == 1 {
+                    return Err(Refused::Unmodelled("an inverted clock output (OUTOVER)"));
+                }
+            }
             (_, Signal::Xip(_)) => {
                 return Err(Refused::Unmodelled("a function that the pin does not have"));
             }
@@ -279,7 +304,8 @@ impl Pad {
             }
             _ => {
                 return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and PIO",
+                    "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and \
+                     a clock output",
                 ));
             }
         }
@@ -341,6 +367,7 @@ impl Pad {
                 }
                 None => (None, false),
             },
+            (FUNCSEL_CLOCK, _) => (None, self.clock.is_some()),
             _ => (None, false),
         };
         let oe = match self.io >> OEOVER & 3 {
@@ -359,7 +386,11 @@ impl Pad {
             return match out {
                 Some(true) => Drive::High,
                 Some(false) => Drive::Low,
-                None => Drive::Unknown,
+                None => self.follows_clock().map_or(Drive::Unknown, |net| match nets.wave(net) {
+                    Wave::Clock { clock, .. } => Drive::Clock(clock),
+                    Wave::Steady(Level::Low) => Drive::Low,
+                    Wave::Steady(_) => Drive::Unknown,
+                }),
             };
         }
         match (self.control & PUE != 0, self.control & PDE != 0) {
@@ -403,6 +434,20 @@ impl Pad {
             FUNCSEL_I2C => self.i2c,
             _ => None,
         }
+    }
+
+    /// The net of the clock output that the pin follows, if it has one as its
+    /// function.
+    pub fn follows_clock(&self) -> Option<NetId> {
+        match self.io & FUNCSEL {
+            FUNCSEL_CLOCK => self.clock.map(|(_, net)| net),
+            _ => None,
+        }
+    }
+
+    /// Which clock output the pin has as its function, if it has one.
+    pub fn clock_output(&self) -> Option<usize> {
+        self.follows_clock().and(self.clock).map(|(index, _)| index)
     }
 
     /// The net of the SPI's output that the pin follows, if it has an SPI

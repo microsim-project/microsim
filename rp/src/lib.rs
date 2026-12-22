@@ -135,6 +135,8 @@ struct Outputs {
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA.
     i2c: [i2c::Outputs; 2],
+    /// The clock outputs.
+    clocks: [clocks::outputs::Wire; 4],
 }
 
 impl Shared {
@@ -152,7 +154,7 @@ impl Shared {
         rosc_hz: u64,
         crystal: oscillator::Pins,
     ) -> Shared {
-        let Outputs { xip, uart_tx, pio, pwm, spi, i2c } = outputs;
+        let Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
@@ -167,7 +169,8 @@ impl Shared {
             // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
             // and I2C1 in turn.
             let i2c = Some(i2c[pin / 2 % 2].of_role(pin % 2));
-            pad::Pad { pio, pwm, spi, i2c, ..pad }
+            let clock = clocks::outputs::of_gpio(pin).map(|index| (index, clocks[index].net));
+            pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
         });
         Shared {
             held: resets::ALL,

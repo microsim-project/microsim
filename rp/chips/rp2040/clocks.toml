@@ -11,18 +11,18 @@
 interrupts = ["IRQ"]
 
 [register]
-CLK_GPOUT0_CTRL = { offset = 0x00, reset = 0x0000_0000 }
-CLK_GPOUT0_DIV = { offset = 0x04, reset = 0x0000_0100 }
-CLK_GPOUT0_SELECTED = { offset = 0x08, reset = 0x0000_0001 }
-CLK_GPOUT1_CTRL = { offset = 0x0C, reset = 0x0000_0000 }
-CLK_GPOUT1_DIV = { offset = 0x10, reset = 0x0000_0100 }
-CLK_GPOUT1_SELECTED = { offset = 0x14, reset = 0x0000_0001 }
-CLK_GPOUT2_CTRL = { offset = 0x18, reset = 0x0000_0000 }
-CLK_GPOUT2_DIV = { offset = 0x1C, reset = 0x0000_0100 }
-CLK_GPOUT2_SELECTED = { offset = 0x20, reset = 0x0000_0001 }
-CLK_GPOUT3_CTRL = { offset = 0x24, reset = 0x0000_0000 }
-CLK_GPOUT3_DIV = { offset = 0x28, reset = 0x0000_0100 }
-CLK_GPOUT3_SELECTED = { offset = 0x2C, reset = 0x0000_0001 }
+CLK_GPOUT0_CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXX0_XX00_XXX0_00X0_000X_XXXX", checked = true }
+CLK_GPOUT0_DIV = { offset = 0x04, reset = 0x0000_0100, checked = true }
+CLK_GPOUT0_SELECTED = { offset = 0x08, reset = 0x0000_0001, checked = true }
+CLK_GPOUT1_CTRL = { offset = 0x0C, reset = "0bXXXX_XXXX_XXX0_XX00_XXX0_00X0_000X_XXXX", checked = true }
+CLK_GPOUT1_DIV = { offset = 0x10, reset = 0x0000_0100, checked = true }
+CLK_GPOUT1_SELECTED = { offset = 0x14, reset = 0x0000_0001, checked = true }
+CLK_GPOUT2_CTRL = { offset = 0x18, reset = "0bXXXX_XXXX_XXX0_XX00_XXX0_00X0_000X_XXXX", checked = true }
+CLK_GPOUT2_DIV = { offset = 0x1C, reset = 0x0000_0100, checked = true }
+CLK_GPOUT2_SELECTED = { offset = 0x20, reset = 0x0000_0001, checked = true }
+CLK_GPOUT3_CTRL = { offset = 0x24, reset = "0bXXXX_XXXX_XXX0_XX00_XXX0_00X0_000X_XXXX", checked = true }
+CLK_GPOUT3_DIV = { offset = 0x28, reset = 0x0000_0100, checked = true }
+CLK_GPOUT3_SELECTED = { offset = 0x2C, reset = 0x0000_0001, checked = true }
 CLK_REF_CTRL = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X00X_XXXX", checked = true }
 CLK_REF_DIV = { offset = 0x34, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX01_XXXX_XXXX", checked = true }
 CLK_REF_SELECTED = { offset = 0x38, reset = 0x0000_0001, checked = true }

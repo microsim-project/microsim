@@ -11,8 +11,9 @@
 //! GPIOs, the peripheral sees the logical OR of these GPIO inputs"
 //! (section 2.19.2). With no pin, nothing drives the receive data. A pin
 //! with a PIO block as its function follows the block's output for it, and
-//! one with PWM as its function the slice's output. A slice's B input is
-//! the logical OR of the pins with its B as their function, whose pads
+//! one with PWM as its function the slice's output. One with a clock output as
+//! its function has the clock itself, and no wait for each edge. A slice's B
+//! input is the logical OR of the pins with its B as their function, whose pads
 //! have their input enabled. With none, nothing drives it.
 //!
 //! The pins' interrupts for processor 0 are modelled (section 2.19.3):
@@ -125,6 +126,7 @@ const LEVEL_LOW: u32 = 1 << 0;
 const LEVEL_HIGH: u32 = 1 << 1;
 const EDGE_LOW: u32 = 1 << 2;
 const EDGE_HIGH: u32 = 1 << 3;
+const BOTH_EDGES: u32 = EDGE_LOW | EDGE_HIGH;
 /// The edges of eight pins.
 const EDGES: u32 = 0xCCCC_CCCC;
 /// The bits each of the four registers has: the last is for GPIO24 to
@@ -213,6 +215,12 @@ impl IoBank0 {
         for (pin, pad) in shared.bank0.iter().enumerate() {
             let unseen = (Bound::Excluded(from), Bound::Included(now));
             for change in cx.nets.reading_changes_in(pad.reads, unseen) {
+                // A clock has many edges, of which INTR holds one of each kind.
+                if self.edges[pin / 8] >> (4 * (pin % 8)) & BOTH_EDGES == BOTH_EDGES {
+                    let high = cx.nets.reading_at(pad.reads, now) == Level::High;
+                    self.levels = self.levels & !(1 << pin) | u32::from(high) << pin;
+                    break;
+                }
                 let high = change.to == Level::High;
                 if high != (self.levels >> pin & 1 != 0) {
                     self.levels ^= 1 << pin;
@@ -260,12 +268,13 @@ impl IoBank0 {
     /// the interrupts as the pins are. Returns the nets to follow: the pins
     /// that are receive data or B inputs or have an interrupt enabled, and
     /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins
-    /// have.
+    /// have. The second list has the clock outputs that pins have, whose edges
+    /// are not to be followed one by one.
     ///
     /// Only the pins that need it are looked at, as this runs at every change
     /// of a peripheral's output. The others are driven as they are to be:
     /// whatever changes a pad's registers or the SIO's levels settles the pad.
-    fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> Vec<NetId> {
+    fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> [Vec<NetId>; 2] {
         // While no pin has an interrupt enabled, the edges can wait in the
         // nets' history until a register is accessed.
         let released = cx.shared::<Shared>().bank0_released;
@@ -278,7 +287,8 @@ impl IoBank0 {
         let mut pins = pads.fold(0_u32, |pins, (pin, pad)| {
             pins | u32::from(pad.has_inner_signal() || self.enabled(pin)) << pin
         });
-        let (mut levels, mut b_levels, mut inputs) = ([None; 2], [None; 8], Vec::new());
+        let (mut levels, mut b_levels) = ([None; 2], [None; 8]);
+        let (mut inputs, mut clocks) = (Vec::new(), Vec::new());
         while pins != 0 {
             let pin = pins.trailing_zeros() as usize;
             pins &= pins - 1;
@@ -290,6 +300,7 @@ impl IoBank0 {
             inputs.extend(pad.follows_pwm());
             inputs.extend(pad.follows_spi());
             inputs.extend(pad.follows_i2c());
+            clocks.extend(pad.follows_clock());
             // A pad with its input disabled gives the B input nothing, which
             // the PWM refuses if it counts the input.
             if let (Some(_), Some(slice)) = (pad.follows_pwm(), pwm::b_input_of_gpio(pin))
@@ -327,7 +338,7 @@ impl IoBank0 {
                 cx.pass_on(driver, drive);
             }
         }
-        inputs
+        [inputs, clocks]
     }
 }
 
@@ -349,15 +360,17 @@ pub(crate) async fn follow(
 ) {
     let mut waits = vec![cx.written()];
     waits.extend(tx.map(|net| cx.changed(net)));
-    // Those for the inputs come after these. Which nets are inputs seldom
-    // changes, so their waits are kept until it does.
-    let (always, mut followed) = (waits.len(), Vec::new());
+    // Those for the inputs and the clocks come after these. Which nets those
+    // are seldom changes, so their waits are kept until it does.
+    let (always, mut followed) = (waits.len(), [Vec::new(), Vec::new()]);
     loop {
-        let inputs = cx.access(|bank, bus| bank.block.route(rx, b, bus));
-        if inputs != followed {
+        let nets = cx.access(|bank, bus| bank.block.route(rx, b, bus));
+        if nets != followed {
+            let [inputs, clocks] = &nets;
             waits.truncate(always);
             waits.extend(inputs.iter().map(|&net| cx.changed(net)));
-            followed = inputs;
+            waits.extend(clocks.iter().map(|&net| cx.wave_changed(net)));
+            followed = nets;
         }
         waits.iter_mut().for_each(Wait::renew);
         first(&mut waits).await;
@@ -422,7 +435,11 @@ impl Block for IoBank0 {
         }
         let pad = pad(offset)?;
         let io = value & IO_BITS;
-        cx.shared::<Shared>().bank0[pad].check_io(io)?;
+        let shared = cx.shared::<Shared>();
+        shared.bank0[pad].check_io(io)?;
+        if let Some(index) = (Pad { io, ..shared.bank0[pad] }).clock_output() {
+            shared.clocks.output(index, cx.time(), 0).map_err(Refused::Unmodelled)?;
+        }
         let pad = &mut cx.shared_mut::<Shared>().bank0[pad];
         pad.io = io;
         let pad = *pad;
@@ -694,17 +711,23 @@ mod tests {
     }
 
     /// Selecting a function other than the SIO, an SPI, a UART, an I2C, PWM,
-    /// PIO and none faults.
+    /// PIO, a clock output and none faults.
     ///
-    /// Table 280 has the functions of the user bank's pins: the clocks and USB
-    /// besides the SPIs, function 1, the UARTs, function 2, the I2Cs, function
+    /// Table 280 has the functions of the user bank's pins: the clocks,
+    /// function 8, of which GPIO20 and GPIO22 have inputs, and USB besides the
+    /// SPIs, function 1, the UARTs, function 2, the I2Cs, function
     /// 3, PWM, function 4, the SIO, function 5, and PIO0 and PIO1, functions 6
     /// and 7. Table 286 has function 0 as JTAG.
     #[test]
-    fn a_function_other_than_the_sio_an_spi_a_uart_an_i2c_pwm_and_pio_is_not_modelled() {
+    fn a_function_that_has_no_model_is_not_modelled() {
         let mut chip = chip();
-        let what = "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and PIO";
-        for function in (0..31).filter(|function| ![1, 2, 3, 4, SIO, 6, 7].contains(function)) {
+        let what = "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and \
+                    a clock output";
+        for pin in [0, 20, 22, 26] {
+            let ctrl = GPIO0_CTRL + 8 * pin;
+            assert_eq!(chip.write(ctrl, Size::Word, 8), Err(unmodelled(what)), "GPIO{pin}");
+        }
+        for function in (0..31).filter(|function| ![1, 2, 3, 4, SIO, 6, 7, 8].contains(function)) {
             assert_eq!(
                 chip.write(GPIO25_CTRL, Size::Word, function),
                 Err(unmodelled(what)),

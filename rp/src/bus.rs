@@ -1,5 +1,7 @@
 //! What every peripheral of an RP2040 has in common on the bus.
 
+use std::task::Waker;
+
 use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::Unrecognised;
 #[cfg(test)]
@@ -175,6 +177,10 @@ pub(crate) trait Block: Send + 'static {
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
+    /// Take the waker that has the chip poll the block. See
+    /// [`Peripheral::set_waker`].
+    fn set_waker(&mut self, _waker: Waker) {}
+
     /// The interrupts requested at the clock edge `cycle`. See
     /// [`Peripheral::interrupts`].
     fn interrupts(&self, _cycle: u64) -> u64 {
@@ -306,6 +312,10 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.interrupts(cycle)
     }
 
+    fn set_waker(&mut self, waker: Waker) {
+        self.block.set_waker(waker);
+    }
+
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.block.chip_reset(cause, cx);
         Ok(())
@@ -357,6 +367,7 @@ mod tests {
     use microsim_desc::Pulls;
 
     use super::*;
+    use crate::clocks::outputs;
     use crate::pad::Characteristics;
     use crate::resets::Resets;
 
@@ -417,7 +428,8 @@ mod tests {
             let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart_tx = [nets[0]; 2];
-            let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c };
+            let clocks = outputs::wires(sim);
+            let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c, clocks };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
             let pins = Characteristics { thresholds: Vec::new(), pulls: Pulls::default() };

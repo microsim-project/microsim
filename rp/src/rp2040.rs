@@ -319,6 +319,8 @@ struct Context<'a, 'b> {
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA.
     i2c: [i2c::Outputs; 2],
+    /// The clock outputs to the pads.
+    clocks: [clocks::outputs::Wire; 4],
     /// The DREQs of PIO0 and PIO1, those of the TX FIFOs and then those of
     /// the RX FIFOs, which pace the DMA.
     dreqs: [[Dreq; 8]; 2],
@@ -339,6 +341,13 @@ fn bus<B: Block + Default>(rules: Rules) -> Bus<B> {
 /// Add a peripheral with the registers `B`.
 fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
+}
+
+/// Add the clock generators.
+fn add_clocks(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Clocks::new(cx.clocks);
+    let block = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the voltage regulator and the chip-level reset.
@@ -482,7 +491,7 @@ fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
-        "clocks" => model(clocks::REGISTERS, add::<Clocks>),
+        "clocks" => model(clocks::REGISTERS, add_clocks),
         "dma" => model(dma::REGISTERS, add_dma),
         "io_bank0" => model(io_bank0::REGISTERS, add_io_bank0),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
@@ -573,6 +582,7 @@ impl Describe for Config {
         let pwm = pwm::Outputs::new(sim);
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
+        let clocks = clocks::outputs::wires(sim);
         let dreqs = [0, 1].map(|block| {
             std::array::from_fn(|fifo| {
                 let (kind, sm) = (["TX", "RX"][fifo / 4], fifo % 4);
@@ -592,6 +602,7 @@ impl Describe for Config {
             pwm,
             spi,
             i2c,
+            clocks,
             dreqs,
             windows,
             regulator,
@@ -634,7 +645,7 @@ impl Describe for Config {
             let pins = self::pins().map(Into::into).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
+        let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks };
         let shared =
             Shared::new(sim, nets, gpios, &characteristics, outputs, core.reset_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
