@@ -4,6 +4,8 @@
 //! Programs are written with `msp430_asm!`, which puts them at 0C000h, the
 //! start of the G2553's flash, and points the reset vector there.
 
+use std::sync::OnceLock;
+
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::param::Param;
@@ -15,7 +17,7 @@ use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 
 use super::{Config, Mcu, Standalone};
 use microsim_core::units::Frequency;
-use microsim_desc::{Limits, Peripheral};
+use microsim_desc::{Chip, Limits};
 use microsim_parts::passive::crystal;
 
 use crate::msp430g2553::device;
@@ -426,36 +428,39 @@ fn the_core_runs_at_the_dco_s_frequency() {
 
 // ---- peripherals ----
 
+/// The G2553 as a description would have it with a kind of peripheral
+/// that no model has: Comparator_A+ as `comparator_a`.
+fn without_a_model() -> &'static Chip {
+    static DEVICE: OnceLock<Chip> = OnceLock::new();
+    DEVICE.get_or_init(|| {
+        let mut device = device().clone();
+        let comp_a = device.peripherals.iter_mut().find(|p| p.name == "COMP_A").unwrap();
+        comp_a.kind = "comparator_a".into();
+        device
+    })
+}
+
+/// The chip of [`without_a_model`].
+fn chip_without_a_model() -> Standalone {
+    let config = Config::new(without_a_model()).part(PART).params(Param::Typical);
+    standalone(config.skip_start_up().param(FDCO, Frequency::from_hz(HZ)).unwrap()).unwrap()
+}
+
 /// Every register of a peripheral without a model faults, naming it.
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
-    let mut mcu = standalone(config()).unwrap();
-    let unmodelled = |p: &&Peripheral| {
-        let modelled = [
-            "sfr",
-            "bcs_plus",
-            "wdt_plus",
-            "flash",
-            "port",
-            "port_no_interrupt",
-            "timer_a3",
-            "adc10",
-        ];
-        !modelled.contains(&&p.kind[..]) && !p.name.starts_with("USCI_")
-    };
-    for peripheral in device().peripherals.iter().filter(unmodelled) {
-        for register in &peripheral.registers {
-            let size = if register.size == 16 { Size::Half } else { Size::Byte };
-            let fault = of_u1(mcu.read(register.address, size).unwrap_err());
-            let ComponentFault::Peripheral {
-                peripheral: by,
-                fault: PeripheralFault::NoModel { register: Some(name), .. },
-            } = fault
-            else {
-                panic!("{}: {fault}", register.name);
-            };
-            assert_eq!((&by[..], &name[..]), (&peripheral.name[..], &register.name[..]));
-        }
+    let mut mcu = chip_without_a_model();
+    let peripheral = without_a_model().peripherals.iter().find(|p| p.name == "COMP_A").unwrap();
+    for register in &peripheral.registers {
+        let fault = of_u1(mcu.read(register.address, Size::Byte).unwrap_err());
+        let ComponentFault::Peripheral {
+            peripheral: by,
+            fault: PeripheralFault::NoModel { register: Some(name), .. },
+        } = fault
+        else {
+            panic!("{}: {fault}", register.name);
+        };
+        assert_eq!((&by[..], &name[..]), ("COMP_A", &register.name[..]));
     }
 }
 
@@ -466,14 +471,15 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
         register: Some(register.into()),
         offset,
     };
-    assert_eq!(
-        fault(msp430_asm!("mov.b #0x08, &0x0059\n jmp .")),
-        named("COMP_A", no_model("CACTL1", 0))
-    );
-    assert_eq!(
-        fault(msp430_asm!("bis.b #1, &0x005a\n jmp .")),
-        named("COMP_A", no_model("CACTL2", 1))
-    );
+    for (elf, register, offset) in [
+        (msp430_asm!("mov.b #0x08, &0x0059\n jmp ."), "CACTL1", 0),
+        (msp430_asm!("bis.b #1, &0x005a\n jmp ."), "CACTL2", 1),
+    ] {
+        let mut mcu = chip_without_a_model();
+        mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+        let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
+        assert_eq!(fault, named("COMP_A", no_model(register, offset)));
+    }
 }
 
 // ---- SFRs ----

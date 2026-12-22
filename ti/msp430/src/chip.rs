@@ -36,11 +36,11 @@
 //! faults with the address. The SFRs are what the peripherals share, see
 //! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, the flash
 //! controller, Timer_A, USCI_A0 in UART and SPI mode, USCI_B0 in SPI and
-//! I2C mode and the ADC10 have models, see [`crate::port`],
+//! I2C mode, the ADC10 and Comparator_A+ have models, see [`crate::port`],
 //! [`crate::bcs`], [`crate::wdt`], [`crate::flash`], [`crate::timer_a`],
-//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`], [`crate::i2c`] and
-//! [`crate::adc10`]. A pin that the ADC10's analog enable takes is the
-//! ADC10's, and its port leaves it.
+//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`], [`crate::i2c`],
+//! [`crate::adc10`] and [`crate::comp_a`]. A pin that the analog enable of
+//! the ADC10 or Comparator_A+ takes is theirs, and its port leaves it.
 //!
 //! Each write of the ADC10's data transfer controller halts the CPU for a
 //! cycle of MCLK, if it is active, SLAU144K section 22.2.7: the core skips
@@ -87,7 +87,7 @@ use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId, Rails};
-use microsim_core::sim::{Builder, Sim};
+use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
     Chip as Description, Function, Pad, Peripheral as PeripheralDescription, Pulls, Thresholds,
@@ -101,8 +101,8 @@ use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, adc10, flag, flash, i2c, port,
-    reset, spi, timer_a, usci_a, usci_b, wdt,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, adc10, comp_a, flag, flash, i2c,
+    port, reset, spi, timer_a, usci_a, usci_b, wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -548,15 +548,17 @@ fn rst_pin(device: &Description, pins: &Pins) -> Option<Pin> {
     pins.get(&device.pads.iter().find(|pad| is_rst(pad))?.name).copied()
 }
 
-/// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
-/// `pins` and with the functions in `functions`.
 /// Put each peripheral of `device` that counts SMCLK or ACLK in a clock
 /// domain of its own, which follows MCLK until it counts one: see
-/// [`crate::bcs::Counting`]. The chip has a peripheral for each of the
-/// description's, in its order.
+/// [`crate::bcs::Counting`]. So too Comparator_A+, which times its output
+/// with a clock of its own: see [`crate::comp_a`]. The chip has a
+/// peripheral for each of the description's, in its order.
 fn place_counting(mut chip: Chip, device: &Description) -> Chip {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
-        if matches!(&peripheral.kind[..], "usci_a" | "usci_b" | "timer_a3" | "adc10" | "wdt_plus") {
+        if matches!(
+            &peripheral.kind[..],
+            "usci_a" | "usci_b" | "timer_a3" | "adc10" | "wdt_plus" | "comparator_a_plus"
+        ) {
             let domain = chip.add_following_oscillator();
             chip.place(PeripheralId::from_index(index), domain);
         }
@@ -564,6 +566,30 @@ fn place_counting(mut chip: Chip, device: &Description) -> Chip {
     chip
 }
 
+/// Add the port, timer or Comparator_A+ `peripheral` of `device` to
+/// `peripherals`, on `pins`, with the functions in `functions` and the
+/// pulls `pulls`, against `rails` and with the parameters that `params`
+/// choose.
+fn push_wired(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    ((pins, functions, pulls), (rails, params)): ((&Pins, &Functions, &Pulls), (Rails, &Params)),
+    peripherals: &mut Peripherals,
+    sim: &mut Builder,
+) -> Result<PeripheralId, String> {
+    let name = &peripheral.name;
+    Ok(match &peripheral.kind[..] {
+        "timer_a3" => peripherals.push(name, new_timer(device, peripheral, pins, functions, sim)?),
+        "comparator_a_plus" => {
+            let new = new_comp_a(device, peripheral, (pins, functions), (rails, params), sim)?;
+            peripherals.push(name, new)
+        }
+        _ => peripherals.push(name, port::new(device, peripheral, pins, functions, pulls, sim)?),
+    })
+}
+
+/// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
+/// `pins` and with the functions in `functions`.
 fn push_usci(
     device: &Description,
     peripheral: &PeripheralDescription,
@@ -649,21 +675,30 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "adc10") {
-        for (_, y) in adc10_channels(device, &peripheral.name) {
+        for (_, y) in channels_of(device, &peripheral.name, "A") {
             let name = format!("{}.A{y}", peripheral.name);
             functions.analog.insert(name.clone(), sim.add_net(format!("{name}.AE")));
         }
     }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "comparator_a_plus") {
+        let name = &peripheral.name;
+        for (_, y) in channels_of(device, name, "CA") {
+            let name = format!("{name}.CA{y}");
+            functions.analog.insert(name.clone(), sim.add_net(format!("{name}.AE")));
+        }
+        let output = format!("{name}.CAOUT");
+        functions.outputs.insert(output.clone(), sim.add_net(output));
+    }
     functions
 }
 
-/// The pads that carry the channels Ay of the ADC10 `name` of `device`,
-/// with y.
-fn adc10_channels(device: &Description, name: &str) -> Vec<(String, u16)> {
+/// The pads that carry the channels of the peripheral `name` of `device`,
+/// whose signals are `prefix` and y, such as the ADC10's Ay, with y.
+fn channels_of(device: &Description, name: &str, prefix: &str) -> Vec<(String, u16)> {
     let mut channels = Vec::new();
     for pad in &device.pads {
         for function in pad.functions.iter().filter(|f| f.peripheral.as_deref() == Some(name)) {
-            let y = function.signal.strip_prefix('A').and_then(|y| y.parse().ok());
+            let y = function.signal.strip_prefix(prefix).and_then(|y| y.parse().ok());
             if let Some(y) = y.filter(|&y: &u16| y < 16) {
                 channels.push((pad.name.clone(), y));
             }
@@ -692,7 +727,7 @@ fn new_adc10(
     };
     let mut channels = [None; 16];
     let mut enables = Vec::new();
-    for (pad, y) in adc10_channels(device, name) {
+    for (pad, y) in channels_of(device, name, "A") {
         channels[usize::from(y)] = pins.get(&pad).map(|pin| pin.net);
         let net = functions.analog[&format!("{name}.A{y}")];
         // ADC10AE0's bits are A0 to A7, and ADC10AE1's 4 to 7 are A12 to
@@ -717,6 +752,38 @@ fn new_adc10(
     let volts = |symbol| voltage(device, symbol, params, sim, component);
     let vref = [volts("VREF+(1.5V)")?, volts("VREF+(2.5V)")?];
     adc10::new(peripheral, wiring, adc10::Params { osc_hz, vref, temperature }, enables)
+}
+
+/// The Comparator_A+ `peripheral` of `device`, which reads the pins in
+/// `pins` against `rails`, drives the analog enables and CAOUT in
+/// `functions`, with the parameters that `params` choose.
+fn new_comp_a(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    (pins, functions): (&Pins, &Functions),
+    (rails, params): (Rails, &Params),
+    sim: &mut Builder,
+) -> Result<comp_a::CompA, String> {
+    let name = &peripheral.name;
+    let (mut nets, mut enables) = ([None; 8], [None; 8]);
+    for (pad, y) in channels_of(device, name, "CA").into_iter().filter(|&(_, y)| y < 8) {
+        let y = usize::from(y);
+        nets[y] = pins.get(&pad).map(|pin| pin.net);
+        let net = functions.analog[&format!("{name}.CA{y}")];
+        enables[y] = Some(sim.add_driver(net, INTERNAL));
+    }
+    let out = sim.add_driver(functions.outputs[&format!("{name}.CAOUT")], INTERNAL);
+    let mut crossing =
+        || sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+    let (crossing, supply) = (crossing(), [crossing(), crossing()]);
+    let wiring = comp_a::Wiring { pins: nets, enables, out, crossing, supply, rails };
+    let component = sim.component();
+    let volts = |symbol| voltage(device, symbol, params, sim, component);
+    let reference = [volts("V(Ref025)")?, volts("V(Ref050)")?];
+    let offset = volts("V(offset)")?;
+    let time = |symbol| time(device, symbol, params, sim, component);
+    let response = [time("t(response)(CAF=0)")?, time("t(response)(CAF=1)")?];
+    comp_a::new(peripheral, wiring, comp_a::Params { reference, offset, response })
 }
 
 /// The DCO, which runs at `hz` after reset, with the frequencies of
@@ -1090,6 +1157,22 @@ fn voltage(
     Ok(parameter.voltage_in(params, sim, component)?.as_volts())
 }
 
+/// The time `symbol` of `device`, as `params` choose it for `component` in
+/// `sim`: its description's checked parameter of that name.
+fn time(
+    device: &Description,
+    symbol: &str,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<Time, String> {
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+    let Some(parameter) = parameter.filter(|parameter| parameter.time().is_some()) else {
+        return Err(format!("its description needs a checked parameter {symbol}, a time"));
+    };
+    parameter.time_in(params, sim, component)
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
@@ -1163,13 +1246,9 @@ impl Core for Processor {
                     claim_memories(device, &mut map, id);
                     *flash_id.insert(id)
                 }
-                "port" | "port_no_interrupt" => {
-                    let new = port::new(device, peripheral, &pins, &functions, &pulls, sim);
-                    peripherals.push(name, new.map_err(refuse)?)
-                }
-                "timer_a3" => {
-                    let new = new_timer(device, peripheral, &pins, &functions, sim);
-                    peripherals.push(name, new.map_err(refuse)?)
+                "port" | "port_no_interrupt" | "timer_a3" | "comparator_a_plus" => {
+                    let wired = ((&pins, &functions, &pulls), (rails, &params));
+                    push_wired(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "usci_a" | "usci_b" if usci(peripheral) => {
                     let wired = (&pins, &functions);

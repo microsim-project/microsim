@@ -458,6 +458,40 @@ maximum = "2.65 V"
 conditions = "IVREF+ <= IVREF+max, REF2_5V = 1, VCC = 3 V"
 checked = true
 
+# SLAS735J, "Comparator_A+": the voltages at the taps of the reference,
+# V(Ref025) and V(Ref050), given as 0.24 and 0.48 of VCC at VCC = 3 V, the
+# offset V(offset), given as ±10 mV, and the response time t(response),
+# without the filter, CAF = 0, and with it. All are typical only.
+[parameter."V(Ref025)"]
+type = "voltage"
+typical = "0.72 V"
+conditions = "PCA0 = 1, CARSEL = 1, CAREF = 1, no load at CA0 and CA1, VCC = 3 V"
+checked = true
+
+[parameter."V(Ref050)"]
+type = "voltage"
+typical = "1.44 V"
+conditions = "PCA0 = 1, CARSEL = 1, CAREF = 2, no load at CA0 and CA1, VCC = 3 V"
+checked = true
+
+[parameter."V(offset)"]
+type = "voltage"
+typical = "10 mV"
+conditions = "VCC = 3 V"
+checked = true
+
+[parameter."t(response)(CAF=0)"]
+type = "time"
+typical = "120 ns"
+conditions = "TA = 25 C, overdrive 10 mV, CAF = 0, VCC = 3 V"
+checked = true
+
+[parameter."t(response)(CAF=1)"]
+type = "time"
+typical = "1.5 us"
+conditions = "TA = 25 C, overdrive 10 mV, CAF = 1, VCC = 3 V"
+checked = true
+
 # SLAS735J, "Internal Very-Low-Power Low-Frequency Oscillator (VLO)": the VLO's
 # frequency.
 [parameter.fVLO]

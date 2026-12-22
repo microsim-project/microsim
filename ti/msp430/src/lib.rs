@@ -11,6 +11,7 @@ pub mod bare;
 pub mod bcs;
 pub mod blueprint;
 pub mod chip;
+pub mod comp_a;
 pub mod cpu;
 mod decode;
 mod execute;

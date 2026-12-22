@@ -58,10 +58,12 @@
 //! An analog function, such as the ADC10's A3, is selected by its
 //! peripheral rather than by PxSEL: the peripheral drives a net of its own
 //! for it, named like `ADC10.A3.AE`, high while the pin is analog, as
-//! ADC10AE0 makes it (see [`crate::adc10`]). That disables the pin's
-//! buffers, whatever PxSEL, PxSEL2 and PxDIR say (SLAS735J tables 16 to 20):
-//! the port leaves the pin floating, sets no PxIFG for it, and its PxIN bit
-//! reads as 0.
+//! ADC10AE0 makes it (see [`crate::adc10`]). A pin may have several, such
+//! as P1.0, which Comparator_A+'s CAPD makes analog too (see
+//! [`crate::comp_a`]). Any of them disables the
+//! pin's buffers, whatever PxSEL, PxSEL2 and PxDIR say (SLAS735J tables 16
+//! to 20): the port leaves the pin floating, sets no PxIFG for it, and its
+//! PxIN bit reads as 0.
 //!
 //! Not modelled, and a fault: an output with its pull resistor enabled,
 //! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
@@ -220,9 +222,9 @@ pub struct Regs {
     sel_reset: u8,
     /// Each pad that the package bonds to a pin.
     pins: [Option<Pin>; 8],
-    /// The net that makes each pad analog, if a model has its analog
-    /// function.
-    analog: [Option<NetId>; 8],
+    /// The nets that make each pad analog, one for each of its analog
+    /// functions that a model has.
+    analog: Arc<[Vec<NetId>; 8]>,
     /// The interrupt's vector, if the port has one.
     vector: Option<u32>,
     /// The pads of XIN and XOUT, one bit each, if the port has them.
@@ -278,7 +280,7 @@ pub fn new(
         ifg_unknown: 0,
         sel_reset: reset(Register::Sel),
         pins: [None; 8],
-        analog: [None; 8],
+        analog: Arc::default(),
         vector,
         xin: 0,
         xout: 0,
@@ -286,7 +288,7 @@ pub fn new(
         levels: [None; 8],
     };
     let mut drivers = [None; 8];
-    let mut selected: [Vec<Function>; 8] = Default::default();
+    let (mut selected, mut analog): ([Vec<Function>; 8], [Vec<NetId>; 8]) = Default::default();
     for pad in &device.pads {
         let Some(bit) = pad.port.as_ref().filter(|bit| bit.peripheral == *name).map(|b| b.bit)
         else {
@@ -297,7 +299,7 @@ pub fn new(
             if let (None, Some(peripheral)) = (function.af, &function.peripheral) {
                 let name = format!("{peripheral}.{}", function.signal);
                 if let Some(&net) = functions.analog.get(&name) {
-                    regs.analog[bit] = Some(net);
+                    analog[bit].push(net);
                 }
             }
             let (Some(af), Some(peripheral), Some(direction)) =
@@ -323,7 +325,7 @@ pub fn new(
         regs.pins[bit] = Some(pin);
         drivers[bit] = Some(sim.add_driver(pin.net, electrical(pulls.of(&pad.name))));
     }
-    regs.functions = Arc::new(selected);
+    (regs.functions, regs.analog) = (Arc::new(selected), Arc::new(analog));
     if regs.xin != 0 && regs.sel_reset != regs.xin {
         return Err(format!("{name}SEL does not give XIN and XOUT their pads after a PUC"));
     }
@@ -350,7 +352,8 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
         let analog = cx.regs(|regs| regs.analog_pins(|net| cx.level(net)));
         if cx.regs(|regs| regs.ren & analog != 0) {
             cx.fault(PeripheralFault::Unmodelled {
-                what: "a pull resistor on a pin that is analog (PxREN and ADC10AE0 set)",
+                what: "a pull resistor on a pin that is analog (PxREN and an analog \
+                       enable set)",
             });
         }
         let drives: [Drive; 8] = cx.regs(|regs| {
@@ -390,7 +393,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
 impl Regs {
     /// The pins that are analog, one bit each, where `level` is a net's.
     fn analog_pins(&self, level: impl Fn(NetId) -> Level) -> u8 {
-        let analog = |pin: usize| self.analog[pin].is_some_and(|net| level(net) == Level::High);
+        let analog = |pin: usize| self.analog[pin].iter().any(|&net| level(net) == Level::High);
         (0..8).filter(|&pin| analog(pin)).fold(0, |bits, pin| bits | 1 << pin)
     }
 
