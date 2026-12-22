@@ -18,6 +18,19 @@
 //! each ADSTART. Everything happens at the first edge of HCLK at or after its
 //! time.
 //!
+//! With EXTEN, a hardware trigger starts each sequence, or with DISCEN each
+//! conversion, once ADSTART is set (section 14.4): TRGO of TIM1 or TIM3 as
+//! EXTSEL selects, rising, falling or both. One that comes during a conversion,
+//! or with WAIT before the last result was read, is ignored. ADSTART and ADEN
+//! stay set after a sequence, so that the next trigger starts another (the note
+//! of section 14.3.11, which means EXTEN where it says EXTSEL, and Puya's
+//! examples). With CONT the first trigger starts sequences without an end
+//! (figure 14-9, whose title says "software trigger" but whose settings and
+//! signals are those of a hardware one).
+// TODO: measure on hardware how long after the trigger the sampling starts (the
+// model: at once), and whether ADEN stays set as ADSTART does. Section 14.3.11
+// says so of ADSTART alone.
+//!
 //! The ADC's clock is PCLK or the HSI, as CKMODE selects, divided by 1 to 64
 //! (section 14.3.4). One outside the 1 to 12 MHz of DS table 5-25, or 6 MHz
 //! with VCC below 2.3 V, is a finding.
@@ -55,7 +68,7 @@
 //! AN1065 says that it affects the accuracy. Software cannot clear ADEN
 //! (AN1065 section 4.1): the hardware does, together with ADSTART, as figures
 //! 14-2 and 14-5 show. That is after a single sequence, after each conversion
-//! with DISCEN, and on ADSTP.
+//! with DISCEN, neither of them with a hardware trigger, and on ADSTP.
 // TODO: measure on hardware: whether ADEN is cleared after each conversion
 // with DISCEN too. AN1065 has it so for the "single mode". Firmware that sets
 // ADEN again works either way, and firmware that does not faults here.
@@ -81,9 +94,13 @@
 //! The interrupt is any flag of ADC_ISR whose bit in ADC_IER is set, from the
 //! edge after the flag rises.
 //!
-//! Not modelled, and a fault: hardware triggers (EXTEN), as the timers have no
-//! TRGO, the temperature sensor without a temperature for it to measure, and
-//! one that changes during the run.
+//! Not modelled, and a fault: channel 4 of TIM1 as the hardware trigger
+//! (TIM1_CC4), the temperature sensor without a temperature for it to measure,
+//! and one that changes during the run. The watchdog's output goes to TIM1's
+//! ETR, which the timer faults on.
+// TODO: measure on hardware what TIM1_CC4 is: a pulse as channel 4 matches or
+// captures, as the "event" of Puya's LL driver suggests, or OC4REF, which rises
+// at another time in PWM mode.
 //!
 //! What the documents rule out or leave open is a fault too:
 //!
@@ -112,6 +129,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dmamux::ready_of;
 use microsim_stm32::gate::Gate;
+use microsim_stm32::timer::trigger_output_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
 };
@@ -157,7 +175,12 @@ pub const SCANDIR: u32 = 1 << 2;
 pub const RESSEL: u32 = 0b11 << 3;
 pub const ALIGN: u32 = 1 << 5;
 pub const EXTSEL: u32 = 0b111 << 6;
+pub const EXTSEL_TIM1_TRGO: u32 = 0b000 << 6;
+pub const EXTSEL_TIM1_CC4: u32 = 0b001 << 6;
+pub const EXTSEL_TIM3_TRGO: u32 = 0b011 << 6;
 pub const EXTEN: u32 = 0b11 << 10;
+pub const EXTEN_RISING: u32 = 0b01 << 10;
+pub const EXTEN_FALLING: u32 = 0b10 << 10;
 pub const OVRMOD: u32 = 1 << 12;
 pub const CONT: u32 = 1 << 13;
 pub const WAIT: u32 = 1 << 14;
@@ -334,9 +357,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == "tS_temp");
     let ts_temp = ts_temp.and_then(|parameter| parameter.time()?.minimum);
     let request = cx.signal(&signal);
+    let trigger = |timer| {
+        let there = chip.peripherals.iter().any(|peripheral| peripheral.name == timer);
+        there.then(|| cx.signal(&trigger_output_of(timer)))
+    };
+    let triggers = ["TIM1", "TIM3"].map(trigger);
     let wiring = Wiring {
         request: cx.sim.add_driver(request, INTERNAL),
         ready: cx.signal(&ready_of(&signal)),
+        triggers,
         rails: cx.sim.rails(cx.sim.component()),
         vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         sensor: Sensor::new(&cx.voltages),
@@ -355,6 +384,8 @@ struct Wiring {
     request: DriverId,
     /// High while an enabled DMA channel with items left serves the request.
     ready: NetId,
+    /// TRGO of TIM1 and of TIM3, on a chip with them.
+    triggers: [Option<NetId>; 2],
     rails: Option<Rails>,
     /// This chip's internal reference, in volts.
     vrefint: f64,
@@ -422,19 +453,41 @@ impl<'a> Run<'a> {
         if going { Ok(()) } else { Err(Broken::Stopped) }
     }
 
+    /// Fail once the DMA has done its last transfer, in one-shot mode.
+    fn check_dma(&self) -> Result<(), Broken> {
+        let served = self.cx.level(self.cx.regs(|regs| regs.wiring.ready)) == Level::High;
+        let done = self.cx.regs(|regs| regs.dma_done(served));
+        if done { Err(Broken::DmaDone) } else { Ok(()) }
+    }
+
     /// Wait until `cycle`, or for ever.
     async fn until(&self, cycle: u64) -> Result<(), Broken> {
         let ready = self.cx.regs(|regs| regs.wiring.ready);
         loop {
             self.check()?;
-            let served = self.cx.level(ready) == Level::High;
-            if self.cx.regs(|regs| regs.dma_done(served)) {
-                return Err(Broken::DmaDone);
-            }
+            self.check_dma()?;
             if self.cx.now() >= cycle {
                 return Ok(());
             }
             first([self.cx.until(cycle), self.cx.written(), self.cx.changed(ready)]).await;
+        }
+    }
+
+    /// Wait for a hardware trigger on the signal `net`: for it to rise, to fall
+    /// or either.
+    async fn triggered(&self, net: NetId, [rising, falling]: [bool; 2]) -> Result<(), Broken> {
+        let ready = self.cx.regs(|regs| regs.wiring.ready);
+        let mut level = self.cx.level(net);
+        loop {
+            first([self.cx.written(), self.cx.changed(net), self.cx.changed(ready)]).await;
+            self.check()?;
+            self.check_dma()?;
+            let before = std::mem::replace(&mut level, self.cx.level(net));
+            if level != before
+                && ((rising && level == Level::High) || (falling && level == Level::Low))
+            {
+                return Ok(());
+            }
         }
     }
 
@@ -443,6 +496,7 @@ impl<'a> Run<'a> {
         // The conversions are timed from here, so that no rounding adds up.
         let mut from = self.cx.now().max(self.cx.regs(|regs| regs.ready_at));
         let mut halves = 0;
+        let mut idle = true;
         loop {
             if self.cx.regs(|regs| regs.waits()) {
                 while self.cx.regs(|regs| regs.waits()) {
@@ -452,6 +506,11 @@ impl<'a> Run<'a> {
                 }
                 (from, halves) = (self.cx.now().max(from), 0);
             }
+            let trigger = self.cx.regs(|regs| regs.trigger());
+            if let Some((net, edges)) = trigger.filter(|_| idle) {
+                self.triggered(net, edges).await?;
+                (from, halves) = (self.cx.now().max(from), 0);
+            }
             let channel = self.cx.regs(|regs| regs.channel());
             halves += self.sampling;
             self.until(from + self.clock.cycles(halves)).await?;
@@ -459,11 +518,9 @@ impl<'a> Run<'a> {
             let code = self.access(|regs, bus| regs.sample(channel, took, bus));
             halves += self.converting;
             self.until(from + self.clock.cycles(halves)).await?;
-            self.access(|regs, bus| {
-                regs.done(channel, code.flatten(), bus);
-                Ok(())
-            });
+            let ended = self.access(|regs, bus| Ok(regs.done(channel, code.flatten(), bus)));
             self.check()?;
+            idle = ended == Some(true);
         }
     }
 
@@ -778,8 +835,9 @@ impl Regs {
     }
 
     /// The conversion of `channel` ends, with the 12-bit `code` if it is known:
-    /// load ADC_DR, set the flags, and go on as the mode says.
-    fn done(&mut self, channel: usize, code: Option<u16>, cx: &mut BusCx) {
+    /// load ADC_DR, set the flags, and go on as the mode says. Whether the next
+    /// conversion has to be started, by ADSTART or a hardware trigger.
+    fn done(&mut self, channel: usize, code: Option<u16>, cx: &mut BusCx) -> bool {
         let raw = code.map(|code| code & self.raw_mask());
         if self.isr & EOC == 0 || self.cfgr1 & OVRMOD != 0 {
             self.dr = raw.map(|raw| if self.cfgr1 & ALIGN != 0 { raw << 4 } else { raw });
@@ -796,8 +854,34 @@ impl Regs {
         if last {
             self.isr |= EOSEQ;
         }
-        if self.cfgr1 & DISCEN != 0 || (last && self.cfgr1 & CONT == 0) {
+        let ended = self.cfgr1 & DISCEN != 0 || (last && self.cfgr1 & CONT == 0);
+        if ended && self.cfgr1 & EXTEN == 0 {
             self.stop(cx);
+        }
+        ended
+    }
+
+    /// The signal of the hardware trigger, if EXTEN enables it, and whether it
+    /// triggers as it rises and as it falls (section 14.4).
+    fn trigger(&self) -> Option<(NetId, [bool; 2])> {
+        let edges = [0, 1].map(|bit| self.cfgr1 & EXTEN & 1 << (10 + bit) != 0);
+        if edges == [false; 2] {
+            return None;
+        }
+        let [tim1, tim3] = self.wiring.triggers;
+        let net = if self.cfgr1 & EXTSEL == EXTSEL_TIM1_TRGO { tim1 } else { tim3 };
+        Some((net.expect("ADC_CFGR1 takes no other source"), edges))
+    }
+
+    /// Refuse the hardware trigger that `value`, an ADC_CFGR1, enables, unless
+    /// the chip has it and it is modelled (table 14-2).
+    fn check_trigger(&self, value: u32) -> Result<(), PeripheralFault> {
+        match value & EXTSEL {
+            _ if value & EXTEN == 0 => Ok(()),
+            EXTSEL_TIM1_TRGO => Ok(()),
+            EXTSEL_TIM1_CC4 => refused("TIM1_CC4 as the hardware trigger of the ADC (EXTSEL)"),
+            EXTSEL_TIM3_TRGO if self.wiring.triggers[1].is_some() => Ok(()),
+            _ => refused("a reserved hardware trigger of the ADC (EXTSEL)"),
         }
     }
 
@@ -986,9 +1070,7 @@ impl Regs {
         if value & (CONT | DISCEN) == CONT | DISCEN {
             return undefined("CONT together with DISCEN in ADC_CFGR1");
         }
-        if value & EXTEN != 0 {
-            return refused("a hardware trigger of the ADC (EXTEN)");
-        }
+        self.check_trigger(value)?;
         if value & AWDEN != 0 && CHANNELS >> ((value & AWDCH) >> 26) & 1 == 0 {
             return refused("a reserved channel in AWDCH");
         }

@@ -11,7 +11,7 @@ use microsim_core::units::Voltage;
 
 use super::*;
 use crate::py32f030::{Config, device};
-use crate::testing::{Bench, RCC_AHBENR};
+use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1};
 
 const ADC: u32 = 0x4001_2400;
 const RCC_APBENR2: u32 = 0x4002_1040;
@@ -545,6 +545,154 @@ fn a_watchdog_that_cannot_work_is_a_fault() {
     assert!(b.refused(reg::CR, ADSTART).contains("watchdog on channel 0 alone"));
 }
 
+// ---- hardware triggers ----
+
+const TIM1: u32 = 0x4001_2C00;
+const TIM3: u32 = 0x4000_0400;
+
+/// PA1 to PA3 selected, at 0.5 V, 1 V and 1.5 V, with `timer` giving an update
+/// event on TRGO every `period` cycles.
+fn triggered_by(timer: u32, period: u32, cfgr1: u32) -> Bench {
+    let mut b = with_inputs(&[("PA1", 0.5), ("PA2", 1.0), ("PA3", 1.5)]);
+    b = b.enable(RCC_APBENR2, 1 << 11).enable(RCC_APBENR1, 1 << 1);
+    b.mcu.write(timer + 0x2C, Size::Word, period - 1).unwrap(); // TIMx_ARR
+    b.mcu.write(timer + 0x04, Size::Word, 0b010 << 4).unwrap(); // TIMx_CR2: MMS
+    b.set(reg::CFGR1, cfgr1);
+    b
+}
+
+/// Set CEN in the TIMx_CR1 of `timer`. The cycle of that.
+fn run_timer(b: &mut Bench, timer: u32) -> u64 {
+    b.mcu.write(timer, Size::Word, 1).unwrap();
+    b.now()
+}
+
+/// RM section 14.3.11: with EXTEN, ADSTART starts the conversion "at the next
+/// selected hardware trigger valid edge", and stays set after EOSEQ, so that
+/// "no hardware trigger event is missed". Table 14-2: EXTSEL 000 is TIM1_TRGO
+/// and 011 TIM3_TRGO.
+#[test]
+fn each_trigger_of_a_timer_starts_a_sequence() {
+    for (timer, extsel) in [(TIM1, EXTSEL_TIM1_TRGO), (TIM3, EXTSEL_TIM3_TRGO)] {
+        let mut b = triggered_by(timer, 1000, extsel | EXTEN_RISING);
+        b.start();
+        b.wait(200);
+        assert_eq!(b.read(reg::ISR), 0, "no trigger yet");
+        let start = run_timer(&mut b, timer);
+        for update in 1..=3 {
+            for (index, volts) in [0.5, 1.0, 1.5].into_iter().enumerate() {
+                let end = start + 1000 * update + CONVERSION * (index as u64 + 1);
+                assert_eq!(b.until(EOC), end, "update {update}, conversion {index}");
+                assert_eq!(b.read(reg::DR), code(volts));
+            }
+            assert_eq!(b.read(reg::CR), ADEN | ADSTART);
+            b.set(reg::ISR, EOSEQ | EOSMP);
+        }
+    }
+}
+
+/// RM section 14.4: EXTEN 01 detects the rising edge, 10 the falling one and 11
+/// both. TRGO is TIM1's CEN here, by MMS 001.
+#[test]
+fn a_trigger_is_an_edge_of_the_polarity_that_exten_selects() {
+    for (exten, rising, falling) in
+        [(EXTEN_RISING, true, false), (EXTEN_FALLING, false, true), (EXTEN, true, true)]
+    {
+        let mut b = triggered_by(TIM1, 60_000, exten);
+        b.mcu.write(TIM1 + 0x04, Size::Word, 0b001 << 4).unwrap();
+        b.start();
+        for (cen, starts) in [(1, rising), (0, falling)] {
+            b.mcu.write(TIM1, Size::Word, cen).unwrap();
+            b.wait(3 * CONVERSION);
+            assert_eq!(b.read(reg::ISR) & EOSEQ != 0, starts, "EXTEN {exten:#x}, CEN {cen}");
+            b.set(reg::ISR, FLAGS);
+        }
+    }
+}
+
+/// RM section 14.4: "Any hardware triggers which occur while a conversion is
+/// ongoing are ignored", and those "if bit ADSTART = 0". A sequence takes 48
+/// cycles, so of the triggers every 40 cycles each second one starts one.
+#[test]
+fn a_trigger_during_a_conversion_or_without_adstart_is_ignored() {
+    let mut b = triggered_by(TIM1, 40, EXTEN_RISING | OVRMOD);
+    let start = run_timer(&mut b, TIM1);
+    b.at(start + 90);
+    assert_eq!(b.read(reg::ISR), 0, "ADSTART is clear");
+    b.set(reg::CR, ADEN).wait(8).set(reg::CR, ADSTART);
+    for update in [3, 5, 7] {
+        assert_eq!(b.until(EOSEQ), start + 40 * update + 3 * CONVERSION);
+        b.set(reg::ISR, FLAGS);
+    }
+}
+
+/// RM section 14.6.1: "Any hardware triggers which occur while a conversion is
+/// ongoing or during the wait time preceding the read access are ignored."
+#[test]
+fn with_wait_a_trigger_before_the_result_is_read_is_ignored() {
+    let mut b = triggered_by(TIM1, 100, EXTEN_RISING | WAIT);
+    b.set(reg::CHSELR, 1 << 1).start();
+    let start = run_timer(&mut b, TIM1);
+    assert_eq!(b.until(EOC), start + 100 + CONVERSION);
+    b.at(start + 250).set(reg::ISR, EOSMP | EOSEQ);
+    assert_eq!(b.read(reg::DR), code(0.5));
+    b.at(start + 299);
+    assert_eq!(b.read(reg::ISR), 0, "the trigger at 200 is lost");
+    assert_eq!(b.until(EOC), start + 300 + CONVERSION);
+}
+
+/// RM section 14.3.10: with DISCEN each trigger converts one channel of the
+/// sequence.
+#[test]
+fn with_discen_each_trigger_converts_one_channel() {
+    let mut b = triggered_by(TIM1, 100, EXTEN_RISING | DISCEN);
+    b.start();
+    let start = run_timer(&mut b, TIM1);
+    for (update, volts) in (1..).zip([0.5, 1.0, 1.5, 0.5]) {
+        assert_eq!(b.until(EOC), start + 100 * update + CONVERSION);
+        assert_eq!(b.read(reg::DR), code(volts));
+        assert_eq!(b.read(reg::ISR) & EOSEQ != 0, update >= 3, "after channel {update}");
+    }
+}
+
+/// RM figure 14-9: with CONT the first trigger starts sequences that follow one
+/// another until ADSTP. After it, triggers do nothing.
+#[test]
+fn with_cont_one_trigger_starts_sequences_without_an_end() {
+    let mut b = triggered_by(TIM1, 100, EXTEN_RISING | CONT);
+    b.start();
+    let start = run_timer(&mut b, TIM1);
+    for index in 1..=9 {
+        assert_eq!(b.until(EOC), start + 100 + CONVERSION * index);
+        b.read(reg::DR);
+    }
+    b.set(reg::CR, ADSTP);
+    assert_eq!(b.read(reg::CR), 0);
+    b.set(reg::ISR, FLAGS).wait(500);
+    assert_eq!(b.read(reg::ISR), 0);
+}
+
+/// RM section 14.3.13: ADSTP stops the ADC as it waits for a trigger too.
+#[test]
+fn adstp_ends_the_wait_for_a_trigger() {
+    let mut b = triggered_by(TIM1, 1000, EXTEN_RISING);
+    b.start();
+    run_timer(&mut b, TIM1);
+    b.wait(500).set(reg::CR, ADSTP).wait(1000);
+    assert_eq!((b.read(reg::CR), b.read(reg::ISR)), (0, 0));
+}
+
+/// PY32F002A Reference Manual V1.4 table 13-2: EXTSEL 011 is reserved, as the
+/// chip has no TIM3.
+#[test]
+fn the_py32f002a_has_no_trigger_from_tim3() {
+    let config = Config::new(crate::py32f002a::device());
+    let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
+    b.set(reg::CFGR1, EXTEN_RISING | EXTSEL_TIM1_TRGO);
+    let text = b.refused(reg::CFGR1, EXTEN_RISING | EXTSEL_TIM3_TRGO);
+    assert!(text.contains("a reserved hardware trigger"), "{text}");
+}
+
 // ---- the internal channels ----
 
 /// DS table 5-28: VREFINT is 1.17 V to 1.23 V, 1.2 V typical. RM section 14.8:
@@ -820,10 +968,11 @@ fn what_the_application_note_says_fails_is_a_fault() {
 /// RM sections 14.3.5, 14.4 and 14.10.
 #[test]
 fn what_makes_no_sense_or_has_no_model_is_a_fault() {
-    let cases: [(u32, u32, &str); 9] = [
+    let cases: [(u32, u32, &str); 10] = [
         (reg::CR, ADSTP, "ADSTP with ADSTART clear"),
         (reg::CFGR1, CONT | DISCEN, "CONT together with DISCEN"),
-        (reg::CFGR1, 1 << 10, "a hardware trigger"),
+        (reg::CFGR1, EXTEN_RISING | EXTSEL_TIM1_CC4, "TIM1_CC4 as the hardware trigger"),
+        (reg::CFGR1, EXTEN_RISING | 0b010 << 6, "a reserved hardware trigger"),
         (reg::CFGR1, AWDEN | 10 << 26, "a reserved channel"),
         (reg::CFGR1, 1 << 9, "a reserved bit"),
         (reg::CFGR2, 0b0111 << 28, "a reserved CKMODE"),
