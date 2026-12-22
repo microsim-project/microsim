@@ -96,6 +96,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The others stay on the chip's clock, which goes on in Stop mode as a measure
 /// of time.
 pub fn stops(kind: &str) -> bool {
+    let kind = kind.strip_suffix("_f002a").unwrap_or(kind);
     kind.starts_with("tim")
         || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }

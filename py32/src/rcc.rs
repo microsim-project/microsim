@@ -1,7 +1,9 @@
 //! Reset and clock control: PY32F030 Reference Manual V1.6 chapter 8.
 //!
 //! The PY32F003's lacks the PLL, the LSE and HSIDIV (PY32F003 Reference Manual
-//! V1.5 chapter 8), and using them is a fault there.
+//! V1.5 chapter 8), and using them is a fault there. The PY32F002A's also lacks
+//! the RTC's clock, the voltage detector's, and the HSI's frequencies but 8 and
+//! 24 MHz (PY32F002A Reference Manual V1.4 chapter 8).
 //!
 //! The system clock after reset is HSISYS, the HSI divided by HSIDIV
 //! (RCC_CR). RCC_ICSCR's HSI_FS selects the HSI's frequency and HSI_TRIM trims
@@ -288,6 +290,23 @@ const F003: Traits = Traits {
     ],
 };
 
+/// The PY32F002A lacks what the PY32F003 does, the RTC with its clocks and the
+/// voltage detector: PY32F002A Reference Manual V1.4 sections 8.5.1 to 8.5.17.
+///
+/// Of RCC_BDCR it only has LSCOEN.
+const F002A: Traits = Traits {
+    pll: false,
+    reserved: &[
+        (CR, HSIDIV | PLLON),
+        (ECSCR, LSE_DRIVER),
+        (CIER, LSERDYF | PLLRDYF),
+        (CICR, LSERDYF | PLLRDYF | LSECSSC),
+        (CCIPR, PVDSEL),
+        (BDCR, !LSCOEN),
+    ],
+    reserved_values: &[(CFGR, SW, PLL), (CFGR, SW, LSE), (CCIPR, LPTIMSEL, LPTIM_LSE)],
+};
+
 impl Traits {
     /// Refuse a write that changes the register at `offset` from `old` to
     /// `new` where this chip has nothing.
@@ -398,7 +417,7 @@ pub struct Rcc {
     /// The LSI's frequency on this chip.
     lsi_hz: u64,
     /// The factory's HSI_TRIM for each of [`HSI`].
-    trims: [u32; 5],
+    trims: [Option<u32>; 5],
     /// The lowest frequency that the PLL of this part takes.
     pll_min: u64,
     cier: u32,
@@ -443,6 +462,11 @@ pub fn add_f003(description: &PeripheralDescription, chip: &Description, cx: &mu
     add_with(F003, description, chip, cx);
 }
 
+/// Add the PY32F002A's RCC.
+pub fn add_f002a(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F002A, description, chip, cx);
+}
+
 fn add_with(
     traits: Traits,
     description: &PeripheralDescription,
@@ -475,7 +499,7 @@ impl Rcc {
         let trims = [0, 1, 2, 3, 4].map(|index| {
             let address = FACTORY[index].0;
             let word = cx.factory.iter().find(|&&(at, _)| at == address);
-            word.expect("the family has the factory's trims").1 & HSI_TRIM
+            word.map(|&(_, word)| word & HSI_TRIM)
         });
         let mut rcc = Rcc {
             traits,
@@ -525,7 +549,7 @@ impl Rcc {
     /// RCC_ICSCR after power-on: the HSI at 8 MHz with the factory's trim
     /// (section 8.6.2).
     fn icscr_reset(&self) -> u32 {
-        LSI_TRIM_RESET | 1 << 13 | self.trims[1]
+        LSI_TRIM_RESET | 1 << 13 | self.trims[1].expect("every chip has a trim for 8 MHz")
     }
 
     /// Whether the LPTIM is enabled, with its clock selected as `clock`.
@@ -549,7 +573,12 @@ impl Rcc {
     /// The HSI's frequency with RCC_ICSCR at `icscr`.
     fn hsi(&self, icscr: u32) -> Result<u64, PeripheralFault> {
         let index = hsi_index(icscr);
-        let steps = i64::from(icscr & HSI_TRIM) - i64::from(self.trims[index]);
+        let Some(trim) = self.trims[index] else {
+            return refused(
+                "a frequency of the HSI that this chip does not have (RCC_ICSCR HSI_FS)",
+            );
+        };
+        let steps = i64::from(icscr & HSI_TRIM) - i64::from(trim);
         if steps.abs() > MAX_STEPS {
             return refused(
                 "an HSI_TRIM more than 40 steps from the factory's for HSI_FS (RCC_ICSCR)",

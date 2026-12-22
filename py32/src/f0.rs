@@ -2,7 +2,8 @@
 //!
 //! The files cite their sources: the PY32F030 Reference Manual V1.6, the
 //! PY32F030 Datasheet V1.8, the PY32F003 Reference Manual V1.5 and the PY32F003
-//! Datasheet V1.9.
+//! Datasheet V1.9, the PY32F002A Reference Manual V1.4 and the PY32F002A
+//! Datasheet V0.2.
 
 use microsim_core::sim::Time;
 use microsim_desc::Chip;
@@ -11,8 +12,8 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
 use crate::{
-    adc, comp, crc, dbg, dma, exti, flash, gpio, i2c, iwdg, led, lptim, pwr, rcc, rtc, spi, syscfg,
-    timer, usart, wwdg,
+    adc, comp, crc, dbg, dma, exti, f002a, flash, gpio, i2c, iwdg, led, lptim, pwr, rcc, rtc, spi,
+    syscfg, timer, usart, wwdg,
 };
 
 /// The PY32F030's family.
@@ -54,6 +55,35 @@ pub const F003_FAMILY: Family = Family {
     ..FAMILY
 };
 
+/// The PY32F002A's family.
+pub const F002A_FAMILY: Family = Family {
+    // PY32F002A Datasheet V0.2 table 5-4: fHCLK is 24 MHz at most. PY32F002A
+    // Reference Manual V1.4 section 4.8.1 still has LATENCY.
+    flash_limits: FlashLimits::new(&[&[24_000_000, 24_000_000]]),
+    factory: &F002A_FACTORY,
+    // PY32F002A Reference Manual V1.4 section 7.1.3: "the minimum width of 40
+    // us".
+    ..F003_FAMILY
+};
+
+/// The factory configuration bytes of the PY32F002A that have a model:
+/// PY32F002A Reference Manual V1.4 table 4-6 has those for the HSI at 8 MHz and
+/// 24 MHz.
+const F002A_FACTORY: [(u32, u32); 12] = {
+    let mut words = [(0, 0); 12];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0 => rcc::FACTORY[1],
+            1 => rcc::FACTORY[4],
+            2..7 => flash::FACTORY[index - 2 + 5],
+            _ => flash::FACTORY[index - 7 + 20],
+        };
+        index += 1;
+    }
+    words
+};
+
 /// The factory configuration bytes that have a model: [`rcc::FACTORY`] and
 /// [`flash::FACTORY`].
 const FACTORY: [(u32, u32); 30] = {
@@ -73,28 +103,39 @@ const FACTORY: [(u32, u32); 30] = {
 fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
         "adc" => (adc::add, adc::REGISTERS, &[]),
+        "adc_f002a" => (f002a::add_adc, adc::REGISTERS, &[]),
         "comp" => (comp::add, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
+        "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dma" => (dma::add, dma::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
+        "exti_f002a" => (f002a::add_exti, exti::REGISTERS, &[]),
         "flash" => (flash::add, flash::REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c" => (i2c::add, i2c::REGISTERS, i2c::SIGNALS),
+        "i2c_f002a" => (f002a::add_i2c, i2c::REGISTERS, i2c::SIGNALS),
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
         "led" => (led::add, led::REGISTERS, led::SIGNALS),
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
+        "pwr_f002a" => (f002a::add_pwr, f002a::PWR_REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
+        "rcc_f002a" => (rcc::add_f002a, rcc::F003_REGISTERS, &[]),
         "rcc_f003" => (rcc::add_f003, rcc::F003_REGISTERS, &[]),
         "rtc" => (rtc::add, rtc::REGISTERS, &[]),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
+        "spi_f002a" => (f002a::add_spi, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
+        "syscfg_f002a" => (f002a::add_syscfg, f002a::SYSCFG_REGISTERS, &[]),
         "tim1" => (timer::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim1_f002a" => (f002a::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim3" => (timer::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim14" => (timer::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim16" => (timer::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        "tim16_f002a" => (f002a::add_tim16, f002a::TIM16_REGISTERS, &[]),
         "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),
+        "usart_f002a" => (f002a::add_usart, usart::REGISTERS, usart::SIGNALS),
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
         _ => return None,
     };
@@ -111,30 +152,44 @@ fn nrst_mode(value: u32) -> Result<NrstMode, String> {
 const FILE: &str = include_str!("../chips/f0/family.toml");
 
 /// Every kind of peripheral in the series, by name.
+///
+/// Those of the PY32F002A that differ from the PY32F030's in bits alone have
+/// the same files.
 const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/f0/adc.toml")),
+    ("adc_f002a", include_str!("../chips/f0/adc.toml")),
     ("comp", include_str!("../chips/f0/comp.toml")),
     ("crc", include_str!("../chips/f0/crc.toml")),
     ("dbg", include_str!("../chips/f0/dbg.toml")),
+    ("dbg_f002a", include_str!("../chips/f0/dbg.toml")),
     ("dma", include_str!("../chips/f0/dma.toml")),
     ("exti", include_str!("../chips/f0/exti.toml")),
+    ("exti_f002a", include_str!("../chips/f0/exti_f002a.toml")),
     ("flash", include_str!("../chips/f0/flash.toml")),
     ("gpio", include_str!("../chips/f0/gpio.toml")),
     ("i2c", include_str!("../chips/f0/i2c.toml")),
+    ("i2c_f002a", include_str!("../chips/f0/i2c.toml")),
     ("iwdg", include_str!("../chips/f0/iwdg.toml")),
     ("led", include_str!("../chips/f0/led.toml")),
     ("lptim", include_str!("../chips/f0/lptim.toml")),
     ("pwr", include_str!("../chips/f0/pwr.toml")),
+    ("pwr_f002a", include_str!("../chips/f0/pwr_f002a.toml")),
     ("rcc", include_str!("../chips/f0/rcc.toml")),
+    ("rcc_f002a", include_str!("../chips/f0/rcc_f002a.toml")),
     ("rcc_f003", include_str!("../chips/f0/rcc_f003.toml")),
     ("rtc", include_str!("../chips/f0/rtc.toml")),
     ("spi", include_str!("../chips/f0/spi.toml")),
+    ("spi_f002a", include_str!("../chips/f0/spi.toml")),
     ("syscfg", include_str!("../chips/f0/syscfg.toml")),
+    ("syscfg_f002a", include_str!("../chips/f0/syscfg_f002a.toml")),
     ("tim1", include_str!("../chips/f0/tim1.toml")),
+    ("tim1_f002a", include_str!("../chips/f0/tim1_f002a.toml")),
     ("tim14", include_str!("../chips/f0/tim14.toml")),
     ("tim16", include_str!("../chips/f0/tim16.toml")),
+    ("tim16_f002a", include_str!("../chips/f0/tim16_f002a.toml")),
     ("tim3", include_str!("../chips/f0/tim3.toml")),
     ("usart", include_str!("../chips/f0/usart.toml")),
+    ("usart_f002a", include_str!("../chips/f0/usart.toml")),
     ("wwdg", include_str!("../chips/f0/wwdg.toml")),
 ];
 
@@ -146,4 +201,9 @@ pub fn py32f030() -> Result<Chip, Error> {
 /// The PY32F003, as its description files give it.
 pub fn py32f003() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f003.toml"))?)
+}
+
+/// The PY32F002A, as its description files give it.
+pub fn py32f002a() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f002a.toml"))?)
 }

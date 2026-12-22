@@ -20,13 +20,14 @@
 //! assert!(mcu.pin("PA5").is_ok());
 //! ```
 //!
-//! [`py32f003`] has the PY32F003's, which has a part of the PY32F030's
-//! peripherals and clocks. What a chip's own documents leave out is a fault
-//! there, even if it is on the die.
+//! [`py32f003`] and [`py32f002a`] have those chips', which have a part of the
+//! PY32F030's peripherals and clocks. What a chip's own documents leave out is
+//! a fault there, even if it is on the die.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
-//! the PY32F003 Reference Manual V1.5 and the PY32F003 Datasheet V1.9. The
-//! models cite the PY32F030's where they do not name another.
+//! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the
+//! PY32F002A Reference Manual V1.4 and the PY32F002A Datasheet V0.2. The models
+//! cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
 
@@ -38,6 +39,7 @@ pub mod dbg;
 pub mod dma;
 pub mod exti;
 pub mod f0;
+pub mod f002a;
 pub mod flash;
 pub mod gpio;
 pub mod i2c;
@@ -46,6 +48,7 @@ mod kernel;
 pub mod led;
 pub mod lptim;
 pub mod pwr;
+pub mod py32f002a;
 pub mod py32f003;
 pub mod py32f030;
 pub mod rcc;
@@ -62,4 +65,4 @@ pub use microsim_stm32::{Config, Description, Error, Family, Mcu, Param, Standal
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
-pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[f0::py32f003, f0::py32f030];
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[f0::py32f002a, f0::py32f003, f0::py32f030];

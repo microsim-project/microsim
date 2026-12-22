@@ -76,7 +76,8 @@ const COMP1: usize = 17;
 /// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
 const IMR_RESET: u32 = 1 << 29 | 1 << 19;
 
-/// The lines of each interrupt, in the order of the description's.
+/// The lines of each interrupt, in the order of the description's. The
+/// PY32F002A lacks the first.
 const GROUPS: [u32; 5] = [1 << 16, 0b11, 0b1100, 0xFFF0, 0b11 << 17];
 
 /// The bits of EXTI_EXTICR1 to EXTI_EXTICR3: two for lines 0 to 4, which port F
@@ -102,7 +103,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    let irqs = description.interrupts.as_slice().try_into().expect("EXTI has five interrupts");
+    let irqs = description.interrupts.as_slice();
+    let groups = &GROUPS[GROUPS.len() - irqs.len()..];
+    let irqs = iter::zip(groups, irqs).map(|(&group, &irq)| (group, irq)).collect();
     let last = description.base + description.size - 1;
     let comparators = [cx.signal("COMP1_OUT"), cx.signal("COMP2_OUT")];
     let regs = Regs::new(description, irqs, comparators);
@@ -134,7 +137,8 @@ fn each(lines: u32) -> impl Iterator<Item = usize> {
 pub struct Regs {
     base: u32,
     names: Names,
-    irqs: [u32; 5],
+    /// The lines of each interrupt, one bit each, and its number.
+    irqs: Vec<(u32, u32)>,
     /// The outputs of the comparators, for lines 17 and 18.
     comparators: [NetId; 2],
     rtsr: u32,
@@ -152,7 +156,11 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, irqs: [u32; 5], comparators: [NetId; 2]) -> Self {
+    fn new(
+        description: &PeripheralDescription,
+        irqs: Vec<(u32, u32)>,
+        comparators: [NetId; 2],
+    ) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
@@ -382,9 +390,10 @@ impl Registers for Regs {
         let requesting = each(self.pr)
             .filter(|&line| self.raised_at[line] < cycle)
             .fold(0, |lines, line| lines | 1 << line);
-        iter::zip(GROUPS, self.irqs)
-            .filter(|&(group, _)| requesting & group != 0)
-            .fold(0, |requests, (_, irq)| requests | 1 << irq)
+        self.irqs
+            .iter()
+            .filter(|&&(group, _)| requesting & group != 0)
+            .fold(0, |requests, &(_, irq)| requests | 1 << irq)
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {

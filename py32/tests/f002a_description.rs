@@ -1,0 +1,112 @@
+//! The PY32F002A's description against Puya's SVD of it, the witness.
+//!
+//! "manual" is the PY32F002A Reference Manual V1.4 and "datasheet" the
+//! PY32F002A Datasheet V0.2.
+
+use microsim_desc::Chip;
+
+mod svd;
+
+/// The PY32F002A's description, as the crate's files give it.
+fn description() -> Chip {
+    microsim_py32::f0::py32f002a().unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Where the description and the SVD differ, and why the description is
+/// right.
+const DIFFERENCES: &[&str] = &[
+    // Manual section 13.10.8.
+    "ADC.CHSELR: reset 0x00000000/0xFFFFFFFF, SVD 0x0FFF0000/0xFFFFFFFF",
+    // The manual describes no such registers: section 13.10.
+    "ADC: SVD has CALRR1 at 0x48",
+    "ADC: SVD has CALRR2 at 0x4C",
+    "ADC: SVD has CALFIR1 at 0x50",
+    "ADC: SVD has CALFIR2 at 0x54",
+    // Manual section 22.9.1 gives every bit as "TBD".
+    "DBG.IDCODE: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 11.1.3: interrupt 12 is the ADC's and the comparators',
+    // which come through EXTI lines 17 and 18.
+    "EXTI: interrupts [5, 6, 7, 12], SVD [5, 6, 7]",
+    // Manual section 11.3.4: "undefined".
+    "EXTI.PR: reset 0x00000000/0xFFF80000, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 11.3.8.
+    "EXTI.IMR: reset 0x20080000/0xFFFFFFFF, SVD 0xFFF80000/0xFFFFFFFF",
+    // Manual section 4.8.1.
+    "FLASH.ACR: reset 0x00000000/0xFFFFFFFF, SVD 0x00000600/0xFFFFFFFF",
+    // Manual sections 4.8.6 to 4.8.8: loaded from the option bytes.
+    "FLASH.OPTR: reset 0x00000000/0xFFFF0000, SVD 0x4F55B0AA/0xFFFFFFFF",
+    "FLASH.SDKR: reset 0x00000000/0xFFFFE0E0, SVD 0xFFE0001F/0xFFFFFFFF",
+    "FLASH.WRPR: reset 0x00000000/0xFFFF0000, SVD 0x0000FFFF/0xFFFFFFFF",
+    // Manual sections 4.8.10 to 4.8.18: the low halves are unknown.
+    "FLASH.TS0: reset 0x00000000/0xFFFF0000, SVD 0x000000B4/0xFFFFFFFF",
+    "FLASH.TS1: reset 0x00000000/0xFFFF0000, SVD 0x000001B0/0xFFFFFFFF",
+    "FLASH.TS2P: reset 0x00000000/0xFFFF0000, SVD 0x000000B4/0xFFFFFFFF",
+    "FLASH.TPS3: reset 0x00000000/0xFFFF0000, SVD 0x000006C0/0xFFFFFFFF",
+    "FLASH.TS3: reset 0x00000000/0xFFFF0000, SVD 0x000000B4/0xFFFFFFFF",
+    "FLASH.PERTPE: reset 0x00010000/0xFFFF0000, SVD 0x0000EA60/0xFFFFFFFF",
+    "FLASH.SMERTPE: reset 0x00010000/0xFFFF0000, SVD 0x0000FD20/0xFFFFFFFF",
+    "FLASH.PRGTPE: reset 0x00000000/0xFFFF0000, SVD 0x00008CA0/0xFFFFFFFF",
+    "FLASH.PRETPE: reset 0x00000000/0xFFFF0000, SVD 0x000012C0/0xFFFFFFFF",
+    // Manual section 9.4.5: the levels at the pins.
+    "GPIOA.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    "GPIOB.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    // Manual sections 9.4.1 and 9.4.4: PF4-BOOT0 is an input with its pull-down
+    // on.
+    "GPIOF.MODER: reset 0xFFFFFCFF/0xFFFFFFFF, SVD 0xFFFFFFFF/0xFFFFFFFF",
+    "GPIOF.PUPDR: reset 0x00000200/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 9.4.5: the levels at the pins.
+    "GPIOF.IDR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 19.5.8.
+    "I2C.TRISE: reset 0x00000000/0xFFFFFFFF, SVD 0x00000002/0xFFFFFFFF",
+    // The manual describes no window: section 18.4.
+    "IWDG: SVD has WINR at 0x10",
+    // Manual section 11.1.3.
+    "LPTIM: interrupts [17], SVD []",
+    // Manual section 6.6 has it, and so does datasheet table 4-2.
+    "PWR: not in the SVD",
+    // Manual sections 8.5.3 and 8.5.4. Neither value is checked: see
+    // `what_is_unchecked_is_known`.
+    "RCC.ICSCR: reset 0x00FF10FF/0xFFFFFFFF, SVD 0x10000000/0xFFFFFFFF",
+    "RCC.ECSCR: reset 0x00010000/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 8.5.13: FLASHEN and SRAMEN are set.
+    "RCC.AHBENR: reset 0x00000300/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 3.2, the table of peripheral addresses.
+    "SYSCFG: size Some(200), SVD Some(30)",
+    // Manual section 10.1.1: MEM_MODE follows the boot mode.
+    "SYSCFG.CFGR1: reset 0x00000000/0xFFFFFFFC, SVD 0x00000000/0xFFFFFFFF",
+    // Manual sections 14.4.12 and 16.3.7.
+    "TIM1.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM16.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Manual section 20.5.2: "undefined".
+    "USART1.DR: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFFFF",
+];
+
+#[test]
+#[ignore = "needs Puya's SVD, named by PY32F002A_SVD"]
+fn the_description_differs_from_the_svd_only_where_the_documents_say_so() {
+    let svd = svd::read("PY32F002A_SVD", "PY32F002Axx.svd");
+    assert_eq!(svd::differences(&description(), &svd), DIFFERENCES);
+}
+
+/// What is unchecked, and why: no document settles it.
+#[test]
+fn what_is_unchecked_is_known() {
+    assert_eq!(
+        description().unchecked(),
+        [
+            // No document gives the core's revision or says whether it has
+            // VTOR.
+            "core",
+            // Manual section 22.9.1 gives every bit as "TBD".
+            "register DBG.IDCODE",
+            // Manual section 8.5.3 gives 0x00FF_10FF, but the start-up code
+            // loads the factory's trimming, and the SVD has 0x1000_0000.
+            "register RCC.ICSCR",
+            // Manual section 8.5.4 contradicts its own table of bits.
+            "register RCC.ECSCR",
+            // Manual section 8.5.18 gives 0, without the flag of the reset
+            // that a program starts from.
+            "register RCC.CSR",
+        ]
+    );
+}

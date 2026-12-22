@@ -107,8 +107,9 @@ the model. Read what it says from the extract, never from memory.
   image is not in the repository, as parts of it may only be used on an
   RP2040. They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
 - So are the tests of the PY32's descriptions against Puya's SVDs, which come
-  without a licence. They need `PY32F030_SVD` and `PY32F003_SVD` to name
-  `CMSIS/SVD/PY32F030xx.svd` and `CMSIS/SVD/PY32F003xx.svd` from Puya's pack
+  without a licence. They need `PY32F030_SVD`, `PY32F003_SVD` and
+  `PY32F002A_SVD` to name `PY32F030xx.svd`, `PY32F003xx.svd` and
+  `PY32F002Axx.svd` in `CMSIS/SVD` of Puya's pack
   `Puya.PY32F0xx_DFP.1.2.8.pack`.
 
 ## Checks

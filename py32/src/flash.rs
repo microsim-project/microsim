@@ -236,12 +236,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// Add the flash memory interface, which programs the chip's flash.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("FLASH has one interrupt") };
-    let factory = [0, 1, 2, 3, 4].map(|frequency| {
-        timing([0, 1, 2, 3, 4].map(|word| {
-            let address = FACTORY[5 * frequency + word].0;
-            let word = cx.factory.iter().find(|&&(at, _)| at == address);
-            word.expect("the family has the factory's timing").1
-        }))
+    let word = |index: usize| {
+        let found = cx.factory.iter().find(|&&(at, _)| at == FACTORY[index].0);
+        found.map(|&(_, word)| word)
+    };
+    let factory = [0, 5, 10, 15, 20].map(|first| {
+        let [one, two, three, four, five] = [0, 1, 2, 3, 4].map(|index| word(first + index));
+        Some(timing([one?, two?, three?, four?, five?]))
     });
     let &[user] = cx.options.as_slice() else { panic!("the user options are one word") };
     // Section 4.4.1: the production values. Of the user options, the config
@@ -379,7 +380,7 @@ pub struct Regs {
     flash: (u32, u32),
     times: FlashTimes<Time>,
     /// What [`Regs::timing`] has to be for each frequency of the HSI.
-    factory: [[u32; 9]; 5],
+    factory: [Option<[u32; 9]>; 5],
     /// The options that the chip was built with.
     built: [u32; 3],
     /// The option bytes in the flash, with their complements.
@@ -455,7 +456,7 @@ impl Regs {
         let Some(hsi) = cx.shared::<Shared>().hsi else {
             return refused("programming or erasing the flash with the HSI off (RCC_CR HSION)");
         };
-        if self.timing != self.factory[hsi] {
+        if Some(self.timing) != self.factory[hsi] {
             return refused(
                 "programming or erasing the flash with a timing in FLASH_TS0 to FLASH_PRETPE \
                  other than the factory's for the HSI's frequency",

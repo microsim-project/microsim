@@ -1,0 +1,9 @@
+# PWR of the PY32F002A, which has no voltage detector and so no PWR_CR2 and
+# PWR_SR. PY32F002A Reference Manual V1.4 section 6.6.
+
+# Section 6.6: "The peripheral's registers can be accessed through half-word or
+# word."
+widths = [16, 32]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0003_0000, checked = true } # 6.6.1
