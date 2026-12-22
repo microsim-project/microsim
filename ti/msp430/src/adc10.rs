@@ -15,8 +15,11 @@
 //! Sampling starts at the first edge of ADC10CLK after SHI rises, lasts the
 //! 4, 8, 16 or 64 cycles of ADC10CLK that ADC10SHTx selects, and the
 //! conversion takes 13 more (figure 22-3). The input is read as sampling
-//! ends, at the first edge of MCLK at or after it, and the result is in
-//! ADC10MEM, with ADC10IFG set, as the conversion ends.
+//! ends, and the result is in ADC10MEM, with ADC10IFG set, as the
+//! conversion ends. The ADC10 counts ADC10CLK's source in a clock domain of
+//! its own, so these come at its edges, whatever MCLK (see
+//! [`crate::bcs::Counting`]). It follows MCLK while it counts MCLK, and
+//! while a write of the DTC's is due, which comes at an edge of MCLK.
 //!
 //! ADC10CLK is ADC10OSC, ACLK, MCLK or SMCLK, as ADC10SSELx selects,
 //! divided by 1 to 8 as ADC10DIVx does (section 22.2.1.1). ADC10OSC runs at
@@ -154,7 +157,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::Peripheral as Description;
 
-use crate::bcs::{Line, Tick};
+use crate::bcs::{Counting, Line, Tick};
 use crate::reset;
 use crate::sfr::Shared;
 
@@ -347,10 +350,10 @@ enum State {
     },
 }
 
-/// A write of the DTC's, due at a cycle of MCLK.
+/// A write of the DTC's, due at an edge of MCLK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Transfer {
-    cycle: u64,
+    at: Time,
     addr: u16,
     value: u16,
     /// It ends a block, which sets ADC10IFG, and ADC10B1 as given.
@@ -410,6 +413,8 @@ pub struct Regs {
     halts: u64,
     /// A conversion or a DTC write went on through a PUC.
     through_puc: bool,
+    /// The ADC10's clock domain.
+    counting: Counting,
 }
 
 pub type Adc10 = Async<Regs>;
@@ -459,13 +464,14 @@ pub fn new(
         dtc: Dtc::default(),
         halts: 0,
         through_puc: false,
+        counting: Counting::default(),
     };
     Ok(Async::new(regs, move |cx| behaviour(cx, enables.clone())))
 }
 
 /// Start once the chip runs, then keep the conversions worked out, drive
 /// the analog enables and make the DTC's writes: again after a write, after
-/// the core sleeps or wakes, after MCLK changes, at the next step of a
+/// the core sleeps or wakes, after its clock changes, at the next step of a
 /// conversion, at an edge of a timer's SHI and when a write is due.
 async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
     cx.running().await;
@@ -474,8 +480,13 @@ async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
     loop {
         let caught_up = cx.access(|regs, bus| match regs.catch_up(bus) {
             Ok(()) => {
+                let switched = regs.follow(bus);
                 let wake = regs.next_step().map(|time| bus.clock.edge_at_or_after(time));
-                Some((wake, regs.enabled(), regs.trigger(), regs.dtc.pending.front().copied()))
+                let transfer = regs.dtc.pending.front().copied();
+                let transfer = transfer.map(|transfer| {
+                    (transfer.at <= bus.time(), bus.clock.edge_at_or_after(transfer.at))
+                });
+                Some((wake, regs.enabled(), regs.trigger(), transfer, switched))
             }
             Err(fault) => {
                 bus.fault(fault);
@@ -483,7 +494,7 @@ async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
             }
         });
         // After a fault the conversion cannot go on.
-        let Some((wake, analog, trigger, transfer)) = caught_up else { return };
+        let Some((wake, analog, trigger, transfer, switched)) = caught_up else { return };
         for (&(bit, driver), driven) in enables.iter().zip(&mut driven) {
             let on = analog & 1 << bit != 0;
             if *driven != Some(on) {
@@ -491,7 +502,9 @@ async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
                 cx.drive(driver, if on { Drive::High } else { Drive::Low });
             }
         }
-        if let Some(transfer) = transfer.filter(|transfer| transfer.cycle <= cx.now()) {
+        if transfer.is_some_and(|(due, _)| due) {
+            let transfer = cx.regs(|regs| regs.dtc.pending.front().copied());
+            let transfer = transfer.expect("a write is due");
             if !cx.access(Regs::writes_ram) {
                 continue;
             }
@@ -502,9 +515,10 @@ async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
         }
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
-        let waits = waits.chain(transfer.map(|transfer| cx.until(transfer.cycle)));
+        let waits = waits.chain(transfer.map(|(_, cycle)| cx.until(cycle)));
         let (which, ()) = first(waits.chain(trigger.map(|net| cx.changed(net)))).await;
-        if which == 1 {
+        // A switch of its own domain changes the clock too.
+        if which == 1 && !switched {
             cx.access(|regs, bus| {
                 if regs.counts_mclk() {
                     bus.fault(PeripheralFault::Unmodelled {
@@ -559,6 +573,16 @@ impl Regs {
             return None;
         }
         self.wiring.triggers[shs - 1]
+    }
+
+    /// Have the ADC10's clock domain follow ADC10CLK's source while a
+    /// conversion counts one that is not MCLK and no write of the DTC's is
+    /// due, and MCLK otherwise. Returns whether the domain switches.
+    fn follow(&mut self, bus: &mut BusCx) -> bool {
+        let converting = matches!(self.state, State::Converting { .. });
+        let own = converting && !self.counts_mclk() && self.dtc.pending.is_empty();
+        let tick = self.clock.map(|(source, ..)| source).filter(|_| own);
+        self.counting.follow(tick, bus)
     }
 
     /// Whether the conversion going on counts MCLK.
@@ -688,8 +712,9 @@ impl Regs {
             0 => return Ok((Tick { hz: self.params.osc_hz, phase: time }, divider, None)),
             1 => Line::Aclk,
             2 => {
-                let phase = cx.clock.time_of_edge(cx.clock.edge_at_or_after(time));
-                return Ok((Tick { hz: cx.clock.hz(), phase }, divider, None));
+                let mclk = cx.chip_clock();
+                let phase = mclk.time_of_edge(mclk.edge_at_or_after(time));
+                return Ok((Tick { hz: mclk.hz(), phase }, divider, None));
             }
             _ => Line::Smclk,
         };
@@ -928,7 +953,8 @@ impl Regs {
         if !dtc.active {
             return;
         }
-        let cycle = cx.clock.edge_at_or_after(time) + 1;
+        let mclk = cx.chip_clock();
+        let at = mclk.time_of_edge(mclk.edge_at_or_after(time) + 1);
         let addr = dtc.pointer;
         dtc.pointer = dtc.pointer.wrapping_add(2);
         dtc.left -= 1;
@@ -945,7 +971,7 @@ impl Regs {
                 dtc.active = false;
             }
         }
-        dtc.pending.push_back(Transfer { cycle, addr, value, ends_block });
+        dtc.pending.push_back(Transfer { at, addr, value, ends_block });
     }
 
     /// Whether the DTC's first pending write goes to RAM. One to flash, which
@@ -1277,6 +1303,8 @@ impl Registers for Regs {
         let converting = matches!(self.state, State::Converting { .. });
         self.through_puc = converting || !self.dtc.pending.is_empty();
         self.mode = 0;
+        // The reset has the domain follow MCLK again.
+        self.counting = Counting::default();
     }
 }
 

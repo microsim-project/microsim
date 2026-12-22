@@ -8,7 +8,7 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Element, Level, NetId};
+use microsim_core::sim::net::{Drive, Element, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
@@ -17,6 +17,7 @@ use microsim_loader::{EM_MSP430, parse_elf};
 use super::ctl1;
 use crate::chip::tests::{config, of_u1, r, standalone};
 use crate::chip::{Config, Standalone};
+use crate::usci_a::tests::bench;
 
 const ADC10CTL1: u32 = 0x01B2;
 
@@ -469,6 +470,54 @@ fn a_conversion_samples_for_adc10shtx_and_converts_for_13_cycles() {
         let (least, most) = (2 * (cycles + 13) - 2, 2 * (cycles + 14) + 2);
         assert!((least..=most).contains(&busy), "{cycles}: {busy} µs");
     }
+}
+
+/// Timer0_A3's OUT1, also on P1.2, triggers a conversion of A1 at TACCR1,
+/// 200 counts of SMCLK at 1 MHz. Sampling starts at the next edge of
+/// ADC10CLK, SMCLK too, and ends four later. A1 is low, and high from
+/// `step` after SHI rises, if given. The result, and when SHI rose.
+fn sampled_with_mclk_slow(step: Option<Time>) -> (u16, Time) {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x30, &0x0058
+         bis.b #0x04, &0x0026
+         bis.b #0x04, &0x0022
+         mov.b #0x02, &0x004a
+         mov #0x1418, &0x01b2
+         mov #0x0010, &0x01b0
+         bis #0x0002, &0x01b0
+         mov #200, &0x0174
+         mov #0x0020, &0x0164
+         mov #0x0220, &0x0160
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    let input = bench(&mut mcu, "P1.1");
+    mcu.drive(input, Drive::Low);
+    if let Some(step) = step {
+        mcu.schedule_drive(input, Drive::High, Time::from_us(SHI_US) + step);
+    }
+    run_to(&mut mcu, 2_000);
+    let rising = mcu.nets().history(mcu.pin("P1.2").unwrap());
+    let rising = rising.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time);
+    (r(&mcu, 5), rising.expect("SHI rose"))
+}
+
+/// When SHI rises in [`sampled_with_mclk_slow`], as P1.2 shows.
+const SHI_US: u64 = 541;
+
+/// The ADC10 counts ADC10CLK, whatever MCLK: with MCLK at an eighth of
+/// SMCLK, sampling still ends five SMCLK cycles after SHI rises, and not at
+/// MCLK's next edge. SLAU144K section 22.2.5 and figure 22-3.
+#[test]
+fn sampling_ends_at_an_edge_of_adc10clk_whatever_mclk() {
+    let (_, shi) = sampled_with_mclk_slow(None);
+    assert_eq!(shi, Time::from_us(SHI_US));
+    assert_eq!(sampled_with_mclk_slow(Some(Time::from_ns(4_500))).0, 1023);
+    assert_eq!(sampled_with_mclk_slow(Some(Time::from_ns(5_500))).0, 0);
 }
 
 /// An fADC10CLK below SLAS735J's 0.45 MHz: SMCLK divided by 8 is 125 kHz.

@@ -424,12 +424,12 @@ pub struct Counting {
 
 impl Counting {
     /// Switch the domain of the peripheral that `bus` is for to `tick`, or
-    /// to MCLK, if that changed. The switch comes once the access or poll is
-    /// over, so a peripheral that waits for its clock to change is polled
-    /// again then.
-    pub fn follow(&mut self, tick: Option<Tick>, bus: &mut BusCx) {
+    /// to MCLK, if that changed, and say whether it did. The switch comes
+    /// once the access or poll is over, so a peripheral that waits for its
+    /// clock to change is polled again then.
+    pub fn follow(&mut self, tick: Option<Tick>, bus: &mut BusCx) -> bool {
         if tick == self.tick {
-            return;
+            return false;
         }
         self.tick = tick;
         let source = match tick.map(Tick::doubled) {
@@ -437,6 +437,7 @@ impl Counting {
             None => OscillatorSource::Chip,
         };
         bus.switch_oscillator(bus.domain(), source);
+        true
     }
 }
 
