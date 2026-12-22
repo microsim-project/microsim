@@ -44,8 +44,8 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(gate_pins(&SN74HC86), [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]);
 }
 
-/// Section 6.6: tpd at VCC = 2 V is 40 ns typical at 25 °C, and at most 125 ns from
-/// −40 °C to 85 °C.
+/// Section 6.6: tpd at VCC = 2 V is 40 ns typical at 25 °C, and at most 125 ns
+/// from −40 °C to 85 °C.
 #[test]
 fn y_is_slower_at_a_lower_supply() {
     assert_eq!(SN74HC86.columns[0].parameters, SN74_2V);

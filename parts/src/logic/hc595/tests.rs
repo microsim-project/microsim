@@ -542,7 +542,8 @@ fn the_delay_of_the_outputs_follows_from_the_seed() {
     assert_eq!(storage_delay(&parameters, 3), delays[3]);
 }
 
-/// Section 6.7: each delay at 2 V and at 4.5 V, with 50 pF, typical and at most.
+/// Section 6.7: each delay at 2 V and at 4.5 V, with 50 pF, typical and at
+/// most.
 #[test]
 fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();

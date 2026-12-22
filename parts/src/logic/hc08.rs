@@ -55,8 +55,8 @@ pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
 pub const SN74_2V: Table =
     Table { rows: &[Row::delay("tpd", Time::from_ns(50), Time::from_ns(125))] };
 
-/// The SN74HC08's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC08's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_4V5: Table = {
     const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
     const MAX: Time = Timing::MAX_SN74_4V5.propagation;
@@ -71,8 +71,8 @@ const ADD: Add = |sim, pin, parameters| {
 
 /// TI's SN74HC08, from sections 4, 5.3 and 5.7 of its datasheet.
 ///
-/// Its column for 6 V, the highest supply, is left out: there the part is a little
-/// faster than its model.
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
 pub static SN74HC08: Description = Description {
     names: &[
         ("SN74HC08D", "D14"),

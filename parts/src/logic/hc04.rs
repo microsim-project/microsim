@@ -54,8 +54,8 @@ pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
 pub const SN74_2V: Table =
     Table { rows: &[Row::delay("tpd", Time::from_ns(45), Time::from_ns(120))] };
 
-/// The SN74HC04's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC04's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_4V5: Table = {
     const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
     const MAX: Time = Timing::MAX_SN74_4V5.propagation;
@@ -70,8 +70,8 @@ const ADD: Add = |sim, pin, parameters| {
 
 /// TI's SN74HC04, from sections 5, 6.3 and 6.7 of its datasheet.
 ///
-/// Its column for 6 V, the highest supply, is left out: there the part is a little
-/// faster than its model.
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
 pub static SN74HC04: Description = Description {
     names: &[
         ("SN74HC04D", "D14"),

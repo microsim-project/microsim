@@ -55,8 +55,8 @@ pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
     }
 }
 
-/// The SN74HCT04's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HCT04's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_4V5: Table = {
     const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
     const MAX: Time = Timing::MAX_SN74_4V5.propagation;
