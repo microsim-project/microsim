@@ -90,12 +90,32 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         | timer("TIM17", DBG_TIM17_STOP);
     let register = description.register("IDCODE").expect("DBG has DBG_IDCODE");
     assert_eq!(register.reset.defined, u32::MAX, "DBG_IDCODE's value is not defined in full");
+    let bits = Bits { cr: DBG_STOP | DBG_STANDBY, fz: [fz1, fz2] };
+    add_with(description, cx, bits, Some(register.reset.value));
+}
+
+/// The bits that DBG's registers have on a chip.
+#[derive(Clone, Copy, Debug)]
+pub struct Bits {
+    pub cr: u32,
+    /// Those of DBG_APB_FZ1 and DBG_APB_FZ2, for the chip's peripherals.
+    pub fz: [u32; 2],
+}
+
+/// Add a DBG with the bits `bits`, whose DBG_IDCODE reads `idcode`. Reading
+/// it is a fault if that is not known.
+pub fn add_with(
+    description: &PeripheralDescription,
+    cx: &mut Context,
+    bits: Bits,
+    idcode: Option<u32>,
+) {
     let dbg = Dbg {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
-        idcode: register.reset.value,
-        bits: [fz1, fz2],
+        idcode,
+        bits,
         cr: 0,
         fz: [0; 2],
     };
@@ -109,9 +129,8 @@ pub struct Dbg {
     base: u32,
     names: Names,
     gate: Gate,
-    idcode: u32,
-    /// The bits of DBG_APB_FZ1 and DBG_APB_FZ2 for the chip's peripherals.
-    bits: [u32; 2],
+    idcode: Option<u32>,
+    bits: Bits,
     cr: u32,
     fz: [u32; 2],
 }
@@ -139,7 +158,9 @@ impl Dbg {
     ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         Ok(match addr - self.base {
-            reg::IDCODE => self.idcode,
+            reg::IDCODE => self.idcode.ok_or(PeripheralFault::Unmodelled {
+                what: "reading DBG_IDCODE, whose value on this chip is not known",
+            })?,
             reg::CR => self.cr,
             reg::APB_FZ1 => self.fz[0],
             reg::APB_FZ2 => self.fz[1],
@@ -162,15 +183,15 @@ impl Dbg {
             // Read-only.
             reg::IDCODE => {}
             reg::CR => {
-                reserved(DBG_STOP | DBG_STANDBY, "a reserved bit of DBG_CR")?;
+                reserved(self.bits.cr, "a reserved bit of DBG_CR")?;
                 self.cr = value;
             }
             reg::APB_FZ1 => {
-                reserved(self.bits[0], "a reserved bit of DBG_APB_FZ1")?;
+                reserved(self.bits.fz[0], "a reserved bit of DBG_APB_FZ1")?;
                 self.fz[0] = value;
             }
             reg::APB_FZ2 => {
-                reserved(self.bits[1], "a reserved bit of DBG_APB_FZ2")?;
+                reserved(self.bits.fz[1], "a reserved bit of DBG_APB_FZ2")?;
                 self.fz[1] = value;
             }
             offset => return Err(self.names.no_model(offset)),

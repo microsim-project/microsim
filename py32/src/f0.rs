@@ -9,7 +9,7 @@ use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
-use crate::{dma, exti, flash, gpio, rcc, syscfg, timer, usart};
+use crate::{crc, dbg, dma, exti, flash, gpio, iwdg, lptim, rcc, syscfg, timer, usart, wwdg};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
@@ -42,10 +42,14 @@ pub const FAMILY: Family = Family {
 /// The model for a kind of peripheral of the series, if there is one.
 fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "crc" => (crc::add, crc::REGISTERS, &[]),
+        "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma" => (dma::add, dma::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "flash" => (flash::add, flash::REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
+        "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
+        "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
         "tim1" => (timer::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
@@ -53,6 +57,7 @@ fn model(kind: &str) -> Option<Model> {
         "tim14" => (timer::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim16" => (timer::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),
+        "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals })

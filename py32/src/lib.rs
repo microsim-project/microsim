@@ -7,7 +7,8 @@
 //! does not. A peripheral whose kind has no model is still on the bus, and
 //! touching it stops the run with a fault naming the register. The kinds with
 //! models are those of [`rcc`], [`flash`], [`gpio`], [`syscfg`], [`exti`],
-//! [`dma`], [`timer`] and [`usart`].
+//! [`dma`], [`timer`], [`lptim`], [`usart`], [`crc`], [`iwdg`], [`wwdg`] and
+//! [`mod@dbg`].
 //!
 //! [`py32f030`] has the PY32F030's parts and what it takes to use one:
 //!
@@ -24,16 +25,23 @@
 use microsim_desc::Chip;
 
 pub mod blueprint;
+pub mod crc;
+pub mod dbg;
 pub mod dma;
 pub mod exti;
 pub mod f0;
 pub mod flash;
 pub mod gpio;
+pub mod iwdg;
+pub mod lptim;
 pub mod py32f030;
 pub mod rcc;
 pub mod syscfg;
+#[cfg(test)]
+mod testing;
 pub mod timer;
 pub mod usart;
+pub mod wwdg;
 
 pub use microsim_stm32::{Config, Description, Error, Family, Mcu, Param, Standalone, Stop};
 

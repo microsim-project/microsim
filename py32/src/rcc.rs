@@ -34,8 +34,11 @@
 //! LSI's trim and start-up time (RCC_ICSCR), the NRST filter's switch, the
 //! clock of the flash and the SRAM in sleep mode, an oscillator that the board
 //! or RCC_ECSCR does not provide for, reserved values, the peripheral reset
-//! registers, and an HCLK that is not a whole number of hertz. RCC_CCIPR is
-//! kept, for when the peripherals whose clocks it selects have models.
+//! registers, and an HCLK that is not a whole number of hertz.
+//!
+//! RCC_CCIPR selects the LPTIM's clock: see [`crate::lptim`]. RCC refuses to
+//! change it or to stop it while the LPTIM is enabled. The clocks of the
+//! comparators and the voltage detector, which have no model, are kept.
 
 use std::task::Waker;
 
@@ -123,8 +126,14 @@ const CSS_CLEARS: u32 = 0b11 << 8;
 /// only.
 const SLEEP_ENABLES: u32 = 0b11 << 8;
 
-/// RCC_CCIPR's LPTIMSEL, COMP2SEL, COMP1SEL and PVDSEL, section 8.6.17.
-const CCIPR_BITS: u32 = 0b11 << 18 | 0b111 << 7;
+// RCC_CCIPR, section 8.6.17.
+/// The LPTIM's clock.
+pub(crate) const LPTIMSEL: u32 = 0b11 << 18;
+/// LPTIMSEL for the LSI and for the LSE. 0 is PCLK.
+pub(crate) const LPTIM_LSI: u32 = 0b01 << 18;
+pub(crate) const LPTIM_LSE: u32 = 0b11 << 18;
+/// LPTIMSEL, COMP2SEL, COMP1SEL and PVDSEL.
+const CCIPR_BITS: u32 = LPTIMSEL | 0b111 << 7;
 
 // RCC_BDCR, section 8.6.18.
 const LSEON: u32 = 1 << 0;
@@ -294,6 +303,8 @@ pub struct Rcc {
     /// The cycle RCC waits for to set the next flag, if it waits.
     flag_wait: Option<u64>,
     ccipr: u32,
+    /// The LPTIM's gate, which it holds while it is enabled.
+    lptim: Gate,
     /// RCC_BDCR's LSEON and BDRST.
     bdcr: u32,
     /// RCC_CSR but LSIRDY.
@@ -353,6 +364,7 @@ impl Rcc {
             flagged: [None; 6],
             flag_wait: None,
             ccipr: 0,
+            lptim: cx.gate("LPTIM"),
             bdcr: 0,
             csr: flag(Reset::PowerOn),
             enables,
@@ -369,6 +381,11 @@ impl Rcc {
     /// (section 8.6.2).
     fn icscr_reset(&self) -> u32 {
         LSI_TRIM_RESET | 1 << 13 | self.trims[1]
+    }
+
+    /// Whether the LPTIM is enabled, with its clock selected as `clock`.
+    fn clocks_lptim(&self, clock: u32, cx: &mut BusCx) -> bool {
+        self.ccipr & LPTIMSEL == clock && cx.shared::<Shared>().gates.is_held(self.lptim)
     }
 
     fn reset_enables(&mut self) {
@@ -729,6 +746,9 @@ impl Rcc {
             if self.tree.sws == LSE {
                 return refused("clearing LSEON while the LSE clocks SYSCLK");
             }
+            if self.clocks_lptim(LPTIM_LSE, cx) {
+                return refused("clearing LSEON while the LSE clocks the LPTIM");
+            }
             if self.ecscr & LSE_DRIVER == 0 {
                 return refused("the LSE with RCC_ECSCR's LSE_DRIVER at 00, which is off");
             }
@@ -753,6 +773,9 @@ impl Rcc {
         if mask & LSION != 0 {
             if self.csr & !value & LSION != 0 && self.tree.sws == LSI {
                 return refused("clearing LSION while the LSI clocks SYSCLK");
+            }
+            if self.csr & !value & LSION != 0 && self.clocks_lptim(LPTIM_LSI, cx) {
+                return refused("clearing LSION while the LSI clocks the LPTIM");
             }
             self.csr = self.csr & !LSION | value & LSION;
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -842,7 +865,13 @@ impl Rcc {
             }
             CCIPR if new & !CCIPR_BITS != 0 => refused(RESERVED),
             CCIPR => {
+                if (new ^ self.ccipr) & LPTIMSEL != 0
+                    && cx.shared::<Shared>().gates.is_held(self.lptim)
+                {
+                    return refused("a change of RCC_CCIPR's LPTIMSEL while the LPTIM is enabled");
+                }
                 self.ccipr = new;
+                cx.shared_mut::<Shared>().ccipr = new;
                 Ok(())
             }
             BDCR => self.write_bdcr(new, cx),

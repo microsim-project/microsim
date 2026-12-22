@@ -329,7 +329,7 @@ fn mask(size: Size) -> u32 {
 
 /// The CRC of the polynomial `pol` of `size` bits, from `crc`, after the
 /// `bits` low bits of `data`, most significant first.
-fn crc(mut crc: u32, data: u32, bits: u32, pol: u32, size: u32) -> u32 {
+pub fn crc(mut crc: u32, data: u32, bits: u32, pol: u32, size: u32) -> u32 {
     let mask = u32::MAX >> (32 - size);
     for i in (0..bits).rev() {
         let feedback = (crc >> (size - 1) ^ data >> i) & 1;

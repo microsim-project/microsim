@@ -1,0 +1,24 @@
+//! The independent watchdog, IWDG: PY32F030 Reference Manual V1.6 chapter 22.
+//!
+//! The STM32's (see [`microsim_stm32::iwdg`]) without its window. The option
+//! IWDG_SW = 0 starts it at reset (section 22.3.2).
+// TODO: measure on hardware: how long the updates of IWDG_PR and IWDG_RLR
+// take, on which the manual gives nothing. Puya's HAL has "5 RC LSI divided by
+// prescaler clock", as on the STM32.
+
+use microsim_stm32::iwdg::{REGISTERS as STM32, add_with};
+use microsim_stm32::{Context, ModelledRegister, PeripheralDescription};
+
+use crate::Description;
+
+/// The registers of the IWDG: section 22.4. The last of the STM32's is
+/// IWDG_WINR.
+pub const REGISTERS: &[ModelledRegister] = STM32.split_at(4).0;
+
+/// Add the IWDG.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, cx, false);
+}
+
+#[cfg(test)]
+mod tests;

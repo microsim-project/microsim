@@ -117,6 +117,9 @@ pub struct Shared {
     /// PWR_CR1's DBP on the G0: RCC_BDCR takes writes (RM0444 rev 6 section
     /// 5.4.23). Clear after reset.
     pub dbp: bool,
+    /// RCC_CCIPR's selections of the peripherals' kernel clocks, on a chip
+    /// whose models read them.
+    pub ccipr: u32,
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
@@ -140,6 +143,7 @@ impl Shared {
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
             dbp: false,
+            ccipr: 0,
             stopped: None,
             exti_lines: 0,
         }

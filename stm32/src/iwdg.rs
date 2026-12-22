@@ -91,12 +91,17 @@ pub type Iwdg = Async<Regs>;
 /// Add the IWDG, running from reset if the option bytes make it a hardware
 /// watchdog.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_with(description, cx, true);
+}
+
+/// Add an IWDG that has IWDG_WINR, or one that does not, and so no window.
+pub fn add_with(description: &PeripheralDescription, cx: &mut Context, window: bool) {
     let hardware = cx.hardware_watchdog;
     if hardware {
         // The LSI runs from power-on, and a reset leaves it running.
         cx.shared.lsi.request(Requester::Iwdg, true, Time::ZERO);
     }
-    let regs = Regs::new(description, hardware);
+    let regs = Regs::new(description, hardware, window);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -142,6 +147,8 @@ impl Value {
 pub struct Regs {
     base: u32,
     names: Names,
+    /// Whether it has IWDG_WINR.
+    window: bool,
     started: bool,
     /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
     unlocked: bool,
@@ -158,10 +165,11 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, hardware: bool) -> Self {
+    fn new(description: &PeripheralDescription, hardware: bool, window: bool) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
+            window,
             started: hardware,
             unlocked: false,
             pr: 0,
@@ -270,7 +278,7 @@ impl Regs {
             reg::PR => self.pr,
             reg::RLR => self.rlr,
             reg::SR => self.sr(),
-            reg::WINR => self.winr,
+            reg::WINR if self.window => self.winr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -354,7 +362,7 @@ impl Regs {
             }
             // Read-only.
             reg::SR => {}
-            reg::WINR => {
+            reg::WINR if self.window => {
                 reserved(FULL, "a reserved bit of IWDG_WINR")?;
                 self.update(Value::Window, value, cx)?;
             }

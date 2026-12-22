@@ -70,6 +70,7 @@ pub const COUNTER: u32 = 0x7F;
 
 // WWDG_CFR, section 23.5.2.
 pub const EWI: u32 = 1 << 9;
+/// The prescaler, which other families have elsewhere.
 pub const WDGTB: u32 = 0b111 << 11;
 
 // WWDG_SR, section 23.5.3.
@@ -93,8 +94,13 @@ pub type Wwdg = Async<Regs>;
 
 /// Add the WWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_with(description, cx, WDGTB);
+}
+
+/// Add a WWDG whose WWDG_CFR has WDGTB in the bits `wdgtb`.
+pub fn add_with(description: &PeripheralDescription, cx: &mut Context, wdgtb: u32) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the WWDG has one interrupt") };
-    let regs = Regs::new(description, cx.gate(&description.name), irq);
+    let regs = Regs::new(description, cx.gate(&description.name), irq, wdgtb);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -135,6 +141,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    /// WDGTB's bits in WWDG_CFR.
+    wdgtb: u32,
     /// `None` until the WWDG's first access.
     prescaler: Option<Prescaler>,
     /// WDGA: the watchdog runs.
@@ -147,12 +155,13 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, gate: Gate, irq: u32) -> Self {
+    fn new(description: &PeripheralDescription, gate: Gate, irq: u32, wdgtb: u32) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             gate,
             irq,
+            wdgtb,
             prescaler: None,
             active: false,
             cfr: COUNTER,
@@ -163,7 +172,7 @@ impl Regs {
 
     /// PCLK cycles per step of the counter.
     fn period(&self) -> u64 {
-        DIVIDER << ((self.cfr & WDGTB) >> 11)
+        DIVIDER << ((self.cfr & self.wdgtb) >> self.wdgtb.trailing_zeros())
     }
 
     /// The steps of the prescaler from its start to `cycle`.
@@ -293,7 +302,7 @@ impl Regs {
                 self.write_cr(value, cx);
             }
             reg::CFR => {
-                reserved(WDGTB | EWI | COUNTER, "a reserved bit of WWDG_CFR")?;
+                reserved(self.wdgtb | EWI | COUNTER, "a reserved bit of WWDG_CFR")?;
                 self.write_cfr(value, cx.cycle);
             }
             reg::SR => {

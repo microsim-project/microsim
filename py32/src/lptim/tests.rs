@@ -1,0 +1,249 @@
+//! LPTIM tests against the PY32F030 Reference Manual V1.6 ("RM").
+//!
+//! With PCLK, a kernel cycle is an HCLK cycle. ENABLE set at cycle 100 with
+//! PRESC at 0 enables the LPTIM at 102, and an LPTIM_ARR and a start written
+//! with it arrive at 105, in the model.
+
+use super::*;
+use crate::testing::{Bench, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, lsi_edge};
+
+const LPTIM: u32 = 0x4000_7C00;
+/// RCC_APBENR1's LPTIMEN: RM section 8.6.15.
+const LPTIMEN: u32 = 1 << 31;
+/// The LPTIM's interrupt: RM section 12.1.3.
+const IRQ: u32 = 17;
+
+fn bench() -> Bench {
+    Bench::new(LPTIM).enable(RCC_APBENR1, LPTIMEN)
+}
+
+/// What Puya's HAL_LPTIM_SetOnce_Start_IT does, at the cycle the chip is at.
+fn start(b: &mut Bench, arr: u32) {
+    b.set(reg::IER, ARRM).set(reg::CR, ENABLE).set(reg::ARR, arr).set(reg::CR, ENABLE | SNGSTRT);
+}
+
+/// RM section 21.3.5: "The timer starts from a trigger event and stops when the
+/// ARR value is reached." Section 21.5: the match sets ARRM, and requests the
+/// interrupt.
+#[test]
+fn the_counter_counts_once_to_arr_and_requests_the_interrupt() {
+    let mut b = bench();
+    start(b.at(100), 5);
+    assert_eq!(b.at(104).read(reg::CR), ENABLE | SNGSTRT);
+    assert_eq!(b.at(105).read(reg::CR), ENABLE, "the start has arrived");
+    for (cycle, count) in [(105, 0), (106, 1), (109, 4), (110, 5), (111, 5), (200, 5)] {
+        assert_eq!(b.at(cycle).read(reg::CNT), count, "at {cycle}");
+        assert_eq!(b.read(reg::ISR), if cycle < 110 { 0 } else { ARRM }, "at {cycle}");
+        assert_eq!(b.requests(IRQ), cycle > 110, "at {cycle}");
+    }
+    assert_eq!(b.set(reg::ICR, ARRM).read(reg::ISR), 0);
+    assert!(!b.at(201).requests(IRQ));
+}
+
+/// RM section 21.3.4: PRESC divides the clock by 1 to 128. Section 21.3.7: "a
+/// delay of two counter clocks is required to enable LPTIM".
+#[test]
+fn the_prescaler_divides_the_kernel_clock() {
+    for presc in 0..8 {
+        let mut b = bench();
+        b.at(100).set(reg::CFGR, presc << 9);
+        start(&mut b, 3);
+        let started = 100 + (2 << presc) + DELAY;
+        let matched = started + (3 << presc);
+        assert_eq!(b.at(matched - 1).read(reg::CNT), 2, "PRESC {presc}");
+        assert_eq!(b.at(matched).read(reg::ISR), ARRM, "PRESC {presc}");
+    }
+}
+
+/// RM section 8.6.17: LPTIMSEL 01 is the LSI. The LSI is ready 1200 cycles
+/// after LSION, at its edge 0, and the LPTIM is enabled at the second edge.
+#[test]
+fn the_lsi_can_clock_the_counter() {
+    let mut b = bench();
+    b.or(RCC_CCIPR, LPTIM_LSI).at(100).or(RCC_CSR, 1);
+    start(&mut b, 100);
+    let matched = lsi_edge(100, 1 + DELAY + 100);
+    assert_eq!(b.at(matched - 1).read(reg::CNT), 99);
+    assert!(!b.requests(IRQ));
+    assert_eq!(b.at(matched).read(reg::ISR), ARRM);
+    assert!(b.at(matched + 1).requests(IRQ));
+}
+
+/// The LSI keeps its pace when HCLK changes: RM section 8.6.3, HPRE 1000 halves
+/// it.
+#[test]
+fn the_lsis_edges_stay_where_they_are_when_hclk_changes() {
+    let mut b = bench();
+    b.or(RCC_CCIPR, LPTIM_LSI).at(100).or(RCC_CSR, 1);
+    start(&mut b, 100);
+    let matched = b.mcu.time_of_cycle(lsi_edge(100, 1 + DELAY + 100));
+    b.at(5000).or(RCC_CFGR, 0b1000 << 8);
+    let cycle = b.mcu.chip.clock().edge_at_or_after(matched);
+    assert_eq!(b.at(cycle - 1).read(reg::ISR), 0);
+    assert_eq!(b.at(cycle).read(reg::ISR), ARRM);
+}
+
+/// RM section 8.6.17: LPTIMSEL 10 is "No clock". The LSI is off after reset
+/// (section 8.6.19).
+#[test]
+fn enabling_the_lptim_without_a_running_clock_is_refused() {
+    let mut b = bench();
+    b.or(RCC_CCIPR, 0b10 << 18);
+    assert!(b.refused(reg::CR, ENABLE).contains("no clock"));
+    let mut b = bench();
+    b.or(RCC_CCIPR, LPTIM_LSI);
+    assert!(b.refused(reg::CR, ENABLE).contains("is off"));
+}
+
+/// RCC keeps the clocks of an enabled LPTIM as they are, and lets go of them
+/// when ENABLE is cleared.
+#[test]
+fn rcc_refuses_to_change_or_stop_the_clock_of_an_enabled_lptim() {
+    let mut b = bench();
+    b.or(RCC_CCIPR, LPTIM_LSI).at(100).or(RCC_CSR, 1).set(reg::CR, ENABLE);
+    let write = |b: &mut Bench, address: u32, value: u32| {
+        b.mcu.write(address, Size::Word, value).map_err(|fault| fault.to_string())
+    };
+    assert!(write(&mut b, RCC_CCIPR, 0).unwrap_err().contains("LPTIMSEL"));
+    assert!(write(&mut b, RCC_CSR, 0).unwrap_err().contains("clocks the LPTIM"));
+    assert!(write(&mut b, RCC_APBENR1, 0).is_err());
+    b.set(reg::CR, 0);
+    for address in [RCC_CSR, RCC_CCIPR, RCC_APBENR1] {
+        assert_eq!(write(&mut b, address, 0), Ok(()));
+    }
+    // With PCLK, the APB prescaler.
+    let mut b = bench();
+    b.set(reg::CR, ENABLE);
+    assert!(write(&mut b, RCC_CFGR, 0b100 << 12).is_err());
+    b.set(reg::CR, 0);
+    assert_eq!(write(&mut b, RCC_CFGR, 0b100 << 12), Ok(()));
+}
+
+/// RM section 21.3.5: "A new trigger event will restart the timer. Any trigger
+/// events after the counter has started and before the ARR is reached will be
+/// ignored."
+#[test]
+fn a_start_restarts_a_stopped_counter_and_not_a_running_one() {
+    let mut b = bench();
+    start(b.at(100), 20);
+    b.at(110).set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(b.at(124).read(reg::CNT), 19);
+    assert_eq!(b.at(125).read(reg::ISR), ARRM);
+    b.set(reg::ICR, ARRM).at(200).set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(b.at(203).read(reg::CNT), 0);
+    assert_eq!(b.at(222).read(reg::ISR), 0);
+    assert_eq!(b.at(223).read(reg::ISR), ARRM);
+}
+
+/// RM section 21.3.6: without PRELOAD, LPTIM_ARR is updated "immediately after
+/// any write access", and with it, if the timer has started, "at the end of the
+/// current period". The register reads what was written.
+#[test]
+fn preload_keeps_the_old_arr_to_the_end_of_the_period() {
+    for (cfgr, matched) in [(0, 135), (PRELOAD, 125)] {
+        let mut b = bench();
+        b.at(100).set(reg::CFGR, cfgr);
+        start(&mut b, 20);
+        assert_eq!(b.at(110).set(reg::ARR, 30).read(reg::ARR), 30);
+        assert_eq!(b.at(matched - 1).read(reg::ISR), 0, "CFGR {cfgr:#x}");
+        assert_eq!(b.at(matched).read(reg::ISR), ARRM, "CFGR {cfgr:#x}");
+        // The next period has the new value.
+        b.set(reg::ICR, ARRM).at(200).set(reg::CR, ENABLE | SNGSTRT);
+        assert_eq!(b.at(232).read(reg::ISR), 0, "CFGR {cfgr:#x}");
+        assert_eq!(b.at(233).read(reg::ISR), ARRM, "CFGR {cfgr:#x}");
+    }
+}
+
+/// A value that the counter has passed would never match. The manual does not
+/// say what happens then, so the run stops when it arrives.
+#[test]
+fn an_arr_that_the_counter_has_passed_stops_the_run() {
+    let mut b = bench();
+    start(b.at(100), 20);
+    b.at(110).set(reg::ARR, 8);
+    assert_eq!(b.at(112).read(reg::CNT), 7);
+    let time = b.mcu.time_of_cycle(114);
+    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    assert!(fault.contains("LPTIM_CNT has passed"), "{fault}");
+}
+
+/// RM section 21.3.8: with RSTARE, "the first read will reset the LPTIM_CNT,
+/// the second read can read the count result".
+#[test]
+fn a_read_of_cnt_resets_it_with_rstare() {
+    let mut b = bench();
+    b.at(100).set(reg::CR, ENABLE | RSTARE).set(reg::ARR, 20);
+    b.set(reg::CR, ENABLE | RSTARE | SNGSTRT);
+    assert_eq!(b.at(115).read(reg::CNT), 10);
+    assert_eq!(b.read(reg::CNT), 0);
+    assert_eq!(b.at(134).read(reg::ISR), 0);
+    assert_eq!(b.at(135).read(reg::ISR), ARRM);
+    assert_eq!((b.read(reg::CNT), b.read(reg::CNT)), (20, 0));
+}
+
+/// RM section 21.5: if the enable is set "after the corresponding flag in the
+/// LPTIM_ISR register (status register) is set to 1, no interrupt will be
+/// generated". The next match requests it.
+#[test]
+fn an_enable_set_after_the_flag_requests_no_interrupt() {
+    let mut b = bench();
+    b.at(100).set(reg::CR, ENABLE).set(reg::ARR, 5).set(reg::CR, ENABLE | SNGSTRT);
+    b.at(120).set(reg::CR, 0).set(reg::IER, ARRM);
+    assert_eq!(b.at(125).read(reg::ISR), ARRM);
+    assert!(!b.requests(IRQ));
+    b.set(reg::CR, ENABLE).set(reg::CR, ENABLE | SNGSTRT);
+    assert!(!b.at(135).requests(IRQ));
+    assert!(b.at(136).requests(IRQ));
+}
+
+/// Clearing ENABLE stops the counter, and a start under way.
+#[test]
+fn clearing_enable_stops_the_counter() {
+    let mut b = bench();
+    start(b.at(100), 20);
+    b.at(110).set(reg::CR, 0);
+    assert_eq!(b.read(reg::CNT), 0);
+    assert_eq!(b.at(200).read(reg::ISR), 0);
+    b.set(reg::CR, ENABLE).set(reg::CR, ENABLE | SNGSTRT).set(reg::CR, 0);
+    assert_eq!(b.at(300).read(reg::ISR), 0);
+}
+
+/// RM section 21.3.7: LPTIM_CFGR and LPTIM_IER "can only be modified when LPTIM
+/// is disabled". Section 21.6.6: LPTIM_ARR "can only be updated when LPTIM is
+/// enabled", and section 21.6.5 has the same of SNGSTRT. Section 21.3.6: "any
+/// additional writes to these registers must be avoided" during the delay.
+#[test]
+fn writes_at_the_wrong_time_are_refused() {
+    let mut b = bench();
+    assert!(b.refused(reg::ARR, 5).contains("ENABLE is clear"));
+    assert!(b.refused(reg::CR, ENABLE | SNGSTRT).contains("ENABLE is clear"));
+    b.at(100).set(reg::CR, ENABLE);
+    assert!(b.refused(reg::CFGR, PRELOAD).contains("ENABLE is set"));
+    assert!(b.refused(reg::IER, ARRM).contains("ENABLE is set"));
+    b.set(reg::ARR, 5);
+    assert!(b.refused(reg::ARR, 6).contains("has arrived"));
+    assert!(b.refused(reg::CR, 0).contains("has arrived"));
+    b.at(105).set(reg::ARR, 6);
+}
+
+/// RM section 21.6: the other bits are reserved, among them those that the
+/// STM32G0's LPTIM has. Section 8.6.15: LPTIMEN clocks the registers.
+#[test]
+fn reserved_bits_and_narrow_accesses_are_refused() {
+    let mut b = bench();
+    for (offset, bits) in [
+        (reg::ICR, ARRM),
+        (reg::IER, ARRM),
+        (reg::CFGR, PRESC | PRELOAD),
+        (reg::CR, ENABLE | SNGSTRT | RSTARE),
+    ] {
+        for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+            assert!(b.refused(offset, 1 << bit).contains("reserved"), "{offset:#x} bit {bit}");
+        }
+    }
+    assert!(b.set(reg::CR, ENABLE).refused(reg::ARR, 0x1_0000).contains("reserved"));
+    // LPTIM_CMP on the STM32G0.
+    assert!(b.unreadable(0x14).contains("LPTIM"));
+    assert!(b.mcu.read(LPTIM + reg::CNT, Size::Half).is_err());
+    assert!(Bench::new(LPTIM).unreadable(reg::ISR).contains("RCC_APBENR1"));
+}
