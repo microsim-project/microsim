@@ -10,7 +10,11 @@
 //! TIM14 to capture. RTCCLK runs with RTCEN set.
 //!
 //! MCO of a clock that is off is a fault, also as the clock is switched off.
-//! The HSI_10M has no model, and MCO of it is a fault too.
+//! MCO of the HSI_10M is a fault too. It clocks the filter of NRST and the
+//! flash's sleep time, and the documents give it a nominal 10 MHz only, without
+//! a tolerance, a start-up time or a ready flag. NRST_FLTDIS switches it off,
+//! and they do not say whether MCO keeps it on.
+// TODO: measure the HSI_10M on hardware.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
