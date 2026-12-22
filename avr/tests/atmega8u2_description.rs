@@ -335,10 +335,9 @@ fn there_is_no_rcctrl() {
     assert!(cpu.registers.iter().all(|register| register.name != "RCCTRL"));
 }
 
-/// Everything is checked but the peripherals that no model takes yet, which
-/// are drafted from the ATDF.
+/// Everything is checked but the analog comparator, which no model takes yet
+/// and which is drafted from the ATDF.
 #[test]
-fn only_the_peripherals_no_model_takes_are_unchecked() {
-    let expected = ["AC", "WDT"].map(|name| format!("peripheral {name}"));
-    assert_eq!(atmega16u2().unchecked(), expected);
+fn only_the_analog_comparator_is_unchecked() {
+    assert_eq!(atmega16u2().unchecked(), ["peripheral AC"]);
 }

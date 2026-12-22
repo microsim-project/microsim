@@ -9,7 +9,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use super::*;
 use crate::device::{Model, Pin, SignalPin};
 use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
-use crate::{exint, usb};
+use crate::{exint, usb, wdt};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
 /// entry off.
@@ -126,13 +126,18 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Timer10 { .. } => panic!("{} is modelled", planned.name),
             Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
-            Model::Wdt { .. } => panic!("the ATmega16U2's watchdog has no model"),
+            // Table 11-1: WDT is vector 14, counted from 1. Section 10.5.3:
+            // WDTCKD has the early warning and the clock divider.
+            Model::Wdt { kind, vector, .. } => {
+                assert_eq!(planned.addresses, [0x60, 0x62]);
+                assert_eq!((*kind, *vector), (wdt::Kind::EarlyWarning, 13));
+            }
             Model::Spm { .. } => panic!("self-programming on the ATmega16U2 is modelled"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected =
-        ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "SPI", "USB_DEVICE", "SYSTEM", "GPIOR"];
+        ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "SPI", "WDT", "USB_DEVICE", "SYSTEM", "GPIOR"];
     assert_eq!(names, expected);
 }
 
@@ -290,13 +295,13 @@ fn port_c_has_no_pc3() {
 }
 
 /// What the model does not have faults, naming the register: here the
-/// watchdog's WDTCSR (section 10.5.2), ACSR (section 22.2.1) and UCSR1D, the
+/// analog comparator's ACSR (section 22.2.1) and UCSR1D, the
 /// USART's flow control (section 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in [(0x60, "WDTCSR"), (0x50, "ACSR"), (0xCB, "UCSR1D")] {
+    for (addr, name) in [(0x50, "ACSR"), (0xCB, "UCSR1D")] {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
 }

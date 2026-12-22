@@ -12,9 +12,9 @@ use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
-use crate::atmega328p;
 use crate::device::{Device, Pin, SignalPin};
 use crate::mega::{Config, Mcu, Standalone, Stop};
+use crate::{atmega48, atmega328p};
 
 /// fWDT, the frequency of the watchdog oscillator, typical in every AVR's
 /// description.
@@ -188,6 +188,13 @@ pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
 /// that tests count cycles from there.
 pub fn crystal_for(device: &'static Device, hz: u64) -> Board {
     Board::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up()
+}
+
+/// An ATmega328P whose description has no watchdog.
+pub fn without_watchdog() -> &'static Device {
+    let mut chip = atmega48::atmega328p().unwrap();
+    chip.peripherals.retain(|peripheral| peripheral.name != "WDT");
+    Box::leak(Box::new(Device::new(&chip, atmega328p::PART).unwrap()))
 }
 
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in

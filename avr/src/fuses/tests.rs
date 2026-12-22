@@ -9,7 +9,7 @@ use crate::asm::Asm;
 use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
-use crate::testing::{Board, WATCHDOG_HZ, crystal};
+use crate::testing::{Board, WATCHDOG_HZ, crystal, without_watchdog};
 use crate::{atmega16u2, atmega48, atmega168p};
 
 /// A chip with the fuses it is shipped with, which runs its first
@@ -159,16 +159,18 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
     }
 }
 
-/// WDTON is taken where the watchdog has a model, and refused on the
-/// ATmega16U2, where it has none.
+/// WDTON is taken where the watchdog has a model, and refused on a chip
+/// whose description has none.
 ///
 /// WDTON is in DS40002061B table 28-8 and Atmel-7799E table 25-4.
 #[test]
 fn wdton_is_refused_without_a_model_of_the_watchdog() {
     assert_eq!(shipped().program("WDTON").starts_at(), Ok(1_000_000));
     let atmega16u2 = Board::new(atmega16u2::device()).crystal(8_000_000).program("WDTON");
+    assert_eq!(atmega16u2.starts_at(), Ok(1_000_000));
+    let without = Board::new(without_watchdog()).program("WDTON");
     let why = "WDTON is programmed, and the chip's watchdog is not modelled";
-    assert_eq!(atmega16u2.starts_at(), Err(why.into()));
+    assert_eq!(without.starts_at(), Err(why.into()));
 }
 
 /// SPIEN, EESAVE and BODLEVEL are taken as they are, as they change nothing

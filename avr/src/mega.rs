@@ -1919,9 +1919,9 @@ fn add_model(
             let wires = wiring.twi.expect("the TWI is wired");
             peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
         }
-        Model::Wdt { layout, vector } => {
+        Model::Wdt { layout, kind, vector } => {
             let (hz, always_on) = (wiring.watchdog_hz, wiring.wdton);
-            peripherals.push(name, wdt::placed(layout.clone(), *vector, hz, always_on))
+            peripherals.push(name, wdt::placed(layout.clone(), *kind, *vector, hz, always_on))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];

@@ -245,6 +245,7 @@ pub(crate) enum Model {
     },
     Wdt {
         layout: Layout,
+        kind: wdt::Kind,
         vector: u32,
     },
     System {
@@ -760,16 +761,15 @@ fn plan_pll_of(
     Ok(())
 }
 
-/// The watchdog. One with an early warning interrupt and a clock divider, as
-/// on the ATmega16U2, has no model, so that its registers fault.
+/// The watchdog. WDTCKD tells one with an early warning interrupt and a clock
+/// divider, as on the ATmega16U2.
 fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    if peripheral.registers.iter().any(|register| register.name == "WDTCKD") {
-        return Ok(());
-    }
+    let has_divider = peripheral.registers.iter().any(|register| register.name == "WDTCKD");
+    let kind = if has_divider { wdt::Kind::EarlyWarning } else { wdt::Kind::Single };
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &wdt::REGISTERS)?;
+    let (layout, addresses) = planner.layout(peripheral, name, kind.registers())?;
     let vector = planner.vector(peripheral, "WDT")?;
-    planner.add(name, addresses, Model::Wdt { layout, vector });
+    planner.add(name, addresses, Model::Wdt { layout, kind, vector });
     Ok(())
 }
 

@@ -6,8 +6,12 @@ use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
 use crate::system::{CLKPR, MCUSR, MCUSR_EXTRF, MCUSR_PORF, MCUSR_WDRF, SMCR};
-use crate::testing::{Board, build_for, crystal, crystal_for, in_atmega328p, in_peripheral};
-use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
+use crate::testing::{
+    Board, build_for, crystal, crystal_for, in_atmega328p, in_peripheral, without_watchdog,
+};
+use crate::{atmega32u4, atmega168p, atmega2560};
+
+mod early_warning;
 
 /// The shortest time-out, 2048 cycles at 128 kHz: table 11-2.
 const MS_16: Time = Time::from_ms(16);
@@ -552,13 +556,11 @@ fn the_other_chips_have_the_same_watchdog() {
     }
 }
 
-/// The ATmega16U2's watchdog has an early warning interrupt and a clock
-/// divider (Atmel-7799E section 10.4), and no model. It cannot run then, and
-/// WDR does nothing.
+/// A watchdog that the chip's description does not have cannot run, and WDR
+/// does nothing.
 #[test]
 fn wdr_does_nothing_without_a_model_of_the_watchdog() {
-    let config = Board::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
-    let mut mcu = build_for(config, |a| {
+    let mut mcu = build_for(Board::new(without_watchdog()).skip_start_up(), |a| {
         a.wdr().halt();
     });
     assert_eq!(run_to_spin(&mut mcu), 1);

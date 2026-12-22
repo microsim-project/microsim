@@ -144,7 +144,8 @@ The chips that are currently implemented are:
   arbitration and bus errors. The [ATmega2560][atmega2560] without timer 2's
   asynchronous operation, its ADC, analog comparator, and the TWI's
   arbitration and bus errors. The [ATmega16U2][atmega16u2] without its
-  watchdog, analog comparator, or direct drive and reading of D+ and D-.
+  analog comparator, its watchdog's clock dividers above 7, or direct drive
+  and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Puya [PY32F030][py32f0], [PY32F003][py32f0] and [PY32F002A][py32f0], in
   the `microsim-py32` crate, without TIM1's channel 4 as the ADC's hardware

@@ -4,7 +4,7 @@
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
 //! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
-//! USARTs and SPI modelled, and all but the ATmega16U2 the watchdog. The
+//! USARTs, SPI and watchdog modelled. The
 //! ATmega328P and ATmega168P have Timer/Counter2 too, in synchronous operation,
 //! and the TWI but for arbitration and bus errors. The ATmega32U4 has
 //! Timer/Counter3 and 4, the TWI likewise, its PLL, USB controller and JTAG
