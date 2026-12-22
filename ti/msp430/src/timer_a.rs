@@ -70,6 +70,16 @@
 //! modes that "can" glitch, with no OUTMODx bit set throughout (section
 //! 12.2.5.4).
 //!
+//! # Errata
+//!
+//! SLAZ440K TA16: the first count after a POR or TACLR comes at the clock's
+//! first edge, whatever IDx. TA21: TACLR while the timer is stopped at
+//! TAR = TACCR0 has its first count in up mode set TAIFG. TA12: a write of
+//! TAR + 1 to TACCRx in compare mode while TAR = TACCRx loses the compare,
+//! and is undefined, as SLAZ440K says nothing of OUTx. TAB22: after a
+//! watchdog PUC, TACTL and TAIV may change, so an access to TAIV and a read
+//! of TACTL, as BIS and BIC make, are undefined until a write of TACTL.
+//!
 //! A read of TAR while the timer counts ACLK, which is not MCLK's clock, is
 //! a finding, as "the results may be unpredictable" (section 12.2.1), as is
 //! a read of CCI in capture mode while the input has no level the timer
@@ -235,6 +245,15 @@ pub struct Regs {
     down: bool,
     /// The clock's edges since the divider last let one through.
     prescale: u64,
+    /// No count since a POR or TACLR cleared the timer: the next edge counts,
+    /// whatever IDx (SLAZ440K TA16).
+    cleared: bool,
+    /// TACLR cleared the timer while it was stopped at TACCR0: its first
+    /// count in up mode sets TAIFG (SLAZ440K TA21).
+    taifg_on_restart: bool,
+    /// A watchdog PUC has left TACTL and TAIV unsettled, until a write of
+    /// TACTL (SLAZ440K TAB22).
+    unsettled: bool,
     /// The time up to which the registers are worked out, from when the
     /// chip runs.
     at: Option<Time>,
@@ -307,6 +326,9 @@ pub fn new(
         tar: 0,
         down: false,
         prescale: 0,
+        cleared: true,
+        taifg_on_restart: false,
+        unsettled: false,
         at: None,
         clock: None,
         smclk_off: false,
@@ -449,9 +471,19 @@ impl Regs {
         }
     }
 
+    /// The clock's edges since the divider last let one through, as the
+    /// next count sees them: the next edge counts after a clear.
+    fn prescaled(&self) -> u64 {
+        if self.cleared { self.divider() - 1 } else { self.prescale }
+    }
+
     /// The counts from now to the next that does something: one to 0, or to
-    /// a block's TACCRx in compare mode.
+    /// a block's TACCRx in compare mode, or the first after TACLR that
+    /// SLAZ440K TA21 sets TAIFG at.
     fn counts_to_event(&self) -> u64 {
+        if self.taifg_on_restart {
+            return 1;
+        }
         let compares = self.channels.iter().filter(|c| !c.capture()).map(|c| c.ccr);
         let values = std::iter::once(0).chain(compares).map(u64::from);
         let after = |from: u64, to: u64, period: u64| match (to + period - from) % period {
@@ -476,7 +508,7 @@ impl Regs {
     fn time_of_count(&self, clock: Tick, n: u64) -> Time {
         let at = self.at.expect("the timer runs");
         let divider = self.divider();
-        clock.nth_after(at, divider - self.prescale + (n - 1) * divider)
+        clock.nth_after(at, divider - self.prescaled() + (n - 1) * divider)
     }
 
     /// The time of the next count that does something, if the timer counts.
@@ -490,7 +522,10 @@ impl Regs {
     fn advance(&mut self, time: Time) {
         let Some(at) = self.at else { return };
         if let Some(clock) = self.clock.filter(|_| self.counting()) {
-            let edges = self.prescale + clock.edges_between(at, time);
+            let edges = self.prescaled() + clock.edges_between(at, time);
+            if edges >= self.divider() {
+                self.cleared = false;
+            }
             self.prescale = edges % self.divider();
             self.step(edges / self.divider());
         }
@@ -529,6 +564,9 @@ impl Regs {
     /// See to a count that does something, which has just been counted.
     /// Sections 12.2.3 to 12.2.5.
     fn counted(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if std::mem::take(&mut self.taifg_on_restart) && self.mode() == Mode::Up {
+            self.ctl |= ctl::TAIFG;
+        }
         if self.tar == 0 {
             self.ctl |= ctl::TAIFG;
         }
@@ -742,15 +780,25 @@ impl Regs {
                        section 12.2.1 says to stop the timer for",
             });
         }
-        self.ctl = value & !ctl::TACLR;
         if value & ctl::TACLR != 0 {
-            (self.tar, self.prescale, self.down) = (0, 0, false);
+            self.taifg_on_restart = self.mode() == Mode::Stop && self.tar == self.ccr0();
+            (self.tar, self.prescale, self.down, self.cleared) = (0, 0, false, true);
         }
+        self.ctl = value & !ctl::TACLR;
+        self.unsettled = false;
         Ok(())
     }
 
     /// Write TACCRx of block `x`. Sections 12.2.2, 12.2.3.2 and 12.2.3.6.
     fn write_ccr(&mut self, x: usize, value: u16) -> Result<(), PeripheralFault> {
+        let channel = &self.channels[x];
+        let at_ccr = !channel.capture() && self.tar == channel.ccr;
+        if self.mode() != Mode::Stop && at_ccr && value == self.tar.wrapping_add(1) {
+            return Err(PeripheralFault::Undefined {
+                what: "a write of TAR + 1 to TACCRx in compare mode while TAR = TACCRx, whose \
+                       compare SLAZ440K TA12 says is lost",
+            });
+        }
         if x != 0 || !self.periodic() || self.mode() == Mode::Stop {
             self.channels[x].ccr = value;
             return Ok(());
@@ -811,6 +859,12 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let (register, byte) = self.register(addr, size)?;
+        if self.unsettled && matches!(register, Register::Ctl | Register::Iv) {
+            return Err(PeripheralFault::Undefined {
+                what: "a read of TACTL or TAIV after a watchdog PUC, before a MOV to TACTL \
+                       initialises them (SLAZ440K TAB22)",
+            });
+        }
         self.catch_up(cx)?;
         let value = match register {
             Register::Ctl => self.ctl,
@@ -868,6 +922,12 @@ impl MemoryMapped for Regs {
             Register::R => new.tar = value,
             Register::Cctl(x) => new.write_cctl(x, value, cx)?,
             Register::Ccr(x) => new.write_ccr(x, value)?,
+            Register::Iv if self.unsettled => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a write of TAIV after a watchdog PUC, before a MOV to TACTL \
+                           initialises it (SLAZ440K TAB22)",
+                });
+            }
             Register::Iv => {
                 new.clear_taiv();
             }
@@ -919,6 +979,7 @@ impl Registers for Regs {
             return;
         }
         self.through_puc = self.mode() != Mode::Stop;
+        self.unsettled |= cause == Reset::Watchdog;
         (self.at, self.smclk_off) = (None, false);
     }
 }
