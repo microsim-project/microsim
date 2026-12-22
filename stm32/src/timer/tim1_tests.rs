@@ -394,6 +394,68 @@ fn af1_and_af2_reset_with_the_break_inputs_enabled() {
     assert_eq!((b.read(reg::AF1), b.read(reg::AF2)), (BKINE, BK2INE));
 }
 
+// ---- the second trigger output ----
+
+/// TRGO2's changes from cycle 100 on, with MMS2 at `mms2` and channels 1, 4, 5
+/// and 6 in PWM mode 1 with CCRx = 2, 4, 5 and 7, counting to ARR = 9 from
+/// cycle 100 on for one period.
+fn second_trigger(mms2: u32) -> Vec<(u64, Level)> {
+    let mut b = bench();
+    b.set(reg::ARR, 9).set(reg::CCR1, 2).set(reg::CCR4, 4).set(reg::CCR5, 5).set(reg::CCR6, 7);
+    b.set(reg::CCMR1, ocm(1, mode::PWM1)).set(reg::CCMR2, ocm(4, mode::PWM1));
+    b.set(reg::CCMR3, ocm(5, mode::PWM1) | ocm(6, mode::PWM1));
+    b.set(reg::CR2, mms2 << 20).at(100).set(reg::CR1, CEN).at(111);
+    let trgo2 = b.mcu.nets().find("TIM1_TRGO2").unwrap();
+    let changes = history(&b.mcu, trgo2).into_iter();
+    changes.filter(|&(cycle, _)| cycle > 100).collect()
+}
+
+/// RM0490 rev 6 section 17.4.2, MMS2 0010 to 1001: the update event, the event
+/// that sets CC1IF, and OC1REFC to OC6REFC.
+#[test]
+fn trgo2_carries_what_trgo_does_and_channels_5_and_6() {
+    let pulse = |at| vec![(at, Level::High), (at + 1, Level::Low)];
+    let level = |falls| vec![(falls, Level::Low), (110, Level::High)];
+    assert_eq!(second_trigger(0b0000), [], "UG alone");
+    assert_eq!(second_trigger(0b0010), pulse(110), "update");
+    assert_eq!(second_trigger(0b0011), pulse(102), "compare pulse");
+    for (mms2, falls) in [(0b0100, 102), (0b0111, 104), (0b1000, 105), (0b1001, 107)] {
+        assert_eq!(second_trigger(mms2), level(falls), "{mms2:04b}");
+    }
+}
+
+/// RM0490 rev 6 section 17.4.2, MMS2 1010 to 1111: pulses on the rising edges,
+/// the falling edges or both of OC4REFC to OC6REFC, which here fall at 104, 105
+/// and 107 and rise at 110.
+#[test]
+fn trgo2_gives_pulses_at_edges_of_channels_4_to_6() {
+    for (mms2, expected) in [
+        (0b1010, vec![104, 110]),
+        (0b1011, vec![107, 110]),
+        (0b1100, vec![110]),
+        (0b1101, vec![107, 110]),
+        (0b1110, vec![110]),
+        (0b1111, vec![107, 110]),
+    ] {
+        let changes = second_trigger(mms2).into_iter();
+        let rises: Vec<_> = changes.filter(|&(_, level)| level == Level::High).collect();
+        let expected: Vec<_> = expected.into_iter().map(|cycle| (cycle, Level::High)).collect();
+        assert_eq!(rises, expected, "{mms2:04b}");
+    }
+}
+
+/// RM0490 rev 6 section 17.4.2: MMS2 0000 is "the UG bit", and 0001 the counter
+/// enable. MMS and MMS2 select on their own.
+#[test]
+fn trgo_and_trgo2_are_independent() {
+    let mut b = bench();
+    b.set(reg::CR2, 0b0001 << 20).at(100).set(reg::CR1, CEN).at(110).set(reg::EGR, UG).at(120);
+    let changes = |name| history(&b.mcu, b.mcu.nets().find(name).unwrap());
+    assert_eq!(changes("TIM1_TRGO2").last(), Some(&(100, Level::High)));
+    let ug = [(110, Level::High), (111, Level::Low)];
+    assert_eq!(changes("TIM1_TRGO")[changes("TIM1_TRGO").len() - 2..], ug);
+}
+
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
@@ -411,7 +473,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         refused("timer channel 5 grouped with channels 1 to 3 (GC5Cx)")
     );
     assert_eq!(b.write(reg::CCMR3, 0b01), refused("a reserved bit of TIMx_CCMRx"));
-    assert_eq!(b.write(reg::CR2, 0b0001 << 20), refused("timer master mode 2 (MMS2)"));
     assert_eq!(b.write(reg::CR2, 1 << 16 | 1 << 18 | 1 << 13), Ok(()), "OIS5, OIS6, OIS3N");
     assert_eq!(b.write(reg::CR2, 1 << 15), refused("a reserved bit of TIMx_CR2"));
     // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."

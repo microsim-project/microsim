@@ -163,6 +163,9 @@
 //! by. That is a pulse for UG, for an update event or for the event that sets
 //! CC1IF, whether or not it is set already, or the level of CEN or of an OCxREF
 //! (sections 17.4.2 and 18.4.2). A pulse lasts one cycle of the timer clock.
+//! MMS2 does the same for TIM1's second trigger output, `<TIMx>_TRGO2` (see
+//! [`second_trigger_output_of`]), with channels 5 and 6 to choose from too, or
+//! a pulse at edges of OC4REF to OC6REF.
 // TODO: measure on hardware how long TRGO's pulses are, which no manual says,
 // and when it rises after CEN is set (the model: at once).
 //!
@@ -247,7 +250,7 @@
 //! Not modelled, and a fault when selected: TIM14's input capture,
 //! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
 //! comparator, the combined, asymmetric and retriggerable one-pulse PWM modes,
-//! the second trigger output TRGO2, the core's accesses to TIMx_DMAR, which the
+//! the core's accesses to TIMx_DMAR, which the
 //! manual describes only for the DMA, a burst that reaches TIMx_DCR or
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
 //! narrow for, writing TIM2's TIMx_CNT with UIFREMAP set while `CNT[31]` is 1,
@@ -378,14 +381,21 @@ pub const CCUS: u32 = 1 << 2;
 pub const CCDS: u32 = 1 << 3;
 pub const MMS: u32 = 0b111 << 4;
 
-/// What TRGO carries, by MMS. Section 18.4.2. From `OC1REF` on it is the OCxREF
-/// of each of the four channels.
+/// What TRGO and TRGO2 carry, by MMS and MMS2, whose lower values are the same
+/// (sections 17.4.2 and 18.4.2). From `OC1REF` on it is the OCxREF of each
+/// channel, and for MMS2 from `EDGES` on a pulse at edges of OCxREF.
 mod mms {
     pub const RESET: u32 = 0b000;
     pub const ENABLE: u32 = 0b001;
     pub const UPDATE: u32 = 0b010;
     pub const COMPARE_PULSE: u32 = 0b011;
     pub const OC1REF: u32 = 0b100;
+    pub const EDGES: u32 = 0b1010;
+
+    /// The channels whose OCxREF gives a pulse as it rises, and as it falls,
+    /// for each value from `EDGES` on.
+    pub const PULSES: [(&[usize], &[usize]); 6] =
+        [(&[4], &[4]), (&[6], &[6]), (&[4, 6], &[]), (&[4], &[6]), (&[5, 6], &[]), (&[5], &[6])];
 }
 
 pub const TI1S: u32 = 1 << 7;
@@ -1532,11 +1542,17 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
         })
         .collect();
     let slave_inputs = slave_inputs(caps, name, &inputs, cx);
-    let trigger = (caps.cr2 & MMS != 0).then(|| {
-        let signal = cx.signal(&trigger_output_of(name));
-        cx.sim.add_driver(signal, INTERNAL)
-    });
-    let pins = Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, trigger };
+    let triggers = [(MMS, trigger_output_of(name)), (MMS2, second_trigger_output_of(name))]
+        .into_iter()
+        .filter(|&(field, _)| caps.cr2 & field != 0)
+        .map(|(field, signal)| {
+            let signal = cx.signal(&signal);
+            let driver = cx.sim.add_driver(signal, INTERNAL);
+            TriggerOutput { field, driver, driven: None, pulsed_at: None }
+        })
+        .collect();
+    let pins =
+        Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, triggers };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -1586,6 +1602,12 @@ pub fn trigger_output_of(name: &str) -> String {
     format!("{name}_TRGO")
 }
 
+/// The signal of the second trigger output TRGO2 of the timer `name`, which one
+/// with MMS2 drives for the ADC.
+pub fn second_trigger_output_of(name: &str) -> String {
+    format!("{name}_TRGO2")
+}
+
 /// Catch up and drive the pins, again at each tick that does more than count,
 /// whenever an interrupt request can change and whenever an input that a
 /// channel captures from changes. The counting and the capturing are in
@@ -1596,7 +1618,7 @@ async fn behaviour(cx: Cx<Regs>) {
             let now = bus.cycle;
             regs.catch_up(bus);
             regs.drive_outputs(bus);
-            regs.drive_trigger(bus);
+            regs.drive_triggers(bus);
             regs.drive_requests(bus);
             (regs.next_wake(now), regs.watched())
         });
@@ -1617,8 +1639,27 @@ struct Pins {
     breaks: Vec<NetId>,
     internal_break: Option<NetId>,
     slave_inputs: Vec<slave::Input>,
-    /// TRGO, for a timer with MMS.
-    trigger: Option<DriverId>,
+    triggers: Vec<TriggerOutput>,
+}
+
+/// A trigger output: TRGO or TRGO2.
+#[derive(Clone)]
+struct TriggerOutput {
+    /// The field of TIMx_CR2 that selects what it carries: MMS or MMS2.
+    field: u32,
+    driver: DriverId,
+    /// What the driver last drove: None before the first time.
+    driven: Option<bool>,
+    /// The cycle at which the last pulse began, for a selection that gives
+    /// pulses.
+    pulsed_at: Option<u64>,
+}
+
+impl TriggerOutput {
+    /// What it carries with TIMx_CR2 at `cr2`: see [`mms`].
+    fn mode(&self, cr2: u32) -> u32 {
+        (cr2 & self.field) >> self.field.trailing_zeros()
+    }
 }
 
 /// Where a break comes from.
@@ -1831,13 +1872,12 @@ pub struct Regs {
     prescaled: u64,
     /// The dead-time in HCLK cycles, as of the last drive of the pins.
     dead_time: u64,
-    /// The driver of TRGO, and what it last drove: None before the first time.
-    trigger: Option<DriverId>,
-    trigger_driven: Option<bool>,
-    /// The cycle at which TRGO's last pulse began, for an MMS that gives
-    /// pulses, and how many cycles one lasts.
-    pulsed_at: Option<u64>,
+    /// TRGO and TRGO2, for a timer with MMS and MMS2, and how many cycles their
+    /// pulses last.
+    triggers: Vec<TriggerOutput>,
     pulse: u64,
+    /// The OCxREF as the trigger outputs last saw them, by channel.
+    refs_seen: [bool; 6],
 }
 
 /// What a channel reads its input for, in findings.
@@ -1861,7 +1901,7 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, trigger } =
+        let Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, triggers } =
             pins;
         let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
             .chain(internal_break.map(|net| (BreakSource::Internal, net)))
@@ -1919,10 +1959,9 @@ impl Regs {
             next_tick: None,
             prescaled: 0,
             dead_time: 0,
-            trigger,
-            trigger_driven: None,
-            pulsed_at: None,
+            triggers,
             pulse: 1,
+            refs_seen: [false; 6],
         }
     }
 
@@ -2029,12 +2068,7 @@ impl Regs {
         }
     }
 
-    // ---- the trigger output ----
-
-    /// What TRGO carries: see [`mms`].
-    fn master_mode(&self) -> u32 {
-        (self.cr2 & MMS) >> MMS.trailing_zeros()
-    }
+    // ---- the trigger outputs ----
 
     /// HCLK cycles per cycle of the timer clock. RM0490 rev 6 section 6.2.11:
     /// TIMPCLK is PCLK with the APB prescaler at 1, else twice PCLK.
@@ -2048,30 +2082,52 @@ impl Regs {
         (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1)
     }
 
-    /// The event of `mode` at `cycle`: a pulse on TRGO if MMS selects it.
+    /// The event of `mode` at `cycle`: a pulse on each trigger output whose
+    /// field selects it.
     fn pulse_trigger(&mut self, mode: u32, cycle: u64) {
-        if self.master_mode() == mode {
-            self.pulsed_at = Some(cycle);
+        for trigger in &mut self.triggers {
+            if trigger.mode(self.cr2) == mode {
+                trigger.pulsed_at = Some(cycle);
+            }
         }
     }
 
-    /// The cycle at which TRGO's last pulse ends.
-    fn pulse_end(&self) -> Option<u64> {
-        self.pulsed_at.map(|at| at + self.pulse)
+    /// The cycles at which the last pulses of the trigger outputs end.
+    fn pulse_ends(&self) -> impl Iterator<Item = u64> + '_ {
+        self.triggers.iter().filter_map(|trigger| Some(trigger.pulsed_at? + self.pulse))
     }
 
-    /// Drive TRGO, if its level changed.
-    fn drive_trigger(&mut self, cx: &mut BusCx) {
-        let Some(driver) = self.trigger else { return };
+    /// Drive the trigger outputs whose level changed.
+    fn drive_triggers(&mut self, cx: &mut BusCx) {
+        if self.triggers.is_empty() {
+            return;
+        }
         self.pulse = self.timer_clock(cx);
-        let level = match self.master_mode() {
-            mms::ENABLE => self.counting(),
-            mode @ mms::OC1REF.. => self.channels[(mode - mms::OC1REF) as usize].ocref,
-            _ => self.pulse_end().is_some_and(|end| cx.cycle < end),
-        };
-        if self.trigger_driven != Some(level) {
-            self.trigger_driven = Some(level);
-            cx.drive(driver, if level { Drive::High } else { Drive::Low });
+        let counting = self.counting();
+        let mut refs = [false; 6];
+        for (seen, channel) in iter::zip(&mut refs, &self.channels) {
+            *seen = channel.ocref;
+        }
+        let before = std::mem::replace(&mut self.refs_seen, refs);
+        for trigger in &mut self.triggers {
+            let mode = trigger.mode(self.cr2);
+            if mode >= mms::EDGES {
+                let (rising, falling) = mms::PULSES[(mode - mms::EDGES) as usize];
+                let to =
+                    |high: bool| move |&n: &usize| refs[n - 1] == high && before[n - 1] != high;
+                if rising.iter().any(to(true)) || falling.iter().any(to(false)) {
+                    trigger.pulsed_at = Some(cx.cycle);
+                }
+            }
+            let level = match mode {
+                mms::ENABLE => counting,
+                mms::OC1REF..mms::EDGES => refs[(mode - mms::OC1REF) as usize],
+                _ => trigger.pulsed_at.is_some_and(|at| cx.cycle < at + self.pulse),
+            };
+            if trigger.driven != Some(level) {
+                trigger.driven = Some(level);
+                cx.drive(trigger.driver, if level { Drive::High } else { Drive::Low });
+            }
         }
     }
 
@@ -2590,7 +2646,7 @@ impl Regs {
             .filter(|&at| at > cycle)
             .min();
         let breaks = self.breaks_pending.then_some(self.breaks_at);
-        let pulse = self.pulse_end().filter(|&end| end > cycle);
+        let pulse = self.pulse_ends().filter(|&end| end > cycle).min();
         let captures = self.capturing().map(|index| &self.channels[index].filter);
         let triggers = self.slave.inputs.iter().filter(|input| input.used);
         let filters = captures.chain(triggers.map(|input| &input.filter));
@@ -3059,8 +3115,6 @@ impl Regs {
             "changing TIMx_CR2 TI1S while the timer follows TI1"
         } else if !self.has_trigger((value & MMS) >> MMS.trailing_zeros()) {
             "a reserved TIMx_CR2 MMS value"
-        } else if value & MMS2 != 0 {
-            "timer master mode 2 (MMS2)"
         } else if commutates(value) && !self.caps.slave() {
             "timer commutation by the trigger input (CCUS) on a timer without one"
         } else {
@@ -3070,8 +3124,10 @@ impl Regs {
             }
             // CCUS acts only with CCPC, OISxN only on channels with a
             // complementary output, and OIS5 and OIS6 on no pin.
-            if (self.cr2 ^ value) & MMS != 0 {
-                self.pulsed_at = None;
+            for trigger in &mut self.triggers {
+                if trigger.mode(value) != trigger.mode(self.cr2) {
+                    trigger.pulsed_at = None;
+                }
             }
             self.cr2 = value;
             if value & CCPC == 0 {
