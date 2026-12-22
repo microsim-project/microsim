@@ -29,6 +29,7 @@
 //! SER that floats is a finding.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
@@ -140,7 +141,41 @@ impl Timing {
         disable: Time::from_ns(50),
         requirements: Requirements::SN74_4V5,
     };
+
+    /// The delays of one part, whose `parameters` are of a table of this
+    /// module, such as [`SN74_4V5`], for the component that `sim` builds.
+    pub fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            srclk_to_qh_serial: time("tpd(SRCLK-QH')"),
+            srclr_to_qh_serial: time("tPHL"),
+            rclk_to_q: time("tpd(RCLK-Q)"),
+            enable: time("ten"),
+            disable: time("tdis"),
+            requirements,
+        }
+    }
 }
+
+/// The SN74HC595's delays at VCC = 4.5 V and a 50 pF load: typical at 25 °C,
+/// and at most over its temperature range. They go with
+/// [`Requirements::SN74_4V5`].
+///
+/// The datasheet gives no minimum, so a random delay is not below the
+/// typical one.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(SRCLK-QH')", TYPICAL.srclk_to_qh_serial, MAX.srclk_to_qh_serial),
+            Row::delay("tpd(RCLK-Q)", TYPICAL.rclk_to_q, MAX.rclk_to_q),
+            Row::delay("tPHL", TYPICAL.srclr_to_qh_serial, MAX.srclr_to_qh_serial),
+            Row::delay("ten", TYPICAL.enable, MAX.enable),
+            Row::delay("tdis", TYPICAL.disable, MAX.disable),
+        ],
+    }
+};
 
 /// What contention findings name QA to QH by.
 const Q: [&str; 8] = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"];

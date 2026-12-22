@@ -17,6 +17,10 @@
 //! one parameter of a part, for every parameter of a part, both in its
 //! [`Params`], and for the simulation, with [`Sim::set_params`]. A
 //! parameter can also be given a value of its own, as any [`Parameter`].
+//!
+//! A chip's parameters are in its description. Those of a part around it are
+//! in a [`Table`] next to its model, and [`Parameters`] are what a test chose
+//! for them.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,6 +28,10 @@ use std::fmt;
 use crate::ComponentId;
 use crate::sim::{Sim, Time};
 use crate::units::{Frequency, ParseUnitError, Voltage};
+
+mod table;
+
+pub use table::{Parameters, Row, Table, Values};
 
 /// Which of a datasheet's values a parameter takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

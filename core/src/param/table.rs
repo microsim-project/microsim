@@ -1,0 +1,240 @@
+//! The parameters of a part whose model is written in Rust: a table of them,
+//! and what a test chose for them.
+
+use super::{Limits, NotA, Param, Parameter, Params, Quantity, Setting};
+use crate::sim::{Builder, Time};
+use crate::units::{Frequency, Voltage};
+
+/// A parameter's values, in the unit of its quantity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Values {
+    Time(Limits<Time>),
+    Frequency(Limits<Frequency>),
+    Voltage(Limits<Voltage>),
+}
+
+impl Values {
+    /// Its quantity: `"time"`, `"frequency"` or `"voltage"`.
+    pub fn quantity(&self) -> &'static str {
+        match self {
+            Values::Time(_) => "time",
+            Values::Frequency(_) => "frequency",
+            Values::Voltage(_) => "voltage",
+        }
+    }
+
+    /// Set the parameter `symbol`, which has these values, in `params` to
+    /// `value`, which has to be of its quantity, and within its limits unless
+    /// `force`. See [`Params::set`].
+    pub fn set(
+        &self,
+        params: &mut Params,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), String> {
+        let result = match self {
+            Values::Time(limits) => set_as(params, symbol, limits, value.time(), force),
+            Values::Frequency(limits) => set_as(params, symbol, limits, value.frequency(), force),
+            Values::Voltage(limits) => set_as(params, symbol, limits, value.voltage(), force),
+        };
+        result.map_err(|why| format!("parameter {symbol}: {why}"))
+    }
+}
+
+/// Set the parameter `symbol` with `limits` in `params` to `setting`, if it
+/// is one.
+fn set_as<T: Quantity>(
+    params: &mut Params,
+    symbol: &str,
+    limits: &Limits<T>,
+    setting: Result<Setting<T>, NotA>,
+    force: bool,
+) -> Result<(), String> {
+    let setting = setting.map_err(|error| error.to_string())?;
+    params.set(symbol, limits, setting, force).map_err(|error| error.to_string())
+}
+
+/// One parameter of a [`Table`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The datasheet's symbol in ASCII, such as `"tWC"`. A symbol that the
+    /// datasheet has for several paths is followed by the path, from and to:
+    /// `"tpd(RCLK-Q)"`.
+    pub symbol: &'static str,
+    pub values: Values,
+}
+
+impl Row {
+    /// A time with a typical value and a maximum, as most delays have.
+    pub const fn delay(symbol: &'static str, typical: Time, maximum: Time) -> Row {
+        let limits = Limits { minimum: None, typical: Some(typical), maximum: Some(maximum) };
+        Row { symbol, values: Values::Time(limits) }
+    }
+}
+
+/// The parameters of a part under one set of its datasheet's conditions,
+/// such as a supply voltage and a range of temperatures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Table {
+    /// In the order of the datasheet.
+    pub rows: &'static [Row],
+}
+
+impl Table {
+    /// The parameter `symbol`, if the part has it.
+    pub fn row(&self, symbol: &str) -> Option<&'static Row> {
+        self.rows.iter().find(|row| row.symbol == symbol)
+    }
+}
+
+/// The parameters of one part on a board: its [`Table`], and what a test
+/// chose for them.
+///
+/// ```
+/// use microsim_core::param::{Param, Parameters, Row, Table};
+/// use microsim_core::sim::{Sim, Time};
+///
+/// const TABLE: Table =
+///     Table { rows: &[Row::delay("tpd", Time::from_ns(9), Time::from_ns(23))] };
+///
+/// let mut sim = Sim::new();
+/// let u1 = sim.add_component("U1", None);
+/// let slowest = Parameters::new(TABLE).params(Param::Maximum);
+/// assert_eq!(slowest.time("tpd", &sim.build(u1)), Time::from_ns(23));
+/// let measured = Parameters::new(TABLE).param("tpd", "11 ns")?;
+/// assert_eq!(measured.time("tpd", &sim.build(u1)), Time::from_ns(11));
+/// # Ok::<(), String>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parameters {
+    table: Table,
+    chosen: Params,
+}
+
+impl Parameters {
+    /// The parameters of `table`, as the simulation chooses them.
+    pub fn new(table: Table) -> Parameters {
+        Parameters { table, chosen: Params::default() }
+    }
+
+    /// The part's parameters and their limits.
+    pub fn table(&self) -> Table {
+        self.table
+    }
+
+    /// Set the parameter `symbol` to one of the datasheet's values, as a
+    /// [`Param`], or to a value of its own, such as `"30 ns"`, which has to be
+    /// within the datasheet's limits.
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+        self.set(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Parameters::param`] does, but to a
+    /// value outside the datasheet's limits too, as of a part out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+        self.set(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Self {
+        self.chosen.all(param);
+        self
+    }
+
+    fn set(mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<Self, String> {
+        let Some(row) = self.table.row(symbol) else {
+            let known: Vec<_> = self.table.rows.iter().map(|row| row.symbol).collect();
+            return Err(format!("no parameter {symbol}, only {}", known.join(", ")));
+        };
+        row.values.set(&mut self.chosen, symbol, value, force)?;
+        Ok(self)
+    }
+
+    /// The time `symbol` of the component that `sim` builds: see
+    /// [`Params::value`]. It panics if the table has no time of that symbol,
+    /// as the part's model asks for the parameters of its own table.
+    pub fn time(&self, symbol: &str, sim: &Builder) -> Time {
+        match self.table.row(symbol).map(|row| row.values) {
+            Some(Values::Time(limits)) => self.value(symbol, &limits, sim),
+            _ => panic!("the table has no time {symbol}"),
+        }
+    }
+
+    fn value<T: Quantity>(&self, symbol: &str, limits: &Limits<T>, sim: &Builder) -> T {
+        let value = self.chosen.value(symbol, limits, sim, sim.component());
+        value.unwrap_or_else(|error| panic!("parameter {symbol}: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Sim;
+
+    const fn ns(ns: u64) -> Time {
+        Time::from_ns(ns)
+    }
+
+    const TABLE: Table =
+        Table { rows: &[Row::delay("tpd", ns(9), ns(23)), Row::delay("ten", ns(15), ns(37))] };
+
+    /// The parameters tpd and ten of the component U1 on a simulation with
+    /// `seed`.
+    fn built(parameters: &Parameters, seed: u64) -> (Time, Time) {
+        let mut sim = Sim::with_seed(seed);
+        let u1 = sim.add_component("U1", None);
+        let sim = sim.build(u1);
+        (parameters.time("tpd", &sim), parameters.time("ten", &sim))
+    }
+
+    #[test]
+    fn a_parts_parameters_follow_from_the_seed_unless_they_are_chosen() {
+        let parameters = Parameters::new(TABLE);
+        assert_eq!(built(&parameters, 1), built(&parameters, 1));
+        assert_ne!(built(&parameters, 1), built(&parameters, 2));
+        for seed in 0..100 {
+            let (tpd, ten) = built(&parameters, seed);
+            assert!((ns(9)..=ns(23)).contains(&tpd) && (ns(15)..=ns(37)).contains(&ten));
+        }
+        assert_eq!(built(&parameters.params(Param::Maximum), 1), (ns(23), ns(37)));
+    }
+
+    #[test]
+    fn a_parameter_of_a_part_is_set_by_its_symbol() {
+        let parameters = Parameters::new(TABLE).params(Param::Typical);
+        let parameters = parameters.param("ten", "20 ns").unwrap();
+        assert_eq!(built(&parameters, 0), (ns(9), ns(20)));
+    }
+
+    #[test]
+    fn a_symbol_that_a_part_does_not_have_is_an_error_that_names_those_it_has() {
+        let error = Parameters::new(TABLE).param("tPD", "20 ns").unwrap_err();
+        assert_eq!(error, "no parameter tPD, only tpd, ten");
+    }
+
+    #[test]
+    fn a_value_outside_a_parts_limits_has_to_be_forced() {
+        let error = Parameters::new(TABLE).param("tpd", "24 ns").unwrap_err();
+        assert_eq!(error, "parameter tpd: 24 ns is outside the datasheet's limits, at most 23 ns");
+        let parameters = Parameters::new(TABLE).params(Param::Typical);
+        let parameters = parameters.param_force("tpd", ns(24)).unwrap();
+        assert_eq!(built(&parameters, 0), (ns(24), ns(15)));
+    }
+
+    #[test]
+    fn a_value_of_another_quantity_than_a_parts_parameter_is_an_error() {
+        let error = Parameters::new(TABLE).param("tpd", Frequency::from_hz(1)).unwrap_err();
+        assert_eq!(error, "parameter tpd: 1 Hz is a frequency, not a time");
+    }
+
+    #[test]
+    #[should_panic(expected = "the table has no time tdis")]
+    fn a_model_that_asks_for_a_parameter_its_table_lacks_panics() {
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
+        Parameters::new(TABLE).time("tdis", &sim.build(u1));
+    }
+}

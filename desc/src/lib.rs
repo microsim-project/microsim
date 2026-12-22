@@ -5,8 +5,8 @@ use std::fmt;
 
 use microsim_core::ComponentId;
 use microsim_core::chip::{SpeedGrade, SupplyPin};
-pub use microsim_core::param::Limits;
 use microsim_core::param::{self, Params};
+pub use microsim_core::param::{Limits, Values};
 use microsim_core::sim::Sim;
 use microsim_core::sim::Time;
 use microsim_core::sim::net;
@@ -59,14 +59,6 @@ pub struct Parameter {
     pub checked: bool,
 }
 
-/// A parameter's values, in the unit of its quantity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Values {
-    Time(Limits<Time>),
-    Frequency(Limits<Frequency>),
-    Voltage(Limits<Voltage>),
-}
-
 impl Parameter {
     /// Its values, if it is a time.
     pub fn time(&self) -> Option<Limits<Time>> {
@@ -102,13 +94,7 @@ impl Parameter {
         value: &dyn param::Parameter,
         force: bool,
     ) -> Result<(), String> {
-        let symbol = &self.symbol;
-        let result = match &self.values {
-            Values::Time(limits) => set_as(params, symbol, limits, value.time(), force),
-            Values::Frequency(limits) => set_as(params, symbol, limits, value.frequency(), force),
-            Values::Voltage(limits) => set_as(params, symbol, limits, value.voltage(), force),
-        };
-        result.map_err(|why| format!("parameter {symbol}: {why}"))
+        self.values.set(params, &self.symbol, value, force)
     }
 
     /// Its value for `component` in `sim`, if it is a frequency, as
@@ -144,19 +130,6 @@ impl Parameter {
     }
 }
 
-/// Set the parameter `symbol` with `limits` in `params` to `setting`, if it
-/// is one.
-fn set_as<T: param::Quantity>(
-    params: &mut Params,
-    symbol: &str,
-    limits: &Limits<T>,
-    setting: Result<param::Setting<T>, param::NotA>,
-    force: bool,
-) -> Result<(), String> {
-    let setting = setting.map_err(|error| error.to_string())?;
-    params.set(symbol, limits, setting, force).map_err(|error| error.to_string())
-}
-
 /// Set the parameter `symbol`, one of `parameters`, in `params`, as
 /// [`Parameter::set`] does. `chip` names the chip in the error for a
 /// symbol it has no parameter of.
@@ -171,17 +144,6 @@ pub fn set_param(
     match parameters.iter().find(|parameter| parameter.symbol == symbol) {
         Some(parameter) => parameter.set(params, value, force),
         None => Err(format!("the {chip} has no parameter {symbol}")),
-    }
-}
-
-impl Values {
-    /// Its quantity: `"time"`, `"frequency"` or `"voltage"`.
-    pub fn quantity(&self) -> &'static str {
-        match self {
-            Values::Time(_) => "time",
-            Values::Frequency(_) => "frequency",
-            Values::Voltage(_) => "voltage",
-        }
     }
 }
 

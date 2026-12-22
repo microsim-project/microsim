@@ -1,12 +1,13 @@
 //! Tests cite Texas Instruments' SNx4HC595 datasheet, SCLS041 rev J.
 
+use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Pins, Timing, add};
+use super::{Pins, Requirements, SN74_4V5, Timing, add};
 use microsim_logic::testing::contender;
 
 const fn ns(ns: u64) -> Time {
@@ -33,6 +34,16 @@ struct Controls {
 /// One 74HC595 with typical timing, its inputs driven from a bench:
 /// SRCLR high, OE low and both clocks low from the start.
 fn bench(sim: &mut Sim, tied_clocks: bool, rails: Rails) -> (Controls, Pins) {
+    bench_of(sim, tied_clocks, rails, |_| Timing::TYPICAL_4V5)
+}
+
+/// As [`bench`], with the timing that `timing` gives the 74HC595.
+fn bench_of(
+    sim: &mut Sim,
+    tied_clocks: bool,
+    rails: Rails,
+    timing: impl FnOnce(&Builder) -> Timing,
+) -> (Controls, Pins) {
     let mut net = |name: &str| sim.add_net(name);
     let (srclk, rclk) = match tied_clocks {
         true => {
@@ -52,7 +63,9 @@ fn bench(sim: &mut Sim, tied_clocks: bool, rails: Rails) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74HC595"));
     sim.set_rails(u1, rails);
-    add(&mut sim.build(u1), pins, Timing::TYPICAL_4V5);
+    let mut u1 = sim.build(u1);
+    let timing = timing(&u1);
+    add(&mut u1, pins, timing);
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let srclk_driver = sim.build(bench).add_driver(pins.srclk, Electrical::PLACEHOLDER);
@@ -486,4 +499,60 @@ fn another_driver_on_an_output_is_a_contention() {
     });
     let names = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "QH′"];
     assert_eq!(contenders, names);
+}
+
+/// How long after RCLK the outputs of a 74HC595 with `parameters` show what
+/// it stored, on a simulation with `seed`.
+fn storage_delay(parameters: &Parameters, seed: u64) -> Time {
+    let mut sim = Sim::with_seed(seed);
+    let rails = sim.add_rails("VCC", "GND");
+    let timing = |sim: &Builder| Timing::of(parameters, Requirements::SN74_4V5, sim);
+    let (controls, pins) = bench_of(&mut sim, false, rails, timing);
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
+        shift_in(cx, controls, 0xFF).await;
+        let stored = cx.now();
+        pulse(cx, controls.rclk).await;
+        stored
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    let stored = sim.take_result(&task).unwrap();
+    last_change(&sim, pins.q[0]) - stored
+}
+
+/// Section 6.7: tpd from RCLK to QA – QH at 4.5 V and 50 pF is 17 ns typical
+/// at 25 °C, and 37 ns at most over the SN74HC595's temperature range.
+#[test]
+fn the_outputs_move_with_the_parameter_tpd_from_rclk() {
+    let parameters = Parameters::new(SN74_4V5);
+    assert_eq!(storage_delay(&parameters.clone().params(Param::Typical), 0), ns(17));
+    assert_eq!(storage_delay(&parameters.clone().params(Param::Maximum), 0), ns(37));
+    let set = parameters.clone().param("tpd(RCLK-Q)", "30 ns").unwrap();
+    assert_eq!(storage_delay(&set, 0), ns(30));
+    assert!(parameters.clone().param("tpd(RCLK-Q)", "38 ns").is_err());
+    let slow = parameters.param_force("tpd(RCLK-Q)", "38 ns").unwrap();
+    assert_eq!(storage_delay(&slow, 0), ns(38));
+}
+
+#[test]
+fn the_delay_of_the_outputs_follows_from_the_seed() {
+    let parameters = Parameters::new(SN74_4V5);
+    let delays: Vec<_> = (0..8).map(|seed| storage_delay(&parameters, seed)).collect();
+    assert!(delays.iter().all(|delay| (ns(17)..=ns(37)).contains(delay)), "{delays:?}");
+    assert!(delays.iter().any(|&delay| delay != delays[0]), "{delays:?}");
+    assert_eq!(storage_delay(&parameters, 3), delays[3]);
+}
+
+/// Section 6.7: each delay at 4.5 V and 50 pF, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |param| {
+        let parameters = Parameters::new(SN74_4V5).params(param);
+        Timing::of(&parameters, Requirements::SN74_4V5, &sim)
+    };
+    let requirements = Requirements::SN74_4V5;
+    assert_eq!(of(Param::Typical), Timing { requirements, ..Timing::TYPICAL_4V5 });
+    assert_eq!(of(Param::Maximum), Timing::MAX_SN74_4V5);
 }
