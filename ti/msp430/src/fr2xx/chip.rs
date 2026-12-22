@@ -3,11 +3,24 @@
 //!
 //! The memories are where the description puts them: RAM, the FRAM's main
 //! memory, which holds the vectors, and its information memory. Firmware is
-//! loaded into the FRAM. A write to the FRAM faults, as the FRAM controller
-//! has no model yet, and so does a read of FRAM that firmware does not fill:
-//! it holds what the chip was shipped with. RAM holds nothing known after
-//! power-on, and a read of it before a write is a finding, as on the
-//! MSP430G2xx (see [`crate::chip`]).
+//! loaded into the FRAM. A read of FRAM that firmware does not fill faults:
+//! it holds what the chip was shipped with. Firmware writes FRAM where
+//! SYSCFG0's PFWP and DFWP let it, SLAU445I section 1.9.3: PFWP protects the
+//! main memory, and DFWP the information memory. A write that they protect
+//! "causes an invalid write operation", which is undefined.
+//!
+//! The FRAM controller has a cache, SLAU445I section 6.9. Which of the core's
+//! accesses hit it depends on where its lines are, which the documents do
+//! not give in full. So the model has no cache: each access to FRAM, a fetch
+//! of an instruction's word, a read or a write, costs NWAITS cycles, "required
+//! for an FRAM access (cache miss)", table 6-2. That is the slowest the core
+//! can run, and firmware on hardware runs faster wherever it hits the cache.
+//! The core waits them out once the instruction is over, so a peripheral
+//! hears of an access in it as without them. An access to FRAM with MCLK
+//! above 8 MHz and NWAITS = 0 is undefined, as SLASE59F section 5.3 allows
+//! it up to 8 MHz only, and "a PUC might be generated", SLAU445I section 6.5.
+//! RAM holds nothing known after power-on, and a read of it before a write is a
+//! finding, as on the MSP430G2xx (see [`crate::chip`]).
 //!
 //! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
 //! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
@@ -21,9 +34,9 @@
 //! of a blank device, the device automatically enters operating mode LPM4",
 //! SLAU445I section 1.2.1.
 //!
-//! SFR, SYS, PMM, the clock system, the watchdog and the backup memory have
-//! models. Every other peripheral
-//! faults when firmware touches it, naming the register. The chip is built
+//! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller and the
+//! backup memory have models. Every other peripheral faults when firmware
+//! touches it, naming the register. The chip is built
 //! without its pins as yet: a board that wires one is refused.
 //!
 //! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
@@ -54,9 +67,10 @@ use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
 use super::cs::Cs;
+use super::frctl::Frctl;
 use super::pmm::Pmm;
 use super::sfr::Sfr;
-use super::sys::{Shared, Sys};
+use super::sys::{Shared, Sys, syscfg0};
 use crate::cpux::{Cpux, Step};
 use crate::unmodelled::Unmodelled;
 use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx};
@@ -100,9 +114,22 @@ const UNKNOWN_FRAM: ComponentFault = ComponentFault::Undefined {
            with",
 };
 
-/// What a write to FRAM faults with.
-const FRAM_WRITE: ComponentFault =
-    ComponentFault::Unmodelled { what: "a write to FRAM, which the FRAM controller makes" };
+/// What a write to FRAM that SYSCFG0 protects faults with.
+const PROTECTED_WRITE: ComponentFault = ComponentFault::Undefined {
+    what: "a write to FRAM that SYSCFG0 protects, which SLAU445I section 1.9.3 calls an invalid \
+           write operation",
+};
+
+/// The fastest MCLK at which the core reaches FRAM without wait states:
+/// fSYSTEM with NWAITS = 0, SLASE59F section 5.3.
+const NO_WAIT_HZ: u64 = 8_000_000;
+
+/// What an access to FRAM faults with when MCLK is faster than
+/// [`NO_WAIT_HZ`] without wait states.
+const TOO_FAST: ComponentFault = ComponentFault::Undefined {
+    what: "an access to FRAM with MCLK above 8 MHz and NWAITS = 0, which SLASE59F section 5.3 does \
+           not allow and which SLAU445I section 6.5 says might cause a PUC",
+};
 
 /// What a fetch from RAM that nothing has written faults with.
 const UNWRITTEN_FETCH: ComponentFault =
@@ -283,14 +310,33 @@ impl Processor {
         Ok(())
     }
 
+    /// The wait states of a step that made `fram` accesses to FRAM, which
+    /// the core waits for once the step is over: NWAITS each, as if each
+    /// missed the cache. Fault if MCLK is too fast for FRAM without them.
+    /// See [`crate::fr2xx::frctl`].
+    fn wait_states(&mut self, step: Step, fram: u32, chip: &Chip) -> Result<u64, ComponentFault> {
+        if fram == 0 || matches!(step, Step::Waiting { .. }) {
+            return Ok(0);
+        }
+        let nwaits = chip.shared::<Shared>().nwaits;
+        if nwaits == 0 && chip.clock().hz() > NO_WAIT_HZ {
+            return Err(TOO_FAST);
+        }
+        let waits = u64::from(fram) * u64::from(nwaits);
+        self.cpu.skip_until(self.cpu.now() + waits);
+        Ok(waits)
+    }
+
     /// What a step of the core comes to for the chip. `before` is the
     /// registers before a step that did not wait: one that changed none of
     /// them jumped to itself and touched only memory, so its repetitions
-    /// can be skipped, in whole repetitions, until an interrupt.
+    /// can be skipped, in whole repetitions of its cycles and `waits`, its
+    /// wait states, until an interrupt.
     fn stepped(
         &mut self,
         step: Step,
         before: Option<crate::cpux::Registers>,
+        waits: u64,
         mem: &Memory,
     ) -> Result<CoreStep, ComponentFault> {
         let now = self.cpu.now();
@@ -311,7 +357,7 @@ impl Processor {
             }
             Step::Asleep => CoreStep::Idle(1),
             Step::Ran(cycles) if before == Some(self.cpu.registers()) => {
-                CoreStep::Idle(u64::from(cycles))
+                CoreStep::Idle(u64::from(cycles) + waits)
             }
             Step::Ran(_) | Step::Entered { .. } => CoreStep::Running,
         };
@@ -371,6 +417,8 @@ enum Kind {
 #[derive(Clone, Debug)]
 struct Region {
     kind: Kind,
+    /// The bit of SYSCFG0 that protects it from writes, or 0.
+    protect: u16,
     start: u32,
     bytes: Vec<u8>,
     /// Which bytes hold a known value: in RAM, those written since
@@ -390,9 +438,10 @@ impl Memory {
     fn new(device: &Description) -> Result<Memory, String> {
         let mut regions = Vec::new();
         for memory in &device.memories {
-            let kind = match &memory.name[..] {
-                "ram" => Kind::Ram,
-                "fram" | "info" => Kind::Fram,
+            let (kind, protect) = match &memory.name[..] {
+                "ram" => (Kind::Ram, 0),
+                "fram" => (Kind::Fram, syscfg0::PFWP),
+                "info" => (Kind::Fram, syscfg0::DFWP),
                 name => return Err(format!("its memory {name} has no model")),
             };
             let Some(size) = memory.size else {
@@ -400,7 +449,7 @@ impl Memory {
             };
             let size = size as usize;
             let (bytes, known) = (vec![0; size], vec![false; size]);
-            regions.push(Region { kind, start: memory.start, bytes, known });
+            regions.push(Region { kind, protect, start: memory.start, bytes, known });
         }
         Ok(Memory { regions })
     }
@@ -544,6 +593,23 @@ impl CoreMemory for Memory {
 /// left to the chip.
 struct ChipBus<'a> {
     mem: &'a mut Memory,
+    /// SYSCFG0's PFWP and DFWP.
+    protect: u16,
+    /// The accesses to FRAM so far.
+    fram: u32,
+}
+
+impl<'a> ChipBus<'a> {
+    fn new(mem: &'a mut Memory, chip: &Chip) -> ChipBus<'a> {
+        ChipBus { mem, protect: chip.shared::<Shared>().write_protect, fram: 0 }
+    }
+
+    /// Count an access to `region` if it is FRAM.
+    fn count(&mut self, kind: Kind) {
+        if kind == Kind::Fram {
+            self.fram += 1;
+        }
+    }
 }
 
 impl Bus for ChipBus<'_> {
@@ -554,9 +620,11 @@ impl Bus for ChipBus<'_> {
                 false => Err(Memory::nothing_at(addr)),
             };
         };
+        let kind = region.kind;
+        self.count(kind);
         match self.mem.value(addr..addr + 2) {
             Some(word) => Ok(Some(word as u16)),
-            None if region.kind == Kind::Ram => Err(UNWRITTEN_FETCH),
+            None if kind == Kind::Ram => Err(UNWRITTEN_FETCH),
             None => Err(UNKNOWN_FRAM),
         }
     }
@@ -565,22 +633,26 @@ impl Bus for ChipBus<'_> {
     /// [`Processor::wait`] reports it.
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {
         let Some((region, _)) = self.mem.find(addr) else { return Ok(Answer::Io) };
+        let kind = region.kind;
+        self.count(kind);
         match self.mem.value(addr..addr + bytes(width)) {
             Some(value) => Ok(Answer::Now(value as u16)),
-            None if region.kind == Kind::Ram => Ok(Answer::Io),
+            None if kind == Kind::Ram => Ok(Answer::Io),
             None => Err(UNKNOWN_FRAM),
         }
     }
 
     fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault> {
         let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
-        if region.kind != Kind::Ram {
-            return Err(FRAM_WRITE);
+        if region.protect & self.protect != 0 {
+            return Err(PROTECTED_WRITE);
         }
+        let kind = region.kind;
         for (n, byte) in value.to_le_bytes().into_iter().take(bytes(width) as usize).enumerate() {
             region.bytes[offset + n] = byte;
             region.known[offset + n] = true;
         }
+        self.count(kind);
         Ok(Answer::Now(()))
     }
 }
@@ -684,6 +756,7 @@ impl Core for Processor {
                     None => return Err(refuse("it has more than one clock system".to_owned())),
                 },
                 "bakmem" => peripherals.push(name, Bakmem::new(peripheral).map_err(refuse)?),
+                "frctl" => peripherals.push(name, Frctl::new(base)),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             for register in &peripheral.registers {
@@ -726,20 +799,22 @@ impl Core for Processor {
         &mut self,
         lines: u64,
         mem: &mut Memory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
         self.check_returned(lines)?;
         self.cpu.set_requests(self.requests(lines));
         let before = self.cpu.registers();
-        let step = self.cpu.step(&mut ChipBus { mem })?;
-        self.stepped(step, Some(before), mem)
+        let mut bus = ChipBus::new(mem, chip);
+        let step = self.cpu.step(&mut bus)?;
+        let waits = self.wait_states(step, bus.fram, chip)?;
+        self.stepped(step, Some(before), waits, mem)
     }
 
     fn resume(
         &mut self,
         answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Told => return answer.map(|_| self.next()),
@@ -749,8 +824,10 @@ impl Core for Processor {
                 (0..bytes(width)).fold(0, |value, n| value | u16::from(at(addr + n)) << (8 * n))
             }),
         };
-        let step = self.cpu.resume(&mut ChipBus { mem }, answer)?;
-        self.stepped(step, None, mem)
+        let mut bus = ChipBus::new(mem, chip);
+        let step = self.cpu.resume(&mut bus, answer)?;
+        let waits = self.wait_states(step, bus.fram, chip)?;
+        self.stepped(step, None, waits, mem)
     }
 
     /// An NMI that the core returned from to sleep, and that is not

@@ -13,6 +13,7 @@ use microsim_desc::{Chip, Error};
 pub mod bakmem;
 pub mod chip;
 pub mod cs;
+pub mod frctl;
 pub mod pmm;
 pub mod reset;
 pub mod sfr;

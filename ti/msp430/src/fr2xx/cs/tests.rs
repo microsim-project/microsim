@@ -49,15 +49,17 @@ fn mclk(mcu: &Standalone) -> u64 {
     mcu.chip.clock().hz()
 }
 
-/// The FLL locked as TI's examples do it, SLAU445I section 3.2.11.1: the FLL
-/// disabled, the REFO selected as its reference, CSCTL0 cleared, DCORSEL and
-/// FLLN set, three NOPs, the FLL enabled, and FLLUNLOCK polled. CSCTL1 and
-/// CSCTL2 are the words at [`SETTINGS`]. R5 has CSCTL7 as the FLL is enabled,
-/// and R6 once it has locked.
+/// The FLL locked as TI's examples do it, SLAU445I section 3.2.11.1: with a
+/// wait state for FRAM above 8 MHz, the FLL disabled, the REFO selected as its
+/// reference, CSCTL0 cleared, DCORSEL and FLLN set, three NOPs, the FLL
+/// enabled, and FLLUNLOCK polled. CSCTL1 and CSCTL2 are the words at
+/// [`SETTINGS`]. R5 has CSCTL7 as the FLL is enabled, and R6 once it has
+/// locked.
 const LOCK: &[u8] = msp430_asm!(
     cpu = "msp430x",
     base = "0xc400",
     "mov #0x5a80, &0x01cc
+     mov #0xa510, &0x01a0
      bis #0x40, sr
      mov #0x10, &0x0186
      mov #0, &0x0180

@@ -93,13 +93,6 @@ fn a_read_of_ram_that_nothing_has_written_is_a_finding() {
     assert_eq!((kind, by), (FindingKind::UnwrittenMemory, "the MSP430 core"));
 }
 
-/// Writing FRAM takes the FRAM controller, which has no model yet.
-#[test]
-fn a_write_to_fram_faults() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #1, &0xc400\n jmp .");
-    assert_eq!(fault(elf), super::FRAM_WRITE);
-}
-
 /// The boot loader's memory, BSL1 at 1000h to 17FFh, SLASE59F table 6-23,
 /// is left out.
 #[test]

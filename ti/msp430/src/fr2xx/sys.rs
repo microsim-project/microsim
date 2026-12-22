@@ -53,6 +53,9 @@ pub mod source {
     pub const WDT: u16 = 0x16;
     /// A wrong password written to WDTCTL, or a byte written to it.
     pub const WDTPW: u16 = 0x18;
+    /// A wrong password written to FRCTL0, or an FRAM controller's register
+    /// written while FRCTL0 is locked.
+    pub const FRCTLPW: u16 = 0x1A;
     /// An instruction fetched from the peripherals' addresses.
     pub const FETCH: u16 = 0x1E;
     /// A wrong password written to PMMCTL0, or a PMM register written while
@@ -116,6 +119,9 @@ pub struct Shared {
     /// The watchdog is in interval timer mode, so that WDTIFG requests its
     /// interrupt.
     pub wdt_interval: bool,
+    /// FRCTL0's NWAITS, the wait states of an access to FRAM: see
+    /// [`crate::fr2xx::frctl`].
+    pub nwaits: u8,
 }
 
 impl Shared {
@@ -137,6 +143,7 @@ impl Shared {
             write_protect: syscfg0::DFWP | syscfg0::PFWP,
             clocks,
             wdt_interval: false,
+            nwaits: 0,
         })
     }
 }
