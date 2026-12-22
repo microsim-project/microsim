@@ -7,7 +7,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
@@ -24,6 +24,7 @@ const IER: u32 = 0x5254;
 const SR1: u32 = 0x5255;
 const EGR: u32 = 0x5257;
 const CCMR1: u32 = 0x5258;
+const CCMR2: u32 = 0x5259;
 const CCMR4: u32 = 0x525B;
 const CCER1: u32 = 0x525C;
 const CCER2: u32 = 0x525D;
@@ -409,7 +410,13 @@ fn what_is_not_modelled_faults() {
     let unmodelled =
         |what| Err(in_chip(stm8s105::PART, named("TIM1", PeripheralFault::Unmodelled { what })));
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
-    assert_eq!(fault(SMCR, 0x01), unmodelled("TIM1's clock/trigger controller (SMCR)"));
+    assert_eq!(fault(SMCR, 0x80), unmodelled("TIM1's master/slave mode (MSM)"));
+    assert_eq!(fault(SMCR, 0x50), unmodelled("TIM1's trigger selection (TS)"));
+    assert_eq!(fault(SMCR, 0x08), unmodelled("setting a reserved bit of TIM1"));
+    let modes = "TIM1's reset, gated, trigger and external clock modes (SMS)";
+    for sms in 0b100..=0b111 {
+        assert_eq!(fault(SMCR, sms), unmodelled(modes));
+    }
     assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
     assert_eq!(fault(CR2, 0x01), unmodelled("TIM1's preloaded control bits (CCPC and COMS)"));
     assert_eq!(fault(CR2, 0x20), Ok(()), "MMS selects TRGO, which nothing takes");
@@ -429,4 +436,198 @@ fn what_is_not_modelled_faults() {
     assert_eq!(fault(CR1, 0), Ok(()));
     assert_eq!(fault(CR1, CMS1 | CEN), Ok(()));
     assert_eq!(fault(CNTRL, 1), unmodelled("writing TIM1's counter while it runs centre-aligned"));
+}
+
+// ---- encoder interface ----
+
+/// TIM1 in encoder mode `sms`, with CC1S = CC2S = 01 as figure 80 has them,
+/// counting from `cnt`, and the board's drivers on TI1 and TI2, PC1 and PC2,
+/// both low. RM0016 rev 14 section 17.5.10.
+fn encoder(sms: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
+    let mut mcu = idle();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let drivers = ["PC1", "PC2"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
+        driver
+    });
+    step(&mut mcu);
+    write(&mut mcu, SMCR, sms);
+    write(&mut mcu, CCMR1, 0x01);
+    write(&mut mcu, CCMR2, 0x01);
+    write16(&mut mcu, CNTRH, cnt);
+    start(&mut mcu, 0);
+    (mcu, drivers)
+}
+
+/// Drive TI1 (0) or TI2 (1) to each level of `steps` in turn, one every 10
+/// cycles from 10 cycles on, between two edges of the clock, and give the
+/// counter and DIR after each.
+fn turn(mcu: &mut Standalone, drivers: [DriverId; 2], steps: &[(usize, bool)]) -> Vec<(u32, bool)> {
+    steps
+        .iter()
+        .map(|&(input, high)| {
+            let now = mcu.cycles();
+            let at = mcu.time_of_cycle(now + 10) + Time::from_ns(200);
+            let drive = if high { Drive::High } else { Drive::Low };
+            mcu.schedule_drive(drivers[input], drive, at);
+            run_to(mcu, now, 15);
+            (read16(mcu, CNTRH), read(mcu, CR1) & DIR != 0)
+        })
+        .collect()
+}
+
+/// A turn forwards: TI1 leads TI2 by a quarter of a period.
+const FORWARDS: [(usize, bool); 4] = [(0, true), (1, true), (0, false), (1, false)];
+/// A turn backwards: TI2 leads TI1.
+const BACKWARDS: [(usize, bool); 4] = [(1, true), (0, true), (1, false), (0, false)];
+
+/// RM0016 rev 14 section 17.5.10, table 37: in encoder mode 3 the counter
+/// counts on both TI1FP1 and TI2FP2, up on TI1 rising with TI2 low, on TI2
+/// rising with TI1 high, on TI1 falling with TI2 high and on TI2 falling
+/// with TI1 low, and down the other way. DIR reads the direction.
+#[test]
+fn encoder_mode_3_counts_each_edge_of_ti1_and_ti2_by_the_other_level() {
+    let (mut mcu, drivers) = encoder(0b011, 100);
+    let up = [(101, false), (102, false), (103, false), (104, false)];
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS), up);
+    let down = [(103, true), (102, true), (101, true), (100, true)];
+    assert_eq!(turn(&mut mcu, drivers, &BACKWARDS), down);
+}
+
+/// RM0016 rev 14 section 17.7.3, SMS = 001: "Counter counts up or down on
+/// TI2FP2 edge depending on TI1FP1 level". Section 17.5.10: DIR is
+/// calculated at each transition of either input "without this being
+/// dependent on whether the counter is counting pulses on TI1, TI2 or
+/// both".
+#[test]
+fn encoder_mode_1_counts_on_ti2_and_takes_dir_from_both() {
+    let (mut mcu, drivers) = encoder(0b001, 100);
+    let up = [(100, false), (101, false), (101, false), (102, false)];
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS), up);
+    let down = [(101, true), (101, true), (100, true), (100, true)];
+    assert_eq!(turn(&mut mcu, drivers, &BACKWARDS), down);
+}
+
+/// RM0016 rev 14 section 17.7.3, SMS = 010: "Counter counts up or down on
+/// TI1FP1 edge depending on TI2FP2 level".
+#[test]
+fn encoder_mode_2_counts_on_ti1() {
+    let (mut mcu, drivers) = encoder(0b010, 100);
+    let up = [(101, false), (101, false), (102, false), (102, false)];
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS), up);
+}
+
+/// RM0016 rev 14 section 17.5.10, figure 81: with CC1P set, TI1FP1 is TI1
+/// inverted, and the same turn counts the other way.
+#[test]
+fn cc1p_inverts_ti1_and_so_the_direction() {
+    let (mut mcu, drivers) = encoder(0b011, 100);
+    write(&mut mcu, CCER1, 0x02);
+    let down = [(99, true), (98, true), (97, true), (96, true)];
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS), down);
+}
+
+/// RM0016 rev 14 section 17.5.10: "The counter counts continuously between
+/// 0 and the auto-reload value", so counting down from 0 it underflows to
+/// ARR, and up from ARR it overflows to 0, each an update event that sets
+/// UIF.
+#[test]
+fn an_encoder_counts_between_0_and_arr_with_updates() {
+    let (mut mcu, drivers) = encoder(0b011, 0);
+    write16(&mut mcu, ARRH, 9);
+    let down = turn(&mut mcu, drivers, &BACKWARDS[..1]);
+    assert_eq!(down, [(9, true)]);
+    assert_eq!(read(&mut mcu, SR1) & UIF, UIF);
+    write(&mut mcu, SR1, 0);
+    let up = turn(&mut mcu, drivers, &BACKWARDS[1..3]);
+    assert_eq!(up, [(8, true), (7, true)]);
+    assert_eq!(read(&mut mcu, SR1) & UIF, 0);
+}
+
+/// RM0016 rev 14 section 17.5.10: "The capture, compare, prescaler, and
+/// trigger output features continue to work as normal in this mode", so
+/// with PSCR = 1, after an update event takes it, every second count pulse
+/// steps the counter.
+#[test]
+fn the_prescaler_divides_the_count_pulses() {
+    let (mut mcu, drivers) = encoder(0b011, 0);
+    write16(&mut mcu, PSCRH, 1);
+    write(&mut mcu, EGR, UG);
+    let up = [(0, false), (1, false), (1, false), (2, false)];
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS), up);
+}
+
+/// RM0016 rev 14 section 17.5.10: "When needed, the input filter can also
+/// be programmed". With IC1F = 0011, fSAMPLING = fMASTER and N = 8
+/// (section 17.7.9), TI1's edge counts at the eighth sample at its new
+/// level, and a pulse that fewer samples catch does not count.
+#[test]
+fn the_input_filter_delays_and_drops_the_encoders_edges() {
+    let (mut mcu, drivers) = encoder(0b011, 100);
+    write(&mut mcu, CR1, 0);
+    write(&mut mcu, CCMR1, 0x31);
+    write(&mut mcu, CR1, CEN);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    run_to(&mut mcu, from, 17);
+    assert_eq!(read16(&mut mcu, CNTRH), 100, "seven samples");
+    run_to(&mut mcu, from, 19);
+    assert_eq!(read16(&mut mcu, CNTRH), 101);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
+    run_to(&mut mcu, from, 40);
+    assert_eq!(read16(&mut mcu, CNTRH), 101, "five samples");
+}
+
+/// RM0016 rev 14 section 17.7.1, DIR: "This bit is read-only when the
+/// timer is configured in center-aligned mode or encoder mode".
+#[test]
+fn dir_is_read_only_in_encoder_mode() {
+    let (mut mcu, drivers) = encoder(0b011, 100);
+    write(&mut mcu, CR1, CEN | DIR);
+    assert_eq!(read(&mut mcu, CR1) & DIR, 0);
+    assert_eq!(turn(&mut mcu, drivers, &FORWARDS[..1]), [(101, false)]);
+}
+
+/// Encoder mode without what the model needs faults once the counter is
+/// enabled: in centre-aligned mode, which section 17.7.1, CMS, rules out,
+/// or with CC1S or CC2S other than 01. So does changing SMS or IC1F while
+/// the counter runs.
+#[test]
+fn encoder_mode_without_what_it_needs_faults() {
+    let unmodelled =
+        |what| Err(in_chip(stm8s105::PART, named("TIM1", PeripheralFault::Unmodelled { what })));
+    let (mut mcu, _) = encoder(0b011, 0);
+    let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
+    let running = "changing TIM1's slave mode (SMS) while the counter runs";
+    assert_eq!(fault(SMCR, 0b001), unmodelled(running));
+    let filter = "changing TIM1's IC1F or IC2F while it counts encoded";
+    assert_eq!(fault(CCMR1, 0x31), unmodelled(filter));
+    assert_eq!(fault(CR1, 0), Ok(()));
+    assert_eq!(fault(CCMR2, 0x02), Ok(()), "set up while the counter is stopped");
+    let mapped = "TIM1's encoder mode with CC1S or CC2S other than 01";
+    assert_eq!(fault(CR1, CEN), unmodelled(mapped));
+    let (mut mcu, _) = encoder(0b011, 0);
+    let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
+    assert_eq!(fault(CR1, 0), Ok(()));
+    let centre = "TIM1's encoder mode in centre-aligned mode";
+    assert_eq!(fault(CR1, CMS1), Ok(()));
+    assert_eq!(fault(CR1, CMS1 | CEN), unmodelled(centre));
+}
+
+/// Closing TIM1's gate, PCKEN17 (RM0016 rev 14 section 9.9.7), in encoder
+/// mode faults, as the model would count the edges that the timer missed
+/// without its clock.
+#[test]
+fn gating_off_tim1s_clock_in_encoder_mode_faults() {
+    let (mut mcu, _) = encoder(0b011, 0);
+    let what = "stopping TIM1's clock in encoder mode";
+    assert_eq!(
+        mcu.write(0x50C7, Size::Byte, 0x7F),
+        Err(in_chip(stm8s105::PART, named("CLK", PeripheralFault::Unmodelled { what })))
+    );
 }
