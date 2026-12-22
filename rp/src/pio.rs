@@ -654,9 +654,6 @@ pub(crate) fn just_before(clock: &Clock, edge: u64) -> Time {
 /// or a pin the state machines read changes.
 pub(crate) async fn run(cx: Cx<Bus<Pio>>) {
     loop {
-        // The outputs change at an edge of clk_sys, and not at the change of a
-        // pin before it.
-        cx.edge().await;
         let (next, inputs) = cx.access(|pio, bus| {
             if pio.in_reset(bus) {
                 return (None, Vec::new());

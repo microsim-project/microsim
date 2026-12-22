@@ -73,7 +73,8 @@ pub type Exti = Async<Regs>;
 /// an interrupt.
 pub fn new(base: u32, irqs: [Option<u32>; 5], lines: [Option<NetId>; 5]) -> Exti {
     let regs = Regs { base, cr1: 0, cr2: 0, irqs, pending: 0, low: 0 };
-    Async::new(regs, move |cx| behaviour(cx, lines))
+    // A pulse shorter than a cycle of fMASTER counts.
+    Async::new(regs, move |cx| behaviour(cx, lines)).between_edges()
 }
 
 /// Latch the edges on the lines, and keep up with their levels.

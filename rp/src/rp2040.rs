@@ -445,7 +445,7 @@ fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     };
     let block = IoBank0::new(interrupt);
     let bank = Bus { block, names: rules.names, reset: rules.reset };
-    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b));
+    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b)).between_edges();
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 

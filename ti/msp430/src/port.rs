@@ -316,7 +316,7 @@ pub fn new(
     if regs.xin != 0 && regs.sel_reset != regs.xin {
         return Err(format!("{name}SEL does not give XIN and XOUT their pads after a PUC"));
     }
-    Ok(Async::new(regs, move |cx| behaviour(cx, drivers)))
+    Ok(Async::new(regs, move |cx| behaviour(cx, drivers)).between_edges())
 }
 
 /// Drive the pins as the registers and the peripherals' outputs say, and

@@ -492,7 +492,8 @@ pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>, cco: outp
         ccor: 0,
         output: None,
     };
-    Async::new(regs, move |cx| behaviour(cx, cco))
+    // The clock output changes with the clock that it carries.
+    Async::new(regs, move |cx| behaviour(cx, cco)).between_edges()
 }
 
 /// Read LSI_EN as the chip leaves reset, carry a switch on as its target

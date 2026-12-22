@@ -196,7 +196,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 fn port(regs: Regs, pins: Pins) -> Port {
-    Async::new(regs, move |cx| behaviour(cx, pins.clone()))
+    // The paths through the port have no clock.
+    Async::new(regs, move |cx| behaviour(cx, pins.clone())).between_edges()
 }
 
 /// The registers and pins of a port as after reset, with the reset pulls

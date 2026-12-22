@@ -33,7 +33,9 @@ use microsim_core::chip::{BoardClock, StartCx};
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeripheralId, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Square};
+use microsim_core::sim::net::{
+    Cursor, Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Square,
+};
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
@@ -145,6 +147,8 @@ pub struct Acia {
     /// status register is read. "Data Carrier Detect (Bit 5) and Data Set
     /// Ready (Bit 6)".
     modem_held: bool,
+    /// How far the changes of DSRB and DCDB are seen.
+    modem_seen: [Cursor; 2],
     /// What happened between accesses that the model does not follow. The
     /// next access faults with it.
     unmodelled: Option<&'static str>,
@@ -198,6 +202,7 @@ pub fn new(
         receiving: None,
         modem: None,
         modem_held: false,
+        modem_seen: [Cursor::START; 2],
         unmodelled: None,
         txd: None,
         irqb: None,
@@ -495,8 +500,8 @@ impl Acia {
     }
 
     /// DSRB and DCDB as status bits 6 and 5, if both are at a level.
-    fn modem_pins(&self, cx: &BusCx) -> Option<u8> {
-        let bit = |net, mask| match cx.nets.level_at(net, cx.time()) {
+    fn modem_pins(&self, time: Time, cx: &BusCx) -> Option<u8> {
+        let bit = |net, mask| match cx.nets.level_at(net, time) {
             Level::High => Some(mask),
             Level::Low => Some(0),
             _ => None,
@@ -508,8 +513,25 @@ impl Acia {
     /// if interrupts are enabled, and holds the bits until the status
     /// register is read. "Data Carrier Detect (Bit 5) and Data Set Ready
     /// (Bit 6)".
+    ///
+    /// A change for less than a cycle counts too.
     fn watch_modem(&mut self, cx: &BusCx) {
-        let Some(pins) = self.modem_pins(cx) else { return };
+        let pins = [self.pins.dsrb, self.pins.dcdb];
+        let mut times = Vec::new();
+        for (net, seen) in iter::zip(pins, &mut self.modem_seen) {
+            let changes = cx.nets.changes_since(net, seen, cx.time());
+            times.extend(changes.map(|change| change.time));
+        }
+        times.sort();
+        for time in times {
+            self.modem_at(time, cx);
+        }
+        self.modem_at(cx.time(), cx);
+    }
+
+    /// Take in DSRB and DCDB as they are at `time`.
+    fn modem_at(&mut self, time: Time, cx: &BusCx) {
+        let Some(pins) = self.modem_pins(time, cx) else { return };
         match self.modem {
             None => self.modem = Some(pins),
             Some(bits) if self.modem_held || bits == pins => {}

@@ -739,6 +739,30 @@ fn a_falling_edge_requests_its_ports_interrupt() {
     assert_eq!(count_interrupts(&mut mcu, &levels), [1, 1, 2, 2]);
 }
 
+/// A falling edge requests the interrupt also if the pin is high again before
+/// the next edge of fMASTER.
+///
+/// Not settled: RM0016 rev 14 does not say how short a pulse the external
+/// interrupts take.
+// TODO: measure on hardware.
+#[test]
+fn a_falling_edge_requests_its_interrupt_within_a_cycle_of_fmaster() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let pd3 = driver(&mut mcu, "PD3");
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let at = mcu.time_of_cycle(mcu.cycles() + 10);
+    mcu.schedule_drive(pd3, Drive::Low, at + Time::from_ns(10));
+    mcu.schedule_drive(pd3, Drive::High, at + Time::from_ns(20));
+    assert_eq!(mcu.run_to(at + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
+}
+
 /// RM0016 rev 14 section 6.9.3: PDIS = 01 is "Rising edge only".
 #[test]
 fn a_rising_edge_requests_its_ports_interrupt() {

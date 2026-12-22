@@ -28,7 +28,7 @@ use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{
-    Change, Drive, DriverId, Electrical, Electricals, Level, NetId, Nets,
+    Change, Cursor, Drive, DriverId, Electrical, Electricals, Level, NetId, Nets,
 };
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
@@ -203,6 +203,8 @@ pub struct Via {
     output: [Option<Drive>; 2],
     /// The control lines as last seen high or low.
     control: [Option<bool>; 4],
+    /// How far the changes of the control lines are seen.
+    control_seen: [Cursor; 4],
     /// IRQB as last driven: low while true.
     irqb: Option<bool>,
 }
@@ -265,6 +267,7 @@ pub fn new(
         low: [None; 2],
         output: [None; 2],
         control: [None; 4],
+        control_seen: [Cursor::START; 4],
         irqb: None,
     };
     Ok(Async::new(via, behaviour))
@@ -418,52 +421,62 @@ impl Via {
     }
 
     /// Set the flags of the control lines that changed to their active
-    /// level. A line at neither level is a finding where its interrupt is
-    /// enabled, and is no edge.
+    /// level, also for less than a cycle. A line at neither level is a
+    /// finding where its interrupt is enabled, and is no edge.
     fn edges(&mut self, cx: &mut BusCx) {
-        for (index, &(flag, by)) in CONTROL.iter().enumerate() {
+        for index in 0..CONTROL.len() {
             let input = match index {
                 1 => self.mode2(false) < 4,
                 2 => !self.mode().on(),
                 3 => self.mode2(true) < 4 && !self.mode().on(),
                 _ => true,
             };
+            let net = self.pins.control[index];
+            let changes = cx.nets.changes_since(net, &mut self.control_seen[index], cx.time());
             if !input {
                 continue;
             }
-            let net = self.pins.control[index];
-            let level = cx.nets.level_at(net, cx.time());
-            let high = match level {
-                Level::High => true,
-                Level::Low => false,
-                _ => {
-                    if self.ier & flag != 0
-                        && let Some(finding) = Finding::unclear_input(level, net, cx.time(), by)
-                    {
-                        cx.report(finding);
-                    }
-                    continue;
-                }
-            };
-            // CA1 and CB1 have their edge in PCR bits 0 and 4, CA2 and CB2
-            // in bits 2 and 6. Table 2-5.
-            let positive = self.pcr & [0x01, 0x04, 0x10, 0x40][index] != 0;
-            if self.control[index] == Some(!high) && high == positive {
-                self.ifr |= flag;
-                if index % 2 == 0 {
-                    self.active_edge(index / 2, net, cx);
-                }
+            for Change { time, to, .. } in changes {
+                self.control_at(index, to, time, cx);
             }
-            self.control[index] = Some(high);
+            // The line may be an input only now, or its interrupt enabled.
+            let (time, level) = cx.nets.stretch_at(net, cx.time());
+            self.control_at(index, level, time, cx);
         }
     }
 
-    /// An active edge on CA1, or with `port` 1 on CB1, at `net`: latch the
+    /// Control line `index` has been at `level` since `time`.
+    fn control_at(&mut self, index: usize, level: Level, time: Time, cx: &mut BusCx) {
+        let (flag, by) = CONTROL[index];
+        let high = match level {
+            Level::High => true,
+            Level::Low => false,
+            _ => {
+                let net = self.pins.control[index];
+                if self.ier & flag != 0
+                    && let Some(finding) = Finding::unclear_input(level, net, cx.time(), by)
+                {
+                    cx.report(finding);
+                }
+                return;
+            }
+        };
+        // CA1 and CB1 have their edge in PCR bits 0 and 4, CA2 and CB2 in bits
+        // 2 and 6. Table 2-5.
+        let positive = self.pcr & [0x01, 0x04, 0x10, 0x40][index] != 0;
+        if self.control[index] == Some(!high) && high == positive {
+            self.ifr |= flag;
+            if index.is_multiple_of(2) {
+                self.active_edge(index / 2, time, cx);
+            }
+        }
+        self.control[index] = Some(high);
+    }
+
+    /// An active edge on CA1, or with `port` 1 on CB1, at `time`: latch the
     /// port's pins where latching is on, and end a handshake on CA2 or CB2.
     /// "Input latching" and figures 2-1, 2-2, 4-4 and 4-6.
-    fn active_edge(&mut self, port: usize, net: NetId, cx: &mut BusCx) {
-        // The edge is the net's latest change: the function wakes for each.
-        let (time, _) = cx.nets.stretch_at(net, cx.time());
+    fn active_edge(&mut self, port: usize, time: Time, cx: &mut BusCx) {
         if self.latch[port].is_some() {
             let (pins, by) = if port == 0 {
                 (self.pins.pa, "the W65C22's input latch on PA")

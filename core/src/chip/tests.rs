@@ -1319,36 +1319,50 @@ fn a_reset_forgets_every_wait_and_starts_the_functions_again() {
     assert_eq!(watching, 1, "the net's first wait is gone");
 }
 
-/// A function that waits for the chip to run is woken once a poll
-/// finds it out of reset, and goes on at once if it runs.
-/// A change between two edges has the function run before the edge, which it
-/// can wait for. Another change until then does not end the wait.
+/// Notes each change of the net.
+async fn note_changes(cx: Cx<Notes>, net: NetId) {
+    loop {
+        cx.changed(net).await;
+        cx.regs(|notes| notes.done.push(("changed", cx.now())));
+    }
+}
+
+/// A change between two edges has the function run at the next, once, with
+/// all that has changed by then.
 #[test]
-fn a_function_waits_for_the_edge_after_a_change_between_two() {
-    let function = |cx: Cx<Notes>, net| async move {
-        loop {
-            cx.changed(net).await;
-            cx.regs(|notes| notes.done.push(("changed", cx.now())));
-            cx.edge().await;
-            cx.regs(|notes| notes.done.push(("edge", cx.now())));
-        }
-    };
-    let mut bench = Bench::with_function(function);
+fn a_function_runs_at_the_edge_after_a_change_between_two() {
+    let mut bench = Bench::with_function(note_changes);
     let done = |bench: &Bench| bench.notes(|notes| notes.done.clone());
     // A cycle is a microsecond.
     bench.change_at(5, Time::from_ns(4_300), Drive::High);
-    assert_eq!(done(&bench), [("changed", 5)]);
-    bench.poll_at(5, Time::from_ns(4_600));
-    assert_eq!(done(&bench), [("changed", 5)]);
+    assert_eq!(done(&bench), []);
+    assert_eq!(bench.io.wake(), Some(5));
+    bench.change_at(5, Time::from_ns(4_600), Drive::Low);
+    assert_eq!(done(&bench), []);
     assert_eq!(bench.io.wake(), Some(5));
     bench.poll_at(5, Time::from_us(5));
-    assert_eq!(done(&bench), [("changed", 5), ("edge", 5)]);
+    assert_eq!(done(&bench), [("changed", 5)]);
+    assert_eq!(bench.io.wake(), None);
 
     // A change at an edge has nothing to wait for.
-    bench.change_at(7, Time::from_us(7), Drive::Low);
-    assert_eq!(done(&bench)[2..], [("changed", 7), ("edge", 7)]);
+    bench.change_at(7, Time::from_us(7), Drive::High);
+    assert_eq!(done(&bench)[1..], [("changed", 7)]);
 }
 
+/// A function made to run between edges sees each change as it comes.
+#[test]
+fn a_function_between_edges_runs_at_each_change() {
+    let mut bench = Bench::of(|net| {
+        let peripheral = Async::new(Notes::default(), move |cx| note_changes(cx, net));
+        (peripheral.between_edges(), Probe::default())
+    });
+    bench.change_at(5, Time::from_ns(4_300), Drive::High);
+    bench.change_at(5, Time::from_ns(4_600), Drive::Low);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5), ("changed", 5)]);
+}
+
+/// A function that waits for the chip to run is woken once a poll
+/// finds it out of reset, and goes on at once if it runs.
 #[test]
 fn a_function_waiting_for_the_chip_to_run_is_woken_when_it_does() {
     let function = |cx: Cx<Notes>| async move {

@@ -240,7 +240,7 @@ pub fn new(description: &Description, wiring: Wiring, params: Params) -> Result<
         fresh: false,
         own: None,
     };
-    Ok(Async::new(regs, behaviour))
+    Ok(Async::new(regs, behaviour).between_edges())
 }
 
 /// Catch up, drive CAOUT and the analog enables, and again when something

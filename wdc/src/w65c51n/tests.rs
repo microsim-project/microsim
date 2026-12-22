@@ -809,9 +809,8 @@ fn a_received_byte_does_not_interrupt_while_ird_is_set() {
 // and cleared by reading the status register.
 #[test]
 fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
-    let mut mcu = board(
-        w65c02_asm!(
-            r#"
+    let program = w65c02_asm!(
+        r#"
             reset:
                 lda #$1F
                 sta $4003
@@ -832,19 +831,23 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
             .segment "VECTORS"
                 .word reset, reset, reset
             "#
-        ),
-        &[],
     );
-    let net = mcu.pin("ACIA.DCDB").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(100));
-    mcu.schedule_drive(driver, Drive::HighZ, mcu.time_of_cycle(200));
-    run_to(&mut mcu, 2_000).unwrap();
-    assert_eq!(peek(&mcu, 0x00), 0xB0, "IRQ, and DCDB high as it was");
-    assert_eq!(peek(&mcu, 0x01), 0x90, "IRQ again, and DCDB low");
-    assert_eq!(peek(&mcu, 0x02), 0x10);
+    // Tenths of a cycle for which DCDB is high.
+    for high in [1_000, 3] {
+        let mut mcu = board(program, &[]);
+        let net = mcu.pin("ACIA.DCDB").unwrap();
+        let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let tenth = (mcu.time_of_cycle(101) - mcu.time_of_cycle(100)).as_ps() / 10;
+        let rise = mcu.time_of_cycle(100) + Time::from_ps(tenth);
+        mcu.schedule_drive(driver, Drive::High, rise);
+        mcu.schedule_drive(driver, Drive::HighZ, rise + Time::from_ps(high * tenth));
+        run_to(&mut mcu, 2_000).unwrap();
+        assert_eq!(peek(&mcu, 0x00), 0xB0, "IRQ, and DCDB high as it was");
+        assert_eq!(peek(&mcu, 0x01), 0x90, "IRQ again, and DCDB low");
+        assert_eq!(peek(&mcu, 0x02), 0x10);
+    }
 }
 
 /// A byte for a receiver clocked from RxC is a finding, as RxC is not connected

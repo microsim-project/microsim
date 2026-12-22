@@ -21,7 +21,9 @@
 //!
 //! [`Async`] puts the two together into a [`Peripheral`]. The function
 //! runs whenever something it waits for has happened; a register write
-//! always counts, and so does a handler entry that clears a flag. Parts that go
+//! always counts, and so does a handler entry that clears a flag. A net that
+//! changes between two edges of the chip's clock has it run at the next, unless
+//! it is made to run [`Async::between_edges`]. Parts that go
 //! on side by side, such as a transmitter and a receiver, are joined with
 //! [`crate::sim::join`].
 //!
@@ -342,21 +344,6 @@ impl<R> Cx<R> {
         self.until(self.now() + count)
     }
 
-    /// Wait for the edge of its clock that [`Cx::now`] is, if it is yet to
-    /// come. Returns at once if it has.
-    ///
-    /// A change of a net between two edges has the function run at the time of
-    /// the change, at which it sees the clock at the next edge already. One
-    /// that takes in several nets at an edge, or drives something that others
-    /// pass on, waits for the edge first. Otherwise it misses what changes
-    /// after that, before the edge.
-    ///
-    /// In an oscillator, it waits for the first edge at or after the time being
-    /// processed: see [`BusCx::next_edge`].
-    pub fn edge(&self) -> Wait<'_, R> {
-        self.wait(On::Edge(self.with_bus(|bus| bus.next_edge())))
-    }
-
     /// Wait for the net's level to change, counting from this call.
     pub fn changed(&self, net: NetId) -> Wait<'_, R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
@@ -472,8 +459,6 @@ impl<R> AsyncCx for Cx<R> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum On {
     Cycle(u64),
-    /// The edge of a cycle, and not only a poll before it that sees it.
-    Edge(u64),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
     /// A net, and the change count of what it carries when the wait began.
@@ -490,7 +475,7 @@ impl On {
     /// What the chip is asked to wait for, unless the registers see to it.
     fn for_chip(self) -> Option<WaitFor> {
         match self {
-            On::Cycle(cycle) | On::Edge(cycle) => Some(WaitFor::Cycle(cycle)),
+            On::Cycle(cycle) => Some(WaitFor::Cycle(cycle)),
             On::Net(net, _) => Some(WaitFor::Net(net)),
             On::Wave(net, _) => Some(WaitFor::Wave(net)),
             On::Clock(_) => Some(WaitFor::Clock),
@@ -537,7 +522,7 @@ impl<R> Wait<'_, R> {
             On::Wave(net, _) => On::Wave(net, self.cx.with_bus(|bus| bus.nets.wave_changes(net))),
             On::Written(_) => On::Written(self.cx.with_shared(|shared| shared.writes)),
             On::Clock(_) => On::Clock(self.cx.with_bus(|bus| bus.clock.changes())),
-            On::Cycle(_) | On::Edge(_) | On::Running => return,
+            On::Cycle(_) | On::Running => return,
         };
         if on != self.on {
             self.cancel();
@@ -589,9 +574,6 @@ impl<R> Future for Wait<'_, R> {
         let this = &mut *self;
         let done = match this.on {
             On::Cycle(cycle) => this.cx.with_bus(|bus| bus.cycle >= cycle),
-            On::Edge(cycle) => {
-                this.cx.with_bus(|bus| bus.cycle > cycle || (bus.cycle == cycle && !bus.early()))
-            }
             On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
             On::Wave(net, seen) => this.cx.with_bus(|bus| bus.nets.wave_changes(net) != seen),
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
@@ -604,9 +586,7 @@ impl<R> Future for Wait<'_, R> {
             this.registered = None;
             return Poll::Ready(());
         }
-        // The chip takes the waker of a wait for a cycle in a poll before its
-        // edge too, so that it has to be left again.
-        let left = this.registered.as_ref().filter(|_| !matches!(this.on, On::Edge(_)));
+        let left = this.registered.as_ref();
         if !left.is_some_and(|(_, left)| left.will_wake(context.waker())) {
             this.cancel();
             this.register(context.waker());
@@ -695,6 +675,8 @@ pub struct Async<R> {
     waker: Option<Waker>,
     /// The function has been polled.
     started: bool,
+    /// See [`Async::between_edges`].
+    between_edges: bool,
     /// The registers as they were built, which a reset returns to.
     initial: R,
     /// Starts the function.
@@ -727,10 +709,28 @@ impl<R: Registers + Clone> Async<R> {
             behaviour: Some(start(Cx { id, _regs: PhantomData })),
             waker: None,
             started: false,
+            between_edges: false,
             initial: regs,
             start,
             driven: Vec::new(),
         }
+    }
+}
+
+impl<R> Async<R> {
+    /// Have the function run also between the edges of the chip's clock, as
+    /// soon as something it waits for has happened. Otherwise it runs at the
+    /// next edge. One in an oscillator runs at once either way.
+    ///
+    /// For what hardware does with no clock, or with another than the chip's:
+    /// a path that passes a level on with [`Cx::pass_on`], a detector that
+    /// takes a pulse shorter than a cycle, or a shift register that a pin
+    /// clocks. There the function sees the clock at the next edge already, so
+    /// that it must not take in for that edge what may still change before it.
+    #[must_use]
+    pub fn between_edges(mut self) -> Self {
+        self.between_edges = true;
+        self
     }
 }
 
@@ -805,6 +805,15 @@ impl<R: Registers> Async<R> {
             return;
         }
         let waker = self.waker.as_ref().unwrap_or(Waker::noop());
+        if started && !self.between_edges && cx.early() {
+            // What the function takes in at the edge can still change. The
+            // chip has taken the wakers of the waits that are over, so this
+            // wait has the function run in their place.
+            self.shared.next_wait += 1;
+            let edge = WaitFor::Cycle(cx.cycle);
+            cx.wait(WaitRequest::Wait(self.shared.next_wait, edge, waker.clone()));
+            return;
+        }
         let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
         let poll = LoanMut::lend(&SHARED, self.id, shared, || {
             LoanMut::lend(&BUS, self.id, bus, || {

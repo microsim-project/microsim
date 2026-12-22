@@ -16,7 +16,6 @@ which it reaches the registers and waits:
 - `cx.written()` for a write to the registers
 - `cx.clocks(n)` and `cx.until(cycle)` for cycles of its clock
 - `cx.changed(net)` for a change on a net
-- `cx.edge()` for the next edge of its clock, after a change between two edges
 - `cx.deferred()` for an access that the registers left for it to answer
 
 It drives its pins with `cx.drive`. A USART's transmitter, in outline:
@@ -37,6 +36,11 @@ async fn transmit(cx: &Cx<Regs>) {
 `Async` puts the two together into a `Peripheral`, which the chip polls when
 something the function waits for has happened. Parts that run side by side,
 such as a transmitter and a receiver, are joined with `sim::join`.
+
+A net that changes between two edges of the chip's clock has the function run at
+the next edge, where it sees all that has changed by then and what it drives
+changes. For what hardware does with no clock, such as a port that passes a
+level on to a pin, `Async::between_edges` has it run at once.
 
 A register that cannot answer within the access defers it, with
 `cx.defer()?` in its read or write. The instruction that made the access

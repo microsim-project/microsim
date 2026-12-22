@@ -250,7 +250,7 @@ pub fn new(
     }
     let line = line.map(|net| sim.add_driver(net, INTERNAL));
     let pins = Pins { outputs: routes, drivers, driven, line, line_driven: Drive::HighZ };
-    Ok(Async::new(regs, move |cx| behaviour(cx, pins.clone())))
+    Ok(Async::new(regs, move |cx| behaviour(cx, pins.clone())).between_edges())
 }
 
 /// Drive the pins as the registers and the peripheral outputs say, and the

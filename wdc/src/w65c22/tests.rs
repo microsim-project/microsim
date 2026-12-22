@@ -677,13 +677,13 @@ fn reading_t2c_l_clears_t2s_flag() {
 
 // ---- control lines ----
 
-/// With PCR bit 0 clear, CA1's falling edge sets its flag, and a read of ORA
-/// clears it.
+/// With PCR bit 0 clear, CA1's falling edge sets its flag, however short the
+/// pulse, and a read of ORA clears it.
 ///
 /// The datasheet, tables 2-5 and 2-11.
 #[test]
 fn ca1_sets_its_flag_on_its_active_edge() {
-    let mut mcu = board(w65c02_asm!(
+    let program = w65c02_asm!(
         r#"
         reset:
             lda $600D
@@ -693,13 +693,19 @@ fn ca1_sets_its_flag_on_its_active_edge() {
         .segment "VECTORS"
             .word reset, reset, reset
         "#
-    ));
-    let ca1 = driver(&mut mcu, "VIA.CA1");
-    mcu.drive(ca1, Drive::High);
-    let at = mcu.time_of_cycle(100);
-    mcu.schedule_drive(ca1, Drive::Low, at);
-    assert_eq!(run_and_peek(&mut mcu, 0x00), 0x02);
-    assert!(mcu.cycles() > 100);
+    );
+    for pulse in [None, Some(Time::from_ns(10))] {
+        let mut mcu = board(program);
+        let ca1 = driver(&mut mcu, "VIA.CA1");
+        mcu.drive(ca1, Drive::High);
+        let at = mcu.time_of_cycle(100) + Time::from_ns(10);
+        mcu.schedule_drive(ca1, Drive::Low, at);
+        if let Some(pulse) = pulse {
+            mcu.schedule_drive(ca1, Drive::High, at + pulse);
+        }
+        assert_eq!(run_and_peek(&mut mcu, 0x00), 0x02, "{pulse:?}");
+        assert!(mcu.cycles() > 100);
+    }
 }
 
 /// With PCR bit 0 set, CA1's rising edge sets its flag.

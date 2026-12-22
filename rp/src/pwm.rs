@@ -838,9 +838,6 @@ impl Pwm {
 /// DREQ changes. A B input that nothing drives stops the run.
 pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
     loop {
-        // The B inputs are taken in and the outputs driven at an edge of
-        // clk_sys, and not at the change of a pin before it.
-        cx.edge().await;
         let next = cx.access(|pwm, bus| {
             if pwm.in_reset(bus) {
                 return Ok(Next::default());

@@ -219,7 +219,7 @@ fn chip_with(
         let keeper = Keeper { domain: keeper_domain, plan };
         let mut peripherals = Peripherals::new();
         let id = peripherals.push("TOGGLER", Async::new(toggler, toggle));
-        peripherals.push("PORT", Async::new(port, pass));
+        peripherals.push("PORT", Async::new(port, pass).between_edges());
         peripherals.push("KEEPER", Async::new(keeper, keep));
         let mut map = AddressMap::new();
         map.claim(TOGGLER, TOGGLER + 0xff, id);

@@ -1,13 +1,15 @@
 //! The external memory interface at the pins of an ATmega2560, DS40002211A
 //! chapter 9, with a latch and an SRAM on the bus as figure 9-2 wires them.
 
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{TaskCx, Time, first};
 
 use crate::atmega2560::{Standalone, Stop, device};
 use crate::testing::{Board, load_elf_for};
@@ -66,46 +68,51 @@ fn sram(mcu: &mut Standalone) -> Arc<Mutex<Vec<u8>>> {
     let mut bench = mcu.sim.build_component("sram", None).on(mcu.rails);
     let drivers = ad.map(|net| bench.add_driver(net, Electrical::PLACEHOLDER));
     let contents = Arc::clone(&memory);
-    let _task = bench.spawn(move |cx| async move {
-        let byte = |nets: [NetId; 8]| {
-            (0..8)
-                .filter(|&bit| cx.level(nets[bit]) == Level::High)
-                .fold(0u8, |b, bit| b | 1 << bit)
-        };
-        let (mut low, mut levels) = (0u8, [Level::Floating; 3]);
+    let byte = |cx: &TaskCx, nets: [NetId; 8]| {
+        (0..8).filter(|&bit| cx.level(nets[bit]) == Level::High).fold(0u8, |b, bit| b | 1 << bit)
+    };
+    let latch = Arc::new(AtomicU8::new(0));
+    let address = {
+        let latch = Arc::clone(&latch);
+        move |cx: &TaskCx| usize::from(byte(cx, a)) << 8 | usize::from(latch.load(Relaxed))
+    };
+    let (written, written_at) = (Arc::clone(&memory), address.clone());
+    let _latch = bench.spawn(move |cx| async move {
+        let mut levels = [Level::Floating; 2];
         loop {
-            first([cx.changed(ale), cx.changed(rd), cx.changed(wr)]).await;
-            let now = [cx.level(ale), cx.level(rd), cx.level(wr)];
-            let fell = |line: usize| levels[line] == Level::High && now[line] == Level::Low;
-            let rose = |line: usize| levels[line] == Level::Low && now[line] == Level::High;
-            let address = |low: u8| usize::from(byte(a)) << 8 | usize::from(low);
-            if fell(0) {
-                low = byte(ad);
+            first([cx.changed(ale), cx.changed(wr)]).await;
+            let before = std::mem::replace(&mut levels, [ale, wr].map(|net| cx.level(net)));
+            if (before[0], levels[0]) == (Level::High, Level::Low) {
+                latch.store(byte(&cx, ad), Relaxed);
             }
-            if rose(2) {
-                contents.lock().unwrap()[address(low)] = byte(ad);
+            if (before[1], levels[1]) == (Level::Low, Level::High) {
+                written.lock().unwrap()[written_at(&cx)] = byte(&cx, ad);
             }
-            if fell(1) {
-                let value = contents.lock().unwrap()[address(low)];
-                cx.delay(Time::from_ns(10)).await;
-                for (bit, &driver) in drivers.iter().enumerate() {
-                    cx.drive(driver, if value >> bit & 1 != 0 { Drive::High } else { Drive::Low });
-                }
+        }
+    });
+    let _outputs = bench.spawn(move |cx| async move {
+        loop {
+            cx.changed(rd).await;
+            let value =
+                (cx.level(rd) == Level::Low).then(|| contents.lock().unwrap()[address(&cx)]);
+            cx.delay(Time::from_ns(10)).await;
+            for (bit, &driver) in drivers.iter().enumerate() {
+                let drive = match value.map(|value| value >> bit & 1 != 0) {
+                    Some(true) => Drive::High,
+                    Some(false) => Drive::Low,
+                    None => Drive::HighZ,
+                };
+                cx.drive(driver, drive);
             }
-            if rose(1) {
-                cx.delay(Time::from_ns(10)).await;
-                for &driver in &drivers {
-                    cx.drive(driver, Drive::HighZ);
-                }
-            }
-            levels = now;
         }
     });
     memory
 }
 
 /// Sections 9.1.1 and 9.4.1: with SRE set, the data space above SRAM is
-/// external memory, which STS writes and LDS reads through the latch.
+/// external memory, which STS writes and LDS reads through the latch. RD stays
+/// low until the data is taken (figure 9-3), also where the data comes before
+/// that, so the SRAM lets go of the bus only after it.
 #[test]
 fn a_store_and_a_load_reach_an_sram_on_the_bus() {
     let program = avr_asm!(
@@ -129,6 +136,12 @@ fn a_store_and_a_load_reach_an_sram_on_the_bus() {
     let memory = memory.lock().unwrap();
     assert_eq!((memory[0x8123], memory[0x2200]), (0x5A, 0xC3));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x5A, 0xC3));
+    let rises = changes(&mcu, "PG1", Level::High);
+    let let_go = changes(&mcu, "PA0", Level::Floating);
+    assert_eq!(rises.len(), 2, "a read each");
+    for rise in &rises {
+        assert!(let_go.contains(&(rise + 10_000)), "{rises:?} {let_go:?}");
+    }
 }
 
 /// Figure 9-3, without wait states: ALE is high for one cycle, from T1,
