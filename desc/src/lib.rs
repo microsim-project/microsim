@@ -113,6 +113,22 @@ impl Parameter {
             .map_err(|error| format!("parameter {}: {error}", self.symbol))
     }
 
+    /// Its value for `component` in `sim`, if it is a voltage, as `params`
+    /// choose it. See [`Params::value`].
+    pub fn voltage_in(
+        &self,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Voltage, String> {
+        let Some(limits) = self.voltage() else {
+            return Err(format!("parameter {} is not a voltage", self.symbol));
+        };
+        params
+            .value(&self.symbol, &limits, sim, component)
+            .map_err(|error| format!("parameter {}: {error}", self.symbol))
+    }
+
     /// Its value for `component` in `sim`, if it is a time, as `params`
     /// choose it. See [`Params::value`].
     pub fn time_in(

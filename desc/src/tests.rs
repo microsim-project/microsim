@@ -1767,3 +1767,20 @@ fn a_time_parameter_has_the_value_its_settings_choose() {
         Err("parameter tRSTTEMPO is not a frequency".into())
     );
 }
+
+#[test]
+fn a_voltage_parameter_has_the_value_its_settings_choose() {
+    use microsim_core::param::{Param, Params};
+    use microsim_core::sim::Sim;
+    let chip = arm();
+    let mut sim = Sim::with_seed(1);
+    let u1 = sim.add_component("U1", None);
+    let por = chip.parameter("VPOR").unwrap();
+    let mut params = Params::default();
+    params.all(Param::Minimum);
+    assert_eq!(por.voltage_in(&params, &sim, u1), Ok(Voltage::from_mv(1_960)));
+    assert_eq!(
+        chip.parameter("tRSTTEMPO").unwrap().voltage_in(&params, &sim, u1),
+        Err("parameter tRSTTEMPO is not a voltage".into())
+    );
+}

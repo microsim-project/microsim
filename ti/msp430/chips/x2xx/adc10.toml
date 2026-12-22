@@ -2,7 +2,8 @@
 # among the 16-bit peripherals, and its 8-bit ones are not next to them: the
 # chip places those.
 #
-# ADC10MEM is unchanged by a reset, so undefined after power-on.
+# ADC10MEM is unchanged by a reset, so undefined after power-on. So is ADC10SA
+# here: table 22-3 gives it "200h with POR", and table 22-11 a reset of 0h.
 
 widths = [16]
 interrupts = ["global"]
@@ -19,7 +20,7 @@ ADC10CLK = "out"
 ADC10CTL0 = { offset = 0x00, size = 16, reset = 0x0000, checked = true }
 ADC10CTL1 = { offset = 0x02, size = 16, reset = 0x0000, checked = true }
 ADC10MEM = { offset = 0x04, size = 16, reset = "0xXXXX", checked = true }
-ADC10SA = { offset = 0x0C, size = 16, reset = 0x0200, checked = true }
+ADC10SA = { offset = 0x0C, size = 16, reset = "0xXXXX", checked = true }
 ADC10DTC0 = { size = 8, widths = [8], reset = 0x00, checked = true }
 ADC10DTC1 = { size = 8, widths = [8], reset = 0x00, checked = true }
 ADC10AE0 = { size = 8, widths = [8], reset = 0x00, checked = true }

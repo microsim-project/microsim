@@ -412,6 +412,33 @@ maximum = "1.50 MHz"
 conditions = "RSELx = 7, DCOx = 3, MODx = 0, VCC = 3 V"
 checked = true
 
+# SLAS735J, "10-Bit ADC, Timing Parameters": the frequency of the ADC10's
+# built-in oscillator, ADC10OSC.
+[parameter.fADC10OSC]
+type = "frequency"
+minimum = "3.7 MHz"
+maximum = "6.3 MHz"
+conditions = "ADC10DIVx = 0, ADC10SSELx = 0, VCC = 3 V"
+checked = true
+
+# SLAS735J, "10-Bit ADC, Built-In Voltage Reference": the internal reference,
+# with REF2_5V = 0 and with REF2_5V = 1.
+[parameter."VREF+(1.5V)"]
+type = "voltage"
+minimum = "1.41 V"
+typical = "1.5 V"
+maximum = "1.59 V"
+conditions = "IVREF+ <= IVREF+max, REF2_5V = 0, VCC = 3 V"
+checked = true
+
+[parameter."VREF+(2.5V)"]
+type = "voltage"
+minimum = "2.35 V"
+typical = "2.5 V"
+maximum = "2.65 V"
+conditions = "IVREF+ <= IVREF+max, REF2_5V = 1, VCC = 3 V"
+checked = true
+
 # SLAS735J, "Internal Very-Low-Power Low-Frequency Oscillator (VLO)": the VLO's
 # frequency.
 [parameter.fVLO]

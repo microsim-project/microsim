@@ -52,20 +52,28 @@
 //! the port has driven them, or after a reset, LFXT1 gets them a cycle of MCLK
 //! after P2SEL gives it them, once the port has let go.
 //!
+//! An analog function, such as the ADC10's A3, is selected by its
+//! peripheral rather than by PxSEL: the peripheral drives a net of its own
+//! for it, named like `ADC10.A3.AE`, high while the pin is analog, as
+//! ADC10AE0 makes it (see [`crate::adc10`]). That disables the pin's
+//! buffers, whatever PxSEL, PxSEL2 and PxDIR say (SLAS735J tables 16 to 20):
+//! the port leaves the pin floating, sets no PxIFG for it, and its PxIN bit
+//! reads as 0.
+//!
 //! Not modelled, and a fault: an output with its pull resistor enabled,
 //! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
-//! that a peripheral has, and the pin oscillator, which PxSEL2 selects
-//! without PxSEL.
+//! that a peripheral has or that is analog, and the pin oscillator, which
+//! PxSEL2 selects without PxSEL.
 
 // TODO: measure on an MSP430G2553 how long after an edge at a pin PxIFG is
 // set, and how old the level is that a read of PxIN returns. The model has
 // both at the instant of the edge, without the input's synchroniser. Check
 // too what P2IN reads of P2.6 and P2.7 with a crystal on them, which the model
 // reads as 0, and of a pin that a peripheral has: the model reads its net.
-// Measure how long after a peripheral's output changes its pin follows: the
-// model has it a cycle of MCLK later. Check what P2.7 is with P2SEL.6 set and
-// P2SEL.7 clear, which SLAS735J table 22 does not list: the model has it the
-// port's.
+// Check what PxIN reads of a pin that is analog: the model reads 0. Measure
+// how long after a peripheral's output changes its pin follows: the model has
+// it a cycle of MCLK later. Check what P2.7 is with P2SEL.6 set and P2SEL.7
+// clear, which SLAS735J table 22 does not list: the model has it the port's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -102,6 +110,9 @@ pub struct Functions {
     pub outputs: BTreeMap<String, NetId>,
     /// The inputs, such as `TA0.CCI1A`.
     pub inputs: BTreeSet<String>,
+    /// The net that makes a pin analog, high while it does, of each analog
+    /// function by name, such as `ADC10.A3`.
+    pub analog: BTreeMap<String, NetId>,
 }
 
 /// A function that PxSEL2 and PxSEL select for a pin.
@@ -192,6 +203,9 @@ pub struct Regs {
     sel_reset: u8,
     /// The net of each pad that the package bonds to a pin.
     nets: [Option<NetId>; 8],
+    /// The net that makes each pad analog, if a model has its analog
+    /// function.
+    analog: [Option<NetId>; 8],
     /// The interrupt's vector, if the port has one.
     vector: Option<u32>,
     /// The pads of XIN and XOUT, one bit each, if the port has them.
@@ -246,6 +260,7 @@ pub fn new(
         ifg_unknown: 0,
         sel_reset: reset(Register::Sel),
         nets: [None; 8],
+        analog: [None; 8],
         vector,
         xin: 0,
         xout: 0,
@@ -261,6 +276,12 @@ pub fn new(
         };
         let bit = bit as usize;
         for function in &pad.functions {
+            if let (None, Some(peripheral)) = (function.af, &function.peripheral) {
+                let name = format!("{peripheral}.{}", function.signal);
+                if let Some(&net) = functions.analog.get(&name) {
+                    regs.analog[bit] = Some(net);
+                }
+            }
             let (Some(af), Some(peripheral), Some(direction)) =
                 (function.af, &function.peripheral, function.direction)
             else {
@@ -304,11 +325,21 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
         // After a reset, which gives the pins back to the port.
         regs.publish(bus);
     });
-    let outputs: Vec<NetId> =
+    let mut outputs: Vec<NetId> =
         cx.regs(|regs| regs.functions.iter().flatten().filter_map(|f| f.net).collect());
+    outputs.extend(cx.regs(|regs| regs.analog.iter().flatten().copied().collect::<Vec<_>>()));
     loop {
+        let analog = cx.regs(|regs| regs.analog_pins(|net| cx.level(net)));
+        if cx.regs(|regs| regs.ren & analog != 0) {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "a pull resistor on a pin that is analog (PxREN and ADC10AE0 set)",
+            });
+        }
         let drives: [Drive; 8] = cx.regs(|regs| {
             std::array::from_fn(|pin| {
+                if analog & 1 << pin != 0 {
+                    return Drive::HighZ;
+                }
                 let outputs: Vec<Level> = regs.outputs(pin).map(|net| cx.level(net)).collect();
                 regs.drive_of(pin, &outputs)
             })
@@ -336,6 +367,12 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
 }
 
 impl Regs {
+    /// The pins that are analog, one bit each, where `level` is a net's.
+    fn analog_pins(&self, level: impl Fn(NetId) -> Level) -> u8 {
+        let analog = |pin: usize| self.analog[pin].is_some_and(|net| level(net) == Level::High);
+        (0..8).filter(|&pin| analog(pin)).fold(0, |bits, pin| bits | 1 << pin)
+    }
+
     /// Whether P2SEL gives P2.6 and P2.7 to XIN and XOUT.
     fn crystal(&self) -> bool {
         self.xin != 0 && self.sel & self.xin == self.xin && self.sel2 & self.xin == 0
@@ -440,10 +477,11 @@ impl Regs {
             return;
         }
         let time = cx.time();
+        let analog = self.analog_pins(|net| cx.nets.level(net));
         for pin in 0..8 {
             let bit = 1 << pin;
             let Some(net) = self.nets[pin] else { continue };
-            if self.function() & bit != 0 {
+            if (self.function() | analog) & bit != 0 {
                 continue;
             }
             match (before[pin], levels[pin]) {
@@ -484,13 +522,18 @@ impl Regs {
     /// PxIN: the pins' levels. A floating pin that something on the board
     /// is connected to, or one at a level nobody knows, is a finding, and
     /// reads as 0. So is an input that the package does not bond, unless
-    /// its pull resistor holds it.
+    /// its pull resistor holds it. An analog pin, whose input buffer is
+    /// disabled, reads as 0.
     fn input(&self, cx: &mut BusCx) -> u8 {
         let time = cx.time();
         let by = "a port's input register";
+        let analog = self.analog_pins(|net| cx.nets.level(net));
         let mut value = 0;
         for pin in 0..8 {
             let bit = 1 << pin;
+            if analog & bit != 0 {
+                continue;
+            }
             let Some(net) = self.nets[pin] else {
                 if self.dir & bit != 0 || self.ren & bit != 0 {
                     value |= self.out & bit;

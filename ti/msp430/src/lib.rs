@@ -5,6 +5,7 @@
 //! The core follows the MSP430F2xx, MSP430G2xx family user's guide,
 //! SLAU144K. See [`cpu`] for what it does and what it leaves to the chip.
 
+pub mod adc10;
 mod alu;
 pub mod bare;
 pub mod bcs;

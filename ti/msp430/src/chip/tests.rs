@@ -425,8 +425,16 @@ fn the_core_runs_at_the_dco_s_frequency() {
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let mut mcu = Standalone::new(config()).unwrap();
     let unmodelled = |p: &&Peripheral| {
-        let modelled =
-            ["sfr", "bcs_plus", "wdt_plus", "flash", "port", "port_no_interrupt", "timer_a3"];
+        let modelled = [
+            "sfr",
+            "bcs_plus",
+            "wdt_plus",
+            "flash",
+            "port",
+            "port_no_interrupt",
+            "timer_a3",
+            "adc10",
+        ];
         !modelled.contains(&&p.kind[..]) && !p.name.starts_with("USCI_")
     };
     for peripheral in device().peripherals.iter().filter(unmodelled) {
@@ -445,7 +453,7 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     }
 }
 
-/// CACTL2 is at 5Ah, and ADC10CTL0 at 1B0h. SLAS735J tables 14 and 15.
+/// CACTL1 is at 59h, and CACTL2 at 5Ah. SLAS735J table 15.
 #[test]
 fn firmware_that_touches_a_peripheral_without_a_model_faults() {
     let no_model = |register: &str, offset| PeripheralFault::NoModel {
@@ -453,8 +461,8 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
         offset,
     };
     assert_eq!(
-        fault(msp430_asm!("mov #0x0010, &0x01b0\n jmp .")),
-        named("ADC10", no_model("ADC10CTL0", 0))
+        fault(msp430_asm!("mov.b #0x08, &0x0059\n jmp .")),
+        named("COMP_A", no_model("CACTL1", 0))
     );
     assert_eq!(
         fault(msp430_asm!("bis.b #1, &0x005a\n jmp .")),

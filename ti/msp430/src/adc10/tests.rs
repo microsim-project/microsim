@@ -1,0 +1,664 @@
+//! The ADC10 of the MSP430G2553, at its pins. SLAU144K chapter 22.
+//!
+//! ADC10CTL0 is at 1B0h, ADC10CTL1 at 1B2h, ADC10MEM at 1B4h and ADC10SA at
+//! 1BCh, and ADC10DTC0, ADC10DTC1, ADC10AE0 and ADC10AE1 at 48h to 4Bh.
+//! SLAS735J tables 14 and 15. The chip runs on 3 V, MCLK and SMCLK from the
+//! DCO at 1 MHz, and ADC10OSC at 5 MHz, the middle of fADC10OSC. The
+//! programs stop the watchdog first.
+
+use microsim_asm::msp430_asm;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Element, Level, NetId};
+use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Resistance;
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_loader::{EM_MSP430, parse_elf};
+
+use super::ctl1;
+use crate::chip::Standalone;
+use crate::chip::tests::{config, of_u1, r};
+
+const ADC10CTL1: u32 = 0x01B2;
+
+/// The most cycles a test program runs.
+const CYCLES: u64 = 20_000;
+
+/// The chip on 3 V with `elf` loaded.
+fn chip(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config()).unwrap();
+    mcu.set_volts(3.0);
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu
+}
+
+/// A resistor of `ohms` between `ends`, as the part `reference`.
+fn resistor(mcu: &mut Standalone, reference: &str, ends: [NetId; 2], ohms: u64) {
+    let mut part = mcu.sim.build_component(reference, Some("resistor")).on(mcu.rails);
+    part.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+}
+
+/// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
+fn divider(mcu: &mut Standalone, pin: &str, up: u64, down: u64) {
+    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    resistor(mcu, &format!("R{pin}+"), [rails.vcc, net], up);
+    resistor(mcu, &format!("R{pin}-"), [net, rails.gnd], down);
+}
+
+/// Run `mcu` for the program's cycles, or until nothing more can happen.
+fn finish(mcu: &mut Standalone) {
+    let stop = mcu.run(CYCLES);
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+}
+
+/// Run `mcu` to `us` microseconds, or until nothing more can happen.
+fn run_to(mcu: &mut Standalone, us: u64) {
+    let stop = mcu.run_to(Time::from_us(us));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+}
+
+/// The fault that `mcu` stops with.
+fn fault(mut mcu: Standalone) -> ComponentFault {
+    of_u1(mcu.run(CYCLES).unwrap_err())
+}
+
+/// The ADC10's fault that `mcu` stops with.
+fn adc10_fault(mcu: Standalone) -> PeripheralFault {
+    match fault(mcu) {
+        ComponentFault::Peripheral { peripheral, fault } if peripheral == "ADC10" => fault,
+        other => panic!("not the ADC10's: {other:?}"),
+    }
+}
+
+/// Whether `mcu` stops with the ADC10's undefined behaviour that `what`
+/// describes.
+fn undefined(mcu: Standalone, what: &str) -> bool {
+    match adc10_fault(mcu) {
+        PeripheralFault::Undefined { what: by } => by.contains(what),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The finding that `mcu` stops with: its kind and what noticed it.
+fn finding(mcu: Standalone) -> (FindingKind, &'static str) {
+    match fault(mcu) {
+        ComponentFault::Finding { kind, by, .. } => (kind, by),
+        other => panic!("no finding: {other:?}"),
+    }
+}
+
+/// How long ADC10BUSY is set, reading ADC10CTL1 at every cycle of the
+/// core, which loops on a `jmp .` of 2 cycles as the ADC10 converts.
+fn busy_for(mcu: &mut Standalone) -> Time {
+    let busy = |mcu: &mut Standalone| {
+        mcu.step().unwrap();
+        let busy = mcu.read(ADC10CTL1, Size::Half).unwrap() as u16 & ctl1::BUSY != 0;
+        (busy, mcu.now())
+    };
+    let from = (0..1000).map(|_| busy(mcu)).find(|&(busy, _)| busy).expect("it starts").1;
+    let to = (0..1000).map(|_| busy(mcu)).find(|&(busy, _)| !busy).expect("it ends").1;
+    Time::from_ps(to.as_ps() - from.as_ps())
+}
+
+// ---- conversions ----
+
+/// "NADC = 1023 × (VIN – VR–) / (VR+ – VR–)": a divider of 10 kΩ and 30 kΩ
+/// holds A1, P1.1, at 2.25 V, three quarters of VCC, which is VR+ with
+/// SREFx = 0. SLAU144K sections 22.2.1 and 22.2.6.1.
+#[test]
+fn a_conversion_reads_a_voltage_divider_on_a_pin() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1000, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 767);
+}
+
+/// With ADC10DF set, ADC10MEM reads "left-justified 2s-complement": 767,
+/// 2FFh, is 0FFh above the middle, so 3FC0h. SLAU144K table 22-8.
+#[test]
+fn adc10df_reads_the_result_left_justified_in_twos_complement() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1200, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 0x3FC0);
+}
+
+/// "When REF2_5V = 1, the internal reference is 2.5 V", VR+ with SREFx = 1,
+/// once it has settled for tREFON, 30 µs: a divider of 10 kΩ and 40 kΩ
+/// holds A0 at 2.4 V, 982 of 1023. SLAU144K section 22.2.3, SLAS735J
+/// "10-Bit ADC, Built-In Voltage Reference".
+#[test]
+fn the_internal_reference_is_full_scale_once_settled() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov #0x2070, &0x01b0
+         mov #20, r4
+     settle:
+         dec r4
+         jnz settle
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 982);
+}
+
+/// A conversion against the internal reference within tREFON of setting
+/// REFON: SLAS735J gives the reference only its 30 µs to settle.
+#[test]
+fn a_conversion_against_the_internal_reference_while_it_settles_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov #0x2070, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    assert!(undefined(mcu, "tREFON"));
+}
+
+/// SREFx = 1 selects VREF+, which "REFON = 1 enables". SLAU144K section
+/// 22.2.3.
+#[test]
+fn a_conversion_against_the_internal_reference_with_refon_clear_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov #0x2010, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    assert!(undefined(mcu, "REFON clear"));
+}
+
+/// INCHx = 1011b is "(VCC – VSS) / 2", 1.5 V, which against the 2.5 V
+/// reference is 614 of 1023. Eight cycles of ADC10OSC sample it for 1.6 µs,
+/// more than tVMID(sample). SLAU144K table 22-5, SLAS735J "10-Bit ADC,
+/// Temperature Sensor and Built-In VMID".
+#[test]
+fn vmid_is_half_of_vcc() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0xb000, &0x01b2
+         mov #0x2870, &0x01b0
+         mov #20, r4
+     settle:
+         dec r4
+         jnz settle
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 614);
+}
+
+/// Four cycles of ADC10OSC, 0.8 µs, are less than tVMID(sample), 1220 ns.
+/// SLAS735J "10-Bit ADC, Temperature Sensor and Built-In VMID".
+#[test]
+fn vmid_sampled_for_less_than_tvmid_faults() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0xb000, &0x01b2
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    assert!(undefined(mcu, "tVMID"));
+}
+
+/// The temperature sensor, INCHx = 1010b, has no model.
+#[test]
+fn the_temperature_sensor_is_not_modelled() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0xa000, &0x01b2
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    let what = "the ADC10's temperature sensor";
+    assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
+}
+
+/// A pin that nothing drives has no voltage to convert.
+#[test]
+fn converting_a_floating_pin_is_a_finding() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1000, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    assert_eq!(finding(mcu), (FindingKind::FloatingInput, "an ADC10 input"));
+}
+
+/// ADC10MEM is "Unchanged" by a reset, table 22-3, so it holds nothing
+/// defined until a conversion.
+#[test]
+fn adc10mem_holds_no_defined_value_before_a_conversion() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    assert_eq!(finding(mcu), (FindingKind::UndefinedRegister, "the ADC10's ADC10MEM"));
+}
+
+/// "Resetting ENC in single-channel single-conversion mode stops a
+/// conversion immediately and the results are unpredictable." SLAU144K
+/// section 22.2.6.6.
+#[test]
+fn clearing_enc_during_a_single_conversion_leaves_adc10mem_undefined() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1000, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x1810, &0x01b0
+         bis #0x0003, &0x01b0
+         bic #0x0002, &0x01b0
+         mov &0x01b2, r5
+         mov &0x01b4, r6
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    assert_eq!(finding(mcu), (FindingKind::UndefinedRegister, "the ADC10's ADC10MEM"));
+}
+
+// ---- timing ----
+
+/// "The SHTx bits select the sample period tsample to be 4, 8, 16, or 64
+/// ADC10CLK cycles", after synchronisation with ADC10CLK, and the
+/// conversion "requires 13 ADC10CLK cycles". ADC10CLK is SMCLK divided by
+/// 2, 500 kHz, so 2 µs a cycle. SLAU144K section 22.2.5 and figure 22-3.
+#[test]
+fn a_conversion_samples_for_adc10shtx_and_converts_for_13_cycles() {
+    for (ctl0, cycles) in [(0x0010, 4), (0x0810, 8), (0x1010, 16), (0x1810, 64)] {
+        let mut mcu = chip(msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov #0x1038, &0x01b2
+             mov.b #0x02, &0x004a
+             mov &0x0200, r4
+             mov r4, &0x01b0
+             bis #0x0003, &0x01b0
+             jmp ."
+        ));
+        mcu.write(0x0200, Size::Half, ctl0).unwrap();
+        divider(&mut mcu, "P1.1", 10_000, 30_000);
+        // Sampling starts within a cycle of ADC10CLK of SHI's edge, and the
+        // loop sees each change within its 2 µs.
+        let busy = busy_for(&mut mcu).as_ps() / 1_000_000;
+        let (least, most) = (2 * (cycles + 13) - 2, 2 * (cycles + 14) + 2);
+        assert!((least..=most).contains(&busy), "{cycles}: {busy} µs");
+    }
+}
+
+/// An fADC10CLK below SLAS735J's 0.45 MHz: SMCLK divided by 8 is 125 kHz.
+#[test]
+fn an_adc10clk_outside_fadc10clk_is_a_finding() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x10f8, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    let by = "the ADC10's ADC10CLK, outside SLAS735J's fADC10CLK";
+    assert_eq!(finding(mcu), (FindingKind::ClockFrequency, by));
+}
+
+// ---- sequences and the DTC ----
+
+/// "The sequence begins with the channel selected by INCHx and decrements
+/// to channel A0", with MSC set each conversion starting the next, and the
+/// DTC writes each result from ADC10SA up, setting ADC10IFG once the block
+/// of ADC10DTC1 = 3 is full, which wakes the CPU from LPM0. SLAU144K
+/// sections 22.2.6.2, 22.2.6.5 and 22.2.7.1.
+#[test]
+fn the_dtc_stores_a_sequence_of_channels() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0400, sp
+         mov #0x2002, &0x01b2
+         mov.b #0x07, &0x004a
+         mov.b #3, &0x0049
+         mov #0x0098, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+         bis #0x0018, sr
+         jmp .
+     done:
+         mov &0x0300, r5
+         mov &0x0302, r6
+         mov &0x0304, r7
+         jmp .
+         .section .vectors, \"a\"
+         .space 2 * 21
+         .word done
+         "
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 30_000);
+    divider(&mut mcu, "P1.1", 30_000, 10_000);
+    divider(&mut mcu, "P1.2", 20_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!([5, 6, 7].map(|n| r(&mcu, n)), [614, 256, 767]);
+}
+
+/// A program that converts A2 to A0 with the DTC set to `transfers`, while
+/// the CPU counts in R4.
+fn counting(transfers: u16) -> Standalone {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x2002, &0x01b2
+         mov.b #0x07, &0x004a
+         mov.b &0x0200, &0x0049
+         mov #0x0090, &0x01b0
+         mov #0x0300, &0x01bc
+         clr r4
+         bis #0x0003, &0x01b0
+         .rept 300
+         inc r4
+         .endr
+         jmp ."
+    ));
+    mcu.write(0x0200, Size::Byte, transfers.into()).unwrap();
+    divider(&mut mcu, "P1.0", 10_000, 30_000);
+    divider(&mut mcu, "P1.1", 30_000, 10_000);
+    divider(&mut mcu, "P1.2", 20_000, 30_000);
+    mcu
+}
+
+/// "Each DTC transfer requires one CPU MCLK. To avoid any bus contention
+/// during the DTC transfer, the CPU is halted, if active, for the one MCLK
+/// required for the transfer." Three writes cost the CPU three cycles.
+/// SLAU144K section 22.2.7.
+#[test]
+fn each_dtc_write_halts_the_active_cpu_for_a_cycle_of_mclk() {
+    let count = |transfers| {
+        let mut mcu = counting(transfers);
+        run_to(&mut mcu, 200);
+        r(&mcu, 4)
+    };
+    assert_eq!(count(0) - count(3), 3);
+}
+
+/// "The block ends at ADC10SA + 2n – 2", and "No additional DTC transfers
+/// occur until a write to ADC10SA". SLAU144K section 22.2.7.1.
+#[test]
+fn the_dtc_writes_one_block_and_stops() {
+    let mut mcu = counting(2);
+    mcu.write(0x0304, Size::Half, 0x1234).unwrap();
+    run_to(&mut mcu, 200);
+    let words = [0x0300, 0x0302, 0x0304].map(|addr| mcu.read(addr, Size::Half).unwrap());
+    assert_eq!(words, [614, 256, 0x1234]);
+}
+
+/// In two-block mode ADC10IFG and ADC10B1 are set once block one is full,
+/// and ADC10IFG again, with ADC10B1 cleared, once block two is. The
+/// repeated conversions of A1 fill both blocks of ADC10DTC1 = 2, each in
+/// 77 cycles of ADC10OSC divided by 8, 123 µs, which the CPU sees between.
+/// SLAU144K section 22.2.7.2.
+#[test]
+fn two_block_mode_fills_block_one_then_block_two() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x10e4, &0x01b2
+         mov.b #0x02, &0x004a
+         mov.b #0x08, &0x0048
+         mov.b #2, &0x0049
+         mov #0x1890, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+     one:
+         bit #0x0004, &0x01b0
+         jz one
+         mov.b &0x0048, r5
+         bic #0x0004, &0x01b0
+     two:
+         bit #0x0004, &0x01b0
+         jz two
+         mov.b &0x0048, r6
+         bic #0x0002, &0x01b0
+     idle:
+         bit #0x0001, &0x01b2
+         jnz idle
+         mov &0x0300, r7
+         mov &0x0306, r8
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!([5, 6, 7, 8].map(|n| r(&mcu, n)), [0x0A, 0x08, 767, 767]);
+}
+
+/// "A continuous transfer is selected if ADC10CT bit is set. The DTC does
+/// not stop after block one", and starts again at ADC10SA: the third result
+/// of a block of two goes to ADC10SA, not past the block. SLAU144K section
+/// 22.2.7.3.
+#[test]
+fn adc10ct_starts_the_block_again() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1234, &0x0304
+         mov #0x10e4, &0x01b2
+         mov.b #0x02, &0x004a
+         mov.b #0x04, &0x0048
+         mov.b #2, &0x0049
+         mov #0x1890, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+     one:
+         bit #0x0004, &0x01b0
+         jz one
+         bic #0x0004, &0x01b0
+     two:
+         bit #0x0004, &0x01b0
+         jz two
+         bic #0x0002, &0x01b0
+     idle:
+         bit #0x0001, &0x01b2
+         jnz idle
+         mov &0x0304, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 0x1234);
+}
+
+// ---- triggers ----
+
+/// A program that converts A1 each time Timer0_A3's OUT1 rises, every
+/// 100 µs, in mode `conseq`, and counts the ADC10's interrupts in R5.
+fn timed(conseq: u16) -> Standalone {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0400, sp
+         mov &0x0200, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0018, &0x01b0
+         bis #0x0002, &0x01b0
+         mov #99, &0x0172
+         mov #50, &0x0174
+         mov #0x00e0, &0x0164
+         clr r5
+         eint
+         mov #0x0210, &0x0160
+         jmp .
+     done:
+         inc r5
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 21
+         .word done
+         "
+    ));
+    mcu.write(0x0200, Size::Half, (0x1400 | conseq << 1).into()).unwrap();
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    mcu
+}
+
+/// In repeat-single-channel mode each rising edge of SHI, here Timer0_A3's
+/// OUT1 with SHSx = 01b, starts a conversion, ten in 1 ms after the first
+/// period. SLAU144K
+/// sections 22.2.5 and 22.2.6.3, table 22-5.
+#[test]
+fn a_timer_output_triggers_each_repeated_conversion() {
+    let mut mcu = timed(2);
+    run_to(&mut mcu, 1080);
+    assert_eq!(r(&mcu, 5), 10);
+}
+
+/// "When any other trigger source is used, ENC must be toggled between each
+/// conversion." SLAU144K section 22.2.6.1.
+#[test]
+fn a_timer_triggers_one_single_conversion_until_enc_is_toggled() {
+    let mut mcu = timed(0);
+    run_to(&mut mcu, 1080);
+    assert_eq!(r(&mcu, 5), 1);
+}
+
+// ---- analog enables ----
+
+/// "The ADC10AEx bits provide the ability to disable the port pin input
+/// and output buffers": an output that drives P1.0 high lets it float.
+/// SLAU144K section 22.2.2.1, SLAS735J table 16.
+#[test]
+fn an_analog_enable_takes_the_pin_from_its_port() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x0021
+         mov.b #0x01, &0x0022
+         mov &0x0200, r4
+         mov.b r4, &0x004a
+         jmp ."
+    ));
+    mcu.write(0x0200, Size::Half, 0).unwrap();
+    let net = mcu.pin("P1.0").unwrap();
+    finish(&mut mcu);
+    assert_eq!(mcu.nets().level(net), Level::High);
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x0021
+         mov.b #0x01, &0x0022
+         mov.b #0x01, &0x004a
+         jmp ."
+    ));
+    finish(&mut mcu);
+    assert_eq!(mcu.nets().level(net), Level::Floating);
+}
+
+/// "The analog enable bit of not implemented channels should not be
+/// programmed to 1": the MSP430G2553 has no A12 to A15. SLAU144K table
+/// 22-7.
+#[test]
+fn an_analog_enable_of_a_channel_without_a_pad_faults() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x10, &0x004b
+         jmp ."
+    ));
+    assert!(undefined(mcu, "no pad carries"));
+}
+
+// ---- registers ----
+
+/// ADC10SA is "200h with POR" by SLAU144K table 22-3, and resets to 0h by
+/// table 22-11: no defined value until written.
+#[test]
+fn adc10sa_holds_no_defined_value_until_written() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov &0x01bc, r5
+         jmp ."
+    ));
+    assert_eq!(finding(mcu), (FindingKind::UndefinedRegister, "the ADC10's ADC10SA"));
+}
+
+/// The bits of ADC10CTL0 and ADC10CTL1 that "can be modified only when ENC
+/// = 0", here ADC10SHTx. SLAU144K tables 22-4 and 22-5.
+#[test]
+fn changing_a_bit_that_enc_locks_faults() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0012, &0x01b0
+         mov #0x0812, &0x01b0
+         jmp ."
+    ));
+    assert!(undefined(mcu, "can be modified only when ENC = 0"));
+}
+
+/// ADC10SC starts a conversion only with ENC set. SLAU144K figure 22-5.
+#[test]
+fn adc10sc_with_enc_clear_faults() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0011, &0x01b0
+         jmp ."
+    ));
+    assert!(undefined(mcu, "ADC10SC set with ENC clear"));
+}
+
+/// "A DTC transfer must not be initiated while the ADC10 is busy."
+/// SLAU144K section 22.2.7.
+#[test]
+fn writing_the_dtc_while_busy_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1000, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x1810, &0x01b0
+         bis #0x0003, &0x01b0
+         mov.b #1, &0x0049
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    assert!(undefined(mcu, "while ADC10BUSY is set"));
+}
+
+/// ADC10FETCH "should normally be reset", and SLAU144K says nothing of
+/// setting it. Table 22-9.
+#[test]
+fn setting_adc10fetch_faults() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x0048
+         jmp ."
+    ));
+    assert!(undefined(mcu, "ADC10FETCH"));
+}

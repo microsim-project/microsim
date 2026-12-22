@@ -240,11 +240,14 @@ fn the_reset_values_are_those_of_slau144k() {
     assert_eq!(reset("UCA0CTL1"), (0x01, 0xFF));
     assert_eq!(reset("UCB0CTL0"), (0x01, 0xFF));
     assert_eq!(reset("UCB0CTL1"), (0x01, 0xFF));
-    assert_eq!(reset("ADC10SA"), (0x0200, 0xFFFF));
     for undefined in ["P1IN", "P1OUT", "P1IES", "P2IN", "P2OUT", "P2IES", "P3IN", "P3OUT"] {
         assert_eq!(reset(undefined).1, 0x00, "{undefined}");
     }
-    assert_eq!(reset("ADC10MEM").1, 0x0000);
+    // ADC10SA is "200h with POR" by SLAU144K table 22-3, and resets to 0h by
+    // table 22-11: no defined value.
+    for undefined in ["ADC10MEM", "ADC10SA"] {
+        assert_eq!(reset(undefined).1, 0x0000, "{undefined}");
+    }
 }
 
 /// Each package's pins carry the pads of SLAS735J table 2: 16 of the 24 I/O

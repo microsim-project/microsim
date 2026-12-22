@@ -14,7 +14,8 @@
 //! built with faults until firmware is loaded or written there. A firmware
 //! image goes into flash and the information memory, as a programmer puts
 //! it. The core's writes to either go to the flash controller, which
-//! writes and erases them, see [`crate::flash`]. While its BUSY is set, an
+//! writes and erases them, see [`crate::flash`]. The ADC10's data transfer
+//! controller writes RAM, see [`crate::adc10`]. While its BUSY is set, an
 //! instruction fetched from either is 3FFFh, JMP $, a read faults, and
 //! interrupts are held off, SLAU144K section 7.3.4.
 //!
@@ -34,10 +35,16 @@
 //! the register. Touching an address of the peripherals with no register
 //! faults with the address. The SFRs are what the peripherals share, see
 //! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, the flash
-//! controller, Timer_A, USCI_A0 in UART and SPI mode and USCI_B0 in SPI and
-//! I2C mode have models, see [`crate::port`], [`crate::bcs`],
-//! [`crate::wdt`], [`crate::flash`], [`crate::timer_a`], [`crate::usci_a`],
-//! [`crate::usci_b`], [`crate::spi`] and [`crate::i2c`].
+//! controller, Timer_A, USCI_A0 in UART and SPI mode, USCI_B0 in SPI and
+//! I2C mode and the ADC10 have models, see [`crate::port`],
+//! [`crate::bcs`], [`crate::wdt`], [`crate::flash`], [`crate::timer_a`],
+//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`], [`crate::i2c`] and
+//! [`crate::adc10`]. A pin that the ADC10's analog enable takes is the
+//! ADC10's, and its port leaves it.
+//!
+//! Each write of the ADC10's data transfer controller halts the CPU for a
+//! cycle of MCLK, if it is active, SLAU144K section 22.2.7: the core skips
+//! that cycle before its next instruction.
 //!
 //! The peripherals request vector n on line n, and hear when the core
 //! enters its handler. Vector 30, the NMI's, is non-maskable, and the others
@@ -70,7 +77,7 @@ use microsim_core::chip::{
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
@@ -84,8 +91,8 @@ use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, flag, flash, i2c, port, reset, spi,
-    timer_a, usci_a, usci_b, wdt,
+    Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, adc10, flag, flash, i2c, port,
+    reset, spi, timer_a, usci_a, usci_b, wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -279,6 +286,10 @@ pub struct Processor {
     /// What the flash controller kept the core from as the instruction in
     /// progress started, which its replay after an access sees again.
     busy: Option<flash::Busy>,
+    /// The ADC10.
+    adc10: Option<PeripheralId>,
+    /// The ADC10's DTC writes that have halted the core.
+    halted: u64,
 }
 
 /// What a step of the core waits for.
@@ -294,7 +305,7 @@ enum Waiting {
 }
 
 impl Processor {
-    fn new(flash: Option<PeripheralId>) -> Processor {
+    fn new(flash: Option<PeripheralId>, adc10: Option<PeripheralId>) -> Processor {
         Processor {
             cpu: Cpu::new(),
             waiting: None,
@@ -303,7 +314,17 @@ impl Processor {
             low_power: 0,
             flash,
             busy: None,
+            adc10,
+            halted: 0,
         }
+    }
+
+    /// The cycles for which the ADC10's DTC has halted the core since it
+    /// last looked, one for each of its writes while the CPU was active.
+    fn halts(&mut self, chip: &Chip) -> u64 {
+        let Some(id) = self.adc10 else { return 0 };
+        let halts = chip.io.peripherals.typed::<adc10::Adc10>(id).regs(adc10::Regs::halts);
+        halts - std::mem::replace(&mut self.halted, halts)
     }
 
     /// What the flash controller keeps the core from, if the chip has one.
@@ -480,7 +501,72 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         }
         functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "adc10") {
+        for (_, y) in adc10_channels(device, &peripheral.name) {
+            let name = format!("{}.A{y}", peripheral.name);
+            functions.analog.insert(name.clone(), sim.add_net(format!("{name}.AE")));
+        }
+    }
     functions
+}
+
+/// The pads that carry the channels Ay of the ADC10 `name` of `device`,
+/// with y.
+fn adc10_channels(device: &Description, name: &str) -> Vec<(String, u16)> {
+    let mut channels = Vec::new();
+    for pad in &device.pads {
+        for function in pad.functions.iter().filter(|f| f.peripheral.as_deref() == Some(name)) {
+            let y = function.signal.strip_prefix('A').and_then(|y| y.parse().ok());
+            if let Some(y) = y.filter(|&y: &u16| y < 16) {
+                channels.push((pad.name.clone(), y));
+            }
+        }
+    }
+    channels
+}
+
+/// The ADC10 `peripheral` of `device`, which reads the pins in `pins`
+/// against `rails`, drives the analog enables in `functions` and takes SHI
+/// from Timer0_A3's outputs there, with the parameters that `params`
+/// choose.
+fn new_adc10(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    pins: &BTreeMap<String, NetId>,
+    functions: &Functions,
+    (rails, params): (Rails, &Params),
+    sim: &mut Builder,
+) -> Result<adc10::Adc10, String> {
+    let name = &peripheral.name;
+    let carries = |signal: &str| {
+        let carries = |f: &Function| f.peripheral.as_deref() == Some(name) && f.signal == signal;
+        let pad = device.pads.iter().find(|pad| pad.functions.iter().any(carries));
+        pad.and_then(|pad| pins.get(&pad.name)).copied()
+    };
+    let mut channels = [None; 16];
+    let mut enables = Vec::new();
+    for (pad, y) in adc10_channels(device, name) {
+        channels[usize::from(y)] = pins.get(&pad).copied();
+        let net = functions.analog[&format!("{name}.A{y}")];
+        // ADC10AE0's bits are A0 to A7, and ADC10AE1's 4 to 7 are A12 to
+        // A15, so that bit y of both is Ay. SLAU144K tables 22-6 and 22-7.
+        enables.push((y, sim.add_driver(net, INTERNAL)));
+    }
+    let timer =
+        device.peripherals.iter().find(|p| p.kind == "timer_a3" && p.n.as_deref() == Some("0"));
+    let trigger =
+        |x| timer.and_then(|t| functions.outputs.get(&format!("{}.OUT{x}", t.name)).copied());
+    let (veref_plus, vref_minus) = (carries("VEREF+"), carries("VREF-"));
+    let triggers = [trigger(1), trigger(0), trigger(2)];
+    let ram = device.memories.iter().find(|memory| memory.name == "ram");
+    let ram = ram.and_then(|ram| Some(ram.start..ram.start + ram.size?));
+    let ram = ram.ok_or("its RAM has no size")?;
+    let wiring = adc10::Wiring { channels, veref_plus, vref_minus, rails, triggers, ram };
+    let component = sim.component();
+    let osc_hz = frequency(device, "fADC10OSC", params, sim, component)?;
+    let volts = |symbol| voltage(device, symbol, params, sim, component);
+    let vref = [volts("VREF+(1.5V)")?, volts("VREF+(2.5V)")?];
+    adc10::new(peripheral, wiring, adc10::Params { osc_hz, vref }, enables)
 }
 
 /// The DCO, which runs at `hz` after reset, with the frequencies of
@@ -715,7 +801,8 @@ impl CoreMemory for Memory {
     }
 
     /// The flash controller writes flash and the information memory, as it
-    /// programs and erases them.
+    /// programs and erases them, and the ADC10's DTC writes RAM, the only
+    /// memory it is let write.
     fn master_write(
         &mut self,
         addr: u32,
@@ -723,9 +810,6 @@ impl CoreMemory for Memory {
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.span(addr, size)?;
-        if self.is_ram(addr) {
-            return Some(Err(ComponentFault::Unmodelled { what: "a bus master's access to RAM" }));
-        }
         self.debug_write(addr, size, value)
     }
 
@@ -830,6 +914,22 @@ fn frequency(
     Ok(parameter.frequency_in(params, sim, component)?.as_hz())
 }
 
+/// The voltage `symbol` of `device` in volts, as `params` choose it for
+/// `component` in `sim`: its description's checked parameter of that name.
+fn voltage(
+    device: &Description,
+    symbol: &str,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<f64, String> {
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+    let Some(parameter) = parameter.filter(|parameter| parameter.voltage().is_some()) else {
+        return Err(format!("its description needs a checked parameter {symbol}, a voltage"));
+    };
+    Ok(parameter.voltage_in(params, sim, component)?.as_volts())
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
@@ -853,6 +953,8 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, part, params, skip_start_up, settings, calibrated, adc10 } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let rails =
+            wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
         let package = package(device, part.as_deref()).map_err(refuse)?;
         let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
         let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
@@ -871,7 +973,7 @@ impl Core for Processor {
         let functions = functions(device, sim);
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        let (mut shared, mut flash_id) = (None, None);
+        let (mut shared, mut flash_id, mut adc10_id) = (None, None, None);
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
             let id = match &peripheral.kind[..] {
@@ -912,6 +1014,11 @@ impl Core for Processor {
                     let new = usci_b::new(device, peripheral, &pins, drivers, i2c);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
+                "adc10" => {
+                    let new =
+                        new_adc10(device, peripheral, &pins, &functions, (rails, &params), sim);
+                    *adc10_id.insert(peripherals.push(name, new.map_err(refuse)?))
+                }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             for register in &peripheral.registers {
@@ -926,7 +1033,7 @@ impl Core for Processor {
         let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
         let mut memory = Memory::new(device).map_err(refuse)?;
         write_segment_a(&mut memory, &calibrated, adc10).map_err(refuse)?;
-        let processor = Processor::new(flash_id);
+        let processor = Processor::new(flash_id, adc10_id);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
 
@@ -949,6 +1056,14 @@ impl Core for Processor {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        // The DTC's writes since the last instruction began each halted the
+        // core for a cycle of MCLK, SLAU144K section 22.2.7. The core takes
+        // them before the next.
+        let halts = self.halts(chip);
+        if halts > 0 {
+            self.cpu.skip_until(self.cpu.now() + halts);
+            return Ok(CoreStep::Running);
+        }
         let busy = self.busy(chip);
         self.busy = busy;
         // SLAU144K section 7.3.4: "Interrupts are automatically disabled
