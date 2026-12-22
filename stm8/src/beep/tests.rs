@@ -2,6 +2,7 @@
 //! PD_CR1 makes push-pull. DS6120 rev 15 table 6.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
@@ -10,8 +11,11 @@ use microsim_loader::parse_ihex;
 use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{fault_by, read, run, unmodelled_in};
-use crate::lsi::Lsi;
 use crate::{stm8s103, stm8s105};
+
+/// The LSI's start-up time, the only one the datasheets give: DS6120 rev 15
+/// table 35.
+const LSI_START_UP: Time = Time::from_us(7);
 
 /// Makes PD4 push-pull and writes BEEP_CSR with what is at 0x0010, which
 /// the test writes.
@@ -19,7 +23,7 @@ const BEEPS: &str = stm8_asm!("mov 0x5012, #0x10\n ld a, 0x0010\n ld 0x50F3, a\n
 
 /// A chip from `config`, starting at once, running `hex`.
 fn chip_with(config: Config, hex: &str) -> Standalone {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
 }
@@ -78,7 +82,7 @@ fn the_output_changes_at_the_lsis_edges_between_those_of_fmaster() {
     let history = mcu.nets().history(mcu.pin("PD4").unwrap());
     let changes: Vec<_> = history.iter().skip_while(|&&(_, at)| at != Level::Low).collect();
     let (started, _) = *changes[0];
-    let ready = started + Lsi::MAX_START_UP;
+    let ready = started + LSI_START_UP;
     for (k, &&(time, level)) in (1..).zip(&changes[1..]) {
         assert_eq!(time, ready + Time::from_ns(k * 15_625), "change {k}");
         assert_eq!(level, if k % 2 == 1 { Level::High } else { Level::Low }, "change {k}");
@@ -92,8 +96,8 @@ fn the_output_changes_at_the_lsis_edges_between_those_of_fmaster() {
 /// BEEPDIV of 14 and 0.98 kHz with BEEPSEL 00.
 #[test]
 fn the_calibration_of_section_13_2_2_gives_about_1_khz() {
-    let lsi = Lsi { hz: 110_000, ..Lsi::TYPICAL };
-    let mut mcu = chip_with(Config::new(stm8s103::device()).lsi(lsi), BEEPS);
+    let config = Config::new(stm8s103::device()).param("fLSI", "110 kHz").unwrap();
+    let mut mcu = chip_with(config, BEEPS);
     mcu.write(0x0010, Size::Byte, 0x20 | 12).unwrap();
     run(&mut mcu, Time::from_ms(10));
     assert!(beeps_at(&mcu, Time::from_ps(8 * 14 * 1_000_000_000_000 / 110_000)));

@@ -2,6 +2,7 @@
 //! debugger while the core loops, and watched at NRST.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -10,9 +11,12 @@ use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_u1, named, of_u1};
-use crate::lsi::Lsi;
 use crate::rst::IWDGF;
 use crate::stm8s103;
+
+/// The LSI's start-up time, the only one the datasheets give: DS6120 rev 15
+/// table 35.
+const LSI_START_UP: Time = Time::from_us(7);
 
 const KR: u32 = 0x50E0;
 const PR: u32 = 0x50E1;
@@ -40,7 +44,7 @@ fn chip_with(config: Config) -> Standalone {
 /// A chip from `config` with the option bytes `options`, each with its
 /// address, as a programmer writes them, as [`chip_with`].
 fn chip_with_options(config: Config, options: &[(u32, u8)]) -> Standalone {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {
         mcu.write(addr, Size::Byte, value.into()).unwrap();
@@ -97,7 +101,7 @@ fn period(hz: u64) -> Time {
 fn assert_reset_after(mcu: &Standalone, from: Time, hz: u64, p: u64, r: u64, starts: bool) {
     let lsi = period(hz);
     let d = Time::from_ps(lsi.as_ps() * (2 * p * r + 6));
-    let late = if starts { Lsi::MAX_START_UP } else { Time::ZERO } + lsi + Time::from_ns(500);
+    let late = if starts { LSI_START_UP } else { Time::ZERO } + lsi + Time::from_ns(500);
     let reset = reset_at(mcu, from).expect("the chip was reset");
     assert!(reset >= from + d, "reset {} after {}, before D = {d}", reset - from, from);
     assert!(reset <= from + d + late, "reset {} after {}, D = {d}", reset - from, from);
@@ -211,8 +215,8 @@ fn the_prescaler_divides_the_counter_clock() {
 /// T and D are in LSI periods. RM0016 rev 14 section 14.2.
 #[test]
 fn the_timeout_follows_the_lsi() {
-    let lsi = Lsi { hz: 110_000, ..Lsi::TYPICAL };
-    let mut mcu = chip_with(Config::new(stm8s103::device()).lsi(lsi));
+    let config = Config::new(stm8s103::device()).param("fLSI", "110 kHz").unwrap();
+    let mut mcu = chip_with(config);
     key(&mut mcu, 0xCC);
     key(&mut mcu, 0x55);
     write(&mut mcu, RLR, 0x00);
@@ -291,4 +295,19 @@ fn what_is_not_modelled_or_undefined_faults() {
             PeripheralFault::Unmodelled { what: "an access to the IWDG wider than a byte" }
         )))
     );
+}
+
+/// Unless set, fLSI is anywhere within the datasheet's limits, as the
+/// simulation's seed chooses. DS6120 rev 15 table 35.
+#[test]
+fn the_lsi_is_as_the_simulation_chooses() {
+    let device = stm8s103::device();
+    let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
+    mcu.load(&parse_ihex(stm8_asm!("loop: jra loop")).unwrap()).unwrap();
+    let draw = microsim_core::param::draw(mcu.sim.seed(), "U1", "fLSI");
+    let hz = device.lsi_frequency.nearest(Param::Random, draw).unwrap().as_hz();
+    assert_ne!(hz, 128_000);
+    let started = key(&mut mcu, 0xCC);
+    run_to(&mut mcu, started + Time::from_ms(25));
+    assert_reset_after(&mcu, started, hz, 4, 256, true);
 }

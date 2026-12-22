@@ -3,8 +3,8 @@
 //! and the beeper, and can be the master clock.
 //!
 //! Its frequency differs from chip to chip and with voltage and
-//! temperature, so a test chooses it, within what the datasheets allow.
-//! [`Lsi::TYPICAL`] is the default.
+//! temperature. It is the parameter fLSI of a chip's description, and its
+//! start-up time the parameter tsu(LSI).
 //!
 //! The oscillator runs while one of its users needs it: once the
 //! independent watchdog is started, which forces it on (RM0016 rev 14 table
@@ -21,12 +21,15 @@
 //! which the watchdog, the auto-wakeup unit and the beeper are in, so that
 //! they count its edges. [`hold`] and [`release`] start and stop it.
 
+use microsim_core::ComponentId;
+use microsim_core::param::Params;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Time;
+use microsim_core::sim::{Sim, Time};
 
+use crate::description::Description;
 use crate::shared::Shared;
 
-/// The LSI's frequency and start-up time, as a test chooses them.
+/// The LSI of one chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lsi {
     pub hz: u64,
@@ -35,48 +38,22 @@ pub struct Lsi {
 }
 
 impl Lsi {
-    /// 128 kHz, the typical fLSI of DS6120 rev 15 table 35, DS7147 rev 10
-    /// table 35, DS5855 rev 16 table 34 and DS5839 rev 13 table 34, and the
-    /// longest tsu(LSI), 7 µs, as none of them gives a typical one.
-    pub const TYPICAL: Lsi = Lsi { hz: 128_000, start_up: Lsi::MAX_START_UP };
-
-    /// The lowest fLSI: 110 kHz in DS6120 rev 15, DS5855 rev 16 and DS5839
-    /// rev 13. DS7147 rev 10 gives only the typical value.
-    pub const MIN_HZ: u64 = 110_000;
-
-    /// The highest fLSI: 146 kHz in DS5839 rev 13, where DS6120 rev 15 and
-    /// DS5855 rev 16 give 150 kHz. The model takes the lower, which every
-    /// datasheet allows.
-    pub const MAX_HZ: u64 = 146_000;
-
-    /// The longest tsu(LSI), the LSI oscillator wakeup time, in each of the
-    /// datasheets.
-    pub const MAX_START_UP: Time = Time::from_us(7);
-
-    /// Why the datasheets rule this choice out, if they do.
-    pub fn check(self) -> Result<(), String> {
-        if !(Lsi::MIN_HZ..=Lsi::MAX_HZ).contains(&self.hz) {
-            return Err(format!(
-                "an LSI of {} Hz, outside the {} to {} Hz of the datasheets",
-                self.hz,
-                Lsi::MIN_HZ,
-                Lsi::MAX_HZ
-            ));
-        }
-        if self.start_up > Lsi::MAX_START_UP {
-            return Err(format!(
-                "an LSI start-up time of {}, above the {} of the datasheets",
-                self.start_up,
-                Lsi::MAX_START_UP
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl Default for Lsi {
-    fn default() -> Self {
-        Lsi::TYPICAL
+    /// The LSI of a `device`, the component `component` of `sim`, as `params`
+    /// choose its parameters, or why its description does not give them.
+    pub(crate) fn of(
+        device: &Description,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Lsi, String> {
+        let hz = params
+            .value("fLSI", &device.lsi_frequency, sim, component)
+            .map_err(|error| format!("parameter fLSI: {error}"))?
+            .as_hz();
+        let start_up = params
+            .value("tsu(LSI)", &device.lsi_start_up, sim, component)
+            .map_err(|error| format!("parameter tsu(LSI): {error}"))?;
+        Ok(Lsi { hz, start_up })
     }
 }
 
@@ -172,26 +149,11 @@ pub fn release(cx: &mut BusCx, user: User) {
 mod tests {
     use super::*;
 
-    /// DS6120 rev 15 table 35: from 110 to 150 kHz, and DS5839 rev 13 table
-    /// 34: to 146 kHz. tsu(LSI) is 7 µs at most in both.
-    #[test]
-    fn a_choice_outside_the_datasheets_is_refused() {
-        assert_eq!(Lsi::TYPICAL.check(), Ok(()));
-        assert_eq!(Lsi::TYPICAL, Lsi { hz: 128_000, start_up: Time::from_us(7) });
-        for hz in [Lsi::MIN_HZ, Lsi::MAX_HZ] {
-            assert_eq!(Lsi { hz, ..Lsi::TYPICAL }.check(), Ok(()));
-        }
-        assert!(Lsi { hz: 109_999, ..Lsi::TYPICAL }.check().is_err());
-        assert!(Lsi { hz: 146_001, ..Lsi::TYPICAL }.check().is_err());
-        let slow = Lsi { start_up: Time::from_us(8), ..Lsi::TYPICAL };
-        assert!(slow.check().unwrap_err().contains("start-up"));
-    }
-
     /// The oscillator runs while any user needs it, and starts again, with
     /// its start-up time, once one needs it after it stopped.
     #[test]
     fn it_runs_while_a_user_needs_it() {
-        let mut lsi = Oscillator::new(Lsi::TYPICAL);
+        let mut lsi = Oscillator::new(Lsi { hz: 128_000, start_up: Time::from_us(7) });
         assert_eq!(lsi.start(Time::ZERO, User::Iwdg), Time::from_us(7));
         assert_eq!(lsi.start(Time::from_us(20), User::Awu), Time::from_us(7), "it runs");
         assert!(!lsi.release(User::Awu), "the IWDG needs it");

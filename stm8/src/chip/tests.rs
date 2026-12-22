@@ -9,6 +9,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_desc::Limits;
 use microsim_loader::{Segment, parse_ihex};
@@ -1047,13 +1048,42 @@ fn t_temp_is_1700_us_at_most_on_every_chip() {
     }
 }
 
+/// fLSI is 128 kHz typical, and tsu(LSI) 7 µs at most. The limits of fLSI
+/// differ: 110 to 150 kHz in DS6120 rev 15 table 35 and DS5855 rev 16 table
+/// 34, 110 to 146 kHz in DS5839 rev 13 table 34, and none in DS7147 rev 10
+/// table 35.
 #[test]
-fn a_chip_needs_a_checked_t_temp() {
-    let needs = "STM8S103 needs a checked parameter tTEMP, a time";
-    let error = edited(|chip| chip.parameters.clear());
-    assert_eq!(error.unwrap_err().message, needs);
-    let error = edited(|chip| chip.parameters[0].checked = false);
-    assert_eq!(error.unwrap_err().message, needs);
+fn the_lsi_is_as_each_chips_datasheet_has_it() {
+    let khz = |khz| Some(Frequency::from_khz(khz));
+    let chips = [
+        (stm8s::stm8s103(), khz(110), khz(150)),
+        (stm8s::stm8s003(), None, None),
+        (stm8s::stm8s105(), khz(110), khz(150)),
+        (stm8s::stm8s207(), khz(110), khz(146)),
+    ];
+    for (chip, minimum, maximum) in chips {
+        let chip = chip.unwrap();
+        let part = &chip.parts.iter().find(|part| part.checked).unwrap().name;
+        let device = Description::new(&chip, part).unwrap();
+        let limits = Limits { minimum, typical: khz(128), maximum };
+        assert_eq!(device.lsi_frequency, limits, "{}", chip.name);
+        let limits = Limits { minimum: None, typical: None, maximum: Some(Time::from_us(7)) };
+        assert_eq!(device.lsi_start_up, limits, "{}", chip.name);
+    }
+}
+
+#[test]
+fn a_chip_needs_its_parameters_checked() {
+    for (symbol, is) in [("tTEMP", "time"), ("fLSI", "frequency"), ("tsu(LSI)", "time")] {
+        let needs = format!("STM8S103 needs a checked parameter {symbol}, a {is}");
+        let error = edited(|chip| chip.parameters.retain(|parameter| parameter.symbol != symbol));
+        assert_eq!(error.unwrap_err().message, needs);
+        let error = edited(|chip| {
+            let mut parameters = chip.parameters.iter_mut();
+            parameters.find(|parameter| parameter.symbol == symbol).unwrap().checked = false;
+        });
+        assert_eq!(error.unwrap_err().message, needs);
+    }
 }
 
 #[test]

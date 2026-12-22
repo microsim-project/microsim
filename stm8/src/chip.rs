@@ -115,35 +115,28 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What an STM8 chip is built from: the part, as its description gives
-/// it, how long it stays in reset after power-on, its LSI, and the HSE
-/// crystal on the board, if there is one.
+/// it, the values of its parameters, and the HSE crystal on the board, if
+/// there is one.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
     params: Params,
     skip_start_up: bool,
-    lsi: Lsi,
     crystal: Option<Crystal>,
 }
 
 impl Config {
     /// The part `device`, with its parameters as the simulation chooses
-    /// them, a typical LSI, on a board without an HSE crystal.
+    /// them, on a board without an HSE crystal.
     pub fn new(device: &'static Description) -> Config {
         let params = Params::default();
-        Config { device, params, skip_start_up: false, lsi: Lsi::TYPICAL, crystal: None }
+        Config { device, params, skip_start_up: false, crystal: None }
     }
 
     /// The HSE crystal on OSCIN and OSCOUT. Building the chip fails if its
     /// datasheet does not allow its frequency. See [`crate::clk`].
     pub fn crystal(mut self, crystal: Crystal) -> Config {
         self.crystal = Some(crystal);
-        self
-    }
-
-    /// The LSI's frequency and start-up time. See [`crate::lsi`].
-    pub fn lsi(mut self, lsi: Lsi) -> Config {
-        self.lsi = lsi;
         self
     }
 
@@ -1013,7 +1006,7 @@ impl Core for Processor {
     /// put on a net of the board, named like `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, params, skip_start_up, lsi, crystal } = config;
+        let Config { device, params, skip_start_up, crystal } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let component = sim.component();
         let delay = match skip_start_up {
@@ -1024,7 +1017,7 @@ impl Core for Processor {
                     .map_err(|error| refuse(format!("parameter tTEMP: {error}")))?,
             ),
         };
-        lsi.check().map_err(refuse)?;
+        let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);
         let mut peripherals = Peripherals::new();

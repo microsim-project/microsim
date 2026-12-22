@@ -10,6 +10,7 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::ComponentFault;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
@@ -20,9 +21,12 @@ use crate::chip::{Config, Standalone};
 use crate::halt::tests::{
     EDGE, SLACK, driver, fall_at_edge, fault_by, in_u1, marked, read, run, unmodelled_in,
 };
-use crate::lsi::Lsi;
 use crate::rst::IWDGF;
 use crate::stm8s103;
+
+/// The LSI's start-up time, the only one the datasheets give: DS6120 rev 15
+/// table 35.
+const LSI_START_UP: Time = Time::from_us(7);
 
 /// The program, which writes CLK_ICKR, FLASH_CR1, AWU_APR, AWU_TBR, CFG_GCR
 /// and AWU_CSR from 0x0010 to 0x0015, and halts.
@@ -70,7 +74,7 @@ const LSI_PERIOD: Time = Time::from_ps(7_812_500);
 /// A chip from `config`, starting at once, running [`PROGRAM`] with
 /// `settings`.
 fn chip_with(config: Config, settings: Settings) -> Standalone {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(PROGRAM).unwrap()).unwrap();
     let Settings { ickr, flash_cr1, apr, tbr, gcr, csr } = settings;
     for (offset, value) in [ickr, flash_cr1, apr, tbr, gcr, csr].into_iter().enumerate() {
@@ -86,7 +90,7 @@ fn chip(settings: Settings) -> Standalone {
 
 /// An STM8S103F3 running `hex`, starting at once.
 fn running(hex: &str) -> Standalone {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -102,7 +106,7 @@ fn woken_after_halt(mcu: &Standalone) -> Time {
 /// start at its next edge, and the core synchronises to another.
 fn wakes_after(woken: Time, interval: Time, period: Time) -> bool {
     let earliest = interval + Time::from_us(1);
-    let latest = earliest + Lsi::MAX_START_UP + period + period + SLACK;
+    let latest = earliest + LSI_START_UP + period + period + SLACK;
     woken >= earliest && woken <= latest
 }
 
@@ -127,8 +131,8 @@ fn the_awu_wakes_the_chip_from_active_halt_after_its_interval() {
 /// 6.98 ms.
 #[test]
 fn the_interval_follows_the_lsi() {
-    let lsi = Lsi { hz: 110_000, ..Lsi::TYPICAL };
-    let mut mcu = chip_with(Config::new(stm8s103::device()).lsi(lsi), SIX_MS);
+    let config = Config::new(stm8s103::device()).param("fLSI", "110 kHz").unwrap();
+    let mut mcu = chip_with(config, SIX_MS);
     run(&mut mcu, Time::from_ms(10));
     let woken = woken_after_halt(&mcu);
     let interval = Time::from_ps(768_000_000_000_000 / 110_000);

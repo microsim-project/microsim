@@ -5,6 +5,7 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
+use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
@@ -14,7 +15,6 @@ use super::*;
 use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{SLACK, driver, fault_by, marked, named, read, run, unmodelled_in};
-use crate::lsi::Lsi;
 use crate::shared::Shared;
 use crate::{stm8s103, stm8s207};
 
@@ -31,7 +31,7 @@ const STABILISATION: Time = Time::from_us(256);
 
 /// A chip built from `config`, running `hex`, starting at once.
 fn chip_with(config: Config, hex: &str) -> Standalone {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
 }
@@ -424,7 +424,7 @@ fn halt_with_the_hse_as_master_clock_and_fhwu_clear_faults() {
 // ---- the LSI ----
 
 /// The LSI's start-up time in the tests, the longest the datasheets allow.
-const LSI_START_UP: Time = Lsi::MAX_START_UP;
+const LSI_START_UP: Time = Time::from_us(7);
 
 /// OPT3, with LSI_EN its bit 3. DS6120 rev 15 tables 11 and 12.
 const OPT3: u32 = 0x4805;

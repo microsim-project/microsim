@@ -794,3 +794,17 @@ type = "time"
 maximum = "1.7 ms"
 conditions = "VDD rising"
 checked = true
+
+# DS5839 rev 13 table 34: the LSI's frequency.
+[parameter.fLSI]
+type = "frequency"
+minimum = "110 kHz"
+typical = "128 kHz"
+maximum = "146 kHz"
+checked = true
+
+# DS5839 rev 13 table 34: the LSI oscillator's wakeup time.
+[parameter."tsu(LSI)"]
+type = "time"
+maximum = "7 us"
+checked = true

@@ -6,6 +6,7 @@ use std::fmt;
 
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::Time;
+use microsim_core::units::Frequency;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
 
 use crate::gate::Gate;
@@ -38,6 +39,10 @@ pub struct Description {
     /// tTEMP, the reset release delay after power-on, as the chip's
     /// parameter of that name gives it: see [`crate::reset`].
     pub t_temp: Limits<Time>,
+    /// fLSI, the chip's parameter of that name: see [`crate::lsi`].
+    pub lsi_frequency: Limits<Frequency>,
+    /// tsu(LSI), the LSI's start-up time, the chip's parameter of that name.
+    pub lsi_start_up: Limits<Time>,
     /// The chip's name, such as `"STM8S103"`.
     pub chip: String,
     /// The parameters of the chip's datasheet that are checked.
@@ -234,13 +239,23 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
     }
 }
 
-/// tTEMP as `chip`'s description gives it: its checked parameter of that
-/// name, a time.
-fn t_temp(chip: &Chip) -> Result<Limits<Time>, Error> {
-    let parameter = chip.parameter("tTEMP").filter(|parameter| parameter.checked);
+/// The parameter `symbol` as `chip`'s description gives it, which has to be
+/// checked, and a time.
+fn time(chip: &Chip, symbol: &str) -> Result<Limits<Time>, Error> {
+    let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
     match parameter.and_then(Parameter::time) {
         Some(limits) => Ok(limits),
-        None => error(format!("{} needs a checked parameter tTEMP, a time", chip.name)),
+        None => error(format!("{} needs a checked parameter {symbol}, a time", chip.name)),
+    }
+}
+
+/// The parameter `symbol` as `chip`'s description gives it, which has to be
+/// checked, and a frequency.
+fn frequency(chip: &Chip, symbol: &str) -> Result<Limits<Frequency>, Error> {
+    let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
+    match parameter.and_then(Parameter::frequency) {
+        Some(limits) => Ok(limits),
+        None => error(format!("{} needs a checked parameter {symbol}, a frequency", chip.name)),
     }
 }
 
@@ -336,7 +351,9 @@ impl Description {
             pads,
             nrst,
             options,
-            t_temp: t_temp(chip)?,
+            t_temp: time(chip, "tTEMP")?,
+            lsi_frequency: frequency(chip, "fLSI")?,
+            lsi_start_up: time(chip, "tsu(LSI)")?,
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
