@@ -19,5 +19,9 @@ microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
 
+[[bench]]
+name = "rp2040"
+harness = false
+
 [lints]
 workspace = true
