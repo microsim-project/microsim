@@ -45,8 +45,8 @@ pub(crate) const F3: UniqueId = UniqueId { address: 0x1FFF_F7AC, default: DEFAUL
 
 /// The registers of the size and the package, which have 16 bits, are read as
 /// words by ST's drivers.
-// TODO: check on hardware what the upper half of each reads. No document says.
-// It is 0 here.
+// TODO: check on hardware what the upper half of each reads, as for the G0. No
+// document says. It is 0 here.
 pub(crate) fn c0(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
     // RM0490 rev 6 section 31.3, for the STM32C031xx.
     let package = match device.package.as_str() {
@@ -64,6 +64,10 @@ pub(crate) fn c0(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
 ///
 /// Section 41.3 has no code for the STM32G071's WLCSP25, so there the package
 /// is not modelled.
+///
+/// No document says what the rest of the two words holds. Those of a
+/// revision B STM32G071RBT6 on a NUCLEO-G071RB read 0xFF01_FF0C and
+/// 0xFFFF_0080 (ENG-1147, 2026-12-22), so the words have those bits here.
 pub(crate) fn g0(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
     let package = match device.package.as_str() {
         "UFQFPN28" => Some(0b0000),
@@ -75,7 +79,9 @@ pub(crate) fn g0(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
         _ => None,
     };
     let package = package.filter(|_| device.chip == "STM32G071");
-    size_and_package(device, 0x1FFF_75E0, package)
+    let words = size_and_package(device, 0x1FFF_75E0, package);
+    let rest = |address| if address == 0x1FFF_7500 { 0xFF01_FF00 } else { 0xFFFF_0000 };
+    words.into_iter().map(|(address, word)| (address, rest(address) | word)).collect()
 }
 
 /// The size of the flash, from RM0316 rev 10 section 34.2.
@@ -120,7 +126,7 @@ mod tests {
     }
 
     /// RM0444 rev 6 sections 41.2 and 41.3, whose codes tell the GP and the N
-    /// versions apart.
+    /// versions apart. PKG\[3:0\] is bits 3:0, and bits 15:4 are reserved.
     #[test]
     fn an_stm32g071_has_the_size_of_its_flash_and_the_code_of_its_package() {
         for (part, size, package) in [
@@ -136,8 +142,22 @@ mod tests {
         ] {
             let mut mcu = chip(stm32g071::part(part).unwrap());
             assert_eq!(mcu.read(0x1FFF_75E0, Size::Half), Ok(size), "{part}");
-            assert_eq!(mcu.read(0x1FFF_7500, Size::Half), Ok(package), "{part}");
+            assert_eq!(
+                mcu.read(0x1FFF_7500, Size::Half).map(|word| word & 0xF),
+                Ok(package),
+                "{part}"
+            );
         }
+    }
+
+    /// RM0444 rev 6 sections 41.2 and 41.3 give the low halves of the words. A
+    /// revision B STM32G071RBT6 on a NUCLEO-G071RB reads 0xFF01_FF0C and
+    /// 0xFFFF_0080 in all (ENG-1147, 2026-12-22).
+    #[test]
+    fn an_stm32g071_has_the_rest_of_the_words_as_the_chip_reads() {
+        let mut mcu = chip(stm32g071::part("STM32G071RBT").unwrap());
+        assert_eq!(mcu.read(0x1FFF_7500, Size::Word), Ok(0xFF01_FF0C));
+        assert_eq!(mcu.read(0x1FFF_75E0, Size::Word), Ok(0xFFFF_0080));
     }
 
     /// RM0444 rev 6 section 41.3 has no code for the WLCSP25, and one for an
