@@ -869,6 +869,9 @@ pub fn new(
 /// the channels' outputs as they are then.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
+        // The inputs are taken in at an edge of fMASTER, with all that has
+        // changed by then.
+        cx.edge().await;
         let (wake, inputs, drives) = cx.access(|regs, bus| {
             regs.sync(bus.cycle, bus.nets, bus.clock);
             (regs.next_wake(bus.cycle, bus.nets, bus.clock), regs.inputs(), regs.drives(bus.cycle))

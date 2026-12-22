@@ -423,6 +423,46 @@ fn a_pulse_shorter_than_the_filter_is_not_captured() {
     assert_eq!(read16(&mut mcu, CCR2H), 208);
 }
 
+/// RM0016 rev 14 section 17.5.3: a channel latches the counter "after a
+/// transition detected on the corresponding ICi signal", its own, so two that
+/// have an edge in the same cycle both do.
+#[test]
+fn two_inputs_that_change_in_one_cycle_are_both_captured() {
+    let mut mcu = idle();
+    let [pd4, pd3] = ["PD4", "PD3"].map(|pin| board(&mut mcu, pin));
+    write(&mut mcu, CCMR1, 0x01);
+    write(&mut mcu, CCMR2, 0x01);
+    write(&mut mcu, CCER1, 0x11);
+    let cen = start(&mut mcu, 0);
+    let between = mcu.time_of_cycle(cen + 100);
+    mcu.schedule_drive(pd4, Drive::High, between + Time::from_ns(100));
+    mcu.schedule_drive(pd3, Drive::High, between + Time::from_ns(300));
+    run_to(&mut mcu, cen, 150);
+    assert_eq!(read(&mut mcu, SR1), CC1IF | CC2IF);
+    assert_eq!([CCR1H, CCR2H].map(|ccr| read16(&mut mcu, ccr)), [101; 2]);
+}
+
+/// A filter's sample at an edge of fMASTER reads its input just before that
+/// edge, and not as another input changes earlier in the cycle.
+#[test]
+fn a_filter_samples_after_all_changes_of_a_cycle() {
+    let mut mcu = idle();
+    let [pd4, pd3] = ["PD4", "PD3"].map(|pin| board(&mut mcu, pin));
+    write(&mut mcu, CCMR1, 0x01);
+    write(&mut mcu, CCMR2, 0x31);
+    write(&mut mcu, CCER1, 0x11);
+    let cen = start(&mut mcu, 0);
+    // The eighth sample is at cycle 108, just after PD3 fell again.
+    for (driver, drive, cycle, ns) in
+        [(pd3, Drive::High, 100, 200), (pd4, Drive::High, 107, 100), (pd3, Drive::Low, 107, 300)]
+    {
+        let time = mcu.time_of_cycle(cen + cycle) + Time::from_ns(ns);
+        mcu.schedule_drive(driver, drive, time);
+    }
+    run_to(&mut mcu, cen, 150);
+    assert_eq!(read(&mut mcu, SR1), CC1IF);
+}
+
 /// RM0016 rev 14 section 18.6.8, IC1F: with 0011, "N=8" samples at
 /// fMASTER, 2 MHz, validate a transition. Half a period of a 200 kHz clock
 /// has five of them, so it is never captured, and one of 100 kHz has ten.

@@ -16,6 +16,7 @@ which it reaches the registers and waits:
 - `cx.written()` for a write to the registers
 - `cx.clocks(n)` and `cx.until(cycle)` for cycles of its clock
 - `cx.changed(net)` for a change on a net
+- `cx.edge()` for the next edge of its clock, after a change between two edges
 - `cx.deferred()` for an access that the registers left for it to answer
 
 It drives its pins with `cx.drive`. A USART's transmitter, in outline:

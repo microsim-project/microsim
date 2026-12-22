@@ -57,6 +57,8 @@ pub struct BusCx<'a> {
     /// The time being processed, if it falls between the chip's edges, as
     /// when the chip is polled at an edge of an oscillator.
     at: Option<Time>,
+    /// When the chip was polled, for a poll, which may be before its edge.
+    polled: Option<Time>,
     /// The domain entered is an oscillator: the time is `at`, not the
     /// chip's edge.
     own_time: bool,
@@ -223,6 +225,7 @@ impl<'a> BusCx<'a> {
             chip_clock: clock,
             chip_cycle: cycle,
             at: None,
+            polled: None,
             own_time: false,
             domains: None,
             domain: DomainId::CHIP,
@@ -303,6 +306,20 @@ impl<'a> BusCx<'a> {
     pub(crate) fn set_moment(&mut self, at: Time) {
         assert_eq!(self.domain, DomainId::CHIP, "the moment is set before a domain is entered");
         self.at = Some(at);
+    }
+
+    /// For the chip: it is polled at `time`, after its edge before `cycle` and
+    /// at that edge or before it.
+    pub(crate) fn set_polled(&mut self, time: Time) {
+        self.polled = Some(time);
+    }
+
+    /// Whether the edge of its clock that the peripheral sees, `cycle`, is yet
+    /// to come, as when a net it waits for changes between two edges. A
+    /// peripheral in an oscillator sees its last edge, which has come.
+    pub(crate) fn early(&self) -> bool {
+        let edge = || self.chip_clock.time_of_edge(self.chip_cycle);
+        !self.own_time && self.polled.is_some_and(|time| time < edge())
     }
 
     /// The time being processed: the chip's edge, or a time before it

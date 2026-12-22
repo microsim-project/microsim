@@ -251,9 +251,8 @@ pub struct Chip {
     core_powered: bool,
     /// When the chip was last polled.
     looked: Option<Time>,
-    /// The time of a poll between the chip's edges, for an oscillator, until
-    /// the poll takes it.
-    moment: Option<Time>,
+    /// The time of a poll, until the poll takes it.
+    polled: Option<Time>,
     /// Where the core starts, if a peripheral let the chip out of reset
     /// with an address of its own. See [`BusCx::release_reset_from`].
     start_from: Option<u32>,
@@ -296,7 +295,7 @@ impl Chip {
             core_reset: false,
             core_powered: false,
             looked: None,
-            moment: None,
+            polled: None,
             start_from: None,
             fault: None,
         }
@@ -567,8 +566,8 @@ impl Chip {
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> R {
         self.io.wake_through(cx.waker());
-        let moment = self.moment.take();
-        let (performed, mut clocks) = self.perform_once(cx, mem, cycle, moment, act);
+        let polled = self.polled.take();
+        let (performed, mut clocks) = self.perform_once(cx, mem, cycle, polled, act);
         let Performed { result, halt, deferred, mut answer, mut reset, .. } = performed;
 
         // What the peripherals asked for is in cycles, so it still holds,
@@ -586,7 +585,7 @@ impl Chip {
             // now fall, and every one if a domain started, for those that
             // were woken while it was stopped.
             let also = if started { Also::All } else { Also::Nothing };
-            let (again, asked) = self.perform_once(cx, mem, cycle, moment, |_, _| ((), also));
+            let (again, asked) = self.perform_once(cx, mem, cycle, polled, |_, _| ((), also));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
             clocks = asked;
@@ -627,14 +626,14 @@ impl Chip {
     /// concerns once, with the clocks as they are.
     ///
     /// Returns what that came to, and the changes to the clocks that are
-    /// still to be made. `moment` is the time of a poll between the chip's
-    /// edges. A fault is kept for the machine to stop with.
+    /// still to be made. `polled` is the time of a poll, which can be between
+    /// the chip's edges. A fault is kept for the machine to stop with.
     fn perform_once<R>(
         &mut self,
         cx: &mut DeviceCx,
         mem: &mut dyn Memory,
         cycle: u64,
-        moment: Option<Time>,
+        polled: Option<Time>,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> (Performed<R>, ClockRequests) {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
@@ -646,8 +645,12 @@ impl Chip {
             self.powered,
             self.outside,
         );
-        if let Some(at) = moment {
-            bus.set_moment(at);
+        if let Some(time) = polled {
+            bus.set_polled(time);
+            let between = || time < self.domains.chip().time_of_edge(cycle);
+            if self.domains.has_oscillators() && between() {
+                bus.set_moment(time);
+            }
         }
 
         let mut performed = self.io.perform(&mut bus, &mut self.watch, mem, act);
@@ -914,9 +917,7 @@ impl Chip {
             speed.check(cx);
         }
         let cycle = self.clock().edge_at_or_after(cx.time);
-        if self.domains.has_oscillators() && cx.time < self.clock().time_of_edge(cycle) {
-            self.moment = Some(cx.time);
-        }
+        self.polled = Some(cx.time);
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 }

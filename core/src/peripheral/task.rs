@@ -342,6 +342,21 @@ impl<R> Cx<R> {
         self.until(self.now() + count)
     }
 
+    /// Wait for the edge of its clock that [`Cx::now`] is, if it is yet to
+    /// come. Returns at once if it has.
+    ///
+    /// A change of a net between two edges has the function run at the time of
+    /// the change, at which it sees the clock at the next edge already. One
+    /// that takes in several nets at an edge, or drives something that others
+    /// pass on, waits for the edge first. Otherwise it misses what changes
+    /// after that, before the edge.
+    ///
+    /// In an oscillator, it waits for the first edge at or after the time being
+    /// processed: see [`BusCx::next_edge`].
+    pub fn edge(&self) -> Wait<'_, R> {
+        self.wait(On::Edge(self.with_bus(|bus| bus.next_edge())))
+    }
+
     /// Wait for the net's level to change, counting from this call.
     pub fn changed(&self, net: NetId) -> Wait<'_, R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
@@ -457,6 +472,8 @@ impl<R> AsyncCx for Cx<R> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum On {
     Cycle(u64),
+    /// The edge of a cycle, and not only a poll before it that sees it.
+    Edge(u64),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
     /// A net, and the change count of what it carries when the wait began.
@@ -473,7 +490,7 @@ impl On {
     /// What the chip is asked to wait for, unless the registers see to it.
     fn for_chip(self) -> Option<WaitFor> {
         match self {
-            On::Cycle(cycle) => Some(WaitFor::Cycle(cycle)),
+            On::Cycle(cycle) | On::Edge(cycle) => Some(WaitFor::Cycle(cycle)),
             On::Net(net, _) => Some(WaitFor::Net(net)),
             On::Wave(net, _) => Some(WaitFor::Wave(net)),
             On::Clock(_) => Some(WaitFor::Clock),
@@ -520,7 +537,7 @@ impl<R> Wait<'_, R> {
             On::Wave(net, _) => On::Wave(net, self.cx.with_bus(|bus| bus.nets.wave_changes(net))),
             On::Written(_) => On::Written(self.cx.with_shared(|shared| shared.writes)),
             On::Clock(_) => On::Clock(self.cx.with_bus(|bus| bus.clock.changes())),
-            On::Cycle(_) | On::Running => return,
+            On::Cycle(_) | On::Edge(_) | On::Running => return,
         };
         if on != self.on {
             self.cancel();
@@ -572,6 +589,9 @@ impl<R> Future for Wait<'_, R> {
         let this = &mut *self;
         let done = match this.on {
             On::Cycle(cycle) => this.cx.with_bus(|bus| bus.cycle >= cycle),
+            On::Edge(cycle) => {
+                this.cx.with_bus(|bus| bus.cycle > cycle || (bus.cycle == cycle && !bus.early()))
+            }
             On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
             On::Wave(net, seen) => this.cx.with_bus(|bus| bus.nets.wave_changes(net) != seen),
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
@@ -584,7 +604,10 @@ impl<R> Future for Wait<'_, R> {
             this.registered = None;
             return Poll::Ready(());
         }
-        if !this.registered.as_ref().is_some_and(|(_, left)| left.will_wake(context.waker())) {
+        // The chip takes the waker of a wait for a cycle in a poll before its
+        // edge too, so that it has to be left again.
+        let left = this.registered.as_ref().filter(|_| !matches!(this.on, On::Edge(_)));
+        if !left.is_some_and(|(_, left)| left.will_wake(context.waker())) {
             this.cancel();
             this.register(context.waker());
         }

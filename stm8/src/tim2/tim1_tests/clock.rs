@@ -152,13 +152,9 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
             write(&mut mcu, address, value);
         }
     }
-    // Not channel 4's pin, which follows it up to a cycle early where an edge
-    // of the input between two of the chip's is what has the chip look.
-    let nets = mcu.nets();
-    let channel = nets.ids().find(|&net| nets.name(net).ends_with("TIM1.CH4")).unwrap();
-    for (what, net) in [("CH4", channel), ("PB0", mcu.pin("PB0").unwrap())] {
-        let changes = nets.history(net).iter();
-        seen.extend(changes.map(|(time, level)| format!("{what} is {level:?} from {time:?}")));
+    for pin in ["PC4", "PB0"] {
+        let changes = mcu.nets().history(mcu.pin(pin).unwrap()).iter();
+        seen.extend(changes.map(|(time, level)| format!("{pin} is {level:?} from {time:?}")));
     }
     let findings = mcu.sim.findings().iter();
     seen.extend(findings.map(|finding| format!("{:?} at {:?}", finding.kind, finding.time)));
@@ -288,7 +284,8 @@ fn a_clock_on_a_pin_that_starts_and_ends_counts_as_its_edges_do() {
 
 /// RM0016 rev 14 section 17.4.5, combining trigger modes with external clock
 /// mode 2: ETR's clock counts once TI1 has risen in trigger mode, and while it
-/// is high in gated mode, also if both have an edge at once.
+/// is high in gated mode, also if both have an edge at once or in
+/// one cycle.
 #[test]
 fn ti1_starts_and_gates_the_count_of_a_clock_on_etr() {
     const OTHER: &[(Time, Drive)] = &[
@@ -297,9 +294,9 @@ fn ti1_starts_and_gates_the_count_of_a_clock_on_etr() {
         (Time::from_ns(401_750), Drive::High),
         (Time::from_ns(701_750), Drive::Low),
     ];
-    for hz in [100_000, 250_000, 500_000] {
+    for hz in [100_000, 250_000, 333_333, 500_000] {
         for (mode, enabled) in [(TRIGGERED, false), (GATED, true), (RESET, true)] {
-            for from in [1_012_345, 1_750_000] {
+            for from in [1_012_345, 1_512_345, 1_750_000, 1_987_654] {
                 let smcr = slave(mode, TI1FP1);
                 let setup = Setup { smcr, enabled, other: OTHER, ..MODE_2 };
                 check(setup, &[(START, Carries::Clock(hz, Time::from_ps(from)))]);
