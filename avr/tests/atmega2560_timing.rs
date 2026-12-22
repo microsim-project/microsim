@@ -88,8 +88,7 @@ done
 /// The lines where the model is not yet as the board, by how they start:
 ///
 /// - the board's boot loader has BOOTRST programmed, so its high fuse byte
-///   reads D8 where the model's reads D9. With 3 and 4 NOPs the board still
-///   reads the lock bits, where the model reads the flash.
+///   reads D8 where the model's reads D9.
 /// - Timer/Counter2's prescaler starts on the board as its clock is selected.
 ///   The model runs it from reset.
 const UNLIKE: [&str; 10] = [

@@ -54,9 +54,14 @@
 //! disabled while the CPU runs from the boot loader section, as the vectors
 //! are in the application section.
 //!
-//! An LPM or ELPM within three cycles of a write of SPMCSR with BLBSET or
-//! SIGRD, and SPMEN, reads the fuses and lock bits, or the signature row,
-//! at Z, instead of the flash (sections 29.6.9 and 29.6.10). DS40002065A
+//! An LPM or ELPM soon after a write of SPMCSR with BLBSET or SIGRD, and
+//! SPMEN, reads the fuses and lock bits, or the signature row, at Z, instead
+//! of the flash (sections 29.6.9 and 29.6.10). The sections say "within three
+//! CPU cycles", but an ATmega2560 on an Elegoo Mega 2560 board
+//! (`tests/firmware/timing.c`) still reads them with four NOPs between the
+//! OUT and the LPM: the model has that. An LPM in the four cycles after
+//! faults, as where the window ends is not measured, and one later reads the
+//! flash. DS40002065A
 //! section 27.9.1 has SIGRD reserved on the ATmega168P, but its section 27.8.10
 //! and the ATDF have it, and the model follows those. The read clears
 //! SPMEN and the command's bit. The chip's memory has the bytes. The
@@ -151,9 +156,21 @@ const COMMANDS: [u8; 6] = [LOAD, ERASE, WRITE, LOCK, ENABLE_RWW, SIGNATURE];
 const WINDOW: u64 = 3;
 
 /// The cycles after the edge of the write of SPMCSR in which an LPM still
-/// reads the fuses, lock bits or signature: "within three CPU cycles after
-/// the BLBSET and SPMEN bits are set" (section 29.6.9), one fewer than SPM.
-const READ_WINDOW: u64 = 2;
+/// reads the fuses, lock bits or signature. Section 29.6.9 has "within three
+/// CPU cycles after the BLBSET and SPMEN bits are set", which would be 2.
+/// An ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/timing.c`)
+/// reads them with an LPM that starts 4 cycles after.
+// TODO: measure on hardware where the window ends.
+const READ_WINDOW: u64 = 4;
+
+/// The cycles after [`READ_WINDOW`] in which an LPM faults, as no measurement
+/// says whether it reads the row or the flash: as many as the datasheet's
+/// window for SPM.
+const UNMEASURED: u64 = 4;
+
+/// What an LPM faults with in the cycles after the measured window.
+pub const UNMEASURED_READ: &str = "an LPM more than four cycles after a write of SPMCSR asked it to read the fuses, lock bits \
+     or signature (BLBSET, SIGRD)";
 
 /// The cycles that SPM takes beyond its four when it acts. See the TODO
 /// above.
@@ -268,6 +285,9 @@ pub struct Regs {
     /// The cycle of the last LPM that read a row, and the row, for when the
     /// core does the LPM again with the answer.
     read: Option<(u64, Row)>,
+    /// The edge of the last write of SPMCSR that asked an LPM to read a row,
+    /// and the row, until an LPM or SPM takes it.
+    reading: Option<(u64, Row)>,
     /// The words of the temporary page buffer that were written.
     buffer: Vec<Option<u16>>,
     /// The writes of the EEPROM when the buffer was last looked at.
@@ -299,6 +319,7 @@ pub fn placed(layout: Layout, vector: u32, flash: Flash, duration: Time) -> Spm 
         armed: None,
         cleared_at: 0,
         read: None,
+        reading: None,
         buffer: vec![None; flash.page_words as usize],
         eeprom_writes: 0,
         started: None,
@@ -354,16 +375,21 @@ impl Regs {
     }
 
     /// What an LPM that starts at `cycle` reads instead of the flash, if a
-    /// write of SPMCSR asked for it.
-    pub fn row_at(&self, cycle: u64) -> Option<Row> {
+    /// write of SPMCSR asked for it, or what it faults with where that is not
+    /// known.
+    pub fn row_at(&self, cycle: u64) -> Result<Option<Row>, &'static str> {
         if let Some((_, row)) = self.read.filter(|&(at, _)| at == cycle) {
-            return Some(row);
+            return Ok(Some(row));
         }
-        let armed = self.armed_at(cycle).filter(|armed| cycle <= armed.from + READ_WINDOW)?;
-        match armed.bits {
-            LOCK => Some(Row::FusesAndLocks),
-            SIGNATURE => Some(Row::Signature),
-            _ => None,
+        let Some((from, row)) = self.reading else {
+            return Ok(None);
+        };
+        if cycle <= from + READ_WINDOW {
+            Ok(Some(row))
+        } else if cycle <= from + READ_WINDOW + UNMEASURED {
+            Err(UNMEASURED_READ)
+        } else {
+            Ok(None)
         }
     }
 
@@ -404,8 +430,14 @@ impl Regs {
         self.written_at = cx.cycle;
         self.spmie = value & SPMIE != 0;
         let bits = value & !(SPMIE | RWWSB);
+        self.reading = None;
         if COMMANDS.contains(&bits) && !cx.shared::<Shared>().eeprom_busy {
             self.armed = Some(Armed { bits, from: cx.cycle, until: cx.cycle + WINDOW });
+            self.reading = match bits {
+                LOCK => Some((cx.cycle, Row::FusesAndLocks)),
+                SIGNATURE => Some((cx.cycle, Row::Signature)),
+                _ => None,
+            };
         }
         Ok(())
     }
@@ -421,7 +453,7 @@ impl Regs {
         let Some(armed) = self.armed_at(cx.cycle).filter(|_| from_boot) else {
             return Ok(());
         };
-        self.armed = None;
+        (self.armed, self.reading) = (None, None);
         self.cleared_at = cx.cycle;
         let eeprom_writes = cx.shared::<Shared>().eeprom_writes;
         if self.eeprom_writes != eeprom_writes {
@@ -567,9 +599,9 @@ impl Registers for Regs {
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let [z, data] = signal.data;
         if signal.number == read().number {
-            let row = self.row_at(cx.cycle).expect("the LPM reads a row");
+            let row = self.row_at(cx.cycle).ok().flatten().expect("the LPM reads a row");
             self.read = Some((cx.cycle, row));
-            self.armed = None;
+            (self.armed, self.reading) = (None, None);
             self.cleared_at = cx.cycle;
             return Ok(());
         }

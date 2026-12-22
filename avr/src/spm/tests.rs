@@ -785,11 +785,11 @@ fn spmcsr_clears_once_lpm_has_read_the_fuses() {
 }
 
 /// Section 29.6.9: LPM reads the fuses "within three CPU cycles after the
-/// BLBSET and SPMEN bits are set". OUT sets them at the end of its cycle,
-/// so two NOPs between OUT and LPM are the most. After three, LPM reads the
-/// flash.
+/// BLBSET and SPMEN bits are set", which would be two NOPs between OUT and
+/// LPM. An ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/timing.c`)
+/// still reads them with four.
 #[test]
-fn lpm_reads_the_fuses_within_three_cycles_of_the_write_of_spmcsr() {
+fn lpm_reads_the_fuses_with_four_nops_after_the_write_of_spmcsr() {
     let mut mcu = in_application(avr_asm!(
         mcu = "atmega2560",
         "
@@ -799,19 +799,61 @@ fn lpm_reads_the_fuses_within_three_cycles_of_the_write_of_spmcsr() {
             out SPMCSR, r24
             nop
             nop
+            nop
+            nop
             lpm r20, Z
+        done:
+            rjmp done
+        "
+    ));
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 0xD9);
+}
+
+/// Where the window ends is not measured: with five NOPs, the LPM faults.
+#[test]
+fn lpm_just_past_the_measured_window_faults() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 3
+            ldi r24, 0x09
             out SPMCSR, r24
+            .rept 5
             nop
+            .endr
+            lpm r20, Z
+        done:
+            rjmp done
+        "
+    ));
+    let fault = ComponentFault::Undefined { what: UNMEASURED_READ };
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+}
+
+/// Section 29.6.9: BLBSET and SPMEN auto-clear "if no (E)LPM instruction is
+/// executed within three CPU cycles", so an LPM long after reads the flash.
+#[test]
+fn lpm_long_after_the_write_of_spmcsr_reads_the_flash() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 3
+            ldi r24, 0x09
+            out SPMCSR, r24
+            .rept 9
             nop
-            nop
-            lpm r21, Z
+            .endr
+            lpm r20, Z
         done:
             rjmp done
         "
     ));
     run_to_halt(&mut mcu);
     let flash = mcu.mem.flash_word(1).unwrap().to_le_bytes()[1];
-    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0xD9, flash));
+    assert_eq!(mcu.cpu.r[20], flash);
 }
 
 /// Table 29-5: the RC oscillator's calibration byte is at Z = 1 of the

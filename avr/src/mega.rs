@@ -1270,18 +1270,22 @@ impl Bus for InstructionBus<'_> {
         Ok(true)
     }
 
-    /// An LPM within three cycles of a write of SPMCSR that asks for it reads
-    /// the fuses, lock bits or signature, and tells the model, which clears
-    /// SPMEN (DS40002211A sections 29.6.9 and 29.6.10). Any other reads the
-    /// flash.
+    /// An LPM soon after a write of SPMCSR that asks for it reads the fuses,
+    /// lock bits or signature, and tells the model, which clears SPMEN
+    /// (DS40002211A sections 29.6.9 and 29.6.10, and `spm.rs` for how soon).
+    /// Any other reads the flash.
     ///
     /// One that the boot lock bits keep from reading the other section
     /// faults, as the datasheet does not say what it reads.
     fn lpm(&mut self, at: u32, byte_addr: u32) -> Result<u8, Stopped> {
-        let row = self.mem.spm.and_then(|spm| {
-            let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
-            regs.regs(|regs| regs.row_at(self.start)).map(|row| (spm.id, row))
-        });
+        let row = match self.mem.spm {
+            Some(spm) => {
+                let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
+                let row = regs.regs(|regs| regs.row_at(self.start));
+                row.map_err(|what| ComponentFault::Undefined { what })?.map(|row| (spm.id, row))
+            }
+            None => None,
+        };
         let Some((id, row)) = row else {
             if self.mem.lpm_locked(at, byte_addr >> 1) {
                 return Err(ComponentFault::Undefined {
