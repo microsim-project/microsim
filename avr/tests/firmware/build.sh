@@ -47,3 +47,7 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o sleep.elf sleep
 # interrupts, CLKPR and Timer/Counter2's prescaler. A test to run on an
 # Arduino Mega 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o timing.elf timing.c
+
+# What the datasheet leaves open about the ADC and the analog comparator. A
+# test to run on an Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o analog.elf analog.c
