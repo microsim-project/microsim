@@ -528,6 +528,11 @@ impl Peripheral for System {
                     what: "a Standby or Shutdown mode, which an AVR does not have",
                 });
             }
+            Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a software brownout or power-on reset, which an AVR cannot have",
+                });
+            }
         };
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let external = self.external;

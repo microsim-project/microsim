@@ -265,6 +265,16 @@ checked = true
 DVCC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
 DVSS = { role = "ground", checked = true }
 
+# SLASE59F table 5-3: tWAKE-UP-RESET, "Wake-up time from RST or BOR event to
+# active mode", until "the first instruction of the user program is executed"
+# (note 2). The chip is held in reset for it after power-on and after every
+# BOR.
+[parameter."tWAKE-UP-RESET"]
+type = "time"
+typical = "1 ms"
+conditions = "VCC = 3 V"
+checked = true
+
 # The pins. SLASE59F table 4-1. The RGE package's thermal pad has no number,
 # and "Connection to VSS is recommended", table 4-2: it is left out.
 [package.RGE]

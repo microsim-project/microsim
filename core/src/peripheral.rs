@@ -1088,6 +1088,13 @@ pub enum Reset {
     /// Firmware had the chip load its option bytes anew, as an STM32 does
     /// after FLASH_CR's OBL_LAUNCH.
     OptionBytes,
+    /// The software asked for a reset as deep as a brownout's, though the
+    /// supply stays, as an MSP430FR2xx does when firmware sets PMMSWBOR.
+    SoftwareBrownout,
+    /// The software asked for a power-on reset, which is deeper than its
+    /// plain software reset and shallower than a brownout's, as an
+    /// MSP430FR2xx does when firmware sets PMMSWPOR.
+    SoftwarePowerOn,
     /// The chip went into a low-power mode that switches its core's supply
     /// off, and leaves it as it leaves a reset, such as an STM32's Standby.
     ///

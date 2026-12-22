@@ -626,6 +626,11 @@ impl Peripheral for Sfr {
                     what: "a Standby or Shutdown mode, which the chip does not have",
                 });
             }
+            Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a software brownout or power-on reset, which the chip cannot have",
+                });
+            }
         };
         if puc {
             let (kept, por_only) = (self.seen, self.por_only);

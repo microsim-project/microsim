@@ -149,6 +149,9 @@ impl Block for ChipReset {
                 Reset::Standby | Reset::Shutdown => {
                     Err(Refused::Unmodelled("CHIP_RESET after a Standby or Shutdown mode"))
                 }
+                Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
+                    Err(Refused::Unmodelled("CHIP_RESET after a reset the RP2040 cannot have"))
+                }
             },
             _ => Err(Refused::NoModel),
         }

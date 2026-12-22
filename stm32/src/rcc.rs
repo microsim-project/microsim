@@ -675,7 +675,9 @@ fn flags(cause: Reset) -> u32 {
         Reset::Watchdog => IWDGRSTF | PINRSTF,
         Reset::WindowWatchdog => WWDGRSTF | PINRSTF,
         Reset::OptionBytes => OBLRSTF | PINRSTF,
-        Reset::Standby => 0,
+        // No peripheral of an STM32 asks for a software brownout or power-on
+        // reset.
+        Reset::Standby | Reset::SoftwareBrownout | Reset::SoftwarePowerOn => 0,
     }
 }
 
