@@ -77,8 +77,8 @@ impl Timing {
         enable: Delays::ns(24, 32),
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, sim: &Builder) -> Timing {
         let time = |symbol: &str| parameters.time(symbol, sim);
         Timing {
@@ -113,8 +113,8 @@ pub fn add(sim: &mut Builder, decoders: [Decoder; 2], timing: Timing) {
     }
 }
 
-/// The SN74LS139A's delays, typical and at most, at VCC = 5 V and 25 °C. A symbol
-/// for the select inputs ends with the levels of delay.
+/// The SN74LS139A's delays, typical and at most, at VCC = 5 V and 25 °C. A
+/// symbol for the select inputs ends with the levels of delay.
 pub const TABLE: Table = {
     const TYPICAL: Timing = Timing::TYPICAL_5V;
     const MAX: Timing = Timing::MAX_5V;

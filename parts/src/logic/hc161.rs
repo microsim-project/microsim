@@ -189,8 +189,8 @@ impl Timing {
         requirements: Requirements::SN74_4V5,
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
         Timing {
@@ -266,8 +266,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     counter::add(sim, pins, &NAMES, timing, required);
 }
 
-/// The SN74HC161's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC161's delays at VCC = 2 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_2V: Table = Table {
     rows: &[
         Row::delay("tpd(CLK-RCO)", Time::from_ns(83), Time::from_ns(270)),
@@ -278,8 +278,8 @@ pub const SN74_2V: Table = Table {
     ],
 };
 
-/// The SN74HC161's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC161's delays at VCC = 4.5 V: typical at 25 °C, and at most over
+/// −40 °C to 85 °C.
 pub const SN74_4V5: Table = {
     const TYPICAL: Timing = Timing::TYPICAL_4V5;
     const MAX: Timing = Timing::MAX_SN74_4V5;

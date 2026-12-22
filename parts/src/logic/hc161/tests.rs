@@ -578,7 +578,8 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 /// At 2 V, the SN74HC161 asks for longer pulses and set-up times.
 ///
 /// Page 7, the SN74HC161 at VCC = 2 V: tw, CLK high or low and CLR low, 100 ns.
-/// tsu, A to D 190 ns, LOAD low 170 ns, ENP and ENT 215 ns, CLR inactive 155 ns.
+/// tsu, A to D 190 ns, LOAD low 170 ns, ENP and ENT 215 ns, CLR inactive 155
+/// ns.
 #[test]
 fn at_2_v_the_sn74hc161_asks_for_more() {
     use Drive::{High, Low};

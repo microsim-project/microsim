@@ -131,8 +131,8 @@ impl Timing {
         requirements: Requirements::SN74_4V5,
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
         Timing {
@@ -237,8 +237,8 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
             let controls = [clk, pre, clr];
             let mut before = controls.map(In::level);
             // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
-            // levels nobody knows. `held` is what the flip-flop holds, if anyone
-            // knows.
+            // levels nobody knows. `held` is what the flip-flop holds, if
+            // anyone knows.
             let (mut held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), None);
             q.drive_after(drive(q_now), Time::ZERO);
             q_bar.drive_after(drive(q_bar_now), Time::ZERO);
@@ -298,8 +298,8 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
     });
 }
 
-/// The SN74HC74's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC74's delays at VCC = 2 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_2V: Table = Table {
     rows: &[
         Row::delay("tpd(PRE,CLR-Q)", Time::from_ns(70), Time::from_ns(290)),
@@ -307,8 +307,8 @@ pub const SN74_2V: Table = Table {
     ],
 };
 
-/// The SN74HC74's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
-/// to 85 °C.
+/// The SN74HC74's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40
+/// °C to 85 °C.
 pub const SN74_4V5: Table = {
     const TYPICAL: Timing = Timing::TYPICAL_4V5;
     const MAX: Timing = Timing::MAX_SN74_4V5;

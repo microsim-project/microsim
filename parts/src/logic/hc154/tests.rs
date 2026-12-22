@@ -121,7 +121,8 @@ fn the_pinout_follows_the_datasheet() {
     );
 }
 
-/// Pages 4 and 5, HC types: each delay at 2 V, where there is no typical one, and near 5 V.
+/// Pages 4 and 5, HC types: each delay at 2 V, where there is no typical one,
+/// and near 5 V.
 #[test]
 fn each_delay_has_a_parameter() {
     use microsim_core::param::{Param, Parameters, Table};

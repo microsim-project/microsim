@@ -404,8 +404,8 @@ fn clock_pulses_must_last() {
     }
 }
 
-/// CLOCK that rises again sooner than the maximum frequency has it is a finding,
-/// though each pulse lasts long enough.
+/// CLOCK that rises again sooner than the maximum frequency has it is a
+/// finding, though each pulse lasts long enough.
 ///
 /// Page 3-51, recommended operating conditions: fCL, clock input frequency, at
 /// most 5 MHz at 10 V and 5.5 MHz at 15 V, which is every 181.8 ns. At 5 V, two
@@ -454,8 +454,8 @@ fn reset_pulses_must_last() {
 /// whichever way it changes.
 ///
 /// Page 3-51, recommended operating conditions: ts, clock inhibit set-up time,
-/// at least 230 ns at 5 V, 100 ns at 10 V and 70 ns at 15 V. The datasheet gives
-/// one limit for both directions.
+/// at least 230 ns at 5 V, 100 ns at 10 V and 70 ns at 15 V. The datasheet
+/// gives one limit for both directions.
 #[test]
 fn clock_inhibit_must_settle_before_the_clock() {
     // CLOCK INHIBIT starts at the other level, changes to `high` at START +
@@ -525,8 +525,8 @@ fn another_driver_on_an_output_is_a_contention() {
 }
 
 /// Page 3-51, the CD4017B's terminal diagram: 0 to 9 on pins 3, 2, 4, 7, 10, 1,
-/// 5, 6, 9 and 11, CARRY OUT on 12, CLOCK INHIBIT on 13, CLOCK on 14 and RESET on
-/// 15, with VSS on 8 and VDD on 16.
+/// 5, 6, 9 and 11, CARRY OUT on 12, CLOCK INHIBIT on 13, CLOCK on 14 and RESET
+/// on 15, with VSS on 8 and VDD on 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

@@ -161,8 +161,8 @@ pub(crate) fn add(
                 }
             };
             // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
-            // levels nobody knows. `held` is what the flip-flop holds, if anyone
-            // knows.
+            // levels nobody knows. `held` is what the flip-flop holds, if
+            // anyone knows.
             let (mut held, q_now, q_bar_now) = preset_clear(pre_bit(), clr.bit(), None);
             let mut shown = (q_now, q_bar_now);
             show(shown, Delays::ns(0, 0));

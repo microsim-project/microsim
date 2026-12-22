@@ -149,7 +149,8 @@ fn the_pinout_follows_the_datasheet() {
     );
 }
 
-/// Section 5.5, HCT types: each delay at most, and the typical one of the address.
+/// Section 5.5, HCT types: each delay at most, and the typical one of the
+/// address.
 #[test]
 fn each_delay_has_a_parameter() {
     use microsim_core::param::{Param, Parameters, Table};

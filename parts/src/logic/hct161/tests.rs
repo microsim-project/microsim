@@ -661,7 +661,8 @@ fn the_pinout_follows_the_datasheet() {
     check_pinout(CD74HCT161.package(), controls.into_iter().chain(pins.p).chain(pins.q));
 }
 
-/// Page 8, HCT types: each delay, typical and at most. MR to TC has no typical one.
+/// Page 8, HCT types: each delay, typical and at most. MR to TC has no typical
+/// one.
 #[test]
 fn each_delay_has_a_parameter() {
     use microsim_core::param::{Param, Parameters, Table};

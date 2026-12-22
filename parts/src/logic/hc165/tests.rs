@@ -735,8 +735,9 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders, ["QH", "QH̄"]);
 }
 
-/// Section 5: SH/LD and CLK on pins 1 and 2, E to H on 3 to 6, QH̄ on 7, QH on 9,
-/// SER on 10, A to D on 11 to 14 and CLK INH on 15, with GND on 8 and VCC on 16.
+/// Section 5: SH/LD and CLK on pins 1 and 2, E to H on 3 to 6, QH̄ on 7, QH on
+/// 9, SER on 10, A to D on 11 to 14 and CLK INH on 15, with GND on 8 and VCC on
+/// 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

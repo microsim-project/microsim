@@ -143,8 +143,8 @@ impl Timing {
         requirements: Requirements::SN74LS173A,
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
         Timing {

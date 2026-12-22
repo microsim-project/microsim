@@ -89,8 +89,8 @@ impl Timing {
         g0_g1_to_y: Time::from_ns(60),
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, sim: &Builder) -> Timing {
         let time = |symbol: &str| parameters.time(symbol, sim);
         Timing {

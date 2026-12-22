@@ -145,9 +145,9 @@ fn u1() -> Component {
     Component { reference: "U1".into(), value: Some("74HC244".into()) }
 }
 
-/// Section 4: 1OE on pin 1 and 2OE on 19, 1A1 to 1A4 on 2, 4, 6 and 8, 1Y1 to 1Y4
-/// on 18, 16, 14 and 12, 2A1 to 2A4 on 11, 13, 15 and 17, and 2Y1 to 2Y4 on 9, 7,
-/// 5 and 3, with GND on 10 and VCC on 20.
+/// Section 4: 1OE on pin 1 and 2OE on 19, 1A1 to 1A4 on 2, 4, 6 and 8, 1Y1 to
+/// 1Y4 on 18, 16, 14 and 12, 2A1 to 2A4 on 11, 13, 15 and 17, and 2Y1 to 2Y4 on
+/// 9, 7, 5 and 3, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

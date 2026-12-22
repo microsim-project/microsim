@@ -163,8 +163,8 @@ impl Timing {
         requirements: Requirements::AT_125C_4V5,
     };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
         Timing {
@@ -277,8 +277,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     });
 }
 
-/// The CD74HCT574's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most at
-/// VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+/// The CD74HCT574's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
 pub const CD74_4V5: Table = {
     const TYPICAL: Timing = Timing::TYPICAL_5V;
     const MAX: Timing = Timing::MAX_85C_4V5;

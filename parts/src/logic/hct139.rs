@@ -75,8 +75,8 @@ impl Timing {
     pub const MAX_125C_4V5: Timing =
         Timing { select_to_y: Time::from_ns(51), enable_to_y: Time::from_ns(51) };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, sim: &Builder) -> Timing {
         let time = |symbol: &str| parameters.time(symbol, sim);
         Timing { select_to_y: time("tPLH,tPHL(A-Y)"), enable_to_y: time("tPLH,tPHL(E-Y)") }

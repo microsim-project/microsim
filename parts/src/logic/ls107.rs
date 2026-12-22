@@ -108,8 +108,8 @@ impl Timing {
     pub const MAX_5V: Timing =
         Timing { to_q: Delays::ns(20, 20), requirements: Requirements::SN74LS107A };
 
-    /// The timing of one part, whose `parameters` are of a table of this module,
-    /// for the component that `sim` builds.
+    /// The timing of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
     fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
         Timing { to_q: Delays { rise: time("tPLH"), fall: time("tPHL") }, requirements }
