@@ -756,8 +756,9 @@ fn a_stop_with_a_byte_waiting_is_a_fault() {
 fn unmodelled_settings_are_faults() {
     let mut board = board();
     for (offset, value, what) in [
-        (reg::CR1, PE | 1 << 12, "a reserved bit of I2C_CR1"),
-        (reg::CR1, PE | 1 << 5, "a reserved bit of I2C_CR1"),
+        (reg::CR1, PE | PEC, "packet error checking"),
+        (reg::CR1, PE | ENPEC, "packet error checking"),
+        (reg::CR1, PE | 1 << 13, "a reserved bit of I2C_CR1"),
         (reg::CR1, PE | START | STOP, "START and STOP together"),
         (reg::CR1, PE | STOP, "STOP outside an I2C transfer"),
         (reg::CR2, 8 | 1 << 13, "a reserved bit of I2C_CR2"),

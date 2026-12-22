@@ -89,13 +89,18 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: PEC, setting START and STOP together, STOP or a
-//! repeated START with a byte in I2C_DR that is still to go out, STOP as a
-//! target, clearing PE during a transfer that the I2C takes part in, and an
-//! I2C_CR2 whose FREQ is not PCLK's frequency.
+//! A fault when selected: packet error checking, setting START and STOP
+//! together, STOP or a repeated START with a byte in I2C_DR that is still to go
+//! out, STOP as a target, clearing PE during a transfer that the I2C takes part
+//! in, and an I2C_CR2 whose FREQ is not PCLK's frequency.
 //!
 //! So is another device that pulls SCL or SDA low as the controller sends a
 //! repeated START or a STOP.
+// TODO: check on hardware whether the I2C has packet error checking. Section
+// 25.2, PECERR in section 25.5.5 and Puya's SVD tell of it. Section 25.5.1 has
+// its bits as reserved, Puya's header leaves them out, section 25.5.6 has no
+// field for the PEC, and Puya's drivers do not use it. Check also what START
+// and STOP do together: the manual does not say which comes first.
 // TODO: Puya's application note AN1065 V1.6 section 5 says that BUSY gets stuck
 // after PF0 and PF1 are set up as SCL and SDA, until the module is reset. The
 // model's BUSY is set then only if a line is low. The note also has the DMA's
@@ -142,12 +147,14 @@ pub mod reg {
 
 // I2C_CR1, section 25.5.1.
 pub const PE: u32 = 1 << 0;
+pub const ENPEC: u32 = 1 << 5;
 pub const ENGC: u32 = 1 << 6;
 pub const NOSTRETCH: u32 = 1 << 7;
 pub const START: u32 = 1 << 8;
 pub const STOP: u32 = 1 << 9;
 pub const ACK: u32 = 1 << 10;
 pub const POS: u32 = 1 << 11;
+pub const PEC: u32 = 1 << 12;
 pub const SWRST: u32 = 1 << 15;
 
 // I2C_CR2, section 25.5.2.
@@ -646,6 +653,9 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if offset == reg::CR1 && value & (ENPEC | PEC) != 0 {
+            return refuse("the I2C's packet error checking (ENPEC, PEC)");
+        }
         if let Some(&(.., what)) =
             WRITABLE.iter().find(|&&(at, bits, _)| at == offset && value & !bits != 0)
         {
