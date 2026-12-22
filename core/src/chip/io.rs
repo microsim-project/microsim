@@ -117,6 +117,9 @@ pub struct Io {
     /// progress, in the order they asked, each with the waker to wake with
     /// its answer: none once its wait is gone. See [`WaitRequest::Access`].
     accesses: Vec<(WaitKey, IoAccess, Option<Waker>)>,
+    /// The peripherals held in reset while the chip runs. See
+    /// [`BusCx::reset_peripheral`].
+    held: Vec<PeripheralId>,
     /// The answers to those made, until the wait that asked takes its
     /// answer or is gone.
     pub(super) answers: Vec<(WaitKey, Result<u32, BusError>)>,
@@ -258,6 +261,7 @@ impl Io {
             timers_changed: true,
             memory_requests: Vec::new(),
             accesses: Vec::new(),
+            held: Vec::new(),
             answers: Vec::new(),
         }
     }
@@ -705,6 +709,11 @@ impl Io {
                         what: "a bus master's write that changes the clock",
                     });
                 }
+                if !cx.take_peripheral_resets().is_empty() {
+                    return Err(ComponentFault::Unmodelled {
+                        what: "a bus master's write that resets a peripheral",
+                    });
+                }
                 match answer? {
                     Some(value) => Ok(value),
                     None => mem.unclaimed(access),
@@ -784,7 +793,11 @@ impl Io {
         let frequency = cx.take_frequency();
         let halt = cx.take_halt();
         let deferred = cx.take_deferred();
-        let changed = cx.take_shared_changed() || frequency.is_some();
+        let resets = cx.take_peripheral_resets();
+        for &(addr, on) in &resets {
+            self.reset_one(addr, on, cx);
+        }
+        let changed = cx.take_shared_changed() || frequency.is_some() || !resets.is_empty();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last
@@ -797,6 +810,8 @@ impl Io {
         // A peripheral polled after `act` asked for the later change.
         let frequency = self.frequency.take().or(frequency);
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
+        let resets = cx.take_peripheral_resets();
+        assert!(resets.is_empty(), "only a register access resets a peripheral");
         assert!(!cx.take_deferred(), "only a register access is deferred");
         assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");
         let answer = self.answer.take();
@@ -834,6 +849,10 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<Option<u32>, ComponentFault>, Also) {
         let Some(id) = self.map.find(access.addr()) else { return (Ok(None), Also::Nothing) };
+        if self.held.contains(&id) {
+            let what = "an access to it while it is held in reset";
+            return (Err(self.named(id, PeripheralFault::Unmodelled { what })), Also::Nothing);
+        }
         let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
         cx.set_interrupt_sources(sources);
         cx.enter(self.domains[id.index()]);
@@ -928,6 +947,36 @@ impl Io {
         ComponentFault::Peripheral { peripheral: self.peripherals.name(id).to_owned(), fault }
     }
 
+    /// Put the peripheral with the register at `addr` in reset, after
+    /// forgetting its waits, or let it out. One in reset stays as the reset
+    /// left it, as nothing reaches its registers.
+    fn reset_one(&mut self, addr: u32, on: bool, cx: &mut BusCx) {
+        let id = self.map.find(addr).expect("a peripheral to reset has registers");
+        if !on {
+            self.held.retain(|&held| held != id);
+            return;
+        }
+        if self.held.contains(&id) {
+            return;
+        }
+        self.held.push(id);
+        self.timers.retain(|timer| timer.wait.0 != id);
+        self.answers.retain(|&((asker, _), _)| asker != id);
+        for watched in &mut self.watched {
+            watched.waits.retain(|&((waiting, _), _)| waiting != id);
+        }
+        self.clock_waits.retain(|&((waiting, _), _)| waiting != id);
+        self.running_waits.retain(|&((waiting, _), _)| waiting != id);
+        self.timers_changed = true;
+        cx.enter(self.domains[id.index()]);
+        let reset = self.peripherals.get_mut(id).reset_alone(cx);
+        cx.enter(DomainId::CHIP);
+        if let Err(fault) = reset {
+            let fault = self.named(id, fault);
+            self.fault.get_or_insert(fault);
+        }
+    }
+
     /// Reset every peripheral, after forgetting their waits, which belong
     /// to what the reset ends. A peripheral that cannot reset faults, by
     /// its name.
@@ -936,6 +985,7 @@ impl Io {
         cause: Reset,
         cx: &mut BusCx,
     ) -> (Result<(), ComponentFault>, Also) {
+        self.held.clear();
         self.timers.clear();
         self.answers.clear();
         for watched in &mut self.watched {

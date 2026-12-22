@@ -118,6 +118,19 @@ pub trait Registers: MemoryMapped + Send + 'static {
     {
         self.clone_from(initial);
     }
+
+    /// Put the registers as they were built, which `initial` is, while the
+    /// rest of the chip runs on, and take back what they did to what the
+    /// chip's peripherals share. See [`Peripheral::reset_alone`].
+    ///
+    /// The function starts again. The pins are back as at power-on, so what
+    /// this drives goes over that.
+    fn reset_alone(&mut self, _initial: &Self, _cx: &mut BusCx) -> Result<(), PeripheralFault>
+    where
+        Self: Clone,
+    {
+        Err(PeripheralFault::Unmodelled { what: "a reset of it alone" })
+    }
 }
 
 /// What the peripheral shares with its `async` function.
@@ -681,6 +694,23 @@ impl<R: Registers> Async<R> {
         result
     }
 
+    /// Start the function again, and drive the pins as at power-on.
+    fn restart(&mut self, cx: &mut BusCx) {
+        // Its waits go with it, which the chip has forgotten: nothing is
+        // lent, so they do not try to take their wakers back.
+        self.behaviour = None;
+        // Kept for the next reset: the nets have these drives only once the
+        // chip is done, so noting them anew would note those of before.
+        for &(driver, drive) in &self.driven {
+            cx.drive(driver, drive);
+        }
+        self.shared.writes = 0;
+        self.shared.deferred = None;
+        self.shared.written.clear();
+        self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
+        self.started = false;
+    }
+
     /// Run the function, if it was woken.
     fn run(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
@@ -819,19 +849,16 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
     /// Put the registers as the reset leaves them (see [`Registers::reset`]),
     /// start the function again, and drive the pins as at power-on.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        // Its waits go with it, which the chip has forgotten: nothing is
-        // lent, so they do not try to take their wakers back.
-        self.behaviour = None;
-        for (driver, drive) in std::mem::take(&mut self.driven) {
-            cx.drive(driver, drive);
-        }
+        self.restart(cx);
         self.shared.regs.reset(&self.initial, cause);
-        self.shared.writes = 0;
-        self.shared.deferred = None;
-        self.shared.written.clear();
-        self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
-        self.started = false;
         Ok(())
+    }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.noting(cx, |this, cx| {
+            this.restart(cx);
+            this.shared.regs.reset_alone(&this.initial, cx)
+        })
     }
 }
 
@@ -1615,6 +1642,40 @@ mod tests {
             Effect::Drive { driver: pin, drive: Drive::HighZ, time: at },
         ];
         assert_eq!(effects, restored);
+    }
+
+    /// Also when the function drives a pin as it starts, in the same instant as
+    /// the reset before.
+    #[test]
+    fn a_second_reset_drives_the_pins_as_at_power_on_too() {
+        let mut nets = Nets::new();
+        let (net, en) = (nets.add("OUT"), nets.add("EN"));
+        let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let pin = nets.add_driver(en, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(out, Drive::PullUp, Time::ZERO);
+        let mut peripheral =
+            Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| async move {
+                cx.drive(out, Drive::Low);
+                std::future::pending::<()>().await;
+            });
+        let clock = Clock::new(1_000_000);
+        for cycle in 0..3 {
+            let mut effects = Vec::new();
+            let mut cx = BusCx::new(cycle, &nets, &clock, &mut effects);
+            if cycle > 0 {
+                peripheral.reset(Reset::External, &mut cx).unwrap();
+                let restored = &cx.effects[0];
+                assert!(
+                    matches!(restored, Effect::Drive { drive: Drive::PullUp, .. }),
+                    "{restored:?}"
+                );
+            }
+            peripheral.poll(&mut cx);
+            for effect in effects {
+                let Effect::Drive { driver, drive, time } = effect else { panic!("{effect:?}") };
+                nets.drive(driver, drive, time);
+            }
+        }
     }
 
     /// Registers that say nothing else ask for nothing: no interrupt, no

@@ -799,6 +799,11 @@ impl Registers for Notes {
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
         vector == 3
     }
+
+    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.clone_from(initial);
+        Ok(())
+    }
 }
 
 impl Bench {
@@ -1130,6 +1135,114 @@ fn a_function_waiting_for_the_chip_to_run_is_woken_when_it_does() {
     bench.poll(8);
     bench.poll(9);
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("running", 8), ("still", 9)]);
+}
+
+// ---- resets of one peripheral ----
+
+/// A clock controller that puts the peripheral at 0x10 in reset, or lets it
+/// out, as it is written 1 or 0.
+struct Resets;
+
+impl MemoryMapped for Resets {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        cx.reset_peripheral(0x10, value != 0);
+        Ok(())
+    }
+}
+
+impl Peripheral for Resets {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+/// A function that notes when it starts, and when its wait for 100 cycles or
+/// a change of the net is over, beside [`Resets`].
+fn resettable() -> Bench {
+    let function = |cx: Cx<Notes>, net| async move {
+        cx.regs(|notes| notes.done.push(("start", cx.now())));
+        first([cx.until(cx.now() + 100), cx.changed(net)]).await;
+        cx.regs(|notes| notes.done.push(("woken", cx.now())));
+    };
+    Bench::of(|net| (Async::new(Notes::default(), move |cx| function(cx, net)), Resets))
+}
+
+/// The peripheral's registers are as they were built and its function starts
+/// again, without the waits of before.
+#[test]
+fn a_reset_of_one_peripheral_starts_its_function_again() {
+    let mut bench = resettable();
+    bench.write(10, 0x20, 1);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
+    assert_eq!(bench.io.wake(), Some(110));
+    let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
+    assert_eq!(watching, 1);
+    bench.write(20, 0x20, 1);
+    assert_eq!(bench.notes(|notes| notes.done.len()), 1, "it is in reset already");
+    bench.write(30, 0x20, 0);
+    assert_eq!(bench.notes(|notes| notes.done.len()), 1);
+}
+
+#[test]
+fn an_access_to_a_peripheral_in_reset_faults_until_it_is_let_out() {
+    let mut bench = resettable();
+    let read = IoAccess::Read(0x10, Size::Word);
+    bench.write(10, 0x20, 1);
+    let fault = ComponentFault::Peripheral {
+        peripheral: "FIRST".into(),
+        fault: PeripheralFault::Unmodelled { what: "an access to it while it is held in reset" },
+    };
+    assert_eq!(bench.at(11, |io, cx| io.access(read, cx)), Err(fault));
+    bench.write(12, 0x20, 0);
+    assert_eq!(bench.at(13, |io, cx| io.access(read, cx)), Ok(Some(0)));
+}
+
+/// A reset of the chip lets go of every peripheral.
+#[test]
+fn a_reset_of_the_chip_lets_a_peripheral_out_of_its_own() {
+    let mut bench = resettable();
+    bench.write(10, 0x20, 1);
+    assert_eq!(bench.at(11, |io, cx| io.reset(Reset::External, cx)), Ok(()));
+    let read = IoAccess::Read(0x10, Size::Word);
+    assert_eq!(bench.at(12, |io, cx| io.access(read, cx)), Ok(Some(0)));
+}
+
+#[test]
+fn a_peripheral_that_cannot_reset_alone_faults_by_its_name() {
+    let mut bench = Bench::of(|_| (Probe::default(), Resets));
+    let write = IoAccess::Write(0x20, Size::Word, 1);
+    let fault = bench.performing(5, |io, cx| io.access(write, cx)).fault;
+    let expected = ComponentFault::Peripheral {
+        peripheral: "FIRST".into(),
+        fault: PeripheralFault::Unmodelled { what: "a reset of it alone" },
+    };
+    assert_eq!(fault, Some(expected));
+}
+
+#[test]
+fn a_bus_master_cannot_reset_a_peripheral() {
+    let mut bench = Bench::of(|_| {
+        let master = Async::new(Notes::default(), |cx| async move {
+            cx.written().await;
+            note(&cx, cx.bus_write(0x20, Size::Word, 1).await.map(|()| 0));
+        });
+        (master, Resets)
+    });
+    let what = "a bus master's write that resets a peripheral";
+    assert_eq!(bench.start_master(5), Some(ComponentFault::Unmodelled { what }));
+    assert_eq!(bench.answers(), []);
 }
 
 // ---- bus masters ----

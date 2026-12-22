@@ -71,6 +71,8 @@ pub struct BusCx<'a> {
     /// The access is not the core's: see [`BusCx::from_outside`].
     outside: bool,
     reset: Option<ResetRequest>,
+    /// See [`BusCx::reset_peripheral`].
+    peripheral_resets: Vec<(u32, bool)>,
     /// See [`BusCx::fault`].
     fault: Option<PeripheralFault>,
     /// See [`BusCx::last_reset`].
@@ -183,6 +185,7 @@ impl<'a> BusCx<'a> {
             answer: None,
             outside: false,
             reset: None,
+            peripheral_resets: Vec::new(),
             fault: None,
             last_reset: None,
             running_since: Some(0),
@@ -519,6 +522,22 @@ impl<'a> BusCx<'a> {
     /// The change of the chip's clock that was asked for.
     pub fn take_frequency(&mut self) -> Option<ClockChange> {
         self.frequency.take()
+    }
+
+    /// Put the peripheral with the register at `addr` in reset, or let it out,
+    /// as a clock controller does when a register write sets or clears a reset
+    /// bit.
+    ///
+    /// The chip does it once the access is over, with
+    /// [`Peripheral::reset_alone`], and polls every peripheral. Until the
+    /// peripheral is let out, an access to its registers is a fault.
+    pub fn reset_peripheral(&mut self, addr: u32, on: bool) {
+        self.peripheral_resets.push((addr, on));
+    }
+
+    /// The peripherals to put in reset or let out, in order.
+    pub(crate) fn take_peripheral_resets(&mut self) -> Vec<(u32, bool)> {
+        std::mem::take(&mut self.peripheral_resets)
     }
 
     /// Halt the core for `cycles` after the instruction that made this
@@ -1039,6 +1058,16 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// A peripheral that has not been taught to reset faults.
     fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "its reset" })
+    }
+
+    /// Return to the state after power-on while the rest of the chip runs on,
+    /// at `cx.cycle`: see [`BusCx::reset_peripheral`].
+    ///
+    /// As for [`Peripheral::reset`], but nobody puts back what the chip's
+    /// peripherals share, so the peripheral takes back what it did there. One
+    /// that has not been taught to faults.
+    fn reset_alone(&mut self, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a reset of it alone" })
     }
 }
 
