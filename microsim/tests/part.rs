@@ -4,8 +4,9 @@
 
 use microsim::chip::BuildError;
 use microsim::loader::{LoadError, Segment};
-use microsim::sim::net::{Drive, Electrical, Level, NetId, Rails};
+use microsim::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
+use microsim::units::Frequency;
 use microsim::{PartBuilder, PartError, part};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
@@ -283,6 +284,23 @@ fn an_rp2040_takes_its_boot_rom_and_a_crystal_but_no_firmware_fuses_or_parameter
     assert_eq!(why, "the RP2040 has no parameter tPOR");
     let error = refused(rp2040().firmware(&firmware("stm32/tests/firmware/blink.elf")));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
+}
+
+/// RP2040 datasheet section 1.4.2: XIN and XOUT "Connect a crystal to RP2040's
+/// crystal oscillator". The builder places it with the part.
+#[test]
+fn an_rp2040_built_by_name_has_its_crystal_between_xin_and_xout() {
+    let (mut sim, rails, _) = board();
+    let u1 = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap().rails(rails);
+    let u1 = u1.crystal("XOUT", "XIN", 12_000_000).unwrap().build("U1", &mut sim).unwrap();
+    let ends = ["XIN", "XOUT"].map(|pin| u1.pin(pin).unwrap());
+    let placed = ends.map(|net| sim.nets().elements_on(net).collect::<Vec<_>>());
+    assert_eq!(placed[0].len(), 1);
+    assert_eq!(placed[0], placed[1]);
+    let crystal = Crystal::new(Frequency::from_mhz(12));
+    assert_eq!(sim.nets().element(placed[0][0]), Element::Crystal { ends, crystal });
+    let component = sim.nets().component_of_element(placed[0][0]);
+    assert_eq!(sim.component(component).reference, "U1's crystal");
 }
 
 /// The RP2040's memories are its boot ROM and its SRAM. The firmware is in

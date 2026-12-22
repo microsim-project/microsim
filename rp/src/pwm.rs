@@ -783,7 +783,9 @@ pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
                     bus.fault(PeripheralFault::Unmodelled { what });
                     Err(())
                 }
-                Err(Refused::NoModel) => unreachable!("catching up refuses only what has no model"),
+                Err(Refused::NoModel | Refused::Circuit { .. }) => {
+                    unreachable!("catching up refuses only what has no model")
+                }
             }
         });
         let Ok((next, inputs)) = next else { return };

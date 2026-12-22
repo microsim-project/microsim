@@ -1,12 +1,19 @@
 //! The crystal oscillator: RP2040 datasheet section 2.16.
 //!
-//! The crystal is a part of the board, which says what its frequency is
-//! with [`Config::crystal`](crate::rp2040::Config::crystal). "The XOSC is
-//! disabled on chip startup" (section 2.16.2). Once the firmware enables
-//! it, STABLE of STATUS is set after the delay of STARTUP, counted in
-//! periods of the crystal. A real crystal takes its own time to start,
-//! "of the order of a few milliseconds", and the delay has to cover that.
-//! The model does not check that it does.
+//! The crystal is a part of the board, between XIN and XOUT. "The XOSC is
+//! disabled on chip startup" (section 2.16.2). When the firmware enables it, it
+//! looks for the crystal with [`crystal_circuit`], and takes its frequency from
+//! it. A circuit that is not a crystal's faults, and so does a crystal outside
+//! [`CRYSTAL_HZ`], naming the part. What changes on the board while the
+//! oscillator is enabled is not looked at.
+//!
+//! STABLE of STATUS is set after the delay of STARTUP, counted in periods of
+//! the crystal. A real crystal takes its own time to start, "of the order of a
+//! few milliseconds", and the delay has to cover that. A crystal that gives its
+//! start-up time and takes longer than the delay faults. One that does not is
+//! taken to start in time.
+//!
+//! The load capacitors and the damping resistor are not checked.
 //!
 //! The reset values of CTRL and STARTUP are not defined, so reading one
 //! before the firmware has written it is a fault, as is enabling the
@@ -16,12 +23,14 @@
 //! crystal, a clock driven into XIN, invalid values, which set BADWRITE,
 //! the dormant mode and the counter.
 
+use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::Pll;
+use crate::clocks::{self, Pll};
+use crate::rp2040::CRYSTAL_HZ;
 
 const CTRL: u32 = 0x000;
 const STATUS: u32 = 0x004;
@@ -67,8 +76,8 @@ impl Block for Xosc {
             Refused::Unmodelled("a read of a register whose reset value is not defined");
         match offset {
             CTRL => self.ctrl.ok_or(undefined),
-            STATUS => Ok(match cx.shared::<Shared>().clocks.xosc_stable_at {
-                Some(at) if cx.clock.time_of_edge(cx.cycle) >= at => STABLE | ENABLED,
+            STATUS => Ok(match cx.shared::<Shared>().clocks.xosc {
+                Some(xosc) if cx.clock.time_of_edge(cx.cycle) >= xosc.stable_at => STABLE | ENABLED,
                 Some(_) => ENABLED,
                 None => 0,
             }),
@@ -92,19 +101,11 @@ impl Block for Xosc {
             }
             CTRL if value & 0x00FF_F000 != ENABLE => unmodelled("an invalid ENABLE"),
             CTRL => {
-                let Some(hz) = tree.crystal_hz else {
-                    return unmodelled("the crystal oscillator on a board without a crystal");
-                };
                 let Some(startup) = self.startup else {
                     return unmodelled("the start-up delay before STARTUP is written");
                 };
-                if tree.xosc_stable_at.is_none() {
-                    let times = if startup & X4 != 0 { 4 } else { 1 };
-                    let periods = u64::from(startup & DELAY) * 256 * times;
-                    // At most 2^24 periods, so the product fits.
-                    let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
-                    let stable_at = Some(cx.clock.time_of_edge(cx.cycle) + delay);
-                    tree.with_xosc(stable_at).set(cx)?;
+                if tree.xosc.is_none() {
+                    tree.with_xosc(Some(start(startup, cx)?)).set(cx)?;
                 }
                 self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
@@ -112,7 +113,7 @@ impl Block for Xosc {
             // The one bit a write could change is BADWRITE, which is
             // never set.
             STATUS => Ok(()),
-            STARTUP if tree.xosc_stable_at.is_some() => {
+            STARTUP if tree.xosc.is_some() => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
             STARTUP => {
@@ -131,16 +132,37 @@ impl Block for Xosc {
     }
 }
 
+/// The oscillator, enabled now with `startup` in STARTUP, on the crystal
+/// between XIN and XOUT.
+fn start(startup: u32, cx: &BusCx) -> Result<clocks::Xosc, Refused> {
+    let Some(circuit) = crystal_circuit(cx.nets, cx.shared::<Shared>().crystal)? else {
+        return Err(Refused::Unmodelled("the crystal oscillator on a board without a crystal"));
+    };
+    let refused = |what| Err(Refused::Circuit { part: circuit.component, what });
+    let hz = circuit.crystal.frequency.as_hz();
+    if !CRYSTAL_HZ.contains(&hz) {
+        return refused("a crystal outside the 1 to 15 MHz of the chip's datasheet");
+    }
+    let times = if startup & X4 != 0 { 4 } else { 1 };
+    let periods = u64::from(startup & DELAY) * 256 * times;
+    // At most 2^24 periods, so the product fits.
+    let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
+    if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
+        return refused("a crystal that takes longer to start than the delay of STARTUP");
+    }
+    Ok(clocks::Xosc { stable_at: cx.clock.time_of_edge(cx.cycle) + delay, hz })
+}
+
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
-    use microsim_core::{ComponentFault, Fault, PeripheralFault};
+    use microsim_core::sim::net::{Crystal, Element};
+    use microsim_core::units::{Capacitance, Frequency, Resistance};
+    use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 
-    use crate::rp2040::{Config, standalone};
-
-    use crate::tests::in_u1;
+    use crate::tests::{add_crystal, in_u1};
 
     const XOSC: u32 = 0x4002_4000;
     const CTRL: u32 = XOSC;
@@ -158,8 +180,22 @@ mod tests {
         in_u1(ComponentFault::Peripheral { peripheral: "XOSC".into(), fault })
     }
 
+    /// The XOSC's fault over the part `reference` of the board, which is
+    /// `what`.
+    fn over(reference: &str, what: &'static str) -> Fault {
+        let part = Component { reference: reference.into(), value: None };
+        in_u1(ComponentFault::Circuit { peripheral: "XOSC".into(), part: part.into(), what })
+    }
+
     fn chip() -> Standalone {
         crate::tests::chip_with_crystal()
+    }
+
+    /// What enabling the oscillator gives, with the start-up delay of 1 ms of a
+    /// 12 MHz crystal.
+    fn enable(chip: &mut Standalone) -> Result<(), Fault> {
+        chip.write(STARTUP, Size::Word, 47)?;
+        chip.write(CTRL, Size::Word, ENABLE)
     }
 
     /// The crystal oscillator is disabled and not stable after reset.
@@ -338,16 +374,79 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
     }
 
-    /// A board with a crystal outside 1 to 15 MHz is refused.
+    /// Enabling the oscillator with a crystal outside 1 to 15 MHz is a fault.
     ///
     /// Section 2.16.1: "The RP2040 supports 1 MHz to 15 MHz crystals".
     #[test]
-    fn a_crystal_outside_1_to_15_megahertz_is_refused() {
-        for hz in [999_999, 15_000_001] {
-            assert!(standalone(Config::new(&crate::tests::rom()).crystal(hz)).is_err());
+    fn a_crystal_outside_1_to_15_megahertz_is_a_fault() {
+        let what = "a crystal outside the 1 to 15 MHz of the chip's datasheet";
+        for (hz, expected) in [
+            (999_999, Err(over("Y1", what))),
+            (1_000_000, Ok(())),
+            (15_000_000, Ok(())),
+            (15_000_001, Err(over("Y1", what))),
+        ] {
+            let mut chip = crate::tests::chip();
+            add_crystal(&mut chip, Crystal::new(Frequency::from_hz(hz)));
+            assert_eq!(enable(&mut chip), expected, "{hz} Hz");
         }
-        for hz in [1_000_000, 15_000_000] {
-            assert!(standalone(Config::new(&crate::tests::rom()).crystal(hz)).is_ok());
+    }
+
+    /// The oscillator starts with load capacitors and a damping resistor, as a
+    /// board has them.
+    ///
+    /// Section 2.16.1.1: the recommended crystal has a load capacitance of 10
+    /// pF, and "that particular damping resistor" is tuned for it.
+    #[test]
+    fn the_oscillator_starts_with_load_capacitors_and_a_damping_resistor() {
+        let mut chip = crate::tests::chip();
+        let gnd = chip.rails.gnd;
+        let [xin, xout] = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let far = chip.sim.add_net("Y1.3");
+        let mut place = |reference: &str, element| {
+            chip.sim.build_component(reference, None).add_element(element);
+        };
+        let crystal = Crystal::new(Frequency::from_mhz(12));
+        let (capacitance, resistance) = (Capacitance::from_pf(15), Resistance::from_ohms(1_000));
+        place("Y1", Element::Crystal { ends: [xin, far], crystal });
+        place("C1", Element::Capacitor { ends: [xin, gnd], capacitance });
+        place("C2", Element::Capacitor { ends: [far, gnd], capacitance });
+        place("R1", Element::Resistor { ends: [far, xout], resistance });
+        assert_eq!(enable(&mut chip), Ok(()));
+    }
+
+    /// A part on XIN that a crystal's circuit does not have is a fault that
+    /// names it.
+    #[test]
+    fn a_part_that_does_not_belong_on_the_oscillators_pins_is_a_fault() {
+        let mut chip = chip();
+        let ends = [chip.pin("XIN").unwrap(), chip.rails.vcc];
+        let resistance = Resistance::from_ohms(10_000);
+        let element = Element::Resistor { ends, resistance };
+        chip.sim.build_component("R1", None).add_element(element);
+        let what = "a part that a crystal's circuit does not have there";
+        assert_eq!(enable(&mut chip), Err(over("R1", what)));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// A crystal that starts within the delay of STARTUP runs, and one that
+    /// takes longer is a fault, as STABLE would be set before it is.
+    ///
+    /// Section 2.16.2: "The XOSC is not immediately usable because it takes
+    /// time for the oscillations to build to sufficient amplitude. This time
+    /// will be dependent on the chosen crystal". Section 2.16.3: 47 in STARTUP
+    /// with a 12 MHz crystal is a delay of "just over 1 ms".
+    #[test]
+    fn a_crystal_has_to_start_within_the_start_up_delay() {
+        let what = "a crystal that takes longer to start than the delay of STARTUP";
+        for (start_up, expected) in
+            [(Time::from_ms(1), Ok(())), (Time::from_ms(2), Err(over("Y1", what)))]
+        {
+            let mut chip = crate::tests::chip();
+            let crystal =
+                Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_mhz(12)) };
+            add_crystal(&mut chip, crystal);
+            assert_eq!(enable(&mut chip), expected, "{start_up}");
         }
     }
 

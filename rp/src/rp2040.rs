@@ -53,7 +53,7 @@
 use std::ops::RangeInclusive;
 
 use microsim_arm::mcu::{Builder, Describe, Standalone};
-use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring, oscillator};
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
@@ -158,9 +158,8 @@ pub const PART: &str = "RP2040";
 /// 2.19.1.
 ///
 /// The model has a pin for each, for each of [`GPIOS`], for [`RUN`], for
-/// TESTEN, SWCLK and SWD, which have to stay at the level of their pull, and
-/// for each of [`USB`]. The description's other pads, XIN and XOUT, have no
-/// pin: [`Config::crystal`] puts a crystal there.
+/// TESTEN, SWCLK and SWD, which have to stay at the level of their pull, for
+/// each of [`USB`] and for each of [`CRYSTAL`].
 pub const PINS: [&str; 6] = pad::QSPI;
 
 /// The pins of the user bank, GPIO0 to GPIO29.
@@ -173,10 +172,15 @@ pub const RUN: &str = "RUN";
 /// model: firmware that uses it stops the run.
 pub const USB: [&str; 2] = ["USB_DP", "USB_DM"];
 
+/// The pins of the crystal oscillator, its input and its output. Firmware that
+/// enables it needs a crystal between them. A clock driven into XIN has no
+/// model, so firmware that uses it stops the run.
+pub const CRYSTAL: [&str; 2] = ["XIN", "XOUT"];
+
 /// Every pin of the model, by name.
 fn pins() -> impl Iterator<Item = &'static str> {
     let fixed = FIXED.map(|pin| pin.name);
-    PINS.into_iter().chain(GPIOS).chain([RUN]).chain(fixed).chain(USB)
+    PINS.into_iter().chain(GPIOS).chain([RUN]).chain(fixed).chain(USB).chain(CRYSTAL)
 }
 
 /// An RP2040 in a simulation of its own, out of reset.
@@ -188,31 +192,19 @@ pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
 /// crystals" (datasheet section 2.16.1).
 pub const CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
 
-/// What an RP2040 is built from: the image of its boot ROM, and the
-/// board's crystal.
+/// What an RP2040 is built from: the image of its boot ROM.
 ///
 /// The chip comes out of reset as it is built, with
 /// [`Mcu::builder`](microsim_arm::mcu::Mcu::builder) or
 /// [`standalone`]: its boot ROM is its first code.
 pub struct Config {
     rom: Vec<u8>,
-    crystal_hz: Option<u64>,
 }
 
 impl Config {
-    /// An RP2040 with `rom` as its boot ROM, each pin on a net of its own,
-    /// and no crystal.
+    /// An RP2040 with `rom` as its boot ROM.
     pub fn new(rom: &[u8]) -> Config {
-        Config { rom: rom.to_vec(), crystal_hz: None }
-    }
-
-    /// Put a crystal of `hz` hertz between XIN and XOUT, for the crystal
-    /// oscillator. A Raspberry Pi Pico has one of 12 MHz. Building the
-    /// chip fails if it is not one of the "1 MHz to 15 MHz crystals" that
-    /// the chip supports (datasheet section 2.16.1).
-    pub fn crystal(mut self, hz: u64) -> Self {
-        self.crystal_hz = Some(hz);
-        self
+        Config { rom: rom.to_vec() }
     }
 }
 
@@ -463,9 +455,7 @@ impl Describe for Config {
 
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     /// The chip, with the pins that `wiring` names, each one that [`PINS`]
-    /// tells of, on the board's nets. Fails if it has no such pin, or if the
-    /// pin is one of the description's pads that has no model, such as XIN:
-    /// nothing would drive or read the net.
+    /// tells of, on the board's nets. Fails if it has no such pin.
     fn describe(
         self: Box<Self>,
         sim: &mut sim::Builder,
@@ -491,9 +481,6 @@ impl Describe for Config {
                 "the boot ROM's image has {} bytes, and the ROM {rom_size}",
                 self.rom.len()
             ));
-        }
-        if self.crystal_hz.is_some_and(|hz| !CRYSTAL_HZ.contains(&hz)) {
-            return error("its crystal is not one of 1 MHz to 15 MHz");
         }
         if chip.thresholds.is_empty() {
             return error("its description gives no input thresholds");
@@ -565,6 +552,7 @@ impl Describe for Config {
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
         }
         let Context { mut builder, sim, on_clk_peri, .. } = cx;
+        let Some(rails) = wiring.rails else { return error("it is on no rails") };
         // A pin is on the board's net, if the board gives one.
         let mut pins = wiring.pins;
         let mut net = |name| {
@@ -577,16 +565,14 @@ impl Describe for Config {
         for pin in USB {
             net(pin);
         }
+        let [input, output] = CRYSTAL.map(&mut net);
+        let crystal = oscillator::Pins { input, output, ground: rails.gnd };
         if let Some(pin) = pins.into_keys().next() {
-            if chip.pad(&pin).is_some() {
-                return error(format!("its pin {pin} has no model, so it cannot be on a net"));
-            }
             let pins = self::pins().map(Into::into).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
-        let shared =
-            Shared::new(sim, nets, gpios, &thresholds, outputs, core.reset_hz, self.crystal_hz);
+        let shared = Shared::new(sim, nets, gpios, &thresholds, outputs, core.reset_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         let hz = core.reset_hz;
         builder.shared_with(move |chip| {
@@ -970,12 +956,11 @@ mod tests {
         );
     }
 
-    /// The model has a pin for each pad of the description but XIN and XOUT,
-    /// where [`Config::crystal`] puts a crystal.
+    /// The model has a pin for each pad of the description.
     #[test]
     fn the_models_pins_are_pads_of_the_description() {
         let chip = description().unwrap();
-        let mut modelled: Vec<_> = pins().chain(["XIN", "XOUT"]).collect();
+        let mut modelled: Vec<_> = pins().collect();
         let mut pads: Vec<_> = chip.pads.iter().map(|pad| &pad.name[..]).collect();
         modelled.sort_unstable();
         pads.sort_unstable();
@@ -998,26 +983,30 @@ mod tests {
         chip().rails(rails).build(&mut sim).expect("the rails power the chip");
     }
 
-    /// A pad without a model, such as XIN, is not put on a board's net:
-    /// nothing would drive or read it. Table 638: XIN "may also be driven by a
-    /// square wave", which has no model.
+    /// The crystal oscillator uses the board's nets for XIN and XOUT, so it
+    /// finds a crystal that is on them before the chip is.
+    ///
+    /// Section 1.4.2: "Connect a crystal to RP2040's crystal oscillator".
     #[test]
-    fn a_pad_without_a_model_is_not_put_on_a_net() {
+    fn a_crystal_can_be_on_the_board_before_the_chip() {
         use microsim_arm::mcu::Mcu;
         use microsim_core::sim::Sim;
+        use microsim_core::sim::net::Crystal;
+        use microsim_core::units::Frequency;
+        use microsim_parts::passive::crystal;
 
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
-        let xin = sim.add_net("XIN");
-        let chip = Mcu::builder("U1", Config::new(&rom()));
-        let chip = chip.connect("XIN", xin).rails(rails);
-        assert_eq!(
-            chip.build(&mut sim).err().map(|error| error.to_string()),
-            Some(
-                "cannot build the RP2040: its pin XIN has no model, so it cannot be on a net"
-                    .into()
-            )
-        );
+        let ends = CRYSTAL.map(|name| sim.add_net(name));
+        let mut y1 = sim.build_component("Y1", None);
+        crystal::add(&mut y1, ends, Crystal::new(Frequency::from_mhz(12)));
+        let chip = Mcu::builder("U1", Config::new(&rom())).rails(rails);
+        let chip = chip.connect("XIN", ends[0]).connect("XOUT", ends[1]);
+        let id = chip.build(&mut sim).unwrap();
+        let mut chip = Standalone { sim, id, rails };
+        // XOSC's STARTUP and CTRL, tables 260 and 263.
+        chip.write(0x4002_400C, Size::Word, 1).unwrap();
+        assert_eq!(chip.write(0x4002_4000, Size::Word, 0xFAB_AA0), Ok(()));
     }
 
     /// Only the registers that have a model are marked as checked against the

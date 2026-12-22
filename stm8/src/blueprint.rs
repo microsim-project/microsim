@@ -8,7 +8,7 @@ use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::sim::net::Crystal;
 use microsim_core::units::Frequency;
 use microsim_desc::{Chip, Pad};
 use microsim_loader::Segment;
@@ -117,9 +117,7 @@ impl Blueprint for Stm8 {
     ) -> Result<Part, BuildError> {
         let part = part::place::<Processor>(self.config, reference, wiring, firmware, sim)?;
         if let (Some(crystal), Some((oscin, oscout))) = (self.crystal, &self.oscillator) {
-            let ends = [part.pin(oscin)?, part.pin(oscout)?];
-            let mut component = sim.build_component(format!("{reference}'s crystal"), None);
-            component.add_element(Element::Crystal { ends, crystal });
+            part::place_crystal(sim, &part, [oscin, oscout], crystal)?;
         }
         Ok(part)
     }

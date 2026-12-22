@@ -569,10 +569,10 @@ mod pin_tests {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("RP2040", "QSPI_SD4"));
-        assert_eq!(error.pins.len(), 42);
+        assert_eq!(error.pins.len(), 44);
         assert_eq!(error.pins[..6], rp2040::PINS);
         assert_eq!(error.pins[6..36], rp2040::GPIOS);
-        let others = ["RUN", "TESTEN", "SWCLK", "SWD", "USB_DP", "USB_DM"];
+        let others = ["RUN", "TESTEN", "SWCLK", "SWD", "USB_DP", "USB_DM", "XIN", "XOUT"];
         assert_eq!(error.pins[36..], others);
     }
 }

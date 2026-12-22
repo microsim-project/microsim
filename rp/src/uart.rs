@@ -671,12 +671,13 @@ mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_arm::scs::exception::IRQ0;
     use microsim_core::peripheral::Size;
-    use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+    use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
     use microsim_core::sim::{Sim, Time};
+    use microsim_core::units::Frequency;
     use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
     use crate::rp2040::Config;
-    use crate::tests::{in_u1, release, rom_with};
+    use crate::tests::{add_crystal, in_u1, release, rom_with};
 
     const UART0: u32 = 0x4003_4000;
     const UART1: u32 = 0x4003_8000;
@@ -731,12 +732,13 @@ mod tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = Mcu::builder("U1", Config::new(&rom).crystal(4_000_000))
+        let id = Mcu::builder("U1", Config::new(&rom))
             .connect("GPIO1", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
         let mut chip = Standalone { sim, id, rails };
+        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(4)));
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {
             release(&mut chip, name);

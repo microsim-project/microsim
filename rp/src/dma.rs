@@ -1122,6 +1122,8 @@ fn live(dma: &mut Bus<Dma>, bus: &BusCx) -> bool {
 fn unmodelled(refused: Refused) -> &'static str {
     match refused {
         Refused::Unmodelled(what) => what,
-        Refused::NoModel => unreachable!("the DMA's steps refuse only what has no model"),
+        Refused::NoModel | Refused::Circuit { .. } => {
+            unreachable!("the DMA's steps refuse only what has no model")
+        }
     }
 }

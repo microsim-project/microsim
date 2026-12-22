@@ -37,7 +37,7 @@ mod xip;
 mod xip_ctrl;
 mod xosc;
 
-use microsim_core::chip::DomainId;
+use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{NetId, Thresholds};
 use microsim_core::sim::{self, Time};
@@ -64,6 +64,8 @@ struct Shared {
     bank0: [pad::Pad; 30],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
+    /// The nets of XIN and XOUT.
+    crystal: oscillator::Pins,
     /// The clock domain of `clk_peri`, which the UARTs and the SPIs are in.
     /// The clock generators run it.
     clk_peri: DomainId,
@@ -137,8 +139,8 @@ impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
     /// user bank's on `gpios`, pulling as after reset, reading by
     /// `thresholds` and following `outputs`. The ring oscillator runs at
-    /// `rosc_hz` after reset, and the board's crystal, if it has one, at
-    /// `crystal_hz`. The clock domains are for the chip to add.
+    /// `rosc_hz` after reset, and XIN and XOUT are on `crystal`. The clock
+    /// domains are for the chip to add.
     fn new(
         sim: &mut sim::Builder,
         nets: [NetId; 6],
@@ -146,7 +148,7 @@ impl Shared {
         thresholds: &[(f64, Thresholds)],
         outputs: Outputs,
         rosc_hz: u64,
-        crystal_hz: Option<u64>,
+        crystal: oscillator::Pins,
     ) -> Shared {
         let Outputs { xip, uart_tx, pio, pwm, spi, i2c } = outputs;
         let qspi = std::array::from_fn(|pin| {
@@ -167,7 +169,8 @@ impl Shared {
             held: resets::ALL,
             qspi,
             bank0,
-            clocks: clocks::Tree::new(rosc_hz, crystal_hz),
+            clocks: clocks::Tree::new(rosc_hz),
+            crystal,
             clk_peri: DomainId::CHIP,
             timer_zero: 0,
             timer_armed: false,
@@ -231,7 +234,10 @@ impl Shared {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::Size;
+    use microsim_core::sim::net::Crystal;
+    use microsim_core::units::Frequency;
     use microsim_core::{Component, ComponentFault, Fault};
+    use microsim_parts::passive::crystal;
 
     /// The fault `fault` in U1, the RP2040 under test.
     pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
@@ -250,7 +256,15 @@ mod tests {
     pub(crate) fn chip_with_crystal() -> Standalone {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        crate::rp2040::standalone(crate::rp2040::Config::new(&rom).crystal(12_000_000)).unwrap()
+        let mut chip = crate::rp2040::standalone(crate::rp2040::Config::new(&rom)).unwrap();
+        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+        chip
+    }
+
+    /// Put `crystal` on the board as Y1, between XIN and XOUT.
+    pub(crate) fn add_crystal(chip: &mut Standalone, crystal: Crystal) {
+        let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        crystal::add(&mut chip.sim.build_component("Y1", None), ends, crystal);
     }
 
     /// [`chip_with_crystal`] with its crystal oscillator stable, after a

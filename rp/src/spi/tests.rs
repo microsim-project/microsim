@@ -1,12 +1,13 @@
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use crate::rp2040::Config;
-use crate::tests::{in_u1, release, rom_with};
+use crate::tests::{add_crystal, in_u1, release, rom_with};
 
 const SPI0: u32 = 0x4003_C000;
 const SPI1: u32 = 0x4004_0000;
@@ -64,10 +65,11 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", Config::new(&rom).crystal(4_000_000));
+    let chip = Mcu::builder("U1", Config::new(&rom));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
+    add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(4)));
     write(&mut chip, CLK_PERI_CTRL, 1 << 11);
     for name in ["SPI0", "SPI1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);

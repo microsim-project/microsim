@@ -1,11 +1,12 @@
 //! What every peripheral of an RP2040 has in common on the bus.
 
-use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
+use microsim_core::chip::oscillator::Unrecognised;
 #[cfg(test)]
-use microsim_core::chip::Wiring;
+use microsim_core::chip::{Wiring, oscillator::Pins};
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
 use crate::{BLOCK, Shared};
@@ -135,6 +136,15 @@ pub(crate) enum Refused {
     NoModel,
     /// The access asks for something of the peripheral that has no model.
     Unmodelled(&'static str),
+    /// The component `part` of the board is `what`, which the peripheral cannot
+    /// work with. See [`PeripheralFault::Circuit`].
+    Circuit { part: ComponentId, what: &'static str },
+}
+
+impl From<Unrecognised> for Refused {
+    fn from(Unrecognised { component, why }: Unrecognised) -> Refused {
+        Refused::Circuit { part: component, what: why.what() }
+    }
 }
 
 /// The model of a peripheral's registers, as [`Bus`] shows them to it:
@@ -220,6 +230,7 @@ impl<B: Block> Bus<B> {
         match refused {
             Refused::NoModel => self.names.no_model(address),
             Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
+            Refused::Circuit { part, what } => PeripheralFault::Circuit { part, what },
         }
     }
 }
@@ -405,7 +416,9 @@ mod tests {
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart_tx = [nets[0]; 2];
             let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c };
-            let mut shared = Shared::new(sim, nets, gpios, &[], outputs, 6_500_000, None);
+            let [input, output, ground] = [nets[0]; 3];
+            let crystal = Pins { input, output, ground };
+            let mut shared = Shared::new(sim, nets, gpios, &[], outputs, 6_500_000, crystal);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

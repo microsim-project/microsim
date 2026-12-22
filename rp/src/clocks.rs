@@ -225,6 +225,15 @@ pub(crate) enum Pll {
     Out(u64),
 }
 
+/// The crystal oscillator, while it is enabled.
+#[derive(Clone, Copy)]
+pub(crate) struct Xosc {
+    /// When it is stable.
+    pub(crate) stable_at: Time,
+    /// The frequency of its crystal, in hertz.
+    pub(crate) hz: u64,
+}
+
 /// The chip's clocks: the frequencies of the oscillators and the PLLs,
 /// and the registers of the generators that choose among them and divide
 /// them.
@@ -235,10 +244,8 @@ pub(crate) struct Tree {
     pub(crate) nominal_rosc_hz: u64,
     /// The frequency of the ring oscillator's output, in hertz.
     rosc_hz: u64,
-    /// The frequency of the board's crystal, in hertz, if it has one.
-    pub(crate) crystal_hz: Option<u64>,
-    /// When the crystal oscillator is stable, if it is enabled.
-    pub(crate) xosc_stable_at: Option<Time>,
+    /// The crystal oscillator, if it is enabled.
+    pub(crate) xosc: Option<Xosc>,
     /// The system PLL and the USB PLL.
     pub(crate) plls: [Pll; 2],
     ref_ctrl: u32,
@@ -257,16 +264,14 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    /// As after reset, with the ring oscillator at `rosc_hz` and a crystal
-    /// of `crystal_hz`, if the board has one: "clk_ref is running from the
-    /// ring oscillator with no divider. clk_sys is running from clk_ref"
-    /// (section 2.13.2).
-    pub(crate) fn new(rosc_hz: u64, crystal_hz: Option<u64>) -> Tree {
+    /// As after reset, with the ring oscillator at `rosc_hz`: "clk_ref is
+    /// running from the ring oscillator with no divider. clk_sys is running
+    /// from clk_ref" (section 2.13.2).
+    pub(crate) fn new(rosc_hz: u64) -> Tree {
         Tree {
             nominal_rosc_hz: rosc_hz,
             rosc_hz,
-            crystal_hz,
-            xosc_stable_at: None,
+            xosc: None,
             plls: [Pll::Off; 2],
             ref_ctrl: 0,
             ref_div: 1 << 8,
@@ -285,10 +290,9 @@ impl Tree {
         Tree { rosc_hz, ..self }
     }
 
-    /// The tree with the crystal oscillator stable at `stable_at`, or
-    /// disabled.
-    pub(crate) fn with_xosc(self, stable_at: Option<Time>) -> Tree {
-        Tree { xosc_stable_at: stable_at, ..self }
+    /// The tree with the crystal oscillator as `xosc`, or disabled.
+    pub(crate) fn with_xosc(self, xosc: Option<Xosc>) -> Tree {
+        Tree { xosc, ..self }
     }
 
     /// The tree with `pll` as what the PLL `index` gives.
@@ -313,7 +317,7 @@ impl Tree {
     /// to be set before starting the PLLs and before changing any clock
     /// generators to use it" (section 2.15.2.2).
     pub(crate) fn xosc_hz(&self, now: Time) -> Option<u64> {
-        self.xosc_stable_at.filter(|&at| now >= at).and(self.crystal_hz)
+        self.xosc.filter(|xosc| now >= xosc.stable_at).map(|xosc| xosc.hz)
     }
 
     /// Whether `clk_sys` runs from the PLL `index`.
