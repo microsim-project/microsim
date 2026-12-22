@@ -79,6 +79,24 @@ fn tim1s_status_shows_which_edge_each_channel_captured() {
     }
 }
 
+/// RM section 16.4.3: TIM14_SR has IC1IR and IC1IF for its one channel, as
+/// TIM1_SR has them.
+#[test]
+fn tim14s_status_shows_which_edge_it_captured() {
+    let mut b = chip(TIM14_BASE);
+    alternate(&mut b, 5, 5);
+    let driver = drive(&mut b, 5);
+    b.at(50).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E | CC1P | CC1NP);
+    b.at(100).set(reg::CR1, CEN);
+    let flags = ccif(1) | ccof(1) | icir(1) | icif(1);
+    b.mcu.drive(driver, Drive::High);
+    assert_eq!(b.at(110).read(reg::SR) & flags, ccif(1) | icir(1));
+    b.read(reg::CCR1);
+    assert_eq!(b.read(reg::SR) & flags, 0);
+    b.mcu.drive(driver, Drive::Low);
+    assert_eq!(b.at(120).read(reg::SR) & flags, ccif(1) | icif(1));
+}
+
 /// RM section 15.4.5: the flags are set "only if the corresponding channel is
 /// configured for input capture" and an edge triggers the capture, so not by a
 /// match or by CCxG. The PY32F030 does not have them: PY32F030 Reference Manual
@@ -150,11 +168,11 @@ fn tim14_makes_one_pulse() {
 /// are no DMA requests, and TIM14 has no OC1FE.
 #[test]
 fn what_the_timers_lack_is_refused() {
-    for value in [0b00, 0b10, 0b11] {
-        assert_eq!(chip(TIM14_BASE).set(reg::OR, value).read(reg::OR), value);
-    }
+    chip(TIM14_BASE).set(reg::OR, 0);
     for (base, offset, value, why) in [
         (TIM14_BASE, reg::OR, 0b01, "reserved TI1_RMP value"),
+        (TIM14_BASE, reg::OR, 0b10, "HSE/32 as TIM14's"),
+        (TIM14_BASE, reg::OR, 0b11, "MCO as TIM14's"),
         (TIM14_BASE, reg::CCMR1, OC1FE, "this chip lacks"),
         (TIM14_BASE, reg::DIER, UDE, "reserved bit of TIMx_DIER"),
         (TIM1_BASE, reg::CR2, CCDS, "this chip lacks"),

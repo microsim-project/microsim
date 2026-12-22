@@ -10,8 +10,8 @@
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
 //!
-//! TIM14 counts up and has one channel, an output. TIM3 also counts down, or
-//! up and down (centre-aligned), and has four channels, which capture too.
+//! TIM14 counts up and has one channel, which captures. TIM3 also counts down,
+//! or up and down (centre-aligned), and has four channels, which capture too.
 //! TIM16 and TIM17 count up and have one channel, which captures, with a
 //! repetition counter and the main output enable of the break. TIM1 has what
 //! TIM3 and TIM16 have, on four channels, and channels 5 and 6, which compare
@@ -291,7 +291,7 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
-//! Not modelled, and a fault when selected: TIM14's input capture,
+//! Not modelled, and a fault when selected: TIM14's inputs other than the pin,
 //! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
 //! comparator, retriggerable one-pulse mode 2 counting down, a combined PWM
 //! mode whose neighbour is not in the opposite PWM mode,
@@ -679,8 +679,6 @@ pub enum Tisel {
     Reserved,
     /// TI1SEL selects other sources than the pin, which the model refuses.
     Sources,
-    /// TI1SEL goes up to this value. Input capture alone uses it.
-    UpTo(u32),
     /// The sources of each TIxSEL field, TI1SEL first, which the model
     /// refuses by name. Other values but 0000, the pin, are reserved.
     Named(&'static [&'static [Source]]),
@@ -704,9 +702,6 @@ pub struct Capabilities {
     /// The channels with a polarity bit CCxNP, the first ones. On one without
     /// a complementary output, only input capture uses it.
     pub negated: usize,
-    /// Whether the channels on pins capture. TIM14's could too, but the model
-    /// refuses it there.
-    pub captures: bool,
     /// Whether it counts down and centre-aligned: DIR and CMS in TIMx_CR1.
     pub up_down: bool,
     /// TIMx_CR1.
@@ -773,9 +768,10 @@ pub struct Capabilities {
     pub break_comparators: u32,
     /// Whether it has TIMx_OR1.
     pub or1: bool,
-    /// The values of TI1_RMP in TIMx_OR, each of which selects a source of TI1,
-    /// or none if it does not have the register. Input capture alone uses it.
-    pub ti1_rmp: &'static [u32],
+    /// The values of TI1_RMP in TIMx_OR other than 00, the pin, which the model
+    /// refuses by name, or none if it does not have the register. The others
+    /// are reserved.
+    pub ti1_rmp: &'static [Source],
     /// Whether TIMx_SR shows for each channel which edges it captured at:
     /// ICnIR, a rising one, at bits 16 to 19 and ICnIF, a falling one, at bits
     /// 20 to 23. It has at most four channels then.
@@ -812,7 +808,6 @@ pub mod c0 {
         pins: 4,
         complementary: 3,
         negated: 4,
-        captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
@@ -912,7 +907,6 @@ pub mod c0 {
         pins: 4,
         complementary: 0,
         negated: 4,
-        captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
@@ -968,6 +962,12 @@ pub mod c0 {
         bytes: false,
     };
 
+    /// The sources of TIM14's TI1 that the G0 has too.
+    pub(super) const RTC_TI1: Source =
+        (0b0001, "the RTC's clock as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
+    pub(super) const HSE_TI1: Source = (0b0010, "HSE/32 as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
+    pub(super) const MCO_TI1: Source = (0b0011, "MCO as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
+
     /// TIM14: one channel, counting up (chapter 19).
     pub const TIM14: Capabilities = Capabilities {
         counter: 0xFFFF,
@@ -975,7 +975,6 @@ pub mod c0 {
         pins: 1,
         complementary: 0,
         negated: 1,
-        captures: false,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
@@ -1006,8 +1005,13 @@ pub mod c0 {
         or1: false,
         ti1_rmp: &[],
         shows_edges: false,
-        // Section 19.4.12: values above 0100 are reserved.
-        tisel: Tisel::UpTo(0b0100),
+        // Section 19.4.12.
+        tisel: Tisel::Named(&[&[
+            RTC_TI1,
+            HSE_TI1,
+            MCO_TI1,
+            (0b0100, "MCO2 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        ]]),
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
@@ -1023,7 +1027,6 @@ pub mod c0 {
         pins: 1,
         complementary: 1,
         negated: 1,
-        captures: true,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
@@ -1078,7 +1081,10 @@ pub mod g0 {
     /// It is the C0's but for TI1SEL: section 24.4.12 gives MCO2, 0100, on
     /// the STM32G0B1 and G0C1 only, which have no description, so on the
     /// others 0100 is reserved.
-    pub const TIM14: Capabilities = Capabilities { tisel: Tisel::UpTo(0b0011), ..c0::TIM14 };
+    pub const TIM14: Capabilities = Capabilities {
+        tisel: Tisel::Named(&[&[c0::RTC_TI1, c0::HSE_TI1, c0::MCO_TI1]]),
+        ..c0::TIM14
+    };
 
     /// TI1 from COMP1 and TI2 from COMP2, on TIM1 and TIM3 (sections 21.4.29
     /// and 22.4.29). TI3SEL's COMP3 is on the G0B1 and G0C1 only.
@@ -1147,7 +1153,6 @@ pub mod g0 {
         pins: 0,
         complementary: 0,
         negated: 0,
-        captures: false,
         up_down: false,
         // Section 23.4.1.
         cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
@@ -1200,7 +1205,6 @@ pub mod g0 {
         pins: 2,
         complementary: 1,
         negated: 2,
-        captures: true,
         up_down: false,
         // Section 25.5.1.
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
@@ -1551,9 +1555,8 @@ pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("ETR", Direction::In),
 ];
 
-/// TIM14's signal. The model uses its channel as an output only: input
-/// capture is a fault.
-pub const TIM14_SIGNALS: &[(&str, Direction)] = &[("CH1", Direction::Out)];
+/// TIM14's signal, as [`TIM3_SIGNALS`].
+pub const TIM14_SIGNALS: &[(&str, Direction)] = &[("CH1", Direction::Both)];
 
 /// TIM15's signals. CH1N is the complementary output and BKIN the break
 /// input.
@@ -1593,11 +1596,8 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             })
         })
         .collect();
-    let inputs = if caps.captures {
-        (1..=caps.pins).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect()
-    } else {
-        Vec::new()
-    };
+    let inputs: Vec<_> =
+        (1..=caps.pins).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect();
     let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], ["BKIN", "BKIN2"])
         .take(caps.break_inputs)
         .map(|(source, signal)| {
@@ -3177,9 +3177,11 @@ impl Regs {
             reg::OR1 if caps.or1 => self.write_or1(value)?,
             reg::OR if !caps.ti1_rmp.is_empty() => {
                 reserved(value, TI1_RMP, "a reserved bit of TIMx_OR")?;
-                if !caps.ti1_rmp.contains(&value) {
+                if value != 0 {
+                    let source = caps.ti1_rmp.iter().find(|&&(source, _)| source == value);
                     return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved TI1_RMP value in TIMx_OR",
+                        what: source
+                            .map_or("a reserved TI1_RMP value in TIMx_OR", |&(_, what)| what),
                     });
                 }
                 self.or1 = value;
@@ -3407,14 +3409,6 @@ impl Regs {
                 if value != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "timer inputs other than the pin (TISEL)",
-                    });
-                }
-            }
-            Tisel::UpTo(last) => {
-                reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
-                if value > last {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved TIMx_TISEL TI1SEL value",
                     });
                 }
             }
@@ -3938,7 +3932,6 @@ impl Regs {
                      (OCxM)"
                 }
                 0b00 => continue,
-                _ if !self.caps.captures => "timer input capture (CCxS)",
                 // Section 17.4.11: CCxNE enables the complementary output of
                 // a channel "configured as output".
                 _ if ccer & CC1NE << (4 * index) != 0 => {

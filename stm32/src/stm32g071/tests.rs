@@ -599,9 +599,10 @@ fn tim14_refuses_mco2_as_its_input_on_the_g071() {
     const TISEL: u32 = 0x4000_2068;
     let mut mcu = sleeping();
     mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
-    mcu.write(TISEL, Size::Half, 0b0011).unwrap();
+    let fault = mcu.write(TISEL, Size::Half, 0b0011).unwrap_err();
+    assert!(format!("{fault:?}").contains("MCO as TIM14's TI1 input"), "{fault:?}");
     let fault = mcu.write(TISEL, Size::Half, 0b0100).unwrap_err();
-    assert!(format!("{fault:?}").contains("a reserved TIMx_TISEL TI1SEL value"), "{fault:?}");
+    assert!(format!("{fault:?}").contains("a reserved TIMx_TISEL value"), "{fault:?}");
 }
 
 /// RM0444 rev 6 section 35.5.6: SCK idles at the level that CPOL gives, and

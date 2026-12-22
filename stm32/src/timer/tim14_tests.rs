@@ -498,20 +498,70 @@ fn registers_read_by_byte_and_written_by_halfword() {
     );
 }
 
+/// RM0490 rev 6 section 19.3.5: the counter is latched "after a transition
+/// detected by the corresponding ICx signal". Section 19.4.7: CC1NP and CC1P 00
+/// select rising edges, 01 falling ones and 11 both. Section 19.4.3: CC1IF is
+/// "cleared by software or by reading the TIMx_CCR1 register", and CC1OF is set
+/// if the next capture comes before.
+#[test]
+fn the_channel_captures_its_pin() {
+    for (polarity, captures) in
+        [(0, [(150, 50)].as_slice()), (CC1P, &[(170, 70)]), (CC1P | CC1NP, &[(150, 50), (170, 70)])]
+    {
+        let mut b = bench();
+        let outside = b.mcu.sim.add_component("outside", None);
+        b.mcu.sim.set_rails(outside, b.mcu.rails);
+        let ch1 = b.ch1;
+        let driver = b.mcu.nets_mut().add_driver(ch1, outside, Electrical::PLACEHOLDER);
+        b.mcu.drive(driver, Drive::Low);
+        for (cycle, drive) in [(150, Drive::High), (170, Drive::Low)] {
+            let time = b.mcu.time_of_cycle(cycle);
+            b.mcu.schedule_drive(driver, drive, time);
+        }
+        b.at(50).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E | polarity);
+        b.set(reg::DIER, CC1IE).at(100).set(reg::CR1, CEN);
+        for &(cycle, count) in captures {
+            assert_eq!(b.at(cycle - 1).sr() & CC1IF, 0);
+            assert_eq!(b.at(cycle).sr() & (CC1IF | ccof(1)), CC1IF);
+            assert!(b.at(cycle + 2).requested(cycle + 2));
+            assert_eq!(b.read(reg::CCR1), count);
+            assert_eq!(b.sr() & CC1IF, 0);
+        }
+        assert_eq!(b.at(300).sr() & CC1IF, 0);
+    }
+}
+
+/// RM0490 rev 6 section 19.4.12: TI1SEL selects the RTC's clock (0001), HSE/32
+/// (0010), MCO (0011) or MCO2 (0100), and the others are reserved. The clocks
+/// have no model.
+#[test]
+fn tisel_names_the_clocks() {
+    let mut b = bench();
+    b.set(reg::TISEL, 0);
+    for (value, what) in [
+        (0b0001, "the RTC's clock as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        (0b0010, "HSE/32 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        (0b0011, "MCO as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        (0b0100, "MCO2 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        (0b0101, "a reserved TIMx_TISEL value"),
+    ] {
+        assert_eq!(b.write(reg::TISEL, value), refused(what), "{value}");
+    }
+}
+
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::CR1, CKD), refused("the reserved TIMx_CR1 CKD value 11"));
     assert_eq!(b.write(reg::CR1, 1 << 4), refused("a reserved bit of TIMx_CR1"));
     assert_eq!(b.write(reg::DIER, 1 << 2), refused("a reserved bit of TIMx_DIER"));
-    assert_eq!(b.write(reg::CCMR1, 0b01), refused("timer input capture (CCxS)"));
+    assert_eq!(b.write(reg::CCMR1, 0b10), refused("a reserved TIMx_CCMR1 CC1S value"));
     assert_eq!(b.write(reg::CCMR1, oc1m(0b1000)), refused("a reserved TIMx_CCMRx OCxM value"));
     assert_eq!(b.read(reg::CCMR1), 0, "a refused mode is not taken");
     assert_eq!(
         b.write(reg::CCER, CC1NP),
         refused("TIMx_CCER CCxNP, which only input capture uses")
     );
-    assert_eq!(b.write(reg::TISEL, 5), refused("a reserved TIMx_TISEL TI1SEL value"));
     assert_eq!(
         b.write(reg::ARR, 0),
         refused("a timer auto-reload value of 0, which blocks the counter")

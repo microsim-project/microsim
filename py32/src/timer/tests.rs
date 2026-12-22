@@ -403,14 +403,35 @@ fn an_update_requests_the_dma() {
     assert_eq!(b.at(230).read(reg::CCR1), 7);
 }
 
-/// RM section 19.4.11: TI1_RMP selects what TIM14's channel captures, which has
-/// no model.
+/// RM section 19.4.11: TI1_RMP selects what TIM14's channel captures, the pin
+/// (00), RTCCLK (01), HSE/32 (10) or MCO (11). The clocks have no model.
 #[test]
-fn tim14_or_keeps_ti1_rmp() {
+fn tim14_or_names_the_clocks() {
     let mut b = bench(TIM14_BASE);
-    assert_eq!(b.set(reg::OR, 0b11).read(reg::OR), 0b11);
-    assert!(b.refused(reg::OR, 1 << 2).contains("reserved bit of TIMx_OR"));
-    assert!(b.refused(reg::CCMR1, 0b01).contains("input capture"));
+    assert_eq!(b.set(reg::OR, 0).read(reg::OR), 0);
+    for (value, what) in [
+        (0b01, "RTCCLK as TIM14's"),
+        (0b10, "HSE/32 as TIM14's"),
+        (0b11, "MCO as TIM14's"),
+        (1 << 2, "reserved bit of TIMx_OR"),
+    ] {
+        assert!(b.refused(reg::OR, value).contains(what), "{value}");
+    }
+}
+
+/// RM section 19.4.6: CC1NP and CC1P 00 select the rising edges of TIM14's pin,
+/// and section 19.4.3 has CC1IF set as the counter is captured. PA7 is TIM14's
+/// CH1 in AF4.
+#[test]
+fn tim14_captures_an_edge() {
+    let mut b = bench(TIM14_BASE);
+    b.alternate(7, 4).drive("PA7", Drive::Low, 10).at(50);
+    b.set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(100).set(reg::CR1, CEN);
+    b.drive("PA7", Drive::High, 150).at(149);
+    assert_eq!(b.read(reg::SR) & CC1IF, 0);
+    b.at(150);
+    assert_eq!(b.read(reg::SR) & CC1IF, CC1IF);
+    assert_eq!(b.read(reg::CCR1), 50);
 }
 
 /// TIM14, TIM16 and TIM17 have no TIMx_SMCR (RM sections 19.4.12 and 20.3.16),

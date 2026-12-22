@@ -6,7 +6,8 @@
 //! timing and for what is not modelled). They have no TIMx_AF1, TIMx_AF2 or
 //! TIMx_TISEL, no UIFREMAP, and no OCxM or SMS values above 0111. TIM1 has four
 //! channels and one break input. TIM3 has no ETR, TIM14 no one-pulse mode and
-//! TIM16 and TIM17 no CCUS. TIM14_OR selects what TIM14's channel captures.
+//! TIM16 and TIM17 no CCUS. TIM14_OR selects what TIM14's channel captures, of
+//! which the model has the pin. The clocks are a fault.
 //!
 //! The timer clock is PCLK when the APB prescaler is 1, else twice PCLK (figure
 //! 8-1).
@@ -140,13 +141,17 @@ pub const TIM3: Capabilities = Capabilities {
     ..c0::TIM3
 };
 
+/// The sources of TIM14's TI1 that the PY32F002B has too.
+const HSE_TI1: (u32, &str) = (0b10, "HSE/32 as TIM14's TI1 input (TIM14_OR TI1_RMP)");
+const MCO_TI1: (u32, &str) = (0b11, "MCO as TIM14's TI1 input (TIM14_OR TI1_RMP)");
+
 /// TIM14 (chapter 19): one channel, counting up.
 pub const TIM14: Capabilities = Capabilities {
     // Section 19.4.1.
     cr1: CEN | UDIS | URS | ARPE | CKD,
     null_smcr: true,
     // Section 19.4.11: TIM14_OR.
-    ti1_rmp: &[0b00, 0b01, 0b10, 0b11],
+    ti1_rmp: &[(0b01, "RTCCLK as TIM14's TI1 input (TIM14_OR TI1_RMP)"), HSE_TI1, MCO_TI1],
     tisel: Tisel::Absent,
     misses_matches: false,
     bytes: false,
@@ -157,7 +162,9 @@ pub const TIM14: Capabilities = Capabilities {
 /// OPM, and section 16.4.11 reserves TI1_RMP 01.
 pub const TIM14_F002B: Capabilities = Capabilities {
     cr1: CEN | UDIS | URS | OPM | ARPE | CKD,
-    ti1_rmp: &[0b00, 0b10, 0b11],
+    ti1_rmp: &[HSE_TI1, MCO_TI1],
+    // Section 16.4.3.
+    shows_edges: true,
     ..TIM14
 };
 
