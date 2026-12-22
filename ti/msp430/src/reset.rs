@@ -28,8 +28,8 @@
 //! requests the NMI with NMIIE set (section 2.2.1.1, see [`crate::sfr`]).
 //! The pin does not reset the chip then. As a PUC selects reset mode, the
 //! chip stays in reset after one while the pin is low, a POR by section
-//! 2.1. The model cannot start a POR while the PUC holds the chip, so that
-//! faults as unmodelled.
+//! 2.1, which resets the chip again while the PUC holds it, and lets it go
+//! as the pin rises.
 //!
 //! The pin has no pull-up of its own: SLAU144K table 2-3 has a board put
 //! 47 kΩ to VCC on it. So an RST/NMI that the board leaves open floats,
@@ -245,12 +245,10 @@ async fn behaviour(cx: Cx<Logic>) {
             }
             // A low pin extends the power-on reset, or its own.
             State::Low if power_on.is_some() || by_pin => changed.await,
+            // A PUC holds the chip, and the pin in reset mode makes that a
+            // POR, which starts this model again, as one by the pin.
             State::Low => {
-                cx.fault(PeripheralFault::Unmodelled {
-                    what: "RST/NMI low after a PUC, which SLAU144K section 2.2.1.1 says holds \
-                           the chip in reset, as a POR that the model cannot start while the \
-                           PUC holds the chip",
-                });
+                cx.access(|_, bus| bus.hold_in_reset_again(Reset::External));
                 changed.await;
             }
             State::Starting { release: until, fell } => {

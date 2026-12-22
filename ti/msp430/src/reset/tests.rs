@@ -4,9 +4,10 @@
 //! flags and drive P1.0 high, so that P1.0 says whether the chip runs.
 
 use microsim_asm::msp430_asm;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::BY;
@@ -264,13 +265,23 @@ fn in_nmi_mode_a_rising_edge_with_wdtnmies_clear_requests_the_nmi() {
 /// "If a PUC occurs from a different source while the NMI signal is low,
 /// the device will be held in the reset state because a PUC changes the
 /// RST/NMI pin to the reset function." SLAU144K section 2.2.1.1. A low
-/// RST/NMI in reset mode is a POR, section 2.1, which the model cannot start
-/// while the PUC holds the chip, so that is a fault. Here the watchdog's PUC
-/// comes after 64 cycles of SMCLK, WDTISx = 3, with WDTCNTCL.
+/// RST/NMI in reset mode is a POR, section 2.1: it resets TACCR0, which is
+/// "00h with POR" (table 12-3), and sets RSTIFG as the pin rises. Here the
+/// watchdog's PUC comes after 64 cycles of SMCLK, WDTISx = 3, with
+/// WDTCNTCL, and the program after the POR keeps IFG1 in r5.
 #[test]
-fn a_puc_while_rst_is_low_in_nmi_mode_is_not_modelled() {
+fn a_puc_while_rst_is_low_in_nmi_mode_holds_the_chip_in_a_por() {
     let program = msp430_asm!(
-        "mov #0x5a6b, &0x0120
+        "mov.b &0x0002, r5
+         bit.b #0x08, r5
+         jnz again
+         mov #0x1234, &0x0172
+         mov #0x5a6b, &0x0120
+         mov.b #1, &0x0021
+         mov.b #1, &0x0022
+         jmp .
+     again:
+         mov #0x5a80, &0x0120
          mov.b #1, &0x0021
          mov.b #1, &0x0022
          jmp ."
@@ -279,12 +290,15 @@ fn a_puc_while_rst_is_low_in_nmi_mode_is_not_modelled() {
     mcu.schedule_drive(bench, Drive::Low, Time::from_us(30));
     run_to(&mut mcu, 50);
     assert_eq!(p10(&mcu), Level::High);
-    let fault = of_u1(mcu.run_to(Time::from_us(100)).unwrap_err());
-    let ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { what }, .. } = fault
-    else {
-        panic!("not unmodelled: {fault:?}");
-    };
-    assert!(what.starts_with("RST/NMI low after a PUC"), "{what}");
+    run_to(&mut mcu, 150);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(p10(&mcu), Level::Floating);
+    assert!(matches!(mcu.chip.last_reset(), Some((Reset::External, _))));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(150));
+    run_to(&mut mcu, 250);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu) & ifg1::RSTIFG, ifg1::RSTIFG);
+    assert_eq!(mcu.read(0x0172, Size::Half).unwrap(), 0, "TACCR0 after a POR");
 }
 
 /// Clearing WDTNMI gives RST/NMI the reset function again, so a low pin
