@@ -30,7 +30,9 @@ use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1};
+use super::{
+    adc, jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1,
+};
 use crate::clock_switch::Fused;
 use microsim_core::chip::oscillator;
 use microsim_core::chip::{
@@ -303,6 +305,35 @@ impl Config {
             return Err("its description needs a checked parameter tSPM, a time".to_owned());
         };
         tspm.time_in(&self.params, sim, sim.component()).map(Some)
+    }
+
+    /// The ADC's internal references, for the chip that `sim` builds, if it
+    /// has a model of the ADC: its description's checked parameters VINT1,
+    /// VINT2, VBG and tBG. The bandgap reference is on whatever the ADC does
+    /// while BODLEVEL enables the brown-out detector (DS40002211A section
+    /// 12.3.1), which all its bits unprogrammed disable (table 31-6).
+    fn adc_references(&self, sim: &Builder) -> Result<Option<adc::References>, String> {
+        if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Adc { .. })) {
+            return Ok(None);
+        }
+        let parameter = |symbol: &str| {
+            let found = self.device.parameters.iter().find(|parameter| parameter.symbol == symbol);
+            found.ok_or_else(|| format!("its description needs a checked parameter {symbol}"))
+        };
+        let volts = |symbol: &str| -> Result<f64, String> {
+            Ok(parameter(symbol)?.voltage_in(&self.params, sim, sim.component())?.as_volts())
+        };
+        let tbg = parameter("tBG")?.time_in(&self.params, sim, sim.component())?;
+        let bandgap_on = fuses::find(self.device, "BODLEVEL").is_some_and(|(_, field)| {
+            fuses::value(self.device, &self.fuses, "BODLEVEL") != field.mask() >> field.bit
+        });
+        Ok(Some(adc::References {
+            vint1: volts("VINT1")?,
+            vint2: volts("VINT2")?,
+            vbg: volts("VBG")?,
+            tbg,
+            bandgap_on,
+        }))
     }
 
     /// The clock source the fuses select, with a watchdog oscillator of
@@ -1349,6 +1380,23 @@ fn chip_pins(
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
 }
 
+/// The nets of the ADC's channels, ADC0 to ADC15, and the chip's rails.
+fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &Builder) -> adc::Wires {
+    let Model::Adc { inputs, .. } = &device
+        .models
+        .iter()
+        .find(|planned| matches!(planned.model, Model::Adc { .. }))
+        .unwrap()
+        .model
+    else {
+        unreachable!("found above");
+    };
+    adc::Wires {
+        inputs: inputs.map(|pin| names[&port_pin_name(&pin)]),
+        rails: sim.rails(sim.component()),
+    }
+}
+
 /// Such as `PB5`.
 fn port_pin_name(pin: &Pin) -> String {
     format!("P{}{}", pin.port, pin.bit)
@@ -1614,6 +1662,9 @@ struct Wiring<'a> {
     /// tSPM, how long a page erase or write by SPM takes, where the chip
     /// has a model of self-programming.
     spm_time: Option<Time>,
+    /// The nets the ADC converts and its references, where the chip has a
+    /// model of the ADC.
+    adc: Option<(adc::Wires, adc::References)>,
 }
 
 impl Wiring<'_> {
@@ -1708,7 +1759,8 @@ fn add_models(
 /// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
 /// ports and the external interrupts see their pins in sleep, and the TWI
 /// its address, and the watchdog counts on. Self-programming is timed by the
-/// calibrated RC oscillator, and halts the core.
+/// calibrated RC oscillator, and halts the core. The ADC has clkADC, which
+/// runs in ADC noise reduction mode (section 9.1.5).
 fn on_io_clock(model: &Model) -> bool {
     match model {
         Model::Timer8 { .. }
@@ -1724,6 +1776,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Gpior { .. }
         | Model::Exint { .. }
         | Model::Eeprom { .. }
+        | Model::Adc { .. }
         | Model::Xmem { .. } => false,
     }
 }
@@ -1898,6 +1951,10 @@ fn add_model(
             let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
         }
+        Model::Adc { layout, vector, .. } => {
+            let (wires, references) = wiring.adc.expect("the ADC is wired");
+            peripherals.push(name, adc::placed(layout.clone(), *vector, wires, references))
+        }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
             let mut pins = exint::Pins {
@@ -1950,6 +2007,7 @@ impl Core for Cpu {
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
+        let adc_references = config.adc_references(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, .. } = config;
@@ -2006,6 +2064,7 @@ impl Core for Cpu {
             wdton: fuses::programmed(device, &fuses, "WDTON"),
             watchdog_hz,
             spm_time,
+            adc: adc_references.map(|references| (adc_wires(device, &names, sim), references)),
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

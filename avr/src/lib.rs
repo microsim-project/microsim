@@ -23,6 +23,7 @@
 //! assert!(mcu.pin("PB5").is_ok());
 //! ```
 
+pub mod adc;
 pub mod atmega168p;
 pub mod atmega16u2;
 pub mod atmega16u4;

@@ -1,0 +1,602 @@
+//! The analog-to-digital converter of the ATmega640 family, DS40002211A
+//! chapter 26: single-ended conversions of ADC0 to ADC15, the bandgap
+//! reference and GND.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], and the function converts.
+//!
+//! The ADC runs on the chip's clock, so that it converts in ADC noise
+//! reduction mode, which stops clkI/O. ADEN starts the prescaler, and the ADC's
+//! clock is the chip's divided by 2 to 128, as ADPS selects, with its rising
+//! edges ADPS's division apart from the edge of the write of ADEN (section
+//! 26.4, figure 26-3). A conversion starts at the first of them after the write
+//! of ADSC, takes 13 cycles of the ADC's clock, the first after ADEN 25, and
+//! samples its input 1.5 or 13.5 cycles after it starts (table 26-1). As it
+//! ends, the result is in ADC and ADIF is set. ADSC reads as set from its
+//! write to the end.
+// TODO: measure on hardware how many cycles of the chip's clock come between
+// the write of ADSC and ADIF, with each ADPS. The model has the first edge of
+// the ADC's clock one division after the edge of the write of ADEN.
+//!
+//! A conversion latches the channel and the reference as it starts (section
+//! 26.5). The result is VIN × 1024 / VREF (section 26.7), rounded down and at
+//! most 0x3FF, which section 26.5.2 gives for an input above VREF. VIN is the
+//! voltage of the pin's net as the input is sampled, whatever its port does,
+//! or 1.1V (VBG), or GND. A floating pin, or one at a voltage that nobody
+//! knows, is a finding, and leaves the result without a defined value, which a
+//! read of ADCL or ADCH reports.
+//!
+//! VREF is AVCC, on VCC's net, or the internal reference of 1.1 V or 2.56 V:
+//! the parameters VINT1 and VINT2 of the chip's description. VBG is its
+//! parameter VBG. These come from the bandgap reference, which is on while the
+//! ADC is enabled, and always while the brown-out detector is (section 12.3.1).
+//! A conversion that uses one and samples within tBG of ADEN, with the
+//! detector disabled, is a finding: "the user must always allow the reference
+//! to start up before the output from the [...] ADC is used".
+//!
+//! Free running mode, ADATE with ADTS clear, starts a conversion as the one
+//! before it ends, while ADSC stays set (section 26.4). ADSC starts the first.
+//!
+//! Once ADCL is read, conversions do not change ADC until ADCH is read, and
+//! their results are lost. ADIF is set all the same (section 26.2). ADLAR
+//! changes how ADCL and ADCH present the result at once.
+//!
+//! The interrupt is requested while ADIF and ADIE are set. Entering its
+//! handler clears ADIF (section 26.8.3).
+//!
+//! In ADC noise reduction mode the noise canceler starts a conversion as the
+//! CPU halts, with the ADC enabled, in single conversion mode, not busy and
+//! with ADIE set (section 26.6). The ADC's interrupt wakes the chip.
+// TODO: measure on hardware whether entering idle mode starts a conversion as
+// section 26.6 says. The core does not tell the peripherals of idle, so the
+// model does not.
+//!
+//! An ADC clock faster than the 1000 kHz of table 31-9 is a finding.
+//!
+//! Not modelled, and a fault:
+//!
+//! - the differential channels, with or without gain (section 26.4.1)
+//! - AREF as the reference
+//! - auto triggering from anything but ADIF (ADTS)
+//! - disabling the pins' digital inputs (DIDR0, DIDR2)
+//!
+//! What the datasheet leaves open is a fault too: ADSC with ADEN clear, a
+//! change of ADPS during a conversion, a conversion of the reserved channels,
+//! ADC noise reduction mode with the ADC enabled but not as section 26.6 asks,
+//! and a sleep mode that stops the chip's clock during a conversion.
+
+use crate::layout::{Layout, ModelledRegister};
+use crate::sleep::Mode;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::net::{Level, NetId, Rails};
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
+
+pub const ADCL: u16 = 0x78;
+pub const ADCH: u16 = 0x79;
+pub const ADCSRA: u16 = 0x7A;
+pub const ADCSRB: u16 = 0x7B;
+pub const ADMUX: u16 = 0x7C;
+pub const DIDR2: u16 = 0x7D;
+pub const DIDR0: u16 = 0x7E;
+
+// ADCSRA, section 26.8.3.
+const ADEN: u8 = 1 << 7;
+const ADSC: u8 = 1 << 6;
+const ADATE: u8 = 1 << 5;
+const ADIF: u8 = 1 << 4;
+const ADIE: u8 = 1 << 3;
+const ADPS: u8 = 0b111;
+
+// ADCSRB, section 26.8.2. ACME is the analog comparator's (section 25.2.1).
+const ACME: u8 = 1 << 6;
+const MUX5: u8 = 1 << 3;
+const ADTS: u8 = 0b111;
+
+// ADMUX, section 26.8.1.
+const REFS_SHIFT: u8 = 6;
+const ADLAR: u8 = 1 << 5;
+const MUX: u8 = 0x1F;
+
+/// The channels of MUX5:0 that are not pins (table 26-4).
+const BANDGAP: u8 = 0b01_1110;
+const GROUND: u8 = 0b01_1111;
+
+/// The cycles of the ADC's clock that a conversion takes, and the half cycles
+/// from its start to the sample and hold (table 26-1). The first after ADEN
+/// initialises the analog circuitry.
+const CYCLES: u64 = 13;
+const FIRST_CYCLES: u64 = 25;
+const SAMPLE_HALVES: u64 = 3;
+const FIRST_SAMPLE_HALVES: u64 = 27;
+
+/// The fastest clock of the ADC, table 31-9.
+const MAX_HZ: u64 = 1_000_000;
+
+/// What reads the pins and the result, in findings.
+const BY: &str = "the ADC";
+
+/// The registers the model implements.
+pub const REGISTERS: [ModelledRegister; 6] = [
+    ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
+    ModelledRegister { name: "ADCSRA", bytes: &[ADCSRA], reset: Some(0) },
+    ModelledRegister { name: "ADCSRB", bytes: &[ADCSRB], reset: Some(0) },
+    ModelledRegister { name: "ADMUX", bytes: &[ADMUX], reset: Some(0) },
+    ModelledRegister { name: "DIDR0", bytes: &[DIDR0], reset: Some(0) },
+    ModelledRegister { name: "DIDR2", bytes: &[DIDR2], reset: Some(0) },
+];
+
+/// The nets the ADC converts.
+#[derive(Clone, Copy, Debug)]
+pub struct Wires {
+    /// The nets of ADC0 to ADC15.
+    pub inputs: [NetId; 16],
+    /// The chip's rails, VCC and GND, if it has them.
+    pub rails: Option<Rails>,
+}
+
+/// The internal references, as the chip's parameters have them for the run.
+#[derive(Clone, Copy, Debug)]
+pub struct References {
+    /// VINT1 and VINT2, in volts.
+    pub vint1: f64,
+    pub vint2: f64,
+    /// VBG, in volts.
+    pub vbg: f64,
+    /// tBG, how long the bandgap reference takes to start.
+    pub tbg: Time,
+    /// Whether the bandgap reference is on whatever the ADC does, as it is
+    /// while the brown-out detector is enabled.
+    pub bandgap_on: bool,
+}
+
+/// The reference a conversion compares its input with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reference {
+    Avcc,
+    Vint1,
+    Vint2,
+}
+
+/// The input a conversion samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Input {
+    /// ADC0 to ADC15.
+    Pin(usize),
+    Bandgap,
+    Ground,
+}
+
+/// What a conversion latches as it starts.
+#[derive(Clone, Copy, Debug)]
+struct Latched {
+    input: Input,
+    reference: Reference,
+    /// The cycles of the chip's clock in one of the ADC's.
+    division: u64,
+    /// Whether it initialises the analog circuitry, as the first after ADEN.
+    first: bool,
+}
+
+/// The ADC's registers and the conversion under way.
+#[derive(Clone, Debug)]
+pub struct Regs {
+    layout: Layout,
+    vector: u32,
+    wires: Wires,
+    references: References,
+    aden: bool,
+    adate: bool,
+    adif: bool,
+    adie: bool,
+    adps: u8,
+    acme: bool,
+    mux5: bool,
+    adts: u8,
+    admux: u8,
+    /// The last result, if it has a defined value.
+    result: Option<u16>,
+    /// Whether ADCL was read and ADCH not since.
+    locked: bool,
+    /// The edge of the write that set ADEN, from which the prescaler counts,
+    /// while ADEN is set.
+    enabled_at: Option<u64>,
+    /// Whether a conversion has initialised the analog circuitry since then.
+    initialised: bool,
+    /// The edge of a write of ADSC, or of the CPU halting for the noise
+    /// canceler, whose conversion has not started yet.
+    requested: Option<u64>,
+    /// Whether a conversion is under way.
+    converting: bool,
+    /// How often ADEN has been cleared, which ends a conversion.
+    disabled: u64,
+}
+
+pub type Adc = Async<Regs>;
+
+/// The ADC with its registers where a device has them, its interrupt at
+/// `vector`, converting `wires` against `references`.
+pub fn placed(layout: Layout, vector: u32, wires: Wires, references: References) -> Adc {
+    let regs = Regs {
+        layout,
+        vector,
+        wires,
+        references,
+        aden: false,
+        adate: false,
+        adif: false,
+        adie: false,
+        adps: 0,
+        acme: false,
+        mux5: false,
+        adts: 0,
+        admux: 0,
+        result: Some(0),
+        locked: false,
+        enabled_at: None,
+        initialised: false,
+        requested: None,
+        converting: false,
+        disabled: 0,
+    };
+    Async::new(regs, behaviour)
+}
+
+/// Wait for a conversion to be asked for, and convert.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        let request = cx.regs(|regs| regs.requested.map(|at| (at, regs.disabled)));
+        let Some((at, disabled)) = request else {
+            cx.written().await;
+            continue;
+        };
+        if let Err(fault) = convert(&cx, at, disabled).await {
+            return cx.fault(fault);
+        }
+    }
+}
+
+/// Convert as asked at the edge `at`, and on in free running mode, until the
+/// ADC is disabled, which it has been `disabled` times before.
+async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), PeripheralFault> {
+    let mut start = cx.regs(|regs| regs.edge_after(at));
+    loop {
+        if !reach(cx, start, disabled).await {
+            return Ok(());
+        }
+        let latched = cx.access(Regs::begin)?;
+        let (halves, cycles) = if latched.first {
+            (FIRST_SAMPLE_HALVES, FIRST_CYCLES)
+        } else {
+            (SAMPLE_HALVES, CYCLES)
+        };
+        if !reach(cx, start + halves * latched.division / 2, disabled).await {
+            return Ok(());
+        }
+        let code = cx.access(|regs, bus| regs.sample(latched, bus))?;
+        let end = start + cycles * latched.division;
+        if !reach(cx, end, disabled).await {
+            return Ok(());
+        }
+        if !cx.regs(|regs| regs.complete(code)) {
+            return Ok(());
+        }
+        start = end;
+    }
+}
+
+/// Wait until the edge `cycle`. Returns whether the ADC is still enabled, as
+/// it was after being disabled `disabled` times.
+async fn reach(cx: &Cx<Regs>, cycle: u64, disabled: u64) -> bool {
+    loop {
+        if cx.regs(|regs| regs.disabled) != disabled {
+            return false;
+        }
+        if cx.now() >= cycle {
+            return true;
+        }
+        first([cx.until(cycle), cx.written()]).await;
+    }
+}
+
+fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Undefined { what })
+}
+
+fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+/// The code of `volts` against `reference`, by section 26.7.
+fn code(volts: f64, reference: f64) -> u16 {
+    (volts * 1024.0 / reference).floor().clamp(0.0, 1023.0) as u16
+}
+
+impl Regs {
+    /// Whether a conversion is asked for or under way.
+    fn busy(&self) -> bool {
+        self.requested.is_some() || self.converting
+    }
+
+    /// Whether the ADC is in free running mode (table 26-6).
+    fn free_running(&self) -> bool {
+        self.aden && self.adate && self.adts == 0
+    }
+
+    /// The cycles of the chip's clock in one of the ADC's, as ADPS selects
+    /// (table 26-5).
+    fn division(&self) -> u64 {
+        1 << self.adps.max(1)
+    }
+
+    /// The first rising edge of the ADC's clock after the edge `cycle`.
+    fn edge_after(&self, cycle: u64) -> u64 {
+        let from = self.enabled_at.expect("a conversion is asked for with ADEN set");
+        let division = self.division();
+        from + ((cycle - from) / division + 1) * division
+    }
+
+    /// Start a conversion: latch its channel and reference.
+    fn begin(&mut self, cx: &mut BusCx) -> Result<Latched, PeripheralFault> {
+        let channel = u8::from(self.mux5) << 5 | self.admux & MUX;
+        let input = match channel {
+            0..=7 => Input::Pin(channel.into()),
+            0x20..=0x27 => Input::Pin(usize::from(channel) - 0x18),
+            BANDGAP => Input::Bandgap,
+            GROUND => Input::Ground,
+            0x3E | 0x3F => return undefined("an ADC conversion of a reserved channel (MUX5:0)"),
+            _ => return unmodelled("the ADC's differential channels (MUX5:0)"),
+        };
+        let reference = match self.admux >> REFS_SHIFT {
+            0 => return unmodelled("AREF as the ADC's reference (REFS)"),
+            1 => Reference::Avcc,
+            2 => Reference::Vint1,
+            _ => Reference::Vint2,
+        };
+        let division = self.division();
+        if cx.clock.hz() / division > MAX_HZ {
+            let (kind, time) = (FindingKind::ClockFrequency, cx.time());
+            let by = "the ADC's clock, above 1000 kHz";
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
+        self.requested = None;
+        self.converting = true;
+        let first = !self.initialised;
+        self.initialised = true;
+        Ok(Latched { input, reference, division, first })
+    }
+
+    /// Sample the input of a conversion and convert it, to a code if the
+    /// voltage is known.
+    fn sample(&self, latched: Latched, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
+        let references = &self.references;
+        let reference = match latched.reference {
+            Reference::Avcc => self.vcc(cx)?,
+            Reference::Vint1 => references.vint1,
+            Reference::Vint2 => references.vint2,
+        };
+        if latched.reference != Reference::Avcc || latched.input == Input::Bandgap {
+            self.check_bandgap(cx);
+        }
+        let volts = match latched.input {
+            Input::Pin(pin) => self.pin(pin, cx),
+            Input::Bandgap => Some(references.vbg),
+            Input::Ground => Some(0.0),
+        };
+        Ok(volts.map(|volts| code(volts, reference)))
+    }
+
+    /// End a conversion with `code`. Returns whether another starts at once,
+    /// in free running mode.
+    fn complete(&mut self, code: Option<u16>) -> bool {
+        if !self.locked {
+            self.result = code;
+        }
+        self.adif = true;
+        self.converting = self.free_running();
+        self.converting
+    }
+
+    /// AVCC, which is on VCC's net, where a source holds it.
+    fn vcc(&self, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        let volts = self.wires.rails.and_then(|rails| cx.nets.voltage(rails.vcc, rails.gnd));
+        volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for AVCC" })
+    }
+
+    /// The voltage of ADC0 to ADC15, if it is known.
+    fn pin(&self, pin: usize, cx: &mut BusCx) -> Option<f64> {
+        let net = self.wires.inputs[pin];
+        let volts = self.wires.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
+        if volts.is_none() {
+            cx.report(match cx.nets.level(net) {
+                Level::Floating => Finding::floating_input(net, cx.time(), BY),
+                _ => Finding::unknown_input(net, cx.time(), BY),
+            });
+        }
+        volts
+    }
+
+    /// Report a conversion that samples before the bandgap reference has
+    /// started.
+    fn check_bandgap(&self, cx: &mut BusCx) {
+        let enabled_at = self.enabled_at.expect("a conversion runs with ADEN set");
+        let started = cx.clock.time_of_edge(enabled_at) + self.references.tbg;
+        if !self.references.bandgap_on && cx.time() < started {
+            let (kind, time) = (FindingKind::SetupTime, cx.time());
+            let by = "an ADC conversion with the bandgap reference within tBG of ADEN";
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
+    }
+
+    /// The result as ADCH and ADCL present it, as ADLAR has it.
+    fn data(&self, cx: &mut BusCx) -> u16 {
+        if self.result.is_none() {
+            let by = "ADCL and ADCH after a conversion of an unknown voltage";
+            cx.report(Finding::undefined_register(cx.time(), by));
+        }
+        let result = self.result.unwrap_or(0);
+        if self.admux & ADLAR != 0 { result << 6 } else { result }
+    }
+
+    fn read_adcsra(&self) -> u8 {
+        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        bit(self.aden, ADEN)
+            | bit(self.busy(), ADSC)
+            | bit(self.adate, ADATE)
+            | bit(self.adif, ADIF)
+            | bit(self.adie, ADIE)
+            | self.adps
+    }
+
+    fn write_adcsra(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+        let aden = value & ADEN != 0;
+        if aden && self.busy() && value & ADPS != self.adps {
+            return undefined("a change of ADPS during an ADC conversion");
+        }
+        if value & ADSC != 0 && !aden {
+            return undefined("ADSC with ADEN clear");
+        }
+        if value & ADIF != 0 {
+            self.adif = false;
+        }
+        if aden && !self.aden {
+            self.enabled_at = Some(cycle);
+            self.initialised = false;
+        }
+        if !aden && self.aden {
+            // Section 26.8.3: "Turning the ADC off while a conversion is in
+            // progress, will terminate this conversion."
+            self.enabled_at = None;
+            self.requested = None;
+            self.converting = false;
+            self.disabled += 1;
+        }
+        self.aden = aden;
+        self.adate = value & ADATE != 0;
+        self.adie = value & ADIE != 0;
+        self.adps = value & ADPS;
+        if value & ADSC != 0 && !self.busy() {
+            self.requested = Some(cycle);
+        }
+        self.check_trigger()
+    }
+
+    fn write_adcsrb(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        self.acme = value & ACME != 0;
+        self.mux5 = value & MUX5 != 0;
+        self.adts = value & ADTS;
+        self.check_trigger()
+    }
+
+    /// Refuse auto triggering from anything but ADIF (table 26-6).
+    fn check_trigger(&self) -> Result<(), PeripheralFault> {
+        if !self.adate {
+            return Ok(());
+        }
+        match self.adts {
+            0 => Ok(()),
+            1 => unmodelled("auto triggering the ADC from the analog comparator (ADTS)"),
+            2 => unmodelled("auto triggering the ADC from INT0 (ADTS)"),
+            3 => unmodelled("auto triggering the ADC from Timer/Counter0's compare match A (ADTS)"),
+            4 => unmodelled("auto triggering the ADC from Timer/Counter0's overflow (ADTS)"),
+            5 => unmodelled("auto triggering the ADC from Timer/Counter1's compare match B (ADTS)"),
+            6 => unmodelled("auto triggering the ADC from Timer/Counter1's overflow (ADTS)"),
+            _ => unmodelled("auto triggering the ADC from Timer/Counter1's capture (ADTS)"),
+        }
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(match self.layout.model(addr as u16) {
+            ADCL => {
+                self.locked = true;
+                self.data(cx) as u8
+            }
+            ADCH => {
+                self.locked = false;
+                (self.data(cx) >> 8) as u8
+            }
+            ADCSRA => self.read_adcsra(),
+            ADCSRB => {
+                let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+                bit(self.acme, ACME) | bit(self.mux5, MUX5) | self.adts
+            }
+            ADMUX => self.admux,
+            DIDR0 | DIDR2 => 0,
+            addr => unreachable!("not an ADC register: {addr:#x}"),
+        }))
+    }
+
+    /// ADCL and ADCH are read-only, so a write of them does nothing.
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        let value = value as u8;
+        match self.layout.model(addr as u16) {
+            ADCSRA => self.write_adcsra(value, cx.cycle),
+            ADCSRB => self.write_adcsrb(value),
+            ADMUX => {
+                self.admux = value;
+                Ok(())
+            }
+            DIDR0 | DIDR2 if value != 0 => {
+                unmodelled("disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)")
+            }
+            ADCL | ADCH | DIDR0 | DIDR2 => Ok(()),
+            addr => unreachable!("not an ADC register: {addr:#x}"),
+        }
+    }
+}
+
+impl Registers for Regs {
+    /// The ADC's interrupt, while ADIF and ADIE are set.
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.adif && self.adie) << self.vector
+    }
+
+    /// Entering the handler clears ADIF.
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+        let ours = vector == self.vector;
+        if ours {
+            self.adif = false;
+        }
+        ours
+    }
+
+    /// The noise canceler starts a conversion in ADC noise reduction mode.
+    /// The other modes but idle stop the chip's clock, and with it a
+    /// conversion.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let Some(mode) = mode.and_then(Mode::of) else {
+            return Ok(false);
+        };
+        if mode != Mode::AdcNoiseReduction {
+            if self.busy() {
+                return unmodelled("a sleep mode that stops the ADC's clock during a conversion");
+            }
+            return Ok(false);
+        }
+        if !self.aden {
+            return Ok(false);
+        }
+        if self.busy() || self.adate || !self.adie {
+            return undefined(
+                "ADC noise reduction mode with the ADC enabled, but busy, auto triggered or \
+                 without ADIE",
+            );
+        }
+        self.requested = Some(cx.cycle);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

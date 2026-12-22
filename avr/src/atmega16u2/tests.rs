@@ -49,6 +49,7 @@ fn the_atmega16u2_has_no_multiply_instructions() {
 fn the_models_have_the_atmega16u2s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
+            Model::Adc { .. } => panic!("the ATmega16U2's ADC has no model"),
             // INT0 to INT3 are on PD0 to PD3, INT4 on PC7, INT5 on PD4, and
             // INT6 and INT7 on PD6 and PD7. PCINT0 to PCINT7 are on port B,
             // and PCINT8 to PCINT12 on PC6, PC5, PC4, PC2 and PD5.

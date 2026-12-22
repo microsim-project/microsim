@@ -29,7 +29,7 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
-use crate::{exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use crate::{adc, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -278,6 +278,12 @@ pub(crate) enum Model {
         size: usize,
         eear_bits: u16,
     },
+    Adc {
+        layout: Layout,
+        vector: u32,
+        /// The pins of ADC0 to ADC15.
+        inputs: [Pin; 16],
+    },
     Xmem {
         layout: Layout,
         /// The pins of AD0 to AD7, A8 to A15, ALE, RD and WR.
@@ -383,12 +389,13 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 18] = [
+const MODELS: [(&str, Plan); 19] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
+    ("adc", plan_adc),
     ("tc8", plan_timer8),
     ("tc8_async", plan_timer8_async),
     ("tc16", plan_timer16),
@@ -541,6 +548,29 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
     }
     let model = Model::Eeprom { layout, vector, size: size as usize, eear_bits };
     planner.add(name, addresses, model);
+    Ok(())
+}
+
+/// The ADC of the ATmega640 family, with sixteen single-ended channels and
+/// MUX5 in ADCSRB, by its channel table (DS40002211A table 26-4).
+///
+/// The ATmega48 family's ADC, without DIDR2, has eight channels and a
+/// temperature sensor, and the ATmega32U4's is not checked. Neither has a
+/// model, so their registers fault.
+fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    if !peripheral.checked || !peripheral.registers.iter().any(|r| r.name == "DIDR2") {
+        return Ok(());
+    }
+    let channels = planner.signals(peripheral, "ADC")?;
+    let numbers: Vec<u32> = channels.iter().map(|&(number, _)| number).collect();
+    if numbers != Vec::from_iter(0..16) {
+        return unsupported(format!("{name} has the channels {numbers:?}, not ADC0 to ADC15"));
+    }
+    let inputs = std::array::from_fn(|channel| channels[channel].1);
+    let (layout, addresses) = planner.layout(peripheral, name, &adc::REGISTERS)?;
+    let vector = planner.vector(peripheral, "ADC")?;
+    planner.add(name, addresses, Model::Adc { layout, vector, inputs });
     Ok(())
 }
 

@@ -752,3 +752,39 @@ type = "time"
 minimum = "3.7 ms"
 maximum = "4.5 ms"
 checked = true
+
+# Table 31-3: the bandgap reference, which the ADC converts as its channel
+# 1.1V (VBG).
+[parameter.VBG]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Table 31-3: how long the bandgap reference takes to start.
+[parameter.tBG]
+type = "time"
+typical = "40 us"
+maximum = "70 us"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Table 31-9: the ADC's internal reference of 1.1 V. Section 26.5.2 has it
+# made from the bandgap reference through an amplifier.
+[parameter.VINT1]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+checked = true
+
+# Table 31-9: the ADC's internal reference of 2.56 V, which section 26.5.2
+# has made from the 1.1 V one.
+[parameter.VINT2]
+type = "voltage"
+minimum = "2.4 V"
+typical = "2.56 V"
+maximum = "2.8 V"
+checked = true

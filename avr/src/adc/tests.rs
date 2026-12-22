@@ -1,0 +1,610 @@
+//! The ADC of the ATmega2560, from DS40002211A chapter 26, on a 16 MHz
+//! crystal with VCC, and so AVCC, at 5 V.
+//!
+//! The programs take what they write from registers that the tests set:
+//! ADCSRA from r16, ADMUX from r17, ADCSRB from r18 and SMCR from r21. They
+//! read the result into r25:r24, ADCH and ADCL.
+
+use super::*;
+use crate::atmega2560::{Standalone, device};
+use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
+use microsim_asm::avr_asm;
+use microsim_core::Fault;
+use microsim_core::sim::net::SourceId;
+use microsim_core::units::Voltage;
+
+const VCC: f64 = 5.0;
+
+/// ADMUX's REFS for AREF, AVCC, 1.1 V and 2.56 V (table 26-3).
+const AREF: u8 = 0b00 << 6;
+const AVCC: u8 = 0b01 << 6;
+const VINT1: u8 = 0b10 << 6;
+const VINT2: u8 = 0b11 << 6;
+
+/// MUX4:0 for the bandgap reference and GND (table 26-4).
+const VBG: u8 = 0b1_1110;
+const GND: u8 = 0b1_1111;
+
+/// ADPS for a division by 2, 4, 16 and 128 (table 26-5).
+const BY_2: u8 = 0b001;
+const BY_4: u8 = 0b010;
+const BY_16: u8 = 0b100;
+const BY_128: u8 = 0b111;
+
+/// SMCR for ADC noise reduction mode (table 11-2), with SE.
+const NOISE_REDUCTION: u8 = 0b001 << 1 | 1;
+
+/// Write ADCSRB, ADMUX and ADCSRA, wait for ADSC to clear, and read the
+/// result.
+const CONVERT: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADCSRB, r18
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    written:
+        lds r19, ADCSRA
+        sbrc r19, ADSC
+        rjmp written
+        lds r24, ADCL
+        lds r25, ADCH
+    read:
+        .rept 100
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
+/// Write ADCSRB, ADMUX and ADCSRA, and run on.
+const RUN: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADCSRB, r18
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    written:
+        .rept 4000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
+/// Convert, read ADCL alone, convert again, and read ADCH, then ADCL into
+/// r23 and ADCH into r22.
+const LOCK: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    first:
+        lds r19, ADCSRA
+        sbrc r19, ADSC
+        rjmp first
+        lds r24, ADCL
+    converted:
+        sts ADCSRA, r16
+    second:
+        lds r19, ADCSRA
+        sbrc r19, ADSC
+        rjmp second
+        lds r25, ADCH
+        lds r23, ADCL
+        lds r22, ADCH
+    halt:
+        rjmp halt
+    "
+);
+
+/// Convert, then set ADLAR from r19, and read the result.
+const ADJUST: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    wait:
+        lds r20, ADCSRA
+        sbrc r20, ADSC
+        rjmp wait
+        sts ADMUX, r19
+        lds r24, ADCL
+        lds r25, ADCH
+    halt:
+        rjmp halt
+    "
+);
+
+/// Start a conversion, write ADCSRA from r19 soon after, read it into r24,
+/// and run on past the time the conversion would have taken.
+const DISABLE: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADMUX, r17
+        sts ADCSRA, r16
+        .rept 10
+        nop
+        .endr
+        sts ADCSRA, r19
+        lds r24, ADCSRA
+        .rept 4000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
+/// Write ADCSRB and ADMUX, enable the interrupts, write ADCSRA, then SMCR,
+/// and SLEEP. The ADC's interrupt counts in r20 and reads the result.
+const INTERRUPT: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        jmp main
+        .org 4 * ADC_vect_num, 0xff
+        jmp isr
+        .org _VECTORS_SIZE, 0xff
+    main:
+        sts ADCSRB, r18
+        sts ADMUX, r17
+        sei
+        sts ADCSRA, r16
+        out SMCR, r21
+        sleep
+    woken:
+        .rept 4000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    isr:
+        lds r24, ADCL
+        lds r25, ADCH
+        inc r20
+        reti
+    "
+);
+
+/// The parameters pinned to their typical values, with tBG at its maximum.
+fn board() -> Board {
+    Board::new(device())
+        .crystal(16_000_000)
+        .fuse("CKSEL", 0b1111)
+        .fuse("SUT", 0b11)
+        .unprogram("CKDIV8")
+        .unprogram("JTAGEN")
+        .skip_start_up()
+        .param("VINT1", Voltage::from_mv(1100))
+        .unwrap()
+        .param("VINT2", Voltage::from_mv(2560))
+        .unwrap()
+        .param("VBG", Voltage::from_mv(1100))
+        .unwrap()
+        .param("tBG", Time::from_us(70))
+        .unwrap()
+}
+
+/// A chip of `board` that runs `program`, which writes `adcsra`, `admux`
+/// and `adcsrb`. The ADC's findings do not stop it, so that the tests can
+/// look at them.
+fn chip(board: Board, program: &[u8], adcsra: u8, admux: u8, adcsrb: u8) -> Standalone {
+    let mut mcu = load_elf_for(board, program);
+    mcu.set_volts(VCC);
+    for kind in [
+        FindingKind::ClockFrequency,
+        FindingKind::SetupTime,
+        FindingKind::FloatingInput,
+        FindingKind::UndefinedRegister,
+    ] {
+        mcu.sim.allow(kind);
+    }
+    (mcu.cpu.r[16], mcu.cpu.r[17], mcu.cpu.r[18]) = (adcsra, admux, adcsrb);
+    mcu
+}
+
+/// A source that holds `pin` at `volts` above GND.
+fn hold(mcu: &mut Standalone, pin: &str, volts: f64) -> SourceId {
+    let (net, gnd) = (mcu.pin(pin).unwrap(), mcu.rails.gnd);
+    mcu.sim.add_source(net, gnd, volts)
+}
+
+/// The pin of ADC0 to ADC15 (table 26-4, with tables 13-18 and 13-30).
+fn pin_of(channel: u8) -> String {
+    if channel < 8 { format!("PF{channel}") } else { format!("PK{}", channel - 8) }
+}
+
+/// The ADC's registers, as they are now.
+fn adc<T>(mcu: &Standalone, read: impl FnOnce(&Regs) -> T) -> T {
+    let id = mcu.chip.io.peripherals.find("ADC").unwrap();
+    mcu.chip.io.peripherals.typed::<Adc>(id).regs(read)
+}
+
+/// Step until the program counter is at the label `name` of `program`, and
+/// return the cycles then.
+fn step_to(mcu: &mut Standalone, program: &[u8], name: &str) -> u64 {
+    let pc = u32::from(label(program, name));
+    for _ in 0..100_000 {
+        if mcu.cpu.pc == pc {
+            return mcu.cycles();
+        }
+        mcu.step().unwrap();
+    }
+    panic!("never reached {name}");
+}
+
+/// Step until ADIF is set, and return the cycles then.
+fn until_adif(mcu: &mut Standalone) -> u64 {
+    for _ in 0..100_000 {
+        if adc(mcu, |regs| regs.adif) {
+            return mcu.cycles();
+        }
+        mcu.step().unwrap();
+    }
+    panic!("ADIF never set");
+}
+
+/// The edge of the write that set ADEN.
+fn enabled_at(mcu: &Standalone) -> u64 {
+    adc(mcu, |regs| regs.enabled_at.unwrap())
+}
+
+/// The result in ADCH and ADCL, as the program read it.
+fn read(mcu: &Standalone) -> u16 {
+    u16::from(mcu.cpu.r[25]) << 8 | u16::from(mcu.cpu.r[24])
+}
+
+/// The result of a conversion of the pin of `channel` at `volts`, with
+/// `admux`, which selects the reference and maybe the channel.
+fn convert(channel: u8, volts: f64, admux: u8) -> u16 {
+    let adcsrb = if channel < 8 { 0 } else { MUX5 };
+    let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_128, admux, adcsrb);
+    hold(&mut mcu, &pin_of(channel), volts);
+    step_to(&mut mcu, CONVERT, "read");
+    read(&mcu)
+}
+
+fn in_adc(fault: PeripheralFault) -> Fault {
+    in_u1("ATmega2560", in_peripheral("ADC", fault))
+}
+
+/// Run until the chip stops, and return the fault it stopped for.
+fn fault_of(mut mcu: Standalone) -> Fault {
+    mcu.run(100_000).unwrap_err()
+}
+
+fn kinds(mcu: &Standalone) -> Vec<FindingKind> {
+    mcu.sim.findings().iter().map(|finding| finding.kind).collect()
+}
+
+// ---- results ----
+
+/// Section 26.7: "ADC = VIN · 1024 / VREF". Section 26.5.2: "Single ended
+/// channels that exceed VREF will result in codes close to 0x3FF."
+#[test]
+fn a_result_is_the_input_in_1024ths_of_the_reference() {
+    for (volts, expected) in [(0.0, 0), (1.0, 204), (2.5, 512), (4.99, 1021), (5.0, 1023)] {
+        assert_eq!(convert(0, volts, AVCC), expected, "{volts} V");
+    }
+}
+
+/// Table 26-4, with tables 13-18 and 13-30: ADC0 to ADC7 are on PF0 to PF7,
+/// and with MUX5 ADC8 to ADC15 on PK0 to PK7.
+#[test]
+fn each_channel_converts_its_own_pin() {
+    for channel in 0..16u8 {
+        let adcsrb = if channel < 8 { 0 } else { MUX5 };
+        let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_128, AVCC | (channel % 8), adcsrb);
+        for other in 0..16u8 {
+            hold(&mut mcu, &pin_of(other), if other == channel { 2.5 } else { 1.0 });
+        }
+        step_to(&mut mcu, CONVERT, "read");
+        assert_eq!(read(&mcu), 512, "ADC{channel}");
+    }
+}
+
+/// Table 26-3: the internal references of 1.1 V and 2.56 V, VINT1 and VINT2
+/// of table 31-9.
+#[test]
+fn the_internal_references_are_vint1_and_vint2() {
+    assert_eq!(convert(0, 0.551, VINT1), 512);
+    assert_eq!(convert(0, 1.281, VINT2), 512);
+    assert_eq!(convert(0, 2.0, VINT1), 1023);
+}
+
+/// Table 26-4: MUX5:0 at 011110 converts the bandgap reference, VBG of table
+/// 31-3, and at 011111 GND.
+#[test]
+fn the_bandgap_and_gnd_are_channels_of_their_own() {
+    assert_eq!(convert(0, 2.5, AVCC | VBG), 225);
+    assert_eq!(convert(0, 2.5, AVCC | GND), 0);
+    assert_eq!(convert(0, 2.5, VINT2 | VBG), 440);
+}
+
+/// Section 26.8.4: with ADLAR the result is at the top of ADCH and ADCL.
+#[test]
+fn adlar_presents_the_result_left_adjusted() {
+    assert_eq!(convert(0, 4.0, AVCC), 819);
+    assert_eq!(convert(0, 4.0, AVCC | ADLAR), 819 << 6);
+}
+
+/// Section 26.8.1: "Changing the ADLAR bit will affect the ADC Data
+/// Register immediately, regardless of any ongoing conversions."
+#[test]
+fn adlar_changes_how_the_result_reads_at_once() {
+    let mut mcu = chip(board(), ADJUST, ADEN | ADSC | BY_128, AVCC, 0);
+    mcu.cpu.r[19] = AVCC | ADLAR;
+    hold(&mut mcu, "PF0", 4.0);
+    step_to(&mut mcu, ADJUST, "halt");
+    assert_eq!(read(&mcu), 819 << 6);
+}
+
+/// Section 26.2: "Once ADCL is read, ADC access to Data Registers is
+/// blocked. This means that if ADCL has been read, and a conversion completes
+/// before ADCH is read, neither register is updated and the result from the
+/// conversion is lost. When ADCH is read, ADC access to the ADCH and ADCL
+/// Registers is re-enabled." ADIF is set all the same.
+#[test]
+fn reading_adcl_keeps_the_result_until_adch_is_read() {
+    let mut mcu = chip(board(), LOCK, ADEN | ADSC | BY_128, AVCC, 0);
+    let source = hold(&mut mcu, "PF0", 1.0);
+    step_to(&mut mcu, LOCK, "converted");
+    mcu.sim.set_source(source, 4.0);
+    step_to(&mut mcu, LOCK, "halt");
+    let r = &mcu.cpu.r;
+    // The first result, 204, in ADCL and then ADCH, and the second, 819,
+    // lost.
+    assert_eq!((r[24], r[25]), (204, 0));
+    assert_eq!((r[23], r[22]), (204, 0));
+    assert!(adc(&mcu, |regs| regs.adif));
+}
+
+/// Section 26.5.2: "Single ended channels that exceed VREF will result in
+/// codes close to 0x3FF." A pin above VCC is held there by the source.
+#[test]
+fn an_input_above_the_reference_reads_as_0x3ff() {
+    assert_eq!(convert(0, 3.0, VINT2), 0x3FF);
+}
+
+/// A floating pin is a finding, and its result has no defined value: a read
+/// of ADCL and ADCH reports that.
+#[test]
+fn a_conversion_of_a_floating_pin_is_a_finding() {
+    let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_128, AVCC, 0);
+    step_to(&mut mcu, CONVERT, "read");
+    assert_eq!(
+        kinds(&mcu),
+        [
+            FindingKind::FloatingInput,
+            FindingKind::UndefinedRegister,
+            FindingKind::UndefinedRegister
+        ]
+    );
+}
+
+// ---- timing ----
+
+/// Section 26.4: "The first conversion after the ADC is switched on [...]
+/// takes 25 ADC clock cycles", from "the following rising edge of the ADC
+/// clock cycle" after ADSC. With ADEN and ADSC in one write, the prescaler
+/// starts with it, so that is one cycle of the ADC's clock later.
+#[test]
+fn the_first_conversion_takes_25_cycles_of_the_adcs_clock() {
+    for (adps, division) in [(BY_2, 2), (BY_4, 4), (BY_16, 16), (BY_128, 128)] {
+        let mut mcu = chip(board(), RUN, ADEN | ADSC | adps, AVCC, 0);
+        hold(&mut mcu, "PF0", 1.0);
+        let adif = until_adif(&mut mcu);
+        assert_eq!(adif - enabled_at(&mcu), (1 + 25) * division, "ADPS {adps}");
+    }
+}
+
+/// Section 26.4: "A normal conversion takes 13 ADC clock cycles", from the
+/// first rising edge of the ADC's clock after ADSC.
+#[test]
+fn a_later_conversion_takes_13_cycles_of_the_adcs_clock() {
+    let mut mcu = chip(board(), LOCK, ADEN | ADSC | ADIF | BY_16, AVCC, 0);
+    hold(&mut mcu, "PF0", 1.0);
+    step_to(&mut mcu, LOCK, "converted");
+    let written = step_to(&mut mcu, LOCK, "second");
+    let adif = until_adif(&mut mcu);
+    assert_eq!((adif - enabled_at(&mcu)) % 16, 0, "on an edge of the ADC's clock");
+    // The write is in the last cycle of STS, before the label.
+    let after = adif - (written - 1);
+    assert!((13 * 16 + 1..=14 * 16).contains(&after), "{after} cycles after the write");
+}
+
+/// Table 26-5: ADPS 0 divides by 2, as ADPS 1 does.
+#[test]
+fn adps_0_divides_by_2() {
+    let mut mcu = chip(board(), RUN, ADEN | ADSC, AVCC, 0);
+    hold(&mut mcu, "PF0", 1.0);
+    let adif = until_adif(&mut mcu);
+    assert_eq!(adif - enabled_at(&mcu), 26 * 2);
+}
+
+/// Table 26-1: the first conversion samples 13.5 cycles of the ADC's clock
+/// after it starts.
+#[test]
+fn the_first_conversion_samples_13_5_cycles_after_it_starts() {
+    for (late, expected) in [(false, 819), (true, 204)] {
+        let mut mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC, 0);
+        let source = hold(&mut mcu, "PF0", 1.0);
+        step_to(&mut mcu, RUN, "written");
+        let sample = enabled_at(&mcu) + 128 + 13 * 128 + 64;
+        let change = if late { sample + 1 } else { sample - 1 };
+        while mcu.cycles() < change {
+            mcu.step().unwrap();
+        }
+        mcu.sim.set_source(source, 4.0);
+        until_adif(&mut mcu);
+        assert_eq!(adc(&mcu, |regs| regs.result), Some(expected), "late {late}");
+    }
+}
+
+/// Section 26.8.3: "ADSC will read as one as long as a conversion is in
+/// progress. When the conversion is complete, it returns to zero."
+#[test]
+fn adsc_reads_as_set_until_the_conversion_is_over() {
+    let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_2, AVCC, 0);
+    hold(&mut mcu, "PF0", 1.0);
+    let read = step_to(&mut mcu, CONVERT, "read");
+    let adif = adc(&mcu, |regs| regs.enabled_at.unwrap()) + 26 * 2;
+    // The loop reads ADCSRA every five cycles, and the reads of ADCL and
+    // ADCH after it take six.
+    assert!((adif..=adif + 5 + 6).contains(&read), "read at {read}, ADIF at {adif}");
+}
+
+/// Section 26.4: "In Free Running mode, a new conversion will be started
+/// immediately after the conversion completes, while ADSC remains high."
+#[test]
+fn free_running_mode_converts_on_and_on() {
+    let mut mcu = chip(board(), RUN, ADEN | ADSC | ADATE | BY_16, AVCC, 0);
+    let source = hold(&mut mcu, "PF0", 1.0);
+    let first = until_adif(&mut mcu);
+    assert_eq!(adc(&mcu, |regs| regs.result), Some(204));
+    mcu.sim.set_source(source, 4.0);
+    while adc(&mcu, |regs| regs.result) != Some(819) {
+        mcu.step().unwrap();
+    }
+    assert_eq!(mcu.cycles() - first, 13 * 16);
+    assert_eq!(adc(&mcu, |regs| regs.read_adcsra() & ADSC), ADSC);
+}
+
+// ---- the interrupt ----
+
+/// Section 26.8.3: the interrupt is executed if ADIE and the I-bit are set,
+/// and "ADIF is cleared by hardware when executing the corresponding
+/// interrupt handling vector".
+#[test]
+fn the_interrupt_reads_the_result_and_clears_adif() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | ADSC | ADIE | BY_128, AVCC, 0);
+    hold(&mut mcu, "PF0", 2.5);
+    step_to(&mut mcu, INTERRUPT, "halt");
+    assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512));
+    assert!(!adc(&mcu, |regs| regs.adif));
+}
+
+/// Section 26.6: in ADC noise reduction mode, "The ADC will start a
+/// conversion once the CPU has been halted", and its interrupt wakes the
+/// CPU (table 11-1).
+#[test]
+fn adc_noise_reduction_mode_starts_a_conversion_that_wakes_the_chip() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | ADIE | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = NOISE_REDUCTION;
+    hold(&mut mcu, "PF0", 2.5);
+    step_to(&mut mcu, INTERRUPT, "halt");
+    assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512));
+}
+
+// ---- findings ----
+
+/// Section 12.3.1: with the brown-out detector disabled, "after setting the
+/// ACBG bit or enabling the ADC, the user must always allow the reference to
+/// start up before the output from the Analog Comparator or ADC is used". It
+/// takes tBG, table 31-3. AVCC needs no bandgap.
+#[test]
+fn a_conversion_within_tbg_of_enabling_the_bandgap_is_a_finding() {
+    // 16 MHz / 16 is 1 MHz: the first conversion samples 14.5 us after ADEN.
+    for (admux, findings) in [(AVCC, 0), (VINT1, 1), (AVCC | VBG, 1)] {
+        let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_16, admux, 0);
+        hold(&mut mcu, "PF0", 0.5);
+        step_to(&mut mcu, CONVERT, "read");
+        assert_eq!(kinds(&mcu), vec![FindingKind::SetupTime; findings], "ADMUX {admux:#x}");
+    }
+}
+
+/// Section 12.3.1: the bandgap reference is on while the brown-out detector
+/// is enabled (BODLEVEL, table 31-6), so it has started long before.
+#[test]
+fn the_bandgap_is_on_with_the_brown_out_detector() {
+    let mut mcu = chip(board().fuse("BODLEVEL", 0b101), CONVERT, ADEN | ADSC | BY_16, VINT1, 0);
+    hold(&mut mcu, "PF0", 0.5);
+    step_to(&mut mcu, CONVERT, "read");
+    assert_eq!(kinds(&mcu), []);
+}
+
+/// Table 31-9: the ADC's clock runs at up to 1000 kHz.
+#[test]
+fn an_adc_clock_above_1000_khz_is_a_finding() {
+    for (adps, findings) in [(BY_16, 0), (0b011, 1)] {
+        let mut mcu = chip(board(), CONVERT, ADEN | ADSC | adps, AVCC, 0);
+        hold(&mut mcu, "PF0", 0.5);
+        step_to(&mut mcu, CONVERT, "read");
+        assert_eq!(kinds(&mcu), vec![FindingKind::ClockFrequency; findings], "ADPS {adps}");
+    }
+}
+
+// ---- what faults ----
+
+/// Section 26.4.1: the differential channels have no model.
+#[test]
+fn a_differential_channel_faults() {
+    let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC | 0b0_1001, 0);
+    let what = "the ADC's differential channels (MUX5:0)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}
+
+/// Table 26-4: MUX5:0 at 111110 and 111111 are reserved.
+#[test]
+fn a_reserved_channel_faults() {
+    let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC | 0b1_1110, MUX5);
+    let what = "an ADC conversion of a reserved channel (MUX5:0)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Table 26-3: AREF as the reference has no model.
+#[test]
+fn aref_as_the_reference_faults() {
+    let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AREF, 0);
+    let what = "AREF as the ADC's reference (REFS)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}
+
+/// Table 26-6: auto triggering from anything but ADIF has no model.
+#[test]
+fn auto_triggering_from_a_timer_faults() {
+    let mcu = chip(board(), RUN, ADEN | ADATE | BY_128, AVCC, 0b100);
+    let what = "auto triggering the ADC from Timer/Counter0's overflow (ADTS)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}
+
+/// Sections 26.8.6 and 26.8.7: disabling the digital inputs has no model.
+#[test]
+fn disabling_a_digital_input_faults() {
+    let mut mcu = load_elf_for(
+        board(),
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+            ldi r16, 1
+            sts DIDR0, r16
+        halt:
+            rjmp halt
+            "
+        ),
+    );
+    mcu.set_volts(VCC);
+    let what = "disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}
+
+/// Section 26.8.3 does not say what ADSC does with ADEN clear.
+#[test]
+fn adsc_with_aden_clear_faults() {
+    let mcu = chip(board(), RUN, ADSC | BY_128, AVCC, 0);
+    let what = "ADSC with ADEN clear";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Section 26.8.3: "Turning the ADC off while a conversion is in progress,
+/// will terminate this conversion."
+#[test]
+fn clearing_aden_ends_a_conversion() {
+    let mut mcu = chip(board(), DISABLE, ADEN | ADSC | BY_128, AVCC, 0);
+    mcu.cpu.r[19] = BY_128;
+    hold(&mut mcu, "PF0", 1.0);
+    step_to(&mut mcu, DISABLE, "halt");
+    assert_eq!(mcu.cpu.r[24], BY_128);
+    assert_eq!(adc(&mcu, |regs| (regs.adif, regs.result)), (false, Some(0)));
+}
