@@ -125,8 +125,8 @@ use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, fi
 use microsim_core::units::Voltage;
 use microsim_logic::{In, Out};
 
-use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
-use microsim_logic::i2c::{self, Labels, Requirements, Target};
+use microsim_proto::i2c::registers::{self, Byte, RegisterMap};
+use microsim_proto::i2c::{self, Labels, Requirements, Target};
 
 use crate::description::{Column, Description, Second, Supply};
 

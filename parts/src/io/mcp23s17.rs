@@ -59,7 +59,7 @@ use microsim_logic::In;
 
 use super::mcp23x17::{self, Expander, Variant, port};
 use crate::description::{Column, Description};
-use microsim_logic::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
+use microsim_proto::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.

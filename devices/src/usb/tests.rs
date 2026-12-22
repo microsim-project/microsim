@@ -7,9 +7,9 @@ use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
-use microsim_logic::usb::{Event, Pins, Role, Transceiver};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
+use microsim_proto::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::{Event, Pins, Role, Transceiver};
 
 use super::{Exchange, Host, MAX_PACKET, bit_span};
 

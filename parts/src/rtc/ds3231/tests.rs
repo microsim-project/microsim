@@ -6,8 +6,8 @@ use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{DateTime, Pins, Rtc, Supplies, Timing, add};
-use microsim_logic::i2c;
-use microsim_logic::i2c::testing::Controller;
+use microsim_proto::i2c;
+use microsim_proto::i2c::testing::Controller;
 
 mod power;
 

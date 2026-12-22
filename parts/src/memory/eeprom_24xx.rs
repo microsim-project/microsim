@@ -101,7 +101,7 @@ use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, task::Signal};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
-use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
+use microsim_proto::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
 
 mod described;
 

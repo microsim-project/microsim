@@ -3,9 +3,9 @@
 
 use microsim_core::sim::{Sim, State, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_logic::usb::Pins;
-use microsim_logic::usb::packet::TokenPid;
-use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::Pins;
+use microsim_proto::usb::packet::TokenPid;
+use microsim_proto::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
 
 use super::{ControlError, Stage};
 use crate::usb::bit_span;

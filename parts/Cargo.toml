@@ -29,6 +29,7 @@ sensor = []
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-logic.workspace = true
+microsim-proto.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true

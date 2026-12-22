@@ -7,7 +7,7 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
 use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
-use crate::Out;
+use microsim_logic::Out;
 
 /// When the host starts to send, long after the bus has settled as idle.
 const START: Time = Time::from_us(1);

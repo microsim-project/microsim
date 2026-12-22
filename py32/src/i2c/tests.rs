@@ -8,9 +8,9 @@
 
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Task, Time};
-use microsim_logic::i2c;
-use microsim_logic::i2c::testing::Controller;
 use microsim_parts::memory::eeprom_24xx::{self, Eeprom, Pins, Timing};
+use microsim_proto::i2c;
+use microsim_proto::i2c::testing::Controller;
 
 use super::*;
 use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1};

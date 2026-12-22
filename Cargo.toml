@@ -16,6 +16,7 @@ members = [
   "microsim",
   "netlist",
   "parts",
+  "proto",
   "py32",
   "riscv",
   "rp",
@@ -55,6 +56,7 @@ microsim-logic = { path = "logic", version = "0.1.0" }
 microsim-msp430 = { path = "ti/msp430", version = "0.1.0" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.1.0" }
+microsim-proto = { path = "proto", version = "0.1.0" }
 microsim-py32 = { path = "py32", version = "0.1.0" }
 microsim-riscv = { path = "riscv", version = "0.1.0" }
 microsim-rp = { path = "rp", version = "0.1.0" }

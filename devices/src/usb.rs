@@ -17,7 +17,7 @@
 //!   start-of-frame packet. That is a more conservative rule than the
 //!   prediction of section 11.3, which it allows.
 //!
-//! Transactions are those of [`microsim_logic::usb::transaction`]: SETUP,
+//! Transactions are those of [`microsim_proto::usb::transaction`]: SETUP,
 //! OUT and IN, with their handshakes and data toggles. Below them, a test
 //! can [exchange](Host::exchange) raw packets, malformed or out of order,
 //! to make transactions of its own. On top of them, the
@@ -37,9 +37,9 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 
 use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time, first};
-use microsim_logic::usb::packet::{Packet, PacketError};
-use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
-use microsim_logic::usb::{BIT_RATE, Event, Pins};
+use microsim_proto::usb::packet::{Packet, PacketError};
+use microsim_proto::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
+use microsim_proto::usb::{BIT_RATE, Event, Pins};
 
 mod control;
 pub mod descriptor;

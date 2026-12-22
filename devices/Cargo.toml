@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 microsim-core.workspace = true
-microsim-logic.workspace = true
+microsim-proto.workspace = true
 
 [lints]
 workspace = true

@@ -72,7 +72,7 @@ use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
 use microsim_core::units::Voltage;
 
 use crate::description::{Column, Contents, Description, Supply};
-use microsim_logic::onewire::{self, Labels, Reset, Target};
+use microsim_proto::onewire::{self, Labels, Reset, Target};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.

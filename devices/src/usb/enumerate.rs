@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use microsim_logic::usb::transaction::Endpoint;
+use microsim_proto::usb::transaction::Endpoint;
 
 use super::descriptor::{self, Configuration, Device, Malformed};
 use super::{ControlError, Host, RequestError};
@@ -15,7 +15,7 @@ mod tests;
 const UP_TO_MAX_PACKET0: usize = 8;
 
 /// The bytes of the device descriptor that the first request asks for:
-/// [`MAX_PACKET`](microsim_logic::usb::transaction::MAX_PACKET), one packet of the largest size.
+/// [`MAX_PACKET`](microsim_proto::usb::transaction::MAX_PACKET), one packet of the largest size.
 const FIRST_REQUEST: u16 = 64;
 
 /// What enumeration found out about a device.

@@ -3,9 +3,9 @@
 
 use microsim_core::ComponentId;
 use microsim_core::sim::{Sim, State, Stop, Time};
-use microsim_logic::usb::packet::{Packet, TokenPid};
-use microsim_logic::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
-use microsim_logic::usb::{Event, Pins, Role, Transceiver};
+use microsim_proto::usb::packet::{Packet, TokenPid};
+use microsim_proto::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::{Event, Pins, Role, Transceiver};
 
 use super::{ADDRESS, bench, finish, starts_of_packets};
 use crate::usb::bit_span;

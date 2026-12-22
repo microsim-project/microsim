@@ -6,7 +6,7 @@
 //! time of the I2C's, and pulls SCL low half as long after it. Its clock is as
 //! fast as the I2C's, so the two run as one.
 
-use microsim_logic::i2c::testing::Controller;
+use microsim_proto::i2c::testing::Controller;
 
 use super::*;
 

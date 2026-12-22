@@ -9,7 +9,7 @@ use microsim_core::sim::{Sim, Time};
 
 use super::{Bench, bench_of, finish, image_byte, read, write};
 use crate::memory::eeprom_24xx::{Size, Timing};
-use microsim_logic::i2c;
+use microsim_proto::i2c;
 
 /// What a sequential read from `last`, the memory's last address, sends
 /// for two bytes.

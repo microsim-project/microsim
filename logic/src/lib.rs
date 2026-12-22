@@ -57,24 +57,19 @@
 //!
 //! Besides pins and [`gate`], the crate has what logic chips share:
 //! [`decoder`]s, 3-state [`buffer`]s, the [`bits`] of registers that may
-//! not be known, and [`check`]s of input timing. Parts on a bus share its
-//! protocol: [`i2c`] for I²C, [`onewire`] for 1-Wire and [`spi`] for SPI,
-//! each with a bench that stands in for the controller, and [`usb`] for
-//! USB. [`testing`] has benches that test a part at its pins. The parts
-//! themselves, such as the 74HC595, are in `microsim-parts`.
+//! not be known, and [`check`]s of input timing. [`testing`] has benches that
+//! test a part at its pins. The protocols of buses, such as I²C, are in
+//! `microsim-protocol`, and the parts themselves, such as the 74HC595, in
+//! `microsim-parts`.
 
 pub mod bits;
 pub mod buffer;
 pub mod check;
 pub mod decoder;
 mod gate;
-pub mod i2c;
-pub mod onewire;
 pub mod package;
 mod pin;
-pub mod spi;
 pub mod testing;
-pub mod usb;
 
 pub use gate::{OneInput, ThreeInputs, TwoInputs, gate};
 pub use pin::{Delays, Edge, In, Out};

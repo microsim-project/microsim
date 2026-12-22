@@ -74,7 +74,7 @@ use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
-use microsim_logic::i2c::{self, Interrupted, Labels, Requirements, Target};
+use microsim_proto::i2c::{self, Interrupted, Labels, Requirements, Target};
 
 use crate::description::{Column, Description, Supply};
 

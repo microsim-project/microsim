@@ -5,8 +5,8 @@ use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::i2c::testing::Controller;
 use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+use microsim_proto::i2c::testing::Controller;
 
 use super::super::described::pinout;
 use super::super::*;

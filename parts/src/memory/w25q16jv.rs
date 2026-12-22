@@ -77,7 +77,7 @@ use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::Voltage;
 use microsim_logic::In;
-use microsim_logic::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
+use microsim_proto::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
 use crate::description::{Column, Contents, Description, Supply};
 

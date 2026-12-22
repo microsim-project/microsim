@@ -258,6 +258,7 @@ dependencies = [
  "microsim-logic",
  "microsim-msp430",
  "microsim-parts",
+ "microsim-proto",
  "microsim-py32",
  "microsim-riscv",
  "microsim-rp",
@@ -303,8 +304,8 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-parts",
+ "microsim-proto",
 ]
 
 [[package]]
@@ -348,7 +349,7 @@ name = "microsim-devices"
 version = "0.1.0"
 dependencies = [
  "microsim-core",
- "microsim-logic",
+ "microsim-proto",
 ]
 
 [[package]]
@@ -391,8 +392,8 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-parts",
+ "microsim-proto",
 ]
 
 [[package]]
@@ -408,6 +409,15 @@ dependencies = [
  "microsim-core",
  "microsim-loader",
  "microsim-logic",
+ "microsim-proto",
+]
+
+[[package]]
+name = "microsim-proto"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+ "microsim-logic",
 ]
 
 [[package]]
@@ -422,6 +432,7 @@ dependencies = [
  "microsim-loader",
  "microsim-logic",
  "microsim-parts",
+ "microsim-proto",
  "microsim-stm32",
  "microsim-svd",
 ]
@@ -474,6 +485,7 @@ dependencies = [
  "microsim-loader",
  "microsim-logic",
  "microsim-parts",
+ "microsim-proto",
 ]
 
 [[package]]

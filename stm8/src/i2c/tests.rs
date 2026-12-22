@@ -11,9 +11,9 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
-use microsim_logic::i2c::testing::Controller;
-use microsim_logic::i2c::{self};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
+use microsim_proto::i2c::testing::Controller;
+use microsim_proto::i2c::{self};
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_u1, named, of_u1};

@@ -59,8 +59,8 @@ use microsim_core::units::Voltage;
 
 use super::mcp23x17::{self, Expander, Variant, port};
 use crate::description::{Column, Description};
-use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
-use microsim_logic::i2c::{self, Labels, Requirements, Target};
+use microsim_proto::i2c::registers::{self, Byte, RegisterMap};
+use microsim_proto::i2c::{self, Labels, Requirements, Target};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.

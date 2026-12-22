@@ -11,8 +11,8 @@ use microsim_core::{ComponentFault, ComponentId};
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
-use microsim_logic::i2c;
-use microsim_logic::i2c::testing::Controller;
+use microsim_proto::i2c;
+use microsim_proto::i2c::testing::Controller;
 
 /// The byte at each address of the memory the benches start with, which
 /// differs between blocks at the same address byte.

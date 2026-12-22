@@ -62,8 +62,9 @@ flowchart TD
     end
 
     subgraph board [Off the chip]
-        parts["parts<br>real parts"] --> logic["logic<br>primitives and protocols"]
-        devices["devices<br>test equipment"]
+        parts["parts<br>real parts"] --> protocol["protocol<br>I²C, SPI, 1-Wire, USB"]
+        devices["devices<br>test equipment"] --> protocol
+        protocol --> logic["logic<br>pins and gates"]
         netlist["netlist<br>KiCad netlists"]
         boards["board<br>boards from netlists"] --> parts & netlist
     end
@@ -97,8 +98,11 @@ logic of their own.
 
 The `microsim-logic` crate has the primitives that digital logic is built from.
 This includes pins, [gates][gate], [buffers][buffer] and [decoders][decoder],
-written as `async` processes on nets, and the [I²C][i2c], [SPI][spi] and
-[1-Wire][1wire] protocols that parts on a bus share.
+written as `async` processes on nets.
+
+The `microsim-protocol` crate has the protocols that parts and chips on a bus
+share: [I²C][i2c], [SPI][spi], [1-Wire][1wire] and USB, at the level of the
+pins. All but USB come with a bench that stands in for the controller.
 
 The `microsim-parts` crate has models of real parts, built on these primitives
 and held to their datasheets. This includes [74-series][7400] and

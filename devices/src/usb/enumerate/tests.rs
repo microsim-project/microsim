@@ -4,7 +4,7 @@
 
 use microsim_core::sim::Time;
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::usb::transaction::Endpoint;
+use microsim_proto::usb::transaction::Endpoint;
 
 use super::Enumerated;
 use crate::usb::RequestError;

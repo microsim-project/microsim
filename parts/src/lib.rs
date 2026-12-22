@@ -32,9 +32,10 @@
 //! has contents. It places the part with its supplies checked. The parts of
 //! [`DESCRIBED`] have one, which are all but the passive ones.
 //!
-//! Parts on a bus share its protocol, which is in `microsim-logic`:
-//! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
-//! for 1-Wire and [`spi`](microsim_logic::spi) for SPI.
+//! Parts on a bus share its protocol, which is in `microsim-protocol`:
+//! [`i2c`](microsim_proto::i2c) for I²C,
+//! [`onewire`](microsim_proto::onewire) for 1-Wire and
+//! [`spi`](microsim_proto::spi) for SPI.
 
 pub mod blueprint;
 #[cfg(feature = "clock")]

@@ -11,8 +11,8 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use super::{
     PARAMETERS, Part, Pins, SIZE, Timing, UNMODELLED, W25Q16JV_M, W25Q16JV_Q, add, pinout,
 };
-use microsim_logic::spi;
-use microsim_logic::spi::testing::{Controller, HALF};
+use microsim_proto::spi;
+use microsim_proto::spi::testing::{Controller, HALF};
 
 use crate::description::testing::Bench;
 

@@ -35,10 +35,10 @@
 //! general call and the other reserved addresses, which are a part's to
 //! answer or not.
 
-use crate::{In, Out};
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_logic::{In, Out};
 
 /// The nets of the bus.
 #[derive(Clone, Copy, Debug)]

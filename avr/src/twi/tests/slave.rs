@@ -12,7 +12,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Task, Time};
-use microsim_logic::i2c::testing::Controller;
+use microsim_proto::i2c::testing::Controller;
 
 /// TWAR with the slave's address, 0x42.
 const OWN: u8 = 0x42 << 1;

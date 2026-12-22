@@ -4,9 +4,9 @@
 use microsim_core::ComponentId;
 use microsim_core::sim::{Sim, State, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::usb::Pins;
-use microsim_logic::usb::packet::TokenPid;
-use microsim_logic::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::Pins;
+use microsim_proto::usb::packet::TokenPid;
+use microsim_proto::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
 
 use super::{Recipient, RequestError};
 use crate::usb::descriptor::tests::{CONFIGURATION, DEVICE};

@@ -9,7 +9,7 @@ use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
-use microsim_logic::i2c::registers::Byte;
+use microsim_proto::i2c::registers::Byte;
 
 use crate::description::Supply;
 

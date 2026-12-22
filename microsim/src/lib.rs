@@ -27,11 +27,12 @@
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | pins, gates and other building blocks of parts |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
+//! | `proto` | `proto` | the I²C, SPI, 1-Wire and USB protocols at the pins |
 //! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
 //!
-//! `devices`, `logic`, `parts` and `board` are on by default. The architectures
-//! are not, so a build compiles only the chips it needs. `full` turns
-//! everything on.
+//! `devices`, `logic`, `parts`, `protocol` and `board` are on by default. The
+//! architectures are not, so a build compiles only the chips it needs. `full`
+//! turns everything on.
 
 pub use microsim_core::*;
 pub use microsim_desc as desc;
@@ -132,6 +133,11 @@ pub use microsim_logic as logic;
 /// [`microsim_parts`].
 #[cfg(feature = "parts")]
 pub use microsim_parts as parts;
+
+/// The protocols of the buses that parts and chips share. See
+/// [`microsim_proto`].
+#[cfg(feature = "proto")]
+pub use microsim_proto as proto;
 
 /// Boards built from their netlists, with parts from a catalogue. See
 /// [`microsim_board`].

@@ -14,7 +14,7 @@
 //! asks for, as section 5.7.4 requires.
 
 use microsim_core::sim::Time;
-use microsim_logic::usb::transaction::{Endpoint, Failure};
+use microsim_proto::usb::transaction::{Endpoint, Failure};
 
 use super::Host;
 

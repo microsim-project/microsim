@@ -5,8 +5,8 @@
 //! section 9 is a finding.
 
 use microsim_core::sim::Time;
-use microsim_logic::usb::packet::DataPid;
-use microsim_logic::usb::transaction::{Direction, Endpoint};
+use microsim_proto::usb::packet::DataPid;
+use microsim_proto::usb::transaction::{Direction, Endpoint};
 
 use super::descriptor::{self, Configuration, Device, Malformed};
 use super::{ControlError, Host};

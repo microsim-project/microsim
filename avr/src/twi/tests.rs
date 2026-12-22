@@ -12,7 +12,7 @@ use microsim_asm::avr_asm;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
-use microsim_logic::i2c::{self, Interrupted, Labels, Target, Timing};
+use microsim_proto::i2c::{self, Interrupted, Labels, Target, Timing};
 use std::sync::{Arc, Mutex};
 
 mod slave;

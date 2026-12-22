@@ -8,7 +8,7 @@ use microsim_core::part::Part;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, SourceId};
 use microsim_core::sim::{Sim, Task, Time};
 use microsim_core::{ComponentId, FindingKind};
-use microsim_logic::i2c;
+use microsim_proto::i2c;
 
 use super::Description;
 

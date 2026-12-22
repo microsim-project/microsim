@@ -6,7 +6,7 @@
 //! line on to the I2C, and of the I2C's on to the line, at the next edge of
 //! HCLK.
 
-use microsim_logic::i2c::testing::Controller;
+use microsim_proto::i2c::testing::Controller;
 
 use super::*;
 

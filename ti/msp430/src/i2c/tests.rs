@@ -13,9 +13,9 @@ use microsim_asm::msp430_asm;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_logic::i2c::testing::Controller;
-use microsim_logic::i2c::{self as bus, Labels, Target};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
+use microsim_proto::i2c::testing::Controller;
+use microsim_proto::i2c::{self as bus, Labels, Target};
 
 use crate::chip::Standalone;
 use crate::chip::tests::{chip, fault, of_u1, r};

@@ -34,10 +34,10 @@
 //! the highest, with [`Target::receive_quad`] and [`Target::send_quad`].
 //! The timing is that of DI and DO.
 
-use crate::{In, Out};
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_logic::{In, Out};
 
 /// The nets of the bus, by the part's names for its pins.
 #[derive(Clone, Copy, Debug)]
