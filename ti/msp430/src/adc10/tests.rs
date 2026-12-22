@@ -205,6 +205,99 @@ fn a_conversion_against_the_internal_reference_with_refon_clear_faults() {
     assert!(undefined(mcu, "REFON clear"));
 }
 
+/// With REFBURST set, "the buffer is automatically disabled when the ADC10
+/// is not actively converting", and sampling must last tREFBURST, 2 µs for
+/// the internal reference at 2.5 V with ADC10SR = 0. Sixteen cycles of
+/// ADC10OSC, 3.2 µs, are enough, and the conversion reads as without
+/// REFBURST. SLAU144K sections 22.2.3.1 and 22.2.5, SLAS735J "10-Bit ADC,
+/// Built-In Voltage Reference".
+#[test]
+fn refburst_sampled_for_trefburst_converts_against_the_internal_reference() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov #0x3170, &0x01b0
+         mov #20, r4
+     settle:
+         dec r4
+         jnz settle
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 982);
+}
+
+/// Four cycles of ADC10OSC, 0.8 µs, are less than the 2 µs of tREFBURST
+/// that the buffer takes to settle in burst mode. SLAU144K section 22.2.5,
+/// SLAS735J "10-Bit ADC, Built-In Voltage Reference".
+#[test]
+fn refburst_sampled_for_less_than_trefburst_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov #0x2170, &0x01b0
+         mov #20, r4
+     settle:
+         dec r4
+         jnz settle
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    assert!(undefined(mcu, "tREFBURST"));
+}
+
+/// With VCC as VR+ no buffer is in the way, so REFBURST leaves even a short
+/// sampling time alone. SLAU144K section 22.2.3.
+#[test]
+fn refburst_against_vcc_needs_no_trefburst() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1000, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0110, &0x01b0
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         mov &0x01b4, r5
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 767);
+}
+
+/// "tREFBURST = SR × VRef − 0.5 µs", SR "~1 µs/V when ADC10SR = 0 and ~2
+/// µs/V when ADC10SR = 1": 2 µs at 2.5 V with ADC10SR = 0, SLAS735J's
+/// tREFBURST, and the 2.5 µs at 1.5 V with ADC10SR = 1 of SLAU144K's
+/// example. SLAU144K section 22.2.5.
+#[test]
+fn trefburst_follows_the_buffers_slew_rate() {
+    assert_eq!(super::t_refburst(2.5, false), Time::from_us(2));
+    assert_eq!(super::t_refburst(1.5, true), Time::from_ns(2500));
+    assert_eq!(super::t_refburst(1.5, false), Time::from_us(1));
+}
+
+/// REFOUT = 1 puts the internal reference "externally on pin VREF+", which
+/// the model cannot drive. SLAU144K section 22.2.3.
+#[test]
+fn refout_is_not_modelled() {
+    let mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x2270, &0x01b0
+         jmp ."
+    ));
+    let what = "REFOUT of the ADC10, which drives VREF+ with the internal reference";
+    assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
+}
+
 /// INCHx = 1011b is "(VCC – VSS) / 2", 1.5 V, which against the 2.5 V
 /// reference is 614 of 1023. Eight cycles of ADC10OSC sample it for 1.6 µs,
 /// more than tVMID(sample). SLAU144K table 22-5, SLAS735J "10-Bit ADC,

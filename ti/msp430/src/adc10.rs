@@ -57,6 +57,14 @@
 //! below its VCC,REF+ of 2.2 V or 2.9 V faults, as does a VR+ not above
 //! VR−, and VMID sampled for less than its 1220 ns.
 //!
+//! REFBURST set keeps the reference buffer on only while the ADC10 samples
+//! and converts (section 22.2.3), which changes nothing but the current the
+//! chip draws, and that is not modelled. With VR+ through the buffer, the
+//! internal reference or the buffered VeREF+, sampling then has to last
+//! tREFBURST, `SR × VRef − 0.5 µs` (section 22.2.5): less faults. REFOUT,
+//! which puts the internal reference on the pin of VREF+, faults: the model
+//! drives no voltage onto a net.
+//!
 //! The temperature sensor reads the temperature that
 //! [`Config::temperature`](crate::chip::Config::temperature) gives, its
 //! errors included, so that the sensor's voltage is the typical one at it:
@@ -101,7 +109,6 @@
 //!
 //! Not modelled, and a fault: the temperature sensor without a temperature
 //! for it to read, a temperature that changes during the run, REFOUT,
-//! REFBURST,
 //! ISSH with ADC10SC as SHI, a clock source without an oscillator or whose
 //! crystal is starting, a DTC transfer with MCLK stopped in LPM2 to LPM4,
 //! which restarts it, one to anywhere but RAM, such as to flash, which
@@ -223,6 +230,17 @@ const TVMID: Time = Time::from_ns(1220);
 /// tSensor(sample), the least sample time for the temperature sensor.
 /// SLAS735J "10-Bit ADC, Temperature Sensor and Built-In VMID".
 const TSENSOR: Time = Time::from_us(30);
+
+/// tREFBURST, the reference buffer's settling time at `volts` with ADC10SR
+/// clear or set: "tREFBURST = SR × VRef − 0.5 µs", where SR is "~1 µs/V when
+/// ADC10SR = 0 and ~2 µs/V when ADC10SR = 1". SLAU144K section 22.2.5 gives
+/// it for an external reference, and SLAS735J's tREFBURST, 2 µs for the
+/// internal reference at 2.5 V with ADC10SR = 0, agrees with it.
+fn t_refburst(volts: f64, sr: bool) -> Time {
+    let us_per_volt = if sr { 2.0 } else { 1.0 };
+    let ns = (us_per_volt * volts - 0.5) * 1000.0;
+    Time::from_ns(ns.max(0.0).round() as u64)
+}
 
 /// The temperature sensor's typical voltage at `celsius`: "VTEMP =
 /// 0.00355(TEMPC) + 0.986", SLAU144K figure 22-13, whose slope is SLAS735J's
@@ -805,6 +823,24 @@ impl Regs {
         Ok(self.params.vref[high])
     }
 
+    /// With REFBURST set, the reference buffer that VR+ comes through is on
+    /// only while the ADC10 samples and converts, and sampling has to last
+    /// tREFBURST, for the buffer to settle at `plus`. Section 22.2.5.
+    fn check_burst(&self, plus: f64, sample: Time) -> Result<(), PeripheralFault> {
+        // SREFx = x01 is the internal reference and x11 the buffered VeREF+.
+        let buffered = (self.ctl0 >> 13) & 0b01 != 0;
+        if self.ctl0 & ctl0::REFBURST == 0 || !buffered {
+            return Ok(());
+        }
+        if sample < t_refburst(plus, self.ctl0 & ctl0::ADC10SR != 0) {
+            return Err(PeripheralFault::Undefined {
+                what: "a conversion with REFBURST set, sampled for less than SLAU144K's \
+                       tREFBURST, which the reference buffer takes to settle",
+            });
+        }
+        Ok(())
+    }
+
     /// The code that `channel`, sampled for `sample`, converts to, if its
     /// voltage and the references' are known. Section 22.2.1.
     fn convert(
@@ -815,6 +851,7 @@ impl Regs {
     ) -> Result<Option<u16>, PeripheralFault> {
         let vin = self.input(channel, sample, cx)?;
         let [Some(plus), Some(minus)] = self.references(cx)? else { return Ok(None) };
+        self.check_burst(plus, sample)?;
         let Some(vin) = vin else { return Ok(None) };
         if plus <= minus {
             return Err(PeripheralFault::Undefined {
@@ -975,8 +1012,10 @@ impl Regs {
                        ENC = 0, with ENC set",
             });
         }
-        if value & (ctl0::REFOUT | ctl0::REFBURST) != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "REFOUT or REFBURST of the ADC10" });
+        if value & ctl0::REFOUT != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "REFOUT of the ADC10, which drives VREF+ with the internal reference",
+            });
         }
         let (was, enc) = (self.enc(), value & ctl0::ENC != 0);
         if value & ctl0::REFON == 0 {
