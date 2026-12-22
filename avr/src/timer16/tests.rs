@@ -7,6 +7,8 @@ use microsim_core::sim::{Clock, Effect, Sim, Time};
 
 use super::*;
 
+mod clock;
+
 /// Timer/Counter1 as on the ATmega328P at 16 MHz, with a driver on ICP1
 /// and on T1, and a net for each compare output.
 struct Bench {

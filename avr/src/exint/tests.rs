@@ -5,8 +5,11 @@
 
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Nets, Rails, Threshold, Thresholds};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, Nets, Rails, Square, Threshold, Thresholds,
+};
+use microsim_core::sim::{Clock, Sim, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::*;
@@ -751,4 +754,37 @@ fn setting_a_mask_bit_is_no_pin_change() {
     mcu.schedule_drive(pd4, Drive::Low, mcu.time_of_cycle(50));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 1 << 2), "PCIFR");
+}
+
+/// With a clock on an enabled INT0, the edges to come do not wake the logic:
+/// only one that it has yet to see does.
+#[test]
+fn a_clock_on_int0_wakes_the_logic_only_for_its_edges() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
+    let nets = sim.nets_mut();
+    let pd2 = nets.add("PD2");
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
+    let input = nets.add_input(pd2, rails, cmos.always().to_vec(), Time::ZERO);
+    let driver = nets.add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let square = Square::new(Frequency::from_hz(1_000_000), Time::ZERO);
+    nets.drive(driver, Drive::Clock(square), Time::ZERO);
+    let mut int = [None; INTS];
+    int[0] = Some(input);
+    let pins = Pins { int, pcint: [[None; 8]; GROUPS], reset: None, clock: None };
+    let mut vectors = Vectors { int: [None; INTS], pcint: [None; GROUPS] };
+    vectors.int[0] = Some(1);
+    let mut exint = Exint::placed(pins, Layout::as_on_the_atmega328p(), vectors);
+    let clock = Clock::new(16_000_000);
+    let mut effects = Vec::new();
+    // The clock has an edge every 8 cycles, at the CPU's own, which the
+    // synchroniser sees a cycle later.
+    let mut wake = |cycle| {
+        let mut cx = BusCx::new(cycle, nets, &clock, &mut effects);
+        exint.catch_up(cycle, &mut cx);
+        exint.next_wake(cycle, &cx)
+    };
+    assert_eq!([wake(12), wake(16), wake(20)], [None, Some(17), None]);
 }

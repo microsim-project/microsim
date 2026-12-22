@@ -13,7 +13,8 @@
 //! it has counted, catches up when a register is accessed, and can say at
 //! which cycle it will next raise an interrupt flag or change a compare
 //! output. A count from Tn catches up the same way, from the history of the
-//! pin.
+//! pin. Where Tn carries a clock, its edges are counted by arithmetic, and
+//! the timer has nothing to do at each.
 //!
 //! The timing follows the timing diagrams of sections 15.8 and 16.10: a flag
 //! is raised by the count that leaves the value that raises it. A compare
@@ -33,11 +34,12 @@
 //! not block one.
 // TODO: confirm on hardware.
 
+use std::collections::VecDeque;
 use std::ops::Bound;
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::net::{Change, Drive, DriverId, Edges, InputId, Level, NetId};
+use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gpio::sample_time;
@@ -390,6 +392,59 @@ impl Counter {
     }
 }
 
+/// Counts from Tn that its edge detector has seen and that are yet to come.
+#[derive(Clone, Copy, Debug)]
+enum Counts {
+    /// One, at an edge of the CPU's clock.
+    One(u64),
+    /// Those of the first `count` edges after `after` of a clock on Tn.
+    Clock { edges: Edges, after: Time, count: u64 },
+}
+
+impl Counts {
+    /// How many there are.
+    fn count(self) -> u64 {
+        match self {
+            Counts::One(_) => 1,
+            Counts::Clock { count, .. } => count,
+        }
+    }
+
+    /// How many are at or before `cycle`.
+    fn due(self, cycle: u64, clock: &Clock) -> u64 {
+        match self {
+            Counts::One(at) => u64::from(at <= cycle),
+            Counts::Clock { edges, after, count } => {
+                let seen = cycle.checked_sub(COUNT_DELAY);
+                let until = seen.map_or(Time::ZERO, |edge| sample_time(clock, edge));
+                edges.between(after, until).min(count)
+            }
+        }
+    }
+
+    /// The cycle of the `n`-th, counting from 1.
+    fn nth(self, n: u64, clock: &Clock) -> u64 {
+        match self {
+            Counts::One(at) => at,
+            Counts::Clock { edges, after, .. } => {
+                let time = edges.nth_after(after, n).expect("the edge detector saw the edge");
+                edge_seeing(clock, time) + COUNT_DELAY
+            }
+        }
+    }
+
+    /// What is left after the first `n`, if anything is.
+    fn skip(self, n: u64) -> Option<Counts> {
+        match self {
+            Counts::Clock { edges, after, count } if n < count => {
+                let after = edges.nth_after(after, n)?;
+                Some(Counts::Clock { edges, after, count: count - n })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The counting part of a Timer/Counter of either width: the counter, its
 /// clock, its interrupt flags, its compare outputs and its external clock.
 #[derive(Clone, Debug)]
@@ -429,8 +484,8 @@ pub struct Timer {
     tn_high: bool,
     /// The edge up to which Tn's edge detector has run.
     tn_detected: u64,
-    /// The edges at which counts from Tn are due, in order.
-    tn_counts: Vec<u64>,
+    /// The counts from Tn that are due, in order.
+    tn_counts: VecDeque<Counts>,
 }
 
 impl Timer {
@@ -476,7 +531,7 @@ impl Timer {
             tn,
             tn_high: false,
             tn_detected: 0,
-            tn_counts: Vec::new(),
+            tn_counts: VecDeque::new(),
         }
     }
 
@@ -495,6 +550,43 @@ impl Timer {
         self.tn.filter(|_| self.external()).map(|tn| cx.nets.input_net(tn))
     }
 
+    /// The edges of Tn that count from now on, if it reads a clock whose edges
+    /// follow from here.
+    fn tn_clock(&self, cx: &BusCx) -> Option<Edges> {
+        let tn = self.tn.filter(|_| self.external())?;
+        let (times, _) = cx.nets.reading_wave_at(tn, sample_time(cx.clock, self.tn_detected));
+        // What the edge detector has yet to see may be another wave already.
+        if times.end == Time::MAX { self.tn_edges(tn, self.tn_detected, cx) } else { None }
+    }
+
+    /// The edge at which the edge detector sees the next change of Tn, if there
+    /// is one: one that it has yet to see, or that a clock is to have.
+    fn tn_seen(&self, cx: &BusCx) -> Option<u64> {
+        let tn = self.tn.filter(|_| self.external())?;
+        let after = Bound::Excluded(sample_time(cx.clock, self.tn_detected));
+        let change = cx.nets.reading_changes_in(tn, (after, Bound::Unbounded)).next()?;
+        // A clock that has stopped has no time yet for its next edge.
+        let stopped = cx.clock.stopped().is_some();
+        Some(if stopped { self.tn_detected + 1 } else { edge_seeing(cx.clock, change.time) })
+    }
+
+    /// The edges that count of the clock Tn reads at edge `tn_detected`, if the
+    /// edge detector sees every one up to edge `to` that the clock has by then.
+    ///
+    /// Each half period has to be longer than every cycle, as section 17.3
+    /// says. The clock has to have run for one, as what Tn read before may have
+    /// changed just before its first edge.
+    fn tn_edges(&self, tn: InputId, to: u64, cx: &BusCx) -> Option<Edges> {
+        let from = self.tn_detected;
+        let (times, wave) = cx.nets.reading_wave_at(tn, sample_time(cx.clock, from));
+        let half = wave.clock()?.half_period();
+        let settled = sample_time(cx.clock, from).as_ps() - times.start.as_ps() >= half.as_ps();
+        let sampled = half > cx.clock.longest_cycle(from.saturating_sub(1), to + 1);
+        let rising = self.clock() == ClockSelect::Tn { rising: true };
+        let level = if rising { Level::High } else { Level::Low };
+        wave.edges_to(level).filter(|_| settled && sampled)
+    }
+
     /// CPU cycles per count, or `None` while the timer is stopped or counts
     /// Tn.
     fn division(&self) -> Option<u64> {
@@ -506,46 +598,51 @@ impl Timer {
 
     /// Catch up with every count at or before `cycle`: those of the
     /// prescaler, or those from Tn that are due.
-    pub fn count(&mut self, cycle: u64) {
+    pub fn count(&mut self, cycle: u64, clock: &Clock) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
-        let due = self.tn_counts.partition_point(|&at| at <= cycle);
-        let from_tn: Vec<u64> = self.tn_counts.drain(..due).collect();
-        let (ticks, at): (u64, Box<dyn Fn(u64) -> u64>) = match self.division() {
-            Some(division) => {
-                let first = self.synced / division;
-                (cycle / division - first, Box::new(move |n| (first + n) * division))
+        if let Some(division) = self.division() {
+            let first = self.synced / division;
+            self.advance(cycle / division - first, |n| (first + n) * division);
+        }
+        while let Some(counts) = self.tn_counts.pop_front() {
+            let due = counts.due(cycle, clock);
+            self.advance(due, |n| counts.nth(n, clock));
+            if let Some(left) = if due == 0 { Some(counts) } else { counts.skip(due) } {
+                self.tn_counts.push_front(left);
+                break;
             }
-            None => (from_tn.len() as u64, Box::new(|n| from_tn[n as usize - 1])),
-        };
-        if ticks > 0 {
-            let (tifr, raised_at, oc) = (&mut self.tifr, &mut self.raised_at, &mut self.oc);
-            let undefined = &mut self.undefined;
-            let (tccra, mode, channels) = (self.tccra, self.counter.mode, self.counter.channels);
-            self.counter.advance(ticks, |events, n| {
-                let raised = events as u8;
-                for (bit, raised_at) in raised_at.iter_mut().enumerate() {
-                    if raised & !*tifr & (1 << bit) != 0 {
-                        *raised_at = at(n);
-                    }
-                }
-                *tifr |= raised;
-                for x in 0..channels {
-                    *oc = compare_output(mode, tccra, x, *oc, events);
-                }
-                if events & WRAPPED != 0 {
-                    undefined.get_or_insert(PeripheralFault::Undefined {
-                        what: "a timer's PWM counter wrapping from MAX past TOP",
-                    });
-                }
-                if events & TOP_AT_BOTTOM != 0 {
-                    undefined.get_or_insert(PeripheralFault::Undefined {
-                        what: "a timer counting up and down with TOP at 0",
-                    });
-                }
-                true
-            });
         }
         self.synced = cycle;
+    }
+
+    /// Count `ticks` times, the n-th time at cycle `at(n)`.
+    fn advance(&mut self, ticks: u64, at: impl Fn(u64) -> u64) {
+        let (tifr, raised_at, oc) = (&mut self.tifr, &mut self.raised_at, &mut self.oc);
+        let undefined = &mut self.undefined;
+        let (tccra, mode, channels) = (self.tccra, self.counter.mode, self.counter.channels);
+        self.counter.advance(ticks, |events, n| {
+            let raised = events as u8;
+            for (bit, raised_at) in raised_at.iter_mut().enumerate() {
+                if raised & !*tifr & (1 << bit) != 0 {
+                    *raised_at = at(n);
+                }
+            }
+            *tifr |= raised;
+            for x in 0..channels {
+                *oc = compare_output(mode, tccra, x, *oc, events);
+            }
+            if events & WRAPPED != 0 {
+                undefined.get_or_insert(PeripheralFault::Undefined {
+                    what: "a timer's PWM counter wrapping from MAX past TOP",
+                });
+            }
+            if events & TOP_AT_BOTTOM != 0 {
+                undefined.get_or_insert(PeripheralFault::Undefined {
+                    what: "a timer counting up and down with TOP at 0",
+                });
+            }
+            true
+        });
     }
 
     /// Raise `flag` at the edge `at`, as a capture does.
@@ -567,9 +664,30 @@ impl Timer {
             self.tn_detected = self.tn_detected.max(to);
             return;
         };
-        if to <= self.tn_detected {
-            return;
+        while self.tn_detected < to {
+            let from = self.tn_detected;
+            let since = sample_time(cx.clock, from);
+            let (times, _) = cx.nets.reading_wave_at(tn, since);
+            // The first edge that sees what comes after a wave.
+            let ends = times.end <= sample_time(cx.clock, to);
+            let next = if ends { edge_seeing(cx.clock, times.end) } else { to + 1 };
+            match self.tn_edges(tn, to.min(next - 1), cx) {
+                Some(edges) if next - 1 > from => {
+                    let last = sample_time(cx.clock, next - 1);
+                    let count = edges.between(since, last);
+                    if count > 0 {
+                        self.tn_counts.push_back(Counts::Clock { edges, after: since, count });
+                    }
+                    self.tn_high = cx.nets.reading_at(tn, last) == Level::High;
+                    self.tn_detected = next - 1;
+                }
+                _ => self.detect_changes(tn, self.settles(tn, cx).min(next).min(to), cx),
+            }
         }
+    }
+
+    /// Run Tn's edge detector up to `to` for each change on its own.
+    fn detect_changes(&mut self, tn: InputId, to: u64, cx: &mut BusCx) {
         let net = cx.nets.input_net(tn);
         let since = sample_time(cx.clock, self.tn_detected);
         let until = sample_time(cx.clock, to);
@@ -595,11 +713,20 @@ impl Timer {
             if high != self.tn_high {
                 self.tn_high = high;
                 if high == rising {
-                    self.tn_counts.push(edge + COUNT_DELAY);
+                    self.tn_counts.push_back(Counts::One(edge + COUNT_DELAY));
                 }
             }
         }
         self.tn_detected = to;
+    }
+
+    /// The edge from which a clock on Tn has had half a period to settle.
+    fn settles(&self, tn: InputId, cx: &BusCx) -> u64 {
+        let (times, wave) = cx.nets.reading_wave_at(tn, sample_time(cx.clock, self.tn_detected));
+        let half = wave.clock().map(|clock| clock.half_period().as_ps());
+        let settled = half.and_then(|half| times.start.as_ps().checked_add(half));
+        let edge = settled.map(|ps| edge_seeing(cx.clock, Time::from_ps(ps)));
+        edge.filter(|&edge| edge > self.tn_detected).unwrap_or(u64::MAX)
     }
 
     /// Select the clock CSn2:0 at `cx.cycle`, switching to Tn or from it.
@@ -761,11 +888,11 @@ impl Timer {
         matches | bottom | undefined
     }
 
-    /// The cycle at which a count of the prescaler next does one of the
-    /// `wanted` events, assuming no register is written before then.
-    fn next_raise(&self, wanted: u16) -> Option<u64> {
-        let division = self.division()?;
-        if wanted == 0 {
+    /// The cycle at which a count next does one of the `wanted` events,
+    /// assuming that no register is written before then, and that Tn goes on as
+    /// it is.
+    fn next_raise(&self, wanted: u16, cx: &BusCx) -> Option<u64> {
+        if wanted == 0 || self.clock() == ClockSelect::Stopped {
             return None;
         }
         let mut counter = self.counter;
@@ -775,11 +902,28 @@ impl Timer {
         let trip = u64::from(self.counter.max) + 1;
         counter.advance(3 * trip, |events, n| {
             if events & wanted != 0 {
-                found = Some((self.synced / division + n) * division);
+                found = Some(n);
             }
             found.is_none()
         });
-        found
+        self.cycle_of(found?, cx)
+    }
+
+    /// The cycle of the `n`-th count from now, counting from 1, if it is known.
+    fn cycle_of(&self, mut n: u64, cx: &BusCx) -> Option<u64> {
+        if let Some(division) = self.division() {
+            return Some((self.synced / division + n) * division);
+        }
+        for counts in &self.tn_counts {
+            if n <= counts.count() {
+                return Some(counts.nth(n, cx.clock));
+            }
+            n -= counts.count();
+        }
+        // The edges to come of a clock on Tn, unless the CPU's has stopped.
+        let edges = self.tn_clock(cx)?;
+        let time = edges.nth_after(sample_time(cx.clock, self.tn_detected), n)?;
+        cx.clock.stopped().is_none().then(|| edge_seeing(cx.clock, time) + COUNT_DELAY)
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
@@ -803,17 +947,15 @@ impl Timer {
         let pending = (0..6)
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
-        let upcoming = self.next_raise(u16::from(enabled & !self.tifr)).map(|raised| raised + 1);
+        let upcoming =
+            self.next_raise(u16::from(enabled & !self.tifr), cx).map(|raised| raised + 1);
         // A match changes a connected output at the count itself.
-        let output = self.next_raise(self.watched());
+        let output = self.next_raise(self.watched(), cx);
         let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).collect();
-        // A count from Tn can raise a flag or change an output, and a change
-        // of Tn is still to reach the edge detector.
-        if let Some(tn) = self.tn.filter(|_| self.external()) {
-            wakes.extend(self.tn_counts.first());
-            if changed_since(cx, tn, cycle) {
-                wakes.push(cycle + 1);
-            }
+        // The edge detector has to see each change of Tn, unless it is one of a
+        // clock whose edges it can count.
+        if self.tn_clock(cx).is_none() {
+            wakes.extend(self.tn_seen(cx));
         }
         wakes
     }
@@ -822,9 +964,9 @@ impl Timer {
 /// The edge at which the synchroniser of a pin first sees a change at
 /// `time`: the one whose sample, half a cycle before it, is at or after
 /// `time`.
-fn edge_seeing(cx: &BusCx, time: Time) -> u64 {
-    let edge = cx.clock.edge_at_or_after(time);
-    if time <= sample_time(cx.clock, edge) { edge } else { edge + 1 }
+pub fn edge_seeing(clock: &Clock, time: Time) -> u64 {
+    let edge = clock.edge_at_or_after(time);
+    if time <= sample_time(clock, edge) { edge } else { edge + 1 }
 }
 
 /// The edges after `after`, up to `to`, at which the synchroniser of `input`
@@ -833,16 +975,19 @@ pub fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
     let [since, until] = [after, to].map(|edge| sample_time(cx.clock, edge));
     let window = (Bound::Excluded(since), Bound::Included(until));
     let changes = cx.nets.reading_changes_in(input, window);
-    let mut edges: Vec<u64> = changes.map(|change| edge_seeing(cx, change.time)).collect();
+    let mut edges: Vec<u64> = changes.map(|change| edge_seeing(cx.clock, change.time)).collect();
     edges.dedup();
     edges.retain(|&edge| edge > after && edge <= to);
     edges
 }
 
-/// Whether `input` changed after the synchroniser's sample for `cycle`, so
+/// Whether `input` has changed after the synchroniser's sample for `cycle`, so
 /// that a later edge has the change still to see.
+///
+/// The edges to come of a clock are not changes yet: what waits for the net to
+/// change wakes at each.
 pub fn changed_since(cx: &BusCx, input: InputId, cycle: u64) -> bool {
-    let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Unbounded);
+    let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Included(cx.time()));
     cx.nets.reading_changes_in(input, after).next().is_some()
 }
 

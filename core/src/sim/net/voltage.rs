@@ -7,7 +7,7 @@
 //! domain of its own.
 
 use std::collections::BTreeMap;
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 
 use super::track::Track;
 use super::wave::Half;
@@ -381,6 +381,13 @@ impl Nets {
     /// What `input` reads now: a level, or a clock.
     pub fn reading_wave(&self, input: InputId) -> Wave {
         self.inputs[input.0 as usize].track.last().1
+    }
+
+    /// What `input` read at `time`, a level or a clock, with the times from
+    /// which and until which it did. What it reads still has [`Time::MAX`] as
+    /// its end.
+    pub fn reading_wave_at(&self, input: InputId, time: Time) -> (Range<Time>, Wave) {
+        self.inputs[input.0 as usize].track.wave_at(time)
     }
 
     /// Every reading of `input`, with the time it began, oldest first,

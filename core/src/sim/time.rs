@@ -337,6 +337,26 @@ impl Clock {
         segment.expect("the first segment starts at edge 0").time_of_edge(edge)
     }
 
+    /// A time that no cycle which ends after edge `from` and up to edge `to` is
+    /// longer than. It is the longest of them, to the picosecond, unless the
+    /// frequency changes at `from` or `to`.
+    pub fn longest_cycle(&self, from: u64, to: u64) -> Time {
+        let mut longest = Time::ZERO;
+        let mut end = u64::MAX;
+        for (index, segment) in self.segments.iter().enumerate().rev() {
+            let base = segment.base_edge;
+            if base <= to && end > from {
+                // A period, as its edges are rounded.
+                longest = longest.max(Time(PS_PER_SECOND.div_ceil(u128::from(segment.hz)) as u64));
+                if index > 0 && base > from {
+                    longest = longest.max(segment.base_time - self.time_of_edge(base - 1));
+                }
+            }
+            end = base;
+        }
+        longest
+    }
+
     /// When the cycle that ends with the given edge started: with the edge
     /// before, or a period before this one if the clock was stopped between
     /// them. The cycle that would end with edge 0 starts with it too.
@@ -722,6 +742,23 @@ mod tests {
     /// A clock that starts again falls on its leader's edges to the
     /// picosecond, here those of 3 MHz, whose period is no whole number of
     /// picoseconds, and the time it was stopped lies between its edges.
+    #[test]
+    fn no_cycle_is_longer_than_the_longest() {
+        let mut clock = Clock::new(3_000_000);
+        clock.set_frequency(10, 7_000_000);
+        // The switch stretches the cycle before edge 20.
+        let phase = Some(Time::from_ps(12_345));
+        clock.change(ClockChange { from_edge: 20, hz: 5_000_000, phase });
+        let cycle = |edge| clock.time_of_edge(edge) - clock.time_of_edge(edge - 1);
+        for (from, to) in [(0, 9), (2, 15), (10, 12), (12, 25), (12, 20), (20, 30), (0, 30)] {
+            let longest = (from + 1..=to).map(cycle).max().unwrap();
+            let bound = clock.longest_cycle(from, to);
+            assert!(bound >= longest, "{from} to {to}: {longest:?}, {bound:?}");
+            assert!(bound <= longest.max(Time::from_ps(200_000)) + Time::from_ps(1));
+        }
+        assert_eq!(clock.longest_cycle(12, 18), Time::from_ps(142_858));
+    }
+
     #[test]
     fn a_clock_that_starts_again_falls_on_the_edges_of_the_clock_it_follows() {
         let lead = Clock::new(3_000_000);

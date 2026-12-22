@@ -63,7 +63,7 @@ pub use track::{Change, Changes, Cursor};
 use voltage::{Input, Potentials, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
 use wave::Half;
-pub use wave::{Square, Wave};
+pub use wave::{Edges, Square, Wave};
 
 /// The two nets that a driver connects its net to: VCC when it drives
 /// high or pulls up, GND when it drives low or pulls down.

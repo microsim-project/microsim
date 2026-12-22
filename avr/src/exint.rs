@@ -72,6 +72,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::Mode;
+use crate::timer::{changed_since, edge_seeing};
 
 // Data-space addresses on the ATmega328P.
 pub const PCIFR: u16 = 0x3B;
@@ -346,13 +347,6 @@ impl Exint {
         set.fold(0, |eifr, int| eifr | 1 << int)
     }
 
-    /// The first edge at which the synchroniser has what an input read at
-    /// `time`.
-    fn edge_seeing(cx: &BusCx, time: microsim_core::sim::Time) -> u64 {
-        let edge = cx.clock.edge_at_or_after(time);
-        if time <= sample_time(cx.clock, edge) { edge } else { edge + 1 }
-    }
-
     /// Run the logic for every edge up to `to`, and raise the flags due by
     /// then.
     fn catch_up(&mut self, to: u64, cx: &mut BusCx) {
@@ -366,7 +360,7 @@ impl Exint {
             edges.push(self.done + 1);
             for &input in &self.inputs {
                 let changes = cx.nets.reading_changes_in(input, window);
-                edges.extend(changes.map(|change| Self::edge_seeing(cx, change.time)));
+                edges.extend(changes.map(|change| edge_seeing(cx.clock, change.time)));
             }
             edges.sort_unstable();
             edges.dedup();
@@ -617,9 +611,7 @@ impl Exint {
         // A pin that changed after the synchroniser sampled it for this
         // edge needs a later edge, even when the change is one that leaves
         // the level low, such as a pin left floating.
-        let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Unbounded);
-        let mut inputs = self.inputs.iter();
-        let behind = inputs.any(|&input| cx.nets.reading_changes_in(input, after).next().is_some());
+        let behind = self.inputs.iter().any(|&input| changed_since(cx, input, cycle));
         let next = behind.then_some(cycle + 1);
         [raise, shown, next].into_iter().flatten().min()
     }

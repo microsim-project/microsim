@@ -128,7 +128,7 @@ impl Timer8 {
     /// and wraps from MAX, and a dual-slope counter with TOP at 0.
     pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.base.detect_tn(cycle, cx);
-        self.base.count(cycle);
+        self.base.count(cycle, cx.clock);
         self.base.drive_outputs(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
@@ -259,7 +259,8 @@ pub fn placed(
 /// change: at the cycle a flag that is enabled becomes visible, at a count
 /// that changes a connected output, after a write or a handler entry, which
 /// can move those cycles, and while the counter counts Tn's edges, when Tn
-/// changes.
+/// changes. A clock on Tn does so when it starts, ends or becomes another, and
+/// its counts come at other cycles once the CPU's clock changes.
 ///
 /// The work itself is in [`Timer8::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
@@ -274,7 +275,7 @@ async fn behaviour(cx: Cx<Timer8>) {
         });
         let waits = iter::once(cx.written())
             .chain(wake.map(|cycle| cx.until(cycle)))
-            .chain(tn.map(|net| cx.changed(net)));
+            .chain(tn.into_iter().flat_map(|net| [cx.wave_changed(net), cx.clock_changed()]));
         first(waits).await;
     }
 }

@@ -98,6 +98,13 @@ impl Square {
         self.from.as_ps().checked_add(since).map(Time::from_ps)
     }
 
+    /// The shortest time between two of its edges, half a period to the
+    /// picosecond.
+    pub fn half_period(self) -> Time {
+        let (edges, ps) = self.edge();
+        Time::from_ps(u64::try_from(ps / edges).unwrap_or(u64::MAX))
+    }
+
     /// The first rising edge at or after `time`, unless it is after all time.
     pub fn rise_at_or_after(self, time: Time) -> Option<Time> {
         if time <= self.from {
@@ -126,6 +133,37 @@ impl Square {
     /// How many edges there are after `from` and up to `to`.
     pub(super) fn edges_between(self, from: Time, to: Time) -> u64 {
         (self.last_edge(to.max(from)) - self.last_edge(from)) as u64
+    }
+}
+
+/// The edges of a clock that go one way: up, or down.
+///
+/// For what counts them, which then has nothing to do at each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edges {
+    clock: Square,
+    /// They are where the clock falls.
+    falls: bool,
+}
+
+impl Edges {
+    /// How many there are after `from` and up to `to`.
+    pub fn between(self, from: Time, to: Time) -> u64 {
+        self.until(to.max(from)) - self.until(from)
+    }
+
+    /// The time of the `n`-th one after `time`, counting from 1, unless it is
+    /// after all time.
+    pub fn nth_after(self, time: Time, n: u64) -> Option<Time> {
+        let edge = i64::try_from(self.until(time).checked_add(n)?).ok()?.checked_mul(2)?;
+        self.clock.time_of(edge - if self.falls { 1 } else { 2 })
+    }
+
+    /// How many there are up to `time`.
+    fn until(self, time: Time) -> u64 {
+        // The clock's edges up to `time`, of which the first rises.
+        let edges = (self.clock.last_edge(time) + 1) as u64;
+        if self.falls { edges / 2 } else { edges.div_ceil(2) }
     }
 }
 
@@ -161,6 +199,14 @@ impl Wave {
             Wave::Steady(_) => None,
             Wave::Clock { clock, .. } => Some(clock),
         }
+    }
+
+    /// Its edges to `level`, high or low, if it is a clock between the two.
+    pub fn edges_to(self, level: Level) -> Option<Edges> {
+        let Wave::Clock { clock, high, low } = self else { return None };
+        matches!((high, low), (Level::High, Level::Low) | (Level::Low, Level::High))
+            .then_some(Edges { clock, falls: low == level })
+            .filter(|_| level == high || level == low)
     }
 
     /// The level at `time`.
@@ -256,6 +302,53 @@ mod tests {
         assert_eq!(square.edges_between(ns(0), ns(500)), 1);
         assert_eq!(square.edges_between(ns(500), ns(1_000)), 1);
         assert_eq!(square.edges_between(ns(500), ns(400)), 0);
+    }
+
+    #[test]
+    fn the_edges_one_way_are_every_other_edge() {
+        use Level::{High, Low};
+        let clock = square(3_333_333, Time::from_ps(12_345));
+        for (high, low) in [(High, Low), (Low, High)] {
+            let wave = Wave::Clock { clock, high, low };
+            for level in [High, Low] {
+                let edges = wave.edges_to(level).unwrap();
+                let mut time = Time::ZERO;
+                for n in 1..50 {
+                    let edge = edges.nth_after(Time::ZERO, n).unwrap();
+                    // The clock is low before its first edge, which is not one
+                    // to the level that it then has.
+                    assert_eq!(
+                        (wave.at(edge - Time::from_ps(1)) == level, wave.at(edge)),
+                        (false, level)
+                    );
+                    assert_eq!(edges.nth_after(time, 1), Some(edge));
+                    assert_eq!(edges.between(time, edge), 1);
+                    assert_eq!(edges.between(time, edge - Time::from_ps(1)), 0);
+                    assert_eq!(edges.between(Time::ZERO, edge), n);
+                    time = edge;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_clock_between_high_and_low_has_edges_one_way() {
+        let clock = square(1_000_000, Time::ZERO);
+        let unclear = Wave::Clock { clock, high: Level::High, low: Level::Unknown };
+        assert_eq!(unclear.edges_to(Level::High), None);
+        assert_eq!(Wave::Steady(Level::High).edges_to(Level::High), None);
+        let clear = Wave::Clock { clock, high: Level::High, low: Level::Low };
+        assert_eq!(clear.edges_to(Level::Floating), None);
+        let late = clear.edges_to(Level::High).unwrap();
+        assert_eq!(late.nth_after(Time::ZERO, u64::MAX / 4), None);
+    }
+
+    #[test]
+    fn half_a_period_is_the_shortest_time_between_two_edges() {
+        let square = square(3_333_333, Time::ZERO).divided_by(3);
+        let edges = (0..100).map(|edge| square.time_of(edge).unwrap());
+        let gaps = edges.clone().skip(1).zip(edges).map(|(to, from)| to - from);
+        assert_eq!(gaps.min(), Some(square.half_period()));
     }
 
     #[test]

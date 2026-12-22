@@ -1,7 +1,7 @@
 //! Tracks: what a net has carried, or an input has read, since it was added.
 
 use std::iter::successors;
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, Range, RangeBounds};
 
 use super::wave::{Half, Wave};
 use super::{Level, Time};
@@ -110,6 +110,17 @@ impl Track {
         match clocks.binary_search_by_key(&entry, |&(entry, _)| entry) {
             Ok(index) => clocks[index].1,
             Err(_) => Wave::Steady(self.entries[entry].1),
+        }
+    }
+
+    /// The wave it carries at `time`, with the times from which and until which
+    /// it does.
+    pub fn wave_at(&self, time: Time) -> (Range<Time>, Wave) {
+        let next = self.entries.partition_point(|&(since, _)| since <= time);
+        let end = self.entries.get(next).map_or(Time::MAX, |&(since, _)| since);
+        match next.checked_sub(1) {
+            None => (Time::ZERO..end, Wave::Steady(Level::Floating)),
+            Some(entry) => (self.entries[entry].0..end, self.wave(entry)),
         }
     }
 
@@ -433,6 +444,22 @@ mod tests {
 
     fn times(changes: impl Iterator<Item = Change>) -> Vec<(u64, Level, Level)> {
         changes.map(|change| (change.time.as_ps() / 1_000, change.from, change.to)).collect()
+    }
+
+    #[test]
+    fn a_track_has_a_wave_at_each_time() {
+        let (track, square) = (burst(), clock(0, High, Low));
+        let at = |ns| {
+            let (times, wave) = track.wave_at(NS(ns));
+            (times.start, times.end, wave)
+        };
+        assert_eq!(at(0), (NS(0), NS(10), Wave::Steady(Low)));
+        assert_eq!(at(10), (NS(10), NS(23), square));
+        assert_eq!(at(22), (NS(10), NS(23), square));
+        assert_eq!(at(23), (NS(23), NS(40), Wave::Steady(High)));
+        assert_eq!(at(99), (NS(40), Time::MAX, Wave::Steady(Low)));
+        let late = Track::new(NS(5), square);
+        assert_eq!(late.wave_at(NS(4)), (NS(0)..NS(5), Wave::Steady(Floating)));
     }
 
     const BURST: [(u64, Level, Level); 4] =

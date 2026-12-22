@@ -109,7 +109,8 @@ Whoever looks at such a net has the choice:
   any net.
 - `TaskCx::changed`, and a device that watches the net, are told of each edge.
   That costs an event for each, as the next edge is put on the timeline for as
-  long as someone waits for it.
+  long as someone waits for it. A chip is told of the edges of a net from the
+  first time that one of its peripherals waited for a change of it.
 
 A chip that runs from a clock on one of its pins has its edges at the clock's
 rising edges. It asks for the clock as it starts, with
@@ -118,6 +119,12 @@ its edge 0 and start-up time count from when the clock comes. A clock that does
 not come in the instant of the chip's power is a `NoClock` finding, which a test
 of such a board allows. An AVR does this for XTAL1. An oscillator that the
 firmware switches on, such as the HSE of an STM32, looks for its clock then.
+
+A timer that counts a pin that carries a clock need not see its edges either.
+`Wave::edges_to` has those that go one way, and says how many there are between
+two times and when the n-th comes. An AVR's timers count Tn with it. They wake
+only for a count that raises an interrupt or changes an output, unless the clock
+is too fast for the synchroniser, which then has to look at each edge.
 
 A chip puts a clock out the same way. The clock controller drives a net inside
 the chip, and the port passes the clock on to the pin, as an STM8S does for

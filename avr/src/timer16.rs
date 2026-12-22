@@ -229,13 +229,13 @@ impl Timer16 {
             if at > cycle {
                 return true;
             }
-            self.base.count(at);
+            self.base.count(at, cx.clock);
             self.base.counter.icr = self.base.counter.tcnt;
             self.base.raise(ICF, at);
             false
         });
         self.captures = captures;
-        self.base.count(cycle);
+        self.base.count(cycle, cx.clock);
         self.base.drive_outputs(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
@@ -421,7 +421,9 @@ pub fn placed(
 /// change: at the cycle a flag that is enabled becomes visible, at a count
 /// that changes a connected output, after a write or a handler entry, which
 /// can move those cycles, while the capture interrupt is enabled, when ICPn
-/// changes, and while the counter counts Tn's edges, when Tn changes.
+/// changes, and while the counter counts Tn's edges, when Tn changes. A clock
+/// on Tn does so when it starts, ends or becomes another, and its counts come
+/// at other cycles once the CPU's clock changes.
 ///
 /// The work itself is in [`Timer16::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
@@ -439,7 +441,7 @@ async fn behaviour(cx: Cx<Timer16>) {
         let waits = iter::once(cx.written())
             .chain(wake.map(|cycle| cx.until(cycle)))
             .chain(icp.map(|net| cx.changed(net)))
-            .chain(tn.map(|net| cx.changed(net)));
+            .chain(tn.into_iter().flat_map(|net| [cx.wave_changed(net), cx.clock_changed()]));
         first(waits).await;
     }
 }
