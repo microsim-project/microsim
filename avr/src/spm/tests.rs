@@ -11,7 +11,7 @@ use crate::atmega2560::device;
 use crate::mega::{Image, Mega, Standalone, Stop};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, load_elf_for, run_to_halt};
 
-mod usb_chips;
+mod pages_of_64_words;
 
 /// The byte address of the boot loader section with BOOTSZ at its default,
 /// 4096 words (table 29-13).

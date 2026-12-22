@@ -10,7 +10,7 @@ use crate::asm::Asm;
 use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
-use crate::testing::{Board, WATCHDOG_HZ, crystal, without_watchdog};
+use crate::testing::{Board, WATCHDOG_HZ, crystal, without_self_programming, without_watchdog};
 use crate::{atmega16u2, atmega32u4, atmega48, atmega168p, atmega2560};
 
 /// A chip with the fuses it is shipped with, which runs its first
@@ -629,9 +629,18 @@ fn lock_bits_for_a_programmer_are_taken() {
 }
 
 /// DS40002061B tables 27-2 and 27-3: the boot lock bits restrict SPM, LPM
-/// and interrupts, which is not modelled.
+/// and interrupts, which is modelled with self-programming.
 #[test]
-fn boot_lock_bits_are_refused_when_programmed() {
+fn boot_lock_bits_are_taken_with_self_programming() {
+    assert_eq!(load(segment(0x83_0000, &[0b1111_1011])), Ok(()));
+    assert_eq!(load(segment(0x83_0000, &[0b1100_1111])), Ok(()));
+}
+
+/// Without self-programming, nothing models what the boot lock bits restrict.
+#[test]
+fn boot_lock_bits_are_refused_without_self_programming() {
+    let device = without_self_programming();
+    let load = |segment| Board::new(device).skip_start_up().build().unwrap().load(&[segment]);
     let refused = |field: &str, bits: &str| {
         Err(LoadError::Refused(format!(
             "the ELF file programs the lock bits {field} = {bits}, and what they restrict is \
@@ -664,7 +673,10 @@ fn an_image_checks_its_sections_as_loading_does() {
     let device = atmega328p::device();
     let image = |extra: Segment| Image::new(device, &[segment(0, &[0x01, 0xE0]), extra]);
     assert!(matches!(image(segment(0x84_0000, &[0x1E, 0x94, 0x0B])), Err(LoadError::Refused(_))));
-    assert!(matches!(image(segment(0x83_0000, &[0xF3])), Err(LoadError::Refused(_))));
+    let locks = segment(0x83_0000, &[0xF3]);
+    let without = Image::new(without_self_programming(), std::slice::from_ref(&locks));
+    assert!(matches!(without, Err(LoadError::Refused(_))));
+    assert!(image(locks).is_ok());
 
     let image = image(segment(0x82_0000, &[0x62])).unwrap();
     assert_eq!(shipped().build().unwrap().load_image(&image), Ok(()));

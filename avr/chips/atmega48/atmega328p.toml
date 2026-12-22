@@ -10,11 +10,16 @@ signals = ["RESET"]
 # DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, which
 # DS40002061B chapter 37 gives this chip.
 # Table 28-10: the signature bytes. Table 27-13: the boot loader section's
-# size in words, by BOOTSZ.
+# size in words, by BOOTSZ. Table 28-11: pages of 64 words. Table 27-14: the No
+# Read-While-Write section is the last 32 pages, from word 0x3800. Section
+# 27.8.7: SPM programs the lock bits 5 to 0, all of them.
 [core.avr]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x95, 0x0F]
 boot_words = [2048, 1024, 512, 256]
+page_words = 64
+nrww_words = 2048
+spm_lock_bits = 0x3F
 checked = true
 
 # Table 9-1: the clock sources by CKSEL. Section 9.5 gives the low-frequency
@@ -546,6 +551,15 @@ minimum = "7.2 MHz"
 typical = "8 MHz"
 maximum = "8.8 MHz"
 conditions = "VCC = 3 V, 25 C"
+checked = true
+
+# How long a page erase, a page write or a write of the lock bits by SPM
+# takes, for which the datasheet has no symbol. Section 27.8.12 and table
+# 27-6: the calibrated RC oscillator times it.
+[parameter.tSPM]
+type = "time"
+minimum = "3.7 ms"
+maximum = "4.5 ms"
 checked = true
 
 # The watchdog oscillator's frequency, for which the datasheet has no symbol.

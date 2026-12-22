@@ -1114,11 +1114,9 @@ fn faults_stop_execution_at_the_faulting_instruction() {
         );
     }
 
-    // Real instructions that are not modelled yet.
-    for (opcode, what) in [(0x9598, "BREAK"), (0x95E8, "SPM")] {
-        let fault = in_atmega328p(ComponentFault::Unsupported { pc: 0, what });
-        assert_eq!(mcu_with(&[opcode]).step(), Err(fault));
-    }
+    // A real instruction that is not modelled yet.
+    let fault = in_atmega328p(ComponentFault::Unsupported { pc: 0, what: "BREAK" });
+    assert_eq!(mcu_with(&[0x9598]).step(), Err(fault));
 
     // Data access past the end of RAM.
     let mut mcu = load_elf(avr_asm!(

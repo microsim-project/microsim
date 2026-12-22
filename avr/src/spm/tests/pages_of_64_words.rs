@@ -1,8 +1,9 @@
-//! Self-programming on the ATmega16U2 and the ATmega32U4, from Atmel-7799E
-//! chapter 23 and Atmel-7766J chapter 27: their pages and sections, and what
-//! differs from the ATmega2560.
+//! Self-programming on the chips with pages of 64 words, from Atmel-7799E
+//! chapter 23 for the ATmega16U2, and chapter 27 of Atmel-7766J for the
+//! ATmega32U4, DS40002061B for the ATmega328P and DS40002065A for the
+//! ATmega168P: their pages and sections, and what differs from the ATmega2560.
 //!
-//! The programs are assembled for the ATmega16U2 and run on both: they touch
+//! The programs are assembled for the ATmega16U2 and run on all: they touch
 //! only SPMCSR, which is at 0x37 of the I/O space on each.
 
 use microsim_asm::avr_asm;
@@ -13,19 +14,23 @@ use super::{PeripheralFault, T_SPM, T_SPM_CYCLES, step_to};
 use crate::device::Device;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, run_to_halt};
-use crate::{atmega16u2, atmega32u4};
+use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p};
 
 /// A chip under test, with its addresses in bytes.
 struct Chip {
     name: &'static str,
     device: fn() -> &'static Device,
-    /// The boot loader section with BOOTSZ at 11, 256 words.
+    /// The BOOTSZ that makes the boot loader section 256 words.
+    bootsz: u8,
+    /// Where that section starts.
     boot: u32,
     /// The first page of the NRWW section.
     nrww: u32,
     signature: [u8; 3],
     /// The low, extended and high fuse bytes of [`in_boot`]'s board.
     fuses: [u8; 3],
+    /// The lock byte once SPM has programmed all the lock bits it can.
+    locked: u8,
 }
 
 /// Atmel-7799E tables 23-11, 23-12 and 25-6. The fuses are those of tables 25-3
@@ -34,10 +39,12 @@ struct Chip {
 const ATMEGA16U2: Chip = Chip {
     name: "ATmega16U2",
     device: atmega16u2::device,
+    bootsz: 0b11,
     boot: 0x3E00,
     nrww: 0x3000,
     signature: [0x1E, 0x94, 0x89],
     fuses: [0xFF, 0xF4, 0xDE],
+    locked: 0xC3,
 };
 
 /// Atmel-7766J tables 27-8 and 27-9, and section 28.3. The fuses are those of
@@ -45,13 +52,43 @@ const ATMEGA16U2: Chip = Chip {
 const ATMEGA32U4: Chip = Chip {
     name: "ATmega32U4",
     device: atmega32u4::device,
+    bootsz: 0b11,
     boot: 0x7E00,
     nrww: 0x7000,
     signature: [0x1E, 0x95, 0x87],
     fuses: [0xFF, 0xF3, 0x9E],
+    locked: 0xC3,
 };
 
-const CHIPS: [Chip; 2] = [ATMEGA16U2, ATMEGA32U4];
+/// DS40002061B tables 27-13, 27-14 and 28-10. The fuses are those of tables
+/// 28-6, 28-8 and 28-9: the low byte all unprogrammed, BODLEVEL as shipped,
+/// and SPIEN and BOOTRST programmed.
+const ATMEGA328P: Chip = Chip {
+    name: "ATmega328P",
+    device: atmega328p::device,
+    bootsz: 0b11,
+    boot: 0x7E00,
+    nrww: 0x7000,
+    signature: [0x1E, 0x95, 0x0F],
+    fuses: [0xFF, 0xFF, 0xDE],
+    locked: 0xC0,
+};
+
+/// DS40002065A tables 27-10, 27-11, 28-8 and 28-5 to 28-7. The fuses are as on
+/// the ATmega328P, but BOOTSZ and BOOTRST are in the extended byte, and
+/// BODLEVEL in the high one.
+const ATMEGA168P: Chip = Chip {
+    name: "ATmega168P",
+    device: atmega168p::device,
+    bootsz: 0b10,
+    boot: 0x3E00,
+    nrww: 0x3800,
+    signature: [0x1E, 0x94, 0x0B],
+    fuses: [0xFF, 0xFC, 0xDF],
+    locked: 0xC0,
+};
+
+const CHIPS: [Chip; 4] = [ATMEGA16U2, ATMEGA32U4, ATMEGA328P, ATMEGA168P];
 
 /// The chip with the program of an ELF file in a boot loader section of 256
 /// words, where it starts, and with the lock byte `lock`.
@@ -61,7 +98,7 @@ fn in_boot(chip: &Chip, elf: &[u8], lock: u8) -> Standalone {
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
-        .fuse("BOOTSZ", 0b11)
+        .fuse("BOOTSZ", chip.bootsz)
         .program("BOOTRST")
         .skip_start_up()
         .param("tSPM", T_SPM)
@@ -121,10 +158,11 @@ const PROGRAM_A_PAGE: &[u8] = avr_asm!(
     "
 );
 
-/// Atmel-7799E table 23-13 and Atmel-7766J table 27-10: Z from bit 7 selects
-/// the page and Z6:Z1 the word in it. The erase and the write change the page's
-/// 64 words and none beside them, in the first page, the RWW section's last and
-/// the NRWW section's first. Tables 23-7 and 27-7: each takes tSPM.
+/// Atmel-7799E table 23-13, Atmel-7766J table 27-10, DS40002061B table 27-15
+/// and DS40002065A table 27-12: Z from bit 7 selects the page and Z6:Z1 the
+/// word in it. The erase and the write change the page's 64 words and none
+/// beside them, in the first page, the RWW section's last and the NRWW
+/// section's first. Tables 23-7, 27-7, 27-6 and 27-6: each takes tSPM.
 ///
 /// Atmel-7766J's table has PAGEMSB as 6 and ZPAGEMSB as Z7, which would be 128
 /// words, but its text, PCWORD, PCPAGE and table 28-11 all have 64.
@@ -151,10 +189,11 @@ fn a_page_of_64_words_is_erased_and_written() {
     }
 }
 
-/// Atmel-7799E table 23-1 and Atmel-7766J table 27-1: the CPU runs on during an
-/// erase in the RWW section, here of its last page, and reads SPMEN and PGERS,
-/// and RWWSB, as set. It is halted during one in the NRWW section, here of its
-/// first page (tables 23-12 and 27-9).
+/// Atmel-7799E table 23-1, and table 27-1 of the others: the CPU runs on during
+/// an erase in the RWW section, here of its last page, and reads SPMEN and
+/// PGERS, and RWWSB, as set. It is halted during one in the NRWW section, here
+/// of its first page (Atmel-7799E table 23-12, Atmel-7766J table 27-9,
+/// DS40002061B table 27-14 and DS40002065A table 27-11).
 #[test]
 fn only_an_erase_in_the_nrww_section_halts_the_cpu() {
     for chip in CHIPS {
@@ -194,10 +233,15 @@ fn spm(chip: &Chip, command: u8, z: u32, lock: u8) -> Result<Stop, Fault> {
     mcu.run(1_000_000)
 }
 
-/// Atmel-7799E section 23.8.3 and Atmel-7766J section 27.7.3: "Other bits in
-/// the Z-pointer must be written to zero during this operation": Z6:Z0, and
-/// those beyond the flash, Z15:Z14 on the ATmega16U2 and Z15 on the ATmega32U4.
-/// Sections 23.8.1 and 27.7.1 have them ignored in a page erase.
+/// Atmel-7799E section 23.8.3, Atmel-7766J section 27.7.3, and section 27.8.3
+/// of DS40002061B and DS40002065A: "Other bits in the Z-pointer must be written
+/// to zero during this operation": Z6:Z0, and those beyond the flash, Z15:Z14
+/// on the ATmega16U2 and ATmega168P, and Z15 on the ATmega32U4 and ATmega328P.
+/// Sections 23.8.1, 27.7.1 and 27.8.1 have them ignored in a page erase.
+///
+/// The note of DS40002061B table 27-15 has Z15 "always ignored", and that of
+/// DS40002065A table 27-12 Z15:Z14. The page write faults there all the same,
+/// as firmware that sets them breaks the rule of section 27.8.3.
 #[test]
 fn a_page_write_faults_with_a_bit_of_z_set_outside_the_page_address() {
     let below = "a page write with Z not zero below the page";
@@ -210,6 +254,13 @@ fn a_page_write_faults_with_a_bit_of_z_set_outside_the_page_address() {
         (&ATMEGA32U4, 0x202, below),
         (&ATMEGA32U4, 0x240, below),
         (&ATMEGA32U4, 0x8200, beyond),
+        (&ATMEGA328P, 0x202, below),
+        (&ATMEGA328P, 0x240, below),
+        (&ATMEGA328P, 0x8200, beyond),
+        (&ATMEGA168P, 0x202, below),
+        (&ATMEGA168P, 0x240, below),
+        (&ATMEGA168P, 0x4200, beyond),
+        (&ATMEGA168P, 0x8200, beyond),
     ];
     for (chip, z, what) in cases {
         let fault = in_peripheral("SPM", PeripheralFault::Undefined { what });
@@ -217,18 +268,21 @@ fn a_page_write_faults_with_a_bit_of_z_set_outside_the_page_address() {
         assert_eq!(spm(chip, 0x05, z, 0xFF), Err(in_u1(name, fault)), "{name}: {z:#x}");
         assert_eq!(spm(chip, 0x03, z, 0xFF), Ok(Stop::Halted), "{name}: {z:#x}");
     }
-    assert_eq!(spm(&ATMEGA32U4, 0x05, 0x4200, 0xFF), Ok(Stop::Halted), "in its flash");
+    for chip in [ATMEGA32U4, ATMEGA328P] {
+        assert_eq!(spm(&chip, 0x05, 0x4200, 0xFF), Ok(Stop::Halted), "{}", chip.name);
+    }
 }
 
 /// Atmel-7799E section 23.8.7 and Atmel-7766J section 27.7.7: "The only
 /// accessible Lock bits are the Boot Lock bits", bits 5 to 2 of R0. LB stays as
-/// it was with R0 all zeros.
+/// it was with R0 all zeros. Section 27.8.7 of DS40002061B and DS40002065A sets
+/// "the Boot Loader Lock bits and general Lock Bits", bits 5 to 0.
 #[test]
-fn spm_with_blbset_programs_only_the_boot_lock_bits() {
+fn spm_with_blbset_programs_the_lock_bits_that_the_chip_lets_it() {
     for chip in CHIPS {
         let mut mcu = in_boot(&chip, SET_LOCKS, 0xFF);
         run_to_halt(&mut mcu);
-        assert_eq!(mcu.cpu.r[20], 0xC3, "{}", chip.name);
+        assert_eq!(mcu.cpu.r[20], chip.locked, "{}", chip.name);
     }
 }
 
@@ -259,11 +313,24 @@ const SET_LOCKS: &[u8] = avr_asm!(
 #[test]
 fn a_shipped_chip_does_not_write_its_boot_loader_section() {
     let what = "an SPM erase or write of a section that the boot lock bits protect";
-    for chip in CHIPS {
+    for chip in [ATMEGA16U2, ATMEGA32U4] {
         let shipped = (chip.device)().locks[0].shipped;
         let locked = in_u1(chip.name, ComponentFault::Undefined { what });
         assert_eq!(spm(&chip, 0x03, chip.boot + 0x180, shipped), Err(locked));
         assert_eq!(spm(&chip, 0x03, chip.boot - 0x80, shipped), Ok(Stop::Halted));
+    }
+}
+
+/// DS40002061B and DS40002065A table 28-1: the ATmega328P and ATmega168P are
+/// shipped with all lock bits unprogrammed, and table 27-3 has "No restrictions
+/// for SPM or LPM accessing the Boot Loader section" then.
+#[test]
+fn a_shipped_atmega328p_or_atmega168p_writes_its_boot_loader_section() {
+    for chip in [ATMEGA328P, ATMEGA168P] {
+        let shipped = (chip.device)().locks[0].shipped;
+        for page in [chip.boot + 0x180, chip.boot - 0x80] {
+            assert_eq!(spm(&chip, 0x03, page, shipped), Ok(Stop::Halted), "{}", chip.name);
+        }
     }
 }
 
@@ -294,9 +361,10 @@ const READ_ROW: &[u8] = avr_asm!(
     "
 );
 
-/// Atmel-7799E section 23.8.9 and Atmel-7766J section 27.7.9: with BLBSET and
-/// SPMEN, LPM reads the low fuse byte at 0, the lock bits at 1, the extended
-/// fuse byte at 2 and the high one at 3.
+/// Atmel-7799E section 23.8.9, Atmel-7766J section 27.7.9, and section 27.8.9
+/// of DS40002061B and DS40002065A: with BLBSET and SPMEN, LPM reads the low
+/// fuse byte at 0, the lock bits at 1, the extended fuse byte at 2 and the high
+/// one at 3.
 #[test]
 fn lpm_reads_the_fuses_and_lock_bits_after_blbset() {
     for chip in CHIPS {
@@ -308,8 +376,13 @@ fn lpm_reads_the_fuses_and_lock_bits_after_blbset() {
     }
 }
 
-/// Atmel-7799E table 23-6 and Atmel-7766J table 27-6: with SIGRD and SPMEN, LPM
-/// reads the signature bytes at 0, 2 and 4.
+/// Atmel-7799E table 23-6, Atmel-7766J table 27-6, and table 27-5 of
+/// DS40002061B and DS40002065A: with SIGRD and SPMEN, LPM reads the signature
+/// bytes at 0, 2 and 4.
+///
+/// DS40002065A section 27.9.1 has bit 5 of SPMCSR, SIGRD, reserved on the
+/// ATmega168P and "always read as zero". Its section 27.8.10 reads the
+/// signature with it all the same, and the ATDF has the bit.
 #[test]
 fn lpm_reads_the_signature_after_sigrd() {
     for chip in CHIPS {
@@ -336,7 +409,8 @@ const READ_SIGNATURE_ROW: &[u8] = avr_asm!(
 /// Atmel-7799E table 23-6: the ATmega16U2's unique serial number is "From
 /// 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it ten bytes.
 /// It has no model, so reading it faults. "All other addresses are reserved",
-/// and Atmel-7766J table 27-6 has no serial number on the ATmega32U4.
+/// and Atmel-7766J table 27-6 has no serial number on the ATmega32U4, nor has
+/// table 27-5 of DS40002061B and DS40002065A on the ATmega328P and ATmega168P.
 #[test]
 fn reading_the_unique_serial_number_faults() {
     let serial = ComponentFault::Unmodelled {
@@ -351,6 +425,8 @@ fn reading_the_unique_serial_number_faults() {
         (&ATMEGA16U2, 0x18, &serial),
         (&ATMEGA16U2, 0x19, &reserved),
         (&ATMEGA32U4, 0x0E, &reserved),
+        (&ATMEGA328P, 0x0E, &reserved),
+        (&ATMEGA168P, 0x0E, &reserved),
     ];
     for (chip, z, fault) in cases {
         let mut mcu = in_boot(chip, READ_SIGNATURE_ROW, 0xFF);

@@ -1,9 +1,9 @@
 //! Self-programming of the flash with SPM: SPMCSR, the temporary page buffer,
 //! page erase and page write, and the SPM Ready interrupt.
 //!
-//! That is DS40002211A chapter 29, whose sections are those below, Atmel-7766J
-//! chapter 27 and Atmel-7799E chapter 23. They differ in the sizes of [`Flash`]
-//! and in the lock bits that SPM reaches.
+//! That is DS40002211A chapter 29, whose sections are those below, chapter 27
+//! of DS40002061B, DS40002065A and Atmel-7766J, and Atmel-7799E chapter 23.
+//! They differ in the sizes of [`Flash`] and in the lock bits that SPM reaches.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). The core
 //! tells it of each SPM with [`store`], and it times each operation and then
@@ -32,14 +32,18 @@
 //!   (section 29.6.3). The words of the buffer that were not written are
 //!   0xFFFF, as erased flash. The rest of Z "must be written to zero", below
 //!   the page and beyond the flash: otherwise it faults. So does a page that is
-//!   not erased, as "the page must be erased" first (section 29.6).
+//!   not erased, as "the page must be erased" first (section 29.6). DS40002061B
+//!   and DS40002065A say that too, in section 27.8.3, but also that the bits
+//!   beyond the flash are "always ignored" (tables 27-15 and 27-12). They fault
+//!   there as well: such a Z breaks the rule, and would write another page than
+//!   it says.
 //! - With RWWSRE, it clears RWWSB and erases the buffer (section 29.7.1). While
 //!   an erase or a write is under way that does nothing: "The RWW section
 //!   cannot be re-enabled while the Flash is busy".
 //! - With BLBSET, it programs the lock bits that are clear in R0 (section
-//!   29.6.7), all of them on the ATmega2560, and only the boot lock bits on the
-//!   ATmega16U2 and ATmega32U4 (Atmel-7799E section 23.8.7, Atmel-7766J section
-//!   27.7.7). The chip's memory keeps them.
+//!   29.6.7), all of them on the ATmega2560, ATmega328P and ATmega168P, and
+//!   only the boot lock bits on the ATmega16U2 and ATmega32U4 (Atmel-7799E
+//!   section 23.8.7, Atmel-7766J section 27.7.7). The chip's memory keeps them.
 //! - With SIGRD, it does nothing (section 29.7.1).
 //!
 //! The boot lock bits protect the application section, BLB0, and the boot
@@ -52,7 +56,9 @@
 //!
 //! An LPM or ELPM within three cycles of a write of SPMCSR with BLBSET or
 //! SIGRD, and SPMEN, reads the fuses and lock bits, or the signature row,
-//! at Z, instead of the flash (sections 29.6.9 and 29.6.10). That clears
+//! at Z, instead of the flash (sections 29.6.9 and 29.6.10). DS40002065A
+//! section 27.9.1 has SIGRD reserved on the ATmega168P, but its section 27.8.10
+//! and the ATDF have it, and the model follows those. The read clears
 //! SPMEN and the command's bit. The chip's memory has the bytes: the
 //! calibration byte of the RC oscillator faults, as what OSCCAL resets to is
 //! not decided, and so do the reserved addresses and the unique serial number

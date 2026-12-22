@@ -898,6 +898,9 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 ///
 /// DS40002211A section 29.3.1: "The Boot Loader section is always located in
 /// the NRWW section."
+///
+/// The interrupt has the name that the chip's datasheet and ATDF give it:
+/// SPM_Ready in DS40002061B table 12-6, and SPM READY in the others.
 fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (core, _) = avr_core(planner.chip)?;
     let (Some(page_words), Some(nrww_words)) = (core.page_words, core.nrww_words) else {
@@ -917,7 +920,9 @@ fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         return unsupported(format!("a boot section of {boot} words, past the NRWW section"));
     }
     let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
-    let vector = planner.vector(peripheral, "SPM_READY")?;
+    let named = |name: &str| peripheral.interrupts.iter().any(|i| i.name == name);
+    let ready = if named("SPM_Ready") { "SPM_Ready" } else { "SPM_READY" };
+    let vector = planner.vector(peripheral, ready)?;
     let flash = spm::Flash { page_words, words, rww_words: words - nrww_words, lock_bits };
     planner.add("SPM", addresses, Model::Spm { layout, vector, flash });
     Ok(())

@@ -199,6 +199,15 @@ pub fn without_watchdog() -> &'static Device {
     Box::leak(Box::new(Device::new(&chip, atmega328p::PART).unwrap()))
 }
 
+/// An ATmega328P whose description has no pages of the flash, and which so has
+/// no self-programming.
+pub fn without_self_programming() -> &'static Device {
+    let pages = "page_words = 64\nnrww_words = 2048\nspm_lock_bits = 0x3F\n";
+    assert_eq!(atmega48::ATMEGA328P.matches(pages).count(), 1);
+    let chip = atmega48::chip(&atmega48::ATMEGA328P.replace(pages, "")).unwrap();
+    Box::leak(Box::new(Device::new(&chip, atmega328p::PART).unwrap()))
+}
+
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in
 /// PIND, where a part on a supply of `pin` volts drives it high: the bit,
 /// and the findings on the pin. The supplies share their GND, and the chip's

@@ -7,7 +7,10 @@ use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
-use crate::testing::{Board, crystal, crystal_for, in_u1, label, load_elf_for, step_to};
+use crate::testing::{
+    Board, crystal, crystal_for, in_atmega328p, in_u1, label, load_elf_for, step_to,
+    without_self_programming,
+};
 use crate::{ComponentFault, atmega168p, cpu, timer16};
 
 /// The ATmega328P's chip file with one piece of text replaced.
@@ -34,6 +37,7 @@ fn peripheral<'a>(chip: &'a Chip, name: &str) -> &'a desc::Peripheral {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     let device = atmega328p::device();
     assert_eq!((&device.name[..], &device.part[..]), ("ATmega328P", "ATmega328P-AU"));
@@ -89,7 +93,14 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!(*kind, wdt::Kind::Single);
                 assert_eq!((layout, *vector), (&Layout::default(), 6));
             }
-            Model::Spm { .. } => panic!("self-programming on the ATmega328P is modelled"),
+            // Table 12-6: SPM_Ready is vector 26, counted from 1. Table 28-11:
+            // pages of 64 words. Table 27-14: the RWW section ends at 0x37FF.
+            // Section 27.8.7: SPM programs all six lock bits.
+            Model::Spm { layout, vector, flash } => {
+                assert_eq!((layout, *vector), (&Layout::default(), 25));
+                assert_eq!((flash.page_words, flash.words), (64, 0x4000));
+                assert_eq!((flash.rww_words, flash.lock_bits), (0x3800, 0x3F));
+            }
             Model::Usart { layout, vectors, txd, rxd, flow } => {
                 assert_eq!(*flow, None);
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
@@ -120,8 +131,10 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    let expected =
-        ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR"];
+    let expected = [
+        "EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
+        "SPM",
+    ];
     assert_eq!(names, expected);
 }
 
@@ -159,8 +172,10 @@ fn the_atmega168p_has_half_the_memory() {
     });
     assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    let expected =
-        ["EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR"];
+    let expected = [
+        "EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
+        "SPM",
+    ];
     assert_eq!(names, expected);
 }
 
@@ -1110,8 +1125,13 @@ fn a_boot_section_past_the_nrww_section_is_unsupported() {
 }
 
 /// A chip whose core does not describe its pages has no model of
-/// self-programming, and SPM faults there: the ATmega328P.
+/// self-programming, and SPM faults there.
 #[test]
 fn a_chip_without_flash_pages_has_no_self_programming() {
-    assert!(atmega328p::device().models.iter().all(|planned| planned.name != "SPM"));
+    let device = without_self_programming();
+    assert!(device.models.iter().all(|planned| planned.name != "SPM"));
+    let mut mcu = Board::new(device).skip_start_up().build().unwrap();
+    mcu.mem.load_flash(0, &0x95E8u16.to_le_bytes()).unwrap();
+    let fault = ComponentFault::Unsupported { pc: 0, what: "SPM" };
+    assert_eq!(mcu.step(), Err(in_atmega328p(fault)));
 }

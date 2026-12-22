@@ -418,6 +418,28 @@ fn the_signatures_agree_with_the_atdfs() {
     }
 }
 
+/// DS40002061B table 28-11 and DS40002065A table 28-9: pages of 64 words. The
+/// ATDFs give the page in bytes.
+#[test]
+fn a_flash_page_has_64_words() {
+    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
+        assert_eq!(avr_core(&description(chip)).page_words, Some(64), "{name}");
+        let atdf = atdf(name);
+        let flash = atdf.address_space("prog").unwrap().segment("FLASH").unwrap();
+        assert_eq!(flash.page_size, Some(128), "{name}");
+    }
+}
+
+/// DS40002061B table 27-14: the ATmega328P's No Read-While-Write section is the
+/// last 32 pages, from word 0x3800 to 0x3FFF. DS40002065A table 27-11: the
+/// ATmega168P's is the last 16, from 0x1C00 to 0x1FFF. The ATDFs do not give
+/// it.
+#[test]
+fn the_no_read_while_write_sections_are_those_of_tables_27_14_and_27_11() {
+    assert_eq!(avr_core(&description("atmega328p")).nrww_words, Some(0x3FFF - 0x3800 + 1));
+    assert_eq!(avr_core(&description("atmega168p")).nrww_words, Some(0x1FFF - 0x1C00 + 1));
+}
+
 #[test]
 fn the_boot_sizes_agree_with_the_atdfs() {
     for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
