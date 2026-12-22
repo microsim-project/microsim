@@ -5,7 +5,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{Line, Regs, State};
+use super::{BUSY, Line, Regs, SWRST, State};
 
 /// Why a transfer stopped short.
 pub(super) enum Stopped {
@@ -13,6 +13,19 @@ pub(super) enum Stopped {
     Disabled,
     /// Something the model does not cover, now a fault, or a finding.
     Faulted,
+}
+
+/// What happened on the bus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Event {
+    Start,
+    Stop,
+    /// SCL rose.
+    Rise,
+    /// SCL fell.
+    Fall,
+    /// Nothing of these: a register may have been written.
+    Other,
 }
 
 /// The lines, with the registers of the I2C on them.
@@ -24,11 +37,87 @@ pub(super) struct Bus<'a> {
     pub(super) sda: Line,
     /// What the I2C is on the bus, for findings.
     by: &'static str,
+    /// SCL and SDA when they were last looked at, `false` for low.
+    seen: (bool, bool),
 }
 
 impl<'a> Bus<'a> {
-    pub(super) fn new(cx: &'a Cx<Regs>, by: &'static str) -> Self {
-        cx.regs(|regs| Bus { cx, enabled: regs.enabled, scl: regs.scl, sda: regs.sda, by })
+    pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
+        let (scl, sda) = cx.regs(|regs| (regs.scl, regs.sda));
+        let mut bus = Bus { cx, enabled: 0, scl, sda, by: "an I2C interface", seen: (true, true) };
+        bus.resume();
+        bus
+    }
+
+    /// Begin a transfer, as `by`.
+    pub(super) fn begin(&mut self, by: &'static str) {
+        self.enabled = self.cx.regs(|regs| regs.enabled);
+        self.by = by;
+    }
+
+    /// Whether SCL and SDA are not low. A line that floats, as one that no pin
+    /// is routed to, is not.
+    fn lines(&self) -> (bool, bool) {
+        let high = |line: Line| self.cx.level(line.input) != Level::Low;
+        (high(self.scl), high(self.sda))
+    }
+
+    /// Take the lines as they are, whatever happened on them.
+    pub(super) fn resume(&mut self) {
+        self.seen = self.lines();
+    }
+
+    /// What happened since the lines were last looked at. Only levels count, as
+    /// the I2C samples the lines with its clock: while that stops, as in Stop
+    /// mode, it sees nothing.
+    ///
+    /// Section 25.5.6, BUSY: "Set by hardware when SDA or SCL is detected low",
+    /// "Hardware clears when a stop condition is detected", and "this
+    /// information is still updated when the interface is disabled (PE = 0)".
+    pub(super) fn look(&mut self) -> Event {
+        let now = self.lines();
+        let clocked = self.cx.access(|regs, bus| regs.gate.is_on(bus));
+        if !clocked {
+            return Event::Other;
+        }
+        let event = match (std::mem::replace(&mut self.seen, now), now) {
+            ((false, _), (true, _)) => Event::Rise,
+            ((true, _), (false, _)) => Event::Fall,
+            ((true, true), (true, false)) => Event::Start,
+            ((true, false), (true, true)) => Event::Stop,
+            _ => Event::Other,
+        };
+        let cycle = self.cx.now();
+        self.cx.regs(|regs| {
+            if regs.state.cr1 & SWRST != 0 {
+                return;
+            }
+            if now != (true, true) {
+                regs.state.sr2 |= BUSY;
+            }
+            if event == Event::Stop {
+                regs.state.sr2 &= !BUSY;
+                regs.free_at = cycle;
+            }
+        });
+        event
+    }
+
+    /// Wait for the lines or a register to change, or until `cycle`.
+    pub(super) async fn wait(&self, cycle: Option<u64>) {
+        let changes = [self.scl, self.sda].map(|line| self.cx.changed(line.input));
+        let cycle = cycle.map(|cycle| self.cx.until(cycle));
+        first(changes.into_iter().chain([self.cx.written()]).chain(cycle)).await;
+    }
+
+    /// What happens next, or happened since the lines were last looked at.
+    pub(super) async fn event(&mut self) -> Event {
+        let event = self.look();
+        if event != Event::Other {
+            return event;
+        }
+        self.wait(None).await;
+        self.look()
     }
 
     /// Whether the I2C is still enabled, as when the transfer began.

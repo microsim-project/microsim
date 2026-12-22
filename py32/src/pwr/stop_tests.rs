@@ -752,6 +752,40 @@ fn stop_during_an_i2c_transfer_is_refused() {
     assert!(text.contains("I2C") && text.contains("during an I2C transfer"), "{text}");
 }
 
+/// An I2C that is on sees nothing of the bus in Stop mode: neither a transfer
+/// to its address nor BUSY is left of it.
+///
+/// RM table 6-2 has the I2C off in Stop mode.
+#[test]
+fn an_i2c_target_misses_a_transfer_in_stop_mode() {
+    let mut b = bench();
+    // SCL and SDA as above, with other drivers on them.
+    b.modify(GPIOA, 0xF << 18, 0b1010 << 18).set(GPIOA + 0x04, 0b11 << 9);
+    b.modify(GPIOA + 0x0C, 0xF << 18, 0b0101 << 18).set(GPIOA + 0x24, 0x660);
+    let part = b.mcu.sim.add_component("controller", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let [scl, sda] = ["PA9", "PA10"].map(|pin| {
+        let pin = b.mcu.pin(pin).unwrap();
+        b.mcu.nets_mut().add_driver(pin, part, Electrical::PLACEHOLDER)
+    });
+    b.set(I2C + 0x04, 8).set(I2C + 0x08, 0x42);
+    b.after(Time::from_us(5)).set(I2C, 1 << 10 | 1).stop();
+    // A START, the address 42h with its ninth clock, and a STOP.
+    let bits = [0, 1, 0, 0, 0, 0, 1, 0, 1];
+    let clocks = bits.into_iter().map(|bit| [(sda, bit != 0), (scl, true), (scl, false)]);
+    let end = [(sda, false), (scl, true), (sda, true)];
+    let start = [(sda, false), (scl, false)];
+    for (line, high) in start.into_iter().chain(clocks.flatten()).chain(end) {
+        b.mcu.drive(line, if high { Drive::HighZ } else { Drive::Low });
+        b.after(Time::from_us(3));
+    }
+    assert!(b.stopped());
+    b.press();
+    b.after(Time::from_us(50));
+    assert!(!b.stopped());
+    assert_eq!((b.read(I2C + 0x14), b.read(I2C + 0x18)), (0, 0));
+}
+
 /// An SPI target that is selected does not keep the chip out of Stop mode, but
 /// a frame that comes there is a fault, once the chip wakes.
 ///

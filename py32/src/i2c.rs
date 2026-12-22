@@ -1,21 +1,30 @@
-//! I2C, the I²C interface of the PY32F030, as a controller: the PY32F030
-//! Reference Manual V1.6 ("RM") chapter 25. Its registers are laid out as the
-//! STM32F1's, not as the STM32G0's.
+//! I2C, the I²C interface of the PY32F030: the PY32F030 Reference Manual V1.6
+//! ("RM") chapter 25. Its registers are laid out as the STM32F1's, not as the
+//! STM32G0's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
-//! are [`Regs`], and the function generates the bus's START and STOP
-//! conditions, the address and the bytes on the signals `<name>_SCL` and
+//! are [`Regs`], and the function drives the signals `<name>_SCL` and
 //! `<name>_SDA`, which the GPIO ports route to pins in open-drain
 //! alternate-function mode. It reads the lines back through `<name>_SCL_IN` and
 //! `<name>_SDA_IN` (see [`microsim_stm32::input_signal`]).
 //!
-//! # Transfers
+//! A line that is low sets BUSY, and a STOP clears it, with PE clear too
+//! (section 25.5.6). With PE set the I2C is a target to other controllers, and
+//! START makes it a controller from an idle bus to its STOP (section 25.3.2).
 //!
-//! Setting START sends a START from an idle bus, or a repeated START after the
-//! byte under way, and sets SB (section 25.3.5.2). A read of I2C_SR1 and then a
-//! write of the address to I2C_DR clears SB and sends the address. An ACK sets
-//! ADDR, which a read of I2C_SR1 and then of I2C_SR2 clears, and a NACK sets
-//! AF.
+//! # As a target
+//!
+//! The target answers its address in I2C_OAR1 and with ENGC the general call,
+//! and sends or receives bytes until a STOP or a repeated START, holding SCL
+//! low for software unless NOSTRETCH is set. `target.rs` has the details.
+//!
+//! # As a controller
+//!
+//! Setting START sends a START once the bus is idle, or a repeated START after
+//! the byte under way, and sets SB (section 25.3.5.2). A read of I2C_SR1 and
+//! then a write of the address to I2C_DR clears SB and sends the address. An
+//! ACK sets ADDR, which a read of I2C_SR1 and then of I2C_SR2 clears, and a
+//! NACK sets AF.
 //!
 //! Sending (section 25.3.5.4): once ADDR is clear, TxE is set while I2C_DR is
 //! empty. The controller takes its byte as the last one has been acknowledged.
@@ -56,14 +65,14 @@
 //!
 //! # Interrupts and DMA
 //!
-//! The interrupt is SB, ADDR or BTF with ITEVTEN, TxE or RxNE with ITEVTEN and
-//! ITBUFEN, and AF with ITERREN (table 25-1), from the edge after the flag
-//! rises.
+//! The interrupt is SB, ADDR, STOPF or BTF with ITEVTEN, TxE or RxNE with
+//! ITEVTEN and ITBUFEN, and BERR, AF or OVR with ITERREN (table 25-1), from the
+//! edge after the flag rises.
 //!
 //! With DMAEN, TxE requests a write of I2C_DR on the signal `<name>_TX_DMA`,
 //! and RxNE a read on `<name>_RX_DMA`, which SYSCFG routes to the DMA (see
-//! [`crate::dma`]). With LAST too, a byte received while the DMA channel has
-//! one item left is answered with a NACK (section 25.3.8).
+//! [`crate::dma`]). With LAST too, a controller answers a byte that comes while
+//! the DMA channel has one item left with a NACK (section 25.3.8).
 //!
 //! # Findings
 //!
@@ -74,22 +83,20 @@
 //! # Not modelled
 //!
 //! A fault when selected: PEC, setting START and STOP together, STOP or a
-//! repeated START with a byte in I2C_DR that is still to go out, clearing PE
-//! during a transfer, and an I2C_CR2 whose FREQ is not PCLK's frequency.
+//! repeated START with a byte in I2C_DR that is still to go out, STOP as a
+//! target, clearing PE during a transfer that the I2C takes part in, and an
+//! I2C_CR2 whose FREQ is not PCLK's frequency.
 //!
-//! Target mode is not modelled. I2C_OAR1, ENGC and NOSTRETCH are kept, as they
-//! do nothing for a controller, and a START from another device while PE is set
-//! is a fault. So is another device that pulls SCL low in the high period, or
-//! SDA low while the controller sends a 1, which means arbitration.
+//! So is another device that pulls SCL low in the high period of the
+//! controller, or SDA low while it sends a 1, which means arbitration.
 // TODO: Puya's application note AN1065 V1.6 section 5 says that BUSY gets stuck
 // after PF0 and PF1 are set up as SCL and SDA, until the module is reset. The
-// model's BUSY is set only by the controller's own transfers. The note also has
-// the DMA's addresses set before DMAEN, without saying what fails otherwise.
-// The model works either way.
+// model's BUSY is set then only if a line is low. The note also has the DMA's
+// addresses set before DMAEN, without saying what fails otherwise. The model
+// works either way.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::dmamux::Requests;
@@ -109,9 +116,11 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 mod bus;
 mod controller;
+mod target;
 
-use bus::Stopped;
+use bus::{Bus, Event, Stopped};
 use controller::Controller;
+use target::Target;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -146,19 +155,27 @@ pub const LAST: u32 = 1 << 12;
 pub const SB: u32 = 1 << 0;
 pub const ADDR: u32 = 1 << 1;
 pub const BTF: u32 = 1 << 2;
+pub const STOPF: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
+pub const BERR: u32 = 1 << 8;
 pub const AF: u32 = 1 << 10;
+pub const OVR: u32 = 1 << 11;
 
 // I2C_SR2, section 25.5.6.
 pub const MSL: u32 = 1 << 0;
 pub const BUSY: u32 = 1 << 1;
 pub const TRA: u32 = 1 << 2;
+pub const GENCALL: u32 = 1 << 4;
 
 // I2C_CCR, section 25.5.7.
 pub const CCR: u32 = 0xFFF;
 pub const DUTY: u32 = 1 << 14;
 pub const FS: u32 = 1 << 15;
+
+/// The flags of I2C_SR1 that ITERREN lets request the interrupt, and that
+/// software clears by writing 0.
+const ERRORS: u32 = BERR | AF | OVR;
 
 /// The bits of each register that software can write, and the name of the fault
 /// for the others.
@@ -190,7 +207,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The signals of the I2C.
 pub const SIGNALS: &[(&str, Direction)] = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
 
-/// A line of the bus: the controller's driver on its signal, and the signal
+/// A line of the bus: the I2C's driver on its signal, and the signal
 /// that reads the pin back.
 #[derive(Clone, Copy)]
 struct Line {
@@ -229,16 +246,25 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Wait for START with PE set, and run the transfers that follow, until a STOP.
+/// Follow the bus, and run the transfers of both roles: the controller's from
+/// START to STOP, and the target's from another controller's START.
 async fn behaviour(cx: Cx<Regs>) {
-    let sda = cx.regs(|regs| regs.sda);
+    let mut bus = Bus::new(&cx);
     loop {
-        let mut controller = Controller::new(&cx);
-        let result = if cx.regs(|regs| regs.state.cr1 & START != 0) {
-            controller.run().await
+        let result = if bus.look() == Event::Start && cx.regs(|regs| regs.state.cr1 & PE != 0) {
+            Target::new(&mut bus).run().await
         } else {
-            first([cx.written(), cx.changed(sda.input)]).await;
-            controller.watch()
+            match cx.regs(|regs| regs.may_start()) {
+                Some(cycle) if cycle <= cx.now() => {
+                    let result = Controller::new(&mut bus).run().await;
+                    bus.resume();
+                    result
+                }
+                cycle => {
+                    bus.wait(cycle).await;
+                    Ok(())
+                }
+            }
         };
         // A reset released the lines. A fault stops the machine.
         if let Err(Stopped::Faulted) = result {
@@ -266,12 +292,21 @@ struct State {
     rx: u8,
     /// A byte received while RxNE was set, still in the shift register.
     shift: Option<u8>,
-    /// The controller is past the address of a transfer to a target.
+    /// The last byte that went from I2C_DR to a controller.
+    sent: u8,
+    /// The I2C sends the bytes of the transfer under way, as I2C_DR gets them.
     sending: bool,
+    /// The transfer under way is the controller's own.
+    controlling: bool,
+    /// The transfer under way is to this target, which has not had or sent a
+    /// NACK.
+    addressed: bool,
     /// I2C_SR1 was read since SB was set: a write to I2C_DR clears SB.
     seen_sb: bool,
     /// I2C_SR1 was read with ADDR set: a read of I2C_SR2 clears ADDR.
     seen_addr: bool,
+    /// I2C_SR1 was read with STOPF set: a write to I2C_CR1 clears STOPF.
+    seen_stopf: bool,
     /// The access before this one was a read of I2C_SR1, which has a read of
     /// I2C_SR2 clear ADDR too.
     after_sr1: bool,
@@ -282,11 +317,47 @@ impl State {
         self.sr1 | if self.sending && self.tx.is_none() { TXE } else { 0 }
     }
 
+    fn busy(&self) -> bool {
+        self.sr2 & BUSY != 0
+    }
+
+    /// Whether the I2C takes part in a transfer, as a controller or a target.
+    fn transferring(&self) -> bool {
+        self.controlling || self.addressed
+    }
+
+    /// Whether ACK and POS ask for an ACK of the byte that has come in, where
+    /// `before` is ACK as the byte before was answered.
+    fn acknowledges(&self, before: &mut bool) -> bool {
+        let now = self.cr1 & ACK != 0;
+        let before = std::mem::replace(before, now);
+        if self.cr1 & POS != 0 { before } else { now }
+    }
+
+    /// Whether I2C_DR has a byte that was not read.
+    fn is_full(&self) -> bool {
+        self.sr1 & RXNE != 0
+    }
+
+    /// Put a byte that has come in into I2C_DR. If that is full the byte stays
+    /// in the shift register, with BTF set. Returns whether it does.
+    fn store(&mut self, byte: u8) -> bool {
+        if self.is_full() {
+            self.shift = Some(byte);
+            self.sr1 |= BTF;
+            return true;
+        }
+        self.rx = byte;
+        self.sr1 |= RXNE;
+        false
+    }
+
     /// What a START or a STOP clears.
     fn end_transfer(&mut self) {
         self.sr1 &= !BTF;
-        self.sr2 &= !TRA;
+        self.sr2 &= !(TRA | GENCALL);
         self.sending = false;
+        self.addressed = false;
         self.tx = None;
         self.seen_sb = false;
     }
@@ -310,7 +381,7 @@ pub struct Regs {
     /// Counts PE being cleared and resets, so that a run of the controller can
     /// tell that one happened since it began.
     enabled: u64,
-    /// When the controller last released SDA in a STOP.
+    /// When the last STOP came.
     free_at: u64,
     /// The interrupt request before its last change, and the cycle of that
     /// change.
@@ -319,18 +390,48 @@ pub struct Regs {
 }
 
 impl Regs {
+    /// SCL's low and high times, in periods of PCLK (section 25.5.7).
+    fn clock(&self) -> (u64, u64) {
+        let ccr = u64::from(self.state.ccr & CCR);
+        match (self.state.ccr & FS != 0, self.state.ccr & DUTY != 0) {
+            (false, _) => (ccr, ccr),
+            (true, false) => (2 * ccr, ccr),
+            (true, true) => (16 * ccr, 9 * ccr),
+        }
+    }
+
+    /// 300 ns in periods of PCLK, by FREQ: from SCL's fall to a change of SDA.
+    fn hold(&self) -> u64 {
+        (u64::from(self.state.cr2 & FREQ) * 300).div_ceil(1000)
+    }
+
+    /// If START is set and the bus is idle, the cycle at which the START can
+    /// come.
+    fn may_start(&self) -> Option<u64> {
+        let start = self.state.cr1 & START != 0 && !self.state.busy();
+        start.then(|| self.free_at + self.clock().0 * self.pclk)
+    }
+
+    /// What is wrong with FREQ, if anything is. Section 25.5.2: it "must be
+    /// configured with the value of the APB clock frequency". Puya's HAL rounds
+    /// it down.
+    // Not checked: the least FREQ, which is 4 MHz, or 12 MHz in fast mode, in
+    // section 25.5.2, 2 or 4 MHz in sections 25.3.4 and 25.3.5, and 2 or 9 MHz
+    // in table 5-33 of the Datasheet V1.8.
+    fn wrong_frequency(&self, cx: &BusCx) -> Option<&'static str> {
+        let pclk = cx.shared::<Shared>().clocks.hclk() / self.pclk;
+        let freq = u64::from(self.state.cr2 & FREQ) * 1_000_000;
+        (pclk.abs_diff(freq) >= 1_000_000)
+            .then_some("an I2C_CR2 FREQ that is not PCLK's frequency in MHz")
+    }
+
     /// What keeps the controller from sending a START with these settings, if
     /// anything does.
     fn unusable(&self, cx: &BusCx) -> Option<&'static str> {
-        let State { cr2, ccr, trise, .. } = self.state;
-        // Section 25.5.2: FREQ "must be configured with the value of the APB
-        // clock frequency". Puya's HAL rounds it down.
-        // Not checked: the least FREQ, which is 4 MHz, or 12 MHz in fast mode,
-        // in section 25.5.2, 2 or 4 MHz in section 25.3.5, and 2 or 9 MHz in
-        // table 5-33 of the Datasheet V1.8.
-        let pclk = cx.shared::<Shared>().clocks.hclk() / self.pclk;
-        if pclk.abs_diff(u64::from(cr2 & FREQ) * 1_000_000) >= 1_000_000 {
-            return Some("an I2C_CR2 FREQ that is not PCLK's frequency in MHz");
+        let State { ccr, trise, .. } = self.state;
+        let wrong = self.wrong_frequency(cx);
+        if wrong.is_some() {
+            return wrong;
         }
         // Section 25.5.7, note 1.
         let (least, high) = match ccr & (FS | DUTY) {
@@ -373,9 +474,9 @@ impl Regs {
     /// Table 25-1.
     fn request(&self) -> bool {
         let (sr1, cr2) = (self.state.sr1(), self.state.cr2);
-        let events =
-            if cr2 & ITBUFEN != 0 { SB | ADDR | BTF | TXE | RXNE } else { SB | ADDR | BTF };
-        (cr2 & ITEVTEN != 0 && sr1 & events != 0) || (cr2 & ITERREN != 0 && sr1 & AF != 0)
+        let buffer = if cr2 & ITBUFEN != 0 { TXE | RXNE } else { 0 };
+        (cr2 & ITEVTEN != 0 && sr1 & (SB | ADDR | STOPF | BTF | buffer) != 0)
+            || (cr2 & ITERREN != 0 && sr1 & ERRORS != 0)
     }
 
     /// Change something at `cycle`, keeping the interrupt request from before
@@ -415,6 +516,7 @@ impl Regs {
             reg::SR1 => {
                 state.seen_addr |= state.sr1 & ADDR != 0;
                 state.seen_sb |= state.sr1 & SB != 0;
+                state.seen_stopf |= state.sr1 & STOPF != 0;
                 state.sr1()
             }
             reg::SR2 => {
@@ -427,6 +529,10 @@ impl Regs {
                 // TODO: check on hardware which accesses between the two reads
                 // keep ADDR from being cleared.
                 if state.seen_addr || after_sr1 {
+                    // A target sends from here on. A controller has yet to go
+                    // on with the transfer.
+                    let sends = state.sr1 & ADDR != 0 && state.addressed;
+                    state.sending |= sends && state.sr2 & TRA != 0;
                     state.sr1 &= !ADDR;
                     state.seen_addr = false;
                 }
@@ -446,16 +552,22 @@ impl Regs {
             return Ok(());
         }
         let old = self.state.cr1;
-        let busy = self.state.sr2 & BUSY != 0;
         if value & (START | STOP) == START | STOP {
             return refuse("setting the I2C's START and STOP together");
         }
-        if value & STOP != 0 && !busy {
-            return refuse("setting STOP outside an I2C transfer");
+        if value & STOP != 0 && !self.state.controlling {
+            // Section 25.5.1, STOP: "In Slave Mode", "Release the SCL and SDA
+            // lines after the current byte transfer".
+            return refuse(if self.state.addressed {
+                "setting STOP as an I2C target"
+            } else {
+                "setting STOP outside an I2C transfer"
+            });
         }
-        if value & PE == 0 && busy {
+        if value & PE == 0 && self.state.transferring() {
             // Section 25.5.1, PE: "In master mode, this bit must never be
-            // cleared until the communication has ended."
+            // cleared until the communication has ended." A target is disabled
+            // "after the current communication ends".
             return refuse("clearing PE during an I2C transfer");
         }
         if old & (START | STOP) != 0 {
@@ -465,12 +577,16 @@ impl Regs {
             self.enable(value & PE != 0, cx);
         }
         self.state.cr1 = value;
+        if std::mem::take(&mut self.state.seen_stopf) {
+            self.state.sr1 &= !STOPF;
+        }
         if value & PE == 0 {
             // Section 25.5.1 and the flags of section 25.5.5: "cleared by
             // hardware when PE = 0".
-            let State { cr1, cr2, oar1, ccr, trise, .. } = self.state;
+            let State { cr1, cr2, oar1, ccr, trise, sr2, .. } = self.state;
             let cr1 = cr1 & !(START | STOP | ACK | POS);
-            self.state = State { cr1, cr2, oar1, ccr, trise, ..State::default() };
+            let sr2 = sr2 & BUSY;
+            self.state = State { cr1, cr2, oar1, ccr, trise, sr2, ..State::default() };
         }
         Ok(())
     }
@@ -543,9 +659,9 @@ impl Regs {
             }
             reg::OAR1 => state.oar1 = value,
             reg::DR => self.write_dr(value as u8, cx)?,
-            // Section 25.5.5: AF is cleared by writing 0. The other flags of
-            // the kind are never set, and the rest is read-only.
-            reg::SR1 => state.sr1 &= value | !AF,
+            // Section 25.5.5: the errors are cleared by writing 0, and the rest
+            // is read-only.
+            reg::SR1 => state.sr1 &= value | !ERRORS,
             reg::SR2 => {}
             // Sections 25.5.7 and 25.5.8: only "when PE = 0".
             reg::CCR if enabled && state.ccr != value => {
@@ -626,7 +742,7 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && (self.state.cr1 & START != 0 || self.state.sr2 & BUSY != 0) {
+        if mode.is_some() && (self.state.cr1 & START != 0 || self.state.transferring()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode during an I2C transfer, whose clock it stops",
             });

@@ -771,25 +771,6 @@ fn clock_settings_out_of_range_are_faults() {
     }
 }
 
-/// A START from another device while PE is set is a fault, as it may address
-/// this one. With PE clear it is not.
-///
-/// RM section 25.3.4: "By default, the I2C interface always works in slave
-/// mode."
-#[test]
-fn a_start_from_another_device_is_a_fault() {
-    let mut board = board();
-    let [_, sda] = board.other;
-    board.clear(reg::CR1, PE);
-    board.b.mcu.drive(sda, Drive::Low);
-    board.wait(10);
-    board.b.mcu.drive(sda, Drive::HighZ);
-    board.wait(10).or(reg::CR1, PE).wait(10);
-    board.b.mcu.drive(sda, Drive::Low);
-    let text = board.stopped_within(10);
-    assert!(text.contains("a START from another device while PE is set"), "{text}");
-}
-
 /// Another device that pulls SDA low while the controller sends a 1 is a fault.
 ///
 /// RM section 25.3.6.3 has the controller lose arbitration.
@@ -823,3 +804,5 @@ fn the_registers_need_the_clock() {
     let text = b.unreadable(reg::CR1);
     assert!(text.contains("an I2C interface with its clock disabled in RCC"), "{text}");
 }
+
+mod target;

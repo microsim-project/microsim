@@ -1,14 +1,10 @@
 //! The I2C as a controller, from START to STOP: section 25.3.5 of the PY32F030
 //! Reference Manual V1.6.
 
-use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
-use microsim_core::sim::net::Level;
 
 use super::bus::{Bus, Stopped};
-use super::{
-    ACK, ADDR, AF, BTF, BUSY, CCR, DUTY, FREQ, FS, MSL, PE, POS, RXNE, Regs, SB, START, STOP, TRA,
-};
+use super::{ACK, ADDR, AF, BTF, BUSY, MSL, SB, START, STOP, TRA};
 
 /// What follows a byte.
 enum Next {
@@ -18,8 +14,8 @@ enum Next {
 
 /// The controller during one run from START to STOP, with its times in cycles
 /// of HCLK.
-pub(super) struct Controller<'a> {
-    bus: Bus<'a>,
+pub(super) struct Controller<'a, 'b> {
+    bus: &'b mut Bus<'a>,
     low: u64,
     high: u64,
     /// From the release of SCL to when the controller looks at it.
@@ -30,43 +26,20 @@ pub(super) struct Controller<'a> {
     low_at: u64,
 }
 
-impl<'a> Controller<'a> {
-    pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
-        let bus = Bus::new(cx, "an I2C controller");
-        cx.regs(|regs| {
-            let state = &regs.state;
-            let ccr = u64::from(state.ccr & CCR);
-            let (low, high) = match (state.ccr & FS != 0, state.ccr & DUTY != 0) {
-                (false, _) => (ccr, ccr),
-                (true, false) => (2 * ccr, ccr),
-                (true, true) => (16 * ccr, 9 * ccr),
-            };
-            let hold = (u64::from(state.cr2 & FREQ) * 300).div_ceil(1000);
+impl<'a, 'b> Controller<'a, 'b> {
+    pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
+        bus.begin("an I2C controller");
+        bus.cx.regs(|regs| {
+            let (low, high) = regs.clock();
             Controller {
-                bus,
                 low: low * regs.pclk,
                 high: high * regs.pclk,
-                rise: u64::from(state.trise) * regs.pclk,
-                hold: hold.min(low.saturating_sub(1)) * regs.pclk,
+                rise: u64::from(regs.state.trise) * regs.pclk,
+                hold: regs.hold().min(low.saturating_sub(1)) * regs.pclk,
                 low_at: 0,
+                bus,
             }
         })
-    }
-
-    /// While the bus is idle: a START from another device is a fault, as it may
-    /// address this one.
-    pub(super) fn watch(&self) -> Result<(), Stopped> {
-        let (scl, sda) = self
-            .bus
-            .cx
-            .nets(|nets, _| (nets.level(self.bus.scl.input), nets.level(self.bus.sda.input)));
-        let enabled = self.bus.cx.regs(|regs| regs.state.cr1 & PE != 0);
-        if enabled && scl == Level::High && sda == Level::Low {
-            return Err(self
-                .bus
-                .fault("I2C target mode: a START from another device while PE is set"));
-        }
-        Ok(())
     }
 
     fn scl_low(&mut self) {
@@ -176,13 +149,11 @@ impl<'a> Controller<'a> {
         self.stop().await
     }
 
-    /// A START from an idle bus, after the bus free time.
+    /// A START from an idle bus.
     async fn start(&mut self) -> Result<(), Stopped> {
-        let free = self.bus.cx.regs(|regs| regs.free_at) + self.low;
-        self.bus.until(free).await?;
-        if !self.bus.level(self.bus.scl)? || !self.bus.level(self.bus.sda)? {
-            return Err(self.bus.fault("a START while another device holds the I2C bus"));
-        }
+        // Neither is low, but one may float.
+        self.bus.level(self.bus.scl)?;
+        self.bus.level(self.bus.sda)?;
         self.start_condition().await
     }
 
@@ -197,7 +168,10 @@ impl<'a> Controller<'a> {
     /// SDA falls while SCL is high, and then SCL. Sets SB.
     async fn start_condition(&mut self) -> Result<(), Stopped> {
         self.bus.drive(self.bus.sda, false);
-        self.bus.change(|state| state.sr2 |= BUSY);
+        self.bus.change(|state| {
+            state.sr2 |= BUSY;
+            state.controlling = true;
+        });
         self.hold_high(self.bus.cx.now() + self.high, false).await?;
         self.scl_low();
         self.bus.change(|state| {
@@ -220,10 +194,11 @@ impl<'a> Controller<'a> {
             state.cr1 &= !STOP;
             state.sr1 &= !SB;
             state.sr2 &= !(MSL | BUSY);
+            state.controlling = false;
         });
         let now = self.bus.cx.now();
         self.bus.cx.regs(|regs| regs.free_at = now);
-        // The controller's own release of SDA is no news to `watch`.
+        // The controller's own release of SDA is not another device's STOP.
         self.bus.until(now + 1).await
     }
 
@@ -304,23 +279,12 @@ impl<'a> Controller<'a> {
         let mut before = self.bus.cx.regs(|regs| regs.state.cr1 & ACK != 0);
         loop {
             let byte = self.receive().await?;
-            let acknowledge = self.bus.cx.access(|regs, bus| {
-                let now = regs.state.cr1 & ACK != 0;
-                let ack = if regs.state.cr1 & POS != 0 { before } else { now };
-                before = now;
-                ack && !regs.last_by_dma(bus)
-            });
+            let acknowledge = self
+                .bus
+                .cx
+                .access(|regs, bus| regs.state.acknowledges(&mut before) && !regs.last_by_dma(bus));
             self.clock(!acknowledge).await?;
-            let full = self.bus.change(|state| {
-                if state.sr1 & RXNE == 0 {
-                    state.rx = byte;
-                    state.sr1 |= RXNE;
-                    return false;
-                }
-                state.shift = Some(byte);
-                state.sr1 |= BTF;
-                true
-            });
+            let full = self.bus.change(|state| state.store(byte));
             if full {
                 self.bus
                     .stretch(|state| state.shift.is_none() || state.cr1 & (START | STOP) != 0)
