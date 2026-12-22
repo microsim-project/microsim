@@ -121,6 +121,12 @@ pub struct Shared {
     /// RCC_CCIPR's selections of the peripherals' kernel clocks, on a chip
     /// whose models read them.
     pub ccipr: u32,
+    /// RCC_BDCR's LSCOSEL: the low-speed clock LSC is the LSE and not the LSI,
+    /// on a chip with peripherals that run from it.
+    pub lsc_is_lse: bool,
+    /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
+    /// on a chip with peripherals that it matters to.
+    pub low_power_regulator: bool,
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
@@ -149,6 +155,8 @@ impl Shared {
             rtc_needs_clock: false,
             dbp: false,
             ccipr: 0,
+            lsc_is_lse: false,
+            low_power_regulator: false,
             stopped: None,
             exti_lines: 0,
             hsi: None,

@@ -10,8 +10,8 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
 use crate::{
-    adc, crc, dbg, dma, exti, flash, gpio, i2c, iwdg, lptim, pwr, rcc, rtc, spi, syscfg, timer,
-    usart, wwdg,
+    adc, comp, crc, dbg, dma, exti, flash, gpio, i2c, iwdg, lptim, pwr, rcc, rtc, spi, syscfg,
+    timer, usart, wwdg,
 };
 
 /// The PY32F0 series.
@@ -61,6 +61,7 @@ const FACTORY: [(u32, u32); 30] = {
 fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
         "adc" => (adc::add, adc::REGISTERS, &[]),
+        "comp" => (comp::add, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma" => (dma::add, dma::REGISTERS, &[]),

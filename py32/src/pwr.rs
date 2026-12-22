@@ -206,9 +206,12 @@ impl Pwr {
         cx.shared::<Shared>().stopped.expect("a chip with a PWR has the domain")
     }
 
-    /// Tell RCC and the RTC whether DBP lets them be written.
+    /// Tell RCC and the RTC whether DBP lets them be written, and the
+    /// comparators whether LPR is set.
     fn publish(&self, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().dbp = self.cr1 & DBP != 0;
+        let shared = cx.shared_mut::<Shared>();
+        shared.dbp = self.cr1 & DBP != 0;
+        shared.low_power_regulator = self.cr1 & LPR != 0;
     }
 }
 

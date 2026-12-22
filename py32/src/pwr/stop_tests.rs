@@ -12,7 +12,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::hse::Hse;
 use microsim_stm32::lse::Lse;
@@ -47,6 +47,7 @@ const WWDG_CR: u32 = 0x4000_2C00;
 const IWDG_KR: u32 = 0x4000_3000;
 const I2C: u32 = 0x4000_5400;
 const LPTIM: u32 = 0x4000_7C00;
+const COMP1: u32 = 0x4001_0200;
 const ADC: u32 = 0x4001_2400;
 const USART1: u32 = 0x4001_3800;
 const DBG_CR: u32 = 0x4001_5804;
@@ -57,9 +58,9 @@ const APB1: u32 = 1 << 1 | 1 << 10 | 1 << 11 | 1 << 21 | 1 << 27 | 1 << 28 | 1 <
 /// RCC_APBENR2's USART1EN. RM section 8.6.16.
 const USART1EN: u32 = 1 << 14;
 
-/// The interrupts of the RTC, of EXTI's lines 0 and 1, and of the LPTIM, as
-/// bits of NVIC_ISER. RM section 12.1.3.
-const IRQS: u32 = 1 << 2 | 1 << 5 | 1 << 17;
+/// The interrupts of the RTC, of EXTI's lines 0 and 1, of the comparators, and
+/// of the LPTIM, as bits of NVIC_ISER. RM section 12.1.3.
+const IRQS: u32 = 1 << 2 | 1 << 5 | 1 << 12 | 1 << 17;
 
 /// What the firmware reads from the SRAM: whether to go into deep sleep, the
 /// interrupts to enable before, and where to write 0 before, unless that is 0.
@@ -690,4 +691,60 @@ fn stop_during_an_adc_conversion_is_refused() {
     b.set(ADC + 0x08, 1 << 2);
     let text = b.refused(Time::from_us(5));
     assert!(text.contains("ADC") && text.contains("Stop mode during"), "{text}");
+}
+
+/// COMP1_CSR's PWRMODE for medium speed. RM section 15.4.1.
+const MEDIUM_SPEED: u32 = 0b01 << 18;
+
+/// COMP1 on, with PA1 at 1 V against PB1 at 2 V, `mode` in COMP1_CSR and the
+/// clock that RCC_BDCR `source` selects as the LSC, or PCLK. PA1's source.
+fn with_comparator(b: &mut Bench, mode: u32, source: Option<u32>) -> SourceId {
+    let gnd = b.mcu.rails.gnd;
+    let [pa1, pb1] = ["PA1", "PB1"].map(|pin| b.mcu.pin(pin).unwrap());
+    let input = b.mcu.sim.add_source(pa1, gnd, 1.0);
+    b.mcu.sim.add_source(pb1, gnd, 2.0);
+    b.modify(RCC_APBENR2, 0, 1 << 21);
+    if let Some(source) = source {
+        b.set(RCC_CSR, 1).set(RCC_BDCR, source).after(Time::from_ms(2));
+        b.set(RCC_CCIPR, 1 << 8);
+    }
+    b.set(COMP1, mode | 0b10 << 8 | 6 << 4 | 1).after(Time::from_ms(1));
+    b.modify(EXTI, 0, 1 << 17).modify(EXTI_IMR, 0, 1 << 17);
+    input
+}
+
+/// RM section 15.3.9: "The same mechanism is used for wake-up from low power."
+/// Section 15.3.3: "When you need to work in stop mode, choose LSE or LSI."
+/// Section 15.3.7: with LPR set, "you need to first set COMP at Medium speed".
+#[test]
+fn a_comparator_wakes_the_chip_from_stop() {
+    let lse = 1 << 25 | 1;
+    for (source, lpr, mode) in [(0, 0, 0), (lse, 0, 0), (0, LPR, MEDIUM_SPEED)] {
+        let mut b = with_lse();
+        let input = with_comparator(&mut b, mode, Some(source));
+        b.set(PWR_CR1, CR1_RESET | DBP | lpr).stop().after(Time::from_ms(5));
+        assert!(b.stopped());
+        let now = b.mcu.sim.now();
+        b.mcu.nets_mut().set_source(input, 3.0, now);
+        b.after(Time::from_us(100));
+        let took = b.went("PA5", Level::Low) - now;
+        // The next edge of the clock, and the wake-up time.
+        assert!(took <= periods(1) + Time::from_us(12), "{took:?} with {source:#x}");
+        assert_eq!(b.read(EXTI_PR), 1 << 17);
+    }
+}
+
+/// RM sections 15.3.3 and 15.3.7, as above.
+#[test]
+fn stop_with_a_comparator_that_cannot_work_in_it_is_refused() {
+    for (source, lpr, what) in [
+        (None, 0, "a comparator that is on has PCLK"),
+        (Some(0), LPR, "a comparator in high speed mode"),
+    ] {
+        let mut b = bench();
+        with_comparator(&mut b, 0, source);
+        b.set(PWR_CR1, CR1_RESET | DBP | lpr);
+        let text = b.refused(Time::from_us(10));
+        assert!(text.contains("COMP1") && text.contains(what), "{text}");
+    }
 }

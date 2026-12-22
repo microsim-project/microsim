@@ -20,8 +20,9 @@
 //! lines 17 and 18 the interrupt that the comparators share with the ADC, and
 //! the others EXTI0_1, EXTI2_3 and EXTI4_15 (section 12.1.3).
 //!
-//! The voltage detector and the comparators, which lines 16 to 18 are for, have
-//! no model, so only software triggers those lines. Lines 19 and 29 are direct.
+//! Lines 17 and 18 see the outputs of the comparators (section 15.3.9, see
+//! [`crate::comp`]). The voltage detector, which line 16 is for, has no model,
+//! so only software triggers that line. Lines 19 and 29 are direct.
 //! Their masks matter only in Stop mode, which the RTC or the LPTIM ends
 //! through them. A bit set in EXTI_PR keeps the chip out of Stop mode (section
 //! 12.2.4), which the model refuses.
@@ -69,6 +70,9 @@ const LINES: u32 = 0x7_FFFF;
 const RTC_LINE: u32 = 1 << 19;
 /// The lines on GPIO pins.
 const PINS: usize = 16;
+/// The lines on the comparators' outputs, one bit each.
+const COMPARATORS: u32 = 0b11 << COMP1;
+const COMP1: usize = 17;
 /// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
 const IMR_RESET: u32 = 1 << 29 | 1 << 19;
 
@@ -100,7 +104,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let irqs = description.interrupts.as_slice().try_into().expect("EXTI has five interrupts");
     let last = description.base + description.size - 1;
-    let regs = Regs::new(description, irqs);
+    let comparators = [cx.signal("COMP1_OUT"), cx.signal("COMP2_OUT")];
+    let regs = Regs::new(description, irqs, comparators);
     cx.shared.exti_lines = IMR_RESET;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -130,6 +135,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     irqs: [u32; 5],
+    /// The outputs of the comparators, for lines 17 and 18.
+    comparators: [NetId; 2],
     rtsr: u32,
     ftsr: u32,
     pr: u32,
@@ -145,11 +152,12 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, irqs: [u32; 5]) -> Self {
+    fn new(description: &PeripheralDescription, irqs: [u32; 5], comparators: [NetId; 2]) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             irqs,
+            comparators,
             rtsr: 0,
             ftsr: 0,
             pr: 0,
@@ -161,36 +169,49 @@ impl Regs {
         }
     }
 
-    /// The lines on pins that can set a pending bit: an edge selected and the
-    /// interrupt unmasked.
+    /// The lines on pins and comparators that can set a pending bit: an edge
+    /// selected and the interrupt unmasked.
     fn active(&self) -> u32 {
-        (self.rtsr | self.ftsr) & self.imr & ((1 << PINS) - 1)
+        (self.rtsr | self.ftsr) & self.imr & (((1 << PINS) - 1) | COMPARATORS)
     }
 
-    /// The inputs of the port that `line` is on.
+    /// The net that `line` is on.
+    fn net(&self, line: usize, shared: &Shared) -> NetId {
+        if line < PINS {
+            self.source(line, shared).nets[line]
+        } else {
+            self.comparators[line - COMP1]
+        }
+    }
+
+    /// Whether `line` is on a pin in analog mode, which it does not see.
+    fn is_analog(&self, line: usize, shared: &Shared) -> bool {
+        line < PINS && self.source(line, shared).analog >> line & 1 != 0
+    }
+
+    /// The inputs of the port that `line` is on, one of the lines on pins.
     fn source<'a>(&self, line: usize, shared: &'a Shared) -> &'a PortInputs {
         let port = self.exticr.get(line / 4).map_or(0, |ports| ports >> (8 * (line % 4)) & 0b11);
         // The value 11 is reserved, and checked on writing.
         &shared.inputs[&['A', 'B', 'F'][port as usize]]
     }
 
-    /// The nets of the active lines' pins.
+    /// The nets of the active lines.
     fn watched(&self, shared: &Shared) -> Vec<NetId> {
-        each(self.active()).map(|line| self.source(line, shared).nets[line]).collect()
+        each(self.active()).map(|line| self.net(line, shared)).collect()
     }
 
-    /// Look at the active lines' pins up to `cx.cycle`, and set the pending
+    /// Look at the active lines' nets up to `cx.cycle`, and set the pending
     /// bits that are due.
     fn catch_up(&mut self, cx: &mut BusCx) {
         let mut findings = Vec::new();
         let until = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
         for line in each(self.active()) {
-            let inputs = self.source(line, shared);
-            if inputs.analog >> line & 1 != 0 {
+            if self.is_analog(line, shared) {
                 continue;
             }
-            let net = inputs.nets[line];
+            let net = self.net(line, shared);
             let history = cx.nets.history(net);
             let start = history.partition_point(|&(time, _)| time <= self.seen);
             let mut high = history[start.saturating_sub(1)].1 == Level::High;
@@ -238,12 +259,13 @@ impl Regs {
         let shared = cx.shared::<Shared>();
         let mut findings = Vec::new();
         for line in each(self.active()) {
-            let inputs = self.source(line, shared);
-            if let Some(taken) = inputs.reserved[line] {
+            if line < PINS
+                && let Some(taken) = self.source(line, shared).reserved[line]
+            {
                 return Err(PeripheralFault::Unmodelled { what: taken.exti() });
             }
-            if was_active >> line & 1 == 0 && inputs.analog >> line & 1 == 0 {
-                let net = inputs.nets[line];
+            if was_active >> line & 1 == 0 && !self.is_analog(line, shared) {
+                let net = self.net(line, shared);
                 let time = cx.clock.time_of_edge(cx.cycle);
                 findings.extend(Finding::unclear_input(cx.nets.level(net), net, time, BY));
             }

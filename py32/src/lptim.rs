@@ -59,10 +59,10 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_stm32::gate::Gate;
-use microsim_stm32::oscillator::Oscillator;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
+use crate::kernel::Kernel;
 use crate::rcc::{LPTIM_LSE, LPTIM_LSI, LPTIMSEL};
 
 pub mod reg {
@@ -143,52 +143,6 @@ async fn behaviour(cx: Cx<Regs>) {
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
-    }
-}
-
-/// The kernel clock, whose edges count what happens.
-#[derive(Clone, Copy)]
-enum Kernel {
-    /// PCLK: its edge 0 at an HCLK cycle, and the HCLK cycles between two.
-    Pclk {
-        from: u64,
-        divider: u64,
-    },
-    Lsi,
-    Lse,
-}
-
-impl Kernel {
-    fn oscillator<'a>(self, cx: &'a BusCx) -> Option<&'a Oscillator> {
-        let shared = cx.shared::<Shared>();
-        match self {
-            Kernel::Pclk { .. } => None,
-            Kernel::Lsi => Some(&shared.lsi),
-            Kernel::Lse => shared.lse.as_ref(),
-        }
-    }
-
-    /// The last edge at or before the cycle being processed. An oscillator
-    /// that starts up has had none.
-    fn now(self, cx: &BusCx) -> Option<u64> {
-        match self {
-            Kernel::Pclk { from, divider } => Some((cx.cycle - from) / divider),
-            _ => self.oscillator(cx)?.edge_at_or_before(cx.clock.time_of_edge(cx.cycle)),
-        }
-    }
-
-    /// The `n`th edge after the cycle being processed.
-    fn after(self, n: u64, cx: &BusCx) -> u64 {
-        self.now(cx).map_or(n - 1, |now| now + n)
-    }
-
-    /// The HCLK cycle at which the chip sees an edge.
-    fn cycle_of(self, edge: u64, cx: &BusCx) -> u64 {
-        if let Kernel::Pclk { from, divider } = self {
-            return from + edge * divider;
-        }
-        let time = self.oscillator(cx).and_then(|oscillator| oscillator.edge(edge));
-        cx.clock.edge_at_or_after(time.expect("RCC keeps the kernel clock running"))
     }
 }
 
@@ -358,26 +312,15 @@ impl Regs {
     fn kernel(cx: &BusCx) -> Result<Kernel, PeripheralFault> {
         let shared = cx.shared::<Shared>();
         let kernel = match shared.ccipr & LPTIMSEL {
-            0 => Kernel::Pclk { from: cx.cycle, divider: shared.clocks.apb_divider() },
+            0 => Kernel::pclk(cx),
             LPTIM_LSI => Kernel::Lsi,
             LPTIM_LSE => Kernel::Lse,
             _ => return refused("enabling the LPTIM with no clock (RCC_CCIPR LPTIMSEL = 10)"),
         };
-        if !matches!(kernel, Kernel::Pclk { .. })
-            && kernel.oscillator(cx).and_then(Oscillator::started).is_none()
-        {
+        if !kernel.is_running(cx) {
             return refused("enabling the LPTIM while the oscillator that clocks it is off");
         }
         Ok(kernel)
-    }
-
-    /// Tell RCC that the LPTIM runs or stops, from `kernel`.
-    fn hold(&self, kernel: Kernel, running: bool, cx: &mut BusCx) {
-        let shared = cx.shared_mut::<Shared>();
-        shared.gates.hold(self.gate, running);
-        if matches!(kernel, Kernel::Pclk { .. }) {
-            shared.clocks.hold_pclk(running);
-        }
     }
 
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -394,7 +337,7 @@ impl Regs {
                 let kernel = Regs::kernel(cx)?;
                 let from = kernel.after(2 * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
-                self.hold(kernel, true, cx);
+                kernel.hold(self.gate, true, cx);
             }
             (Some(Enabled { kernel, .. }), false) => {
                 if self.pending.is_some() {
@@ -403,7 +346,7 @@ impl Regs {
                 self.arr = self.preload.take().unwrap_or(self.arr);
                 (self.enabled, self.start) = (None, None);
                 self.counter = Counter::Stopped(0);
-                self.hold(kernel, false, cx);
+                kernel.hold(self.gate, false, cx);
             }
             (Some(enabled), true) => {
                 let stopped = matches!(self.counter, Counter::Stopped(_));
@@ -538,7 +481,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(enabled) = self.enabled {
-            self.hold(enabled.kernel, false, cx);
+            enabled.kernel.hold(self.gate, false, cx);
         }
         self.clone_from(initial);
         Ok(())
