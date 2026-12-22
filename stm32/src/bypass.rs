@@ -9,9 +9,12 @@
 //!
 //! A clock that is not there when HSEON is set is a fault, and so is one that
 //! stops or changes before HSEON is clear.
-// TODO: measure on hardware when HSERDY rises with HSEBYP set. The manuals and
-// the datasheets do not say, and the model has it rise with the first rising
-// edge of the clock from HSEON on.
+//!
+//! HSERDY rises with a rising edge of the clock from HSEON on: the first on the
+//! C0 and the G0, the 512th on the F3, whose RM0316 rev 10 section 9.2.1 has
+//! "512 HSE clock pulses" counted after HSEON.
+// TODO: measure on hardware when HSERDY rises with HSEBYP set. RM0490 and
+// RM0444 do not say, and the model takes the first rising edge.
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -63,13 +66,14 @@ pub struct Bypass {
 /// The HSE, off, with the clock on `pin`, for one that is switched on at `now`.
 ///
 /// `pin` is `None` if the part's package does not have it. `hz` has the
-/// frequencies that the datasheet allows. With it comes a finding if the levels
-/// of the clock are not sure to reach the input's thresholds.
+/// frequencies that the datasheet allows. The HSE is ready at the `pulses`th
+/// rising edge from `now` on. With it comes a finding if the levels of the
+/// clock are not sure to reach the input's thresholds.
 pub fn find(
     pin: Option<&ClockPin>,
     inputs: &BTreeMap<char, PortInputs>,
     nets: &Nets,
-    hz: &RangeInclusive<u64>,
+    (hz, pulses): (&RangeInclusive<u64>, u64),
     now: Time,
 ) -> Result<(Bypass, Oscillator, Option<Finding<()>>), PeripheralFault> {
     let missing = PeripheralFault::Unmodelled {
@@ -94,9 +98,14 @@ pub fn find(
             what: "a clock on the HSE's pin outside the datasheet's range (RCC_CR HSEBYP)",
         });
     }
-    let ready = external.clock.rise_at_or_after(now).ok_or(PeripheralFault::Unmodelled {
+    let after_all_time = PeripheralFault::Unmodelled {
         what: "a clock on the HSE's pin whose next edge is after all time",
-    })?;
+    };
+    let mut ready = external.clock.rise_at_or_after(now).ok_or(after_all_time.clone())?;
+    for _ in 1..pulses {
+        let next = external.clock.rise_at_or_after(ready + Time::from_ps(1));
+        ready = next.ok_or(after_all_time.clone())?;
+    }
     let oscillator = Oscillator::new(frequency, ready - now, crystal::STOP_CYCLES);
     let finding = external.check_levels(pin.net, now, "the HSE");
     Ok((Bypass { net: pin.net, input, clock: external.clock }, oscillator, finding))

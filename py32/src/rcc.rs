@@ -1156,7 +1156,7 @@ impl Rcc {
                 return refused("the HSE bypass with its pin not in analog mode (RCC_CR HSEON)");
             }
             let hz = &self.traits.hse_bypass;
-            let (clock, hse, finding) = bypass::find(pin, &shared.inputs, cx.nets, hz, now)?;
+            let (clock, hse, finding) = bypass::find(pin, &shared.inputs, cx.nets, (hz, 1), now)?;
             finding.into_iter().for_each(|finding| cx.report(finding));
             return Ok((hse, Some(clock)));
         }

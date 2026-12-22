@@ -1136,7 +1136,7 @@ impl Rcc {
         if bypassed {
             let pin = shared.hse_input.as_ref();
             let (clock, hse, finding) =
-                bypass::find(pin, &shared.inputs, cx.nets, &BYPASS_HZ, now)?;
+                bypass::find(pin, &shared.inputs, cx.nets, (&BYPASS_HZ, 1), now)?;
             (self.hse, self.bypass) = (Some(hse), Some(clock));
             finding.into_iter().for_each(|finding| cx.report(finding));
             return Ok(());
