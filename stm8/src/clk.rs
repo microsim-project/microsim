@@ -108,6 +108,10 @@
 //! TODO: test on hardware whether LSIEN alone keeps the LSI running in Halt
 //! mode, and whether the HSE starts again on wakeup with HSEEN set.
 //!
+//! # The clock output
+//!
+//! CLK_CCOR puts a clock on the pin CLK_CCO: see [`output`].
+//!
 //! # Peripheral clock gates
 //!
 //! CLK_PCKENR1 and CLK_PCKENR2 are in what the peripherals share (section
@@ -121,9 +125,9 @@
 //! What is not modelled faults: changing CPUDIV while the WWDG runs, a
 //! master clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
 //! rev 13 table 13), which the FLASH refuses, Halt and Active-halt mode
-//! during a switch or with FHWU clear and the HSE or the LSI the master
-//! clock, the HSE on a board without a crystal or its clock, switching it off
-//! during a switch to it, the clock security system, the clock output, trimming
+//! during a switch, with the clock output on, or with FHWU clear and the HSE or
+//! the LSI the master clock, the HSE on a board without a crystal or its clock,
+//! switching it off during a switch to it, the clock security system, trimming
 //! the HSI and the SWIM clock. A write to a bit that RM0016 marks reserved
 //! faults too, and switching to the LSI with LSI_EN clear is undefined.
 
@@ -140,6 +144,10 @@ use crate::gate::{Gate, Hold};
 use crate::halt;
 use crate::lsi::{self, User};
 use crate::shared::Shared;
+
+pub mod output;
+
+use output::{Next, Output};
 
 /// The registers the model implements. RM0016 rev 14, table 19. CLK_SWCR
 /// resets to 0xXX, so that reading it before a write faults, and
@@ -329,6 +337,18 @@ impl CpuClock {
         self.at(cycle).divider
     }
 
+    /// The divider written last.
+    pub fn divider(&self) -> u64 {
+        self.segments[self.segments.len() - 1].divider
+    }
+
+    /// The first cycle from `cycle` on that an edge of fCPU falls on, with the
+    /// divider written last.
+    pub fn next_edge(&self, cycle: u64) -> u64 {
+        let last = self.segments[self.segments.len() - 1];
+        last.cycle + cycle.saturating_sub(last.cycle).next_multiple_of(last.divider)
+    }
+
     /// The edges of fCPU before cycle `cycle` of fMASTER.
     pub fn edges_before(&self, cycle: u64) -> u64 {
         let segment = self.at(cycle);
@@ -445,16 +465,18 @@ pub struct Regs {
     ckdivr: u8,
     /// CLK_CSSR's CSSDIE, which nothing raises a request for.
     cssr: u8,
-    /// CLK_CCOR's CCOSEL, while the clock output is off.
+    /// CLK_CCOR's CCOSEL and CCOEN.
     ccor: u8,
+    /// The clock that is output.
+    output: Option<Output>,
 }
 
 pub type Clk = Async<Regs>;
 
 /// The clock controller of kind `kind` at `base`, requesting IRQ `irq`, with
-/// `lsi_en` the option bit that lets the LSI be the master clock, as after
-/// reset.
-pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>) -> Clk {
+/// `lsi_en` the option bit that lets the LSI be the master clock and its clock
+/// output on `cco`, as after reset.
+pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>, cco: output::Pin) -> Clk {
     let regs = Regs {
         base,
         irq,
@@ -477,15 +499,16 @@ pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>) -> Clk {
         ckdivr: 0x18,
         cssr: 0,
         ccor: 0,
+        output: None,
     };
-    Async::new(regs, behaviour)
+    Async::new(regs, move |cx| behaviour(cx, cco))
 }
 
-/// Read LSI_EN as the chip leaves reset, and carry a switch on as its
-/// target becomes ready. Wake for that, after each write, and when the
-/// chip's clock changes, which moves the cycle at which the target is
-/// ready.
-async fn behaviour(cx: Cx<Regs>) {
+/// Read LSI_EN as the chip leaves reset, carry a switch on as its target
+/// becomes ready, and have the clock output on `cco` follow its registers. Wake
+/// for that, after each write, and when the chip's clock changes, which moves
+/// the cycle at which the target is ready.
+async fn behaviour(cx: Cx<Regs>, cco: output::Pin) {
     if let Some(bit) = cx.regs(|regs| regs.lsi_en) {
         let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
         let allowed = opt3.expect("the CLK reads the option bytes") as u8 & bit.mask != 0;
@@ -502,7 +525,12 @@ async fn behaviour(cx: Cx<Regs>) {
         if let Err(fault) = cx.access(|regs, bus| regs.check_clock(bus)) {
             cx.fault(fault);
         }
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
+        let output = match cx.access(|regs, bus| regs.follow_output(cco, bus)) {
+            Next::Change => None,
+            Next::Ready(cycle) => Some(cx.until(cycle)),
+            Next::Fall => Some(cx.changed(cco.net)),
+        };
+        let waits = [cx.written(), cx.clock_changed()].into_iter().chain(output);
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
         let clock = cx.regs(|regs| regs.running_clock()).map(|(net, ..)| cx.wave_changed(net));
         first(waits.chain(clock)).await;
@@ -533,14 +561,15 @@ impl Regs {
         }
     }
 
-    /// When `source` is ready: it runs, as a switch to it starts it.
+    /// When `source` is ready: it runs, as a switch to it or the clock output
+    /// starts it.
     fn ready_at(&self, source: Source, shared: &Shared) -> Time {
         let ready = match source {
             Source::Hsi => self.hsi,
             Source::Lsi => shared.lsi.ready_at(),
             Source::Hse => self.hse,
         };
-        ready.expect("a switch starts its target")
+        ready.expect("what needs an oscillator starts it")
     }
 
     /// Switch if the target is ready by the cycle being processed and SWEN
@@ -726,9 +755,10 @@ impl Regs {
                 what: "clearing CLK_ECKR.HSEEN during a switch to the HSE",
             });
         }
-        // HSEEN "cannot be cleared when HSE is selected as clock master"
-        // (section 9.9.2).
-        if self.master != Source::Hse && self.source.take().is_some() {
+        // HSEEN "cannot be cleared when HSE is selected as clock master [...]
+        // or as the active CCO source" (section 9.9.2).
+        let needed = self.master == Source::Hse || self.outputs(Source::Hse);
+        if !needed && self.source.take().is_some() {
             self.hse = None;
             cx.shared_mut::<Shared>().hse_on = false;
         }
@@ -778,7 +808,7 @@ impl Regs {
             PCKENR1 => shared.gates[0],
             PCKENR2 => shared.gates[1],
             CSSR => self.cssr,
-            CCOR => self.ccor,
+            CCOR => self.ccor(),
             HSITRIMR => 0,
             SWIMCCR => return Err(SWIM_CLOCK),
             _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
@@ -865,18 +895,22 @@ impl Regs {
 
     /// CLK_ICKR, whose reserved bits are clear in `value`.
     fn write_ickr(&mut self, value: u8, cx: &mut BusCx) {
-        // HSIEN "cannot be cleared when HSI is selected as clock master",
-        // and is set while a switch to it needs it (section 9.9.1).
+        // HSIEN "cannot be cleared when HSI is selected as clock master
+        // (CLK_CMSR register), as active CCO source", and is set while a switch
+        // to it needs it (section 9.9.1).
+        let needed =
+            |source| self.master == source || self.target == Some(source) || self.outputs(source);
+        let (hsi, lsi) = (needed(Source::Hsi), needed(Source::Lsi));
         if value & HSIEN != 0 {
             self.start_hsi(cx);
-        } else if self.master != Source::Hsi && self.target != Some(Source::Hsi) {
+        } else if !hsi {
             self.hsi = None;
         }
         // LSIEN "cannot be cleared when LSI is selected as master clock
-        // source", nor while another user needs it, which the LSI's users
-        // see to. The ready flags are read-only.
-        self.lsien =
-            value & LSIEN != 0 || self.master == Source::Lsi || self.target == Some(Source::Lsi);
+        // source (CLK_CMSR register), as active CCO source", nor while another
+        // user needs it, which the LSI's users see to. The ready flags are
+        // read-only.
+        self.lsien = value & LSIEN != 0 || lsi;
         self.hold_lsi(cx);
         self.ickr = value & (REGAH | FHWU);
     }
@@ -887,6 +921,12 @@ impl Regs {
         if self.target.is_some() {
             return Err(PeripheralFault::Unmodelled {
                 what: "Halt or Active-halt mode during a clock switch",
+            });
+        }
+        if self.output_busy() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt or Active-halt mode with the clock output on (CLK_CCOR.CCOEN), \
+                       which RM0016 rev 14 does not describe",
             });
         }
         if self.master != Source::Hsi && self.ickr & FHWU == 0 {
@@ -968,17 +1008,7 @@ impl Regs {
                 // is off, and AUX is read-only.
                 self.cssr = value & CSSDIE;
             }
-            CCOR => {
-                reserved(CCOR_BITS)?;
-                if value & CCOEN != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "the configurable clock output (CLK_CCOR.CCOEN)",
-                    });
-                }
-                // CCOBSY and CCORDY are read-only, and clear as the output
-                // is off.
-                self.ccor = value & CCOSEL;
-            }
+            CCOR => self.write_ccor(value, cx)?,
             HSITRIMR => {
                 reserved(HSITRIM)?;
                 if value != 0 {

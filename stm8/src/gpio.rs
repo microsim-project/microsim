@@ -25,17 +25,19 @@
 //! a crystal is between them and nothing drives them, as it does a floating pin
 //! that nothing is connected to. No document says what it reads there.
 //!
-//! A peripheral's output, such as UART1's TX, reaches its pin over a net
-//! of its own, named like `UART1.TX`. While the peripheral drives that
-//! net, it takes the pin over from ODR and DDR, and CR1 makes the output
-//! push-pull or pseudo-open-drain (section 11.8.1): without CR1 set, a high
-//! leaves the pin floating. While the peripheral leaves its net undriven,
-//! the pin is the port's again. A pin can carry several outputs, such as
-//! the STM8S103's PD4, TIM2_CH1 and BEEP, and two that drive it at once
-//! fault, as RM0016 does not say which wins. Which pin carries an output,
-//! the AFR bits of OPT2 decide, as the FLASH loaded them at reset: see
-//! [`crate::remap`]. A peripheral's input needs no route, as it reads the
-//! pin, whatever the port does with it (section 11.7.1).
+//! A peripheral's output, such as UART1's TX, reaches its pin over a net of its
+//! own, named like `UART1.TX`. While the peripheral drives that net, it takes
+//! the pin over from ODR and DDR, and CR1 makes the output push-pull or
+//! pseudo-open-drain (section 11.8.1): without CR1 set, a high leaves the pin
+//! floating. While the peripheral leaves its net undriven, the pin is the
+//! port's again. A clock that a peripheral drives, CLK_CCO, reaches the pin as
+//! a clock. The pin "must be set at 1 in the corresponding Px_CR1 register" for
+//! it (section 9.7), and the clock faults without. A pin can carry several
+//! outputs, such as the STM8S103's PD4, TIM2_CH1 and BEEP, and two that drive
+//! it at once fault, as RM0016 does not say which wins. Which pin carries an
+//! output, the AFR bits of OPT2 decide, as the FLASH loaded them at reset: see
+//! [`crate::remap`]. A peripheral's input needs no route, as it reads the pin,
+//! whatever the port does with it (section 11.7.1).
 // TODO: check on hardware whether UART1's TX is push-pull with PD_CR1
 // clear. RM0016 rev 14 section 11.8.1 says CR1 decides, and ST's library
 // leaves PD5 as a floating input.
@@ -67,7 +69,9 @@ use std::iter;
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds, Wave,
+};
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::Pulls;
@@ -258,19 +262,29 @@ pub fn new(
 /// direct path from a peripheral to an output or to an I/O pad" (RM0016 rev
 /// 14 section 11.8.1).
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
+    // In the instant of a reset, the outputs are still as before it.
+    let mut settled = false;
     loop {
         // The outputs that their peripheral drives, which take their pins.
         let afr = cx.access(|_, bus| remap::afr(bus));
-        let taken: [Option<Level>; 8] = std::array::from_fn(|pin| {
+        let taken: [Option<Wave>; 8] = std::array::from_fn(|pin| {
             let carried = pins.outputs[pin].iter().filter(|(when, _)| when.holds(afr));
-            let levels = carried.map(|&(_, net)| cx.level(net));
-            let mut driven = levels.filter(|&level| level != Level::Floating);
-            let level = driven.next();
+            let waves = carried.map(|&(_, net)| cx.nets(|nets, _| nets.wave(net)));
+            let mut driven = waves.filter(|&wave| wave != Wave::Steady(Level::Floating));
+            let wave = driven.next();
             if driven.next().is_some() {
                 cx.fault(PeripheralFault::Unmodelled { what: "two peripheral outputs on one pin" });
             }
-            level
+            wave
         });
+        let clocks = taken.iter().enumerate();
+        let clocks = clocks.filter(|(_, wave)| matches!(wave, Some(Wave::Clock { .. })));
+        let clocks = clocks.fold(0, |mask, (pin, _)| mask | 1 << pin);
+        if settled && clocks & !cx.regs(|regs| regs.p_buffers()) != 0 {
+            cx.fault(PeripheralFault::Undefined {
+                what: "a clock output on a pin whose Px_CR1 bit is clear",
+            });
+        }
         let drives: [Drive; 8] =
             cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin, taken[pin])));
         for (pin, drive) in drives.into_iter().enumerate() {
@@ -280,7 +294,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.pass_on(driver, drive);
             }
         }
-        let outputs = taken.iter().enumerate().filter(|(_, level)| level.is_some());
+        let outputs = taken.iter().enumerate().filter(|(_, wave)| wave.is_some());
         let taken = outputs.fold(0, |mask, (pin, _)| mask | 1 << pin);
         let enabled = cx.regs(|regs| regs.enabled(taken));
         if let Some(line) = pins.line {
@@ -293,9 +307,10 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(line, drive);
             }
         }
-        let outputs = pins.outputs.iter().flatten().map(|&(_, net)| net);
-        let watched = enabled.map(|(net, _)| net).into_iter().chain(outputs);
-        first(iter::once(cx.written()).chain(watched.map(|net| cx.changed(net)))).await;
+        let outputs = pins.outputs.iter().flatten().map(|&(_, net)| cx.wave_changed(net));
+        let interrupt = enabled.map(|(net, _)| cx.changed(net));
+        first(iter::once(cx.written()).chain(interrupt).chain(outputs)).await;
+        settled = true;
     }
 }
 
@@ -320,19 +335,25 @@ fn line_drive(cx: &Cx<Regs>, net: NetId, input: InputId) -> Drive {
 }
 
 impl Regs {
-    /// What pin `pin` is driven with, given the level of the peripheral
-    /// output that has taken it, if one has. RM0016 rev 14, table 21 and
-    /// section 11.8.1.
-    fn drive_of(&self, pin: usize, output: Option<Level>) -> Drive {
+    /// The pins whose pull-up or P-buffer CR1 turns on, one bit each. A true
+    /// open-drain pad lacks both.
+    fn p_buffers(&self) -> u8 {
+        self.cr1 & !self.open_drain
+    }
+
+    /// What pin `pin` is driven with, given what the peripheral output that has
+    /// taken it carries, if one has. RM0016 rev 14, table 21 and section
+    /// 11.8.1.
+    fn drive_of(&self, pin: usize, output: Option<Wave>) -> Drive {
         let bit = 1 << pin;
-        // The pull-up and the P-buffer, which a true open-drain pad lacks.
-        let p_buffer = self.cr1 & bit != 0 && self.open_drain & bit == 0;
-        if let Some(level) = output {
-            return match level {
-                Level::Low => Drive::Low,
-                Level::High if p_buffer => Drive::High,
+        let p_buffer = self.p_buffers() & bit != 0;
+        if let Some(wave) = output {
+            return match wave {
+                Wave::Steady(Level::Low) => Drive::Low,
+                Wave::Steady(Level::High) if p_buffer => Drive::High,
                 // Pseudo-open-drain.
-                Level::High => Drive::HighZ,
+                Wave::Steady(Level::High) => Drive::HighZ,
+                Wave::Clock { clock, .. } if p_buffer => Drive::Clock(clock),
                 _ => Drive::Unknown,
             };
         }

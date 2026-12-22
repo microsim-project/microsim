@@ -1024,14 +1024,12 @@ fn the_peripheral_clock_gates_are_open_after_reset_and_hold_what_is_written() {
     assert_eq!(mcu.read(0x50CA, Size::Byte), Ok(0x00));
 }
 
-/// RM0016 rev 14 sections 9.9.9 to 9.9.12: CSSEN is CLK_CSSR bit 0, CCOEN
-/// CLK_CCOR bit 0, HSITRIM CLK_HSITRIMR bits 3:0, and SWIMCLK CLK_SWIMCCR
-/// bit 0.
+/// RM0016 rev 14 sections 9.9.9 to 9.9.12: CSSEN is CLK_CSSR bit 0, HSITRIM
+/// CLK_HSITRIMR bits 3:0, and SWIMCLK CLK_SWIMCCR bit 0.
 #[test]
-fn the_clock_security_system_clock_output_trimming_and_swim_clock_fault() {
+fn the_clock_security_system_trimming_and_swim_clock_fault() {
     for (hex, what) in [
         (stm8_asm!("mov 0x50C8, #0x01\n jra ."), "the clock security system (CLK_CSSR.CSSEN)"),
-        (stm8_asm!("mov 0x50C9, #0x01\n jra ."), "the configurable clock output (CLK_CCOR.CCOEN)"),
         (stm8_asm!("mov 0x50CC, #0x01\n jra ."), "trimming the HSI (CLK_HSITRIMR)"),
         (stm8_asm!("ld a, 0x50CD\n jra ."), "the SWIM clock (CLK_SWIMCCR)"),
     ] {

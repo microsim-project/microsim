@@ -871,3 +871,4 @@ fn with_fhwu_the_chip_wakes_from_halt_on_the_hsi_and_the_lsi_starts_again() {
 }
 
 mod external;
+mod output;

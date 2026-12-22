@@ -255,11 +255,17 @@ fn a_watched_net_is_told_when_its_comparator_is_aimed_at_a_clock() {
 }
 
 #[test]
-#[should_panic(expected = "a clock with an edge at 5 ns drives CLK at 4 ns")]
-fn a_clock_from_the_future_is_refused() {
+fn a_clock_is_low_until_its_first_rising_edge() {
     let (mut nets, _, net) = bench();
     let osc = nets.add_driver(net, OSC, PLACEHOLDER);
-    nets.drive(osc, Drive::Clock(square(5)), NS(4));
+    nets.drive(osc, Drive::High, NS(1));
+    nets.drive(osc, Drive::Clock(square(25)), NS(4));
+    nets.advance(NS(20));
+    assert_eq!((nets.level(net), nets.next_edge(net)), (Low, Some(NS(25))));
+    nets.advance(NS(30));
+    let changes: Vec<_> = nets.changes_in(net, NS(2)..=NS(30)).map(|c| (c.time, c.to)).collect();
+    assert_eq!(changes, [(NS(4), Low), (NS(25), High), (NS(30), Low)]);
+    assert_eq!(nets.stretch_at(net, NS(24)), (NS(4), Low));
 }
 
 /// A deterministic source of choices.

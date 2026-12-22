@@ -88,7 +88,8 @@ its UARTs and SPIs.
 
 A clock on a wire, such as that of an oscillator that several chips share, is
 one drive, `Drive::Clock`. It has a frequency, which may be divided, and the
-time of a rising edge, and is high for half of each period. Its edges are at
+time of its first rising edge, and is high for half of each period. It may be
+driven before that edge, and is low until then. Its edges are at
 the times that a chip's clock of that frequency has them. They are worked out
 where somebody looks, so a clock that nobody looks at costs nothing, however
 fast it is and however long it runs. The net's past has one entry for it.
@@ -117,6 +118,11 @@ its edge 0 and start-up time count from when the clock comes. A clock that does
 not come in the instant of the chip's power is a `NoClock` finding, which a test
 of such a board allows. An AVR does this for XTAL1. An oscillator that the
 firmware switches on, such as the HSE of an STM32, looks for its clock then.
+
+A chip puts a clock out the same way. The clock controller drives a net inside
+the chip, and the port passes the clock on to the pin, as an STM8S does for
+CLK_CCO. As the clock changes, the output ends the high half it is in and goes
+on with the next rising edge of the new one, so no pulse is cut short.
 
 Everything that runs at the instant of an edge sees the level after it.
 

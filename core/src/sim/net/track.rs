@@ -270,7 +270,7 @@ impl Track {
         for entry in (0..self.entries.partition_point(|&(since, _)| since <= to)).rev() {
             let (since, _) = self.entries[entry];
             let wave = self.wave(entry);
-            if let Some(time) = wave.clock().map(|clock| clock.edge_at_or_before(to))
+            if let Some(time) = wave.clock().and_then(|clock| clock.edge_at_or_before(to))
                 && time > since
             {
                 return Some(edge(wave, time));

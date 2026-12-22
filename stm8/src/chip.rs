@@ -747,6 +747,10 @@ fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetI
         let name = format!("{}.BEEP", peripheral.name);
         outputs.insert(name.clone(), sim.add_net(name));
     }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "clk") {
+        let name = format!("{}.CCO", peripheral.name);
+        outputs.insert(name.clone(), sim.add_net(name));
+    }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
         for signal in ["SCL", "SDA"] {
             let name = format!("{}.{signal}", peripheral.name);
@@ -922,8 +926,12 @@ fn new_i2c(
 
 /// The clock controller, of the kind its variant names, requesting its
 /// interrupt, with `lsi_en`, the option bit that lets the LSI be the master
-/// clock.
-fn new_clk(peripheral: &PeripheralDescription, lsi_en: Option<OptionBit>) -> Result<Clk, String> {
+/// clock, and its clock output on `cco`.
+fn new_clk(
+    peripheral: &PeripheralDescription,
+    lsi_en: Option<OptionBit>,
+    cco: clk::output::Pin,
+) -> Result<Clk, String> {
     let name = &peripheral.name;
     let Some(kind) = clk::Kind::of(peripheral.variant.as_deref()) else {
         return Err(format!("{name} names no kind of CLK"));
@@ -931,7 +939,7 @@ fn new_clk(peripheral: &PeripheralDescription, lsi_en: Option<OptionBit>) -> Res
     let Some(irq) = peripheral.interrupt("global") else {
         return Err(format!("{name} needs an interrupt"));
     };
-    Ok(clk::new(peripheral.base, irq, kind, lsi_en))
+    Ok(clk::new(peripheral.base, irq, kind, lsi_en, cco))
 }
 
 /// The nets of OSCIN and OSCOUT among `pins`, if the package has both, with
@@ -1168,7 +1176,9 @@ impl Core for Processor {
                 }
                 ("clk", _) => {
                     let lsi_en = device.option_bit("LSI_EN");
-                    let new = new_clk(peripheral, lsi_en).map_err(refuse)?;
+                    let net = outputs[&format!("{name}.CCO")];
+                    let cco = clk::output::Pin { net, driver: sim.add_driver(net, INTERNAL) };
+                    let new = new_clk(peripheral, lsi_en, cco).map_err(refuse)?;
                     *clk.insert(peripherals.push(name, new))
                 }
                 ("beep", _) => {

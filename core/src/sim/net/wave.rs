@@ -6,7 +6,7 @@ use crate::units::Frequency;
 const PS_PER_SECOND: u128 = 1_000_000_000_000;
 
 /// A clock on a net: a square wave, high for the first half of each period
-/// and low for the second.
+/// and low for the second, and low before its first rising edge.
 ///
 /// It has no edges of its own to process. They are at times that follow from
 /// its frequency, and are worked out where somebody looks. A
@@ -18,7 +18,7 @@ const PS_PER_SECOND: u128 = 1_000_000_000_000;
 pub struct Square {
     frequency: Frequency,
     divider: u32,
-    /// The time of the rising edge that the others are counted from.
+    /// The time of its first rising edge, from which the others are counted.
     from: Time,
 }
 
@@ -30,8 +30,9 @@ pub(super) enum Half {
 }
 
 impl Square {
-    /// A clock of `frequency` with a rising edge at `from`, which may be long
-    /// past when it is put on a net, but not later.
+    /// A clock of `frequency` whose first rising edge is at `from`. That may be
+    /// long past when it is put on a net, or still to come: the clock is low
+    /// until then.
     ///
     /// # Panics
     ///
@@ -71,7 +72,7 @@ impl Square {
         hz.is_multiple_of(divider).then(|| hz / divider)
     }
 
-    /// A time at which it rises, from which the others follow.
+    /// The time of its first rising edge, from which the others follow.
     pub fn from(self) -> Time {
         self.from
     }
@@ -82,19 +83,18 @@ impl Square {
     }
 
     /// The last edge at or before `time`, counting from the rising edge at
-    /// [`Square::from`]: even ones rise. `time` is not before that.
-    fn last_edge(self, time: Time) -> u64 {
-        let since = time.as_ps().checked_sub(self.from.as_ps());
-        let since = since.expect("a clock is not looked at before the edge it is given from");
+    /// [`Square::from`]: even ones rise. Before that, it is -1.
+    fn last_edge(self, time: Time) -> i64 {
+        let Some(since) = time.as_ps().checked_sub(self.from.as_ps()) else { return -1 };
         let (edges, ps) = self.edge();
         // Edge n is at n * ps / edges, rounded down.
-        (((u128::from(since) + 1) * edges - 1) / ps) as u64
+        (((u128::from(since) + 1) * edges - 1) / ps) as i64
     }
 
-    /// When edge `edge` is, unless it is after all time.
-    fn time_of(self, edge: u64) -> Option<Time> {
+    /// When edge `edge` is, unless it is after all time, or before the first.
+    fn time_of(self, edge: i64) -> Option<Time> {
         let (edges, ps) = self.edge();
-        let since = u64::try_from(u128::from(edge) * ps / edges).ok()?;
+        let since = u64::try_from(u128::try_from(edge).ok()? * ps / edges).ok()?;
         self.from.as_ps().checked_add(since).map(Time::from_ps)
     }
 
@@ -110,7 +110,7 @@ impl Square {
 
     /// The half of its period it is in at `time`.
     pub(super) fn half_at(self, time: Time) -> Half {
-        if self.last_edge(time).is_multiple_of(2) { Half::High } else { Half::Low }
+        if self.last_edge(time) % 2 == 0 { Half::High } else { Half::Low }
     }
 
     /// The first edge after `time`, unless it is after all time.
@@ -118,14 +118,14 @@ impl Square {
         self.time_of(self.last_edge(time) + 1)
     }
 
-    /// The last edge at or before `time`.
-    pub(super) fn edge_at_or_before(self, time: Time) -> Time {
-        self.time_of(self.last_edge(time)).expect("an edge before a time has one")
+    /// The last edge at or before `time`, if there was one.
+    pub(super) fn edge_at_or_before(self, time: Time) -> Option<Time> {
+        self.time_of(self.last_edge(time))
     }
 
     /// How many edges there are after `from` and up to `to`.
     pub(super) fn edges_between(self, from: Time, to: Time) -> u64 {
-        self.last_edge(to.max(from)) - self.last_edge(from)
+        (self.last_edge(to.max(from)) - self.last_edge(from)) as u64
     }
 }
 
@@ -206,8 +206,8 @@ mod tests {
             let (square, clock) = (square(hz, from), Clock::starting(hz, from));
             for edge in (0..50).chain(1_000_000..1_000_050) {
                 let time = clock.time_of_edge(edge);
-                assert_eq!(square.time_of(2 * edge), Some(time), "edge {edge} at {hz} Hz");
-                assert_eq!(square.edge_at_or_before(time), time);
+                assert_eq!(square.time_of(2 * edge as i64), Some(time), "edge {edge} at {hz} Hz");
+                assert_eq!(square.edge_at_or_before(time), Some(time));
                 assert_eq!(square.half_at(time), Half::High);
                 let falls = square.edge_after(time).unwrap();
                 assert_eq!(square.half_at(falls), Half::Low);
@@ -236,7 +236,7 @@ mod tests {
         let day = Time::from_secs(86_400);
         let third = square(16_000_000, Time::ZERO).divided_by(3);
         assert_eq!(third.edges_between(Time::ZERO, day), 2 * 16_000_000 * 86_400 / 3);
-        assert_eq!(third.edge_at_or_before(day), day);
+        assert_eq!(third.edge_at_or_before(day), Some(day));
         assert_eq!((third.frequency().as_hz(), third.divider()), (16_000_000, 3));
     }
 
@@ -256,6 +256,19 @@ mod tests {
         assert_eq!(square.edges_between(ns(0), ns(500)), 1);
         assert_eq!(square.edges_between(ns(500), ns(1_000)), 1);
         assert_eq!(square.edges_between(ns(500), ns(400)), 0);
+    }
+
+    #[test]
+    fn a_square_is_low_before_its_first_rising_edge() {
+        let ns = Time::from_ns;
+        let square = square(1_000_000, ns(300));
+        assert_eq!(square.half_at(ns(0)), Half::Low);
+        assert_eq!(square.half_at(ns(300) - Time::from_ps(1)), Half::Low);
+        assert_eq!(square.half_at(ns(300)), Half::High);
+        assert_eq!(square.edge_at_or_before(ns(299)), None);
+        assert_eq!(square.edge_after(ns(0)), Some(ns(300)));
+        assert_eq!(square.edges_between(ns(0), ns(299)), 0);
+        assert_eq!(square.edges_between(ns(0), ns(800)), 2);
     }
 
     #[test]

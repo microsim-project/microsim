@@ -1026,11 +1026,6 @@ impl Nets {
     /// Change what a driver contributes, at the given time: a batch of one.
     ///
     /// Times must not go backwards on any one net.
-    ///
-    /// # Panics
-    ///
-    /// If it drives a clock whose rising edge that the others are counted from
-    /// is still to come: see [`Square::new`].
     pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
         self.drive_together([(driver, drive, time)]);
     }
@@ -1169,10 +1164,6 @@ impl Nets {
         self.touch(net_id, time);
         let net = &mut self.nets[net_id.0 as usize];
         let joins_before = net.joins();
-        if let Drive::Clock(clock) = drive {
-            let from = clock.from();
-            assert!(from <= time, "a clock with an edge at {from} drives {} at {time}", net.name);
-        }
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
         if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
             self.unpowered.push_back(Unpowered {
