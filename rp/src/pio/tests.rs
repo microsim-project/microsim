@@ -403,6 +403,38 @@ fn wait_follows_a_pin_driven_from_outside() {
     }
 }
 
+/// The pins change at the edges of clk_sys, also where another state machine
+/// waits for a pin that changes between two of them.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "There is a register
+/// stage between each state machine and the pin mapping logic".
+#[test]
+fn a_pin_changes_at_an_edge_whatever_changes_between_two() {
+    let (mut chip, host) = chip();
+    // SM0 blinks: SET PINDIRS, 1, SET PINS, 1, SET PINS, 0 and JMP 1. SM1
+    // waits: WAIT 1 GPIO 3, WAIT 0 GPIO 3 and JMP 4.
+    load(&mut chip, &[0xE081, 0xE001, 0xE000, 0x0001, 0x2083, 0x2003, 0x0004]);
+    write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+    // JMP 4, on SM1.
+    write(&mut chip, SM0_INSTR + SM1, 0x0004);
+    let start = enable(&mut chip, 0b11);
+    let (edge, next) = (chip.time_of_cycle(start + 10), chip.time_of_cycle(start + 11));
+    let step = (next.as_ps() - edge.as_ps()) / 2;
+    for half in (1..40).step_by(4) {
+        let drive = if half % 8 == 1 { Drive::High } else { Drive::Low };
+        host_drives(&mut chip, host, drive, Time::from_ps(edge.as_ps() + half * step));
+    }
+    run_to(&mut chip, start + 40);
+    // High in cycle 2, and in every third from there.
+    assert_eq!(wave(&chip, OUT, start + 11, 12), "HLLHLLHLLHLL");
+    let clock = chip.chip.clock();
+    let net = chip.pin("GPIO2").unwrap();
+    for &(time, level) in chip.nets().history(net).iter() {
+        let at = clock.time_of_edge(clock.edge_at_or_after(time));
+        assert_eq!(time, at, "GPIO2 is {level:?}");
+    }
+}
+
 /// A WAIT sees a pin that only a supply holds rise past VIH, 2 V at an IOVDD of
 /// 3.3 V (RP2040-datasheet build 4c5ccacb2c2f table 646).
 #[test]

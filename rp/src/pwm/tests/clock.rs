@@ -94,11 +94,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
             write(&mut chip, address, value);
         }
     }
-    // Not that of the pin, which follows it up to a cycle early where an edge
-    // of the B input between two of the chip's is what has the chip look.
-    let nets = chip.nets();
-    let output = nets.ids().find(|&net| nets.name(net).ends_with("PWM1_A")).unwrap();
-    let changes = nets.history(output).iter();
+    let changes = chip.nets().history(chip.pin("GPIO2").unwrap()).iter();
     seen.extend(changes.map(|(time, level)| format!("A is {level:?} from {time:?}")));
     seen
 }
