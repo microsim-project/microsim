@@ -26,7 +26,7 @@ const MAX_STEPS: u32 = 100_000;
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("UCSIM_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../../tools/ucsim-trace/ucsim-trace"),
+        None => Path::new(ROOT).join("../tools/ucsim-trace/ucsim-trace"),
     };
     assert!(path.exists(), "{} not found", path.display());
     path

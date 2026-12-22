@@ -24,7 +24,7 @@ const IT_BITS: u32 = 0x0600_FC00;
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("UNICORN_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../../tools/unicorn-trace/unicorn-trace"),
+        None => Path::new(ROOT).join("../tools/unicorn-trace/unicorn-trace"),
     };
     assert!(
         path.exists(),
