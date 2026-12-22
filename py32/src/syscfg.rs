@@ -14,15 +14,25 @@
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
 //!
+//! SYSCFG_CFGR3 picks the request that each DMA channel serves (see
+//! [`crate::dma`]). A channel keeps its request while it is enabled. The
+//! DMAx_ACKLVL bits speed up the DMA's "response", without a word on what that
+//! is or by how much, so the model keeps them and they change nothing.
+// TODO: measure on hardware what DMAx_ACKLVL changes.
+//!
 //! Not modelled, and a fault: the system memory or the SRAM at address 0, the
 //! comparators and the voltage detector as break inputs, the source of TIM1's
-//! ETR, the DMA's requests in SYSCFG_CFGR3, and reserved bits.
+//! ETR, and reserved bits and requests.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
-use microsim_stm32::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use microsim_stm32::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+};
+
+use crate::dma;
 
 pub mod reg {
     pub const CFGR1: u32 = 0x00;
@@ -38,6 +48,10 @@ const ANF: u32 = 0x1FFF << 18;
 // SYSCFG_CFGR2.
 const LOCKUP_LOCK: u32 = 1 << 0;
 
+// SYSCFG_CFGR3, for DMA channel 1. The others' are 8 bits further up each.
+const DMA_MAP: u32 = 0x1F;
+const DMA_ACKLVL: u32 = 1 << 5;
+
 /// The registers of SYSCFG. SYSCFG_CFGR1 resets to the boot mode's MEM_MODE.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
@@ -51,6 +65,7 @@ pub struct Syscfg {
     gate: Gate,
     cfgr1: u32,
     cfgr2: u32,
+    cfgr3: u32,
 }
 
 /// Add SYSCFG.
@@ -61,6 +76,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gate: cx.gate(&description.name),
         cfgr1: 0,
         cfgr2: 0,
+        cfgr3: 0,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, syscfg);
@@ -75,7 +91,30 @@ impl Syscfg {
         refuse(!self.gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
     }
 
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+    /// Route the DMA's requests as `value` says.
+    fn write_cfgr3(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let fields = 0x0001_0101 * (DMA_MAP | DMA_ACKLVL);
+        refuse(value & !fields != 0, "a reserved bit of SYSCFG_CFGR3")?;
+        let routes = &mut cx.shared_mut::<Shared>().dma;
+        let requests = [0, 1, 2].map(|x| value >> (8 * x) & DMA_MAP);
+        for (x, &request) in requests.iter().enumerate() {
+            refuse(!dma::is_request(request), "a reserved DMA request in SYSCFG_CFGR3")?;
+            refuse(
+                routes.enabled >> x & 1 != 0 && routes.lines[x] != Some(request),
+                "a change of a DMA channel's request in SYSCFG_CFGR3 while it is enabled",
+            )?;
+        }
+        routes.lines = requests.map(Some).to_vec();
+        self.cfgr3 = value;
+        Ok(())
+    }
+
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
                 refuse(value & !(MEM_MODE | ANF) != 0, "a reserved bit of SYSCFG_CFGR1")?;
@@ -93,7 +132,7 @@ impl Syscfg {
                 refuse(value & 0b11 << 9 != 0, "a source of TIM1's ETR (ETR_SRC_TIM1)")?;
                 self.cfgr2 |= value & LOCKUP_LOCK;
             }
-            reg::CFGR3 => refuse(value != 0, "the DMA's requests (SYSCFG_CFGR3)")?,
+            reg::CFGR3 => self.write_cfgr3(value, cx)?,
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -107,7 +146,7 @@ impl MemoryMapped for Syscfg {
         let value = match word.addr - self.base {
             reg::CFGR1 => self.cfgr1,
             reg::CFGR2 => self.cfgr2,
-            reg::CFGR3 => 0,
+            reg::CFGR3 => self.cfgr3,
             offset => return Err(self.names.no_model(offset)),
         };
         Ok(word.read(value))
@@ -122,7 +161,7 @@ impl MemoryMapped for Syscfg {
     ) -> Result<(), PeripheralFault> {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
-        self.write_register(word.addr - self.base, word.written(value))
+        self.write_register(word.addr - self.base, word.written(value), cx)
     }
 }
 
@@ -131,7 +170,7 @@ impl Peripheral for Syscfg {
     fn poll(&mut self, _: &mut BusCx) {}
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.cfgr1, self.cfgr2) = (0, 0);
+        (self.cfgr1, self.cfgr2, self.cfgr3) = (0, 0, 0);
         Ok(())
     }
 }
@@ -175,6 +214,15 @@ mod tests {
         }
     }
 
+    /// Section 10.1.3: DMAx_MAP and DMAx_ACKLVL for three channels.
+    #[test]
+    fn cfgr3_keeps_the_requests_and_the_response_speed() {
+        let mut mcu = chip();
+        assert_eq!(mcu.read(SYSCFG + reg::CFGR3, Size::Word), Ok(0));
+        mcu.write(SYSCFG + reg::CFGR3, Size::Word, 0x3B_0625).unwrap();
+        assert_eq!(mcu.read(SYSCFG + reg::CFGR3, Size::Word), Ok(0x3B_0625));
+    }
+
     /// Sections 10.1.1 to 10.1.3: what has no model is refused by name.
     #[test]
     fn what_is_not_modelled_is_refused() {
@@ -187,7 +235,9 @@ mod tests {
             (reg::CFGR2, 1 << 3, "break input"),
             (reg::CFGR2, 1 << 8, "break input"),
             (reg::CFGR2, 1 << 9, "ETR_SRC_TIM1"),
-            (reg::CFGR3, 5, "SYSCFG_CFGR3"),
+            (reg::CFGR3, 0b10111, "reserved DMA request"),
+            (reg::CFGR3, 0b11100 << 16, "reserved DMA request"),
+            (reg::CFGR3, 1 << 6, "reserved bit of SYSCFG_CFGR3"),
         ] {
             let text = refused(&mut chip(), offset, value);
             assert!(text.contains(what), "{text}");

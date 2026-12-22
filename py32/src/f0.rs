@@ -9,7 +9,7 @@ use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
-use crate::{exti, flash, gpio, rcc, syscfg, usart};
+use crate::{dma, exti, flash, gpio, rcc, syscfg, usart};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
@@ -42,6 +42,7 @@ pub const FAMILY: Family = Family {
 /// The model for a kind of peripheral of the series, if there is one.
 fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "dma" => (dma::add, dma::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "flash" => (flash::add, flash::REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),

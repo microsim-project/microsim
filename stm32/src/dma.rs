@@ -68,6 +68,9 @@
 //! rules out, and accesses with the clock disabled in RCC. The CPU and the
 //! DMA do not wait for each other on the bus, as they would when both use the
 //! same memory (AN2548 rev 9 section 5.3).
+//!
+//! Another family's DMA with these registers can use the model through
+//! [`add_with`], with what differs in [`Traits`].
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -155,14 +158,55 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 pub type Dma = Async<Regs>;
 
-/// Add the DMA. Its description has to give it three channels and two
-/// interrupts, the first channel 1's and the second that of channels 2 and 3.
+/// What differs between the DMAs that share this model.
+#[derive(Clone, Copy, Debug)]
+pub struct Traits {
+    /// Whether HTIF rises with the only item of a block of one.
+    pub half_of_one: bool,
+    /// Whether another channel that requests is served after an item of a
+    /// memory-to-memory transfer, whatever its priority.
+    pub alternates: bool,
+    /// Whether TEIF keeps a channel from being enabled again.
+    pub error_locks: bool,
+    /// The APB clock cycles that an access to PWR takes beyond a standard one,
+    /// for the register's offset and whether it is a write.
+    pub extra_pwr_cycles: fn(u32, bool) -> u64,
+}
+
+impl Traits {
+    /// Those of the STM32C0.
+    pub const STM32C0: Traits = Traits {
+        half_of_one: true,
+        // Section 11.4.4.
+        alternates: true,
+        // Section 11.4.7.
+        error_locks: true,
+        extra_pwr_cycles: pwr::extra_apb_cycles,
+    };
+}
+
+/// Add the DMA, with the request lines of the DMAMUX.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(description, chip, cx, dmamux::request_lines(chip), Traits::STM32C0);
+}
+
+/// Add a DMA that serves `lines`: the number of each, which
+/// [`dmamux::Routes`] picks for a channel, and its request's signal.
+///
+/// Its description has to give it three channels and two interrupts, the first
+/// channel 1's and the second that of channels 2 and 3.
+pub fn add_with(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+    lines: impl Iterator<Item = (u32, String)>,
+    traits: Traits,
+) {
     let channels = (1..).take_while(|x| description.register(&format!("CCR{x}")).is_some());
     let (3, &[one, two_three]) = (channels.count(), description.interrupts.as_slice()) else {
         panic!("a DMA has a model with three channels and two interrupts only")
     };
-    let lines = dmamux::request_lines(chip).map(|(id, signal)| {
+    let lines = lines.map(|(id, signal)| {
         let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
         let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
         let ready = cx.signal(&dmamux::ready_of(&signal));
@@ -170,7 +214,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         Line { id, request: cx.signal(&signal), acknowledge, level: false, ready, waiting: None }
     });
     let lines = lines.collect();
-    let regs = Regs::new(description, chip, cx.gate(&description.name), [one, two_three], lines);
+    let gate = cx.gate(&description.name);
+    let regs = Regs::new(description, chip, gate, [one, two_three], lines, traits);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -420,6 +465,7 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    traits: Traits,
     /// The interrupts of channel 1, and of channels 2 and 3.
     irqs: [u32; 2],
     channels: Vec<Channel>,
@@ -460,17 +506,19 @@ impl Regs {
         gate: Gate,
         irqs: [u32; 2],
         lines: Vec<Line>,
+        traits: Traits,
     ) -> Self {
         let peripherals = chip.peripherals.iter().map(|p| Target {
             first: p.base,
             last: p.base + (p.size - 1),
             apb: on_apb(chip, p),
-            extra: if p.kind == "pwr" { pwr::extra_apb_cycles } else { |_, _| 0 },
+            extra: if p.kind == "pwr" { traits.extra_pwr_cycles } else { |_, _| 0 },
         });
         Regs {
             base: description.base,
             names: Names::new(description),
             gate,
+            traits,
             irqs,
             channels: vec![Channel::default(); 3],
             after_memory: None,
@@ -526,7 +574,7 @@ impl Regs {
     /// circular mode.
     fn transferred(&mut self, x: usize, cycle: u64, done: u64) {
         let channel = &mut self.channels[x];
-        self.after_memory = channel.memory_to_memory().then_some(x);
+        self.after_memory = (self.traits.alternates && channel.memory_to_memory()).then_some(x);
         channel.ready_from = done + 1 + ACKNOWLEDGE;
         let (psize, msize) = channel.sizes();
         if channel.ccr & PINC != 0 {
@@ -539,7 +587,8 @@ impl Regs {
         let done = channel.programmed - channel.ndt;
         // The model's choice for an odd number: see the module's
         // documentation.
-        if done * 2 >= channel.programmed && (done - 1) * 2 < channel.programmed {
+        let half = done * 2 >= channel.programmed && (done - 1) * 2 < channel.programmed;
+        if half && (channel.programmed != 1 || self.traits.half_of_one) {
             channel.raise(HTIF, cycle);
         }
         if channel.ndt == 0 {
@@ -641,7 +690,7 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: "a reserved size (11) in DMA_CCRx" });
         }
         let mut value = value;
-        if channel.flags & TEIF != 0 {
+        if channel.flags & TEIF != 0 && self.traits.error_locks {
             // Section 11.4.7: EN "cannot be set again by software … until the
             // TEIFx bit of the DMA_ISR register is cleared". A transfer error
             // cleared it.
@@ -658,8 +707,9 @@ impl Regs {
             }
             if channel.stopped {
                 return Err(PeripheralFault::Unmodelled {
+                    // Section 11.4.5: "not supported by the DMA hardware".
                     what: "a DMA channel enabled again without a new DMA_CNDTRx after it was \
-                           stopped, which RM0490 rev 6 section 11.4.5 does not support",
+                           stopped",
                 });
             }
         }
@@ -686,16 +736,16 @@ impl Regs {
         Ok(())
     }
 
-    /// The request line that DMAMUX channel x - 1 routes to channel `x`, as
-    /// it is when the channel is enabled.
+    /// The request line that is routed to channel `x`, as it is when the
+    /// channel is enabled: on the STM32C0 by DMAMUX channel x - 1.
     fn line(&self, x: usize, cx: &BusCx) -> Result<Option<usize>, PeripheralFault> {
         let routes = &cx.shared::<Shared>().dma;
-        let line = routes.lines.get(x).copied().unwrap_or(0);
+        let line = routes.lines.get(x).copied().flatten();
         let others = self.channels.iter().enumerate().filter(|&(y, c)| y != x && c.enabled());
         let serving = |(y, channel): (usize, &Channel)| {
             !channel.memory_to_memory() && routes.lines.get(y) == Some(&line)
         };
-        if line != 0 && others.clone().any(serving) {
+        if line.is_some() && others.clone().any(serving) {
             // Section 12.4.4: "A same non-null DMAREQ_ID cannot be programmed
             // to different x and y DMAMUX request multiplexer channels",
             // unless their DMA channels are never active at once.
@@ -704,7 +754,7 @@ impl Regs {
                        serves",
             });
         }
-        Ok(self.lines.iter().position(|known| known.id == line))
+        Ok(self.lines.iter().position(|known| Some(known.id) == line))
     }
 
     /// Drive each line's ready signal where it changed: high while an enabled

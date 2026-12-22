@@ -46,16 +46,21 @@
 //! that TC stays set through a transmission whose first write had no read of
 //! USART_SR before it.
 //!
-//! The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE & RXNEIE, or PE
-//! & PEIE, from the edge after the flag. EIE does nothing without DMAR (figure
-//! 26-17), which is not modelled.
+//! The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE & RXNEIE, PE &
+//! PEIE, or one of FE, NE and ORE with both EIE and DMAR, from the edge after
+//! the flag (figure 26-17).
+//!
+//! TXE with DMAT requests a write of USART_DR from the DMA, on the signal
+//! `<name>_TX_DMA`, and RXNE with DMAR a read of it, on `<name>_RX_DMA`
+//! (section 26.3.10). The access clears the flag, and so the request. A frame
+//! with an error requests a read as any other does.
 //!
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
 //!
 //! # Not modelled
 //!
-//! A fault when selected: DMA, oversampling by 8, idle-line detection (IDLEIE,
+//! A fault when selected: oversampling by 8, idle-line detection (IDLEIE,
 //! and IDLE always reads 0), mute mode, break characters, automatic baud rate
 //! detection, synchronous and half-duplex modes, hardware flow control, and
 //! disabling the transmitter while it is sending.
@@ -72,6 +77,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, join};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::apb::Word;
+use microsim_stm32::dmamux::Requests;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -136,9 +142,10 @@ const CR2_UNMODELLED: &[(u32, &str)] = &[
 
 // USART_CR3.
 const EIE: u32 = 1 << 0;
+pub const DMAR: u32 = 1 << 6;
+pub const DMAT: u32 = 1 << 7;
 const CR3_UNMODELLED: &[(u32, &str)] = &[
     (1 << 3, "USART half-duplex mode (HDSEL)"),
-    (0b11 << 6, "USART DMA (DMAT, DMAR)"),
     (0b111 << 8, "USART hardware flow control (RTSE, CTSE, CTSIE)"),
     (1 << 11, "USART oversampling by 8 (OVER8)"),
     (0b111 << 12, "USART automatic baud rate detection (ABREN, ABRMOD)"),
@@ -164,7 +171,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let tx = cx.sim.add_driver(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description, cx.gate(name), irq, tx, rx);
+    let requests = Requests::add(name, cx);
+    let regs = Regs::new(description, cx.gate(name), irq, tx, rx, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -188,6 +196,7 @@ async fn transmit(cx: &Cx<Regs>) {
             let now = cx.now();
             let Some((data, frame)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
             sent = true;
+            drive_requests(cx);
             cx.drive(tx, Drive::Low);
             cx.clocks(frame.bit()).await;
             for index in 0..frame.data_bits {
@@ -234,6 +243,14 @@ async fn receive(cx: &Cx<Regs>) {
                 regs.receive(&received, now);
             }
         });
+        drive_requests(cx);
+    }
+}
+
+/// Drive the DMA requests that changed.
+fn drive_requests(cx: &Cx<Regs>) {
+    for (driver, drive) in cx.regs(Regs::request_changes) {
+        cx.drive(driver, drive);
     }
 }
 
@@ -350,6 +367,7 @@ pub struct Regs {
     irq: u32,
     tx: DriverId,
     rx: NetId,
+    requests: Requests,
     sr: u32,
     brr: u32,
     cr1: u32,
@@ -384,6 +402,7 @@ impl Regs {
         irq: u32,
         tx: DriverId,
         rx: NetId,
+        requests: Requests,
     ) -> Self {
         Regs {
             base: description.base,
@@ -393,6 +412,7 @@ impl Regs {
             irq,
             tx,
             rx,
+            requests,
             sr: TXE | TC,
             brr: 0,
             cr1: 0,
@@ -472,6 +492,14 @@ impl Regs {
         if sent {
             self.raise(TC, cycle);
         }
+    }
+
+    /// The DMA requests whose level changed since they were last driven, with
+    /// their new drives: TXE with DMAT, and RXNE with DMAR.
+    fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
+        let requested = |flag: u32, enable: u32| self.sr & flag != 0 && self.cr3 & enable != 0;
+        let levels = [requested(TXE, DMAT), requested(RXNE, DMAR)];
+        self.requests.changes(levels)
     }
 
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell since
@@ -644,7 +672,7 @@ impl Regs {
             }
             reg::CR3 => {
                 check(value, CR3_UNMODELLED)?;
-                debug_assert_eq!(value & !EIE, 0);
+                debug_assert_eq!(value & !(EIE | DMAR | DMAT), 0);
                 self.cr3 = value;
             }
             _ => return Err(self.names.no_model(offset)),
@@ -653,11 +681,16 @@ impl Regs {
     }
 }
 
+/// Each access drives the DMA requests that it changes.
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
-        self.read_register(word.addr - self.base).map(|value| word.read(value))
+        let value = self.read_register(word.addr - self.base)?;
+        for (driver, drive) in self.request_changes() {
+            cx.drive(driver, drive);
+        }
+        Ok(word.read(value))
     }
 
     fn write(
@@ -669,18 +702,30 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
-        self.write_register(word.addr - self.base, word.written(value), cx)
+        self.write_register(word.addr - self.base, word.written(value), cx)?;
+        for (driver, drive) in self.request_changes() {
+            cx.drive(driver, drive);
+        }
+        Ok(())
     }
 }
 
 impl Registers for Regs {
-    /// The interrupt, as figure 26-17 has it without DMAR.
+    /// The interrupt, as figure 26-17 has it.
     fn interrupts(&self, cycle: u64) -> u64 {
-        let sources = [(TXE, TXEIE), (TC, TCIE), (RXNE, RXNEIE), (ORE, RXNEIE), (PE, PEIE)];
-        let requested = sources.iter().any(|&(flag, enable)| {
-            self.sr & flag != 0
-                && self.cr1 & enable != 0
-                && self.raised_at[flag.trailing_zeros() as usize] < cycle
+        let by_dma = self.cr3 & (EIE | DMAR) == EIE | DMAR;
+        let requested = [
+            (TXE, self.cr1 & TXEIE != 0),
+            (TC, self.cr1 & TCIE != 0),
+            (RXNE, self.cr1 & RXNEIE != 0),
+            (PE, self.cr1 & PEIE != 0),
+            (ORE, self.cr1 & RXNEIE != 0 || by_dma),
+            (FE, by_dma),
+            (NE, by_dma),
+        ]
+        .iter()
+        .any(|&(flag, enabled)| {
+            enabled && self.sr & flag != 0 && self.raised_at[flag.trailing_zeros() as usize] < cycle
         });
         if requested { 1 << self.irq } else { 0 }
     }

@@ -517,6 +517,20 @@ fn the_baud_rate_and_the_format_change_only_between_frames() {
     b.at(300).set(reg::BRR, 32).set(reg::CR2, STOP).set(reg::CR1, UE | TE | M);
 }
 
+/// RM section 26.3.10.3 and figure 26-17: with DMAR, EIE gives FE, NE and ORE
+/// an interrupt. The frame sets RXNE all the same.
+#[test]
+fn with_dmar_an_error_requests_the_interrupt() {
+    for (cr3, requested) in [(EIE, false), (DMAR, false), (EIE | DMAR, true)] {
+        let mut b = bench();
+        b.set(reg::CR3, cr3).enable(100, RE);
+        b.send(1000, 0xFF, 8, false);
+        b.at(1200);
+        assert_eq!(b.requested(1200), requested, "{cr3:#x}");
+        assert_eq!(b.sr() & (RXNE | FE), RXNE | FE);
+    }
+}
+
 /// RM section 26.4 and the register descriptions: what has no model is refused
 /// by name.
 #[test]
@@ -529,8 +543,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),
         (reg::CR3, 1 << 3, "HDSEL"),
-        (reg::CR3, 1 << 6, "DMAR"),
-        (reg::CR3, 1 << 7, "DMAT"),
         (reg::CR3, 1 << 8, "RTSE"),
         (reg::CR3, 1 << 9, "CTSE"),
         (reg::CR3, 1 << 11, "OVER8"),

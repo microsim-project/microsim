@@ -180,17 +180,19 @@ impl Requests {
     }
 }
 
-/// What the DMAMUX and the DMA tell each other, in [`crate::Shared`].
+/// What the DMA and what routes its requests tell each other, in
+/// [`crate::Shared`].
 ///
-/// DMAMUX channel x feeds DMA channel x + 1.
+/// On the STM32C0 that is the DMAMUX, whose channel x feeds DMA channel x + 1.
 // Not settled: RM0490 rev 6 section 12.4.3 says only that each DMAMUX channel
 // "is connected and dedicated to a single channel of DMA controller", and
 // section 11.3.2, "DMA request mapping", is empty. The model connects them in
 // order, as their numbers suggest.
 #[derive(Clone, Debug, Default)]
 pub struct Routes {
-    /// The request line that each DMAMUX channel picks, its DMAREQ_ID.
-    pub lines: Vec<u32>,
+    /// The request line that is routed to each DMA channel, from channel 1:
+    /// the DMAMUX's DMAREQ_ID, and None for no line.
+    pub lines: Vec<Option<u32>>,
     /// The DMA channels that are enabled, bit x - 1 for channel x.
     pub enabled: u32,
 }
@@ -218,7 +220,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// registers.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let dmamux = Dmamux::new(description, chip, cx.gate(&description.name));
-    cx.shared.dma.lines = vec![0; dmamux.channels.len()];
+    cx.shared.dma.lines = vec![None; dmamux.channels.len()];
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, dmamux);
 }
@@ -309,6 +311,7 @@ impl Dmamux {
                        peripheral the chip does not have",
             });
         }
+        let line = (line != 0).then_some(line);
         let routes = &cx.shared::<Shared>().dma;
         if line != routes.lines[x] {
             if routes.enabled >> x & 1 != 0 {

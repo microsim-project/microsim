@@ -620,10 +620,7 @@ fn resuming_a_stopped_channel_is_refused() {
     b.set(reg::CCR, WORDS);
     assert_eq!(
         b.write(reg::CCR, WORDS | EN),
-        refused(
-            "a DMA channel enabled again without a new DMA_CNDTRx after it was stopped, which \
-             RM0490 rev 6 section 11.4.5 does not support"
-        )
+        refused("a DMA channel enabled again without a new DMA_CNDTRx after it was stopped")
     );
 }
 
