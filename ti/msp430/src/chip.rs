@@ -481,7 +481,6 @@ impl Processor {
 
 /// The interrupt requests of the chip's lines, one bit a vector.
 fn requests(lines: u64) -> Requests {
-    let lines = u32::try_from(lines).expect("the MSP430 has no vector past 31");
     Requests { maskable: lines & !(1 << NMI), nonmaskable: lines & 1 << NMI }
 }
 

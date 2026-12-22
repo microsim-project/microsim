@@ -46,8 +46,9 @@
 //! # Reset and interrupts
 //!
 //! A reset loads the PC from the reset vector at 0FFFEh in 4 cycles, table
-//! 4-8. SR is 0. The vectors hold 16-bit addresses: "all interrupt handlers
-//! must start in the lower 64KB memory", SLAU445I section 4.2.
+//! 4-8. SR is 0. Vector n is at 0FF80h + 2n, and 63 is reset's. The vectors
+//! hold 16-bit addresses: "all interrupt handlers must start in the lower 64KB
+//! memory", SLAU445I section 4.2.
 //!
 //! An interrupt takes 6 cycles. It pushes the PC's bits 15 to 0, then SR
 //! with the PC's bits 19 to 16 in its bits 15 to 12, figure 4-2, and clears
@@ -108,6 +109,11 @@ pub(crate) const CG2: u8 = 3;
 
 /// The address of the reset vector. SLAU445I section 1.3.4.
 pub const RESET_VECTOR: u32 = 0xFFFE;
+
+/// The address of the lowest vector, vector 0. "The interrupt vectors are
+/// in the address range 0FFFFh to 0FF80h, for a maximum of 64 interrupt
+/// sources", SLAU445I section 1.3.6. Vector 63 is reset's.
+pub const VECTORS: u32 = 0xFF80;
 
 /// What the core faults with if the bus has no reset vector.
 const NO_VECTORS: ComponentFault = ComponentFault::BadProgramAddress { word_addr: RESET_VECTOR };
@@ -272,7 +278,7 @@ impl Cpux {
         let gie = if self.sleeping() { self.has(flag::GIE) } else { self.st.gie_before };
         let maskable = if gie { self.requests.maskable } else { 0 };
         let pending = self.requests.nonmaskable | maskable;
-        (pending != 0).then(|| 31 - pending.leading_zeros())
+        (pending != 0).then(|| 63 - pending.leading_zeros())
     }
 
     /// MCLK's cycles since power-on.
@@ -399,7 +405,7 @@ impl Cpux {
         self.push(bus, Size::Word, (pc >> 16) << 12 | sr)?;
         self.st.r[usize::from(SR)] = sr & u32::from(flag::SCG0);
         self.st.v_known = true;
-        let at = crate::cpu::VECTORS + 2 * vector;
+        let at = VECTORS + 2 * vector;
         let target = bus.fetch(at)?.ok_or(NO_VECTORS)?;
         self.st.r[usize::from(PC)] = u32::from(target & !1);
         Ok(())

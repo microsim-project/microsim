@@ -125,6 +125,32 @@ fn calla_ede_faults() {
     assert_eq!(what(elf), want);
 }
 
+/// Vector n is at 0FF80h + 2n, and there are 63 below reset's: "The
+/// interrupt vectors are in the address range 0FFFFh to 0FF80h, for a
+/// maximum of 64 interrupt sources". SLAU445I section 1.3.6.
+#[test]
+fn vector_n_is_at_0ff80h_plus_2n() {
+    let mut m = machine(msp430_asm!(
+        cpu = "msp430x",
+        "mov #0x0400, sp
+         eint
+         nop
+         jmp .
+         handler: jmp .
+         .section .vectors, \"a\"
+         .org 2 * 62
+         .word handler"
+    ));
+    m.step().unwrap();
+    m.step().unwrap();
+    m.cpu.set_requests(maskable(62));
+    // The NOP after EINT runs before the interrupt.
+    m.step().unwrap();
+    assert_eq!(m.step(), Ok(Stepped::Cycles(6)));
+    assert_eq!(m.cpu.registers().pc(), 0xC00A);
+    assert_eq!(word(&m, 0xFF80 + 2 * 62), 0xC00A);
+}
+
 /// An interrupt pushes the PC's bits 15 to 0, then SR with the PC's bits
 /// 19 to 16 in its bits 15 to 12, clears SR but for SCG0, and takes 6
 /// cycles. RETI restores the 20-bit PC, in 5. SLAU445I sections 1.3.4.1,

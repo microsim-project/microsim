@@ -155,13 +155,14 @@ pub const VECTORS: u32 = 0xFFC0;
 const NO_VECTORS: ComponentFault = ComponentFault::BadProgramAddress { word_addr: VECTORS };
 
 /// The interrupt requests, as the chip gives them to the core: bit n of a
-/// mask asks for vector n.
+/// mask asks for vector n. The MSP430 CPU has vectors 0 to 30, below
+/// reset's, and CPUX 0 to 62.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
     /// Taken only with GIE set.
-    pub maskable: u32,
+    pub maskable: u64,
     /// Taken whatever GIE is.
-    pub nonmaskable: u32,
+    pub nonmaskable: u64,
 }
 
 /// The registers, as a debugger or a test sees them: R0 to R15.
@@ -350,7 +351,7 @@ impl Cpu {
         let gie = if self.sleeping() { self.sr() & flag::GIE != 0 } else { self.st.gie_before };
         let maskable = if gie { self.requests.maskable } else { 0 };
         let pending = self.requests.nonmaskable | maskable;
-        (pending != 0).then(|| 31 - pending.leading_zeros())
+        (pending != 0).then(|| 63 - pending.leading_zeros())
     }
 
     /// MCLK's cycles since power-on.

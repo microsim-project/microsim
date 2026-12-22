@@ -217,6 +217,12 @@ const MSP430_BASE: u32 = 0xC000;
 /// SLAU144K section 2.2.4, table 2-1.
 const MSP430_VECTORS: u32 = 0xFFC0;
 
+/// Where [`msp430_asm!`] puts the section `.vectors` for CPUX, of which
+/// there are 64.
+///
+/// SLAU445I section 1.3.6.
+const MSP430X_VECTORS: u32 = 0xFF80;
+
 /// Where [`msp430_asm!`] puts the reset vector.
 ///
 /// SLAU144K section 2.1.2.
@@ -238,9 +244,9 @@ const MSP430X_UPPER: u32 = 0x1_0000;
 /// The program starts at the base, and the reset vector at 0FFFEh points
 /// there. The section `.vectors` goes at 0FFC0h, for the vectors below
 /// reset's: vector n is at offset 2n, 0FFC0h + 2n, which `.org` reaches.
-/// For `msp430x`, the section `.upper` goes at 10000h, above the lower 64
-/// KB, and the program is of the large code model, so that GDB takes its
-/// addresses as 20 bits.
+/// For `msp430x`, the section `.vectors` goes at 0FF80h, `.upper` at
+/// 10000h, above the lower 64 KB, and the program is of the large code model,
+/// so that GDB takes its addresses as 20 bits.
 ///
 /// ```ignore
 /// let elf = msp430_asm!("
@@ -265,10 +271,11 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let result = options.and_then(|options| {
         let [cpu, base] = options;
         let parsed = base.strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok());
-        let Some(base) = parsed.filter(|&base| base < MSP430_VECTORS && base % 2 == 0) else {
+        let vectors = if cpu == "msp430x" { MSP430X_VECTORS } else { MSP430_VECTORS };
+        let Some(base) = parsed.filter(|&base| base < vectors && base % 2 == 0) else {
             let message = format!(
                 "msp430_asm! takes an even base in hexadecimal, such as \"0xc000\", below \
-                 {MSP430_VECTORS:#x}, not \"{base}\""
+                 {vectors:#x}, not \"{base}\""
             );
             return Err(Error::new(input.source.span(), message));
         };
@@ -308,7 +315,7 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                     "SECTIONS {{\n\
                      \t.text {base:#x} : {{ *(.text .text.*) }}\n\
                      \t.rodata : {{ *(.rodata .rodata.*) }}\n\
-                     \t.vectors {MSP430_VECTORS:#x} : {{ *(.vectors) }}\n\
+                     \t.vectors {vectors:#x} : {{ *(.vectors) }}\n\
                      \t.resetvec {MSP430_RESET_VECTOR:#x} : {{ *(.resetvec) }}\n\
                      {upper}\
                      }}\n"
