@@ -68,6 +68,7 @@ use microsim_stm32::gate::Gate;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
+pub(crate) use self::pvd::HYSTERESIS;
 use self::pvd::Pvd;
 use crate::Description;
 use crate::rcc::HSI_START_UP;

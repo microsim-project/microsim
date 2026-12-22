@@ -196,6 +196,8 @@ pub struct LoadedOptions {
     pub nrst_mode: reset::NrstMode,
     /// The independent watchdog runs from reset.
     pub hardware_watchdog: bool,
+    /// The thresholds of the brown-out reset, if it is on.
+    pub brown_out: Option<reset::Thresholds>,
 }
 
 impl Shared {
@@ -234,6 +236,7 @@ impl Shared {
             loaded: LoadedOptions {
                 nrst_mode: reset::NrstMode::Bidirectional,
                 hardware_watchdog: false,
+                brown_out: None,
             },
         }
     }
@@ -1959,7 +1962,9 @@ fn describe<K>(
         }
     }
     cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
-    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog });
+    // Only the flash knows of a brown-out reset, and has said so already.
+    let brown_out = cx.shared.loaded.brown_out;
+    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog, brown_out });
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());

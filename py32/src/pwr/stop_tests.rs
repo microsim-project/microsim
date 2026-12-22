@@ -941,3 +941,22 @@ fn the_led_controller_holds_its_digit_in_stop() {
     b.after(Time::from_ms(1));
     assert_eq!(b.read(LED + 0x1C), 1);
 }
+
+/// RM table 6-2: the brown-out reset works in Stop mode and can wake the chip.
+/// RM section 4.8.6, BOR_LEV 011: 2.4 V for a rising VCC and 2.3 V for a
+/// falling one.
+#[test]
+fn a_brown_out_resets_the_chip_in_stop_mode() {
+    let config = Config::new(device()).option("BOR_EN", 1).option("BOR_LEV", 0b011);
+    let mut b = on(config);
+    b.mcu.set_volts(3.3);
+    b.after(Time::from_us(10)).stop();
+    b.after(Time::from_us(100));
+    assert!(b.stopped() && !b.mcu.chip.held_in_reset());
+    b.mcu.set_volts(2.2);
+    b.after(Time::from_us(100));
+    assert!(b.mcu.chip.held_in_reset());
+    b.mcu.set_volts(3.3);
+    b.after(Time::from_us(100));
+    assert!(!b.stopped() && !b.mcu.chip.held_in_reset());
+}

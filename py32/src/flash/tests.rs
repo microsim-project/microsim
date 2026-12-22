@@ -740,7 +740,7 @@ fn obl_launch_while_the_option_bytes_are_locked_is_a_fault() {
     rig.set(reg::CR, OBL_LAUNCH);
 }
 
-/// RM section 4.8.6: WWDG_SW, bit 13, and BOR_EN, bit 8.
+/// RM section 4.8.6: WWDG_SW, bit 13.
 #[test]
 fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_loaded() {
     let fault = |register: u32, value: u32| {
@@ -750,7 +750,57 @@ fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_load
         rig.wait_us(10).unwrap_err()
     };
     assert!(fault(reg::OPTR, 0x9EAA).contains("a WWDG_SW that firmware changed"));
-    assert!(fault(reg::OPTR, 0xBFAA).contains("a BOR_EN that firmware changed"));
+}
+
+/// RM section 4.8.6: BOR_EN, bit 8, and BOR_LEV, bits 11:9, here 011 for 2.4 V
+/// and 2.3 V. Section 4.4.2: the options are in force once loaded, by
+/// OBL_LAUNCH or a power reset.
+#[test]
+fn firmware_can_switch_the_brown_out_reset_on() {
+    let start = || {
+        let mut rig = unlocked();
+        rig.mcu.set_volts(3.3);
+        rig.program_options(reg::OPTR, 0xB7AA);
+        rig
+    };
+    let mut rig = start();
+    rig.mcu.set_volts(2.2);
+    rig.wait_us(10).unwrap();
+    assert!(!rig.mcu.chip.held_in_reset(), "not loaded yet");
+    rig.mcu.set_volts(3.3);
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(10).unwrap();
+    assert!(!rig.mcu.chip.held_in_reset());
+    rig.mcu.set_volts(2.2);
+    rig.wait_us(10).unwrap();
+    assert!(rig.mcu.chip.held_in_reset());
+
+    // Which of the two the detector starts from is not described.
+    let mut rig = start();
+    rig.mcu.set_volts(2.35);
+    rig.set(reg::CR, OBL_LAUNCH);
+    assert!(rig.wait_us(10).unwrap_err().contains("between its two thresholds"));
+}
+
+/// RM section 4.4.2: "After power-on reset (POR, BOR)" the option bytes are
+/// loaded.
+#[test]
+fn a_brown_out_reset_loads_the_option_bytes() {
+    let config = Config::new(device()).option("BOR_EN", 1).params(Param::Typical);
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    mcu.set_volts(3.4);
+    let mut rig = Rig { mcu, next: 0x2000_0100 };
+    rig.load();
+    rig.wait_us(10).unwrap();
+    rig.unlock();
+    rig.set_timing(1);
+    rig.program_options(reg::WRPR, 0xFFF7);
+    assert_eq!(rig.get(reg::WRPR), 0xFFFF);
+    for volts in [3.0, 3.4] {
+        rig.mcu.set_volts(volts);
+        rig.wait_us(10).unwrap();
+    }
+    assert_eq!(rig.get(reg::WRPR), 0xFFF7);
 }
 
 /// RM section 4.6.1 and table 4-6: the SDK area's own code reads, writes and

@@ -676,3 +676,61 @@ checked = true
 type = "time"
 minimum = "9 us"
 checked = true
+
+# DS section 5.3.3: the brown-out reset's thresholds for a rising VCC. Those for
+# a falling one are 0.1 V lower.
+[parameter.VBOR1]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "1.9 V"
+checked = true
+
+[parameter.VBOR2]
+type = "voltage"
+minimum = "1.9 V"
+typical = "2.0 V"
+maximum = "2.1 V"
+checked = true
+
+[parameter.VBOR3]
+type = "voltage"
+minimum = "2.1 V"
+typical = "2.2 V"
+maximum = "2.3 V"
+checked = true
+
+[parameter.VBOR4]
+type = "voltage"
+minimum = "2.3 V"
+typical = "2.4 V"
+maximum = "2.5 V"
+checked = true
+
+[parameter.VBOR5]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.6 V"
+maximum = "2.7 V"
+checked = true
+
+[parameter.VBOR6]
+type = "voltage"
+minimum = "2.7 V"
+typical = "2.8 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter.VBOR7]
+type = "voltage"
+minimum = "2.9 V"
+typical = "3.0 V"
+maximum = "3.1 V"
+checked = true
+
+[parameter.VBOR8]
+type = "voltage"
+minimum = "3.1 V"
+typical = "3.2 V"
+maximum = "3.3 V"
+checked = true

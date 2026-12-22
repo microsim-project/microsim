@@ -30,7 +30,7 @@ pub const FAMILY: Family = Family {
     hse_signals: &[["OSC_IN", "OSC_OUT"]],
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
-    modelled_options: &["RDP"],
+    modelled_options: &["BOR_EN", "BOR_LEV", "RDP"],
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
     nrst_mode,
@@ -40,7 +40,12 @@ pub const FAMILY: Family = Family {
     // document gives a wait after tRSTTEMPO.
     // TODO: whether a chip whose NRST_MODE is GPIO sees the pin before the
     // option bytes are loaded.
-    reset: Traits { load_cycles: 0, min_pulse: Time::from_us(20), shows_power_on: false },
+    reset: Traits {
+        load_cycles: 0,
+        min_pulse: Time::from_us(20),
+        shows_power_on: false,
+        has_brown_out: true,
+    },
     remaps: &[],
     stops: Some(pwr::stops),
     factory: &FACTORY,

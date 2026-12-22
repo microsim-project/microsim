@@ -28,10 +28,11 @@ pub const BITS: u32 = PVDE | SRCSEL | PVDT | FLTEN | FLT_TIME;
 /// leaves 111 reserved.
 const FILTER: [u64; 7] = [1, 2, 4, 16, 64, 128, 1024];
 
-/// How far the threshold of a falling VCC is below that of a rising one.
+/// How far the threshold of a falling VCC is below that of a rising one, also
+/// for the brown-out reset.
 ///
 /// Section 6.6.2, and VPVD_BOR_hyst of Datasheet V1.8 table 5-6.
-const HYSTERESIS: Voltage = Voltage::from_uv(100_000);
+pub const HYSTERESIS: Voltage = Voltage::from_uv(100_000);
 
 /// Who reports an unclear input.
 const BY: &str = "the voltage detector's input";

@@ -50,11 +50,20 @@
 //! loads the new ones (section 4.4.2).
 // TODO: check on hardware that the registers go back at the operation's end.
 //!
-//! The chip takes new options in this way, but for a WWDG_SW and a BOR_EN,
-//! which are a fault if they are loaded with another value than the chip was
-//! built with. nBOOT1 and BOR_LEV have no effect that is modelled: see
-//! [`crate::gpio`] and BOR_EN.
-// TODO: a WWDG_SW and a BOR_EN that firmware changes.
+//! The chip takes new options in this way, but for a WWDG_SW, which is a fault
+//! if it is loaded with another value than the chip was built with. nBOOT1 has
+//! no effect that is modelled: see [`crate::gpio`].
+// TODO: a WWDG_SW that firmware changes, once a hardware window watchdog is
+// modelled.
+//!
+//! BOR_EN switches on the brown-out reset, a power reset while VCC is too low
+//! (sections 5.4.1 and 7.1.1), at one of the eight levels of BOR_LEV. The
+//! thresholds for a rising VCC, VBOR1 to VBOR8, are parameters of the chip, and
+//! those for a falling one 0.1 V lower (Datasheet V1.8 table 5-6). See
+//! [`microsim_stm32::reset`].
+// TODO: check on hardware that the RAM keeps what it holds through a brown-out
+// reset, and what the detector says as BOR_EN is loaded with VCC between the
+// two thresholds, which is a fault here.
 //!
 //! # The SDK area and the read protection
 //!
@@ -92,13 +101,16 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, Guard, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::{Time, first};
+use microsim_core::units::Voltage;
 use microsim_stm32::rcc::lanes;
+use microsim_stm32::reset::Thresholds;
 use microsim_stm32::{
     Context, FlashTimes, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
 use crate::Description;
 use crate::f0::nrst_mode;
+use crate::pwr::HYSTERESIS;
 use crate::rcc::HSI;
 
 pub mod reg {
@@ -281,6 +293,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     // Section 4.4.1: the production values. Of the user options, the config
     // has the lower half, and the upper one is taken to be its complement.
     let page = [with_complement(user), 0xFF00_00FF, 0x0000_FFFF];
+    let brown_out = [1, 2, 3, 4, 5, 6, 7, 8].map(|level| {
+        let rising = cx.voltages.get(&format!("VBOR{level}"));
+        *rising.expect("the description has the brown-out reset's thresholds")
+    });
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -304,7 +320,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         busy: false,
         waiting: false,
         interrupted: false,
+        brown_out,
     };
+    cx.shared.loaded = regs.options_for_others();
     let last = description.base + description.size - 1;
     let peripheral = Async::new(regs, behaviour);
     let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
@@ -469,6 +487,8 @@ pub struct Regs {
     waiting: bool,
     /// A reset came during an operation.
     interrupted: bool,
+    /// VBOR1 to VBOR8: what VCC has to rise above, by BOR_LEV.
+    brown_out: [Voltage; 8],
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -486,13 +506,9 @@ impl Regs {
     /// with, if the model cannot follow it.
     fn changed_option(&self) -> Option<&'static str> {
         let user = self.loaded[0] ^ self.built[0];
-        // Section 4.8.6. BOR_LEV has no effect while BOR_EN is 0, and nBOOT1
-        // none while BOOT0 is low at reset, as it has to be.
-        let fields = [
-            (1 << 13, "a WWDG_SW that firmware changed (FLASH_OPTR)"),
-            (1 << 8, "a BOR_EN that firmware changed (FLASH_OPTR)"),
-        ];
-        fields.iter().find(|(bits, _)| user & bits != 0).map(|&(_, what)| what)
+        // Section 4.8.6. nBOOT1 has no effect while BOOT0 is low at reset, as
+        // it has to be.
+        (user & 1 << 13 != 0).then_some("a WWDG_SW that firmware changed (FLASH_OPTR)")
     }
 
     /// The addresses of the SDK area in the flash, first and last.
@@ -521,7 +537,11 @@ impl Regs {
         // Section 4.8.6: IWDG_SW 0 is "Hardware watchdog".
         let [user, ..] = self.loaded;
         let nrst_mode = nrst_mode(user >> 14 & 1).expect("both values have a mode");
-        LoadedOptions { nrst_mode, hardware_watchdog: user & 1 << 12 == 0 }
+        let brown_out = (user & 1 << 8 != 0).then(|| {
+            let rising = self.brown_out[(user >> 9 & 0b111) as usize];
+            Thresholds { rising, falling: Voltage::from_uv(rising.as_uv() - HYSTERESIS.as_uv()) }
+        });
+        LoadedOptions { nrst_mode, hardware_watchdog: user & 1 << 12 == 0, brown_out }
     }
 
     fn duration(&self, operation: &Operation) -> Time {
@@ -967,5 +987,7 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod brown_out_tests;
 #[cfg(test)]
 mod tests;

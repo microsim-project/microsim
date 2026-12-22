@@ -34,6 +34,11 @@
 //! woken it. NRST is as it was, and the chip drives it low as it wakes, in
 //! every mode.
 //!
+//! With the brown-out reset on (see [`Thresholds`]), the chip stays in the
+//! power-on reset until VCC is above the rising threshold, and tRSTTEMPO counts
+//! from then. A VCC below the falling one resets the chip as at power-on. RAM
+//! keeps what it holds. The STM32's is not modelled, and its option is refused.
+//!
 //! Another vendor's family may differ in what [`Traits`] has. Its flash may
 //! load another NRST_MODE at a reset, which holds from then on (see
 //! [`Shared::load_options`]).
@@ -57,6 +62,11 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId
 use microsim_core::sim::{self, Clock, Time, first};
 
 use crate::{Pin, Shared};
+
+use self::brown_out::Detector;
+pub use self::brown_out::Thresholds;
+
+mod brown_out;
 
 /// The cycles after tRSTTEMPO until the option bytes are loaded.
 ///
@@ -94,12 +104,19 @@ pub struct Traits {
     /// If not, the chip never drives the pin, and the pin has no part in the
     /// reset as a GPIO pin.
     pub shows_power_on: bool,
+    /// Whether the option bytes can switch the brown-out reset on: see
+    /// [`LoadedOptions::brown_out`](crate::LoadedOptions::brown_out).
+    pub has_brown_out: bool,
 }
 
 impl Traits {
     /// The STM32's: RM0490 rev 6 section 6.1.2 and DS13867 rev 4 table 53.
-    pub const STM32: Traits =
-        Traits { load_cycles: LOAD_CYCLES, min_pulse: MIN_PULSE, shows_power_on: true };
+    pub const STM32: Traits = Traits {
+        load_cycles: LOAD_CYCLES,
+        min_pulse: MIN_PULSE,
+        shows_power_on: true,
+        has_brown_out: false,
+    };
 }
 
 /// What a finding of the reset logic names as having noticed it.
@@ -161,6 +178,7 @@ pub(crate) struct Logic {
     woken: NetId,
     irhen: bool,
     temporization: Option<Time>,
+    detector: Option<Detector>,
 }
 
 /// Add the reset logic to the chip being built, with `traits`, which hears of
@@ -189,7 +207,8 @@ pub(crate) fn add(
         }
         (pin, driver)
     });
-    let logic = Logic { traits, nrst, woken, irhen, temporization };
+    let detector = traits.has_brown_out.then(|| Detector::new(sim));
+    let logic = Logic { traits, nrst, woken, irhen, temporization, detector };
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
@@ -287,7 +306,29 @@ fn seen(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { traits, nrst, woken, irhen, temporization } = cx.regs(|logic| logic.clone());
+    let detector = cx.regs(|logic| logic.detector);
+    let levels = cx.access(|_, bus| bus.shared::<Shared>().loaded.brown_out);
+    let Some((detector, levels)) = detector.zip(levels) else {
+        return reset(&cx, cx.powered_at()).await;
+    };
+    let powered = match cx.last_reset() {
+        None | Some((Reset::PowerOn, _)) => detector.power_on(&cx, levels).await,
+        _ => cx.powered_at(),
+    };
+    let rest: [Part<'_>; 2] =
+        [Box::pin(detector.watch(&cx, levels)), Box::pin(reset(&cx, powered))];
+    // A brown-out ends the rest, which would let the chip go if NRST changed
+    // too. The reset starts the model again.
+    first(rest).await;
+}
+
+/// A part of the reset logic, which runs beside the others.
+type Part<'a> = std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// See to every reset but the brown-out's, with the chip's supply up since
+/// `powered`.
+async fn reset(cx: &Cx<Logic>, powered: Time) {
+    let Logic { traits, nrst, woken, irhen, temporization, .. } = cx.regs(|logic| logic.clone());
     let mode = cx.access(|_, bus| bus.shared::<Shared>().loaded.nrst_mode);
     // The options may have changed what the pin is since the chip was built.
     let nrst = nrst.filter(|&(_, driver)| {
@@ -296,7 +337,6 @@ async fn behaviour(cx: Cx<Logic>) {
         }
         traits.shows_power_on || mode.resets()
     });
-    let powered = cx.powered_at();
     let loaded = temporization.map(|temporization| {
         cx.nets(|_, clock| clock.edge_at_or_after(powered + temporization) + traits.load_cycles)
     });
@@ -320,8 +360,8 @@ async fn behaviour(cx: Cx<Logic>) {
     {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         match cause {
-            Reset::Standby | Reset::Shutdown => standby(&cx, nrst, mode.resets(), woken, at).await,
-            _ => internal(&cx, cause, shown, irhen, at).await,
+            Reset::Standby | Reset::Shutdown => standby(cx, nrst, mode.resets(), woken, at).await,
+            _ => internal(cx, cause, shown, irhen, at).await,
         }
     }
     let Some((Pin { net, input }, driver)) = nrst else {
