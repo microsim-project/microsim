@@ -80,6 +80,22 @@ impl Default for SharedState {
     }
 }
 
+/// The changes to the chip's clocks that its peripherals asked for.
+struct ClockRequests {
+    /// The change of the chip's own clock.
+    frequency: Option<ClockChange>,
+    /// The domains to open or close, in order.
+    gates: Vec<(DomainId, bool)>,
+    /// The oscillators to start or stop, in order.
+    oscillators: Vec<(DomainId, Oscillate)>,
+}
+
+impl ClockRequests {
+    fn is_empty(&self) -> bool {
+        self.frequency.is_none() && self.gates.is_empty() && self.oscillators.is_empty()
+    }
+}
+
 /// Everything on the chip except the core and its memory.
 pub struct Chip {
     pub io: Io,
@@ -227,9 +243,74 @@ impl Chip {
         cycle: u64,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> R {
-        let mut watch = std::mem::take(&mut self.watch);
         self.io.wake_through(cx.waker());
         let moment = self.moment.take();
+        let (performed, mut clocks) = self.perform_once(cx, mem, cycle, moment, act);
+        let Performed { result, halt, deferred, mut answer, mut reset, .. } = performed;
+
+        // What the peripherals asked for is in cycles, so it still holds,
+        // and becomes times below.
+        let mut changes = 0;
+        while !clocks.is_empty() {
+            changes += 1;
+            assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
+            let started = self.change_clocks(clocks.frequency, &clocks.gates, cycle);
+            self.oscillate(&clocks.oscillators);
+
+            // The peripherals were polled with the clocks as they were.
+            // Poll those that wait for a clock to change, so that one that
+            // counts another clock sees at which cycles that clock's edges
+            // now fall, and every one if a domain started, for those that
+            // were woken while it was stopped.
+            let also = if started { Also::All } else { Also::Nothing };
+            let (again, asked) = self.perform_once(cx, mem, cycle, moment, |_, _| ((), also));
+            answer = answer.or(again.answer);
+            reset = reset.or(again.reset);
+            clocks = asked;
+        }
+
+        self.halt += halt;
+        self.deferred |= deferred;
+        if let Some(answer) = answer {
+            assert!(self.deferred, "a peripheral answered, and no access waits for it");
+            self.deferred = false;
+            self.answer = Some((cycle, answer));
+        }
+
+        for net in self.watch.drain(..) {
+            cx.watch(net);
+        }
+        if let Some(time) = self.wake_time(None) {
+            cx.wake_at(time);
+        }
+
+        if let Some(request) = reset {
+            self.hold_or_release(cx, mem, cycle, request);
+        }
+
+        // Nothing runs while the chip is held in reset, as by a supervisor
+        // until its supply is up, nor in a sleep mode that stops the clock.
+        let hz = if self.held || self.clock_stopped { 0 } else { self.clock().hz() };
+        for speed in &mut self.speeds {
+            speed.set_clock(Frequency::from_hz(hz), cx);
+        }
+        result
+    }
+
+    /// Do something to the peripherals at `cycle`, and poll those it
+    /// concerns once, with the clocks as they are.
+    ///
+    /// Returns what that came to, and the changes to the clocks that are
+    /// still to be made. `moment` is the time of a poll between the chip's
+    /// edges. A fault is kept for the machine to stop with.
+    fn perform_once<R>(
+        &mut self,
+        cx: &mut DeviceCx,
+        mem: &mut dyn Memory,
+        cycle: u64,
+        moment: Option<Time>,
+        act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
+    ) -> (Performed<R>, ClockRequests) {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
         bus.set_chip(
             &self.domains,
@@ -241,82 +322,41 @@ impl Chip {
         if let Some(at) = moment {
             bus.set_moment(at);
         }
-        let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
-            self.io.perform(&mut bus, &mut watch, mem, act);
-        let gates = bus.take_gates();
-        let oscillators = bus.take_oscillators();
-        if let Some(fault) = fault {
+
+        let mut performed = self.io.perform(&mut bus, &mut self.watch, mem, act);
+        let clocks = ClockRequests {
+            frequency: performed.frequency.take(),
+            gates: bus.take_gates(),
+            oscillators: bus.take_oscillators(),
+        };
+        if let Some(fault) = performed.fault.take() {
             self.fault.get_or_insert(fault);
         }
-        // What the peripherals asked for is in cycles, so it still holds,
-        // and becomes times below.
-        let (mut frequency, mut gates, mut oscillators, mut changes) =
-            (frequency, gates, oscillators, 0);
-        while frequency.is_some() || !gates.is_empty() || !oscillators.is_empty() {
-            changes += 1;
-            assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
-            let started = self.change_clocks(frequency.take(), &gates, cycle);
-            self.oscillate(&oscillators);
-            // The peripherals were polled with the clocks as they were.
-            // Poll those that wait for a clock to change, so that one that
-            // counts another clock sees at which cycles that clock's edges
-            // now fall, and every one if a domain started, for those that
-            // were woken while it was stopped.
-            let also = if started { Also::All } else { Also::Nothing };
-            let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
-            bus.set_chip(
-                &self.domains,
-                &mut *self.shared.value,
-                self.last_reset,
-                self.running_since,
-                self.outside,
-            );
-            if let Some(at) = moment {
-                bus.set_moment(at);
-            }
-            let again = self.io.perform(&mut bus, &mut watch, mem, |_, _| ((), also));
-            answer = answer.or(again.answer);
-            reset = reset.or(again.reset);
-            if let Some(fault) = again.fault {
-                self.fault.get_or_insert(fault);
-            }
-            (frequency, gates, oscillators) =
-                (again.frequency, bus.take_gates(), bus.take_oscillators());
-        }
-        self.halt += halt;
-        self.deferred |= deferred;
-        if let Some(answer) = answer {
-            assert!(self.deferred, "a peripheral answered, and no access waits for it");
-            self.deferred = false;
-            self.answer = Some((cycle, answer));
-        }
-        for net in watch.drain(..) {
-            cx.watch(net);
-        }
-        self.watch = watch;
-        if let Some(time) = self.wake_time(None) {
-            cx.wake_at(time);
-        }
-        match reset {
-            Some(ResetRequest::Hold(cause)) if !self.held => {
+        (performed, clocks)
+    }
+
+    /// Hold the chip in reset or let it out at `cycle`, as a peripheral
+    /// asked, unless it is so already.
+    fn hold_or_release(
+        &mut self,
+        cx: &mut DeviceCx,
+        mem: &mut dyn Memory,
+        cycle: u64,
+        request: ResetRequest,
+    ) {
+        match request {
+            ResetRequest::Hold(cause) if !self.held => {
                 self.held = true;
                 if let Err(fault) = self.reset(cx, mem, cycle, cause) {
                     self.fault.get_or_insert(fault);
                 }
             }
-            Some(ResetRequest::Release) if self.held => self.release(cx, mem, cycle, None),
-            Some(ResetRequest::ReleaseFrom(address)) if self.held => {
+            ResetRequest::Release if self.held => self.release(cx, mem, cycle, None),
+            ResetRequest::ReleaseFrom(address) if self.held => {
                 self.release(cx, mem, cycle, Some(address));
             }
             _ => {}
         }
-        // Nothing runs while the chip is held in reset, as by a supervisor
-        // until its supply is up, nor in a sleep mode that stops the clock.
-        let hz = if self.held || self.clock_stopped { 0 } else { self.clock().hz() };
-        for speed in &mut self.speeds {
-            speed.set_clock(Frequency::from_hz(hz), cx);
-        }
-        result
     }
 
     /// The next time at which a peripheral has something to do, an
