@@ -103,9 +103,19 @@
 //!
 //! With MOE clear, both outputs of a channel are at their idle levels OISx and
 //! OISxN while OSSI and either of CCxE and CCxNE are set, and not driven
-//! otherwise. MOE is clear after reset, and BG in TIMx_EGR clears it and sets
-//! BIF, as B2G does on TIM1 with B2IF. With AOE set, the next update event
-//! sets it again (section 20.4.13).
+//! otherwise. When MOE falls, a channel with a complementary output first has
+//! both at their inactive levels, for the dead-time and two cycles of the timer
+//! clock. Idle levels that would have both active leave both inactive (section
+//! 17.3.16 and figure 101). MOE is clear after reset, and BG in TIMx_EGR clears
+//! it and sets BIF, as B2G does on TIM1 with B2IF. With AOE set, the next
+//! update event sets it again (section 20.4.13).
+//!
+//! LOCK in TIMx_BDTR write-protects settings: from level 1 the dead-time, the
+//! idle levels, the break's settings and TIMx_AF1 and TIM1_AF2, from level 2
+//! also OSSI, OSSR and the polarity of output channels, and at level 3 also
+//! their OCxM and OCxPE. A write leaves the protected bits as they are. The
+//! first write of TIMx_BDTR sets LOCK until the next reset, also to 0 (section
+//! 17.4.20).
 //!
 //! TIM1, TIM16 and TIM17 read the break input BKIN, and TIM1 also BKIN2,
 //! through the signals `<TIMx>_BKIN` and `<TIMx>_BKIN2`, or with `_IN` where
@@ -120,11 +130,10 @@
 //! 17.3.16). BKF and BK2F filter the inputs (see `timer/filter.rs`). BIE
 //! enables the interrupt of both flags. A write of BKE, BKP, BK2E or BK2P acts
 //! from the cycle at which a read shows it, one APB clock cycle after the
-//! write. Neither break forces another level on the outputs than MOE clear
-//! does, as the model keeps OISx and OISxN at the inactive levels that break 2
-//! forces. On a chip that ORs its internal break sources with BKIN after BKP,
-//! they reach the timer on the signal `<TIMx>_BRK_ACTH`
-//! (see [`internal_break_of`]).
+//! write. Break 2 holds the outputs at their inactive levels, until break 1
+//! has them go on to the idle levels (table 78 and figure 102). On a chip that
+//! ORs its internal break sources with BKIN after BKP, they reach the timer on
+//! the signal `<TIMx>_BRK_ACTH` (see [`internal_break_of`]).
 //!
 //! With BKBID or BK2BID and an active low polarity, the break input is
 //! bidirectional: a break that its input or BG or B2G requests while BKE or
@@ -263,7 +272,13 @@
 // from the pin to the outputs (the model: none after the GPIO port's); and
 // whether a complementary output with OSSI clear is inactive for a dead-time
 // before the timer releases it when MOE falls, as figure 103 shows, or
-// released at once, as table 82 has it and the model does.
+// released at once, as table 82 has it and the model does; how long the
+// outputs are inactive before their idle levels, a dead-time that is "slightly
+// longer than usual (around 2 ck_tim clock cycles)" (the model: 2 longer);
+// whether a dead-time separates an active idle level of one output from the
+// other's active level when MOE is set (the model: none, as above); and what a
+// break does that comes with MOE clear already (the model: break 1 leaves the
+// idle levels, and break 2 makes the outputs inactive, as table 78 reads).
 //!
 //! Stop mode stops the timer's clock: the counter and the outputs hold until
 //! the chip wakes. Stop mode is a fault while a channel captures, as it would
@@ -290,10 +305,12 @@
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
 //! the G0 the PVD and the flash memory's ECC errors break only through
 //! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2), COMG without
-//! CCPC and a change of CCxS with it, register locking (LOCK), TIM16's and
-//! TIM17's inputs other than the pin (TISEL), an idle level OISx or OISxN other
-//! than the inactive level CCxP or CCxNP, which the output reaches through that
-//! level after a dead-time (tables 82 and 94), CNT written above ARR, ARR
+//! CCPC and a change of CCxS with it, TIM16's and TIM17's inputs other than the
+//! pin (TISEL), an idle level OISx or OISxN other than the inactive level after
+//! software cleared MOE with AOE set, for which section 17.3.16 has the
+//! inactive level and section 17.4.20 the idle one, under LOCK a change of
+//! BKDSRM or BK2DSRM, or at level 1 of TIM1's OSSI or OSSR, which the
+//! descriptions of LOCK and of those bits differ on, CNT written above ARR, ARR
 //! written below CNT without preload, ARR = 0, which blocks the counter, CCxNP
 //! on an output without a complementary output, changing CCxS while CCxE is
 //! set, changing the direction or the counting mode while the counter runs,
@@ -582,6 +599,9 @@ pub const BKDSRM: u32 = 1 << 26;
 pub const BK2DSRM: u32 = 1 << 27;
 pub const BKBID: u32 = 1 << 28;
 pub const BK2BID: u32 = 1 << 29;
+/// OISx and OISxN in TIMx_CR2.
+const IDLE_LEVELS: u32 = 0b0101_0111_1111 << 8;
+
 /// The bits of TIMx_BDTR whose writes take an APB clock cycle to act.
 const BREAK_BITS: u32 = BKE | BKP | BK2E | BK2P | BKBID | BK2BID | BKDSRM | BK2DSRM;
 
@@ -1933,6 +1953,9 @@ pub struct Regs {
     /// The repetition counter, REP_CNT, which counts the overflows down to
     /// the next update event.
     repetitions: u32,
+    /// Whether TIMx_BDTR was written since the reset, which freezes LOCK.
+    lock_frozen: bool,
+    off: Off,
     /// The cycle from which a read of TIMx_BDTR shows the last write.
     bdtr_settled: u64,
     /// The break inputs, by break.
@@ -1970,6 +1993,9 @@ pub struct Regs {
     pulsing: bool,
     /// The dead-time in HCLK cycles, as of the last drive of the pins.
     dead_time: u64,
+    /// How much longer than it the outputs are inactive before their idle
+    /// levels, in HCLK cycles.
+    resynchronisation: u64,
     /// TRGO and TRGO2, for a timer with MMS and MMS2, and how many cycles their
     /// pulses last.
     triggers: Vec<TriggerOutput>,
@@ -1984,6 +2010,21 @@ const CAPTURE: &str = "a timer's input capture";
 /// What a timer on SYSCLK runs into with a slow PCLK.
 const TOO_SLOW_A_PCLK: &str = "a TIM16 or TIM17 that SYSCLK clocks, with PCLK below a quarter of \
                                SYSCLK (ES0418 rev 6 section 2.8.6)";
+
+/// The level that the outputs have, or go to, while MOE is clear.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// The idle level, since the reset.
+    Idle,
+    /// The idle level, a dead-time after MOE fell or break 1 came at this
+    /// cycle.
+    IdleFrom(u64),
+    /// The inactive level, by break 2.
+    Inactive,
+    /// One that the manuals disagree on, after software cleared MOE with AOE
+    /// set. [`Regs::check_idle`] refuses settings that it matters for.
+    Disputed,
+}
 
 /// What a bidirectional break input of the G0 runs into.
 const MISSED_BREAK: &str = "a bidirectional break shorter than two timer clock cycles, or by \
@@ -2042,6 +2083,8 @@ impl Regs {
             grouped: 0,
             grouped_now: 0,
             repetitions: 0,
+            lock_frozen: false,
+            off: Off::Idle,
             bdtr_settled: 0,
             breaks,
             breaks_before: 0,
@@ -2060,6 +2103,7 @@ impl Regs {
             prescaled: 0,
             pulsing: false,
             dead_time: 0,
+            resynchronisation: 0,
             triggers,
             pulse: 1,
             refs_seen: [false; 6],
@@ -2643,7 +2687,7 @@ impl Regs {
         let brk = &mut self.breaks[which];
         (brk.enabled, brk.active) = (enabled, active);
         if active && !was {
-            self.bdtr &= !MOE;
+            self.clear_moe(source, cycle);
             self.raise(source.flag(), cycle);
             self.signal_break(which, cycle, false, cx);
         }
@@ -2664,6 +2708,33 @@ impl Regs {
                 self.bdtr &= !disarm;
                 self.breaks_before &= !disarm;
             }
+        }
+    }
+
+    /// Clear MOE at `cycle` for a break from `source`, and set what the
+    /// outputs go to. Table 78: break 1 has priority over break 2.
+    fn clear_moe(&mut self, source: BreakSource, cycle: u64) {
+        let was_set = self.bdtr & MOE != 0;
+        self.bdtr &= !MOE;
+        if source == BreakSource::Bkin2 {
+            let first = |brk: &Break| brk.active && brk.source != BreakSource::Bkin2;
+            if !self.breaks.iter().any(first) {
+                self.off = Off::Inactive;
+            }
+        } else if was_set || matches!(self.off, Off::Inactive | Off::Disputed) {
+            self.off = Off::IdleFrom(cycle);
+        }
+    }
+
+    /// The cycle from which the outputs of a channel with a complementary
+    /// output are at their idle levels, if they are to be. Section 17.3.16:
+    /// "because of the resynchronization on MOE, the dead-time duration is
+    /// slightly longer than usual (around 2 ck_tim clock cycles)".
+    fn idle_at(&self) -> Option<u64> {
+        match self.off {
+            Off::Idle => Some(0),
+            Off::IdleFrom(cycle) => Some(cycle + self.dead_time + self.resynchronisation),
+            Off::Inactive | Off::Disputed => None,
         }
     }
 
@@ -2835,6 +2906,7 @@ impl Regs {
         let settled = (0..self.caps.pins)
             .filter(|&index| self.caps.complementary(index))
             .map(|index| self.channels[index].ref_at + self.dead_time)
+            .chain(self.idle_at())
             .filter(|&at| at > cycle)
             .min();
         let signalled = self.breaks.iter().filter_map(|brk| brk.signalled_at);
@@ -2898,10 +2970,20 @@ impl Regs {
                 }
             }
         } else if self.bdtr & OSSI != 0 && (enabled || enabled_n) {
-            // Tables 82 and 94 with MOE clear: OISx and OISxN, which the model
-            // keeps at the inactive levels.
-            let idle_n = self.cr2 & oisn(n) != 0;
-            (Some(self.cr2 & ois(n) != 0), self.caps.complementary(index).then_some(idle_n))
+            // Tables 82 and 94 with MOE clear: first the inactive levels CCxP
+            // and CCxNP, then OISx and OISxN. Section 17.3.16: without a
+            // complementary output "as soon as MOE=0".
+            let complementary = self.caps.complementary(index);
+            let idle = self.idle_at().is_some_and(|at| !complementary || now >= at);
+            let active = idle && (self.cr2 & ois(n) != 0) != polarity;
+            let active_n = idle && complementary && (self.cr2 & oisn(n) != 0) != polarity_n;
+            // Section 17.3.16: the two "cannot be set both to active level at
+            // a given time, whatever the OISx and OISxN values".
+            let both = active && active_n;
+            (
+                Some((active && !both) != polarity),
+                complementary.then_some((active_n && !both) != polarity_n),
+            )
         } else {
             (None, None)
         }
@@ -2912,7 +2994,9 @@ impl Regs {
     /// has it.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
-        self.dead_time = self.dead_time_of(self.timer_clock(cx));
+        let ck_int = self.timer_clock(cx);
+        self.dead_time = self.dead_time_of(ck_int);
+        self.resynchronisation = 2 * ck_int;
         for index in 0..self.caps.pins {
             let reference = self.combined_reference(index);
             let channel = &mut self.channels[index];
@@ -3076,6 +3160,11 @@ impl Regs {
     fn write_af1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let caps = self.caps;
         reserved(value, caps.af1.unwrap_or(0), "a reserved bit of TIMx_AF1")?;
+        // Section 17.4.26, of each of its bits: "can not be modified as long
+        // as LOCK level 1 has been programmed".
+        if self.lock_level() >= 1 {
+            return Ok(());
+        }
         let etrsel = (value & ETRSEL) >> ETRSEL.trailing_zeros();
         if etrsel != 0 {
             let source = caps.etr_sources.iter().find(|&&(source, _)| source == etrsel);
@@ -3094,6 +3183,10 @@ impl Regs {
     /// Take a write of TIM1_AF2, whose break comparators are refused.
     fn write_af2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.af2, "a reserved bit of TIMx_AF2")?;
+        // Section 17.4.27, as TIMx_AF1.
+        if self.lock_level() >= 1 {
+            return Ok(());
+        }
         if value & self.caps.break_comparators != 0 {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
         }
@@ -3142,10 +3235,6 @@ impl Regs {
                 what: "the timer break 2 event (B2G) without OSSI and OSSR set",
             });
         }
-        if value & (BG | B2G) != 0 {
-            self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
-            self.check_idle(self.cr2, self.ccer_preload, self.bdtr & !MOE)?;
-        }
         if value & UG != 0 {
             self.generate_update(cx.cycle);
             self.hold_clock(cx);
@@ -3174,7 +3263,7 @@ impl Regs {
             if value & event == 0 {
                 continue;
             }
-            self.bdtr &= !MOE;
+            self.clear_moe(source, cx.cycle);
             self.raise(source.flag(), cx.cycle);
             if let Some(which) = self.breaks.iter().position(|brk| brk.source == source) {
                 self.signal_break(which, cx.cycle, true, cx);
@@ -3198,12 +3287,14 @@ impl Regs {
             self.per_channel(CC1E | CC1P, 4) | negated | complementary | internal,
             "a reserved bit of TIMx_CCER",
         )?;
+        let locked = self.locked_polarities();
+        let value = value & !locked | self.ccer_preload & locked;
         let held = self.preloaded(self.cr2).1;
         let active = value & !held | self.ccer & held;
         for (ccmr, ccer) in [(self.ccmr, active), (self.ccmr_preload, value)] {
             self.check_channels(ccmr, ccer)?;
             self.check_slave(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
-            self.check_idle(self.cr2, ccer, self.bdtr)?;
+            self.check_idle(self.cr2, ccer, self.bdtr, self.off)?;
         }
         self.ccer_preload = value;
         self.set_ccer(active, cx);
@@ -3329,6 +3420,10 @@ impl Regs {
     }
 
     fn write_cr2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // Section 17.4.2: OISx and OISxN "can not be modified as long as LOCK
+        // level 1, 2 or 3 has been programmed".
+        let locked = if self.lock_level() >= 1 { self.caps.cr2 & IDLE_LEVELS } else { 0 };
+        let value = value & !locked | self.cr2 & locked;
         let what = if value & !self.caps.cr2 != 0 {
             "a reserved bit of TIMx_CR2"
         } else if (self.cr2 ^ value) & TI1S != 0 && self.follows_ti1() {
@@ -3341,7 +3436,7 @@ impl Regs {
         } else {
             for (ccmr, ccer) in self.compare_controls() {
                 self.check_slave(self.control(), value, self.smcr, ccmr, ccer)?;
-                self.check_idle(value, ccer, self.bdtr)?;
+                self.check_idle(value, ccer, self.bdtr, self.off)?;
             }
             // CCUS acts only with CCPC, OISxN only on channels with a
             // complementary output, and OIS5 and OIS6 on no pin.
@@ -3366,17 +3461,13 @@ impl Regs {
         if value & !self.caps.bdtr != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_BDTR" });
         }
-        if value & LOCK != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "timer register locking (LOCK)" });
-        }
+        let value = self.unlocked(value)?;
         // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
         if value & BK2E != 0 && value & (OSSI | OSSR) != OSSI | OSSR {
             return Err(PeripheralFault::Unmodelled {
                 what: "the timer break 2 input (BK2E) without OSSI and OSSR set",
             });
         }
-        self.check_idle(self.cr2, self.ccer, value)?;
-        self.check_idle(self.cr2, self.ccer_preload, value)?;
         // Section 17.3.16: "the MOE cannot be set while the break input is
         // active (neither automatically nor by software)."
         let value = if self.breaking() { value & !MOE } else { value };
@@ -3384,6 +3475,18 @@ impl Regs {
         // takes "1 APB clock cycle" to become effective and to show in a
         // read, and one that sets MOE needs "a delay" before a read too.
         let cycle = cx.cycle;
+        let off = if self.bdtr & !value & MOE == 0 {
+            self.off
+        } else if value & AOE != 0 {
+            Off::Disputed
+        } else {
+            Off::IdleFrom(cycle)
+        };
+        for (_, ccer) in self.compare_controls() {
+            self.check_idle(self.cr2, ccer, value, off)?;
+        }
+        self.off = off;
+        self.lock_frozen = true;
         let apb = cx.shared::<Shared>().clocks.apb_divider();
         let before = self.break_bits(cycle);
         let old = std::mem::replace(&mut self.bdtr, value);
@@ -3397,12 +3500,61 @@ impl Regs {
         Ok(())
     }
 
-    /// Whether the pins can be driven as `cr2`, `ccer` and `bdtr` would
-    /// have them: with MOE clear, the model refuses an idle level OISx other
-    /// than CCxP, or OISxN other than CCxNP, which tables 82 and 94 reach
-    /// through CCxP and CCxNP after a dead-time.
-    fn check_idle(&self, cr2: u32, ccer: u32, bdtr: u32) -> Result<(), PeripheralFault> {
-        if bdtr & (MOE | OSSI) != OSSI {
+    /// The level of LOCK, 0 to 3.
+    fn lock_level(&self) -> u32 {
+        (self.bdtr & LOCK) >> LOCK.trailing_zeros()
+    }
+
+    /// The bits of TIMx_CCER that LOCK protects: from level 2, CCxP and CCxNP
+    /// "as long as the related channel is configured in output" (section
+    /// 17.4.20).
+    fn locked_polarities(&self) -> u32 {
+        if self.lock_level() < 2 {
+            return 0;
+        }
+        let outputs = self.outputs().into_iter();
+        outputs.fold(0, |bits, index| bits | (CC1P | CC1NP) << (4 * index))
+    }
+
+    /// `value`, written to TIMx_BDTR, with the bits that LOCK protects as they
+    /// are.
+    fn unlocked(&self, value: u32) -> Result<u32, PeripheralFault> {
+        // Section 17.4.20: "Once the TIMx_BDTR register has been written, their
+        // content is frozen until the next reset."
+        let mut locked = if self.lock_frozen { LOCK } else { 0 };
+        let level = self.lock_level();
+        if level >= 1 {
+            // The text of LOCK has BKDSRM locked for TIM1, and the bit's own
+            // description does not, but has firmware set it after a break. For
+            // TIM16, the note above the bits alone names it.
+            if (value ^ self.bdtr) & (BKDSRM | BK2DSRM) != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "changing a break disarm bit (BKDSRM, BK2DSRM) under timer LOCK",
+                });
+            }
+            // On the timer with two breaks, level 1 has OSSI and OSSR locked
+            // in the text of LOCK, and level 2 there too and in that of the
+            // bits.
+            let disputed = self.caps.break_inputs > 1 && level == 1;
+            if disputed && (value ^ self.bdtr) & (OSSI | OSSR) != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "changing the off-state bits (OSSI, OSSR) under timer LOCK level 1",
+                });
+            }
+            locked |= DTG | BKE | BKP | AOE | BKF | BK2E | BK2P | BK2F | BKBID | BK2BID;
+        }
+        if level >= 2 {
+            locked |= OSSI | OSSR;
+        }
+        Ok(value & !locked | self.bdtr & locked)
+    }
+
+    /// Whether the pins can be driven as `cr2`, `ccer`, `bdtr` and `off` would
+    /// have them: an idle level OISx other than CCxP, or OISxN other than
+    /// CCxNP, is refused where the manuals disagree on whether the outputs go
+    /// to it.
+    fn check_idle(&self, cr2: u32, ccer: u32, bdtr: u32, off: Off) -> Result<(), PeripheralFault> {
+        if off != Off::Disputed || bdtr & (MOE | OSSI) != OSSI {
             return Ok(());
         }
         for index in self.outputs().into_iter().filter(|&index| index < self.caps.pins) {
@@ -3415,7 +3567,7 @@ impl Regs {
             let idle_n = !complementary || (cr2 & oisn(n) != 0) == (ccer & ccnp(n) != 0);
             if !(idle && idle_n) {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a timer output idle level (OISx, OISxN) other than the inactive level",
+                    what: "an active timer idle level (OISx, OISxN) after clearing MOE with AOE set",
                 });
             }
         }
@@ -3595,6 +3747,7 @@ impl Regs {
         if value & !known != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
         }
+        let value = self.unlocked_modes(index, value)?;
         let held = self.preloaded(self.cr2).0[index];
         let (mut ccmr, mut preload) = (self.ccmr, self.ccmr_preload);
         ccmr[index] = value & !held | ccmr[index] & held;
@@ -3629,6 +3782,26 @@ impl Regs {
         self.ccmr_preload = preload;
         self.set_ccmr(ccmr, cx);
         Ok(())
+    }
+
+    /// `value`, written to TIMx_CCMR1, 2 or 3 as `index` says, with the bits
+    /// that LOCK protects as they are: at level 3, OCxM and OCxPE "as long as
+    /// the related channel is configured in output" (section 17.4.20).
+    fn unlocked_modes(&self, index: usize, value: u32) -> Result<u32, PeripheralFault> {
+        if self.lock_level() < 3 {
+            return Ok(value);
+        }
+        let mut locked = 0;
+        for n in self.outputs().into_iter().filter(|channel| channel / 2 == index).map(|i| i + 1) {
+            if value & ccmr_bit(n, CC1S) != 0 {
+                // They would be bits of ICxF then.
+                return Err(PeripheralFault::Unmodelled {
+                    what: "making an input of a timer channel whose mode LOCK protects",
+                });
+            }
+            locked |= ccmr_bit(n, OC1M | OC1M_3 | OC1PE);
+        }
+        Ok(value & !locked | self.ccmr_preload[index] & locked)
     }
 
     /// Have the bits of the TIMx_CCMRx act as `ccmr`, which is checked.
@@ -4077,6 +4250,8 @@ mod filter_tests;
 mod g0_tests;
 #[cfg(test)]
 mod hall_tests;
+#[cfg(test)]
+mod off_state_tests;
 #[cfg(test)]
 mod one_pulse_tests;
 #[cfg(test)]

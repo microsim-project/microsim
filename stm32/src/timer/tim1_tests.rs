@@ -146,7 +146,7 @@ impl Bench {
 
     /// Drive BKIN (`which` = 0) or BKIN2 (1) from outside at the edge of
     /// `cycle`.
-    fn drive_break(&mut self, which: usize, drive: Drive, cycle: u64) -> &mut Self {
+    pub(super) fn drive_break(&mut self, which: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.breaks[which], drive, time);
         self
@@ -497,12 +497,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         b.write(reg::EGR, B2G),
         refused("the timer break 2 event (B2G) without OSSI and OSSR set")
     );
-    b.set(reg::BDTR, OSSI | OSSR | MOE).set(reg::CCER, cce(1)).set(reg::CR2, OIS1);
-    assert_eq!(
-        b.write(reg::EGR, B2G),
-        refused("a timer output idle level (OISx, OISxN) other than the inactive level")
-    );
-    b.set(reg::CR2, 0).set(reg::CCER, 0).set(reg::BDTR, 0);
     // RM0490 rev 6 section 17.4.26: ETRSEL 0011 to 0101 are the ADC's
     // analog watchdogs, and the others but 0000 reserved.
     let watchdog = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
@@ -510,13 +504,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::AF1, 0b0001 << 14), refused("a reserved TIMx_AF1 ETRSEL value"));
     assert_eq!(b.write(reg::AF2, 1 << 1), refused("a reserved bit of TIMx_AF2"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
-
-    // Table 82: with MOE clear, the outputs go to CCxP and CCxNP and then,
-    // after a dead-time, to OISx and OISxN. OIS4 is bit 14.
-    let idle = "a timer output idle level (OISx, OISxN) other than the inactive level";
-    b.set(reg::CR2, 0).set(reg::CCER, cce(4) | 1 << 10).set(reg::BDTR, OSSI);
-    assert_eq!(b.write(reg::CR2, 1 << 14), refused(idle));
-    assert_eq!(b.write(reg::CR2, 1 << 13), refused(idle), "OIS3N");
 }
 
 /// Firmware drives centre-aligned PWM at 30 kHz on CH1 (PA8) with a duty

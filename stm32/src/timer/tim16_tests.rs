@@ -731,7 +731,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::CCER, CC1NE), refused("TIMx_CCER CCxNE on a channel that captures"));
     b.set(reg::CCMR1, 0);
     assert_eq!(b.write(reg::BDTR, 1 << 24), refused("a reserved bit of TIMx_BDTR"), "BK2E");
-    assert_eq!(b.write(reg::BDTR, 1 << 8), refused("timer register locking (LOCK)"));
     assert_eq!(b.write(reg::BDTR, 1 << 20), refused("a reserved bit of TIMx_BDTR"));
     assert_eq!(
         b.write(reg::EGR, COMG),
@@ -750,19 +749,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::CCMR1, 0b10), refused("a reserved TIMx_CCMR1 CC1S value"));
     assert_eq!(b.write(reg::CCMR1, oc1m(0b1000)), refused("a reserved TIMx_CCMRx OCxM value"));
     assert_eq!(b.write(reg::CCMR1, OC1CE), refused("a reserved bit of TIMx_CCMRx"));
-
-    // Table 94: with MOE clear, the outputs go to CCxP and CCxNP and then,
-    // after a dead-time, to OISx and OISxN.
-    let idle = "a timer output idle level (OISx, OISxN) other than the inactive level";
-    b.set(reg::CCER, CC1E).set(reg::BDTR, OSSI);
-    assert_eq!(b.write(reg::CR2, OIS1), refused(idle));
-    assert_eq!(b.write(reg::CR2, OIS1N), refused(idle));
-    b.set(reg::CCER, CC1NE).set(reg::CR2, 0);
-    assert_eq!(b.write(reg::CR2, OIS1N), refused(idle), "CC1NE alone");
-    assert_eq!(b.write(reg::CCER, CC1NE | CC1P), refused(idle), "OIS1 follows CC1NE too");
-    b.set(reg::BDTR, OSSI | MOE).set(reg::CCER, CC1E | CC1P);
-    assert_eq!(b.write(reg::EGR, BG), refused(idle));
-    assert_eq!(b.write(reg::BDTR, OSSI), refused(idle));
 }
 
 /// Firmware sets up PWM at 60 kHz on TIM16's CH1 (PA6) with a duty cycle of

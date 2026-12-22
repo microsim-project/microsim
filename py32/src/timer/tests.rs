@@ -12,7 +12,9 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::timer::{BIF, CC1E, CC1IF, CC1NE, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm};
+use microsim_stm32::timer::{
+    BIF, CC1E, CC1IF, CC1NE, CC1NP, CC1P, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm,
+};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -209,6 +211,45 @@ fn bkin_breaks_tim1() {
     b.set(reg::BDTR, MOE | BKE | BKP | OSSI);
     b.at(210);
     assert_eq!(b.read(reg::BDTR) & MOE, 0, "the break is still requested");
+}
+
+/// RM section 17.3.12 and figure 17-40: a break puts OC1 and OC1N at their
+/// inactive levels, and at OIS1 and OIS1N "after a dead-time", which is "a bit
+/// longer than usual (around 2 ck_tim clock cycles)".
+#[test]
+fn a_break_brings_the_idle_levels_after_a_dead_time() {
+    let mut b = bench(TIM1_BASE);
+    let main = b.alternate(8, 2).alternate(7, 2).mcu.pin("PA8").unwrap();
+    let complement = b.mcu.pin("PA7").unwrap();
+    b.set(reg::CR2, oisn(1)).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.set(reg::CCER, CC1E | CC1NE).set(reg::BDTR, MOE | OSSI | 4);
+    b.at(1000).set(reg::EGR, BG);
+    for (cycle, idle) in [(1000, Level::Low), (1005, Level::Low), (1006, Level::High)] {
+        let nets = b.at(cycle).mcu.nets();
+        assert_eq!((nets.level(main), nets.level(complement)), (Level::Low, idle), "{cycle}");
+    }
+}
+
+/// RM sections 17.4.18 and 20.3.13: LOCK level 1 protects DTG, BKE, BKP, AOE
+/// and the idle levels, and level 2 also OSSR, OSSI and the polarities. "The
+/// LOCK bits can be written only once after the reset."
+#[test]
+fn lock_protects_the_settings_of_tim1_tim16_and_tim17() {
+    let first = DTG | BKP | AOE;
+    for base in [TIM1_BASE, TIM16_BASE, TIM17_BASE] {
+        for level in 0..4 {
+            let mut b = bench(base);
+            b.set(reg::BDTR, level << 8).at(100).set(reg::BDTR, first | OSSI | OSSR | LOCK);
+            b.set(reg::CR2, ois(1) | oisn(1)).set(reg::CCER, CC1P | CC1NP).at(200);
+            let (bdtr, idle, polarity) = match level {
+                0 => (first | OSSI | OSSR, ois(1) | oisn(1), CC1P | CC1NP),
+                1 => (OSSI | OSSR, 0, CC1P | CC1NP),
+                _ => (0, 0, 0),
+            };
+            let read = (b.read(reg::BDTR), b.read(reg::CR2), b.read(reg::CCER));
+            assert_eq!(read, (bdtr | level << 8, idle, polarity), "{base:#x}, level {level}");
+        }
+    }
 }
 
 /// A bench with VCC at 3.3 V, the voltage detector at 3.2 V on without its

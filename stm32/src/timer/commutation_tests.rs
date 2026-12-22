@@ -190,16 +190,17 @@ fn the_commutation_and_the_trigger_request_the_dma() {
 
 /// A commutation event that a trigger makes has nowhere to report a setting
 /// that is not modelled, so the write that prepares it does. RM0490 rev 6
-/// table 82: with MOE clear, the outputs reach OISx and OISxN through CCxP and
-/// CCxNP.
+/// sections 17.3.16 and 17.4.20 differ on the level that the outputs have after
+/// software clears MOE with AOE set.
 #[test]
 fn settings_are_checked_before_the_commutation_event() {
-    let idle = "a timer output idle level (OISx, OISxN) other than the inactive level";
+    let idle = "an active timer idle level (OISx, OISxN) after clearing MOE with AOE set";
     let mut b = bench();
-    b.set(reg::BDTR, OSSI).set(reg::CR2, CCPC).set(reg::CCER, 0);
+    b.set(reg::BDTR, MOE | AOE | OSSI).at(50).set(reg::BDTR, AOE | OSSI);
+    b.set(reg::CR2, CCPC).set(reg::CCER, 0);
     assert_eq!(b.write(reg::CCER, CC1E | CC1P), refused(idle));
     b.set(reg::BDTR, MOE).set(reg::CCER, CC1E | CC1P).at(100);
-    assert_eq!(b.write(reg::BDTR, OSSI), refused(idle));
+    assert_eq!(b.write(reg::BDTR, AOE | OSSI), refused(idle));
     assert_eq!(b.write(reg::CR2, 0), Ok(()));
 }
 
