@@ -20,8 +20,8 @@
 //! idle line until something drives RxD. Its RxC is not connected. The
 //! `clock` of its description is the crystal that the board has between its
 //! XTLI and XTLO. Without one, the two pins are left for a crystal of the
-//! simulation. The W65C51N looks for it as the simulation starts, and the board
-//! does not run without.
+//! simulation, or XTLI for a clock. The W65C51N looks for either as the
+//! simulation starts, and the board does not run without.
 //!
 //! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of
 //! 2022-04-08 asks of inputs that nothing drives (table 7-1, "Unused input-only
@@ -357,7 +357,7 @@ fn acia_pins(
     acia_pins
 }
 
-/// The crystal oscillator of a W65C51N.
+/// What a W65C51N runs its baud rate generator from.
 struct Oscillator {
     /// The name of the W65C51N, and which peripheral it is.
     name: String,
@@ -385,8 +385,12 @@ impl Oscillator {
             part.add_element(Element::Capacitor { ends: [ends[0], rails.gnd], capacitance });
         }
         let pins = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
+        // Without thresholds, as the board's supply is not modelled: it reads
+        // the net's level, as the board's other inputs do.
+        let now = sim.now();
+        let xtli = sim.nets_mut().add_input(ends[0], rails, Vec::new(), now);
         let domain = chip.add_board_oscillator(move |cx| {
-            w65c51n::crystal_hz(cx, pins)
+            w65c51n::find_clock(cx, id, pins, xtli)
                 .map_err(|fault| ComponentFault::Peripheral { peripheral: name.clone(), fault })
         });
         chip.place(id, domain);

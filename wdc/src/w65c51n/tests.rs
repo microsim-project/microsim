@@ -11,7 +11,9 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId};
+use microsim_core::sim::net::{
+    Crystal, Drive, DriverId, Electrical, Element, Level, NetId, Square,
+};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
@@ -163,8 +165,8 @@ fn the_baud_rate_comes_from_the_crystal_between_xtli_and_xtlo() {
 fn the_board_does_not_run_without_the_crystal() {
     assert_eq!(
         start_fault(&mut board_without_crystal()),
-        "U1 (W65C02S-SBC): ACIA: running without a crystal on XTLI and XTLO, which the datasheet \
-         leaves undefined"
+        "U1 (W65C02S-SBC): ACIA: running without a crystal on XTLI and XTLO or a clock on XTLI, \
+         which the datasheet leaves undefined"
     );
 }
 
@@ -190,19 +192,105 @@ fn a_crystal_of_another_frequency_is_a_fault() {
     );
 }
 
-/// "Crystal Pins (XTLI, XTLO)" and figure 4b: a clock may drive XTLI instead,
-/// with XTLO left open. That is not modelled.
-#[test]
-fn a_clock_driven_into_xtli_is_a_fault() {
+// ---- a clock on XTLI ----
+
+/// The board without a crystal, and a driver on XTLI, by X1.
+fn board_with_driver() -> (Board, DriverId) {
     let mut mcu = board_without_crystal();
-    let ([xtli, _], rails) = (xtl(&mcu), mcu.rails);
+    let (xtli, rails) = (xtl(&mcu)[0], mcu.rails);
     let driver =
         mcu.sim.build_component("X1", None).on(rails).add_driver(xtli, Electrical::PLACEHOLDER);
+    (mcu, driver)
+}
+
+/// A clock of `hz` that rises at `from`.
+fn clock(hz: u64, from: Time) -> Drive {
+    Drive::Clock(Square::new(Frequency::from_hz(hz), from))
+}
+
+/// The board on a clock of `hz` on XTLI that rises at 0 s.
+fn board_on_clock(hz: u64) -> Board {
+    let (mut mcu, driver) = board_with_driver();
+    mcu.drive(driver, clock(hz, Time::ZERO));
+    mcu
+}
+
+/// "Crystal Pins (XTLI, XTLO)" and figure 4b: "an externally generated clock
+/// can drive the XTLI pin".
+#[test]
+fn a_clock_on_xtli_times_the_bits_as_a_crystal_does() {
+    let (mut own, mut driven) = (board(SENDS_A_BYTE, &[]), board_on_clock(XTLI));
+    for mcu in [&mut own, &mut driven] {
+        run_to(mcu, 2_000).unwrap();
+    }
+    assert_eq!(edges(&driven, "ACIA.TxD"), edges(&own, "ACIA.TxD"));
+}
+
+/// Table 3: "The baud rate with external clocking is: Baud Rate = 1 / (16 x
+/// tCCY)", divided by 6 at the control register's 0x1F. TxD changes at the
+/// clock's rising edges, 625 ns apart, and not at PHI2's.
+#[test]
+fn the_baud_rate_follows_the_frequency_and_the_edges_of_the_clock() {
+    let ns = Time::from_ns;
+    let mut mcu = board_on_clock(1_600_000);
+    run_to(&mut mcu, 2_000).unwrap();
+    let sent = edges(&mcu, "ACIA.TxD");
+    let start = sent.iter().position(|&(_, level)| level == Level::Low).unwrap();
+    assert_eq!(sent[start].0.as_ps() % ns(625).as_ps(), 0);
+    // Bit 0 of 0xA5 is high, and bit 1 low.
+    assert_eq!(sent[start + 1].0 - sent[start].0, ns(96 * 625));
+    assert_eq!(sent[start + 2].0 - sent[start + 1].0, ns(96 * 625));
+}
+
+/// The W65C02S would run on hardware, as its clock is PHI2, and the W65C51N not
+/// send. So this is a fault that cannot be allowed as a finding.
+#[test]
+fn a_driver_on_xtli_without_a_clock_is_a_fault() {
+    let (mut mcu, driver) = board_with_driver();
     mcu.drive(driver, Drive::Low);
+    mcu.sim.allow(FindingKind::NoClock);
+    for _ in 0..2 {
+        assert_eq!(
+            start_fault(&mut mcu),
+            "U1 (W65C02S-SBC): ACIA: running without a crystal on XTLI and XTLO or a clock on \
+             XTLI, which the datasheet leaves undefined"
+        );
+    }
+    assert_eq!(mcu.sim.findings().len(), 0);
+}
+
+/// "... in which case the XTLO pin must float."
+#[test]
+fn a_clock_on_xtli_with_xtlo_connected_is_a_fault() {
+    let mut mcu = board_on_clock(XTLI);
+    let ends = [xtl(&mcu)[1], mcu.rails.gnd];
+    place(&mut mcu, "C1", Element::Capacitor { ends, capacitance: Capacitance::from_pf(30) });
     assert_eq!(
         start_fault(&mut mcu),
-        "U1 (W65C02S-SBC): ACIA: an external clock on XTLI is not modelled yet"
+        "U1 (W65C02S-SBC): ACIA: a clock on XTLI with XTLO connected, which the datasheet leaves \
+         undefined"
     );
+}
+
+/// Table 3: tCCY is at least 400 ns.
+#[test]
+fn a_clock_on_xtli_above_2_5_mhz_is_a_fault() {
+    assert_eq!(run_to(&mut board_on_clock(2_500_000), 100), Ok(()));
+    let fault = start_fault(&mut board_on_clock(2_500_001));
+    assert!(fault.contains("a clock on XTLI above 2.5 MHz, whose period is below tCCY"), "{fault}");
+}
+
+#[test]
+fn a_clock_on_xtli_that_changes_is_a_fault() {
+    for to in [Drive::Low, clock(2_000_000, Time::from_us(10))] {
+        let (mut mcu, driver) = board_with_driver();
+        mcu.drive(driver, clock(XTLI, Time::ZERO));
+        mcu.schedule_drive(driver, to, Time::from_us(10));
+        run_to(&mut mcu, 9).unwrap();
+        let fault = PeripheralFault::Unmodelled { what: "a change of the clock on XTLI" };
+        let fault = ComponentFault::Peripheral { peripheral: "ACIA".into(), fault };
+        assert_eq!(run_to(&mut mcu, 100), Err(fault));
+    }
 }
 
 // ---- sending ----

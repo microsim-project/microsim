@@ -175,6 +175,9 @@ pub struct Machine<C: Core> {
     /// The instruction in progress waits for a peripheral to answer its
     /// access. See [`BusCx::defer`].
     parked: Option<Parked>,
+    /// The time to which the chip has stood still, until it starts. That may be
+    /// before the edge that the core has reached.
+    stood: Option<Time>,
     pins: BTreeMap<String, NetId>,
     /// The nets of its supply pins, by the pin's name in the package.
     supplies: BTreeMap<String, NetId>,
@@ -198,6 +201,7 @@ impl<C: Core> Machine<C> {
             idle_period: 1,
             waiting: None,
             parked: None,
+            stood: None,
             pins,
             supplies: BTreeMap::new(),
         }
@@ -416,6 +420,7 @@ impl<C: Core> Device for Machine<C> {
         if !self.chip.started() {
             return;
         }
+        self.stood = None;
         // Polling a blocked core unblocks it, so what is due now needs no
         // wake: the core sees it when it runs.
         if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
@@ -426,6 +431,9 @@ impl<C: Core> Device for Machine<C> {
 
 impl<C: Core> Cpu for Machine<C> {
     fn local_time(&self) -> Time {
+        if let Some(time) = self.stood {
+            return time;
+        }
         // Edge 0 has its time before the clock has a frequency.
         self.chip.domains.chip().time_of_edge(self.cycles())
     }
@@ -506,7 +514,10 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn idle_until(&mut self, until: Time) {
-        if self.chip.stands_still().is_some() {
+        // One whose wait is just over has not started either, and has to be at
+        // `until` to stop with its fault then.
+        if !self.chip.started() {
+            self.stood = Some(until);
             if let Some(edge) = self.chip.stand_until(until) {
                 self.cpu.skip_until(edge);
             }

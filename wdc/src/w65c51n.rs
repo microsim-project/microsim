@@ -10,14 +10,15 @@
 //! the datasheet says not to use, a receiver clocked from RxC, and changes
 //! of the settings while a byte is being sent or received.
 //!
-//! The baud rate generator runs from the crystal between XTLI and XTLO, not
-//! from PHI2. The board puts the model in an oscillator that finds the crystal
-//! as the simulation starts, with [`crystal_hz`], so that the model counts the
-//! crystal's cycles, and TxD changes at its edges. A clock driven into XTLI, as
-//! in figure 4b, is not modelled, and a fault. The receiver
-//! samples RxD at the crystal's edges, from the net's history, and sets its
-//! flags and IRQB there. A register access comes at a PHI2 edge, which the
-//! model sees at the crystal's last edge.
+//! The baud rate generator runs from the crystal between XTLI and XTLO, or from
+//! a clock that the board drives into XTLI with XTLO left open (figure 4b), not
+//! from PHI2. The board puts the model in an oscillator that finds either as
+//! the simulation starts, with [`find_clock`], so that the model counts XTLI's
+//! cycles, and TxD changes at its rising edges. The receiver samples RxD at
+//! those edges, from the net's history, and sets its flags and IRQB there. A
+//! register access comes at a PHI2 edge, which the model sees at XTLI's last
+//! edge. A clock on XTLI that stops or becomes another is not modelled, and a
+//! fault.
 //!
 //! The transmit data register empty bit always reads 1, as the datasheet
 //! says: firmware has to wait out each byte. Writing the next byte before
@@ -27,12 +28,12 @@ use std::iter;
 use std::ops::Bound;
 
 use microsim_core::PeripheralFault;
-use microsim_core::chip::StartCx;
-use microsim_core::chip::oscillator::{self, crystal_circuit};
+use microsim_core::chip::oscillator::{self, crystal_circuit, external_clock};
+use microsim_core::chip::{BoardClock, StartCx};
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeripheralId, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Square};
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
@@ -61,6 +62,10 @@ const DIVISORS: [u64; 16] =
 
 /// The crystal's frequency. "Test and Crystal Specifications".
 const XTLI_HZ: u64 = 1_843_200;
+
+/// The highest frequency of a clock driven into XTLI: table 3 has tCCY of at
+/// least 400 ns, and tCH and tCL of 175 ns, which half of that is above.
+const MAX_CLOCK_HZ: u64 = 2_500_000;
 
 /// What noticed a finding.
 const TRANSMITTER: &str = "the W65C51N's transmitter";
@@ -119,6 +124,9 @@ pub struct Acia {
     repeat: u32,
     pins: Pins,
     drivers: Drivers,
+    /// The clock that the board drives into XTLI, which the input reads, if the
+    /// W65C51N runs from one.
+    clock: Option<(InputId, Square)>,
     command: u8,
     control: u8,
     /// The status register's IRQ, RDRF, OVRN and FE bits.
@@ -147,7 +155,7 @@ pub struct Acia {
 /// `component`.
 ///
 /// Its registers must be where table 1 puts them. The board puts it in an
-/// oscillator of the frequency that [`crystal_hz`] finds.
+/// oscillator of the clock that [`find_clock`] finds.
 pub fn new(
     description: &Description,
     pins: Pins,
@@ -179,6 +187,7 @@ pub fn new(
         repeat,
         pins,
         drivers,
+        clock: None,
         command: 0,
         control: 0,
         status: 0,
@@ -194,19 +203,23 @@ pub fn new(
     Ok(Async::new(acia, behaviour))
 }
 
-/// The frequency in hertz of the crystal on the board between XTLI and XTLO,
-/// the input and output of `pins`, or why the W65C51N does not run from what is
-/// there.
+/// What the W65C51N `acia` runs its baud rate generator from on its board.
 ///
-/// Figure 4a has a capacitor from XTLI to ground, and none at XTLO. One that is
-/// not there is a finding. The resistor across the crystal is not asked for.
-pub fn crystal_hz(cx: &mut StartCx, pins: oscillator::Pins) -> Result<u64, PeripheralFault> {
+/// That is the crystal between XTLI and XTLO, the input and output of `pins`,
+/// or the clock that `xtli`, an input on XTLI, reads. A fault says why it does
+/// not run from what is there.
+///
+/// Figure 4a has a capacitor from the crystal to ground at XTLI, and none at
+/// XTLO. One that is not there is a finding. The resistor across the crystal is
+/// not asked for.
+pub fn find_clock(
+    cx: &mut StartCx,
+    acia: PeripheralId,
+    pins: oscillator::Pins,
+    xtli: InputId,
+) -> Result<BoardClock, PeripheralFault> {
     let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
-        return Err(if cx.nets.driver_count(pins.input) > 0 {
-            PeripheralFault::Unmodelled { what: "an external clock on XTLI" }
-        } else {
-            PeripheralFault::Undefined { what: "running without a crystal on XTLI and XTLO" }
-        });
+        return find_external(cx, acia, pins, xtli);
     };
     if circuit.crystal.frequency.as_hz() != XTLI_HZ {
         let what = "a crystal other than one of 1.8432 MHz on XTLI and XTLO";
@@ -215,21 +228,69 @@ pub fn crystal_hz(cx: &mut StartCx, pins: oscillator::Pins) -> Result<u64, Perip
     if circuit.input_capacitance.is_none() {
         cx.report(Finding::load_capacitor(pins.input, cx.time, "the crystal oscillator"));
     }
-    Ok(XTLI_HZ)
+    Ok(BoardClock { hz: XTLI_HZ, phase: None })
+}
+
+/// The clock on XTLI, on a board without a crystal there.
+///
+/// "Crystal Pins (XTLI, XTLO)": "an externally generated clock can drive the
+/// XTLI pin, in which case the XTLO pin must float."
+fn find_external(
+    cx: &mut StartCx,
+    acia: PeripheralId,
+    pins: oscillator::Pins,
+    xtli: InputId,
+) -> Result<BoardClock, PeripheralFault> {
+    let Some(external) = external_clock(cx.nets, xtli) else {
+        if cx.nets.driver_count(pins.input) > 0 {
+            cx.wait_an_instant_for_clock(pins.input);
+        }
+        return Err(PeripheralFault::Undefined {
+            what: "running without a crystal on XTLI and XTLO or a clock on XTLI",
+        });
+    };
+    if cx.nets.driver_count(pins.output) > 0 || cx.nets.elements_on(pins.output).next().is_some() {
+        return Err(PeripheralFault::Undefined { what: "a clock on XTLI with XTLO connected" });
+    }
+    let Some(hz) = external.clock.hz() else {
+        return Err(PeripheralFault::Unmodelled {
+            what: "a clock on XTLI that is not a whole number of hertz",
+        });
+    };
+    if hz > MAX_CLOCK_HZ {
+        return Err(PeripheralFault::Undefined {
+            what: "a clock on XTLI above 2.5 MHz, whose period is below tCCY",
+        });
+    }
+    if let Some(finding) = external.check_levels(pins.input, cx.time, "XTLI") {
+        cx.report(finding);
+    }
+    let clock = Some((xtli, external.clock));
+    cx.io.peripherals.typed_mut::<Async<Acia>>(acia).rebuild(|acia| acia.clock = clock);
+    Ok(BoardClock { hz, phase: Some(external.clock.from()) })
 }
 
 /// Catch up whenever a register is written, an input changes, or a bit is
 /// due to go out or be sampled.
 async fn behaviour(cx: Cx<Acia>) {
+    let clock = cx.regs(|acia| acia.clock);
     loop {
+        if let Some((xtli, clock)) = clock
+            && cx.nets(|nets, _| external_clock(nets, xtli)).map(|now| now.clock) != Some(clock)
+        {
+            cx.fault(PeripheralFault::Unmodelled { what: "a change of the clock on XTLI" });
+            return;
+        }
         let (wake, pins) = cx.access(|acia, bus| {
             acia.catch_up(bus);
             acia.drive_outputs(bus);
             (acia.next_wake(bus), acia.pins)
         });
         let inputs = [pins.rxd, pins.ctsb, pins.dsrb, pins.dcdb].map(|net| cx.changed(net));
-        first(iter::once(cx.written()).chain(inputs).chain(wake.map(|cycle| cx.until(cycle))))
-            .await;
+        let clock = clock.map(|(xtli, _)| cx.nets(|nets, _| nets.input_net(xtli)));
+        let clock = clock.map(|net| cx.wave_changed(net));
+        let wake = wake.map(|cycle| cx.until(cycle));
+        first(iter::once(cx.written()).chain(inputs).chain(clock).chain(wake)).await;
     }
 }
 

@@ -33,6 +33,7 @@
 // TODO: measure on hardware how many cycles a peripheral clock takes to
 // stop and start once its enable bit is written.
 
+use super::BoardClock;
 use crate::peripheral::Reset;
 use crate::sim::{Clock, ClockChange, Time};
 
@@ -227,21 +228,36 @@ impl Domains {
         id
     }
 
-    /// Give an oscillator that runs from the start the frequency `hz`, its edge
-    /// 0 staying where it is. Only before anything has counted its edges,
-    /// unless it has that frequency.
-    pub(super) fn set_oscillator(&mut self, id: DomainId, hz: u64) {
+    /// Have an oscillator that runs from the start run from `source`, its edge
+    /// 0 staying where it is, or moving to the source's first edge from there
+    /// if that has a phase. Only before anything has counted its edges.
+    pub(super) fn set_oscillator(&mut self, id: DomainId, source: BoardClock) {
+        let BoardClock { hz, phase } = source;
         let domain = &mut self.domains[id.0];
-        if domain.clock.changes() > 0 && domain.oscillator == Some(PowerOn::Own(hz)) {
-            return;
-        }
         assert!(
             matches!(domain.oscillator, Some(PowerOn::Own(_))),
             "only an oscillator has a frequency of its own"
         );
         assert_eq!(domain.clock.changes(), 0, "the oscillator has not been changed yet");
         domain.clock = Clock::starting(hz, domain.clock.time_of_edge(0));
+        domain.clock.change(ClockChange { from_edge: 0, hz, phase });
         domain.oscillator = Some(PowerOn::Own(hz));
+    }
+
+    /// Have an oscillator that has run before run from `source` from `time` on,
+    /// at which the chip's supply is back. It goes on counting.
+    pub(super) fn restart_oscillator(&mut self, id: DomainId, source: BoardClock, time: Time) {
+        let BoardClock { hz, phase } = source;
+        let domain = &mut self.domains[id.0];
+        domain.oscillator = Some(PowerOn::Own(hz));
+        if let Some(last) = domain.clock.stopped() {
+            let lead = Clock::starting(hz, phase.unwrap_or(time));
+            domain.clock.follow(last + 1, &lead, lead.edge_at_or_after(time));
+        } else {
+            let from_edge = domain.clock.edge_at_or_after(time);
+            domain.clock.change(ClockChange { from_edge, hz, phase });
+        }
+        domain.own_edges = true;
     }
 
     /// Start the chip's clock, and every domain with it, at `time`.
@@ -998,6 +1014,32 @@ mod tests {
         let lead = Clock::starting(3_000_000, phase);
         assert_eq!(domains.time_of(lsi, 1), Some(first));
         assert_eq!(domains.time_of(lsi, 8), Some(lead.time_of_edge(37)));
+    }
+
+    /// A clock of 2 MHz from 0.1 µs, from the edge at 10.1 µs.
+    const RESTART: (BoardClock, Time) =
+        (BoardClock { hz: 2_000_000, phase: Some(Time::from_ns(100)) }, Time::from_us(10));
+
+    #[test]
+    fn an_oscillator_that_restarts_from_another_clock_goes_on_counting() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let clock = domains.add_oscillator(4_000_000, true);
+        domains.restart_oscillator(clock, RESTART.0, RESTART.1);
+        assert_eq!(domains.time_of(clock, 39), Some(Time::from_ns(9_750)));
+        assert_eq!(domains.time_of(clock, 40), Some(Time::from_ns(10_100)));
+        assert_eq!(domains.time_of(clock, 41), Some(Time::from_ns(10_600)));
+        assert_eq!(domains.oscillators_to_reset(10), [], "the reset leaves it as it is");
+    }
+
+    #[test]
+    fn an_oscillator_that_was_stopped_restarts_with_the_edge_after_its_last() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let clock = domains.add_oscillator(4_000_000, true);
+        domains.oscillate(clock, Oscillate::Stop(Time::from_us(5)));
+        domains.restart_oscillator(clock, RESTART.0, RESTART.1);
+        assert_eq!(domains.time_of(clock, 20), Some(Time::from_us(5)));
+        assert_eq!(domains.time_of(clock, 21), Some(Time::from_ns(10_100)));
+        assert_eq!(domains.oscillators_to_reset(10), [], "the reset leaves it as it is");
     }
 
     /// Stopped, it starts again only from a source of its own: it has no

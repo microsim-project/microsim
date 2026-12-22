@@ -136,7 +136,9 @@ or a change during a reset, is not modelled. Each is a fault.
 
 A W65C51N runs its baud rate generator from the one on XTLI and XTLO, while the
 CPU beside it runs from PHI2. It looks for the crystal as the simulation starts
-too. The single-board computer of `wdc/boards/sbc` has the crystal on it.
+too. The single-board computer of `wdc/boards/sbc` has the crystal on it. On a
+board without one, it runs from a clock on XTLI, with XTLO left open. The CPU
+would run on without either, so that is a fault and not a wait.
 
 The STM32s and the PY32s look for the crystals of their HSE and LSE when the
 firmware sets HSEON or LSEON, and fault as an STM8S does. The crystal's own

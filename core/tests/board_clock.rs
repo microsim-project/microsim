@@ -63,7 +63,7 @@ async fn see(cx: Cx<Tuned>) {
 
 /// The frequency of the crystal between XTAL1 and XTAL2, which `tuned` has to
 /// know. A crystal of 1 MHz is a finding.
-fn find(cx: &mut StartCx, tuned: PeripheralId, pins: Pins) -> Result<u64, ComponentFault> {
+fn find(cx: &mut StartCx, tuned: PeripheralId, pins: Pins) -> Result<BoardClock, ComponentFault> {
     let faulted = |fault| ComponentFault::Peripheral { peripheral: "CLOCK".into(), fault };
     let circuit = crystal_circuit(cx.nets, pins).map_err(|why| faulted(why.into()))?;
     let Some(circuit) = circuit else {
@@ -74,7 +74,7 @@ fn find(cx: &mut StartCx, tuned: PeripheralId, pins: Pins) -> Result<u64, Compon
     if hz == 1_000_000 {
         cx.report(Finding::load_capacitor(pins.input, cx.time, "XTAL"));
     }
-    Ok(hz)
+    Ok(BoardClock { hz, phase: None })
 }
 
 /// Where a chip has the crystal of its board.
@@ -103,7 +103,6 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
             Crystals::Chip => {
                 let none = Io::new(Peripherals::new(), AddressMap::new());
                 let io = std::mem::replace(&mut chip.io, none);
-                let find = move |cx: &mut StartCx| Ok(BoardClock { hz: find(cx)?, phase: None });
                 *chip = Chip::clocked_by_board(io, find);
                 chip.add_domain(DomainId::CHIP, true)
             }
@@ -297,17 +296,43 @@ fn a_reset_keeps_the_frequency_that_an_oscillator_found() {
 
 // ---- a clock that the board drives into a pin ----
 
+/// The fault of a chip without the clock.
+const NO_CLOCK: &str = "U1 (toy): CLOCK: no clock, which the datasheet leaves undefined";
+
 /// A chip that runs `ops` from a clock on its pin XTAL1, and what drives that.
 fn driven_chip(ops: &[Op]) -> (Standalone<Toy>, DriverId) {
+    driven(Crystals::Chip, ops)
+}
+
+/// A chip that runs `ops` at 1 MHz, with an oscillator of its own on the clock
+/// on XTAL1, which its peripheral is in.
+fn oscillator_on_clock(ops: &[Op]) -> (Standalone<Toy>, DriverId) {
+    driven(Crystals::Oscillator, ops)
+}
+
+fn driven(on: Crystals, ops: &[Op]) -> (Standalone<Toy>, DriverId) {
+    driven_from(Time::ZERO, on, ops)
+}
+
+/// The same, with the chip added at `time`. If that is later than 0 s, a clock
+/// of 4 MHz has been there from then on.
+fn driven_from(time: Time, on: Crystals, ops: &[Op]) -> (Standalone<Toy>, DriverId) {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let net = sim.add_net("XTAL1");
     let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    if time > Time::ZERO {
+        sim.drive(driver, square(4, Time::ZERO));
+        sim.run_to(time).unwrap();
+    }
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
-    let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
+    let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), time);
     let find = move |cx: &mut StartCx| {
         let Some(external) = external_clock(cx.nets, input) else {
-            cx.wait_for_clock(net, "XTAL1");
+            match on {
+                Crystals::Chip => cx.wait_for_clock(net, "XTAL1"),
+                Crystals::Oscillator => cx.wait_an_instant_for_clock(net),
+            }
             let fault = PeripheralFault::Undefined { what: "no clock" };
             return Err(ComponentFault::Peripheral { peripheral: "CLOCK".into(), fault });
         };
@@ -315,10 +340,17 @@ fn driven_chip(ops: &[Op]) -> (Standalone<Toy>, DriverId) {
         Ok(BoardClock { hz, phase: Some(external.clock.from()) })
     };
     let mut config = config(Crystals::Chip, [net, net], rails.gnd, ops);
-    config.setup = Box::new(move |chip| {
-        let none = Io::new(Peripherals::new(), AddressMap::new());
-        let io = std::mem::replace(&mut chip.io, none);
-        *chip = Chip::clocked_by_board(io, find);
+    config.setup = Box::new(move |chip| match on {
+        Crystals::Chip => {
+            let none = Io::new(Peripherals::new(), AddressMap::new());
+            let io = std::mem::replace(&mut chip.io, none);
+            *chip = Chip::clocked_by_board(io, find);
+        }
+        Crystals::Oscillator => {
+            let tuned = chip.io.peripherals.find("TUNED").unwrap();
+            let domain = chip.add_board_oscillator(find);
+            chip.place(tuned, domain);
+        }
     });
     let id = Machine::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     (Standalone { sim, id, rails }, driver)
@@ -412,4 +444,110 @@ fn a_peripheral_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
     let peripherals = &chip.chip.io.peripherals;
     let ear = peripherals.typed::<Async<Ear>>(peripherals.find("EAR").unwrap());
     assert_eq!(ear.regs(|ear| ear.heard.clone()), [us(3), us(10)]);
+}
+
+/// Eight cycles of the clock on XTAL1 are 2 µs, while the chip runs at
+/// 1 MHz.
+#[test]
+fn an_oscillator_runs_at_the_edges_of_a_clock_on_its_pin() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(20)]);
+    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    assert_eq!(chip.run(100), Ok(Stop::Halted));
+    assert_eq!(chip.now(), Time::from_us(20));
+    assert_eq!(tuned(&chip, |tuned| tuned.eighth), Some(Time::from_us(2)));
+}
+
+/// The chip would run on hardware, so it does not wait, and the fault stands
+/// for as long as there is no clock.
+#[test]
+fn an_oscillator_without_a_clock_on_its_pin_is_a_fault() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(20)]);
+    chip.sim.allow(FindingKind::NoClock);
+    for _ in 0..2 {
+        assert_eq!(chip.run_until(Time::from_us(5)).unwrap_err().to_string(), NO_CLOCK);
+        assert_eq!(chip.run(100).unwrap_err().to_string(), NO_CLOCK);
+    }
+    assert_eq!((chip.cycles(), seen(&chip), chip.sim.findings().len()), (0, None, 0));
+    // One that comes later may still start it.
+    let now = chip.now();
+    chip.sim.drive(driver, square(4, now));
+    assert_eq!(chip.run(100), Ok(Stop::Halted));
+}
+
+/// A clock that comes after the instant of the chip's power is too late, also
+/// one within the chip's first cycle.
+#[test]
+fn an_oscillator_whose_clock_comes_late_is_a_fault() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(20)]);
+    let late = Time::from_ns(100);
+    chip.sim.schedule_drive(driver, square(4, late), late);
+    assert_eq!(chip.run_until(Time::from_us(5)).unwrap_err().to_string(), NO_CLOCK);
+    assert_eq!(chip.now(), Time::from_ps(1));
+}
+
+/// A clock of 4 MHz from 0 s on has its first edge after 3.1 µs at 3.25 µs.
+#[test]
+fn an_oscillator_added_later_starts_with_the_next_edge_of_a_clock() {
+    let ns = Time::from_ns;
+    let (mut chip, _) = driven_from(ns(3_100), Crystals::Oscillator, &[Op::Run(20)]);
+    assert_eq!(chip.run(100), Ok(Stop::Halted));
+    assert_eq!(chip.now(), ns(23_100));
+    assert_eq!(tuned(&chip, |tuned| tuned.eighth), Some(ns(3_250 + 2_000)));
+}
+
+/// Turn the supply of `chip` off from 10 µs to 30 µs, with `drive` on XTAL1 as
+/// it returns.
+fn supply_returns(chip: &mut Standalone<Toy>, driver: DriverId, drive: Drive) {
+    let source = chip.sim.nets().source_between(chip.rails.vcc, chip.rails.gnd).unwrap();
+    chip.sim.allow(FindingKind::Unpowered);
+    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    chip.run_to(Time::from_us(10)).unwrap();
+    chip.sim.set_source(source, 0.0);
+    chip.run_to(Time::from_us(20)).unwrap();
+    chip.sim.drive(driver, drive);
+    chip.run_to(Time::from_us(30)).unwrap();
+    chip.sim.set_source(source, 5.0);
+}
+
+/// Its peripheral counts on from the last edge before, so its eighth edge of
+/// 2 MHz is the one 3.5 µs after that at 30.1 µs.
+#[test]
+fn an_oscillator_runs_from_another_clock_when_the_supply_returns() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(1); 50]);
+    supply_returns(&mut chip, driver, square(2, Time::from_ns(100)));
+    assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!(tuned(&chip, |tuned| tuned.eighth), Some(Time::from_ns(33_600)));
+}
+
+#[test]
+fn an_oscillator_without_its_clock_when_the_supply_returns_is_a_fault() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(1); 50]);
+    supply_returns(&mut chip, driver, Drive::Low);
+    for _ in 0..2 {
+        assert_eq!(chip.run_until(Time::from_ms(1)).unwrap_err().to_string(), NO_CLOCK);
+    }
+    assert_eq!(chip.now(), Time::from_ps(30_000_001));
+}
+
+/// Also one that comes within the chip's first cycle.
+#[test]
+fn an_oscillator_whose_clock_comes_after_the_supply_returns_is_a_fault() {
+    let (mut chip, driver) = oscillator_on_clock(&[Op::Run(1); 50]);
+    supply_returns(&mut chip, driver, Drive::Low);
+    let late = Time::from_ns(30_100);
+    chip.sim.schedule_drive(driver, square(4, late), late);
+    assert_eq!(chip.run_until(Time::from_ms(1)).unwrap_err().to_string(), NO_CLOCK);
+}
+
+/// The clock is one of 4 MHz from 40.1 µs. The chip counts on from the next
+/// edge of the old one, at 40.25 µs, and so runs from the edge at 40.35 µs.
+#[test]
+fn a_chip_waits_for_the_clock_on_its_pin_when_its_supply_returns() {
+    let (mut chip, driver) = driven_chip(&[Op::Run(1); 100]);
+    chip.sim.allow(FindingKind::NoClock);
+    supply_returns(&mut chip, driver, Drive::Low);
+    let from = Time::from_ns(40_100);
+    chip.sim.schedule_drive(driver, square(4, from), from);
+    assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!(chip.now(), Time::from_ns(40_350 + 25_000));
 }
