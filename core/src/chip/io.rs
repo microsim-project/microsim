@@ -12,8 +12,8 @@ use std::task::{Wake, Waker};
 use super::{DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::peripheral::{
-    AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Signal, Size,
-    WaitFor, WaitRequest,
+    AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, Peripherals, Reset, ResetRequest,
+    Signal, Size, WaitFor, WaitRequest,
 };
 use crate::sim::net::NetId;
 use crate::sim::{ClockChange, Time};
@@ -110,6 +110,9 @@ pub struct Io {
     /// A wait for a cycle came or went, so `wake` has to be worked out
     /// again.
     timers_changed: bool,
+    /// What peripherals asked of the memories they program in the poll in
+    /// progress, in order.
+    memory_requests: Vec<MemoryRequest>,
     /// The bus accesses that peripherals asked for in the poll in
     /// progress, in the order they asked, each with the waker to wake with
     /// its answer: none once its wait is gone. See [`WaitRequest::Access`].
@@ -253,6 +256,7 @@ impl Io {
             woken: vec![0; words],
             requests_changed: true,
             timers_changed: true,
+            memory_requests: Vec::new(),
             accesses: Vec::new(),
             answers: Vec::new(),
         }
@@ -374,7 +378,9 @@ impl Io {
                 any |= due[word];
             }
             if any == 0 {
-                // Nobody else is due: the bus accesses asked for are made.
+                // Nobody else is due: what was asked of the memories is done,
+                // and then the bus accesses asked for are made.
+                self.request_memory(mem);
                 if self.accesses.is_empty() {
                     break;
                 }
@@ -629,6 +635,7 @@ impl Io {
                 WaitRequest::Access(wait, access, waker) => {
                     self.accesses.push(((id, wait), access, Some(waker)));
                 }
+                WaitRequest::Memory(request) => self.memory_requests.push(request),
                 WaitRequest::CancelAccess(wait) => {
                     let key = (id, wait);
                     self.answers.retain(|&(asked, _)| asked != key);
@@ -638,6 +645,15 @@ impl Io {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Do what peripherals asked of the memories they program.
+    fn request_memory(&mut self, mem: &mut dyn Memory) {
+        for request in self.memory_requests.drain(..) {
+            if let Err(fault) = mem.request(request) {
+                self.fault.get_or_insert(fault);
             }
         }
     }

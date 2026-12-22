@@ -96,6 +96,20 @@ pub enum ResetRequest {
     ReleaseFrom(u32),
 }
 
+/// What a peripheral that programs a memory, such as a flash controller, asks
+/// of that memory. See [`BusCx::memory`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemoryRequest {
+    /// Close the memory at this address: until it opens, the core's reads and
+    /// fetches from it go to the peripheral at their address, which may
+    /// answer them later.
+    Close(u32),
+    /// Open the memory at this address again.
+    Open(u32),
+    /// Have the memory hold `data` from the address `addr`.
+    Program { addr: u32, data: Vec<u8> },
+}
+
 /// What a wait of a peripheral asks its chip to arrange. The number tells
 /// the waits of one peripheral apart.
 pub enum WaitRequest {
@@ -117,6 +131,9 @@ pub enum WaitRequest {
     Access(u64, IoAccess, Waker),
     /// The wait for an access is gone: its answer is not wanted.
     CancelAccess(u64),
+    /// Nothing to wait for: ask something of a memory. See
+    /// [`BusCx::memory`].
+    Memory(MemoryRequest),
 }
 
 /// What a peripheral's wait is for.
@@ -687,6 +704,13 @@ impl<'a> BusCx<'a> {
         std::mem::take(&mut self.waits)
     }
 
+    /// Ask something of a memory that this peripheral programs, from a poll.
+    /// The chip does it at this cycle, before the bus accesses asked for at
+    /// it, and stops the run if its memory cannot.
+    pub fn memory(&mut self, request: MemoryRequest) {
+        self.wait(WaitRequest::Memory(request));
+    }
+
     /// The answer to the bus access that the wait `wait` of the peripheral
     /// being polled asked for with [`WaitRequest::Access`], once the chip
     /// has made it: what a read reads, or 0 for a write. It is given once,
@@ -761,6 +785,9 @@ impl Waits {
                 },
                 WaitRequest::Access(..) | WaitRequest::CancelAccess(_) => {
                     panic!("a peripheral polled by hand has no bus to make an access on")
+                }
+                WaitRequest::Memory(_) => {
+                    panic!("a peripheral polled by hand has no memory to program")
                 }
             }
         }

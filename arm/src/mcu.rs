@@ -21,7 +21,7 @@ use microsim_core::ComponentFault;
 use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
 };
-use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
+use microsim_core::peripheral::{AddressMap, MemoryRequest, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
@@ -45,6 +45,16 @@ struct Region {
     base: u32,
     data: Vec<u8>,
     writes: Writes,
+    /// A peripheral that programs the region keeps the core from reading it.
+    closed: bool,
+}
+
+impl Region {
+    /// The little-endian value at `offset`.
+    fn value(&self, offset: usize, size: Size) -> u32 {
+        let bytes = &self.data[offset..offset + size.bytes() as usize];
+        bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte))
+    }
 }
 
 /// What a write by the core does to a region.
@@ -57,6 +67,8 @@ enum Writes {
     /// Flash, which is written by loading firmware. Programming it is not
     /// modelled.
     Unmodelled,
+    /// Flash that a peripheral programs, which gets the write.
+    Programmed,
 }
 
 /// The chip's memories.
@@ -87,17 +99,29 @@ impl Memory {
     /// Read without side effects, for tests and debuggers.
     pub fn peek(&self, addr: u32, size: Size) -> Option<u32> {
         let (region, offset) = self.locate(addr, size)?;
-        let bytes = &self.regions[region].data[offset..offset + size.bytes() as usize];
-        Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
+        Some(self.regions[region].value(offset, size))
     }
 
-    /// Write by the core. `None` if no memory is there.
+    /// Read by the core or a bus master. `None` if no memory is there, or if
+    /// it is closed: then the peripheral that programs it gets the access.
+    fn fetch(&self, addr: u32, size: Size) -> Option<u32> {
+        let (region, offset) = self.locate(addr, size)?;
+        let region = &self.regions[region];
+        if region.closed {
+            return None;
+        }
+        Some(region.value(offset, size))
+    }
+
+    /// Write by the core. `None` if no memory is there, or if a peripheral
+    /// programs it.
     fn store(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), ComponentFault>> {
         let (region, offset) = self.locate(addr, size)?;
         let region = &mut self.regions[region];
         match region.writes {
             Writes::Stored => {}
             Writes::Ignored => return Some(Ok(())),
+            Writes::Programmed => return None,
             Writes::Unmodelled => {
                 return Some(Err(ComponentFault::Unmodelled { what: "writing to flash" }));
             }
@@ -152,7 +176,7 @@ impl chip::Memory for Memory {
 
     /// A bus master reads as the core does.
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
-        self.peek(addr, size).map(Ok)
+        self.fetch(addr, size).map(Ok)
     }
 
     /// A bus master writes as the core does.
@@ -163,6 +187,29 @@ impl chip::Memory for Memory {
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.store(addr, size, value)
+    }
+
+    /// Only a region that [`Layout::programs`] gave a peripheral takes
+    /// requests.
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        let (MemoryRequest::Close(addr)
+        | MemoryRequest::Open(addr)
+        | MemoryRequest::Program { addr, .. }) = request;
+        let (region, offset) = self
+            .locate(addr, Size::Byte)
+            .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
+            .ok_or(ComponentFault::BadDataAddress { addr })?;
+        let region = &mut self.regions[region];
+        match request {
+            MemoryRequest::Close(_) => region.closed = true,
+            MemoryRequest::Open(_) => region.closed = false,
+            MemoryRequest::Program { data, .. } => region
+                .data
+                .get_mut(offset..offset + data.len())
+                .ok_or(ComponentFault::BadDataAddress { addr })?
+                .copy_from_slice(&data),
+        }
+        Ok(())
     }
 }
 
@@ -189,7 +236,7 @@ impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
     fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, ComponentFault> {
-        if let Some(half) = self.mem.peek(addr, Size::Half) {
+        if let Some(half) = self.mem.fetch(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));
         }
         if let Some(half) = self.chip.peek(addr, Size::Half, self.start) {
@@ -205,7 +252,7 @@ impl Bus for InstructionBus<'_> {
         size: Size,
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
-        if let Some(value) = self.mem.peek(addr, size) {
+        if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
         let at = self.start + u64::from(cycle);
@@ -349,26 +396,23 @@ impl Layout {
         fill: u8,
     ) -> &mut Self {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
-        self.mem.regions.push(Region { name, base, data: vec![fill; size as usize], writes });
+        let data = vec![fill; size as usize];
+        self.mem.regions.push(Region { name, base, data, writes, closed: false });
         self
     }
 
     /// Add a read-only memory that holds `contents`. A write by the core
     /// has no effect and is no fault.
     pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
-        self.mem.regions.push(Region { name, base, data: contents, writes: Writes::Ignored });
+        let writes = Writes::Ignored;
+        self.mem.regions.push(Region { name, base, data: contents, writes, closed: false });
         self
     }
 
     /// Show the region called `name` at `base` too, such as flash at
     /// address 0 for the vector table.
     pub fn alias(&mut self, base: u32, name: &str) -> &mut Self {
-        let region = self
-            .mem
-            .regions
-            .iter()
-            .position(|region| region.name == name)
-            .expect("the region exists");
+        let region = self.region(name);
         self.mem.aliases.push((base, region));
         self
     }
@@ -384,6 +428,34 @@ impl Layout {
         let id = self.peripherals.push(name, peripheral);
         self.map.claim(first, last, id);
         id
+    }
+
+    /// Have `peripheral` program the region called `name`, as a flash
+    /// controller does, with [`BusCx::memory`].
+    ///
+    /// The peripheral gets the writes to the region's addresses, and to those
+    /// of its aliases, and while it has the region closed the reads too. It
+    /// can answer the core later, with [`BusCx::defer`]. An alias that is
+    /// added after this is not covered.
+    ///
+    /// [`BusCx::memory`]: microsim_core::peripheral::BusCx::memory
+    /// [`BusCx::defer`]: microsim_core::peripheral::BusCx::defer
+    pub fn programs(&mut self, peripheral: PeripheralId, name: &str) -> &mut Self {
+        let index = self.region(name);
+        let region = &mut self.mem.regions[index];
+        region.writes = Writes::Programmed;
+        let (base, size) = (region.base, region.data.len() as u32);
+        let aliases = self.mem.aliases.iter().filter(|&&(_, shown)| shown == index);
+        for first in std::iter::once(base).chain(aliases.map(|&(base, _)| base)) {
+            self.map.claim(first, first + (size - 1), peripheral);
+        }
+        self
+    }
+
+    /// The index of the region called `name`.
+    fn region(&self, name: &str) -> usize {
+        let found = self.mem.regions.iter().position(|region| region.name == name);
+        found.expect("the region exists")
     }
 
     /// Add a peripheral with no addresses, such as the chip's reset logic,

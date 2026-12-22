@@ -4,7 +4,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
@@ -614,6 +614,119 @@ fn only_the_core_can_wait_for_an_answer() {
     assert_eq!(mcu.write(SLOW, Size::Word, 1), refused.map(|_| ()));
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[2], 26);
+}
+
+/// A flash controller. A write to the flash closes it, and 25 cycles later
+/// the word is programmed and the flash opens. An access to it before then is
+/// answered as it opens.
+#[derive(Clone, Default)]
+struct FlashRegs {
+    written: Option<(u32, u32)>,
+    waiting: bool,
+}
+
+impl MemoryMapped for FlashRegs {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        cx.defer()?;
+        self.waiting = true;
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.written = Some((addr, value));
+        Ok(())
+    }
+}
+
+impl Registers for FlashRegs {}
+
+async fn program(cx: Cx<FlashRegs>) {
+    loop {
+        let Some((addr, value)) = cx.regs(|regs| regs.written.take()) else {
+            cx.written().await;
+            continue;
+        };
+        cx.access(|_, bus| bus.memory(MemoryRequest::Close(addr)));
+        cx.clocks(25).await;
+        cx.access(|_, bus| {
+            bus.memory(MemoryRequest::Program { addr, data: value.to_le_bytes().to_vec() });
+            bus.memory(MemoryRequest::Open(addr));
+        });
+        if cx.regs(|regs| std::mem::take(&mut regs.waiting)) {
+            let access = cx.deferred().await;
+            let read = cx.bus_read(access.addr, access.size).await;
+            cx.answer(access, Ok(read.expect("the flash is open")));
+        }
+    }
+}
+
+/// A chip with [`FlashRegs`], and the program `elf` in its flash, which 0
+/// shows too.
+fn flash_chip(elf: &[u8]) -> Standalone {
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let id = builder.unmapped("FLASH", Async::new(FlashRegs::default(), program));
+    builder.programs(id, "flash");
+    let mut mcu = Standalone::new(builder).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// The write takes cycles 0 and 1, and the flash is closed for 25 cycles from
+/// edge 2. The core has fetched nothing more, so it waits.
+#[test]
+fn the_core_waits_for_code_in_a_memory_that_is_being_programmed() {
+    for flash in [FLASH, 0] {
+        let mut mcu = flash_chip(thumb_asm!(
+            "
+                .word 0x20001000, main
+                .thumb_func
+            main:
+                str r1, [r0]
+                ldr r2, [r0]
+                b .
+            "
+        ));
+        (mcu.cpu.r[0], mcu.cpu.r[1]) = (flash + 0x800, 0x1234_5678);
+        mcu.step().unwrap();
+        assert_eq!(mcu.cycles(), 2);
+        assert_eq!(mcu.read(0x800, Size::Word), Ok(0xFFFF_FFFF), "not programmed yet");
+        assert_eq!(mcu.run_until(us(27)), Ok(Stop::Deadline));
+        assert_eq!(mcu.cpu.r[2], 0);
+        assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+        assert_eq!(mcu.cpu.r[2], 0x1234_5678);
+        assert_eq!(mcu.read(FLASH + 0x800, Size::Word), Ok(0x1234_5678));
+    }
+}
+
+/// Code in RAM runs on while the flash is programmed, until it reads the
+/// flash.
+#[test]
+fn only_an_access_to_the_memory_that_is_being_programmed_waits() {
+    let mut mcu = flash_chip(BX_R4);
+    let code = [
+        0x6001, // str r1, [r0]
+        0x2307, // movs r3, #7
+        0x6802, // ldr r2, [r0]
+        0xE7FE, // b .
+    ];
+    for (addr, half) in (RAM..).step_by(2).zip(code) {
+        mcu.write(addr, Size::Half, half).unwrap();
+    }
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4]) = (FLASH + 0x800, 0x1234_5678, RAM | 1);
+    assert_eq!(mcu.run_until(us(15)), Ok(Stop::Deadline));
+    assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0, 7));
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[2], 0x1234_5678);
 }
 
 /// Jumps to the address in `r4`.

@@ -7,8 +7,8 @@ use super::*;
 use crate::fault::PeripheralFault;
 use crate::peripheral::task::{Async, Cx, Registers, Wait};
 use crate::peripheral::{
-    AddressMap, BusError, MemoryMapped, Peripheral, PeripheralId, Peripherals, Signal, WaitFor,
-    WaitRequest,
+    AddressMap, BusError, MemoryMapped, MemoryRequest, Peripheral, PeripheralId, Peripherals,
+    Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets};
 use crate::sim::{ClockChange, first};
@@ -504,6 +504,35 @@ fn a_deferred_answer_that_faults_names_its_peripheral() {
     let fault = PeripheralFault::Unmodelled { what: "this write" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(answer, Some(Err(fault)));
+}
+
+/// A peripheral that closes the memory at [`RAM`] at every poll.
+struct Closer;
+
+impl MemoryMapped for Closer {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Closer {
+    fn poll(&mut self, cx: &mut BusCx) {
+        cx.memory(MemoryRequest::Close(RAM));
+    }
+}
+
+/// [`Ram`] does not say how a peripheral programs it.
+#[test]
+fn programming_a_memory_that_no_peripheral_programs_stops_the_run() {
+    let mut bench = Bench::of(|_| (Probe::default(), Closer));
+    let id = bench.ids[1];
+    let performed = bench.performing(5, |_, _| ((), Also::One(id)));
+    let what = "a peripheral's programming of this memory";
+    assert_eq!(performed.fault, Some(ComponentFault::Unmodelled { what }));
 }
 
 /// A fault of a register access names the peripheral the register is

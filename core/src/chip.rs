@@ -32,7 +32,9 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::fault::ComponentFault;
 use crate::finding::FindingKind;
-use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size};
+use crate::peripheral::{
+    BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
+};
 use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
 use crate::units::Frequency;
@@ -729,6 +731,14 @@ pub trait Memory: Send + 'static {
         _value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.debug_read(addr, size).map(|_| Err(ComponentFault::Unmodelled { what: MASTER }))
+    }
+
+    /// Do what a peripheral that programs this memory asks: see
+    /// [`BusCx::memory`].
+    ///
+    /// A memory that no peripheral can program faults.
+    fn request(&mut self, _: MemoryRequest) -> Result<(), ComponentFault> {
+        Err(ComponentFault::Unmodelled { what: "a peripheral's programming of this memory" })
     }
 
     /// An access to an address that neither memory nor a peripheral has,
