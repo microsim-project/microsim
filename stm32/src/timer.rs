@@ -1,5 +1,8 @@
 //! The timers of the STM32C0 and the STM32G0.
 //!
+//! Another family's timers with these registers can use the model through
+//! [`add`], with a table of [`Capabilities`] of their own.
+//!
 //! The C0's TIM1, TIM3, TIM14, TIM16 and TIM17 follow RM0490 rev 6 chapters 17
 //! to 20, and the G0's, with TIM2, TIM6, TIM7 and TIM15, RM0444 rev 6 chapters
 //! 21 to 25 (see [`g0`]). The sections cited are RM0490's.
@@ -278,6 +281,8 @@ pub mod reg {
     /// The G0's TIM1, TIM2 and TIM3 (RM0444 rev 6 sections 21.4.23 and
     /// 22.4.23).
     pub const OR1: u32 = 0x50;
+    /// The PY32F030's TIM14, in the place of TIMx_OR1.
+    pub const OR: u32 = 0x50;
     pub const TISEL: u32 = 0x68;
 
     /// TIMx_CCRn, for channels 1 to 6.
@@ -493,6 +498,9 @@ pub const BKCMPP: u32 = 0b11 << 10;
 /// TIMx_OR1's OCREF_CLR, on the G0.
 pub const OCREF_CLR: u32 = 0b11;
 
+/// TIMx_OR's TI1_RMP, on the PY32F030's TIM14.
+pub const TI1_RMP: u32 = 0b11;
+
 /// A source that a selection field can choose other than the pin: its
 /// value, and the fault that refuses it, which names it.
 pub type Source = (u32, &'static str);
@@ -550,6 +558,9 @@ pub struct Capabilities {
     pub pins: usize,
     /// The channels with a complementary output, the first ones.
     pub complementary: usize,
+    /// The channels with a polarity bit CCxNP, the first ones. On one without
+    /// a complementary output, only input capture uses it.
+    pub negated: usize,
     /// Whether the channels on pins capture. TIM14's could too, but the model
     /// refuses it there.
     pub captures: bool,
@@ -560,6 +571,9 @@ pub struct Capabilities {
     /// TIMx_SMCR. With it come the trigger, and capture from the
     /// neighbouring input and from TRC (CCxS 10 and 11).
     pub smcr: u32,
+    /// Whether the place of TIMx_SMCR, on a timer without it, reads as 0 and
+    /// takes a write of 0.
+    pub null_smcr: bool,
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
@@ -598,8 +612,14 @@ pub struct Capabilities {
     pub break_comparators: u32,
     /// Whether it has TIMx_OR1.
     pub or1: bool,
+    /// Whether it has TIMx_OR, with TI1_RMP, whose every value selects TI1.
+    /// Input capture alone uses it.
+    pub ti1_rmp: bool,
     /// TIMx_TISEL, if it has one.
     pub tisel: Tisel,
+    /// Whether the second of two matches at consecutive ticks can be missed,
+    /// as the errata of the C0 and the G0 have it (see `Regs::tick`).
+    pub misses_matches: bool,
     /// How many interrupt lines it has.
     pub interrupts: usize,
     /// Whether its registers take byte accesses.
@@ -620,11 +640,13 @@ pub mod c0 {
         channels: 6,
         pins: 4,
         complementary: 3,
+        negated: 4,
         captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
+        null_smcr: false,
         ocref_clear: true,
         retriggerable: true,
         combined: true,
@@ -692,8 +714,10 @@ pub mod c0 {
         etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
         break_comparators: 0,
         or1: false,
+        ti1_rmp: false,
         // Section 17.4.28.
         tisel: Tisel::Reserved,
+        misses_matches: true,
         interrupts: 2,
         bytes: false,
     };
@@ -706,11 +730,13 @@ pub mod c0 {
         channels: 4,
         pins: 4,
         complementary: 0,
+        negated: 4,
         captures: true,
         up_down: true,
         cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | UIFREMAP,
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
+        null_smcr: false,
         ocref_clear: true,
         retriggerable: true,
         combined: true,
@@ -743,8 +769,10 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
+        ti1_rmp: false,
         // Section 18.4.25.
         tisel: Tisel::Reserved,
+        misses_matches: true,
         interrupts: 1,
         bytes: false,
     };
@@ -755,10 +783,12 @@ pub mod c0 {
         channels: 1,
         pins: 1,
         complementary: 0,
+        negated: 1,
         captures: false,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
+        null_smcr: false,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -778,8 +808,10 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
+        ti1_rmp: false,
         // Section 19.4.12: values above 0100 are reserved.
         tisel: Tisel::UpTo(0b0100),
+        misses_matches: true,
         interrupts: 1,
         bytes: true,
     };
@@ -791,10 +823,12 @@ pub mod c0 {
         channels: 1,
         pins: 1,
         complementary: 1,
+        negated: 1,
         captures: true,
         up_down: false,
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
+        null_smcr: false,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -818,9 +852,11 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
+        ti1_rmp: false,
         // Sections 20.6.18 and 20.6.20: TI1SEL also selects clocks, which
         // differ between TIM16 and TIM17.
         tisel: Tisel::Sources,
+        misses_matches: true,
         interrupts: 1,
         bytes: false,
     };
@@ -894,11 +930,13 @@ pub mod g0 {
         channels: 0,
         pins: 0,
         complementary: 0,
+        negated: 0,
         captures: false,
         up_down: false,
         // Section 23.4.1.
         cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
         smcr: 0,
+        null_smcr: false,
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -921,7 +959,9 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
+        ti1_rmp: false,
         tisel: Tisel::Absent,
+        misses_matches: true,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
@@ -936,12 +976,14 @@ pub mod g0 {
         channels: 2,
         pins: 2,
         complementary: 1,
+        negated: 2,
         captures: true,
         up_down: false,
         // Section 25.5.1.
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         // Section 25.5.3.
         smcr: SMS | SMS_3 | TS | MSM,
+        null_smcr: false,
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
         ocref_clear: false,
         retriggerable: true,
@@ -966,6 +1008,8 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: BKCMPE,
         or1: false,
+        ti1_rmp: false,
+        misses_matches: true,
         // Section 25.5.20.
         tisel: Tisel::Named(&[
             &[
@@ -1482,7 +1526,7 @@ pub struct Regs {
     rcr: u32,
     af1: u32,
     af2: u32,
-    /// TIMx_OR1, on a timer with it.
+    /// TIMx_OR1 or TIMx_OR, on a timer with one.
     or1: u32,
     /// The repetition counter, REP_CNT, which counts the overflows down to
     /// the next update event.
@@ -1860,7 +1904,8 @@ impl Regs {
         for index in self.outputs() {
             let ccr = self.channels[index].ccr_now;
             let matched = self.cnt == ccr;
-            let missed = matched && missing && self.channels[index].matched;
+            let missed =
+                self.caps.misses_matches && matched && missing && self.channels[index].matched;
             self.channels[index].matched = matched;
             if missed {
                 continue;
@@ -2266,10 +2311,10 @@ impl Regs {
             reg::CR1 => self.cr1 | bit(self.down, DIR),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
             // The model refuses all but the reset value of TIMx_SMCR.
-            reg::SMCR if caps.slave() => 0,
+            reg::SMCR if caps.slave() || caps.null_smcr => 0,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
-            reg::OR1 if caps.or1 => self.or1,
+            reg::OR1 if caps.or1 || caps.ti1_rmp => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
@@ -2313,7 +2358,7 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if caps.cr2 != 0 => self.write_cr2(value)?,
-            reg::SMCR if caps.slave() => self.write_smcr(value)?,
+            reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value)?,
             reg::DIER => self.write_dier(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
@@ -2371,6 +2416,10 @@ impl Regs {
             reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
             reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
             reg::OR1 if caps.or1 => self.write_or1(value)?,
+            reg::OR if caps.ti1_rmp => {
+                reserved(value, TI1_RMP, "a reserved bit of TIMx_OR")?;
+                self.or1 = value;
+            }
             reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
@@ -2513,12 +2562,13 @@ impl Regs {
         let complementary = (0..self.caps.pins)
             .filter(|&index| self.caps.complementary(index))
             .fold(0, |bits, index| bits | CC1NE << (4 * index));
+        let negated = (1..=self.caps.negated).fold(0, |bits, n| bits | ccnp(n));
         // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
         let internal = (self.caps.pins..self.channels.len())
             .fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
         reserved(
             value,
-            self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary | internal,
+            self.per_channel(CC1E | CC1P, 4) | negated | complementary | internal,
             "a reserved bit of TIMx_CCER",
         )?;
         self.check_channels(self.cr1, self.ccmr, value)?;

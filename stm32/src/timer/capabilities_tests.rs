@@ -65,6 +65,8 @@ fn a_timers_break_inputs_reset_enabled() {
 fn a_timers_outputs_and_breaks_agree() {
     for &(name, caps, _) in TIMERS {
         assert!(caps.pins <= caps.channels, "{name} pins");
+        assert!(caps.complementary <= caps.negated, "{name} CCxNP");
+        assert!(caps.negated <= caps.pins, "{name} CCxNP on pins");
         assert!(caps.complementary <= caps.pins, "{name} complementary outputs");
         assert!(caps.dma || !caps.burst, "{name} DMA bursts");
         assert_eq!(caps.break_inputs > 0, caps.breaks(), "{name} break inputs");

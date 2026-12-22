@@ -1,0 +1,249 @@
+//! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: PY32F030 Reference Manual
+//! V1.6 chapters 17 to 20.
+//!
+//! They are the STM32C0's timers without what those have on top of older
+//! ones, and share their model (see [`microsim_stm32::timer`], also for the
+//! timing and for what is not modelled). They have no TIMx_AF1, TIMx_AF2 or
+//! TIMx_TISEL, no UIFREMAP, and no OCxM or SMS values above 0111. TIM1 has four
+//! channels and one break input. TIM3 has no ETR, TIM14 no one-pulse mode and
+//! TIM16 and TIM17 no CCUS. TIM14_OR selects what TIM14's channel captures.
+//!
+//! The timer clock is PCLK when the APB prescaler is 1, else twice PCLK (figure
+//! 8-1).
+//!
+//! The manual names no size of access. The model takes half-words and words, as
+//! on the STM32C0, and refuses bytes.
+//!
+//! TIM14, TIM16 and TIM17 have no TIMx_SMCR, but Puya's HAL reads it whenever
+//! it starts a timer, and writes 0 to it. Its place reads as 0 and takes only
+//! 0.
+//!
+//! The comparators as break inputs and the voltage detector's break are chosen
+//! in SYSCFG_CFGR2, which refuses them (see [`crate::syscfg`]).
+// TODO: measure on hardware: whether these timers miss the second of two
+// matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
+// (the model: no, as no document of Puya's says so), what byte accesses do, and
+// what the place of TIMx_SMCR reads on the timers without it.
+
+use microsim_stm32::timer::{
+    self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, DIR, DTG,
+    LOCK, MMS, MOE, MSM, OPM, OSSI, OSSR, SMS, TI1S, Tisel, UDE, UDIS, UG, UIE, URS, c0, ccde, ccg,
+    ccie, ois, oisn, reg,
+};
+use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
+
+/// `TS[2:0]` in TIMx_SMCR.
+const TS: u32 = 0b111 << 4;
+const OCCS: u32 = 1 << 3;
+/// TIMx_BDTR, sections 17.4.18 and 20.3.13.
+const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
+
+/// TIM1, the advanced-control timer (chapter 17): four channels, three of them
+/// with a complementary output.
+pub const TIM1: Capabilities = Capabilities {
+    channels: 4,
+    // Section 17.4.9: TIM1_CCER has no CC4NP.
+    negated: 3,
+    // Section 17.4.1.
+    cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD,
+    // Section 17.4.3.
+    smcr: 0xFFFF,
+    // Sections 17.4.7 and 17.4.8: OCxM is three bits.
+    retriggerable: false,
+    combined: false,
+    asymmetric: false,
+    // Section 17.4.2.
+    cr2: timer::CCUS
+        | CCPC
+        | CCDS
+        | MMS
+        | TI1S
+        | ois(1)
+        | oisn(1)
+        | ois(2)
+        | oisn(2)
+        | ois(3)
+        | oisn(3)
+        | ois(4),
+    // Section 17.4.6.
+    egr: c0::TIM1.egr & !timer::B2G,
+    // Section 17.4.13.
+    rcr: 0xFF,
+    bdtr: BDTR,
+    break_inputs: 1,
+    af1: None,
+    af2: 0,
+    etr_sources: &[],
+    tisel: Tisel::Absent,
+    misses_matches: false,
+    ..c0::TIM1
+};
+
+/// TIM3 (chapter 18): four channels, counting up, down or centre-aligned.
+pub const TIM3: Capabilities = Capabilities {
+    // Section 18.4.1.
+    cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD,
+    // Section 18.4.3: no ETR settings.
+    smcr: SMS | OCCS | TS | MSM,
+    // Sections 18.4.7 and 18.4.8: OCxM is three bits.
+    retriggerable: false,
+    combined: false,
+    asymmetric: false,
+    af1: None,
+    tisel: Tisel::Absent,
+    misses_matches: false,
+    ..c0::TIM3
+};
+
+/// TIM14 (chapter 19): one channel, counting up.
+pub const TIM14: Capabilities = Capabilities {
+    // Section 19.4.1.
+    cr1: CEN | UDIS | URS | ARPE | CKD,
+    null_smcr: true,
+    // Section 19.4.11: TIM14_OR.
+    ti1_rmp: true,
+    tisel: Tisel::Absent,
+    misses_matches: false,
+    bytes: false,
+    ..c0::TIM14
+};
+
+/// TIM16 and TIM17 (chapter 20): one channel with a complementary output,
+/// counting up.
+pub const TIM16: Capabilities = Capabilities {
+    // Section 20.3.1.
+    cr1: CEN | UDIS | URS | OPM | ARPE | CKD,
+    null_smcr: true,
+    // Section 20.3.2.
+    cr2: CCPC | CCDS | ois(1) | oisn(1),
+    // Section 20.3.3.
+    dier: UIE | ccie(1) | COMIE | BIE | UDE | ccde(1),
+    // Section 20.3.5.
+    egr: UG | ccg(1) | timer::COMG | BG,
+    bdtr: BDTR,
+    af1: None,
+    tisel: Tisel::Absent,
+    misses_matches: false,
+    ..c0::TIM16
+};
+
+const fn register(name: &'static str, offset: u32, reset: u32) -> ModelledRegister {
+    ModelledRegister { name, offset, reset: Some(reset) }
+}
+
+/// The registers of TIM1, with the reset values of section 17.4.
+pub const TIM1_REGISTERS: &[ModelledRegister] = &[
+    register("CR1", reg::CR1, 0),
+    register("CR2", reg::CR2, 0),
+    register("SMCR", reg::SMCR, 0),
+    register("DIER", reg::DIER, 0),
+    register("SR", reg::SR, 0),
+    register("EGR", reg::EGR, 0),
+    register("CCMR1", reg::CCMR1, 0),
+    register("CCMR2", reg::CCMR2, 0),
+    register("CCER", reg::CCER, 0),
+    register("CNT", reg::CNT, 0),
+    register("PSC", reg::PSC, 0),
+    register("ARR", reg::ARR, 0xFFFF),
+    register("RCR", reg::RCR, 0),
+    register("CCR1", reg::CCR1, 0),
+    register("CCR2", reg::CCR2, 0),
+    register("CCR3", reg::CCR3, 0),
+    register("CCR4", reg::CCR4, 0),
+    register("BDTR", reg::BDTR, 0),
+    register("DCR", reg::DCR, 0),
+    register("DMAR", reg::DMAR, 0),
+];
+
+/// The registers of TIM3, with the reset values of section 18.4.
+pub const TIM3_REGISTERS: &[ModelledRegister] = &[
+    register("CR1", reg::CR1, 0),
+    register("CR2", reg::CR2, 0),
+    register("SMCR", reg::SMCR, 0),
+    register("DIER", reg::DIER, 0),
+    register("SR", reg::SR, 0),
+    register("EGR", reg::EGR, 0),
+    register("CCMR1", reg::CCMR1, 0),
+    register("CCMR2", reg::CCMR2, 0),
+    register("CCER", reg::CCER, 0),
+    register("CNT", reg::CNT, 0),
+    register("PSC", reg::PSC, 0),
+    register("ARR", reg::ARR, 0xFFFF),
+    register("CCR1", reg::CCR1, 0),
+    register("CCR2", reg::CCR2, 0),
+    register("CCR3", reg::CCR3, 0),
+    register("CCR4", reg::CCR4, 0),
+    register("DCR", reg::DCR, 0),
+    register("DMAR", reg::DMAR, 0),
+];
+
+/// The registers of TIM14, with the reset values of section 19.4.
+pub const TIM14_REGISTERS: &[ModelledRegister] = &[
+    register("CR1", reg::CR1, 0),
+    register("DIER", reg::DIER, 0),
+    register("SR", reg::SR, 0),
+    register("EGR", reg::EGR, 0),
+    register("CCMR1", reg::CCMR1, 0),
+    register("CCER", reg::CCER, 0),
+    register("CNT", reg::CNT, 0),
+    register("PSC", reg::PSC, 0),
+    register("ARR", reg::ARR, 0xFFFF),
+    register("CCR1", reg::CCR1, 0),
+    register("OR", reg::OR, 0),
+];
+
+/// The registers of TIM16 and TIM17, with the reset values of section 20.3.
+pub const TIM16_REGISTERS: &[ModelledRegister] = &[
+    register("CR1", reg::CR1, 0),
+    register("CR2", reg::CR2, 0),
+    register("DIER", reg::DIER, 0),
+    register("SR", reg::SR, 0),
+    register("EGR", reg::EGR, 0),
+    register("CCMR1", reg::CCMR1, 0),
+    register("CCER", reg::CCER, 0),
+    register("CNT", reg::CNT, 0),
+    register("PSC", reg::PSC, 0),
+    register("ARR", reg::ARR, 0xFFFF),
+    register("RCR", reg::RCR, 0),
+    register("CCR1", reg::CCR1, 0),
+    register("BDTR", reg::BDTR, 0),
+    register("DCR", reg::DCR, 0),
+    register("DMAR", reg::DMAR, 0),
+];
+
+/// The signals of TIM1 that the model has. ETR's uses are refused.
+pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("CH2N", Direction::Out),
+    ("CH3N", Direction::Out),
+    ("BKIN", Direction::In),
+];
+
+pub use microsim_stm32::timer::{TIM3_SIGNALS, TIM14_SIGNALS, TIM16_SIGNALS};
+
+/// Add TIM1.
+pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM1, description, cx);
+}
+
+/// Add TIM3.
+pub fn add_tim3(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM3, description, cx);
+}
+
+/// Add TIM14.
+pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM14, description, cx);
+}
+
+/// Add TIM16 or TIM17.
+pub fn add_tim16(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM16, description, cx);
+}
+
+#[cfg(test)]
+mod tests;

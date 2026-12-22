@@ -1,0 +1,336 @@
+//! Timer tests against the PY32F030 Reference Manual V1.6 ("RM"), of the PY32's
+//! own registers, pins, interrupts and clock. What the timers share with the
+//! STM32C0's is tested there.
+//!
+//! They run on a whole PY32F030 whose core sleeps while the test reads and
+//! writes registers at chosen cycles, as a debugger would. A counter enabled at
+//! cycle 100 with PSC = 0 steps at 101, 102 and so on. The pins are those of
+//! the PY32F030 Datasheet V1.8 chapter 3.
+
+use microsim_asm::thumb_asm;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::timer::{BIF, CC1E, CC1IF, CC1NE, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm};
+
+use super::*;
+use crate::py32f030::{Config, Standalone, device};
+
+const TIM1_BASE: u32 = 0x4001_2C00;
+const TIM3_BASE: u32 = 0x4000_0400;
+const TIM14_BASE: u32 = 0x4000_2000;
+const TIM16_BASE: u32 = 0x4001_4400;
+const TIM17_BASE: u32 = 0x4001_4800;
+const TIMERS: [u32; 5] = [TIM1_BASE, TIM3_BASE, TIM14_BASE, TIM16_BASE, TIM17_BASE];
+const RCC_CFGR: u32 = 0x4002_1008;
+
+struct Bench {
+    mcu: Standalone,
+    /// The timer under test.
+    base: u32,
+    /// Drivers from outside, by pin.
+    drivers: Vec<(&'static str, DriverId)>,
+}
+
+/// A PY32F030 sleeping in a WFI loop, with GPIOA, SYSCFG, the DMA and the
+/// timers clocked.
+fn bench(base: u32) -> Bench {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let ahbenr = mcu.read(0x4002_1038, Size::Word).unwrap();
+    for (addr, value) in [
+        (0x4002_1034, 1),                               // RCC_IOPENR: GPIOA
+        (0x4002_1038, ahbenr | 1),                      // RCC_AHBENR: DMA
+        (0x4002_103C, 1 << 1),                          // RCC_APBENR1: TIM3
+        (0x4002_1040, 1 | 1 << 11 | 1 << 15 | 3 << 17), // RCC_APBENR2: SYSCFG and the others
+    ] {
+        mcu.write(addr, Size::Word, value).unwrap();
+    }
+    Bench { mcu, base, drivers: Vec::new() }
+}
+
+impl Bench {
+    /// Let the chip run up to `cycle`.
+    fn at(&mut self, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
+        self
+    }
+
+    /// Put pin PAx, `pin`, on alternate function `af`.
+    fn alternate(&mut self, pin: u32, af: u32) -> &mut Self {
+        let afr = 0x5000_0020 + 4 * (pin / 8);
+        let old = self.mcu.read(afr, Size::Word).unwrap();
+        self.mcu.write(afr, Size::Word, old | af << (4 * (pin % 8))).unwrap();
+        let moder = self.mcu.read(0x5000_0000, Size::Word).unwrap();
+        let moder = moder & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
+        self.mcu.write(0x5000_0000, Size::Word, moder).unwrap();
+        self
+    }
+
+    #[track_caller]
+    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+        self.mcu.write(self.base + offset, Size::Word, value).unwrap();
+        self
+    }
+
+    /// The text of the fault that a write raises.
+    #[track_caller]
+    fn refused(&mut self, offset: u32, value: u32) -> String {
+        self.mcu.write(self.base + offset, Size::Word, value).unwrap_err().to_string()
+    }
+
+    fn read(&mut self, offset: u32) -> u32 {
+        self.mcu.read(self.base + offset, Size::Word).unwrap()
+    }
+
+    /// Drive a pin from outside at the edge of `cycle`.
+    fn drive(&mut self, pin: &'static str, drive: Drive, cycle: u64) -> &mut Self {
+        let known = self.drivers.iter().find(|&&(name, _)| name == pin).map(|&(_, driver)| driver);
+        let driver = known.unwrap_or_else(|| {
+            let net = self.mcu.pin(pin).unwrap();
+            let outside = self.mcu.sim.add_component("outside", None);
+            self.mcu.sim.set_rails(outside, self.mcu.rails);
+            let driver = self.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+            self.drivers.push((pin, driver));
+            driver
+        });
+        let time = self.mcu.time_of_cycle(cycle);
+        self.mcu.schedule_drive(driver, drive, time);
+        self
+    }
+
+    /// The timers' interrupts that are requested at `cycle`.
+    fn requested(&self, cycle: u64) -> Vec<u32> {
+        let requests = self.mcu.chip.io.interrupts(cycle);
+        [13, 14, 16, 19, 21, 22].into_iter().filter(|irq| requests >> irq & 1 != 0).collect()
+    }
+
+    /// The changes on a pin from cycle 100 on.
+    fn history(&self, pin: &str) -> Vec<(u64, Level)> {
+        let clock = self.mcu.chip.clock();
+        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap()).iter();
+        let changes = history.map(|&(time, level)| (clock.edge_at_or_after(time), level));
+        changes.filter(|&(cycle, _)| cycle >= 100).collect()
+    }
+
+    /// The channel in PWM mode 1 with CCR1 = 3 and ARR = 9, started at cycle
+    /// 100.
+    fn pwm(&mut self, ccer: u32, bdtr: u32) -> &mut Self {
+        self.set(reg::ARR, 9).set(reg::CCR1, 3).set(reg::CCMR1, oc1m(mode::PWM1));
+        if bdtr != 0 {
+            self.set(reg::BDTR, bdtr);
+        }
+        self.set(reg::CCER, ccer).at(100).set(reg::CR1, CEN)
+    }
+}
+
+/// RM section 12.1.3: TIM1's update is at position 13, TIM3 at 16, TIM14 at 19,
+/// TIM16 at 21 and TIM17 at 22. Section 17.3.1: "the counter starts counting 1
+/// clock cycle after setting the CEN bit".
+#[test]
+fn every_timer_counts_and_requests_its_update_interrupt() {
+    for (base, irq) in TIMERS.into_iter().zip([13, 16, 19, 21, 22]) {
+        let mut b = bench(base);
+        b.set(reg::ARR, 9).set(reg::DIER, UIE).at(100).set(reg::CR1, CEN);
+        assert_eq!(b.at(100).read(reg::CNT), 0);
+        assert_eq!(b.at(101).read(reg::CNT), 1);
+        assert_eq!((b.at(109).read(reg::CNT), b.read(reg::SR) & UIF), (9, 0));
+        assert_eq!((b.at(110).read(reg::CNT), b.read(reg::SR) & UIF), (0, UIF));
+        assert_eq!(b.at(111).requested(111), [irq]);
+    }
+}
+
+/// RM figure 8-1: `TIM_PCLK` is PCLK, "If(APB prescaler=1) x1, else x2".
+#[test]
+fn the_timer_clock_is_twice_a_divided_pclk() {
+    for (ppre, count) in [(0b000, 40), (0b100, 40), (0b101, 20), (0b111, 5)] {
+        let mut b = bench(TIM3_BASE);
+        b.mcu.write(RCC_CFGR, Size::Word, ppre << 12).unwrap();
+        b.at(160).set(reg::CR1, CEN).at(200);
+        assert_eq!(b.read(reg::CNT), count, "PPRE {ppre:#05b}");
+    }
+}
+
+/// RM section 18.3.9: in PWM mode 1 the output is active while CNT < CCR1. TIM1
+/// and TIM16 need MOE too (tables 17-3 and 20-1).
+#[test]
+fn channel_1_drives_its_pin_with_pwm() {
+    let moe = [(TIM1_BASE, 8, 2), (TIM16_BASE, 6, 5), (TIM17_BASE, 7, 5)];
+    let plain = [(TIM3_BASE, 6, 1), (TIM14_BASE, 4, 4)];
+    let timers = moe.map(|timer| (timer, MOE)).into_iter().chain(plain.map(|timer| (timer, 0)));
+    for ((base, pin, af), bdtr) in timers {
+        let mut b = bench(base);
+        b.alternate(pin, af).pwm(CC1E, bdtr).at(125);
+        let expected =
+            [(103, Level::Low), (110, Level::High), (113, Level::Low), (120, Level::High)];
+        let changes = b.history(&format!("PA{pin}"));
+        assert_eq!(changes[..4], expected, "{base:#x}");
+    }
+}
+
+/// RM section 17.3.11 and DTG in section 17.4.18: both outputs of a pair rise a
+/// dead-time after the change of the reference that makes them.
+#[test]
+fn tim1_drives_a_complementary_pair_with_a_dead_time() {
+    let mut b = bench(TIM1_BASE);
+    b.alternate(8, 2).alternate(7, 2).pwm(CC1E | CC1NE, MOE | 2).at(119);
+    // The reference falls at 103 and rises at 110.
+    let ch1 = [(103, Level::Low), (112, Level::High), (113, Level::Low)];
+    assert_eq!(b.history("PA8"), ch1);
+    let ch1n = [(105, Level::High), (110, Level::Low), (115, Level::High)];
+    assert_eq!(b.history("PA7"), ch1n);
+}
+
+/// RM section 17.4.18: with BKP the break input is active high, and "MOE … is
+/// cleared … as soon as the break input is active". Section 12.1.3: the break
+/// is at position 13.
+#[test]
+fn bkin_breaks_tim1() {
+    let mut b = bench(TIM1_BASE);
+    b.alternate(6, 2).alternate(8, 2).drive("PA6", Drive::Low, 10).at(50);
+    b.set(reg::DIER, BIE).pwm(CC1E, MOE | BKE | BKP | OSSI);
+    b.drive("PA6", Drive::High, 200).at(199);
+    assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0));
+    b.at(203);
+    assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
+    assert_eq!(b.requested(203), [13]);
+    b.set(reg::BDTR, MOE | BKE | BKP | OSSI);
+    b.at(210);
+    assert_eq!(b.read(reg::BDTR) & MOE, 0, "the break is still requested");
+}
+
+/// RM section 12.1.3: TIM1's capture/compare interrupt is at position 14.
+#[test]
+fn tim1s_compare_has_an_interrupt_of_its_own() {
+    let mut b = bench(TIM1_BASE);
+    b.set(reg::DIER, ccie(4)).set(reg::CCR4, 5).at(100).set(reg::CR1, CEN).at(106);
+    assert_eq!(b.read(reg::SR) & ccif(4), ccif(4));
+    assert_eq!(b.requested(106), [14]);
+}
+
+/// RM section 18.3.5: an active edge on TI1 copies the counter to CCR1.
+#[test]
+fn tim3_captures_an_edge() {
+    let mut b = bench(TIM3_BASE);
+    b.alternate(6, 1).drive("PA6", Drive::Low, 10).at(50);
+    b.set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(100).set(reg::CR1, CEN);
+    b.drive("PA6", Drive::High, 150).at(160);
+    assert_eq!(b.read(reg::SR) & CC1IF, CC1IF);
+    let captured = b.read(reg::CCR1);
+    assert!((50..=52).contains(&captured), "{captured}");
+}
+
+/// RM section 17.4.5: CC1IF is set as CNT "matches the content of the TIMx_CCR1
+/// register". The manual has no exception for a match at the overflow that
+/// follows one at ARR.
+#[test]
+fn a_match_at_0_right_after_one_at_arr_counts() {
+    let mut b = bench(TIM3_BASE);
+    b.set(reg::ARR, 9).set(reg::CCR1, 9).set(reg::CCMR1, OC1PE | oc1m(mode::TOGGLE));
+    b.set(reg::EGR, UG).set(reg::CCR1, 0).set(reg::SR, 0).at(100).set(reg::CR1, CEN | ARPE);
+    assert_eq!(b.at(109).read(reg::SR) & CC1IF, CC1IF);
+    b.set(reg::SR, 0);
+    assert_eq!(b.at(110).read(reg::SR) & CC1IF, CC1IF);
+}
+
+/// RM section 10.1.3: TIM1_UP is DMA request 10000. An update writes the next
+/// CCR1 from memory (section 17.4.4, UDE).
+#[test]
+fn an_update_requests_the_dma() {
+    let mut b = bench(TIM1_BASE);
+    for (addr, value) in [
+        (0x4001_001C, 0b10000),                                // SYSCFG_CFGR3
+        (0x2000_0100, 0x0007_0005),                            // two values for CCR1
+        (0x4002_0010, TIM1_BASE + reg::CCR1),                  // DMA_CPAR1
+        (0x4002_0014, 0x2000_0100),                            // DMA_CMAR1
+        (0x4002_000C, 2),                                      // DMA_CNDTR1
+        (0x4002_0008, 1 << 10 | 1 << 8 | 1 << 7 | 1 << 4 | 1), // DMA_CCR1
+    ] {
+        b.mcu.write(addr, Size::Word, value).unwrap();
+    }
+    b.set(reg::ARR, 49).set(reg::DIER, UDE).at(100).set(reg::CR1, CEN);
+    assert_eq!(b.at(145).read(reg::CCR1), 0);
+    assert_eq!(b.at(180).read(reg::CCR1), 5);
+    assert_eq!(b.at(230).read(reg::CCR1), 7);
+}
+
+/// RM section 19.4.11: TI1_RMP selects what TIM14's channel captures, which has
+/// no model.
+#[test]
+fn tim14_or_keeps_ti1_rmp() {
+    let mut b = bench(TIM14_BASE);
+    assert_eq!(b.set(reg::OR, 0b11).read(reg::OR), 0b11);
+    assert!(b.refused(reg::OR, 1 << 2).contains("reserved bit of TIMx_OR"));
+    assert!(b.refused(reg::CCMR1, 0b01).contains("input capture"));
+}
+
+/// TIM14, TIM16 and TIM17 have no TIMx_SMCR (RM sections 19.4.12 and 20.3.16),
+/// which Puya's HAL reads and writes 0 to all the same.
+#[test]
+fn the_place_of_smcr_takes_only_0() {
+    for base in [TIM14_BASE, TIM16_BASE, TIM17_BASE] {
+        let mut b = bench(base);
+        assert_eq!(b.set(reg::SMCR, 0).read(reg::SMCR), 0);
+        assert!(b.refused(reg::SMCR, 1).contains("reserved bit of TIMx_SMCR"));
+    }
+}
+
+/// RM chapters 17 to 20: what the STM32C0's timers have beyond the PY32's is
+/// reserved here.
+#[test]
+fn what_the_timers_do_not_have_is_refused() {
+    for (base, offset, value, what) in [
+        (TIM1_BASE, reg::CR1, 1 << 11, "reserved bit of TIMx_CR1"),
+        (TIM1_BASE, reg::CR2, ois(5), "reserved bit of TIMx_CR2"),
+        (TIM1_BASE, reg::CCER, ccnp(4), "reserved bit of TIMx_CCER"),
+        (TIM1_BASE, reg::EGR, 1 << 8, "reserved bit of TIMx_EGR"),
+        (TIM1_BASE, reg::RCR, 0x100, "reserved bit of TIMx_RCR"),
+        (TIM1_BASE, reg::BDTR, 1 << 16, "reserved bit of TIMx_BDTR"),
+        (TIM1_BASE, reg::CCMR1, ocm(1, 0b1000), "OCxM"),
+        (TIM1_BASE, reg::AF1, 0, "0x60"),
+        (TIM3_BASE, reg::SMCR, 1 << 14, "reserved bit of TIMx_SMCR"),
+        (TIM3_BASE, reg::RCR, 0, "0x30"),
+        (TIM14_BASE, reg::CR1, OPM, "reserved bit of TIMx_CR1"),
+        (TIM14_BASE, reg::CR2, 0, "0x4"),
+        (TIM16_BASE, reg::CR2, timer::CCUS, "reserved bit of TIMx_CR2"),
+        (TIM16_BASE, reg::CCMR1, ocm(1, 0b1100), "OCxM"),
+        (TIM17_BASE, reg::CCMR1, 0b10, "reserved TIMx_CCMR1 CC1S"),
+    ] {
+        let text = bench(base).refused(offset, value);
+        assert!(text.contains(what), "{text}");
+    }
+}
+
+/// Each table names the registers that its list has.
+#[test]
+fn a_timer_lists_the_registers_its_capabilities_name() {
+    for (caps, registers) in [
+        (TIM1, TIM1_REGISTERS),
+        (TIM3, TIM3_REGISTERS),
+        (TIM14, TIM14_REGISTERS),
+        (TIM16, TIM16_REGISTERS),
+    ] {
+        let has = |offset| registers.iter().any(|register| register.offset == offset);
+        assert_eq!(has(reg::CR2), caps.cr2 != 0);
+        assert_eq!(has(reg::SMCR), caps.smcr != 0);
+        assert_eq!(has(reg::RCR), caps.rcr != 0);
+        assert_eq!(has(reg::BDTR), caps.bdtr != 0);
+        assert_eq!(has(reg::DCR) && has(reg::DMAR), caps.burst);
+        assert_eq!(has(reg::OR), caps.ti1_rmp);
+        for channel in 1..=6 {
+            assert_eq!(has(reg::ccr(channel)), channel <= caps.channels);
+        }
+    }
+}
