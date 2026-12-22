@@ -21,6 +21,8 @@ pub enum Family {
     Avr,
     /// ST's STM32, in [`stm32`](crate::stm32).
     Stm32,
+    /// Puya's PY32, in [`py32`](crate::py32).
+    Py32,
     /// ST's STM8, in [`stm8`](crate::stm8).
     Stm8,
     /// TI's MSP430, in [`msp430`](crate::msp430).
@@ -57,6 +59,7 @@ impl Listing {
 #[cfg(any(
     feature = "avr",
     feature = "stm32",
+    feature = "py32",
     feature = "stm8",
     feature = "msp430",
     feature = "rp"
@@ -91,6 +94,7 @@ pub fn parts() -> &'static [Listing] {
             not(any(
                 feature = "avr",
                 feature = "stm32",
+                feature = "py32",
                 feature = "stm8",
                 feature = "msp430",
                 feature = "rp"
@@ -102,6 +106,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Avr, crate::avr::CHIPS);
         #[cfg(feature = "stm32")]
         list(&mut parts, Family::Stm32, crate::stm32::CHIPS);
+        #[cfg(feature = "py32")]
+        list(&mut parts, Family::Py32, crate::py32::CHIPS);
         #[cfg(feature = "stm8")]
         list(&mut parts, Family::Stm8, crate::stm8::CHIPS);
         #[cfg(feature = "msp430")]

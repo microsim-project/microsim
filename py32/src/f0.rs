@@ -1,0 +1,68 @@
+//! The PY32F0 series, from its description files in `chips/f0`.
+//!
+//! The files cite their sources: the PY32F030 Reference Manual V1.6 and the
+//! PY32F030 Datasheet V1.8.
+
+use microsim_desc::Chip;
+use microsim_stm32::clocks::FlashLimits;
+use microsim_stm32::reset::NrstMode;
+use microsim_stm32::{Error, Family};
+
+/// The PY32F0 series.
+pub const FAMILY: Family = Family {
+    name: "PY32F0",
+    // Nothing has a model yet.
+    model: |_| None,
+    // Reference manual V1.6 section 4.8.1: LATENCY 0 is for a system clock of
+    // "24 MHz and below", and 1 for one "at 48 MHz".
+    flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000]]),
+    // Datasheet V1.8 table 3-2: PA10 and PA9 for the LSE, PF0 and PF1 for the
+    // HSE.
+    lse_signals: ["OSC32_IN", "OSC32_OUT"],
+    hse_signals: ["OSC_IN", "OSC_OUT"],
+    // Reference manual V1.6 section 4.8.6.
+    watchdog_option: "IWDG_SW",
+    nrst_mode,
+    remaps: &[],
+};
+
+/// What NRST_MODE makes of PF2. Reference manual V1.6 section 4.8.6: "0:
+/// Reset input only, 1: GPIO function".
+fn nrst_mode(value: u32) -> Result<NrstMode, String> {
+    Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio })
+}
+
+/// The family file.
+const FILE: &str = include_str!("../chips/f0/family.toml");
+
+/// Every kind of peripheral in the series, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/f0/adc.toml")),
+    ("comp", include_str!("../chips/f0/comp.toml")),
+    ("crc", include_str!("../chips/f0/crc.toml")),
+    ("dbg", include_str!("../chips/f0/dbg.toml")),
+    ("dma", include_str!("../chips/f0/dma.toml")),
+    ("exti", include_str!("../chips/f0/exti.toml")),
+    ("flash", include_str!("../chips/f0/flash.toml")),
+    ("gpio", include_str!("../chips/f0/gpio.toml")),
+    ("i2c", include_str!("../chips/f0/i2c.toml")),
+    ("iwdg", include_str!("../chips/f0/iwdg.toml")),
+    ("led", include_str!("../chips/f0/led.toml")),
+    ("lptim", include_str!("../chips/f0/lptim.toml")),
+    ("pwr", include_str!("../chips/f0/pwr.toml")),
+    ("rcc", include_str!("../chips/f0/rcc.toml")),
+    ("rtc", include_str!("../chips/f0/rtc.toml")),
+    ("spi", include_str!("../chips/f0/spi.toml")),
+    ("syscfg", include_str!("../chips/f0/syscfg.toml")),
+    ("tim1", include_str!("../chips/f0/tim1.toml")),
+    ("tim14", include_str!("../chips/f0/tim14.toml")),
+    ("tim16", include_str!("../chips/f0/tim16.toml")),
+    ("tim3", include_str!("../chips/f0/tim3.toml")),
+    ("usart", include_str!("../chips/f0/usart.toml")),
+    ("wwdg", include_str!("../chips/f0/wwdg.toml")),
+];
+
+/// The PY32F030, as its description files give it.
+pub fn py32f030() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f030.toml"))?)
+}

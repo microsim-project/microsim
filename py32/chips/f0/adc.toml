@@ -1,0 +1,18 @@
+# The ADC of the PY32F030. RM section 14.10. Puya's SVD also has CALRR1,
+# CALRR2, CALFIR1 and CALFIR2 at 0x48 to 0x54, which the manual does not.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }    # 14.10.1
+IER = { offset = 0x04, reset = 0x0000_0000, checked = true }    # 14.10.2
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true }     # 14.10.3
+CFGR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 14.10.4
+CFGR2 = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 14.10.5
+SMPR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 14.10.6
+TR = { offset = 0x20, reset = 0x0FFF_0000, checked = true }     # 14.10.7
+CHSELR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 14.10.8
+DR = { offset = 0x40, reset = 0x0000_0000, checked = true }     # 14.10.9
+CCSR = { offset = 0x44, reset = 0x0000_0000, checked = true }   # 14.10.10
+CCR = { offset = 0x308, reset = 0x0000_0000, checked = true }   # 14.10.11

@@ -19,7 +19,13 @@ use crate::{Config, Description, Error, Family};
 /// The part `part` of `chip`, such as `"STM32C031F4P"`, as it is shipped.
 /// `chip` is one of [`CHIPS`](crate::CHIPS).
 pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    Ok(Box::new(Stm32(Config::new(description(chip, part)?))))
+    blueprint_in(family(chip)?, chip, part)
+}
+
+/// The part `part` of `chip`, a chip of `family`, as it is shipped: for a
+/// crate that defines a family of its own.
+pub fn blueprint_in(family: Family, chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
+    Ok(Box::new(Stm32(Config::new(description(family, chip, part)?))))
 }
 
 /// What a chip's description files do not give: its family.
@@ -33,7 +39,7 @@ fn family(chip: &Chip) -> Result<Family, Error> {
 
 /// The description of a part. A chip keeps its description for as long as
 /// the program runs, so each part's is worked out once and kept.
-fn description(chip: &Chip, part: &str) -> Result<&'static Description, Error> {
+fn description(family: Family, chip: &Chip, part: &str) -> Result<&'static Description, Error> {
     static PARTS: Mutex<BTreeMap<(String, String), &'static Description>> =
         Mutex::new(BTreeMap::new());
     let mut parts = PARTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -41,7 +47,7 @@ fn description(chip: &Chip, part: &str) -> Result<&'static Description, Error> {
     if let Some(&description) = parts.get(&key) {
         return Ok(description);
     }
-    let description = Description::new(family(chip)?, chip, part)?;
+    let description = Description::new(family, chip, part)?;
     let description: &'static Description = Box::leak(Box::new(description));
     parts.insert(key, description);
     Ok(description)

@@ -1,0 +1,25 @@
+# SPI, the serial peripheral interface of the PY32F030. RM section 27.4.
+
+# Section 27.4: "The SPI registers have to be accessed by 16 bits and 32 bits,
+# and the DR registers support 32 bits, 16 bits and 8 bits."
+widths = [16, 32]
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V1.8 sections 3.1 to 3.3.
+[signals]
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+NSS = "inout"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 27.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 27.4.2
+SR = { offset = 0x08, reset = 0x0000_0002, checked = true } # 27.4.3
+DR = { offset = 0x0C, reset = 0x0000_0000, widths = [
+  8,
+  16,
+  32,
+], checked = true } # 27.4.4

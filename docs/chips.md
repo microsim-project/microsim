@@ -16,7 +16,7 @@ A description is a set of TOML files in our own format, which
   kind sits where, its pads and packages, and its fuses
 
 The descriptions are with the crates that model the families: `stm32/chips/c0`,
-`stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
+`py32/chips/f0`, `stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
 `microchip/avr/chips/atmega16u4`, `microchip/avr/chips/atmega8u2` and
 `ti/msp430/chips/x2xx`. A board is described the same way, with its memories
 and peripherals where it decodes them: `wdc/boards/sbc`.
@@ -32,7 +32,9 @@ section.
 A chip is sold as parts: the chip in a package, with the memory sizes and
 shipped fuses of that part. A part's name is its ordering code as the chip
 file has it, such as "STM32C031F4P" or "ATmega328P-AU", so it fixes the
-package. A longer code, with a temperature grade or a packing, is not a name.
+package. A longer code, with a temperature grade or a packing, is not a name,
+unless parts differ by it, as the PY32F030's supply does by its temperature
+grade.
 
 `microsim::registry` lists the parts of every chip that the enabled families
 describe, and finds one by name, in any case. Each family's crate has a table

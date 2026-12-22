@@ -1,0 +1,8 @@
+# IWDG, the independent watchdog of the PY32F030. RM section 22.4. Puya's SVD
+# also has WINR at 0x10, which the manual does not.
+
+[register]
+KR = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 22.4.1
+PR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 22.4.2
+RLR = { offset = 0x08, reset = 0x0000_0FFF, checked = true } # 22.4.3
+SR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 22.4.4

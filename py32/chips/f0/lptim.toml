@@ -1,0 +1,19 @@
+# The low-power timer of the PY32F030. RM section 21.6.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V1.8 sections 3.1 to 3.3. PA5's function is LPTIM1_ETR there, and PB6's
+# LPTIM_ETR. The chip has one LPTIM.
+[signals]
+IN1 = "in"
+ETR = "in"
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 21.6.1
+ICR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 21.6.2
+IER = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 21.6.3
+CFGR = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 21.6.4
+CR = { offset = 0x10, reset = 0x0000_0000, checked = true }   # 21.6.5
+ARR = { offset = 0x18, reset = 0x0000_0001, checked = true }  # 21.6.6
+CNT = { offset = 0x1C, reset = 0x0000_0000, checked = true }  # 21.6.7

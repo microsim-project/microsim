@@ -1,0 +1,18 @@
+# The PY32F0 series, as far as the PY32F030's manual gives it. PY32F030
+# Reference Manual V1.6, cited in these files as RM.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Where the manual says nothing of the accesses a peripheral's registers take,
+# words only: the narrowest choice. A kind that the manual says more of gives
+# its own widths.
+widths = [32]
+
+# Interrupts as the "Position" column of the vector table counts them, RM
+# section 12.1.3.
+interrupt_base = 0
+
+# GPIOx_* registers, x = A, B, F. RM section 9.4.
+port = "GPIO{port}"

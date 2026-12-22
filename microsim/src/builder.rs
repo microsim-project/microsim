@@ -14,6 +14,8 @@ use microsim_loader::{LoadError, Segment, parse_elf};
 use crate::avr;
 #[cfg(feature = "msp430")]
 use crate::msp430;
+#[cfg(feature = "py32")]
+use crate::py32;
 use crate::registry::{self, Listing, NoSuchPart};
 #[cfg(feature = "rp")]
 use crate::rp;
@@ -67,6 +69,9 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         #[cfg(feature = "stm32")]
         registry::Family::Stm32 => stm32::blueprint::blueprint(listing.chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
+        #[cfg(feature = "py32")]
+        registry::Family::Py32 => py32::blueprint::blueprint(listing.chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm8")]
         registry::Family::Stm8 => stm8::blueprint::blueprint(listing.chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
@@ -81,6 +86,7 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         #[cfg(not(all(
             feature = "avr",
             feature = "stm32",
+            feature = "py32",
             feature = "stm8",
             feature = "msp430",
             feature = "rp"

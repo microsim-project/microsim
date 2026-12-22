@@ -1,0 +1,9 @@
+# A comparator of the PY32F030. RM section 15.4.
+
+# DS V1.8 sections 3.1 to 3.3.
+[signals]
+OUT = "out"
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 15.4.1, 15.4.3
+FR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 15.4.2, 15.4.4

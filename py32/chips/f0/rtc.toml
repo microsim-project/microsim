@@ -1,0 +1,22 @@
+# RTC, the real-time clock of the PY32F030, whose registers are not the
+# STM32G0's but laid out as the STM32F1's. RM section 24.4.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V1.8 sections 3.1 to 3.3.
+[signals]
+OUT = "out"
+
+[register]
+CRH = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 24.4.1
+CRL = { offset = 0x04, reset = 0x0000_0020, checked = true }   # 24.4.2
+PRLH = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 24.4.3
+PRLL = { offset = 0x0C, reset = 0x0000_8000, checked = true }  # 24.4.4
+DIVH = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 24.4.5
+DIVL = { offset = 0x14, reset = 0x0000_8000, checked = true }  # 24.4.6
+CNTH = { offset = 0x18, reset = 0x0000_0000, checked = true }  # 24.4.7
+CNTL = { offset = 0x1C, reset = 0x0000_0000, checked = true }  # 24.4.8
+ALRH = { offset = 0x20, reset = 0x0000_FFFF, checked = true }  # 24.4.9
+ALRL = { offset = 0x24, reset = 0x0000_FFFF, checked = true }  # 24.4.10
+RTCCR = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 24.4.11

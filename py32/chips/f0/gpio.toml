@@ -1,0 +1,23 @@
+# The GPIO port of the PY32F030. RM section 9.4. The reset values are those of
+# port B. Ports A and F have their own in the chip file (sections 9.4.1, 9.4.3
+# and 9.4.4).
+
+# Section 9.4: "The GPIO related registers can be written in word, half word
+# and byte mode."
+widths = [8, 16, 32]
+
+[register]
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }   # 9.4.1
+OTYPER = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 9.4.2
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 9.4.3
+PUPDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 9.4.4
+IDR = { offset = 0x10, reset = "0x0000_XXXX", checked = true }   # 9.4.5
+ODR = { offset = 0x14, reset = 0x0000_0000, checked = true }     # 9.4.6
+BSRR = { offset = 0x18, reset = 0x0000_0000, checked = true }    # 9.4.7
+# "Only word accesses" for its write sequence.
+LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 9.4.8
+AFRL = { offset = 0x20, reset = 0x0000_0000, checked = true } # 9.4.9
+AFRH = { offset = 0x24, reset = 0x0000_0000, checked = true } # 9.4.10
+BRR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 9.4.11

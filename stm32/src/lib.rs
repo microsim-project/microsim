@@ -712,9 +712,10 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
 /// The pads among `pins` that carry a crystal's `signals`, in and out, if
 /// both are.
 ///
-/// A part with the input alone can take an external clock but no crystal,
-/// as the G071's 28-pin and 32-pin parts have OSC_IN but no OSC_OUT (DS12232
-/// rev 5 table 12).
+/// A part with only one of them can have no crystal. The G071's 28-pin and
+/// 32-pin parts have OSC_IN but no OSC_OUT (DS12232 rev 5 table 12), and one of
+/// the PY32F030's 20-pin packages has OSC32_OUT but no OSC32_IN (PY32F030
+/// Datasheet V1.8 table 3-4).
 fn crystal_pins(
     signals: [&str; 2],
     chip: &Chip,
@@ -738,8 +739,7 @@ fn crystal_pins(
     let [input, output] = signals;
     match (pad(input)?, pad(output)?) {
         (Some(input), Some(output)) => Ok(Some([input, output])),
-        (_, None) => Ok(None),
-        (None, Some(_)) => error(format!("{output} without {input}")),
+        _ => Ok(None),
     }
 }
 

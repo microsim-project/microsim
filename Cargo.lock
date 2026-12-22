@@ -258,6 +258,7 @@ dependencies = [
  "microsim-logic",
  "microsim-msp430",
  "microsim-parts",
+ "microsim-py32",
  "microsim-riscv",
  "microsim-rp",
  "microsim-stm32",
@@ -406,6 +407,18 @@ dependencies = [
  "microsim-core",
  "microsim-loader",
  "microsim-logic",
+]
+
+[[package]]
+name = "microsim-py32"
+version = "0.1.0"
+dependencies = [
+ "microsim-asm",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-stm32",
+ "microsim-svd",
 ]
 
 [[package]]

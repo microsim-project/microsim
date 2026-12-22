@@ -17,6 +17,7 @@ full = [
   "riscv",
   "stm8",
   "stm32",
+  "py32",
   "msp430",
   "rp",
   "wdc",
@@ -31,6 +32,9 @@ riscv = ["dep:microsim-riscv"]
 stm8 = ["dep:microsim-stm8"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
 stm32 = ["arm", "dep:microsim-stm32"]
+# PY32 chips are built from ARM cores and share models with the STM32, so this
+# brings `stm32` along.
+py32 = ["stm32", "dep:microsim-py32"]
 msp430 = ["dep:microsim-msp430"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
 rp = ["arm", "dep:microsim-rp"]
@@ -50,6 +54,7 @@ microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
 microsim-stm32 = { workspace = true, optional = true }
+microsim-py32 = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }

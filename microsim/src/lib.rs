@@ -20,6 +20,7 @@
 //! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
+//! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
 //! | `msp430`  | `msp430`    | the MSP430 core and a bare machine            |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
@@ -86,6 +87,18 @@ pub use microsim_stm8 as stm8;
 /// ```
 #[cfg(feature = "stm32")]
 pub use microsim_stm32 as stm32;
+
+/// Puya PY32 microcontrollers. See [`microsim_py32`].
+///
+/// ```
+/// use microsim::py32::*;
+///
+/// // A PY32F030 as it comes out of reset.
+/// let mcu = py32f030::Standalone::new(py32f030::device());
+/// assert!(mcu.is_ok());
+/// ```
+#[cfg(feature = "py32")]
+pub use microsim_py32 as py32;
 
 /// TI MSP430: the CPU core of the MSP430G2xx and a bare machine with only
 /// flash and RAM. See [`microsim_msp430`].

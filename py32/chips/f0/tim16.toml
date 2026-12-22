@@ -1,0 +1,28 @@
+# TIM16 and TIM17, the general-purpose timers of the PY32F030 with one channel,
+# a complementary output and the break. RM section 20.3.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V1.8 sections 3.1 to 3.3.
+[signals]
+CH1 = "inout"
+CH1N = "out"
+BKIN = "in"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 20.3.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 20.3.2
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 20.3.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 20.3.4
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 20.3.5
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 20.3.6
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 20.3.7
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 20.3.8
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 20.3.9
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 20.3.10
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 20.3.11
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 20.3.12
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 20.3.13
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true }   # 20.3.14
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }  # 20.3.15

@@ -1,0 +1,18 @@
+//! PY32 parts as blueprints: what a builder that knows a part only by its
+//! name builds a PY32 through.
+
+use microsim_core::part::Blueprint;
+use microsim_desc::Chip;
+use microsim_stm32::Error;
+use microsim_stm32::blueprint::blueprint_in;
+
+use crate::f0;
+
+/// The part `part` of `chip`, such as `"PY32F030K28T6"`, as it is shipped.
+/// `chip` is one of [`CHIPS`](crate::CHIPS).
+pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
+    match &chip.name[..] {
+        "PY32F030" => blueprint_in(f0::FAMILY, chip, part),
+        name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
+    }
+}

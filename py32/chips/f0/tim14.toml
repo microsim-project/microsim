@@ -1,0 +1,22 @@
+# TIM14, the general-purpose timer of the PY32F030 with one channel. RM section
+# 19.4.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V1.8 sections 3.1 to 3.3.
+[signals]
+CH1 = "inout"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 19.4.1
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 19.4.2
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 19.4.3
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 19.4.4
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 19.4.5
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 19.4.6
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 19.4.7
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 19.4.8
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 19.4.9
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 19.4.10
+OR = { offset = 0x50, reset = 0x0000_0000, checked = true }    # 19.4.11

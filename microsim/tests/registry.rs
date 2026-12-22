@@ -11,6 +11,7 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
     let expected = [
         ("atmega328p-pu", "ATmega328P-PU", Family::Avr, "ATmega328P", "28P3"),
         ("STM32C031F4P", "STM32C031F4P", Family::Stm32, "STM32C031", "TSSOP20"),
+        ("py32f030f18p6", "PY32F030F18P6", Family::Py32, "PY32F030", "TSSOP20_F1"),
         ("stm8s103f3p", "STM8S103F3P", Family::Stm8, "STM8S103", "TSSOP20"),
         ("MSP430g2553in20", "MSP430G2553IN20", Family::Msp430, "MSP430G2553", "N20"),
         ("rp2040", "RP2040", Family::Rp, "RP2040", "QFN56"),

@@ -1,0 +1,7 @@
+# CRC, the cyclic redundancy check calculation unit of the PY32F030. RM section
+# 13.4.
+
+[register]
+DR = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }  # 13.4.1
+IDR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 13.4.2
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 13.4.3
