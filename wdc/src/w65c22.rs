@@ -27,15 +27,27 @@ use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{
+    Change, Drive, DriverId, Electrical, Electricals, Level, NetId, Nets,
+};
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
 use shift::Shift;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// What the outputs of a W65C22S drive through, table 4-2b, by supply. The
+/// datasheet gives the least currents at a VOL of 0.4 V and a VOH of 0.4 V
+/// below VDD, with the lowest VDD of each range, and no most that a pin may
+/// carry.
+fn outputs() -> Electricals {
+    // VDD in volts, and IOL and IOH in milliamperes.
+    const CURRENTS: [(f64, f64, f64); 5] =
+        [(1.71, 0.5, 0.1), (2.37, 1.0, 0.2), (2.85, 1.6, 0.3), (2.97, 1.6, 0.35), (4.5, 3.2, 3.2)];
+    Electricals::by_supply(CURRENTS.map(|(vdd, low, high)| {
+        let ohms = |ma: f64| 0.4 / ma * 1000.0;
+        (vdd, Electrical { low: ohms(low), high: ohms(high), ..Electrical::PLACEHOLDER })
+    }))
+}
 
 mod shift;
 
@@ -218,13 +230,14 @@ pub fn new(
             return Err(format!("{name} has no {register} at {address:#06x}"));
         }
     }
+    let outputs = outputs();
     let drivers = Drivers {
-        pa: pins.pa.map(|net| nets.add_driver(net, component, ELECTRICAL)),
-        pb: pins.pb.map(|net| nets.add_driver(net, component, ELECTRICAL)),
-        ca2: nets.add_driver(pins.control[1], component, ELECTRICAL),
-        cb1: nets.add_driver(pins.control[2], component, ELECTRICAL),
-        cb2: nets.add_driver(pins.control[3], component, ELECTRICAL),
-        irqb: nets.add_driver(pins.irqb, component, ELECTRICAL),
+        pa: pins.pa.map(|net| nets.add_driver(net, component, &outputs)),
+        pb: pins.pb.map(|net| nets.add_driver(net, component, &outputs)),
+        ca2: nets.add_driver(pins.control[1], component, &outputs),
+        cb1: nets.add_driver(pins.control[2], component, &outputs),
+        cb2: nets.add_driver(pins.control[3], component, &outputs),
+        irqb: nets.add_driver(pins.irqb, component, &outputs),
     };
     let via = Via {
         base,

@@ -48,9 +48,9 @@ use microsim_loader::{LoadError, Segment};
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
 use crate::{w65c22, w65c51n};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The electrical characteristics of the board's pull resistors, whose values
+/// its description does not give.
+const PULLS: Electrical = Electrical::PLACEHOLDER;
 
 /// What the core reports itself as, in findings.
 const BY: &str = "a W65C02S";
@@ -351,7 +351,7 @@ fn acia_pins(
         (acia_pins.rxd, Drive::PullUp),
     ];
     for (net, pull) in pulls {
-        let driver = nets.add_driver(net, component, ELECTRICAL);
+        let driver = nets.add_driver(net, component, PULLS);
         nets.drive(driver, pull, now);
     }
     acia_pins
@@ -427,7 +427,7 @@ impl Core for Processor {
         };
         let (irqb, nmib) = (pin("IRQB".to_owned(), nets), pin("NMIB".to_owned(), nets));
         for net in [irqb, nmib] {
-            let pull_up = nets.add_driver(net, component, ELECTRICAL);
+            let pull_up = nets.add_driver(net, component, PULLS);
             nets.drive(pull_up, Drive::PullUp, now);
         }
 

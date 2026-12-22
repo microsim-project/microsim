@@ -37,9 +37,11 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// What the outputs drive through, "DC Characteristics": a VOL of at most 0.4 V
+/// at 1.6 mA, and at least 200 µA at a VOH of 2.4 V, with a VCC of 4.75 V. The
+/// 100 µA that the datasheet also gives for that VOH ask for less. It gives no
+/// most that a pin may carry.
+const OUTPUT: Electrical = Electrical { low: 250.0, high: 11_750.0, ..Electrical::PLACEHOLDER };
 
 /// The registers at RS1 and RS0. Table 1.
 const REGISTERS: [&str; 4] = ["DATA", "STATUS", "COMMAND", "CONTROL"];
@@ -177,10 +179,10 @@ pub fn new(
         }
     }
     let drivers = Drivers {
-        txd: nets.add_driver(pins.txd, component, ELECTRICAL),
-        rtsb: nets.add_driver(pins.rtsb, component, ELECTRICAL),
-        dtrb: nets.add_driver(pins.dtrb, component, ELECTRICAL),
-        irqb: nets.add_driver(pins.irqb, component, ELECTRICAL),
+        txd: nets.add_driver(pins.txd, component, OUTPUT),
+        rtsb: nets.add_driver(pins.rtsb, component, OUTPUT),
+        dtrb: nets.add_driver(pins.dtrb, component, OUTPUT),
+        irqb: nets.add_driver(pins.irqb, component, OUTPUT),
     };
     let acia = Acia {
         base,

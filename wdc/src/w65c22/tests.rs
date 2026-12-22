@@ -12,8 +12,9 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -1900,4 +1901,52 @@ fn a_description_with_the_registers_elsewhere_is_refused() {
     };
     let error = crate::w65c22::new(&description, pins, sim.nets_mut(), u1).err().unwrap();
     assert_eq!(error, "VIA has no IFR at 0x600d");
+}
+
+// ---- the outputs' resistances ----
+
+/// The volts of `pin` with 1 kΩ to VCC, or to GND if `to_gnd`, at 5 V.
+fn loaded(mcu: &mut Board, pin: &str, to_gnd: bool) -> f64 {
+    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    mcu.sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let ends = [net, if to_gnd { rails.gnd } else { rails.vcc }];
+    let resistance = Resistance::from_ohms(1_000);
+    let mut r1 = mcu.sim.build_component("R1", None);
+    r1.add_element(Element::Resistor { ends, resistance });
+    let end = mcu.time_of_cycle(100);
+    mcu.run_to(end).unwrap();
+    mcu.sim.voltage(net, rails.gnd).unwrap()
+}
+
+/// Table 4-2b: at least 3.2 mA at 0.4 V from either rail with 5 V, which is
+/// 125 Ω.
+#[test]
+fn a_loaded_pin_is_off_its_rail_as_far_as_the_datasheet_allows() {
+    let hex = w65c02_asm!(
+        r#"
+        reset:
+            lda #$01
+            sta $6000
+            lda #$03
+            sta $6002
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    );
+    assert!((loaded(&mut board(hex), "VIA.PB0", true) - 5.0 * 1000.0 / 1125.0).abs() < 1e-6);
+    assert!((loaded(&mut board(hex), "VIA.PB1", false) - 5.0 * 125.0 / 1125.0).abs() < 1e-6);
+}
+
+/// Table 4-2b: 1.6 mA and 0.35 mA with 3.3 V, 1.6 mA and 0.3 mA with 3.0 V,
+/// 1.0 mA and 0.2 mA with 2.5 V, and 0.5 mA and 0.1 mA with 1.8 V.
+#[test]
+fn the_outputs_are_weaker_at_a_lower_supply() {
+    let ohms = [5.0, 3.3, 2.9, 2.5, 1.8].map(|vdd| {
+        let output = crate::w65c22::outputs().at(vdd);
+        (output.low.round(), output.high.round())
+    });
+    let expected =
+        [(125.0, 125.0), (250.0, 1143.0), (250.0, 1333.0), (400.0, 2000.0), (800.0, 4000.0)];
+    assert_eq!(ohms, expected);
 }

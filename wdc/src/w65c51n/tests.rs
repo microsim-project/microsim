@@ -954,3 +954,36 @@ fn the_registers_repeat_through_the_block() {
     run_to(&mut mcu, 100).unwrap();
     assert_eq!(peek(&mcu, 0x00), 0x1F);
 }
+
+// ---- the outputs' resistances ----
+
+/// "DC Characteristics": at least 200 µA at 2.4 V with a VCC of 4.75 V, which
+/// is 11.75 kΩ, and at most 0.4 V at 1.6 mA, which is 250 Ω.
+#[test]
+fn a_loaded_pin_is_off_its_rail_as_far_as_the_datasheet_allows() {
+    // RTSB at 5 V with 10 kΩ to the other rail, after `command`.
+    let volts = |command: u8, high: bool| {
+        let mut mcu = board(
+            w65c02_asm!(
+                r#"
+                reset:
+                    lda $0200
+                    sta $4002
+                    stp
+                .segment "VECTORS"
+                    .word reset, reset, reset
+                "#
+            ),
+            &[command],
+        );
+        let (net, rails) = (mcu.pin("ACIA.RTSB").unwrap(), mcu.rails);
+        mcu.sim.add_source(rails.vcc, rails.gnd, 5.0);
+        let ends = [net, if high { rails.gnd } else { rails.vcc }];
+        let resistance = Resistance::from_ohms(10_000);
+        place(&mut mcu, "R1", Element::Resistor { ends, resistance });
+        run_to(&mut mcu, 100).unwrap();
+        mcu.sim.voltage(net, rails.gnd).unwrap()
+    };
+    assert!((volts(0x00, true) - 5.0 * 10_000.0 / 21_750.0).abs() < 1e-6);
+    assert!((volts(0x08, false) - 5.0 * 250.0 / 10_250.0).abs() < 1e-6);
+}
