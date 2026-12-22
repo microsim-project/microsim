@@ -73,7 +73,7 @@ use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::{Electrical, InputId, NetId};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -87,7 +87,7 @@ use crate::flag::{I0, I1};
 use crate::gate::ClockDomains;
 use crate::itc::Itc;
 use crate::lsi::Lsi;
-use crate::remap::{Remap, Route};
+use crate::remap::{Pin, Remap, Route};
 use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
@@ -938,14 +938,15 @@ fn new_tim4(peripheral: &PeripheralDescription) -> Result<tim4::Tim4, String> {
     Ok(tim4::new(peripheral.base, layout, gate, irq))
 }
 
-/// A UART of kind `kind`, which receives from the net of its RX pin in `pins`.
+/// A UART of kind `kind`, which receives from its RX pin, which `pin` gives
+/// by the pad's name.
 fn new_uart(
     peripheral: &PeripheralDescription,
     kind: uart::Kind,
     device: &Description,
     sim: &mut Builder,
     outputs: &BTreeMap<String, NetId>,
-    pins: &BTreeMap<String, NetId>,
+    pin: &dyn Fn(&str) -> Pin,
 ) -> Result<uart::Uart, String> {
     let name = &peripheral.name;
     let irqs = (peripheral.interrupt("tx"), peripheral.interrupt("rx"));
@@ -961,7 +962,7 @@ fn new_uart(
         }
     };
     carrying("TX")?;
-    let rx = pins[&carrying("RX")?.name];
+    let rx = pin(&carrying("RX")?.name);
     let tx = sim.add_driver(outputs[&format!("{name}.TX")], INTERNAL);
     let irqs = [tx_irq, rx_irq];
     Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))
@@ -1050,6 +1051,8 @@ impl Core for Processor {
         let outputs = output_nets(device, sim);
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
         let mut exti_base = None;
+        // The input of each port's pin, by its pad's name.
+        let mut inputs: BTreeMap<String, InputId> = BTreeMap::new();
         // Each peripheral of the description, for its clock domain.
         let mut clocked = Vec::new();
         // The ports first, so that the pins have their nets.
@@ -1057,8 +1060,9 @@ impl Core for Processor {
             device.peripherals.iter().partition(|peripheral| peripheral.kind == "gpio");
         for peripheral in ports.into_iter().chain(others) {
             let name = &peripheral.name;
+            let pin = |pad: &str| Pin { net: pins[pad], input: inputs[pad] };
             // The pins that can carry a function, by the AFR bits.
-            let route = |function: &str| remap.route(function, |pad| pins[pad]);
+            let route = |function: &str| remap.route(function, pin);
             if let Some(kind) = timer(peripheral) {
                 let timer = new_timer(peripheral, kind, sim, &outputs, &route).map_err(refuse)?;
                 let id = peripherals.push(name, timer);
@@ -1106,11 +1110,16 @@ impl Core for Processor {
                     let line = line(name);
                     let port =
                         gpio::new(peripheral, device, &remap, line, &outputs, sim, &mut pins);
+                    // Asked again, the inputs are the port's own.
+                    for pad in device.pads.iter().filter(|pad| pad.port == *name) {
+                        let input = gpio::input(sim, pins[&pad.name], &device.thresholds);
+                        inputs.insert(pad.name.clone(), input);
+                    }
                     peripherals.push(name, port.map_err(refuse)?)
                 }
                 ("tim4", _) => peripherals.push(name, new_tim4(peripheral).map_err(refuse)?),
                 (_, Some(kind)) => {
-                    let uart = new_uart(peripheral, kind, device, sim, &outputs, &pins);
+                    let uart = new_uart(peripheral, kind, device, sim, &outputs, &pin);
                     peripherals.push(name, uart.map_err(refuse)?)
                 }
                 ("flash", _) => {

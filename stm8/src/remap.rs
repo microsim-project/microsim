@@ -30,7 +30,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{InputId, NetId};
 
 use crate::description::PadDescription;
 use crate::shared::Shared;
@@ -59,26 +59,35 @@ impl When {
     }
 }
 
+/// A pin of the chip: its net, and the input that reads it by the pads'
+/// thresholds, which a peripheral that the pin carries reads it through
+/// (see [`gpio::input`](crate::gpio::input)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub net: NetId,
+    pub input: InputId,
+}
+
 /// The pins that can carry a function, each with when it does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Route(Vec<(When, NetId)>);
+pub struct Route(Vec<(When, Pin)>);
 
 impl Route {
     /// The pin that carries the function with the AFR bits `afr`, if one
     /// does.
-    pub fn at(&self, afr: u8) -> Option<NetId> {
-        self.0.iter().find(|(when, _)| when.holds(afr)).map(|&(_, net)| net)
+    pub fn at(&self, afr: u8) -> Option<Pin> {
+        self.0.iter().find(|(when, _)| when.holds(afr)).map(|&(_, pin)| pin)
     }
 
     /// The pin that carries the function now, with the AFR bits the FLASH
     /// loaded.
-    pub fn now(&self, cx: &BusCx) -> Option<NetId> {
+    pub fn now(&self, cx: &BusCx) -> Option<Pin> {
         self.at(afr(cx))
     }
 
     /// Every pin that can carry the function.
-    pub fn nets(&self) -> impl Iterator<Item = NetId> + '_ {
-        self.0.iter().map(|&(_, net)| net)
+    pub fn pins(&self) -> impl Iterator<Item = Pin> + '_ {
+        self.0.iter().map(|&(_, pin)| pin)
     }
 
     /// Whether no pin can carry the function.
@@ -126,7 +135,7 @@ impl Remap {
 
     /// The pins that can carry `function`, from `pin`, the net of each pad
     /// by name. Refused if two can carry it at once.
-    pub fn route(&self, function: &str, pin: impl Fn(&str) -> NetId) -> Result<Route, String> {
+    pub fn route(&self, function: &str, pin: impl Fn(&str) -> Pin) -> Result<Route, String> {
         let pads = self.pads.iter();
         let carrying: Vec<_> =
             pads.filter_map(|pad| Some((self.when(pad, function)?, pin(&pad.name)))).collect();

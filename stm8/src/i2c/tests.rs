@@ -844,3 +844,26 @@ fn firmware_writes_and_reads_a_pcf8574() {
     assert_eq!(b.mcu.mem.peek(0x0000), Some(0xA5));
     assert_eq!(b.findings(), []);
 }
+
+/// The master reads SCL back by its voltage. 2.5 V on the chip on 5 V is
+/// above VIL, at most 0.3 VDD, and below VIH, at least 0.7 VDD, by DS6120
+/// rev 15 table 38, so a START on it is a finding. The model then takes
+/// SCL for held low by another device, which it does not model.
+#[test]
+fn scl_between_the_thresholds_is_a_finding() {
+    let mut b = bench(false);
+    b.mcu.set_volts(5.0);
+    let gnd = b.mcu.rails.gnd;
+    b.mcu.sim.add_source(b.scl, gnd, 2.5);
+    b.mcu.sim.allow(FindingKind::UnknownInput);
+    b.set(CR2, START);
+    let later = b.mcu.time_of_cycle(b.now() + 5 * CCR);
+    let fault = of_u1(b.mcu.run_to(later).unwrap_err());
+    assert_eq!(Err(fault), refused("a START while another device holds the I2C bus"));
+    let findings = b.mcu.sim.findings();
+    assert!(!findings.is_empty());
+    for finding in findings {
+        let seen = (finding.kind, finding.net, finding.by);
+        assert_eq!(seen, (FindingKind::UnknownInput, Some(b.scl), "an I2C master"));
+    }
+}

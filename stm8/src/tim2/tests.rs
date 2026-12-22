@@ -503,6 +503,26 @@ fn capturing_from_a_floating_pin_is_a_finding() {
     assert_eq!(findings[0].by, "a timer's input capture");
 }
 
+/// The capture reads its pin by its voltage. 2.5 V on the chip on 5 V is
+/// above VIL, at most 0.3 VDD, and below VIH, at least 0.7 VDD, by DS6120
+/// rev 15 table 38, so capturing from TIM2_CH2 on PD3 there is a finding.
+#[test]
+fn capturing_from_a_pin_between_the_thresholds_is_a_finding() {
+    let mut mcu = idle();
+    mcu.set_volts(5.0);
+    let (pd3, gnd) = (mcu.pin("PD3").unwrap(), mcu.rails.gnd);
+    mcu.sim.add_source(pd3, gnd, 2.5);
+    mcu.sim.allow(FindingKind::UnknownInput);
+    write(&mut mcu, CCMR2, 0x01);
+    write(&mut mcu, CCER1, 0x10);
+    let now = mcu.cycles();
+    run_to(&mut mcu, now, 10);
+    let findings = mcu.sim.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let seen = (findings[0].kind, findings[0].net, findings[0].by);
+    assert_eq!(seen, (FindingKind::UnknownInput, Some(pd3), "a timer's input capture"));
+}
+
 /// DS6120 rev 15 table 10: TIM2's update interrupt is IRQ 13, the 16th
 /// vector after the reset vector and TRAP. Its handler
 /// toggles PD5, so that the pin shows the overflows: (999 + 1) × 2^2 cycles

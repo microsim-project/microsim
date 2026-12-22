@@ -821,3 +821,23 @@ fn firmware_reads_the_flash_jedec_id() {
     };
     assert_eq!((port('B'), port('D')), (0xEF, 0x40));
 }
+
+/// The master samples MISO by its voltage. 2.5 V on the chip on 5 V is
+/// above VIL, at most 0.3 VDD, and below VIH, at least 0.7 VDD, by DS6120
+/// rev 15 table 38, so each sample is a finding.
+#[test]
+fn miso_between_the_thresholds_is_a_finding() {
+    let mut b = board_of(stm8s103::device());
+    b.mcu.set_volts(5.0);
+    let gnd = b.mcu.rails.gnd;
+    b.mcu.sim.add_source(b.miso, gnd, 2.5);
+    b.mcu.sim.allow(FindingKind::UnknownInput);
+    b.set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE).set(SPI_DR, 0xA5);
+    b.until(RXNE, true);
+    let findings = b.mcu.sim.findings();
+    assert!(!findings.is_empty());
+    for finding in findings {
+        let seen = (finding.kind, finding.net, finding.by);
+        assert_eq!(seen, (FindingKind::UnknownInput, Some(b.miso), "the SPI"));
+    }
+}

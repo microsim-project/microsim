@@ -95,7 +95,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
-use crate::remap::Route;
+use crate::remap::{Pin, Route};
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -171,18 +171,18 @@ pub struct Pins {
     pub nss_pin: Route,
 }
 
-/// The SPI's drivers, and the nets of the pins it reads with the AFR bits
-/// the FLASH loaded.
+/// The SPI's drivers, and the pins it reads with the AFR bits the FLASH
+/// loaded, which it reads through their inputs.
 #[derive(Clone, Copy, Debug)]
 struct Wires {
     sck: DriverId,
     mosi: DriverId,
     miso: DriverId,
-    sck_pin: NetId,
-    mosi_pin: NetId,
-    miso_pin: NetId,
+    sck_pin: Pin,
+    mosi_pin: Pin,
+    miso_pin: Pin,
     /// The pin that carries SPI_NSS, if one does.
-    nss_pin: Option<NetId>,
+    nss_pin: Option<Pin>,
 }
 
 /// What a slave is doing.
@@ -327,7 +327,7 @@ async fn behaviour(cx: Cx<Regs>) {
             Mode::Slave => {
                 let pins = cx.regs(|regs| regs.pins);
                 let nss = cx.regs(|regs| regs.hardware_nss());
-                let waits = [cx.written(), cx.changed(pins.sck_pin)];
+                let waits = [cx.written(), cx.changed(pins.sck_pin.net)];
                 first(waits.into_iter().chain(nss.map(|net| cx.changed(net)))).await;
                 if cx.regs(|regs| regs.enabled == enabled) {
                     cx.access(|regs, bus| {
@@ -406,9 +406,9 @@ impl<'a> Shifter<'a> {
     fn miso_at(&self, cycle: u64) -> bool {
         let (level, time) = self.cx.nets(|nets, clock| {
             let time = clock.time_of_edge(cycle);
-            (nets.level_at(self.pins.miso_pin, time), time)
+            (nets.reading_at(self.pins.miso_pin.input, time), time)
         });
-        if let Some(finding) = Finding::unclear_input(level, self.pins.miso_pin, time, BY) {
+        if let Some(finding) = Finding::unclear_input(level, self.pins.miso_pin.net, time, BY) {
             self.cx.report(finding);
         }
         level == Level::High
@@ -503,7 +503,7 @@ impl Regs {
         if self.mode() == Mode::Off || self.cr2 & SSM != 0 {
             return None;
         }
-        self.pins.nss_pin
+        self.pins.nss_pin.map(|pin| pin.net)
     }
 
     fn txe(&self) -> bool {
@@ -576,9 +576,9 @@ impl Regs {
     /// pin, or one at a level nobody knows, is a finding, and selects
     /// nothing if the finding is allowed.
     fn nss_at(&self, nets: &Nets, time: Time, report: &mut impl FnMut(Finding<()>)) -> bool {
-        let Some(net) = self.pins.nss_pin else { return true };
-        let level = nets.level_at(net, time);
-        if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
+        let Some(pin) = self.pins.nss_pin else { return true };
+        let level = nets.reading_at(pin.input, time);
+        if let Some(finding) = Finding::unclear_input(level, pin.net, time, BY) {
             report(finding);
         }
         level != Level::Low
@@ -625,7 +625,8 @@ impl Regs {
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let now = cx.time();
         let unseen = (Bound::Excluded(self.slave.seen), Bound::Included(now));
-        let changes: Vec<Change> = cx.nets.changes_in(self.pins.sck_pin, unseen).collect();
+        let changes: Vec<Change> =
+            cx.nets.reading_changes_in(self.pins.sck_pin.input, unseen).collect();
         for Change { time, to: level, .. } in changes {
             self.slave.seen = time;
             let previous = std::mem::replace(&mut self.slave.sck, level);
@@ -664,7 +665,7 @@ impl Regs {
         let high = self.internal_nss(cx.nets, time, &mut |finding| findings.push(finding));
         let selected = !high;
         if selected
-            && let Some(finding) = Finding::unclear_input(level, self.pins.sck_pin, time, BY)
+            && let Some(finding) = Finding::unclear_input(level, self.pins.sck_pin.net, time, BY)
         {
             findings.push(finding);
         }
@@ -678,7 +679,7 @@ impl Regs {
         if let Some(last) = self.slave.last_edge
             && time - last < cycle_time(cx.clock, cx.cycle)
         {
-            cx.report(Finding::clock_frequency(self.pins.sck_pin, time, BY));
+            cx.report(Finding::clock_frequency(self.pins.sck_pin.net, time, BY));
         }
         self.slave.last_edge = Some(time);
         let idle = self.cr1 & CPOL != 0;
@@ -708,8 +709,8 @@ impl Regs {
                 self.slave.miso = bit(index + 1);
             }
         } else {
-            let level = cx.nets.level_before(self.pins.mosi_pin, time);
-            if let Some(finding) = Finding::unclear_input(level, self.pins.mosi_pin, time, BY) {
+            let level = cx.nets.reading_before(self.pins.mosi_pin.input, time);
+            if let Some(finding) = Finding::unclear_input(level, self.pins.mosi_pin.net, time, BY) {
                 cx.report(finding);
             }
             self.slave.received |= u8::from(level == Level::High) << order(index);
@@ -747,7 +748,7 @@ impl Regs {
         if on && !master {
             let now = cx.time();
             self.slave.seen = now;
-            self.slave.sck = cx.nets.level_at(self.pins.sck_pin, now);
+            self.slave.sck = cx.nets.reading_at(self.pins.sck_pin.input, now);
             self.slave.last_edge = None;
             self.slave.miso = self.first_out();
         }

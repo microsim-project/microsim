@@ -1419,3 +1419,23 @@ fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
     write(&mut mcu, X_CR3, 0b10 << 4);
     assert_eq!(read(&mut mcu, X_CR3), 0b10 << 4);
 }
+
+/// The receiver reads RX by its voltage. 2.5 V on the chip on 5 V is above
+/// VIL, at most 0.3 VDD, and below VIH, at least 0.7 VDD, by DS6120 rev 15
+/// table 38, so a data bit there is a finding.
+#[test]
+fn a_data_bit_between_the_thresholds_is_a_finding() {
+    let (mut mcu, ren) = uart(REN);
+    mcu.set_volts(5.0);
+    let (pd6, gnd) = (mcu.pin("PD6").unwrap(), mcu.rails.gnd);
+    let source = mcu.sim.add_source(pd6, gnd, 5.0);
+    run_to(&mut mcu, ren, 10);
+    mcu.sim.set_source(source, 0.0);
+    after(&mut mcu, DIV);
+    mcu.sim.set_source(source, 2.5);
+    let end = mcu.time_of_cycle(mcu.cycles() + 10 * DIV);
+    let fault = of_u1(mcu.run_to(end).unwrap_err());
+    let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };
+    let expected = (FindingKind::UnknownInput, Some("PD6".into()), "a UART's receiver");
+    assert_eq!((kind, net, by), expected);
+}

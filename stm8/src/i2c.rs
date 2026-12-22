@@ -96,13 +96,13 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Cursor, Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Cursor, Drive, DriverId, Level};
 use microsim_core::sim::{first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
-use crate::remap::Route;
+use crate::remap::{Pin, Route};
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -205,14 +205,14 @@ pub struct Pins {
     pub sda_pin: Route,
 }
 
-/// The I2C's drivers, and the nets of the pins it reads with the AFR bits
-/// the FLASH loaded.
+/// The I2C's drivers, and the pins it reads with the AFR bits the FLASH
+/// loaded, which it reads through their inputs.
 #[derive(Clone, Copy, Debug)]
 struct Wires {
     scl: DriverId,
     sda: DriverId,
-    scl_pin: NetId,
-    sda_pin: NetId,
+    scl_pin: Pin,
+    sda_pin: Pin,
 }
 
 /// The I2C's registers and flags.
@@ -343,8 +343,10 @@ async fn behaviour(cx: Cx<Regs>) {
 /// Follow the bus for BUSY.
 async fn monitor(cx: &Cx<Regs>) {
     // Every pin either line can be on: which it is, the AFR bits decide.
-    let nets: Vec<_> =
-        cx.regs(|regs| regs.routes.scl_pin.nets().chain(regs.routes.sda_pin.nets()).collect());
+    let nets: Vec<_> = cx.regs(|regs| {
+        let pins = regs.routes.scl_pin.pins().chain(regs.routes.sda_pin.pins());
+        pins.map(|pin| pin.net).collect()
+    });
     loop {
         first(nets.iter().map(|&net| cx.changed(net))).await;
         cx.access(|regs, bus| {
@@ -388,7 +390,7 @@ enum Next {
 #[derive(Clone, Copy)]
 struct Line {
     driver: DriverId,
-    pin: NetId,
+    pin: Pin,
 }
 
 /// The master during one run from START to STOP, with its timing in cycles
@@ -488,8 +490,8 @@ impl<'a> Master<'a> {
     fn level(&self, line: Line) -> Result<bool, Stopped> {
         let now = self.cx.now();
         let (level, time) =
-            self.cx.nets(|nets, clock| (nets.level(line.pin), clock.time_of_edge(now)));
-        if let Some(finding) = Finding::unclear_input(level, line.pin, time, BY) {
+            self.cx.nets(|nets, clock| (nets.reading(line.pin.input), clock.time_of_edge(now)));
+        if let Some(finding) = Finding::unclear_input(level, line.pin.net, time, BY) {
             self.cx.report(finding);
         }
         Ok(level == Level::High)
@@ -525,7 +527,7 @@ impl<'a> Master<'a> {
         }
         loop {
             self.check()?;
-            first([self.cx.changed(self.scl.pin), self.cx.written()]).await;
+            first([self.cx.changed(self.scl.pin.net), self.cx.written()]).await;
             if self.level(self.scl)? {
                 return Ok(self.cx.now() + self.high - self.trise);
             }
@@ -544,7 +546,8 @@ impl<'a> Master<'a> {
             self.check()?;
             let now = self.cx.now();
             if now < settled && self.level(self.sda)? != sda {
-                let changes = [self.cx.changed(self.scl.pin), self.cx.changed(self.sda.pin)];
+                let changes =
+                    [self.cx.changed(self.scl.pin.net), self.cx.changed(self.sda.pin.net)];
                 first(changes.into_iter().chain([self.cx.until(settled), self.cx.written()])).await;
                 continue;
             }
@@ -563,7 +566,7 @@ impl<'a> Master<'a> {
             if self.cx.now() >= until {
                 return Ok(());
             }
-            let changes = [self.cx.changed(self.scl.pin), self.cx.changed(self.sda.pin)];
+            let changes = [self.cx.changed(self.scl.pin.net), self.cx.changed(self.sda.pin.net)];
             first(changes.into_iter().chain([self.cx.until(until), self.cx.written()])).await;
         }
     }
@@ -612,7 +615,7 @@ impl<'a> Master<'a> {
             }
             // Waiting for a cycle that has passed would wake at once, again
             // and again.
-            let lines = [self.cx.changed(self.scl.pin), self.cx.changed(self.sda.pin)];
+            let lines = [self.cx.changed(self.scl.pin.net), self.cx.changed(self.sda.pin.net)];
             let free = (self.cx.now() < free).then(|| self.cx.until(free));
             first(lines.into_iter().chain([self.cx.written()]).chain(free)).await;
         }
@@ -878,9 +881,9 @@ impl Regs {
         self.wire(cx);
         let now = cx.time();
         let mut changes = Vec::new();
-        for (net, sda) in [(self.pins.scl_pin, false), (self.pins.sda_pin, true)] {
+        for (pin, sda) in [(self.pins.scl_pin, false), (self.pins.sda_pin, true)] {
             let seen = &mut self.seen[usize::from(sda)];
-            for change in cx.nets.changes_since(net, seen, now) {
+            for change in cx.nets.reading_changes_since(pin.input, seen, now) {
                 changes.push((change.time, sda, change.to));
             }
         }

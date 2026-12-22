@@ -109,12 +109,13 @@
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::join;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
+use crate::remap::Pin;
 
 /// A kind of UART: the STM8S's UART1, UART2 or UART3. RM0016 rev 14
 /// section 22.1, table 52.
@@ -400,8 +401,8 @@ pub struct Regs {
     irqs: [u32; 2],
     /// The driver on the net `UARTn.TX`.
     tx: DriverId,
-    /// The net of the pin that carries UARTn_RX.
-    rx: NetId,
+    /// The pin that carries UARTn_RX.
+    rx: Pin,
     cr1: u8,
     cr2: u8,
     cr3: u8,
@@ -455,9 +456,9 @@ pub type Uart = Async<Regs>;
 /// A UART of kind `kind` at `base`, behind `gate`, requesting the transmitter's
 /// and the receiver's IRQs `irqs`.
 ///
-/// It drives `tx`, a driver on the net `UARTn.TX`, and reads `rx`, the net
-/// of the pin that carries UARTn_RX.
-pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: NetId) -> Uart {
+/// It drives `tx`, a driver on the net `UARTn.TX`, and reads `rx`, the pin
+/// that carries UARTn_RX, through its input.
+pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: Pin) -> Uart {
     let regs = Regs {
         kind,
         base,
@@ -550,9 +551,9 @@ async fn receive(cx: &Cx<Regs>) {
             match idle_at {
                 Some(at) if at <= cx.now() => cx.regs(|regs| regs.idle_line(at)),
                 Some(at) => {
-                    microsim_core::sim::first([cx.changed(rx), cx.until(at)]).await;
+                    microsim_core::sim::first([cx.changed(rx.net), cx.until(at)]).await;
                 }
-                None => cx.changed(rx).await,
+                None => cx.changed(rx.net).await,
             }
         };
         let (epoch, div, format) =
@@ -563,9 +564,10 @@ async fn receive(cx: &Cx<Regs>) {
         let level_at = |cycle: u64| {
             let (time, level) = cx.nets(|nets, clock| {
                 let time = clock.time_of_edge(cycle);
-                (time, nets.level_before(rx, time))
+                (time, nets.reading_before(rx.input, time))
             });
-            if let Some(finding) = Finding::unclear_input(level, rx, time, "a UART's receiver") {
+            if let Some(finding) = Finding::unclear_input(level, rx.net, time, "a UART's receiver")
+            {
                 cx.report(finding);
             }
             level == Level::High
@@ -709,7 +711,7 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.changes_in(self.rx, ..=now).next_back()?;
+        let last = nets.reading_changes_in(self.rx.input, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
         (fell && edge >= self.search_from).then_some(edge)
@@ -721,7 +723,7 @@ impl Regs {
         if !self.idle_armed || !self.receiver_on() {
             return None;
         }
-        let (changed, level) = nets.stretch_at(self.rx, now);
+        let (changed, level) = nets.reading_stretch_at(self.rx.input, now);
         if level != Level::High {
             return None;
         }

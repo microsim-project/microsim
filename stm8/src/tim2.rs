@@ -129,13 +129,13 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Level, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
-use crate::remap::Route;
+use crate::remap::{Pin, Route};
 use crate::tim4::Layout;
 use output::{Control, Output};
 
@@ -556,10 +556,11 @@ pub struct Regs {
     /// The pins of TI1 to TI4, which the channels' inputs read, and of
     /// BKIN, by the AFR bits.
     routes: Pins,
-    /// The pins of TI1 to TI4 with the AFR bits the FLASH loaded.
-    pins: [Option<NetId>; 4],
+    /// The pins of TI1 to TI4 with the AFR bits the FLASH loaded, which the
+    /// timer reads through their inputs.
+    pins: [Option<Pin>; 4],
     /// The pin of BKIN with them.
-    bkin: Option<NetId>,
+    bkin: Option<Pin>,
     /// The cycle at which each flag of TIMx_SR1 was last set.
     raised_at: [u64; 8],
     /// The cycle of the counter's next tick while it runs.
@@ -664,17 +665,17 @@ async fn behaviour(cx: Cx<Regs>) {
             cx.drive(driver, drive);
         }
         let cycle = cx.now();
-        for &net in &inputs {
-            let (time, level) =
-                cx.nets(|nets, clock| nets.stretch_at(net, clock.time_of_edge(cycle)));
+        for &pin in &inputs {
+            let (time, level) = cx
+                .nets(|nets, clock| nets.reading_stretch_at(pin.input, clock.time_of_edge(cycle)));
             if cx.regs(|regs| regs.unclear.is_none_or(|seen| seen < time))
-                && let Some(finding) = Finding::unclear_input(level, net, time, BY)
+                && let Some(finding) = Finding::unclear_input(level, pin.net, time, BY)
             {
                 cx.regs(|regs| regs.unclear = Some(time));
                 cx.report(finding);
             }
         }
-        let changes = inputs.into_iter().map(|net| cx.changed(net));
+        let changes = inputs.into_iter().map(|pin| cx.changed(pin.net));
         let waits = iter::once(cx.written()).chain(changes);
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
@@ -917,7 +918,7 @@ impl Regs {
     // ---- inputs ----
 
     /// The pin channel `index` captures from, while it captures.
-    fn input(&self, index: usize) -> Option<Option<NetId>> {
+    fn input(&self, index: usize) -> Option<Option<Pin>> {
         let channel = &self.channels[index];
         if channel.output() || !channel.enabled() {
             return None;
@@ -932,21 +933,22 @@ impl Regs {
         Some(self.pins[pin])
     }
 
-    /// The nets of the inputs that capture.
-    fn inputs(&self) -> Vec<NetId> {
-        let nets = (0..self.channels.len()).filter_map(|index| self.input(index).flatten());
-        let mut nets: Vec<_> = nets.collect();
+    /// The pins of the inputs that capture, and of the break input while it
+    /// is enabled.
+    fn inputs(&self) -> Vec<Pin> {
+        let pins = (0..self.channels.len()).filter_map(|index| self.input(index).flatten());
+        let mut pins: Vec<_> = pins.collect();
         // The channels that share an input are of a pair, next to each
         // other.
-        nets.dedup();
-        nets.extend(self.break_input());
-        nets
+        pins.dedup();
+        pins.extend(self.break_input());
+        pins
     }
 
     // ---- break ----
 
     /// The pin of the break input, while BKE enables it.
-    fn break_input(&self) -> Option<NetId> {
+    fn break_input(&self) -> Option<Pin> {
         self.bkin.filter(|_| self.bkr & BKE != 0)
     }
 
@@ -960,13 +962,13 @@ impl Regs {
     /// which the enabled break input goes active or inactive, with whether
     /// it went active then and whether it is active after it.
     fn next_break(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, bool, bool)> {
-        let net = self.break_input()?;
+        let input = self.break_input()?.input;
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
-        let mut changes = nets.changes_in(net, from..to);
+        let mut changes = nets.reading_changes_in(input, from..to);
         let Change { time, to: level, .. } =
             changes.find(|change| self.break_level(change.to) != self.breaking)?;
         let at = clock.edge_at_or_after(time + Time::from_ps(1));
-        let last = nets.level_before(net, clock.time_of_edge(at));
+        let last = nets.reading_before(input, clock.time_of_edge(at));
         Some((at, self.break_level(level), self.break_level(last)))
     }
 
@@ -990,9 +992,9 @@ impl Regs {
     /// Take the break input as it is at `cycle`, after BKE or BKP changed:
     /// it acts on its level (section 17.5.8).
     fn sample_break(&mut self, nets: &Nets, clock: &Clock, cycle: u64) {
-        let active = self
-            .break_input()
-            .is_some_and(|net| self.break_level(nets.level_at(net, clock.time_of_edge(cycle))));
+        let active = self.break_input().is_some_and(|pin| {
+            self.break_level(nets.reading_at(pin.input, clock.time_of_edge(cycle)))
+        });
         if active && !self.breaking {
             self.brake(cycle);
         }
@@ -1054,11 +1056,11 @@ impl Regs {
         // and one before the time of `cycle` by then.
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
         let edges = |index: usize| {
-            let net = self.input(index).flatten()?;
+            let input = self.input(index).flatten()?.input;
             let falling = self.channels[index].ccer & CCP != 0;
             let wanted =
                 if falling { (Level::High, Level::Low) } else { (Level::Low, Level::High) };
-            let edges = nets.changes_in(net, from..to);
+            let edges = nets.reading_changes_in(input, from..to);
             let edges = edges.filter(move |change| (change.from, change.to) == wanted);
             Some(edges.map(move |change| clock.edge_at_or_after(change.time + Time::from_ps(1))))
         };
@@ -1106,8 +1108,8 @@ impl Regs {
     /// `cycle`.
     fn next_wake(&self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
         let end = clock.time_of_edge(cycle);
-        let changes = self.inputs().into_iter().filter_map(|net| {
-            let change = nets.changes_in(net, end..).next()?;
+        let changes = self.inputs().into_iter().filter_map(|pin| {
+            let change = nets.reading_changes_in(pin.input, end..).next()?;
             Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         });
         let enabled = self.sr1 & self.ier;
