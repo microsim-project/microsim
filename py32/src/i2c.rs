@@ -87,6 +87,10 @@
 //! be set again (section 25.5.1, note). So is writing I2C_DR while TxE is
 //! clear, which overwrites the byte in it (section 25.5.4, note 2).
 //!
+//! Puya's HAL_I2C_Mem_Read_IT does the first: it sets START again at each TxE
+//! interrupt until the repeated START begins. The interrupt that this happens
+//! in then sets START for a second time, which breaks the transfer.
+//!
 //! # Without the clock
 //!
 //! No document says what a register does with the clock off in RCC. Puya's HAL

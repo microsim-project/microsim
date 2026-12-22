@@ -1,0 +1,55 @@
+#!/bin/sh
+# Rebuild the checked-in programs that use Puya's HAL.
+# Needs arm-none-eabi-gcc and git, and the network to fetch the HAL.
+#
+# The HAL comes from OpenPuya, an unofficial mirror of Puya's releases. Its
+# drivers have the BSD 3-Clause licence, which LICENSE.txt has.
+set -eu
+cd "$(dirname "$0")"
+
+SOURCE=../../../target/tmp/puya-hal-build
+# fetch NAME COMMIT: the drivers of a repository of OpenPuya, at a commit.
+fetch() {
+    [ -d "$SOURCE/$1/.git" ] || git init -q "$SOURCE/$1"
+    git -C "$SOURCE/$1" cat-file -e "$2" 2>/dev/null ||
+        git -C "$SOURCE/$1" fetch -q --depth 1 --filter=blob:none \
+            "https://github.com/OpenPuya/$1.git" "$2"
+    git -C "$SOURCE/$1" sparse-checkout set Drivers
+    git -C "$SOURCE/$1" checkout -q "$2"
+}
+# Releases 1.5.0 and 1.2.1.
+fetch PY32F0xx_Firmware ae83041d2ed88a0eace4fb4ab522a41c83882a92
+fetch PY32F002B_Firmware 394627d99085c5eae72142503b0405b84428bb20
+
+# build CHIP DEFINE FLASH RAM REPOSITORY DRIVER PROGRAM...: each program as
+# CHIP-PROGRAM.elf.
+build() {
+    chip=$1 define=$2 flash=$3 ram=$4 drivers=$SOURCE/$5/Drivers hal=$6
+    shift 6
+    objects=$SOURCE/$chip
+    CC="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffunction-sections -fdata-sections
+        -D$define -DUSE_HAL_DRIVER -I. -isystem $drivers/$hal/Inc -isystem $drivers/CMSIS/Include
+        -isystem $drivers/CMSIS/Device/PY32F0xx/Include"
+    rm -rf "$objects"
+    mkdir -p "$objects"
+    for source in "$drivers/$hal"/Src/*_hal*.c; do
+        case $source in *template*) continue ;; esac
+        # The HAL is not free of warnings.
+        $CC -w -c -o "$objects/$(basename "$source" .c).o" "$source" &
+    done
+    wait
+    # Without --nmagic the ELF headers would be in the first segment, before the
+    # flash.
+    for program; do
+        $CC -Wall -Wextra -nostartfiles -nostdlib -s -T hal.ld -Wl,--gc-sections \
+            -Wl,--nmagic,--no-warn-rwx-segments \
+            -Wl,--defsym=_flash_size="$flash",--defsym=_ram_size="$ram" \
+            -o "$chip-$program.elf" start.S system.c bench.c "$program.c" "$objects"/*.o -lgcc
+    done
+}
+F0="PY32F0xx_Firmware PY32F0xx_HAL_Driver"
+build py32f030 PY32F030x8 64K 8K $F0 \
+    gpio uart spi i2c target timers analog stop storage led
+build py32f003 PY32F003x8 64K 8K $F0 tour
+build py32f002a PY32F002Ax5 20K 3K $F0 tour
+build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour
