@@ -45,6 +45,11 @@
 //! into either while an update is under way is a fault: section 22.4.4 has
 //! firmware wait for it "in case of low-power mode entry".
 //!
+//! On a chip whose options can freeze the counter in Stop mode (see
+//! [`crate::LoadedOptions::watchdog_freezes`]), it goes on after it from where
+//! it was, to the period of the LSI.
+// TODO: measure on hardware whether the prescaler starts over then.
+//!
 //! The manual contradicts itself on what Standby does to the registers.
 //! Section 6.1.1 says that those of the IWDG "are not impacted", and sections
 //! 22.4.3 and 22.4.5 give the reset values of IWDG_RLR and IWDG_WINR as "reset
@@ -180,6 +185,9 @@ pub struct Regs {
     /// Since when the LSI runs for a watchdog that Standby, or for a hardware
     /// watchdog any reset, leaves running.
     lsi_since: Option<Time>,
+    /// The first LSI edge that the counter does not see, while Stop mode has it
+    /// frozen.
+    frozen: Option<u64>,
 }
 
 impl Regs {
@@ -197,7 +205,23 @@ impl Regs {
             doubtful: Vec::new(),
             from: None,
             lsi_since: None,
+            frozen: None,
         }
+    }
+
+    /// Freeze the counter for Stop mode, or let it go on after it. Returns
+    /// whether that changed anything.
+    fn freeze(&mut self, stop: bool, cx: &BusCx) -> bool {
+        if stop {
+            let freezes = cx.shared::<Shared>().loaded.watchdog_freezes && self.started;
+            self.frozen = freezes.then(|| Regs::next_edge(cx));
+            return freezes;
+        }
+        let Some(since) = self.frozen.take() else { return false };
+        if let Some((from, _)) = &mut self.from {
+            *from += Regs::next_edge(cx) - since.max(*from);
+        }
+        true
     }
 
     /// Start the watchdog after a reset, with the LSI, if the options make it a
@@ -293,6 +317,9 @@ impl Regs {
 
     /// Whether the counter has run out by the cycle being processed.
     fn expired(&self, cx: &BusCx) -> bool {
+        if self.frozen.is_some() {
+            return false;
+        }
         let lsi = Regs::lsi(cx);
         let timeout = self.timeout().and_then(|edge| lsi.edge(edge));
         timeout.is_some_and(|timeout| timeout <= Regs::now(cx))
@@ -300,6 +327,9 @@ impl Regs {
 
     /// The cycle at which the counter runs out or the next update completes.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
+        if self.frozen.is_some() {
+            return None;
+        }
         let lsi = Regs::lsi(cx);
         let updates = self.updates.iter().map(|&(_, _, edge)| edge);
         let edge = updates.chain(self.timeout()).min()?;
@@ -522,7 +552,7 @@ impl Registers for Regs {
                 what: "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
             });
         }
-        Ok(false)
+        Ok(self.freeze(mode.is_some(), cx))
     }
 
     /// The registers go back to their reset values. The LSI runs on for a

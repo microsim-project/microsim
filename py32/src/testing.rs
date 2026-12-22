@@ -44,6 +44,29 @@ pub(crate) fn add_crystal(
     oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(10));
 }
 
+/// Goes into Stop mode, and drives PA5 high once it is awake: for the PY32F002B
+/// and the PY32F002B-C.
+pub(crate) const STOP: &[u8] = thumb_asm!(
+    "
+        .word 0x20000400, main
+        .thumb_func
+    main:
+        cpsid i
+        ldr r0, =0xE000E100   @ NVIC_ISER
+        ldr r1, =0x21020      @ EXTI0_1, ADC_COMP and LPTIM
+        str r1, [r0]
+        ldr r0, =0xE000ED10   @ SCR
+        movs r1, #4           @ SLEEPDEEP
+        str r1, [r0]
+        ldr r0, =0x50000018   @ GPIOA_BSRR
+        movs r1, #0x20        @ PA5
+        wfi
+        str r1, [r0]
+        b .
+        .ltorg
+    "
+);
+
 pub(crate) struct Bench {
     pub mcu: Standalone,
     /// The peripheral under test.

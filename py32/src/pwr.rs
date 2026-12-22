@@ -29,7 +29,8 @@
 // HSION_CTRL matters without LPR (the model: no).
 //!
 //! The PY32F002B's PWR has no MRRDY_TIME, VOS and DBP, and no voltage detector
-//! (PY32F002B Reference Manual V1.0 section 6.6).
+//! (PY32F002B Reference Manual V1.0 section 6.6). The PY32F002B-C's lacks
+//! BIAS_CR and BIAS_CR_SEL too (PY32F002B-C Reference Manual V1.0 section 6.6).
 //!
 //! A peripheral that Stop mode would leave in a state the model does not have
 //! refuses it, by its own name. Table 6-5 has the chip ignore Stop mode
@@ -74,6 +75,7 @@ use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Sh
 pub(crate) use self::pvd::HYSTERESIS;
 use self::pvd::Pvd;
 use crate::Description;
+use crate::rcc::HSI;
 
 mod pvd;
 
@@ -106,8 +108,12 @@ struct Traits {
     /// with PWR_CR1 at a value.
     regulator: fn(u32) -> Time,
     /// What the datasheet's wake-up time has beyond the times of the regulator,
-    /// the HSI and the flash.
-    wake_up: Time,
+    /// the HSI and the flash, with the HSI at a frequency.
+    wake_up: fn(u64) -> Time,
+    /// How much of the HSI's and the flash's times go by at once.
+    overlap: Time,
+    /// The values of SRAM_RETV below this one are reserved.
+    least_retention: u32,
 }
 
 /// Section 6.6.1.
@@ -115,7 +121,9 @@ const F030: Traits = Traits {
     bits: BIAS_CR | BIAS_CR_SEL | DBP | STOP_BITS | SRAM_RETV,
     reset: CR1_RESET,
     regulator: |cr1| Time::from_us(2 + u64::from((cr1 & MRRDY_TIME) >> 10)),
-    wake_up: Time::ZERO,
+    wake_up: |_| Time::ZERO,
+    overlap: Time::ZERO,
+    least_retention: 0b011,
 };
 
 /// PY32F002B Reference Manual V1.0 section 6.6.1: DBP, VOS and MRRDY_TIME are
@@ -130,9 +138,31 @@ const F002B: Traits = Traits {
     bits: BIAS_CR | BIAS_CR_SEL | FLS_SLPTIME | LPR | HSION_CTRL | 1 << 17,
     reset: F002B_CR1_RESET,
     regulator: |_| Time::from_ns(3_600),
-    wake_up: Time::from_ns(400),
+    wake_up: |_| Time::from_ns(400),
+    overlap: Time::ZERO,
+    least_retention: 0b011,
 };
 const F002B_CR1_RESET: u32 = 0x0007_0000;
+
+/// PY32F002B-C Reference Manual V1.0 section 6.6.1: BIAS_CR and BIAS_CR_SEL are
+/// reserved too, and SRAM_RETV may be 0.
+///
+/// PY32F002B-C Datasheet V1.1 table 5-10 has the chip wake in 7.4 us with the
+/// HSI at 24 MHz and in 6.6 us at 48 MHz, and in 3.6 us more with the low-power
+/// regulator. The model takes the difference of 0.8 us for a number of the
+/// HSI's cycles, which is 38.4. That leaves 5.8 us, 1.2 us less than the 2 us
+/// of the HSI (table 5-14) and the 5 us of the flash (FLS_SLPTIME at 00)
+/// together.
+// TODO: measure on hardware the times with the HSI at 4 and 8 MHz.
+const F002B_C: Traits = Traits {
+    bits: FLS_SLPTIME | LPR | HSION_CTRL | 1 << 17,
+    reset: F002B_C_CR1_RESET,
+    wake_up: |hsi| Time::from_ps(38_400_000_000_000 / hsi),
+    overlap: Time::from_ns(1_200),
+    least_retention: 0,
+    ..F002B
+};
+const F002B_C_CR1_RESET: u32 = 0x0002_0000;
 
 /// Section 6.6.2.
 const CR2_RESET: u32 = 0x0000_0500;
@@ -151,13 +181,18 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub const F002B_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F002B_CR1_RESET) }];
 
+/// The registers of PWR on the PY32F002B-C.
+pub const F002B_C_REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F002B_C_CR1_RESET) }];
+
 /// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop mode
 /// freezes it (table 6-2).
 ///
 /// The others stay on the chip's clock, which goes on in Stop mode as a measure
 /// of time.
 pub fn stops(kind: &str) -> bool {
-    let kind = kind.strip_suffix("_f002a").or(kind.strip_suffix("_f002b")).unwrap_or(kind);
+    let suffixes = ["_f002a", "_f002b", "_f002b_c"];
+    let kind = suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind);
     kind.starts_with("tim")
         || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }
@@ -185,6 +220,12 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// away.
 pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
     add_with(F002B, description, cx);
+}
+
+/// Add the PY32F002B-C's PWR, with the registers that [`crate::f002b`] takes
+/// away.
+pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
+    add_with(F002B_C, description, cx);
 }
 
 fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
@@ -260,7 +301,7 @@ impl Pwr {
         if value & BIAS_CR_SEL != 0 {
             return refused("the regulator's bias from PWR_CR1's BIAS_CR (BIAS_CR_SEL)");
         }
-        if (value & SRAM_RETV) >> 16 < 0b011 {
+        if (value & SRAM_RETV) >> 16 < self.traits.least_retention {
             return refused("a reserved value of PWR_CR1's SRAM_RETV");
         }
         self.cr1 = value;
@@ -273,7 +314,7 @@ impl Pwr {
     ///
     /// The register sets how long the chip waits, so these are no parameters of
     /// the chip.
-    fn wake_up_time(&self) -> Time {
+    fn wake_up_time(&self, hsi_hz: u64) -> Time {
         let regulator = match self.cr1 & LPR {
             0 => Time::ZERO,
             _ => (self.traits.regulator)(self.cr1),
@@ -283,7 +324,8 @@ impl Pwr {
             0 => regulator + self.hsi_start_up,
             _ => regulator.max(self.hsi_start_up),
         };
-        hsi + Time::from_us(flash) + self.traits.wake_up
+        let all = hsi + Time::from_us(flash) + (self.traits.wake_up)(hsi_hz);
+        all - self.traits.overlap.min(all)
     }
 
     /// Go into Stop mode.
@@ -302,8 +344,10 @@ impl Pwr {
 
     /// Wake from Stop mode, on HSISYS, which RCC selected on the way in.
     fn wake(&mut self, cx: &mut BusCx) {
-        let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
-        let time = u128::from(self.wake_up_time().as_ps());
+        let shared = cx.shared::<Shared>();
+        let hsi = shared.hsi.expect("the chip wakes on the HSI");
+        let hz = u128::from(shared.clocks.hclk());
+        let time = u128::from(self.wake_up_time(HSI[hsi]).as_ps());
         let cycles = (time * hz).div_ceil(1_000_000_000_000) as u64;
         cx.halt_core(cycles);
         // A domain runs from the edge after the one that opens it.

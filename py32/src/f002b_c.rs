@@ -1,0 +1,35 @@
+//! What the PY32F002B-C has of its own in the peripherals that it shares with
+//! the PY32F002B: PY32F002B-C Reference Manual V1.0.
+//!
+//! It is the wafer version C of that chip, with manuals of its own. A kind of
+//! peripheral that does not differ is the PY32F002B's (see [`crate::f002b`]).
+//! Where one has something else, the peripheral's own module has that.
+
+use microsim_stm32::{Context, PeripheralDescription, lacking};
+
+use crate::f002b::{PWR_LACKS, SYSCFG_LACKS, add_boot};
+use crate::{Description, dbg, flash, pwr, syscfg};
+
+/// Add DBG, whose DBG_IDCODE is known.
+pub fn add_dbg(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    dbg::add_f002b_c(description, cx);
+}
+
+/// Add the flash memory interface, and what boots the chip by its options.
+pub fn add_flash(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    flash::add_f002b_c(description, chip, cx);
+    add_boot(chip, cx);
+}
+
+/// Add PWR. Section 6.6 has no PWR_CR2 and PWR_SR either.
+pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    pwr::add_f002b_c(description, cx);
+    lacking::add(description, PWR_LACKS, cx);
+}
+
+/// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 lacks the same bits as the
+/// PY32F002B's.
+pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    syscfg::add_f002b_c(description, chip, cx);
+    lacking::add(description, SYSCFG_LACKS, cx);
+}

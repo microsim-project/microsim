@@ -1,0 +1,9 @@
+# PWR of the PY32F002B-C, which has neither PWR_CR2 nor PWR_SR. PY32F002B-C
+# Reference Manual V1.0 section 6.6.
+
+# Section 6.6: "The peripheral registers can be accessed by half-words (16-bit) or
+# words (32-bit)."
+widths = [16, 32]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0002_0000, checked = true } # 6.6.1

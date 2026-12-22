@@ -2,6 +2,10 @@
 //!
 //! The STM32's (see [`microsim_stm32::iwdg`]) without its window. The option
 //! IWDG_SW = 0 starts it at reset (section 22.3.2).
+//!
+//! The PY32F002B-C has the option IWDG_STOP, which at 0 freezes the counter in
+//! Stop mode (PY32F002B-C Reference Manual V1.0 section 4.8.6). Without it the
+//! watchdog runs on there.
 // TODO: measure on hardware: how long the updates of IWDG_PR and IWDG_RLR
 // take, on which the manual gives nothing. Puya's HAL has "5 RC LSI divided by
 // prescaler clock", as on the STM32.

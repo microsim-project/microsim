@@ -48,7 +48,7 @@ flowchart TD
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031"]
-        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B"]
+        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C"]
         rp["rp<br>RP2040"]
         avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
@@ -152,7 +152,9 @@ The chips that are currently implemented are:
   the `microsim-py32` crate, without TIM1's channel 4 as the ADC's hardware
   trigger.
 - The Puya [PY32F002B][py32f0], in the same crate, without TIM1's channel 4 as
-  the ADC's hardware trigger.
+  the ADC's hardware trigger. Of its wafer version C, the
+  [PY32F002B-C][py32f0], the clocks, the flash and the system configuration, but
+  not yet the ADC, the comparators, the SPI, TIM14 and the LPTIM.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.

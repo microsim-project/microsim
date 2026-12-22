@@ -36,6 +36,12 @@
 //! with them.
 // TODO: measure on hardware what the PY32F002B's pins drive in Fast-mode Plus.
 //!
+//! In the place of the Fm+ bits, the PY32F002B-C has the analog filters of the
+//! same pins, I2C_Pxy_EIIC (PY32F002B-C Reference Manual V1.0 section 10.1.1),
+//! which the model keeps too. That chip can also give TIM1 a comparator's
+//! output for its channel 1, TIM1_IC1_SRC, and to clear OCxREF,
+//! COMPx_OCREF_CLR_TIM1. Both are a fault.
+//!
 //! The PY32F002B has no system memory. The model takes its Load Flash for what
 //! MEM_MODE's 01 selects, and only if the chip booted from it.
 // TODO: check on hardware what MEM_MODE reads after that, and what 01 shows
@@ -76,6 +82,11 @@ const ANF: u32 = 0x1FFF << 18;
 /// I2C_PA2_FMP, I2C_PB3_FMP, I2C_PB4_FMP and I2C_PB6_FMP: PY32F002B Reference
 /// Manual V1.0 section 10.1.1.
 const FMP: u32 = 0b1111 << 16;
+/// I2C_PA2_EIIC, I2C_PB3_EIIC, I2C_PB4_EIIC and I2C_PB6_EIIC: PY32F002B-C
+/// Reference Manual V1.0 section 10.1.1.
+const EIIC: u32 = 0b1111 << 16;
+/// TIM1_IC1_SRC, and COMP1_OCREF_CLR_TIM1 and COMP2_OCREF_CLR_TIM1: the same.
+const COMP_TO_TIM1: u32 = 0b1111 << 2;
 
 // SYSCFG_CFGR2.
 const LOCKUP_LOCK: u32 = 1 << 0;
@@ -115,14 +126,16 @@ pub const F002B_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "GPIO_ENS", offset: reg::GPIO_ENS, reset: Some(0) },
 ];
 
-/// What a chip's SYSCFG does for its pins.
+/// Which filters of its pins a chip's SYSCFG switches.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pins {
     /// SYSCFG_CFGR1 has [`ANF`], and SYSCFG_CFGR3 is there for the DMA.
-    AnalogFilters,
+    Analog,
     /// The PY32F002B's: SYSCFG_CFGR1 has [`FMP`], and GPIO_ENS is in the place
     /// of SYSCFG_CFGR3.
-    NoiseFilters,
+    Noise,
+    /// The PY32F002B-C's: SYSCFG_CFGR1 has [`EIIC`], and GPIO_ENS is there.
+    Both,
 }
 
 #[derive(Clone)]
@@ -155,12 +168,22 @@ pub struct Syscfg {
 
 /// Add SYSCFG.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    add_with(Pins::AnalogFilters, description, chip, cx);
+    add_with(Pins::Analog, description, chip, cx);
 }
 
 /// Add the PY32F002B's SYSCFG, with the bits that [`crate::f002b`] takes away.
 pub(crate) fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    add_with(Pins::NoiseFilters, description, chip, cx);
+    add_with(Pins::Noise, description, chip, cx);
+}
+
+/// Add the PY32F002B-C's SYSCFG, with the bits that [`crate::f002b`] takes
+/// away.
+pub(crate) fn add_f002b_c(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    add_with(Pins::Both, description, chip, cx);
 }
 
 fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -279,11 +302,19 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
-                let pins = if self.pins == Pins::AnalogFilters {
-                    ANF
-                } else {
-                    refuse(value & FMP != 0, "I2C Fast-mode Plus (SYSCFG_CFGR1 I2C_Pxy_FMP)")?;
-                    0
+                let pins = match self.pins {
+                    Pins::Analog => ANF,
+                    Pins::Noise => {
+                        refuse(value & FMP != 0, "I2C Fast-mode Plus (SYSCFG_CFGR1 I2C_Pxy_FMP)")?;
+                        0
+                    }
+                    Pins::Both => {
+                        refuse(
+                            value & COMP_TO_TIM1 != 0,
+                            "a comparator's output for TIM1's channel 1 or OCREF_CLR (SYSCFG_CFGR1)",
+                        )?;
+                        EIIC
+                    }
                 };
                 refuse(value & !(MEM_MODE | pins) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 // "X0: Main Flash", "01: System Flash", "11: SRAM".
@@ -310,7 +341,7 @@ impl Syscfg {
                     cx.shared_mut::<Shared>().detector_locked = true;
                 }
             }
-            reg::GPIO_ENS if self.pins == Pins::NoiseFilters => {
+            reg::GPIO_ENS if self.pins != Pins::Analog => {
                 refuse(value & !ENS != 0, "a reserved bit of GPIO_ENS")?;
                 self.cfgr3 = value;
             }

@@ -49,6 +49,11 @@ pub fn add_exti(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add the flash memory interface, and what boots the chip by its options.
 pub fn add_flash(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     flash::add_f002b(description, chip, cx);
+    add_boot(chip, cx);
+}
+
+/// Add what boots the chip by its options.
+pub(crate) fn add_boot(chip: &Description, cx: &mut Context) {
     let boot = Boot { flash: chip.flash.0, ram: chip.ram.0 };
     cx.builder.unmapped("BOOT", Async::new(boot, behaviour));
 }
@@ -107,9 +112,12 @@ pub fn add_i2c(description: &PeripheralDescription, chip: &Description, cx: &mut
 /// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
 pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     pwr::add_f002b(description, cx);
-    let lacks = &[(pwr::reg::CR2, Lack::Register), (pwr::reg::SR, Lack::Register)];
-    lacking::add(description, lacks, cx);
+    lacking::add(description, PWR_LACKS, cx);
 }
+
+/// What PWR lacks without a voltage detector.
+pub(crate) const PWR_LACKS: &[(u32, Lack)] =
+    &[(pwr::reg::CR2, Lack::Register), (pwr::reg::SR, Lack::Register)];
 
 /// Add the SPI. Section 21.4.2: SPI_CR2 has only SLVFM, TXEIE, RXNEIE, ERRIE
 /// and SSOE.
@@ -126,8 +134,12 @@ pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Co
 /// comparators only as TIM1's break inputs.
 pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add_f002b(description, chip, cx);
-    lacking::add(description, &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))], cx);
+    lacking::add(description, SYSCFG_LACKS, cx);
 }
+
+/// What SYSCFG lacks without a voltage detector, TIM16 and TIM17.
+pub(crate) const SYSCFG_LACKS: &[(u32, Lack)] =
+    &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))];
 
 /// Add TIM1. Sections 15.4.2 and 15.4.4: TIM1_CR2 has no CCDS, and TIM1_DIER no
 /// DMA requests. Section 15.4 has no TIM1_DCR and TIM1_DMAR.

@@ -14,6 +14,9 @@
 //! PWR_CR1's DBP, which that chip does not have (section 6.6.1).
 // TODO: check that on hardware.
 //!
+//! The PY32F002B-C's (PY32F002B-C Reference Manual V1.0 chapter 8) differs from
+//! that in its HSI, which also runs at 4, 8 and 48 MHz.
+//!
 //! The system clock after reset is HSISYS, the HSI divided by HSIDIV
 //! (RCC_CR). RCC_ICSCR's HSI_FS selects the HSI's frequency and HSI_TRIM trims
 //! it. The trim that gives a frequency differs from chip to chip, so
@@ -69,7 +72,8 @@
 //! - with an APB prescaler of n above 1, an access to a peripheral's registers
 //!   less than n + 2 cycles after its reset
 //!
-//! The note is not about the PY32F002B, which has none of these.
+//! The note is not about the PY32F002B and the PY32F002B-C, which have none of
+//! these.
 //!
 //! The note's section 16 also has the HSE switched on before the LSE if that is
 //! to clock the LPTIM, but for the parts marked "-E": see [`crate::lptim`].
@@ -240,9 +244,10 @@ const WWDGRSTF: u32 = 1 << 30;
 /// The reset flags, OBLRSTF to WWDGRSTF.
 const RESET_FLAGS: u32 = 0b11_1111 << 25;
 
-/// The HSI's frequencies, by HSI_FS (section 8.6.2). The values above are
-/// 4 MHz too.
-pub const HSI: [u64; 5] = [4_000_000, 8_000_000, 16_000_000, 22_120_000, 24_000_000];
+/// The HSI's frequencies, by HSI_FS (section 8.6.2). The last is the
+/// PY32F002B-C's alone: PY32F002B-C Reference Manual V1.0 section 8.6.2. See
+/// `Traits::hsi_index` for the values that a chip does not have.
+pub const HSI: [u64; 6] = [4_000_000, 8_000_000, 16_000_000, 22_120_000, 24_000_000, 48_000_000];
 
 /// The factory configuration that RCC uses: the trim of the HSI for each of
 /// its frequencies, with the HSI_FS that selects it. Section 4.5, table 4-4.
@@ -273,6 +278,23 @@ pub const LSI_FACTORY: (u32, u32) = (0x1FFF_0FA4, LSI_TRIM_RESET >> 16);
 // TODO: check on hardware.
 pub const F002B_FACTORY: [(u32, u32); 2] =
     [(0x1FFF_0100, 0b100 << 13 | 0x10FF), (0x1FFF_0144, LSI_TRIM_RESET >> 16)];
+
+/// The factory configuration that RCC uses on the PY32F002B-C.
+///
+/// It is the trims of the HSI at 4, 8, 24 and 48 MHz, with their HSI_FS, and
+/// that of the LSI at 32.768 kHz: PY32F002B-C Reference Manual V1.0 sections
+/// 4.5.1 and 4.5.7. These have the reset values of HSI_TRIM and LSI_TRIM too.
+// Table 4-5 has the word at 0x1FFF_0144 as reserved, and a trim of the LSI with
+// its complement at 0x1FFF_01A4. Sections 4.5.7 and 8.6.2 have firmware copy it
+// from 0x1FFF_0144.
+// TODO: check on hardware which of the two it is.
+pub const F002B_C_FACTORY: [(u32, u32); 5] = [
+    (0x1FFF_0108, 0x10FF),
+    (0x1FFF_010C, 0b001 << 13 | 0x10FF),
+    (0x1FFF_0100, 0b100 << 13 | 0x10FF),
+    (0x1FFF_0104, 0b101 << 13 | 0x10FF),
+    (0x1FFF_0144, LSI_TRIM_RESET >> 16),
+];
 
 /// How far HSI_TRIM may be from the factory's trim: 4 %, as far as the HSI
 /// drifts over temperature (Datasheet V1.8 table 5-15), which is what trimming
@@ -331,8 +353,10 @@ struct Traits {
     hse_is_external: bool,
     /// The factory's word with the trim of the HSI for each of [`HSI`], and
     /// which of them the chip starts at.
-    hsi_words: [Option<u32>; 5],
+    hsi_words: [Option<u32>; 6],
     hsi_at_reset: usize,
+    /// The values of HSI_FS above 100 are 4 MHz too.
+    hsi_has_4_mhz_above: bool,
     /// The factory's word with LSI_TRIM's value at power-on.
     lsi_word: Option<u32>,
     /// The typical start-up time of an LSE crystal by LSE_DRIVER, from 01 on.
@@ -361,8 +385,10 @@ const F030: Traits = Traits {
         Some(FACTORY[2].0),
         Some(FACTORY[3].0),
         Some(FACTORY[4].0),
+        None,
     ],
     hsi_at_reset: 1,
+    hsi_has_4_mhz_above: true,
     lsi_word: Some(LSI_FACTORY.0),
     // Datasheet V1.8 table 5-14, which gives one for any drive.
     lse_start_up: [|_| Time::from_secs(3); 3],
@@ -443,8 +469,9 @@ const F002B: Traits = Traits {
     // PY32F002B Datasheet V1.8 table 5-11.
     hse_bypass: 1_000_000..=32_000_000,
     hse_is_external: true,
-    hsi_words: [None, None, None, None, Some(F002B_FACTORY[0].0)],
+    hsi_words: [None, None, None, None, Some(F002B_FACTORY[0].0), None],
     hsi_at_reset: 4,
+    hsi_has_4_mhz_above: false,
     lsi_word: Some(F002B_FACTORY[1].0),
     // The same, table 5-13.
     lse_start_up: [|_| Time::from_ms(280), |_| Time::from_ms(420), |_| Time::from_ms(300)],
@@ -454,7 +481,31 @@ const F002B: Traits = Traits {
     ..F030
 };
 
+/// The PY32F002B-C: PY32F002B-C Reference Manual V1.0 sections 8.6.1 to 8.6.18.
+/// Its Datasheet V1.1 has the same clock on PA6 in table 5-11 and the same LSE
+/// in table 5-13.
+const F002B_C: Traits = Traits {
+    hsi_words: [
+        Some(F002B_C_FACTORY[0].0),
+        Some(F002B_C_FACTORY[1].0),
+        None,
+        None,
+        Some(F002B_C_FACTORY[2].0),
+        Some(F002B_C_FACTORY[3].0),
+    ],
+    lsi_word: Some(F002B_C_FACTORY[4].0),
+    ..F002B
+};
+
 impl Traits {
+    /// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects,
+    /// if this chip has it.
+    fn hsi_index(&self, icscr: u32) -> Option<usize> {
+        let index = ((icscr & HSI_FS) >> 13) as usize;
+        let index = if self.hsi_has_4_mhz_above && index > 4 { 0 } else { index };
+        self.hsi_words.get(index)?.map(|_| index)
+    }
+
     /// Refuse a write that changes the register at `offset` from `old` to
     /// `new` where this chip has nothing.
     fn check(&self, offset: u32, old: u32, new: u32) -> Result<(), PeripheralFault> {
@@ -495,14 +546,6 @@ fn hpre(cfgr: u32) -> u64 {
         0..=7 => 1,
         n @ 8..=11 => 1 << (n - 7),
         n => 1 << (n - 6),
-    }
-}
-
-/// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects.
-fn hsi_index(icscr: u32) -> usize {
-    match (icscr & HSI_FS) >> 13 {
-        index @ 0..=4 => index as usize,
-        _ => 0,
     }
 }
 
@@ -555,13 +598,6 @@ struct Tree {
     sws: u32,
 }
 
-impl Tree {
-    /// The index in [`HSI`] of the HSI's frequency while it is on.
-    fn hsi(self) -> Option<usize> {
-        (self.cr & HSION != 0).then_some(hsi_index(self.icscr))
-    }
-}
-
 pub struct Rcc {
     traits: Traits,
     hsi: Hsi,
@@ -593,7 +629,7 @@ pub struct Rcc {
     /// The LSI's frequency on this chip.
     lsi_hz: u64,
     /// The factory's HSI_TRIM for each of [`HSI`].
-    trims: [Option<u32>; 5],
+    trims: [Option<u32>; 6],
     /// LSI_TRIM at power-on, in its place.
     lsi_trim: u32,
     /// The lowest frequency that the PLL of this part takes.
@@ -655,6 +691,11 @@ pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &m
     add_with(F002B, description, chip, cx);
 }
 
+/// Add the PY32F002B-C's RCC.
+pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F002B_C, description, chip, cx);
+}
+
 fn add_with(
     traits: Traits,
     description: &PeripheralDescription,
@@ -662,7 +703,7 @@ fn add_with(
     cx: &mut Context,
 ) {
     let rcc = Rcc::new(traits, description, chip, cx);
-    cx.shared.hsi = rcc.tree.hsi();
+    cx.shared.hsi = rcc.running_hsi(rcc.tree);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -749,8 +790,8 @@ impl Rcc {
         rcc
     }
 
-    /// RCC_ICSCR after power-on: the HSI at 8 MHz, or 24 MHz on the PY32F002B,
-    /// with the factory's trim (section 8.6.2).
+    /// RCC_ICSCR after power-on: the HSI at 8 MHz, or 24 MHz on the PY32F002B
+    /// and the PY32F002B-C, with the factory's trim (section 8.6.2).
     fn icscr_reset(&self) -> u32 {
         let index = self.traits.hsi_at_reset;
         let trim = self.trims[index].expect("every chip has a trim for the HSI it starts at");
@@ -785,8 +826,8 @@ impl Rcc {
     /// its other frequencies, to 0.1 %. The model has one chip's off by the
     /// same at each.
     fn hsi(&self, icscr: u32) -> Result<Rate, PeripheralFault> {
-        let index = hsi_index(icscr);
-        let Some(trim) = self.trims[index] else {
+        let index = self.traits.hsi_index(icscr);
+        let Some((index, trim)) = index.and_then(|index| Some((index, self.trims[index]?))) else {
             return refused(
                 "a frequency of the HSI that this chip does not have (RCC_ICSCR HSI_FS)",
             );
@@ -798,6 +839,12 @@ impl Rcc {
             );
         }
         Ok(self.hsi.rate.derived(HSI[index] / 1000 * 1000_u64.strict_add_signed(steps)))
+    }
+
+    /// The index in [`HSI`] of the HSI's frequency with the clocks as `tree`,
+    /// if it is on.
+    fn running_hsi(&self, tree: Tree) -> Option<usize> {
+        self.traits.hsi_index(tree.icscr).filter(|_| tree.cr & HSION != 0)
     }
 
     fn hse_hz(&self) -> u64 {
@@ -929,7 +976,7 @@ impl Rcc {
             None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
         }
-        cx.shared_mut::<Shared>().hsi = tree.hsi();
+        cx.shared_mut::<Shared>().hsi = self.running_hsi(tree);
         if self.sysclk(tree) != self.sysclk(self.tree) {
             self.sysclk_changes += 1;
         }

@@ -111,6 +111,18 @@
 //! "N/A" (table 3-3). A change of the pin that has SWDIO is one too, as the
 //! ports are built with it.
 //!
+//! # The PY32F002B-C
+//!
+//! It has the PY32F002B's registers and option bytes (PY32F002B-C Reference
+//! Manual V1.0 chapter 4), but the factory's timing for an HSI of 4, 8, 24 and
+//! 48 MHz (section 4.2.3.6), and IWDG_STOP in FLASH_OPTR, which at 0 has Stop
+//! mode freeze the watchdog (section 4.8.6, see [`crate::iwdg`]).
+//!
+//! It does not program a page in the Load Flash either, nor erase all of the
+//! flash while there is one, and sets WRPERR (sections 4.2.3.2 and 4.2.3.4).
+// TODO: check on hardware how firmware fills a Load Flash then: another
+// BOOT_SIZE erases all of the flash.
+//!
 //! # Not modelled
 //!
 //! A fault: what the manual has raise a HardFault, which is a wrong key and a
@@ -258,7 +270,12 @@ struct Traits {
     /// How many bits FLASH_TS0 and FLASH_TS3 have in the factory's words.
     ts_bits: u32,
     /// The first of the factory's five words for each frequency of the HSI.
-    factory: [Option<u32>; 5],
+    factory: [Option<u32>; 6],
+    /// A Load Flash keeps firmware from programming it, and from erasing all of
+    /// the flash.
+    load_flash_is_protected: bool,
+    /// FLASH_OPTR has IWDG_STOP.
+    has_iwdg_stop: bool,
     /// FLASH_OPTR has RDP and WWDG_SW. Without, the chip has FLASH_BTCR and the
     /// user OTP memory.
     is_f030: bool,
@@ -280,7 +297,10 @@ const F030: Traits = Traits {
         Some(EPPARA + 0x28),
         Some(EPPARA + 0x3C),
         Some(EPPARA + 0x50),
+        None,
     ],
+    load_flash_is_protected: false,
+    has_iwdg_stop: false,
     is_f030: true,
 };
 
@@ -302,8 +322,31 @@ const F002B: Traits = Traits {
     timing_reset: F002B_TIMING,
     ts_bits: 9,
     // Section 4.5.3.
-    factory: [None, None, None, None, Some(0x1FFF_011C)],
+    factory: [None, None, None, None, Some(0x1FFF_011C), None],
+    load_flash_is_protected: false,
+    has_iwdg_stop: false,
     is_f030: false,
+};
+
+/// PY32F002B-C Reference Manual V1.0. The registers' widths and reset values in
+/// sections 4.8.6 to 4.8.19 are the PY32F002B's.
+const F002B_C: Traits = Traits {
+    // Section 4.4.1.
+    shipped: [0, 0xFFF8_0007, 0xFFFF_0000, 0xFFC0_003F],
+    // Section 4.8.6.
+    bits: [0xFF00, 0x0F0F, NBOOT1 | BOOT0 | BOOT_SIZE, 0x3F],
+    // Table 4-2.
+    factory: [
+        Some(F002B_C_EPPARA[0].0),
+        Some(F002B_C_EPPARA[1].0),
+        None,
+        None,
+        Some(F002B_C_EPPARA[2].0),
+        Some(F002B_C_EPPARA[3].0),
+    ],
+    load_flash_is_protected: true,
+    has_iwdg_stop: true,
+    ..F002B
 };
 
 /// What the registers of [`TIMING`] hold for an HSI of 24 MHz.
@@ -331,14 +374,38 @@ pub const FACTORY: [(u32, u32); 25] = {
     let mut words = [(0, 0); 25];
     let mut index = 0;
     while index < words.len() {
-        let hsi = HSI[index / 5];
-        let mut timing = TIMING_24_MHZ;
-        let mut register = 0;
-        while register < timing.len() {
-            timing[register] = (timing[register] as u64 * hsi / HSI[4]) as u32;
-            register += 1;
-        }
+        let timing = timing_at(HSI[index / 5], TIMING_24_MHZ);
         words[index] = (EPPARA + 4 * index as u32, factory_word(timing, 8, index % 5));
+        index += 1;
+    }
+    words
+};
+
+/// `timing`, for 24 MHz, in proportion for an HSI of `hsi`.
+const fn timing_at(hsi: u64, mut timing: [u32; 9]) -> [u32; 9] {
+    let mut register = 0;
+    while register < timing.len() {
+        timing[register] = (timing[register] as u64 * hsi / HSI[4]) as u32;
+        register += 1;
+    }
+    timing
+}
+
+/// The first of the PY32F002B-C's five words for a frequency of the HSI, with
+/// its index in [`HSI`]: PY32F002B-C Reference Manual V1.0 table 4-2.
+const F002B_C_EPPARA: [(u32, usize); 4] =
+    [(0x1FFF_0158, 0), (0x1FFF_016C, 1), (0x1FFF_011C, 4), (0x1FFF_0130, 5)];
+
+/// The PY32F002B-C's: PY32F002B-C Reference Manual V1.0 sections 4.5.2 to
+/// 4.5.6. They are the reset values of the registers, for 24 MHz, and in
+/// proportion for the other frequencies.
+pub const F002B_C_FACTORY: [(u32, u32); 20] = {
+    let mut words = [(0, 0); 20];
+    let mut index = 0;
+    while index < words.len() {
+        let (first, hsi) = F002B_C_EPPARA[index / 5];
+        let timing = timing_at(HSI[hsi], F002B_TIMING);
+        words[index] = (first + 4 * (index % 5) as u32, factory_word(timing, 9, index % 5));
         index += 1;
     }
     words
@@ -437,10 +504,29 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// Add the PY32F002B's. The function that boots the chip is
 /// [`crate::f002b`]'s.
 pub(crate) fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with_boot(F002B, description, chip, cx);
+}
+
+/// Add the PY32F002B-C's, the same way.
+pub(crate) fn add_f002b_c(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    add_with_boot(F002B_C, description, chip, cx);
+}
+
+/// Add one that has FLASH_BTCR.
+fn add_with_boot(
+    traits: Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let &[user, boot] = cx.options.as_slice() else { panic!("the options are two words") };
-    let words = [with_complement(user), F002B.shipped[SDK], with_complement(boot)];
-    let page = [words[0], words[1], words[2], F002B.shipped[WRP]];
-    add_with(F002B, page, description, chip, cx);
+    let words = [with_complement(user), traits.shipped[SDK], with_complement(boot)];
+    let page = [words[0], words[1], words[2], traits.shipped[WRP]];
+    add_with(traits, page, description, chip, cx);
 }
 
 fn add_with(
@@ -636,7 +722,7 @@ pub struct Regs {
     program_time: Time,
     erase_time: Time,
     /// What [`Regs::timing`] has to be for each frequency of the HSI.
-    factory: [Option<[u32; 9]>; 5],
+    factory: [Option<[u32; 9]>; 6],
     /// The options that the chip was built with.
     built: Options,
     /// The option bytes in the flash, with their complements.
@@ -769,6 +855,9 @@ impl Regs {
         LoadedOptions {
             nrst_mode,
             hardware_watchdog: user & 1 << 12 == 0,
+            // PY32F002B-C Reference Manual V1.0 section 4.8.6: "0: Freeze
+            // timer".
+            watchdog_freezes: self.traits.has_iwdg_stop && user & 1 << 15 == 0,
             brown_out,
             nboot1: user & 1 << 15 != 0,
             boot: self.boots_from(),
@@ -902,7 +991,7 @@ impl Regs {
             SER => (addr & !(SECTOR - 1), SECTOR, sector),
             // Section 4.6.3: "the mass erase function does not work even if
             // only one area is set as write-protected".
-            MER if self.load_flash().is_some() => {
+            MER if self.load_flash().is_some() && !self.traits.load_flash_is_protected => {
                 return refused("a mass erase of a flash that has a Load Flash (FLASH_CR MER)");
             }
             MER => (start, flash_size, self.traits.bits[WRP]),
@@ -923,6 +1012,15 @@ impl Regs {
             return Ok(());
         }
         self.start(Operation::Erase { first, size }, cx)
+    }
+
+    /// Whether the chip does not program its Load Flash, which sets WRPERR.
+    fn refuses_load_flash(&mut self, cx: &BusCx) -> bool {
+        if self.traits.load_flash_is_protected {
+            self.raise(WRPERR, cx);
+            self.cr &= !PGSTRT;
+        }
+        self.traits.load_flash_is_protected
     }
 
     fn is_otp(&self, addr: u32) -> bool {
@@ -953,7 +1051,8 @@ impl Regs {
             return refused("the last word of a page of the flash without FLASH_CR's PGSTRT");
         }
         let (page, words) = self.written.take().expect("a word was written");
-        if self.protected(sector, cx) {
+        let loads = self.load_flash().is_some_and(|load| page >= load && page != OTP);
+        if self.protected(sector, cx) || loads && self.refuses_load_flash(cx) {
             return Ok(());
         }
         self.start(Operation::Program { page, words }, cx)

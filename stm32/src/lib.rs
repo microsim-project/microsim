@@ -212,6 +212,8 @@ pub struct LoadedOptions {
     pub nrst_mode: reset::NrstMode,
     /// The independent watchdog runs from reset.
     pub hardware_watchdog: bool,
+    /// The independent watchdog does not count in Stop mode.
+    pub watchdog_freezes: bool,
     /// The thresholds of the brown-out reset, if it is on.
     pub brown_out: Option<reset::Thresholds>,
     /// The option nBOOT1, for a chip whose boot pin selects between other
@@ -273,6 +275,7 @@ impl Shared {
             loaded: LoadedOptions {
                 nrst_mode: reset::NrstMode::Bidirectional,
                 hardware_watchdog: false,
+                watchdog_freezes: false,
                 brown_out: None,
                 nboot1: true,
                 boot: BootMemory::Flash,

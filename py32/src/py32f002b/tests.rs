@@ -1,7 +1,6 @@
 //! Tests of the PY32F002B against its Reference Manual V1.0 ("RM") and its
 //! Datasheet V1.8 ("DS").
 
-use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
@@ -10,7 +9,7 @@ use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::*;
-use crate::testing::add_crystal;
+use crate::testing::{STOP, add_crystal};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -450,28 +449,6 @@ fn the_watchdog_resets_the_chip() {
     wait(&mut mcu, Time::from_ms(10));
     assert_ne!(read(&mut mcu, CSR) & 1 << 29, 0);
 }
-
-/// Goes into Stop mode, and drives PA5 high once it is awake.
-const STOP: &[u8] = thumb_asm!(
-    "
-        .word 0x20000400, main
-        .thumb_func
-    main:
-        cpsid i
-        ldr r0, =0xE000E100   @ NVIC_ISER
-        ldr r1, =0x21020      @ EXTI0_1, ADC_COMP and LPTIM
-        str r1, [r0]
-        ldr r0, =0xE000ED10   @ SCR
-        movs r1, #4           @ SLEEPDEEP
-        str r1, [r0]
-        ldr r0, =0x50000018   @ GPIOA_BSRR
-        movs r1, #0x20        @ PA5
-        wfi
-        str r1, [r0]
-        b .
-        .ltorg
-    "
-);
 
 /// DS table 5-10: the chip wakes from Stop mode in 7.4 us with the main
 /// regulator (LPR 00), and in 11 us with the low-power one (LPR 01).
