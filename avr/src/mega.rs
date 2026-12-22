@@ -47,6 +47,7 @@ use super::{
     timer16, twi, usart, usb, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
+use crate::{Shared, Vectors};
 
 /// The electrical characteristics of the bus keepers, whose strength the
 /// datasheet does not give.
@@ -734,13 +735,30 @@ impl Memory {
     }
 
     /// Whether the boot lock bits disable interrupts at the word address
-    /// `pc`. DS40002211A table 29-3: with BLB12 programmed, "If Interrupt
-    /// Vectors are placed in the Application section, interrupts are
-    /// disabled while executing from the Boot Loader section". They are
-    /// there, as moving them (IVSEL) faults. Table 29-2 does the same for the
-    /// application section only with the vectors in the boot loader section.
-    fn interrupts_locked(&self, pc: u32) -> bool {
-        self.in_boot(pc) && self.boot_lock("BLB1").1
+    /// `pc`, with the vectors in the boot loader section if `vectors_in_boot`.
+    /// DS40002211A table 29-3: with BLB12 programmed, "If Interrupt Vectors
+    /// are placed in the Application section, interrupts are disabled while
+    /// executing from the Boot Loader section". Table 29-2 has the same of
+    /// BLB02, with the sections the other way round.
+    fn interrupts_locked(&self, pc: u32, vectors_in_boot: bool) -> bool {
+        self.in_boot(pc) != vectors_in_boot && self.boot_lock_of(pc).1
+    }
+
+    /// The word address of `vector`, two words from the next. DS40002061B
+    /// tables 12-6 and 12-7: with IVSEL set, the vectors are at the same
+    /// addresses from the start of the boot loader section.
+    fn vector_address(&self, vector: u32, in_boot: bool) -> Result<u32, ComponentFault> {
+        let start = match self.spm {
+            _ if !in_boot => 0,
+            Some(spm) => spm.boot,
+            None => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "interrupt vectors in the boot loader section (IVSEL) without \
+                           self-programming",
+                });
+            }
+        };
+        Ok(start + vector * 2)
     }
 
     /// The byte at the byte address `z` of `row`, which an LPM reads after a
@@ -949,9 +967,9 @@ impl From<ComponentFault> for Stopped {
 pub(crate) struct Replay {
     /// The core as it was when it started.
     before: Snapshot,
-    /// What it does: enter the handler for this vector, or execute the
-    /// instruction at the program counter.
-    entry: Option<u32>,
+    /// What it does: enter this handler, or execute the instruction at the
+    /// program counter.
+    entry: Option<Entry>,
     /// The requests it made, with their cycles, in order.
     asked: [Option<(u64, Request)>; MAX_REQUESTS],
     /// The answers to all but the last of them.
@@ -963,6 +981,14 @@ pub(crate) struct Replay {
     answered: usize,
 }
 
+/// An interrupt that the CPU takes.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    vector: u32,
+    /// The word address of its vector.
+    address: u32,
+}
+
 /// What the findings of the CPU name as having noticed them.
 const BY: &str = "an AVR CPU";
 
@@ -972,7 +998,7 @@ const BY: &str = "an AVR CPU";
 const MAX_REQUESTS: usize = 4;
 
 impl Replay {
-    fn new(before: Snapshot, entry: Option<u32>) -> Self {
+    fn new(before: Snapshot, entry: Option<Entry>) -> Self {
         Replay {
             before,
             entry,
@@ -1249,8 +1275,8 @@ impl Bus for InstructionBus<'_> {
 
 impl Cpu {
     /// Enter the handler for `entry`, or else execute one instruction.
-    fn perform(&mut self, entry: Option<u32>, bus: &mut InstructionBus) -> Result<(), Stopped> {
-        let Some(vector) = entry else {
+    fn perform(&mut self, entry: Option<Entry>, bus: &mut InstructionBus) -> Result<(), Stopped> {
+        let Some(Entry { vector, address }) = entry else {
             self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens() + bus.halted;
             self.asleep = bus.slept;
             return Ok(());
@@ -1268,10 +1294,35 @@ impl Cpu {
             self.cycles += u64::from(self.interrupt_cycles());
         }
         bus.start = self.cycles;
-        self.cycles += u64::from(self.interrupt(bus, vector * 2)?) + bus.external.lengthens();
+        self.cycles += u64::from(self.interrupt(bus, address)?) + bus.external.lengthens();
         self.cycles -= UNSEEN;
         // The CPU has entered the handler.
         bus.acknowledge(self.cycles, vector)
+    }
+
+    /// The interrupts of `lines` that are not held, by the boot lock bits or
+    /// by a write of IVCE or IVSEL, and whether the vectors are in the boot
+    /// loader section.
+    fn not_held(
+        &self,
+        lines: u64,
+        mem: &Memory,
+        chip: &Chip,
+    ) -> Result<(u64, bool), ComponentFault> {
+        let Vectors { in_boot, held_until } = chip.shared::<Shared>().vectors;
+        let what = if mem.interrupts_locked(self.pc, in_boot) {
+            "an interrupt in sleep while the boot lock bits disable interrupts"
+        } else if self.cycles < held_until {
+            "an interrupt in sleep while a write of IVCE disables interrupts"
+        } else {
+            return Ok((lines, in_boot));
+        };
+        // Whether an interrupt still wakes the chip, the datasheet does not
+        // say.
+        if self.sleeping || matches!(self.asleep, Some(Asleep::In { .. })) {
+            return Err(ComponentFault::Undefined { what });
+        }
+        Ok((0, in_boot))
     }
 
     /// Go on in a sleep mode other than idle, with `lines` requested: the
@@ -2000,7 +2051,7 @@ fn clocked(
     for id in on_io_clock {
         chip.place(id, io_clock);
     }
-    let shared = crate::Shared { io_clock: Some(io_clock), ..crate::Shared::default() };
+    let shared = Shared { io_clock: Some(io_clock), ..Shared::default() };
     chip.with_shared(SharedState::new(shared))
 }
 
@@ -2288,19 +2339,9 @@ impl Core for Cpu {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
-        let lines = if mem.interrupts_locked(self.pc) {
-            // Whether an interrupt still wakes the chip, the datasheet does
-            // not say.
-            let asleep = self.sleeping || matches!(self.asleep, Some(Asleep::In { .. }));
-            if lines != 0 && asleep {
-                return Err(ComponentFault::Undefined {
-                    what: "an interrupt in sleep while the boot lock bits disable interrupts",
-                });
-            }
-            0
-        } else {
-            lines
-        };
+        // Where the vectors are matters only to an interrupt.
+        let (lines, vectors_in_boot) =
+            if lines == 0 { (0, false) } else { self.not_held(lines, mem, chip)? };
         if let Some(asleep) = self.asleep
             && let Some(step) = self.sleep_on(asleep, lines, chip)?
         {
@@ -2308,7 +2349,8 @@ impl Core for Cpu {
         }
         let io = &chip.io;
         let entry = if lines != 0 && self.can_interrupt() {
-            Some(lines.trailing_zeros())
+            let vector = lines.trailing_zeros();
+            Some(Entry { vector, address: mem.vector_address(vector, vectors_in_boot)? })
         } else if self.sleeping {
             return Ok(Step::Idle(1));
         } else {

@@ -1079,6 +1079,53 @@ fn the_boot_lock_bits_disable_interrupts_in_the_boot_loader_section() {
     assert_eq!((mcu.cpu.r[22], mcu.cpu.r[21]), (0, 1));
 }
 
+/// Section 29.6.6: "During Self-Programming the Interrupt Vector table should
+/// be moved to the BLS", as the vectors in the Read-While-Write section cannot
+/// be read then. Moved, they serve Timer/Counter0's overflow every 256 cycles
+/// of a page erase. Table 14-1: its vector is 0x2E.
+#[test]
+fn interrupts_with_their_vectors_in_the_boot_loader_section_come_during_a_page_erase() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            rjmp main
+        handler:
+            adiw r26, 1
+            reti
+            .org 0x5C
+            rjmp handler
+            .org 0x80
+        main:
+            ldi r16, 1 << IVCE
+            out MCUCR, r16
+            ldi r16, 1 << IVSEL
+            out MCUCR, r16
+            ldi r16, 1 << TOIE0
+            sts TIMSK0, r16
+            ldi r16, 1 << CS00
+            out TCCR0B, r16
+            ldi r26, 0
+            ldi r27, 0
+            sei
+            ldi r30, 0
+            ldi r31, 0
+            ldi r24, 0x03           ; PGERS | SPMEN
+            out SPMCSR, r24
+            spm
+        busy:
+            in r24, SPMCSR
+            sbrc r24, 0             ; SPMEN
+            rjmp busy
+            cli
+        done:
+            rjmp done
+        "
+    ));
+    run_to_halt(&mut mcu);
+    let taken = u64::from(u16::from_le_bytes([mcu.cpu.r[26], mcu.cpu.r[27]]));
+    assert!((T_SPM_CYCLES / 256..=T_SPM_CYCLES / 256 + 1).contains(&taken), "{taken}");
+}
+
 /// Table 29-3 does not say whether an interrupt wakes the chip from sleep
 /// while the boot lock bits disable interrupts. It faults.
 #[test]

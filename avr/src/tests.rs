@@ -1805,47 +1805,20 @@ fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
     );
 }
 
-/// Changing PUD or IVSEL is a fault, as the model treats them as fixed.
+/// Setting PUD is a fault, as the model treats it as clear.
 ///
 /// DS40002061B section 14.2.1: PUD "disables the pull-up function for all
-/// pins in all ports when set". Section 12.5.1: IVSEL moves the interrupt
-/// vectors to the boot section.
+/// pins in all ports when set".
 #[test]
-fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
-    for (program, what) in [
-        (
-            avr_asm!(
-                "
-                    ldi r16, 1 << PUD
-                    sts MCUCR + 0x20, r16
-                "
-            ),
-            "the global pull-up disable (PUD)",
-        ),
-        (
-            avr_asm!(
-                "
-                    ldi r16, 1 << IVSEL
-                    sts MCUCR + 0x20, r16
-                "
-            ),
-            "moving the interrupt vectors (IVSEL)",
-        ),
-    ] {
-        let mut mcu = load_elf(program);
-        let fault = PeripheralFault::Unmodelled { what };
-        assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
-    }
-    // The values that leave things as they are go through.
+fn the_global_pull_up_disable_faults() {
     let mut mcu = load_elf(avr_asm!(
         "
-            ldi r16, 1 << IVCE
-            sts MCUCR + 0x20, r16   ; IVCE alone
-        done:
-            rjmp done
+            ldi r16, 1 << PUD
+            sts MCUCR + 0x20, r16
         "
     ));
-    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let fault = PeripheralFault::Unmodelled { what: "the global pull-up disable (PUD)" };
+    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
 }
 
 // ---- the clock prescaler ----

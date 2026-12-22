@@ -574,6 +574,116 @@ fn eeprom_writes_go_as_in_microchips_core() {
     assert_eq!(pair.ours.cpu.r[2..7], [0x05, 0x80, 0x02, 0x00, 0x04]);
 }
 
+/// Moving the interrupt vectors, with the EEPROM Ready interrupt requested all
+/// along: how long a write of IVCE or IVSEL holds it, which vector it finds,
+/// and which writes change IVSEL.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one program, whose cases follow each other")]
+fn the_interrupt_vectors_move_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            jmp main
+            .org 0x58               ; EE_READY
+            jmp application
+            .org 0x100              ; the boot loader section's vector jumps here
+        boot:
+            ldi r21, 2
+            rjmp handler
+        application:
+            ldi r21, 1
+        handler:
+            cbi EECR, EERIE
+            st X+, r20
+            st X+, r21
+            in r22, MCUCR
+            st X+, r22
+            reti
+        .macro request              ; the interrupt comes after the next instruction
+            clr r20
+            sbi EECR, EERIE
+            sei
+        .endm
+        .macro count
+            inc r20
+            inc r20
+            inc r20
+            inc r20
+            inc r20
+            inc r20
+            cli
+        .endm
+        main:
+            ldi r26, 0x00
+            ldi r27, 0x02
+            ldi r17, 1 << IVCE
+            ldi r18, 1 << IVSEL
+            ldi r19, 0
+            ldi r23, (1 << IVCE) | (1 << IVSEL)
+            request
+            out MCUCR, r17          ; IVCE alone
+            count
+            request
+            out MCUCR, r18          ; no IVCE: nothing changes
+            count
+            request
+            out MCUCR, r17
+            out MCUCR, r18          ; to the boot loader section
+            count
+            request
+            out MCUCR, r19          ; no IVCE
+            count
+            request
+            sts MCUCR + 0x20, r17
+            nop
+            nop
+            nop
+            out MCUCR, r19          ; the fourth cycle
+            count
+            request
+            out MCUCR, r17
+            nop
+            nop
+            nop
+            nop
+            out MCUCR, r18          ; too late
+            count
+            request
+            out MCUCR, r23          ; IVCE along with IVSEL
+            count
+            out MCUCR, r17
+            nop
+            nop
+            nop
+            in r5, MCUCR
+            out MCUCR, r17
+            nop
+            nop
+            nop
+            nop
+            in r6, MCUCR
+        done:
+            rjmp done
+        "
+    );
+    let vector = avr_asm!(mcu = "atmega168p", "jmp 0x100");
+    let [elf, vector] = [elf, vector].map(|elf| parse_elf(elf, EM_AVR).unwrap());
+    let mut pair = Pair::new("vectors", |ours, theirs| {
+        load(ours, theirs, &elf);
+        // The boot loader section starts at word 0x1C00, as shipped.
+        let boot = 2 * 0x1C00 + 0x58;
+        ours.mem.load_flash(boot, &vector[0].data).unwrap();
+        theirs.load_flash(boot, &vector[0].data);
+    });
+    pair.compare(u64::MAX);
+    let seen: Vec<_> = (0x200..0x215).map(|addr| pair.ours.mem.peek(addr).unwrap()).collect();
+    // The instructions that count before the interrupt, the vector, 1 in the
+    // application section and 2 in the boot loader section, and MCUCR.
+    let expected = [[5, 1, 0], [0, 1, 0], [1, 2, 2], [0, 2, 2], [1, 1, 0], [0, 1, 0], [5, 1, 0]];
+    assert_eq!(seen, expected.concat());
+    assert_eq!(pair.ours.cpu.r[5..7], [1, 0], "IVCE in its fourth cycle, and after");
+}
+
 /// WDTCSR takes its writes, by the timed sequence and without, and WDCE
 /// clears itself as in Microchip's core. The watchdog is stopped or restarted
 /// before it times out: that core's oscillator has a rate of its own.

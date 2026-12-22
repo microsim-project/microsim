@@ -17,7 +17,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Square};
 use microsim_core::sim::{Rate, Time};
 
-use super::Shared;
+use super::{Shared, Vectors};
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
@@ -44,13 +44,28 @@ pub const MCUSR_WDRF: u8 = 1 << 3;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. Some of its bits change behaviour that is
+/// MCU control register. PUD, BODS and BODSE change behaviour that is
 /// modelled as fixed, so setting them is a fault.
 pub const MCUCR: u16 = 0x55;
 /// BODS and BODSE, which turn off the brown-out detector in sleep:
 /// DS40002061B section 10.11.2. Other chips have them reserved.
 const MCUCR_BODS: u8 = 0b11 << 5;
+/// Interrupt Vector Select, DS40002061B section 12.5.1: the interrupt vectors
+/// are at the start of the boot loader section.
+///
+/// Changing it takes two writes: one that sets IVCE, then within four cycles
+/// one that clears it and gives the new IVSEL. Any other write leaves IVSEL as
+/// it is.
+///
+/// "Interrupts are disabled in the cycle IVCE is set, and they remain disabled
+/// until after the instruction following the write to IVSEL. If IVSEL is not
+/// written, interrupts remain disabled for four cycles."
 const MCUCR_IVSEL: u8 = 1 << 1;
+/// Interrupt Vector Change Enable: "cleared by hardware four cycles after it is
+/// written or when IVSEL is written".
+const MCUCR_IVCE: u8 = 1 << 0;
+/// Cycles for which IVCE stays set after it is written.
+const IVCE_CYCLES: u64 = 4;
 const MCUCR_PUD: u8 = 1 << 4;
 /// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
 /// On the ATmega328P bit 7 is reserved and reads 0 (DS40002061B section
@@ -83,7 +98,10 @@ pub struct System {
     clock: SystemClock,
     smcr: u8,
     mcusr: u8,
+    /// MCUCR but for IVCE.
     mcucr: u8,
+    /// While IVCE is set: the first cycle in which it is clear again.
+    ivce_until: Option<u64>,
     /// Frequency of the clock source, before the prescaler.
     source: Rate,
     /// The CLKPS bits of the clock prescaler register.
@@ -148,6 +166,7 @@ impl System {
             clkpce_until: None,
             layout,
             jtd: None,
+            ivce_until: None,
             jtd_written: None,
             external: None,
             switch: None,
@@ -291,6 +310,36 @@ impl System {
         }
     }
 
+    /// Write MCUCR's IVSEL and IVCE bits: `value` is what is written to MCUCR.
+    /// The CPU hears of them through what the peripherals share.
+    fn write_vector_select(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let cycle = cx.cycle;
+        let armed = self.ivce_until.is_some_and(|until| cycle <= until);
+        // The first cycle in which IVCE is clear again.
+        let clear = if value & MCUCR_IVCE != 0 {
+            if armed {
+                return Err(PeripheralFault::Undefined {
+                    what: "a write of IVCE while it is set (MCUCR)",
+                });
+            }
+            self.ivce_until = Some(cycle + IVCE_CYCLES);
+            cycle + IVCE_CYCLES
+        } else if armed {
+            self.ivce_until = None;
+            self.mcucr = self.mcucr & !MCUCR_IVSEL | value & MCUCR_IVSEL;
+            cycle
+        } else {
+            return Ok(());
+        };
+        // An interrupt is taken once IVCE was clear for a cycle, as in
+        // Microchip's core. After a write of IVSEL that lets one instruction
+        // run first, as the datasheet has it.
+        let held_until = clear + 1;
+        let in_boot = self.mcucr & MCUCR_IVSEL != 0;
+        cx.shared_mut::<Shared>().vectors = Vectors { in_boot, held_until };
+        Ok(())
+    }
+
     fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let cycle = cx.cycle;
         let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
@@ -382,7 +431,10 @@ impl MemoryMapped for System {
         Ok(u32::from(match self.layout.model(addr as u16) {
             SMCR => self.smcr,
             MCUSR => self.mcusr,
-            MCUCR => self.mcucr,
+            MCUCR => {
+                let armed = self.ivce_until.is_some_and(|until| cx.cycle < until);
+                self.mcucr | if armed { MCUCR_IVCE } else { 0 }
+            }
             CLKPR => {
                 let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
                 self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
@@ -426,18 +478,13 @@ impl MemoryMapped for System {
                     what: "the global pull-up disable (PUD)",
                 });
             }
-            MCUCR if value & MCUCR_IVSEL != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "moving the interrupt vectors (IVSEL)",
-                });
-            }
             MCUCR if self.bod_sleep && value & MCUCR_BODS != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)",
                 });
             }
             MCUCR => {
-                self.mcucr = value & !(MCUCR_JTD | MCUCR_BODS) | self.mcucr & MCUCR_JTD;
+                self.write_vector_select(value, cx)?;
                 self.write_jtd(value & MCUCR_JTD != 0, cx);
             }
             CLKPR => self.write_clkpr(value, cx)?,
@@ -463,8 +510,8 @@ impl MemoryMapped for System {
     }
 }
 
-/// Nothing here changes over time except CLKPCE, which is worked out from
-/// the cycle when it is read.
+/// Nothing here changes over time except IVCE and CLKPCE, which are worked out
+/// from the cycle when they are read.
 impl Peripheral for System {
     fn poll(&mut self, cx: &mut BusCx) {
         // As the chip starts, with the clock that it found.

@@ -114,6 +114,18 @@ pub struct Shared {
     /// SPM is erasing or writing the flash or the lock bits, during which the
     /// EEPROM cannot be written.
     pub flash_busy: bool,
+    /// Where interrupts find their vectors, and when they are held.
+    pub vectors: Vectors,
+}
+
+/// What the interrupt vector bits of MCUCR, IVSEL and IVCE, say to the CPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Vectors {
+    /// IVSEL: the vectors are at the start of the boot loader section.
+    pub in_boot: bool,
+    /// The first cycle in which an interrupt can be taken again, after a
+    /// write of IVCE or IVSEL.
+    pub held_until: u64,
 }
 
 /// What the CPU core needs from the rest of the chip.
