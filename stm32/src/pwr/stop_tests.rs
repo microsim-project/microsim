@@ -564,3 +564,36 @@ fn stop_with_a_peripheral_that_would_miss_edges_is_refused() {
     let what = "Stop mode with a break input enabled (TIMx_BDTR BKE, BK2E)";
     assert_eq!(b.sleep(), refused("TIM1", what));
 }
+
+/// An SPI target that is selected does not keep the chip out of Stop mode, but
+/// a frame that comes there is a fault, once the chip wakes.
+///
+/// RM0490 rev 6 section 27.5.9: "It is important to do this before the system
+/// enters a low-power mode when the peripheral clock is stopped. Ongoing
+/// transactions can be corrupted in this case."
+#[test]
+fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
+    const SPI1_CR1: u32 = 0x4001_3000;
+    const GPIOB: u32 = 0x5000_0400;
+    let mut b = bench();
+    // PB3 is SCK (AF0), and SSM without SSI selects the target.
+    let sck = b.mcu.pin("PB3").unwrap();
+    let part = b.mcu.sim.add_component("controller", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(sck, Drive::Low);
+    b.modify(RCC_IOPENR, 0, 0b10).modify(GPIOB, 0b11 << 6, 0b10 << 6);
+    b.modify(RCC_APBENR2, 0, 1 << 12).after(Time::from_us(1));
+    b.set(SPI1_CR1, 1 << 10 | 1 << 9 | 1 << 6).stop();
+    for _ in 0..8 {
+        b.mcu.drive(sck, Drive::High);
+        b.after(Time::from_us(1));
+        b.mcu.drive(sck, Drive::Low);
+        b.after(Time::from_us(1));
+    }
+    b.press();
+    assert_eq!(
+        b.run(Time::from_us(30)),
+        refused("SPI1", "an SCK that runs in Stop mode while an SPI target is selected")
+    );
+}

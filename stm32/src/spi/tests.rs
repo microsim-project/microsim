@@ -18,6 +18,8 @@ use super::*;
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
+mod target;
+
 const SPI1: u32 = 0x4001_3000;
 const GPIOA: u32 = 0x5000_0000;
 const RCC_IOPENR: u32 = 0x4002_1034;
@@ -63,9 +65,13 @@ struct Bench {
     mosi: NetId,
 }
 
-/// The board, running `firmware`, with nothing on SPI1's pins.
-fn board(firmware: &[u8]) -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+fn on_c031() -> Config {
+    Config::new(device()).skip_start_up()
+}
+
+/// The board with a chip, running `firmware`, with nothing on SPI1's pins.
+fn board(config: Config, firmware: &[u8]) -> Bench {
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
@@ -76,7 +82,7 @@ fn board(firmware: &[u8]) -> Bench {
 /// The board sleeping, with SPI1 clocked and on its pins, and MOSI looped
 /// back to MISO.
 fn bench() -> Bench {
-    let mut b = board(SLEEP);
+    let mut b = board(on_c031(), SLEEP);
     let mut bench = b.mcu.sim.build(b.bench);
     let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
     let output = Out::delayed(&mut bench, miso, Time::ZERO, Electrical::PLACEHOLDER);
@@ -547,7 +553,7 @@ fn clearing_spe_releases_the_pins() {
 /// this clock transition type."
 #[test]
 fn a_floating_miso_is_a_finding() {
-    let mut b = board(SLEEP);
+    let mut b = board(on_c031(), SLEEP);
     b.set_up();
     b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
     let written = b.now();
@@ -556,7 +562,7 @@ fn a_floating_miso_is_a_finding() {
     let result = b.mcu.run_to(b.mcu.time_of_cycle(capture + HALF + 1));
     let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
-        net: Some("SPI1_MISO".into()),
+        net: Some("SPI1_MISO_IN".into()),
         time: b.mcu.time_of_cycle(capture),
         by: "an SPI controller",
     };
@@ -581,7 +587,6 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, CONTROLLER | RXONLY | BIDIMODE),
         refused("RXONLY together with BIDIMODE")
     );
-    assert_eq!(b.write(reg::CR1, SPE), refused("SPI target mode (SPE without MSTR)"));
     assert_eq!(
         b.write(reg::CR2, BYTES | LDMA_TX),
         refused("SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)")
@@ -623,7 +628,7 @@ fn unmodelled_settings_are_faults() {
 /// starts running immediately after SPI is enabled."
 #[test]
 fn receive_only_mode_clocks_in_without_txfifo() {
-    let mut b = board(SLEEP);
+    let mut b = board(on_c031(), SLEEP);
     b.set_up();
     b.set(reg::CR2, BYTES);
     let start = b.now() + 1;
@@ -637,7 +642,7 @@ fn receive_only_mode_clocks_in_without_txfifo() {
     b.at(end + 3 * HALF).set(reg::CR1, CONTROLLER | RXONLY);
     assert_eq!(
         b.write(reg::CR1, CONTROLLER | RXONLY | SPE),
-        refused("setting SPE before the last frame of a receive-only mode has ended")
+        refused("setting SPE before the last frame since it was cleared has ended")
     );
     assert_eq!(b.until(BSY, false), end + 16 * HALF + 1);
     assert_eq!(b.receive(), 0x3C);
@@ -655,7 +660,7 @@ fn receive_only_mode_clocks_in_without_txfifo() {
 /// pin is finished".
 #[test]
 fn clearing_rxonly_stops_the_clock_after_the_frame() {
-    let mut b = board(SLEEP);
+    let mut b = board(on_c031(), SLEEP);
     b.set_up();
     b.set(reg::CR2, BYTES);
     let start = b.now() + 1;
@@ -683,7 +688,7 @@ fn clearing_rxonly_stops_the_clock_after_the_frame() {
 fn a_receive_only_mode_ends_before_the_last_bit() {
     for (after, in_time) in [(14 * HALF - 1, true), (14 * HALF, false)] {
         for cr1 in [CONTROLLER | RXONLY, CONTROLLER | SPE] {
-            let mut b = board(SLEEP);
+            let mut b = board(on_c031(), SLEEP);
             b.set_up();
             b.set(reg::CR2, BYTES);
             let start = b.now() + 1;
@@ -709,7 +714,7 @@ fn clearing_spe_right_after_rxne_rises_is_a_finding() {
     for (cpha, after, fine) in
         [(0, 0, false), (0, HALF - 1, false), (0, HALF, true), (CPHA, 2 * HALF - 2, false)]
     {
-        let mut b = board(SLEEP);
+        let mut b = board(on_c031(), SLEEP);
         b.set_up();
         b.set(reg::CR2, BYTES);
         let (miso, first) = (b.miso, b.now() + 1);
@@ -751,7 +756,7 @@ fn half_duplex_transmit_does_not_receive() {
 /// mode)", and "In master mode, the MOSI pin is used".
 #[test]
 fn half_duplex_receive_reads_mosi() {
-    let mut b = board(SLEEP);
+    let mut b = board(on_c031(), SLEEP);
     b.set_up();
     b.set(reg::CR2, BYTES);
     let start = b.now() + 1;
@@ -853,7 +858,7 @@ fn a_word_access_reaches_the_register() {
 
 /// Board with a W25Q16JV on SPI1, with /CS on PA4 as a GPIO output.
 fn flash_board(firmware: &[u8]) -> Bench {
-    let mut b = board(firmware);
+    let mut b = board(on_c031(), firmware);
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
     let wp = sim.add_net("WP");
