@@ -24,21 +24,24 @@ use crate::{In, Out};
 pub fn gate<const N: usize>(
     sim: &mut Builder,
     inputs: [In; N],
-    mut output: Out,
-    function: impl Fn([bool; N]) -> bool + Send + 'static,
+    output: Out,
+    function: impl Fn([bool; N]) -> bool + Clone + Send + 'static,
 ) {
-    sim.spawn(move |_| async move {
-        loop {
-            let bits = inputs.map(In::bit);
-            let drive = match bits.iter().all(Option::is_some) {
-                true => match function(bits.map(|bit| bit.expect("checked"))) {
-                    true => Drive::High,
-                    false => Drive::Low,
-                },
-                false => Drive::Unknown,
-            };
-            output.drive(drive);
-            first(inputs.map(In::changed)).await;
+    sim.spawn_powered(move |_| {
+        let (mut output, function) = (output.clone(), function.clone());
+        async move {
+            loop {
+                let bits = inputs.map(In::bit);
+                let drive = match bits.iter().all(Option::is_some) {
+                    true => match function(bits.map(|bit| bit.expect("checked"))) {
+                        true => Drive::High,
+                        false => Drive::Low,
+                    },
+                    false => Drive::Unknown,
+                };
+                output.drive(drive);
+                first(inputs.map(In::changed)).await;
+            }
         }
     });
 }

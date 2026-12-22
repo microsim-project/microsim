@@ -54,6 +54,7 @@ mod builder;
 mod device;
 mod loan;
 pub mod net;
+mod power;
 mod quantity;
 mod run;
 mod scheduler;

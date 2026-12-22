@@ -358,3 +358,32 @@ fn pins_are_send() {
     send::<In>();
     send::<Out>();
 }
+
+/// An inverter that loses its power 5 ns before its output would have
+/// changed. Its power returns 50 ns later.
+#[test]
+fn an_output_without_power_is_released_and_forgets_the_changes_to_come() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let supply = sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    sim.drive(stimulus, Drive::Low);
+    let mut chip = sim.build_component("U1", None).on(rails);
+    chip.power_from(rails.vcc, rails.gnd);
+    let y = inverter(&mut chip, a, "Y", ns(10));
+    sim.schedule_drive(stimulus, Drive::High, ns(100));
+    sim.run_until(ns(105)).unwrap();
+    sim.set_source(supply, 0.0);
+    sim.run_until(ns(155)).unwrap();
+    sim.set_source(supply, 5.0);
+    sim.run_until(ns(200)).unwrap();
+    assert_eq!(
+        sim.nets().history(y),
+        [
+            (Time::ZERO, Level::Floating),
+            (ns(10), Level::High),
+            (ns(105), Level::Floating),
+            (ns(165), Level::Low),
+        ]
+    );
+}

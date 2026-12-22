@@ -576,6 +576,9 @@ pub struct Nets {
     recheck: Option<Time>,
     /// The rails of each component that was given any, by its id.
     rails: Vec<Option<Rails>>,
+    /// The comparator that says whether each component has power, if it was
+    /// given one, by its id.
+    power: Vec<Option<InputId>>,
     /// The inputs that [`Nets::add_input`] and [`Nets::add_crossing`]
     /// registered, by id.
     inputs: Vec<Input>,
@@ -681,6 +684,43 @@ impl Nets {
             self.rails.resize(index + 1, None);
         }
         self.rails[index] = Some(rails);
+    }
+
+    /// Have `component` be powered unless `on`, a comparator on its supply,
+    /// reads low. One without a comparator always is, and so is one whose
+    /// supply's voltage nobody knows.
+    pub(super) fn set_power(&mut self, component: ComponentId, on: InputId) {
+        let index = component.0 as usize;
+        if self.power.len() <= index {
+            self.power.resize(index + 1, None);
+        }
+        self.power[index] = Some(on);
+    }
+
+    /// The net that `component` has its power from, if anything checks that
+    /// it has any.
+    pub(super) fn power_net(&self, component: ComponentId) -> Option<NetId> {
+        self.power_input(component).map(|on| self.input_net(on))
+    }
+
+    fn power_input(&self, component: ComponentId) -> Option<InputId> {
+        self.power.get(component.0 as usize).copied().flatten()
+    }
+
+    /// Whether `component` has power now, as far as anything checks it: see
+    /// [`Builder::power_from`](super::Builder::power_from).
+    pub fn is_powered(&self, component: ComponentId) -> bool {
+        self.power_input(component).is_none_or(|on| self.reading(on) != Level::Low)
+    }
+
+    /// The drivers of `component` that drive their nets now.
+    pub(super) fn drivers_of(&self, component: ComponentId) -> impl Iterator<Item = DriverId> {
+        let is_its = move |&(net, index): &(NetId, usize)| {
+            let driver = &self.nets[net.0 as usize].drivers[index];
+            driver.component == component && driver.drive != Drive::HighZ
+        };
+        let drivers = self.drivers.iter().enumerate();
+        drivers.filter(move |(_, at)| is_its(at)).map(|(id, _)| DriverId(id as u32))
     }
 
     /// Attach a new driver to a net, for `component`, on the component's

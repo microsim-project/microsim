@@ -179,6 +179,11 @@ struct Schedule {
     next: VecDeque<(Drive, Time)>,
 }
 
+impl Schedule {
+    /// The output drives nothing, and nothing is to come.
+    const RELEASED: Schedule = Schedule { driven: Drive::HighZ, next: VecDeque::new() };
+}
+
 impl Out {
     /// An output that changes as soon as it is told to, and drives its net
     /// with `electrical`.
@@ -204,7 +209,7 @@ impl Out {
         electrical: Electrical,
     ) -> Out {
         let mut out = Out::new(sim, net, electrical);
-        let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
+        let schedule = sim.state(Schedule::RELEASED);
         let wake = sim.signal();
         let (driver, applied) = (out.driver, schedule.clone());
         sim.spawn(move |cx| apply(cx, driver, applied, wake));
@@ -271,8 +276,18 @@ impl Out {
     }
 }
 
-/// Make a delayed output's changes when they are due.
+/// Make a delayed output's changes when they are due. If the power is lost,
+/// those still to come never do, and the output is released.
 async fn apply(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
+    loop {
+        cx.while_powered(apply_powered(cx, driver, schedule.clone(), wake)).await;
+        // Nothing tells the output to change before the power is back.
+        schedule.with(|schedule| *schedule = Schedule::RELEASED);
+        cx.power_on().await;
+    }
+}
+
+async fn apply_powered(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
     loop {
         match schedule.get(|schedule| schedule.next.front().copied()) {
             None => wake.wait().await,

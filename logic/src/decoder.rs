@@ -62,30 +62,33 @@ pub fn decoder<const S: usize, const E: usize, const Y: usize>(
     select: [In; S],
     enables: [Enable; E],
     outputs: [Out; Y],
-    delay: impl Fn(Input, usize, Drive) -> Time + Send + 'static,
+    delay: impl Fn(Input, usize, Drive) -> Time + Clone + Send + 'static,
 ) {
     assert_eq!(Y, 1 << S, "a decoder has an output for each value of its select inputs");
-    let mut outputs = outputs;
     let inputs: Vec<(Input, In)> = (0..S)
         .map(|index| (Input::Select(index), select[index]))
         .chain((0..E).map(|index| (Input::Enable(index), enables[index].input)))
         .collect();
-    sim.spawn(move |_| async move {
-        let mut changed: Vec<Input> = (0..S).map(Input::Select).collect();
-        loop {
-            let drives = decode::<S, E, Y>(select, enables);
-            for (index, (output, drive)) in outputs.iter_mut().zip(drives).enumerate() {
-                let by = changed.iter().map(|&input| delay(input, index, drive));
-                output.drive_after(drive, by.max().unwrap_or(Time::ZERO));
+    sim.spawn_powered(move |_| {
+        let (inputs, mut outputs) = (inputs.clone(), outputs.clone());
+        let delay = delay.clone();
+        async move {
+            let mut changed: Vec<Input> = (0..S).map(Input::Select).collect();
+            loop {
+                let drives = decode::<S, E, Y>(select, enables);
+                for (index, (output, drive)) in outputs.iter_mut().zip(drives).enumerate() {
+                    let by = changed.iter().map(|&input| delay(input, index, drive));
+                    output.drive_after(drive, by.max().unwrap_or(Time::ZERO));
+                }
+                let before: Vec<_> = inputs.iter().map(|(_, pin)| pin.level()).collect();
+                first(inputs.iter().map(|(_, pin)| pin.changed())).await;
+                changed = inputs
+                    .iter()
+                    .zip(before)
+                    .filter(|((_, pin), was)| pin.level() != *was)
+                    .map(|((input, _), _)| *input)
+                    .collect();
             }
-            let before: Vec<_> = inputs.iter().map(|(_, pin)| pin.level()).collect();
-            first(inputs.iter().map(|(_, pin)| pin.changed())).await;
-            changed = inputs
-                .iter()
-                .zip(before)
-                .filter(|((_, pin), was)| pin.level() != *was)
-                .map(|((input, _), _)| *input)
-                .collect();
         }
     });
 }

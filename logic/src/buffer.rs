@@ -54,7 +54,7 @@ pub fn buffer<const N: usize>(
     sim: &mut Builder,
     input: In,
     controls: [In; N],
-    enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
+    enabled: impl Fn([Level; N]) -> Option<bool> + Clone + Send + 'static,
     output: Out,
     delays: Timing,
 ) {
@@ -67,7 +67,7 @@ pub fn inverting_buffer<const N: usize>(
     sim: &mut Builder,
     input: In,
     controls: [In; N],
-    enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
+    enabled: impl Fn([Level; N]) -> Option<bool> + Clone + Send + 'static,
     output: Out,
     delays: Timing,
 ) {
@@ -80,40 +80,43 @@ fn add<const N: usize>(
     input: In,
     invert: bool,
     controls: [In; N],
-    enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
-    mut output: Out,
+    enabled: impl Fn([Level; N]) -> Option<bool> + Clone + Send + 'static,
+    output: Out,
     delays: Timing,
 ) {
-    sim.spawn(move |cx| async move {
-        let drives = |enabled: Option<bool>| match enabled {
-            Some(true) => drive(input.bit().map(|bit| bit != invert)),
-            Some(false) => Drive::HighZ,
-            None => Drive::Unknown,
-        };
-        let mut was = enabled(controls.map(In::level));
-        let mut driven = drives(was);
-        output.drive_after(driven, Time::ZERO);
-        // When the last enable or disable is done.
-        let mut switched = Time::ZERO;
-        loop {
-            first(controls.into_iter().chain([input]).map(In::changed)).await;
-            let is = enabled(controls.map(In::level));
-            let drive = drives(is);
-            let now = cx.now();
-            let delay = match (was == is, is) {
-                (true, _) => delays.propagation.to(drive).max(switched.max(now) - now),
-                (false, Some(false)) => match driven {
-                    Drive::High => delays.disable.from_high,
-                    Drive::Low => delays.disable.from_low,
-                    _ => delays.disable.from_high.min(delays.disable.from_low),
-                },
-                (false, _) => delays.enable.to(drive),
+    sim.spawn_powered(move |cx| {
+        let (mut output, enabled) = (output.clone(), enabled.clone());
+        async move {
+            let drives = |enabled: Option<bool>| match enabled {
+                Some(true) => drive(input.bit().map(|bit| bit != invert)),
+                Some(false) => Drive::HighZ,
+                None => Drive::Unknown,
             };
-            if was != is {
-                switched = now + delay;
+            let mut was = enabled(controls.map(In::level));
+            let mut driven = drives(was);
+            output.drive_after(driven, Time::ZERO);
+            // When the last enable or disable is done.
+            let mut switched = Time::ZERO;
+            loop {
+                first(controls.into_iter().chain([input]).map(In::changed)).await;
+                let is = enabled(controls.map(In::level));
+                let drive = drives(is);
+                let now = cx.now();
+                let delay = match (was == is, is) {
+                    (true, _) => delays.propagation.to(drive).max(switched.max(now) - now),
+                    (false, Some(false)) => match driven {
+                        Drive::High => delays.disable.from_high,
+                        Drive::Low => delays.disable.from_low,
+                        _ => delays.disable.from_high.min(delays.disable.from_low),
+                    },
+                    (false, _) => delays.enable.to(drive),
+                };
+                if was != is {
+                    switched = now + delay;
+                }
+                output.drive_after(drive, delay);
+                (was, driven) = (is, drive);
             }
-            output.drive_after(drive, delay);
-            (was, driven) = (is, drive);
         }
     });
 }
