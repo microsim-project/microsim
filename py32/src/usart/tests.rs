@@ -531,6 +531,56 @@ fn with_dmar_an_error_requests_the_interrupt() {
     }
 }
 
+/// RM section 26.3.1: "An Idle character is interpreted as an entire frame of
+/// '1's". Section 26.5.1: IDLE is set when the line is idle, and reading
+/// USART_SR and then USART_DR clears it. RM0490 rev 6 section 26.8.9, of ST's
+/// USART: "The IDLE bit is not set again until the RXFNE bit has been set".
+#[test]
+fn idle_is_set_once_after_a_frame_of_high_that_follows_a_character() {
+    let mut b = bench();
+    b.enable(100, RE | IDLEIE);
+    // The line is idle, but no character came before.
+    assert_eq!(b.at(1000).sr() & IDLE, 0);
+    b.send(1000, 0x41, 8, true);
+    // The character ends at 1160, and ten bits later the idle frame.
+    assert_eq!(b.at(1319).sr() & (IDLE | RXNE), RXNE);
+    assert_eq!(b.at(1320).sr() & (IDLE | RXNE), IDLE | RXNE);
+    assert!(!b.requested(1320));
+    assert!(b.requested(1321));
+    b.read(reg::DR);
+    assert_eq!(b.sr() & IDLE, 0);
+    assert_eq!(b.at(3000).sr() & IDLE, 0);
+    b.send(3000, 0x42, 8, true);
+    assert_eq!(b.at(3319).sr() & IDLE, 0);
+    assert_eq!(b.at(3320).sr() & IDLE, IDLE);
+}
+
+/// RM section 26.3.1: the number of ones of an idle frame "includes the number
+/// of stop bits", so a gap that is a cycle shorter is no idle frame, and one of
+/// ten bits is, with a character right after it.
+#[test]
+fn idle_needs_a_whole_frame_of_high_between_two_characters() {
+    for (gap, idle) in [(10 * BIT - 1, 0), (10 * BIT, IDLE)] {
+        let mut b = bench();
+        b.enable(100, RE);
+        b.send(1000, 0x41, 8, true);
+        b.at(1160 + gap / 2).read(reg::DR);
+        b.send(1160 + gap, 0x42, 8, true);
+        b.at(1160 + gap + 9 * BIT + 11);
+        assert_eq!(b.sr() & (IDLE | RXNE), idle | RXNE, "a gap of {gap}");
+    }
+}
+
+/// A break ends with the line going high, from where an idle frame counts.
+#[test]
+fn a_line_that_stays_low_is_not_idle() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.low(1000, 2000);
+    assert_eq!(b.at(2159).sr() & (IDLE | FE), FE);
+    assert_eq!(b.at(2160).sr() & (IDLE | FE), IDLE | FE);
+}
+
 /// RM section 26.4 and the register descriptions: what has no model is refused
 /// by name.
 #[test]
@@ -538,7 +588,6 @@ fn what_is_not_modelled_is_refused() {
     for (offset, value, what) in [
         (reg::CR1, 1 << 0, "SBK"),
         (reg::CR1, 1 << 1, "RWU"),
-        (reg::CR1, 1 << 4, "IDLEIE"),
         (reg::CR1, 1 << 15, "reserved"),
         (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),

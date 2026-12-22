@@ -37,18 +37,26 @@
 //! bit, and at the end of the first with two (section 26.3.3.8). If RXNE is
 //! still set then, the frame is lost and only ORE is set.
 //!
+//! Idle line (section 26.3.3.4): once RX has stayed high for a whole frame
+//! after the end of a character, IDLE is set. It is not set again until the
+//! receiver has seen another character. The manual does not say so, but Puya's
+//! USART has the flags of ST's, whose manual does: "The IDLE bit is not set
+//! again until the RXFNE bit has been set (i.e. a new idle line occurs)"
+//! (RM0490 rev 6 section 26.8.9).
+//!
 //! # Flags
 //!
-//! Reading USART_SR and then USART_DR clears PE, FE, NE and ORE, and reading
+//! Reading USART_SR and then USART_DR clears PE, FE, NE, ORE and IDLE, and
+//! reading
 //! USART_SR and then writing USART_DR clears TC. The model clears those that
 //! USART_SR showed when it was last read. So an ORE raised between the two
 //! reads stays, with RXNE clear, as section 26.3.3.5 describes. It also means
 //! that TC stays set through a transmission whose first write had no read of
 //! USART_SR before it.
 //!
-//! The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE & RXNEIE, PE &
-//! PEIE, or one of FE, NE and ORE with both EIE and DMAR, from the edge after
-//! the flag (figure 26-17).
+//! The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE & RXNEIE, IDLE &
+//! IDLEIE, PE & PEIE, or one of FE, NE and ORE with both EIE and DMAR, from the
+//! edge after the flag (figure 26-17).
 //!
 //! TXE with DMAT requests a write of USART_DR from the DMA, on the signal
 //! `<name>_TX_DMA`, and RXNE with DMAR a read of it, on `<name>_RX_DMA`
@@ -67,14 +75,14 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: oversampling by 8, idle-line detection (IDLEIE,
-//! and IDLE always reads 0), mute mode, break characters, automatic baud rate
-//! detection, synchronous and half-duplex modes, hardware flow control, and
-//! disabling the transmitter while it is sending.
+//! A fault when selected: oversampling by 8, mute mode, break characters,
+//! automatic baud rate detection, synchronous and half-duplex modes, hardware
+//! flow control, and disabling the transmitter while it is sending.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
 // a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
-// the end of a single stop bit, and the phase of the receiver's samples against
-// the falling edge.
+// the end of a single stop bit, the phase of the receiver's samples against the
+// falling edge, when IDLE rises, and whether it does before the first
+// character, or again without one.
 // TODO: check on hardware whether clearing UE resets the flags. The manual does
 // not say, and the model keeps them.
 
@@ -83,7 +91,7 @@ use std::ops::Bound;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time, join};
+use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::apb::Word;
 use microsim_stm32::dmamux::Requests;
@@ -112,15 +120,19 @@ pub const PE: u32 = 1 << 0;
 pub const FE: u32 = 1 << 1;
 pub const NE: u32 = 1 << 2;
 pub const ORE: u32 = 1 << 3;
+pub const IDLE: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
-/// The flags that reading USART_SR and then USART_DR clears.
+/// The flags of what is wrong with a frame.
 const ERRORS: u32 = PE | FE | NE | ORE;
+/// The flags that reading USART_SR and then USART_DR clears.
+const READ_CLEARS: u32 = ERRORS | IDLE;
 
 // USART_CR1.
 pub const RE: u32 = 1 << 2;
 pub const TE: u32 = 1 << 3;
+pub const IDLEIE: u32 = 1 << 4;
 pub const RXNEIE: u32 = 1 << 5;
 pub const TCIE: u32 = 1 << 6;
 pub const TXEIE: u32 = 1 << 7;
@@ -136,7 +148,6 @@ const FORMAT: u32 = M | PCE | PS;
 const CR1_UNMODELLED: &[(u32, &str)] = &[
     (1 << 0, "a USART break character (SBK)"),
     (1 << 1, "USART mute mode (RWU)"),
-    (1 << 4, "USART idle-line detection (IDLEIE)"),
     (!0x3FFF, "a reserved bit of USART_CR1"),
 ];
 
@@ -198,7 +209,7 @@ async fn transmit(cx: &Cx<Regs>) {
         }
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
             let frame = cx.regs(|regs| regs.frame());
-            cx.clocks((1 + frame.data_bits + frame.stop_bits) * frame.bit()).await;
+            cx.clocks(frame.length()).await;
         }
         let mut sent = false;
         loop {
@@ -224,25 +235,27 @@ async fn receive(cx: &Cx<Regs>) {
     let rx = cx.regs(|regs| regs.rx);
     loop {
         // Find a falling edge since the receiver started looking.
-        let first = loop {
+        let start = loop {
             let now = cx.now();
             if cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now))) {
                 cx.fault(MISSED);
                 return std::future::pending().await;
             }
+            let idle = cx.nets(|nets, clock| cx.regs(|regs| regs.idle_line(nets, clock, now)));
             let found = cx.nets(|nets, clock| {
                 cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
             });
-            if let Some(first) = found {
-                break first;
+            if let Some(start) = found {
+                break start;
             }
-            cx.changed(rx).await;
+            let waits = [cx.changed(rx), cx.written()].into_iter();
+            first(waits.chain(idle.map(|cycle| cx.until(cycle)))).await;
         };
         let (epoch, frame) = cx.regs(|regs| {
             regs.receiving = true;
             (regs.rx_epoch, regs.frame())
         });
-        let received = receive_frame(cx, rx, first, epoch, frame).await;
+        let received = receive_frame(cx, rx, start, epoch, frame).await;
         let now = cx.now();
         cx.regs(|regs| {
             // Disabling the receiver drops the frame.
@@ -251,9 +264,11 @@ async fn receive(cx: &Cx<Regs>) {
             }
             regs.receiving = false;
             regs.search_from =
-                first + frame.sample(if received.is_some() { frame.stop_bit() } else { 0 }, 10);
+                start + frame.sample(if received.is_some() { frame.stop_bit() } else { 0 }, 10);
             if let Some(received) = received {
                 regs.receive(&received, now);
+                // RX fell a cycle before sample 1.
+                regs.character_end = Some(start - 1 + frame.length());
             }
         });
         drive_requests(cx);
@@ -366,6 +381,11 @@ impl Frame {
         (16 * bit + k - 1) * self.brr / 16 * self.pclk
     }
 
+    /// The length of the frame in HCLK cycles.
+    fn length(self) -> u64 {
+        (self.stop_bit() + self.stop_bits) * self.bit()
+    }
+
     /// The number of the first stop bit, where the start bit is 0.
     fn stop_bit(self) -> u64 {
         self.data_bits + 1
@@ -407,6 +427,9 @@ pub struct Regs {
     rx_epoch: u64,
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
+    /// The cycle at which the last character's frame ended, until the line has
+    /// been idle after it.
+    character_end: Option<u64>,
     /// The cycle at which the chip went into Stop mode, until the receiver has
     /// seen what RX did in it.
     slept_at: Option<u64>,
@@ -448,6 +471,7 @@ impl Regs {
             receiving: false,
             rx_epoch: 0,
             search_from: 0,
+            character_end: None,
             slept_at: None,
             raised_at: [0; 8],
         }
@@ -551,6 +575,29 @@ impl Regs {
         (fell && edge >= self.search_from).then_some(edge)
     }
 
+    /// Set IDLE if RX has been high for a frame since the last character. If it
+    /// has not yet, but is high, returns the cycle at which it will have been.
+    ///
+    /// A frame that starts right at that cycle comes after an idle one.
+    fn idle_line(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<u64> {
+        let end = self.character_end.filter(|_| self.receiver_on())?;
+        let mut changes = nets.changes_in(self.rx, ..=clock.time_of_edge(now)).rev();
+        let last = changes.next()?;
+        let (rose, fell) = match (last.from, last.to) {
+            (_, Level::High) => (Some(last), None),
+            (Level::High, _) => (changes.next(), Some(clock.edge_at_or_after(last.time))),
+            _ => return None,
+        };
+        let high_since = rose.map_or(end, |rose| end.max(clock.edge_at_or_after(rose.time)));
+        let due = high_since + self.frame().length();
+        if due <= fell.unwrap_or(now).min(now) {
+            self.character_end = None;
+            self.raise(IDLE, now);
+            return None;
+        }
+        fell.is_none().then_some(due)
+    }
+
     /// Take a received frame into USART_DR, or lose it to an overrun.
     ///
     /// Section 26.5.1, FE: with an overrun as well, the hardware "will ... only
@@ -631,6 +678,7 @@ impl Regs {
         }
         if was_receiving && !receiving {
             self.rx_epoch += 1;
+            self.character_end = None;
             self.receiving = false;
         }
         if !was_receiving && receiving {
@@ -656,11 +704,11 @@ impl Regs {
     fn read_register(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::SR => {
-                self.seen = self.sr & (ERRORS | TC);
+                self.seen = self.sr & (READ_CLEARS | TC);
                 self.sr
             }
             reg::DR => {
-                self.clear(RXNE | self.seen & ERRORS);
+                self.clear(RXNE | self.seen & READ_CLEARS);
                 u32::from(self.rdr)
             }
             reg::BRR => self.brr,
@@ -755,6 +803,7 @@ impl Registers for Regs {
             (TXE, self.cr1 & TXEIE != 0),
             (TC, self.cr1 & TCIE != 0),
             (RXNE, self.cr1 & RXNEIE != 0),
+            (IDLE, self.cr1 & IDLEIE != 0),
             (PE, self.cr1 & PEIE != 0),
             (ORE, self.cr1 & RXNEIE != 0 || by_dma),
             (FE, by_dma),
