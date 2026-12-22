@@ -4,9 +4,10 @@ use super::Sim;
 use super::Time;
 use super::task::State;
 
-/// A physical quantity that a part measures, such as a temperature, as a
-/// test sets it: a value from the start of the run, and the values it
-/// steps to at later times.
+/// A physical quantity that a part measures, such as a temperature.
+///
+/// A test sets it: a value from the start of the run, and the values it steps
+/// to at later times. One that nobody has set yet has no value.
 ///
 /// The value is what the part measures, its errors included: a sensor
 /// reads it as it is, to its resolution. A part reads it as of the time it
@@ -14,7 +15,8 @@ use super::task::State;
 /// have been made, with [`Quantity::during`].
 ///
 /// The past is fixed, so that a run stays deterministic: a test sets
-/// values only for times still to come.
+/// values only for times still to come. A quantity that is
+/// [unset](Quantity::unset) has no past yet.
 ///
 /// ```
 /// # use microsim_core::sim::{Quantity, Sim, Time};
@@ -24,7 +26,7 @@ use super::task::State;
 /// ```
 #[derive(Debug)]
 pub struct Quantity<T> {
-    /// When each value began, in order, from time zero.
+    /// When each value began, in order. The first holds before its time too.
     steps: State<Vec<(Time, T)>>,
 }
 
@@ -39,6 +41,21 @@ impl<T: Clone + Send + 'static> Quantity<T> {
     /// it.
     pub fn new(sim: &Sim, value: T) -> Quantity<T> {
         Quantity { steps: sim.state(vec![(Time::ZERO, value)]) }
+    }
+
+    /// A quantity that nobody has set. The first value it is set to holds
+    /// before its time too.
+    ///
+    /// A part that reads one has no value to go by, and should stop the run.
+    pub fn unset(sim: &Sim) -> Quantity<T> {
+        Quantity { steps: sim.state(Vec::new()) }
+    }
+
+    /// Step to `value` now, until the next step.
+    ///
+    /// The simulation's present is fixed, so the step is a picosecond after it.
+    pub fn set_now(&self, sim: &mut Sim, value: T) {
+        self.set(sim, sim.now() + Time::from_ps(1), value);
     }
 
     /// Step to `value` at `at`, until the next step. A step already set
@@ -57,27 +74,29 @@ impl<T: Clone + Send + 'static> Quantity<T> {
         });
     }
 
-    /// The value at `time`. Only inside a running task.
-    pub fn at(&self, time: Time) -> T {
-        self.steps.get(|steps| value_at(steps, time).clone())
+    /// The value at `time`, or `None` if nobody has set any. Only inside a
+    /// running task.
+    pub fn at(&self, time: Time) -> Option<T> {
+        self.steps.get(|steps| value_at(steps, time).cloned())
     }
 
-    /// The values from `from` to `to`, both included, in order. Only
-    /// inside a running task.
+    /// The values from `from` to `to`, both included, in order. There is at
+    /// least one, unless nobody has set any. Only inside a running task.
     pub fn during(&self, from: Time, to: Time) -> Vec<T> {
         self.steps.get(|steps| {
-            let later = steps.iter().filter(|&&(time, _)| from < time && time <= to);
-            let mut values = vec![value_at(steps, from).clone()];
+            let later = steps.iter().skip(1).filter(|&&(time, _)| from < time && time <= to);
+            let mut values: Vec<T> = value_at(steps, from).cloned().into_iter().collect();
             values.extend(later.map(|(_, value)| value.clone()));
             values
         })
     }
 }
 
-/// The value of the step that `time` falls in.
-fn value_at<T>(steps: &[(Time, T)], time: Time) -> &T {
+/// The value of the step that `time` falls in, which is the first for a time
+/// before it.
+fn value_at<T>(steps: &[(Time, T)], time: Time) -> Option<&T> {
     let index = steps.partition_point(|&(began, _)| began <= time);
-    &steps[index.saturating_sub(1)].1
+    steps.get(index.saturating_sub(1)).map(|(_, value)| value)
 }
 
 #[cfg(test)]
@@ -113,7 +132,31 @@ mod tests {
         let values = read(&mut sim, ms(30), move || {
             [ms(0), ms(9), ms(10), ms(19), ms(20), ms(100)].map(|time| q.at(time))
         });
-        assert_eq!(values, [1, 1, 2, 2, 3, 3]);
+        assert_eq!(values, [1, 1, 2, 2, 3, 3].map(Some));
+    }
+
+    #[test]
+    fn an_unset_quantity_has_no_value_until_it_is_set_and_then_has_a_past_too() {
+        let mut sim = Sim::new();
+        let quantity = Quantity::unset(&sim);
+        let q = quantity.clone();
+        let values = read(&mut sim, ms(10), move || (q.at(ms(5)), q.during(ms(0), ms(10))));
+        assert_eq!(values, (None, vec![]));
+        quantity.set_now(&mut sim, 7);
+        quantity.set(&mut sim, ms(20), 8);
+        let q = quantity.clone();
+        let values = read(&mut sim, ms(30), move || (q.at(ms(5)), q.during(ms(0), ms(30))));
+        assert_eq!(values, (Some(7), vec![7, 8]));
+    }
+
+    #[test]
+    fn a_quantity_set_now_keeps_what_it_was() {
+        let mut sim = Sim::new();
+        let quantity = Quantity::new(&sim, 1);
+        sim.run_until(ms(10)).unwrap();
+        quantity.set_now(&mut sim, 2);
+        let values = read(&mut sim, ms(11), move || quantity.during(ms(10), ms(11)));
+        assert_eq!(values, [1, 2]);
     }
 
     #[test]
@@ -123,7 +166,7 @@ mod tests {
         quantity.set(&mut sim, ms(10), 2);
         quantity.set(&mut sim, ms(10), 5);
         let q = quantity.clone();
-        assert_eq!(read(&mut sim, ms(20), move || q.at(ms(10))), 5);
+        assert_eq!(read(&mut sim, ms(20), move || q.at(ms(10))), Some(5));
     }
 
     #[test]
@@ -147,7 +190,7 @@ mod tests {
         sim.run_until(ms(10)).expect("no fault");
         quantity.set(&mut sim, ms(15), 2);
         let q = quantity.clone();
-        assert_eq!(read(&mut sim, ms(20), move || q.at(ms(16))), 2);
+        assert_eq!(read(&mut sim, ms(20), move || q.at(ms(16))), Some(2));
     }
 
     #[test]

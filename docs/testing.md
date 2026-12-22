@@ -64,7 +64,9 @@ symbols are not the default, as production firmware has none.
 A sensor measures something, such as a temperature. The test gives it as a
 `Quantity`: a value from the start of the run, and the values it steps to at
 later simulated times. The value is what the sensor measures, its errors
-included, so the test decides how far it is from the truth.
+included, so the test decides how far it is from the truth. A part that is
+built by its name measures nothing until the test sets it, through the part's
+handle. Firmware that reads such a value stops the run.
 
 A part reads the quantity as of when it measures, and keeps to its
 datasheet's resolution and conversion time. Where the datasheet leaves open

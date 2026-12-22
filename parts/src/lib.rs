@@ -239,4 +239,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::w25q16jv::W25Q16JV_Q,
     #[cfg(feature = "memory")]
     &memory::w25q16jv::W25Q16JV_M,
+    #[cfg(feature = "sensor")]
+    &sensor::ds18b20::DS18B20,
+    #[cfg(feature = "sensor")]
+    &sensor::ds18b20::DS18B20U,
+    #[cfg(feature = "sensor")]
+    &sensor::ds18b20::DS18B20Z,
 ];

@@ -7,15 +7,19 @@
 //!
 //! # Power
 //!
-//! The chip is powered on VDD from time zero. Parasite power is not
-//! modelled, so Read Power Supply sends a 1, and read slots after Convert
-//! T and Copy Scratchpad say whether the operation is over.
+//! The chip is powered on VDD. Parasite power is not modelled, so Read Power
+//! Supply sends a 1, and read slots after Convert T and Copy Scratchpad say
+//! whether the operation is over. Without power, the scratchpad is lost and
+//! the EEPROM is kept (Memory). The data sheet does not say what a copy to
+//! the EEPROM leaves that a loss of power cuts short, so the run stops when
+//! the power returns after one.
 //!
 //! # The temperature
 //!
 //! The test gives the temperature the chip measures, its error included,
-//! as a [`Quantity`] in °C. A conversion takes tCONV for the resolution
-//! the configuration register sets, at its longest (table 2). The
+//! as a [`Quantity`] in °C, or with [`Ds18b20::set_temperature`]. A conversion
+//! of one that nobody has set stops the run. A conversion takes tCONV for the
+//! resolution the configuration register sets, at its longest (table 2). The
 //! temperature register holds the temperature from any time in the
 //! conversion, to the resolution. Which way the chip rounds, the data
 //! sheet does not say. Bits in which the possible results differ, and the
@@ -52,9 +56,14 @@
 //! - a temperature outside the operating range of -55 °C to +125 °C.
 
 use microsim_core::ComponentFault;
+use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Handle;
 use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::task::Signal;
 use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
+use microsim_core::units::Voltage;
 
+use crate::description::{Column, Contents, Description, Supply};
 use microsim_logic::onewire::{self, Labels, Reset, Target};
 
 /// The electrical characteristics of the model's drivers.
@@ -129,6 +138,30 @@ pub struct Setup {
     pub reserved: u8,
 }
 
+impl Setup {
+    /// How many bytes [`Setup::contents`] is.
+    const BYTES: usize = 10;
+
+    /// As the contents that a part built by its name takes: the serial number,
+    /// TH, TL, the configuration register and the reserved byte.
+    pub fn contents(&self) -> [u8; Setup::BYTES] {
+        let [a, b, c, d, e, f] = self.serial;
+        let Memory { th, tl, config } = self.eeprom;
+        [a, b, c, d, e, f, th, tl, config, self.reserved]
+    }
+
+    /// What [`Setup::contents`] gives as `contents`. The bits of the
+    /// configuration register that "cannot be overwritten" (figure 10) are as
+    /// they are in every chip.
+    fn of(contents: &[u8]) -> Setup {
+        let &[a, b, c, d, e, f, th, tl, config, reserved] = contents else {
+            panic!("a DS18B20 holds {} bytes, not {}", Setup::BYTES, contents.len());
+        };
+        let config = config & CONFIG_RESOLUTION | CONFIG_FIXED;
+        Setup { serial: [a, b, c, d, e, f], eeprom: Memory { th, tl, config }, reserved }
+    }
+}
+
 /// The temperature register, with the bits nobody knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reading {
@@ -157,6 +190,23 @@ struct Chip {
 }
 
 impl Chip {
+    /// The chip as it powers up, with what it kept: the scratchpad has the
+    /// EEPROM's TH, TL and configuration.
+    fn new(eeprom: Memory, reserved: u8) -> Chip {
+        let Memory { th, tl, config } = eeprom;
+        Chip {
+            reading: POWER_ON_READING,
+            th,
+            tl,
+            config,
+            reserved,
+            eeprom,
+            alarm: None,
+            conversion: None,
+            copy: None,
+        }
+    }
+
     /// Finish a copy that is over by `now`.
     fn settle_copy(&mut self, now: Time) {
         if let Some((memory, done)) = self.copy
@@ -213,10 +263,12 @@ impl Chip {
     }
 }
 
-/// A DS18B20 on the board, for a test to look at.
+/// A DS18B20 on the board, for a test to look at and to give its temperature.
+#[derive(Clone, Debug)]
 pub struct Ds18b20 {
     chip: State<Chip>,
     rom: [u8; 8],
+    temperature: Quantity<f64>,
 }
 
 impl Ds18b20 {
@@ -227,11 +279,17 @@ impl Ds18b20 {
 
     /// What the EEPROM holds.
     pub fn eeprom(&self, sim: &mut Sim) -> Memory {
-        let now = sim.now();
-        sim.with_state(&self.chip, |chip| {
-            chip.settle_copy(now);
-            chip.eeprom
-        })
+        sim.with_state(&self.chip, |chip| chip.eeprom)
+    }
+
+    /// Have the chip measure `celsius` from now on.
+    pub fn set_temperature(&self, sim: &mut Sim, celsius: f64) {
+        self.temperature.set_now(sim, celsius);
+    }
+
+    /// The temperature it measures, in °C, to set it for later times.
+    pub fn temperature(&self) -> &Quantity<f64> {
+        &self.temperature
     }
 }
 
@@ -251,30 +309,106 @@ pub fn add(
     let config = setup.eeprom.config;
     assert_eq!(config & !CONFIG_RESOLUTION, CONFIG_FIXED, "{config:#04x} is no configuration");
     let rom = onewire::rom(FAMILY, setup.serial);
-    let chip = sim.state(Chip {
-        reading: POWER_ON_READING,
-        th: setup.eeprom.th,
-        tl: setup.eeprom.tl,
-        config,
-        reserved: setup.reserved,
-        eeprom: setup.eeprom,
-        alarm: None,
-        conversion: None,
-        copy: None,
-    });
-    let mut bus = Target::new(sim, dq, rom, timing.bus, &LABELS, ELECTRICAL);
-    let mut device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing };
-    sim.spawn(move |cx| async move {
-        loop {
-            let alarm = device.clone();
-            bus.select(move || alarm.alarm()).await;
-            if let Err(fault) = device.function(&mut bus).await {
-                cx.fault(fault);
-                bus.idle().await;
+    let chip = sim.state(Chip::new(setup.eeprom, setup.reserved));
+    let copies = sim.signal();
+    let bus = Target::new(sim, dq, rom, timing.bus, &LABELS, ELECTRICAL);
+    let quantity = temperature.clone();
+    let device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing, copies };
+    sim.spawn_powered(move |cx| {
+        let (mut device, mut bus) = (device.clone(), bus.clone());
+        async move {
+            if device.chip.get(|chip| chip.copy.is_some()) {
+                let what = "a DS18B20 copy to the EEPROM that a loss of power cut short";
+                cx.fault(ComponentFault::Unmodelled { what });
+            }
+            device.chip.with(|chip| *chip = Chip::new(chip.eeprom, chip.reserved));
+            loop {
+                let alarm = device.clone();
+                bus.select(move || alarm.alarm()).await;
+                if let Err(fault) = device.function(&mut bus).await {
+                    cx.fault(fault);
+                    bus.idle().await;
+                }
             }
         }
     });
-    Ds18b20 { chip, rom }
+    // A copy ends at its time whether or not the bus does anything then.
+    let copied = chip.clone();
+    sim.spawn_powered(move |cx| {
+        let mut chip = copied.clone();
+        async move {
+            loop {
+                copies.wait().await;
+                cx.delay(timing.copy).await;
+                chip.with(|chip| chip.settle_copy(cx.now()));
+            }
+        }
+    });
+    Ds18b20 { chip, rom, temperature: quantity }
+}
+
+/// Describes the DS18B20 in one package, with its ordering codes, that
+/// package's name, and its pins.
+///
+/// The supply, tWR and tCONV are those of DC Electrical Characteristics, AC
+/// Electrical Characteristics–NV Memory and AC Electrical Characteristics.
+/// tCONV is that at 12 bits: at fewer, each bit less halves it.
+macro_rules! ds18b20 {
+    ($(#[$doc:meta])* $part:ident, $code:literal, $package:literal, $pins:expr) => {
+        $(#[$doc])*
+        pub static $part: Description = Description {
+            names: &[($code, $package), (concat!($code, "+"), $package)],
+            pins: $pins,
+            supply: Supply { vcc: "VDD", ..Supply::vcc_to_gnd_between(3_000, 5_500) },
+            contents: Some(Contents { bytes: Setup::BYTES, new: None }),
+            columns: &[Column {
+                from: Voltage::from_mv(3_000),
+                parameters: Table {
+                    rows: &[
+                        Row::delay("tWR", Time::from_ms(2), Timing::LONGEST.copy),
+                        Row::at_most("tCONV", Timing::LONGEST.conversion),
+                    ],
+                },
+                add: place,
+            }],
+        };
+    };
+}
+
+ds18b20!(
+    /// The DS18B20 in a TO-92, with three pins.
+    DS18B20,
+    "DS18B20",
+    "TO-92",
+    &["GND", "DQ", "VDD"]
+);
+ds18b20!(
+    /// The DS18B20 in an SO with eight pins.
+    DS18B20Z,
+    "DS18B20Z",
+    "SO",
+    &["NC", "NC", "VDD", "DQ", "GND", "NC", "NC", "NC"]
+);
+ds18b20!(
+    /// The DS18B20 in a µSOP, which Ordering Information calls an FSOP.
+    DS18B20U,
+    "DS18B20U",
+    "FSOP",
+    &["DQ", "NC", "NC", "GND", "NC", "NC", "NC", "VDD"]
+);
+
+/// Add a DS18B20 with the times of `parameters` and the [`Setup::contents`]
+/// that it holds, which measures no temperature until the test sets one.
+fn place(
+    sim: &mut Builder,
+    pin: &dyn Fn(&str) -> NetId,
+    parameters: &Parameters,
+    contents: &[u8],
+) -> Option<Handle> {
+    let conversion = parameters.time("tCONV", sim);
+    let timing = Timing { conversion, copy: parameters.time("tWR", sim), ..Timing::LONGEST };
+    let temperature = Quantity::unset(sim);
+    Some(Handle::new(add(sim, pin("DQ"), timing, Setup::of(contents), temperature)))
 }
 
 /// The chip as its task sees it.
@@ -284,6 +418,8 @@ struct Device {
     chip: State<Chip>,
     temperature: Quantity<f64>,
     timing: Timing,
+    /// Raised when a copy to the EEPROM starts.
+    copies: Signal,
 }
 
 const BUSY: ComponentFault =
@@ -299,6 +435,10 @@ impl Device {
             return Ok(());
         }
         let celsius = self.temperature.during(started, done);
+        if celsius.is_empty() {
+            let what = "the temperature of a DS18B20 for which the test has set none";
+            return Err(ComponentFault::Undefined { what });
+        }
         let (undefined, th, tl) = self.chip.get(|chip| (chip.undefined_bits(), chip.th, chip.tl));
         let mut codes = Vec::new();
         for celsius in celsius {
@@ -396,6 +536,7 @@ impl Device {
                     let memory = Memory { th: chip.th, tl: chip.tl, config: chip.config };
                     chip.copy = Some((memory, done));
                 });
+                self.copies.raise();
                 while bus.send_done(done).await.is_ok() {}
                 return Ok(());
             }

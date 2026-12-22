@@ -291,7 +291,7 @@ fn every_description_places_a_part_that_stops_without_power() {
                 nets.filter(|&net| sim.nets().level(net) != Level::Floating).count()
             };
             sim.run_until(Time::from_us(1)).unwrap();
-            let on_a_bus = ["SDA", "DO"].iter().any(|pin| description.pins.contains(pin));
+            let on_a_bus = ["SDA", "DO", "DQ"].iter().any(|pin| description.pins.contains(pin));
             let idle = on_a_bus && description.contents.is_some();
             assert_eq!(driven(&sim) == 0, idle, "{name}");
             sim.set_source(supply, 0.0);

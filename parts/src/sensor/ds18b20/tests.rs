@@ -7,7 +7,8 @@ use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault};
 
-use super::{Ds18b20, Memory, Setup, Timing, add};
+use super::{DS18B20, DS18B20U, DS18B20Z, Ds18b20, Memory, Setup, Timing, add};
+use crate::description::{Description, testing};
 use microsim_logic::onewire::testing::{Controller, search};
 use microsim_logic::onewire::{self, crc};
 
@@ -551,4 +552,121 @@ fn u1() -> Component {
 /// `fault` as U1 stops the run with it.
 fn in_u1(fault: ComponentFault) -> Fault {
     Fault::Component { component: u1(), fault }
+}
+
+/// A DS18B20 built by its description, with [`SETUP`], on a supply that can be
+/// switched, and the handles of its controller and of the chip.
+fn described(description: &'static Description) -> (testing::Bench, Controller, Ds18b20) {
+    let mut bench = testing::Bench::new(description, Some(&SETUP.contents()));
+    let dq = bench.pin("DQ");
+    let controller = Controller::on(&mut bench.sim.build(bench.component), dq);
+    let chip = bench.part.handle::<Ds18b20>().unwrap().clone();
+    (bench, controller, chip)
+}
+
+/// The contents have the serial number and the EEPROM, so that the ROM code and
+/// the scratchpad are as with [`add`].
+#[test]
+fn a_described_part_has_the_serial_number_and_the_eeprom_of_its_contents() {
+    for description in [&DS18B20, &DS18B20Z, &DS18B20U] {
+        let (mut bench, controller, chip) = described(description);
+        let task = bench.sim.build(bench.component).spawn(move |_| scratchpad(controller));
+        assert_eq!(bench.finish(&task)[2..7], [0x4B, 0x46, BITS_12, 0xFF, 0x0C]);
+        assert_eq!(chip.rom(), onewire::rom(0x28, SETUP.serial));
+        assert_eq!(chip.eeprom(&mut bench.sim), SETUP.eeprom);
+    }
+}
+
+/// Figure 10: bit 7 of the configuration register is 0 and bits 4 to 0 are 1,
+/// whatever is written.
+#[test]
+fn contents_do_not_change_the_fixed_bits_of_the_configuration_register() {
+    let mut contents = SETUP.contents();
+    contents[8] = 0xA0;
+    assert_eq!(Setup::of(&contents).eeprom.config, 0x3F);
+}
+
+/// Pin Description.
+#[test]
+fn the_packages_have_their_pins_where_the_datasheet_has_them() {
+    let pins = |description: &Description, name| {
+        1 + description.pins.iter().position(|&pin| pin == name).unwrap()
+    };
+    for (description, vdd, dq, gnd) in
+        [(&DS18B20Z, 3, 4, 5), (&DS18B20U, 8, 1, 4), (&DS18B20, 3, 2, 1)]
+    {
+        assert_eq!(["VDD", "DQ", "GND"].map(|pin| pins(description, pin)), [vdd, dq, gnd]);
+    }
+}
+
+#[test]
+fn a_test_sets_the_temperature_of_a_described_part_while_it_runs() {
+    let (mut bench, controller, chip) = described(&DS18B20);
+    chip.set_temperature(&mut bench.sim, 25.0625);
+    let task = bench.sim.build(bench.component).spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        let before = scratchpad(controller).await;
+        controller.cx.until(ms(1000)).await;
+        convert(controller, ms(1800)).await;
+        [before, scratchpad(controller).await].map(|bytes| [bytes[0], bytes[1]])
+    });
+    bench.run(ms(900));
+    chip.set_temperature(&mut bench.sim, -10.125);
+    bench.run(ms(1000));
+    // Table 1.
+    assert_eq!(bench.sim.take_result(&task), Some([[0x91, 0x01], [0x5E, 0xFF]]));
+}
+
+#[test]
+fn a_temperature_that_nobody_set_stops_the_run() {
+    let (mut bench, controller, _) = described(&DS18B20);
+    bench.sim.build(bench.component).spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        scratchpad(controller).await;
+    });
+    let what = "the temperature of a DS18B20 for which the test has set none";
+    assert_eq!(bench.sim.run_until(ms(900)), Err(in_u1(ComponentFault::Undefined { what })));
+}
+
+/// Memory: the EEPROM's data "is retained when the device is powered down; at
+/// power-up the EEPROM data is reloaded into the corresponding scratchpad
+/// locations". TH was written to the scratchpad alone, and is lost.
+#[test]
+fn a_loss_of_power_loses_the_scratchpad_and_keeps_the_eeprom() {
+    let (mut bench, controller, _) = described(&DS18B20);
+    let task = bench.sim.build(bench.component).spawn(move |cx| async move {
+        command(controller, WRITE_SCRATCHPAD).await;
+        for byte in [0x20, 0xF0, BITS_9] {
+            controller.write(byte).await;
+        }
+        command(controller, COPY_SCRATCHPAD).await;
+        cx.until(ms(20)).await;
+        command(controller, WRITE_SCRATCHPAD).await;
+        for byte in [0x33, 0xF0, BITS_9] {
+            controller.write(byte).await;
+        }
+        cx.until(ms(35)).await;
+        scratchpad(controller).await
+    });
+    bench.run(ms(30));
+    bench.power(false);
+    bench.run(ms(2));
+    bench.power(true);
+    let bytes = bench.finish(&task);
+    assert_eq!(bytes[..5], [0x50, 0x05, 0x20, 0xF0, BITS_9]);
+}
+
+/// Copy Scratchpad takes tWR, 10 ms at most. The data sheet does not say what
+/// the EEPROM holds if the power goes before.
+#[test]
+fn a_copy_that_a_loss_of_power_cuts_short_stops_the_run() {
+    let (mut bench, controller, _) = described(&DS18B20);
+    bench.sim.build(bench.component).spawn(move |_| command(controller, COPY_SCRATCHPAD));
+    bench.run(ms(8));
+    bench.power(false);
+    bench.run(ms(20));
+    bench.power(true);
+    let what = "a DS18B20 copy to the EEPROM that a loss of power cut short";
+    let stopped = bench.sim.run_until(ms(30));
+    assert_eq!(stopped, Err(in_u1(ComponentFault::Unmodelled { what })));
 }
