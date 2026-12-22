@@ -544,7 +544,9 @@ fn aoe_sets_moe_again_at_the_first_update_event_after_the_break_ends() {
 /// "BKIN input polarity is inverted (active high if BKP=0, active low if
 /// BKP=1)". Section 20.6.17 instead says of TIM16's BKINP "0: BKIN input is
 /// active low, 1: BKIN input is active high", without BKP. The two agree with
-/// BKP clear. The model follows figure 207.
+/// BKP clear. RM0444 rev 6 has the same for the G0's TIM16 (figure 261 and
+/// section 25.6.17), and a revision B STM32G071 on a NUCLEO-G071RB follows
+/// figure 207 on TIM16 as on TIM1, also for BKCMP1P (ENG-1147, 2026-12-22).
 #[test]
 fn bkinp_inverts_the_break_input_before_bkp_selects_its_active_level() {
     for (bkinp, bkp, active) in [(0, 0, Drive::Low), (0, BKP, Drive::High)]

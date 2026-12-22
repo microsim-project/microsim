@@ -123,7 +123,10 @@
 //! BKE or BK2E in TIMx_BDTR and BKINE or BK2INE in TIMx_AF1 or TIM1_AF2, and
 //! requested while its input is at its active level. That is high when one of
 //! BKINP and BKP is set, or of BK2INP and BK2P, and low when neither or both
-//! are, as BKINP inverts the input before BKP selects (figures 100 and 207). A
+//! are, as BKINP inverts the input before BKP selects (figures 100 and 207).
+//! Section 20.6.17 has TIM16's and TIM17's BKINP set the active level alone,
+//! but a revision B STM32G071 inverts the input before BKP on TIM16 as on
+//! TIM1, and so does BKCMP1P with COMP1's output (ENG-1147, 2026-12-22). A
 //! break that becomes requested clears MOE and sets BIF or B2IF. Without a
 //! filter it turns the outputs off at once, also between two edges of HCLK, and
 //! the registers show it from the next edge. While it is requested, MOE cannot
@@ -275,11 +278,9 @@
 // CCxE, CCxNE or MOE was set rather than because OCxREF changed (the model: it
 // counts from the last change of OCxREF only); where the dead-time starts
 // against tDTS when CKD divides (the model: at the HCLK cycle where OCxREF
-// changes); whether TIM16's and TIM17's BKINP inverts the input before BKP,
-// as figure 207 and TIM1_AF1 have it and the model does, or sets the active
-// level alone, as section 20.6.17 reads; at which cycle a write of BKE or BKP
-// takes effect (the model: when a read shows it); how long a break input takes
-// from the pin to the outputs (the model: none after the GPIO port's); and
+// changes); at which cycle a write of BKE or BKP takes effect (the model: when
+// a read shows it); how long a break input takes from the pin to the outputs
+// (the model: none after the GPIO port's); and
 // whether a complementary output with OSSI clear is inactive for a dead-time
 // before the timer releases it when MOE falls, as figure 103 shows, or
 // released at once, as table 82 has it and the model does; how long the
