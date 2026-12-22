@@ -11,8 +11,9 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId};
 use microsim_core::sim::{Clock, Time};
+use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -95,19 +96,104 @@ fn frame(byte: u8) -> Vec<bool> {
     bits
 }
 
+// ---- the crystal ----
+
+/// The board without a crystal, with nets for one on XTLI and XTLO.
+fn board_without_crystal() -> Board {
+    let (before, after) = sbc::SBC.split_once("clock = 1_843_200\n").unwrap();
+    let description = sbc::board(&format!("{before}{after}")).unwrap();
+    let mut mcu: Board = Standalone::new(Config::new(description, HZ)).unwrap();
+    mcu.load(&parse_ihex(SENDS_A_BYTE).unwrap()).unwrap();
+    mcu
+}
+
+/// Place `element` as the component `reference`.
+fn place(mcu: &mut Board, reference: &str, element: Element) {
+    mcu.sim.build_component(reference, None).add_element(element);
+}
+
+/// The nets of XTLI and XTLO.
+fn xtl(mcu: &Board) -> [NetId; 2] {
+    ["ACIA.XTLI", "ACIA.XTLO"].map(|pin| mcu.pin(pin).unwrap())
+}
+
+/// A crystal of `hz` between XTLI and XTLO.
+fn place_crystal(mcu: &mut Board, hz: u64) {
+    let (ends, crystal) = (xtl(mcu), Crystal::new(Frequency::from_hz(hz)));
+    place(mcu, "Y1", Element::Crystal { ends, crystal });
+}
+
+/// The fault that keeps the board from running.
+fn start_fault(mcu: &mut Board) -> String {
+    let fault = mcu.run(100).unwrap_err().to_string();
+    assert_eq!(mcu.cycles(), 0);
+    fault
+}
+
+/// Figure 4a has the crystal with a resistor of 1 MΩ across it and a capacitor
+/// of 30 pF at XTLO. "Test and Crystal Specifications" has it of 1.8432 MHz.
+/// The board's own crystal and one placed after the board time the same bits.
+#[test]
+fn the_baud_rate_comes_from_the_crystal_between_xtli_and_xtlo() {
+    let mut own = board(SENDS_A_BYTE, &[]);
+    let mut placed = board_without_crystal();
+    let (ends, ground) = (xtl(&placed), placed.rails.gnd);
+    place_crystal(&mut placed, XTLI);
+    let resistance = Resistance::from_ohms(1_000_000);
+    place(&mut placed, "R1", Element::Resistor { ends, resistance });
+    let capacitance = Capacitance::from_pf(30);
+    place(&mut placed, "C1", Element::Capacitor { ends: [ends[1], ground], capacitance });
+    for mcu in [&mut own, &mut placed] {
+        run_to(mcu, 2_000).unwrap();
+    }
+    let sent = edges(&placed, "ACIA.TxD");
+    assert_eq!(sent, edges(&own, "ACIA.TxD"));
+    let (start, _) = sent.iter().copied().find(|&(_, level)| level == Level::Low).unwrap();
+    // Bit 7 of 0xA5 is high, as the stop bit after it is.
+    assert_eq!(sent.last(), Some(&(after_crystal(start, 8 * 96), Level::High)));
+}
+
+#[test]
+fn the_board_does_not_run_without_the_crystal() {
+    assert_eq!(
+        start_fault(&mut board_without_crystal()),
+        "U1 (W65C02S-SBC): ACIA: running without a crystal on XTLI and XTLO, which the datasheet \
+         leaves undefined"
+    );
+}
+
+/// "Test and Crystal Specifications": the crystal's frequency is 1.8432 MHz.
+#[test]
+fn a_crystal_of_another_frequency_is_a_fault() {
+    let mut mcu = board_without_crystal();
+    place_crystal(&mut mcu, 2_000_000);
+    let fault = start_fault(&mut mcu);
+    assert!(
+        fault.contains("Y1 on the board, a crystal other than one of 1.8432 MHz on XTLI and XTLO"),
+        "{fault}"
+    );
+}
+
+/// "Crystal Pins (XTLI, XTLO)" and figure 4b: a clock may drive XTLI instead,
+/// with XTLO left open. That is not modelled.
+#[test]
+fn a_clock_driven_into_xtli_is_a_fault() {
+    let mut mcu = board_without_crystal();
+    let ([xtli, _], rails) = (xtl(&mcu), mcu.rails);
+    let driver =
+        mcu.sim.build_component("X1", None).on(rails).add_driver(xtli, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(
+        start_fault(&mut mcu),
+        "U1 (W65C02S-SBC): ACIA: an external clock on XTLI is not modelled yet"
+    );
+}
+
 // ---- sending ----
 
-/// TxD sends the start bit, the data bits from bit 0 on, and the stop bit, each
-/// 16 cycles of the baud rate generator long.
-///
-/// The datasheet, "Transmit Data (TxD)" and "Selected Baud Rate". At 19,200
-/// baud, the control register's 0x1F, the generator divides XTLI/16 by 6, so a
-/// bit is 96 cycles of XTLI.
-#[test]
-fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
-    let mut mcu = board(
-        w65c02_asm!(
-            r#"
+/// Firmware that sends 0xA5 at 19,200 baud.
+const SENDS_A_BYTE: &str = w65c02_asm!(
+    r#"
             reset:
                 lda #$1F
                 sta $4003
@@ -119,9 +205,17 @@ fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
             .segment "VECTORS"
                 .word reset, reset, reset
             "#
-        ),
-        &[],
-    );
+);
+
+/// TxD sends the start bit, the data bits from bit 0 on, and the stop bit, each
+/// 16 cycles of the baud rate generator long.
+///
+/// The datasheet, "Transmit Data (TxD)" and "Selected Baud Rate". At 19,200
+/// baud, the control register's 0x1F, the generator divides XTLI/16 by 6, so a
+/// bit is 96 cycles of XTLI.
+#[test]
+fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
+    let mut mcu = board(SENDS_A_BYTE, &[]);
     run_to(&mut mcu, 2_000).unwrap();
     let edges = edges(&mcu, "ACIA.TxD");
     let (start, _) = edges.iter().copied().find(|&(_, level)| level == Level::Low).unwrap();

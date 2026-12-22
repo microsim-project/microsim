@@ -3,7 +3,7 @@
 
 # The pins besides the bus, "Interface Signals". IRQB is an open drain output.
 # RxC is the receive clock's input, or the baud rate's 16x clock as an output.
-signals = { TxD = "out", RxD = "in", RxC = "inout", RTSB = "out", CTSB = "in", DTRB = "out", DSRB = "in", DCDB = "in", IRQB = "out" }
+signals = { TxD = "out", RxD = "in", RxC = "inout", RTSB = "out", CTSB = "in", DTRB = "out", DSRB = "in", DCDB = "in", IRQB = "out", XTLI = "in", XTLO = "out" }
 
 # Table 1, at RS1 and RS0. DATA is the transmit data register when written
 # and the receiver data register when read. STATUS is the status register

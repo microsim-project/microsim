@@ -99,8 +99,9 @@ impl ClockRequests {
     }
 }
 
-/// Works out the frequency of a chip's clock from what is on its board, and
-/// tells the peripherals that need to know. See [`Chip::clocked_by_board`].
+/// Works out the frequency of a chip's clock, or of an oscillator on it, from
+/// what is on its board, and tells the peripherals that need to know. See
+/// [`Chip::clocked_by_board`] and [`Chip::add_board_oscillator`].
 type FindClock = Box<dyn Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send>;
 
 /// Everything on the chip except the core and its memory.
@@ -111,8 +112,9 @@ pub struct Chip {
     domains: Domains,
     /// The clock's frequency at power-on, which a reset returns to.
     hz: u64,
-    /// What finds that frequency, until it has: the chip has not started.
-    find_clock: Option<FindClock>,
+    /// What finds the frequencies that come from the board, each with its
+    /// domain, until they all have: the chip has not started.
+    find_clocks: Vec<(DomainId, FindClock)>,
     /// What the peripherals share.
     shared: SharedState,
     /// What checks the clock against the supplies that limit it.
@@ -163,7 +165,7 @@ impl Chip {
             io,
             domains: Domains::new(Clock::new(hz)),
             hz,
-            find_clock: None,
+            find_clocks: Vec::new(),
             shared,
             speeds: Vec::new(),
             halt: 0,
@@ -197,23 +199,36 @@ impl Chip {
         // Edge 0 is at the same time whatever the frequency, and nothing
         // counts another edge before the frequency is found.
         let unknown = 1;
-        Chip { find_clock: Some(Box::new(find)), ..Chip::new(io, unknown) }
+        let find: FindClock = Box::new(find);
+        Chip { find_clocks: vec![(DomainId::CHIP, find)], ..Chip::new(io, unknown) }
     }
 
-    /// Whether the chip has started: it has a clock.
+    /// Whether the chip has started: it has its clocks.
     pub fn started(&self) -> bool {
-        self.find_clock.is_none()
+        self.find_clocks.is_empty()
     }
 
-    /// Find the clock on the board, unless the chip has started. If there is
-    /// none, the machine stops with the reason.
+    /// Find the clocks that come from the board, unless the chip has started.
+    /// If one is not there, the machine stops with the reason.
     fn start(&mut self, nets: &Nets) {
-        let Some(find) = &self.find_clock else { return };
-        match find(&mut self.io, nets) {
-            Ok(hz) => {
-                self.hz = hz;
-                self.domains.change_chip(ClockChange { from_edge: 0, hz, phase: None });
-                (self.find_clock, self.fault) = (None, None);
+        if self.started() {
+            return;
+        }
+        let find =
+            |(domain, find): &(DomainId, FindClock)| Ok((*domain, find(&mut self.io, nets)?));
+        let found: Result<Vec<_>, ComponentFault> = self.find_clocks.iter().map(find).collect();
+        match found {
+            Ok(found) => {
+                for (domain, hz) in found {
+                    if domain == DomainId::CHIP {
+                        self.hz = hz;
+                        self.domains.change_chip(ClockChange { from_edge: 0, hz, phase: None });
+                    } else {
+                        self.domains.set_oscillator(domain, hz);
+                    }
+                }
+                self.find_clocks.clear();
+                self.fault = None;
             }
             Err(fault) => self.fault = Some(fault),
         }
@@ -250,19 +265,25 @@ impl Chip {
     /// [`Chip::clocked_by_board`].
     #[track_caller]
     pub fn clock(&self) -> &Clock {
-        self.domains().chip()
+        assert!(
+            self.find_clocks.iter().all(|&(domain, _)| domain != DomainId::CHIP),
+            "the chip finds its clock on the board as it starts, and has not started yet"
+        );
+        self.domains.chip()
     }
 
-    /// The clock domains: the chip's clock, and those gated from it.
+    /// The clock domains: the chip's clock, those gated from it, and the
+    /// oscillators.
     ///
     /// # Panics
     ///
-    /// As [`Chip::clock`] does.
+    /// If the chip has not started, and takes any of its clocks from the
+    /// board.
     #[track_caller]
     pub fn domains(&self) -> &Domains {
         assert!(
             self.started(),
-            "the chip finds its clock on the board as it starts, and has not started yet"
+            "the chip finds a clock on the board as it starts, and has not started yet"
         );
         &self.domains
     }
@@ -289,6 +310,24 @@ impl Chip {
     pub fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
         assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
         self.domains.add_oscillator(hz, running)
+    }
+
+    /// Add an oscillator that runs from the chip's start, as
+    /// [`Chip::add_oscillator`] does, at a frequency that comes from the board,
+    /// such as from a crystal on the oscillator's own pins.
+    ///
+    /// `find` gives the frequency in hertz. As in [`Chip::clocked_by_board`],
+    /// it is called as the chip starts, and the chip does not start while it
+    /// faults. The chip's own clock is known before that.
+    pub fn add_board_oscillator(
+        &mut self,
+        find: impl Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send + 'static,
+    ) -> DomainId {
+        // Edge 0 is on the chip's whatever the frequency.
+        let unknown = 1;
+        let domain = self.add_oscillator(unknown, true);
+        self.find_clocks.push((domain, Box::new(find)));
+        domain
     }
 
     /// Put a peripheral in a clock domain: it counts that domain's cycles,

@@ -187,6 +187,16 @@ impl Domains {
         id
     }
 
+    /// Give an oscillator that runs from the start the frequency `hz`, its edge
+    /// 0 staying where it is. Only before anything has counted its edges.
+    pub(super) fn set_oscillator(&mut self, id: DomainId, hz: u64) {
+        let domain = &mut self.domains[id.0];
+        assert!(domain.oscillator.is_some(), "only an oscillator has a frequency of its own");
+        assert_eq!(domain.clock.changes(), 0, "the oscillator has not been changed yet");
+        domain.clock = Clock::starting(hz, domain.clock.time_of_edge(0));
+        domain.oscillator = Some(hz);
+    }
+
     /// Start the chip's clock, and every domain with it, at `time`.
     pub(super) fn start_at(&mut self, time: Time) {
         let chip = &mut self.domains[0].clock;

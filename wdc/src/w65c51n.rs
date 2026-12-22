@@ -10,10 +10,11 @@
 //! the datasheet says not to use, a receiver clocked from RxC, and changes
 //! of the settings while a byte is being sent or received.
 //!
-//! The baud rate generator runs from the crystal on XTLI, at the frequency
-//! the description gives as the peripheral's `clock`, not from PHI2. The
-//! board puts the model in a clock domain of that crystal, so that it
-//! counts the crystal's cycles, and TxD changes at its edges. The receiver
+//! The baud rate generator runs from the crystal between XTLI and XTLO, not
+//! from PHI2. The board puts the model in an oscillator that finds the crystal
+//! as the simulation starts, with [`crystal_hz`], so that the model counts the
+//! crystal's cycles, and TxD changes at its edges. A clock driven into XTLI, as
+//! in figure 4b, is not modelled, and a fault. The receiver
 //! samples RxD at the crystal's edges, from the net's history, and sets its
 //! flags and IRQB there. A register access comes at a PHI2 edge, which the
 //! model sees at the crystal's last edge.
@@ -26,6 +27,7 @@ use std::iter;
 use std::ops::Bound;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::{self, crystal_circuit};
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -55,6 +57,9 @@ const FE: u8 = 1 << 1;
 /// 1,048.
 const DIVISORS: [u64; 16] =
     [1, 2304, 1536, 1048, 856, 768, 384, 192, 96, 64, 48, 32, 24, 16, 12, 6];
+
+/// The crystal's frequency. "Test and Crystal Specifications".
+const XTLI_HZ: u64 = 1_843_200;
 
 /// What noticed a finding.
 const TRANSMITTER: &str = "the W65C51N's transmitter";
@@ -111,8 +116,6 @@ pub struct Acia {
     base: u32,
     /// The bytes from one copy of the registers to the next.
     repeat: u32,
-    /// The crystal's frequency, which the model's clock has to be.
-    xtli: u64,
     pins: Pins,
     drivers: Drivers,
     command: u8,
@@ -142,8 +145,8 @@ pub struct Acia {
 /// A W65C51N as `description` places it, on `pins`, with its drivers in
 /// `component`.
 ///
-/// Its registers must be where table 1 puts them, and its `clock` is the
-/// crystal on XTLI, whose clock domain the board puts it in.
+/// Its registers must be where table 1 puts them. The board puts it in an
+/// oscillator of the frequency that [`crystal_hz`] finds.
 pub fn new(
     description: &Description,
     pins: Pins,
@@ -164,9 +167,6 @@ pub fn new(
             return Err(format!("{name} has no {register} at {address:#06x}"));
         }
     }
-    let Some(xtli) = description.clock else {
-        return Err(format!("{name} has no clock, the crystal on its XTLI"));
-    };
     let drivers = Drivers {
         txd: nets.add_driver(pins.txd, component, ELECTRICAL),
         rtsb: nets.add_driver(pins.rtsb, component, ELECTRICAL),
@@ -176,7 +176,6 @@ pub fn new(
     let acia = Acia {
         base,
         repeat,
-        xtli,
         pins,
         drivers,
         command: 0,
@@ -192,6 +191,29 @@ pub fn new(
         irqb: None,
     };
     Ok(Async::new(acia, behaviour))
+}
+
+/// The frequency in hertz of the crystal on the board between XTLI and XTLO,
+/// the input and output of `pins`, or why the W65C51N does not run from what is
+/// there.
+///
+/// The resistor and the capacitor that figure 4a has around the crystal are not
+/// asked for.
+pub fn crystal_hz(nets: &Nets, pins: oscillator::Pins) -> Result<u64, PeripheralFault> {
+    let Some(circuit) = crystal_circuit(nets, pins)? else {
+        return Err(if nets.driver_count(pins.input) > 0 {
+            PeripheralFault::Unmodelled { what: "an external clock on XTLI" }
+        } else {
+            PeripheralFault::Undefined { what: "running without a crystal on XTLI and XTLO" }
+        });
+    };
+    match circuit.crystal.frequency.as_hz() {
+        XTLI_HZ => Ok(XTLI_HZ),
+        _ => {
+            let what = "a crystal other than one of 1.8432 MHz on XTLI and XTLO";
+            Err(PeripheralFault::Circuit { part: circuit.component, what })
+        }
+    }
 }
 
 /// Catch up whenever a register is written, an input changes, or a bit is
@@ -261,7 +283,6 @@ impl Acia {
     /// Bring everything up to the cycle being processed.
     fn catch_up(&mut self, cx: &mut BusCx) {
         if self.receiving.is_none() {
-            assert_eq!(cx.clock.hz(), self.xtli, "the W65C51N is in a clock domain of its crystal");
             self.receiving = Some(Receiving::Idle { after: cx.time() });
         }
         self.send(cx);

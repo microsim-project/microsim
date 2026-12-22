@@ -17,7 +17,11 @@
 //! A W65C51N's IRQB is an open drain output, on the core's IRQB directly.
 //! The board ties its CTSB, DSRB and DCDB low and pulls its RxD up, so
 //! that it sends, its modem lines read as ready, and its receiver sees an
-//! idle line until something drives RxD. Its RxC is not connected.
+//! idle line until something drives RxD. Its RxC is not connected. The
+//! `clock` of its description is the crystal that the board has between its
+//! XTLI and XTLO. Without one, the two pins are left for a crystal of the
+//! simulation. The W65C51N looks for it as the simulation starts, and the board
+//! does not run without.
 //!
 //! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of
 //! 2022-04-08 asks of inputs that nothing drives (table 7-1, "Unused input-only
@@ -26,15 +30,17 @@
 
 use std::collections::BTreeMap;
 
+use microsim_core::chip::oscillator;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
     Step as CoreStep, Wiring,
 };
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Nets};
+use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Size};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_desc::Chip as Description;
 use microsim_loader::{LoadError, Segment};
@@ -342,6 +348,38 @@ fn acia_pins(
     acia_pins
 }
 
+/// The crystal oscillator of a W65C51N.
+struct Oscillator {
+    /// The name of the W65C51N, and which peripheral it is.
+    name: String,
+    id: PeripheralId,
+    /// The nets of XTLI and XTLO.
+    xtl: [NetId; 2],
+    /// The frequency in hertz of the board's crystal between them, if it has
+    /// one.
+    hz: Option<u64>,
+}
+
+impl Oscillator {
+    /// Place the board's crystal, and have the W65C51N run from what is between
+    /// its pins as the chip starts.
+    fn add(self, sim: &mut Builder, chip: &mut Chip) {
+        let Oscillator { name, id, xtl: ends, hz } = self;
+        if let Some(hz) = hz {
+            let crystal = Crystal::new(Frequency::from_hz(hz));
+            let reference = format!("{name}'s crystal");
+            sim.build_component(reference, None).add_element(Element::Crystal { ends, crystal });
+        }
+        let rails = sim.rails(sim.component()).expect("a board is built on its rails");
+        let pins = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
+        let domain = chip.add_board_oscillator(move |_, nets| {
+            w65c51n::crystal_hz(nets, pins)
+                .map_err(|fault| ComponentFault::Peripheral { peripheral: name.clone(), fault })
+        });
+        chip.place(id, domain);
+    }
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
@@ -378,8 +416,7 @@ impl Core for Processor {
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        // The peripherals with a crystal of their own, and its frequency.
-        let mut crystals = Vec::new();
+        let mut acias = Vec::new();
         peripherals.push("W65C02S", interrupt_pins(irqb, nmib));
         for peripheral in &description.peripherals {
             let name = &peripheral.name;
@@ -409,7 +446,8 @@ impl Core for Processor {
                     let acia =
                         w65c51n::new(peripheral, acia_pins, nets, component).map_err(refuse)?;
                     let id = peripherals.push(name, acia);
-                    crystals.extend(peripheral.clock.map(|hz| (id, hz)));
+                    let xtl = ["XTLI", "XTLO"].map(|end| pin(format!("{name}.{end}"), nets));
+                    acias.push(Oscillator { name: name.clone(), id, xtl, hz: peripheral.clock });
                     id
                 }
                 kind => return Err(refuse(format!("{name} is a {kind}, which has no model"))),
@@ -425,9 +463,8 @@ impl Core for Processor {
         }
 
         let mut chip = Chip::new(Io::new(peripherals, map), hz);
-        for (id, hz) in crystals {
-            let crystal = chip.add_oscillator(hz, true);
-            chip.place(id, crystal);
+        for acia in acias {
+            acia.add(sim, &mut chip);
         }
         Ok(Machine::new(name, Processor::default(), memory, chip, pins))
     }

@@ -1,5 +1,5 @@
-//! A chip whose clock comes from its board: it looks for it as it starts, and
-//! does not run without one.
+//! A chip whose clock, or an oscillator of it, comes from its board: it looks
+//! for it as it starts, and does not run without one.
 
 #[path = "support/toy.rs"]
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
@@ -68,9 +68,17 @@ fn find(io: &mut Io, nets: &Nets, tuned: PeripheralId, pins: Pins) -> Result<u64
     Ok(hz)
 }
 
-/// A chip on the crystal between the nets `xtal`, running `ops`, with its
-/// peripheral in a clock domain.
-fn config(xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
+/// Where a chip has the crystal of its board.
+#[derive(Clone, Copy)]
+enum Crystals {
+    /// On its own clock, with its peripheral in a clock domain.
+    Chip,
+    /// On an oscillator that its peripheral is in. Its own clock is 1 MHz.
+    Oscillator,
+}
+
+/// A chip with the crystal between the nets `xtal`, running `ops`.
+fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
     let peripherals = Box::new(|_: &mut Builder| {
         let mut peripherals = Peripherals::new();
         let tuned = peripherals.push("TUNED", Async::new(Tuned::default(), see));
@@ -79,16 +87,22 @@ fn config(xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
         (peripherals, map)
     });
     let setup = Box::new(move |chip: &mut Chip| {
-        let none = Io::new(Peripherals::new(), AddressMap::new());
-        let io = std::mem::replace(&mut chip.io, none);
-        let tuned = io.peripherals.find("TUNED").unwrap();
+        let tuned = chip.io.peripherals.find("TUNED").unwrap();
         let pins = Pins { input: xtal[0], output: xtal[1], ground };
-        *chip = Chip::clocked_by_board(io, move |io, nets| find(io, nets, tuned, pins));
-        let domain = chip.add_domain(DomainId::CHIP, true);
+        let find = move |io: &mut Io, nets: &Nets| find(io, nets, tuned, pins);
+        let domain = match on {
+            Crystals::Chip => {
+                let none = Io::new(Peripherals::new(), AddressMap::new());
+                let io = std::mem::replace(&mut chip.io, none);
+                *chip = Chip::clocked_by_board(io, find);
+                chip.add_domain(DomainId::CHIP, true)
+            }
+            Crystals::Oscillator => chip.add_board_oscillator(find),
+        };
         chip.place(tuned, domain);
     });
     Config {
-        hz: 1,
+        hz: 1_000_000,
         ops: ops.to_vec(),
         peripherals,
         shared: SharedState::default(),
@@ -100,10 +114,14 @@ fn config(xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
 
 /// A chip on a board that has nets for its crystal, and none yet.
 fn chip(ops: &[Op]) -> (Standalone<Toy>, [NetId; 2]) {
+    chip_with(Crystals::Chip, ops)
+}
+
+fn chip_with(on: Crystals, ops: &[Op]) -> (Standalone<Toy>, [NetId; 2]) {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let xtal = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
-    let config = config(xtal, rails.gnd, ops);
+    let config = config(on, xtal, rails.gnd, ops);
     let id = Machine::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     (Standalone { sim, id, rails }, xtal)
 }
@@ -205,11 +223,45 @@ fn a_chip_added_later_starts_its_clock_then() {
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let xtal = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
     sim.run_to(Time::from_us(3)).unwrap();
-    let config = config(xtal, rails.gnd, &[Op::Run(8)]);
+    let config = config(Crystals::Chip, xtal, rails.gnd, &[Op::Run(8)]);
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     place(&mut sim, xtal, 4);
     let mut chip = Standalone { sim, id, rails };
     assert_eq!(chip.now(), Time::from_us(3));
     assert_eq!(chip.run(100), Ok(Stop::Halted));
     assert_eq!((chip.now(), seen(&chip)), (Time::from_us(5), Some((4_000_000, Time::from_us(3)))));
+}
+
+// ---- an oscillator on the board ----
+
+/// Eight cycles of the 4 MHz crystal are 2 µs, while the chip runs at 1 MHz.
+#[test]
+fn an_oscillator_runs_at_the_frequency_of_its_crystal() {
+    let (mut chip, xtal) = chip_with(Crystals::Oscillator, &[Op::Run(20)]);
+    place(&mut chip.sim, xtal, 4);
+    assert_eq!(chip.run(100), Ok(Stop::Halted));
+    assert_eq!(chip.now(), Time::from_us(20));
+    assert_eq!(seen(&chip), Some((4_000_000, Time::ZERO)));
+    assert_eq!(tuned(&chip, |tuned| tuned.eighth), Some(Time::from_us(2)));
+}
+
+/// The chip's own clock does not come from the board, so it is known before the
+/// chip starts.
+#[test]
+fn a_chip_without_its_oscillators_crystal_knows_its_own_clock_but_does_not_run() {
+    let (mut chip, _) = chip_with(Crystals::Oscillator, &[Op::Run(8)]);
+    assert_eq!(chip.time_of_cycle(8), Time::from_us(8));
+    for _ in 0..2 {
+        assert_eq!(chip.run(100).unwrap_err().to_string(), NO_CRYSTAL);
+    }
+    assert_eq!((chip.cycles(), chip.now(), seen(&chip)), (0, Time::ZERO, None));
+}
+
+#[test]
+fn a_reset_keeps_the_frequency_that_an_oscillator_found() {
+    let (mut chip, xtal) = chip_with(Crystals::Oscillator, &[Op::Run(20)]);
+    place(&mut chip.sim, xtal, 4);
+    assert_eq!(chip.run(100), Ok(Stop::Halted));
+    assert_eq!(chip.reset(Reset::External), Ok(()));
+    assert_eq!(seen(&chip), Some((4_000_000, Time::from_us(20))));
 }
