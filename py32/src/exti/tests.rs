@@ -1,0 +1,318 @@
+//! EXTI tests against the PY32F030 Reference Manual V1.6 ("RM"), on a whole
+//! PY32F030 whose core sleeps while the test reads and writes registers at
+//! chosen cycles, as a debugger would, and drives pins.
+//!
+//! PA0, PB0, PF0 and PA12 are inputs, driven low from outside at first. A pin
+//! that changes at the edge of cycle c sets its pending bit at c + 1, which
+//! requests the interrupt from c + 2.
+
+use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use super::*;
+use crate::py32f030::{Config, Standalone, device};
+
+const EXTI: u32 = 0x4002_1800;
+
+struct Bench {
+    mcu: Standalone,
+    drivers: [DriverId; 4],
+}
+
+const PA0: usize = 0;
+const PB0: usize = 1;
+const PF0: usize = 2;
+const PA12: usize = 3;
+
+/// A PY32F030 sleeping in a WFI loop, with the ports clocked.
+fn bench() -> Bench {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    for (addr, value) in [
+        (0x4002_1034, 0x23),        // RCC_IOPENR: GPIOA, GPIOB and GPIOF
+        (0x5000_0000, 0xE8FF_FFFC), // GPIOA_MODER: PA0 and PA12 inputs
+        (0x5000_0400, 0xFFFF_FFFC), // GPIOB_MODER: PB0 an input
+        (0x5000_1400, 0xFFFF_FCFC), // GPIOF_MODER: PF0 an input
+    ] {
+        mcu.write(addr, Size::Word, value).unwrap();
+    }
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let drivers = ["PA0", "PB0", "PF0", "PA12"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        mcu.drive(driver, Drive::Low);
+        driver
+    });
+    Bench { mcu, drivers }
+}
+
+impl Bench {
+    /// Let the chip run up to `cycle`.
+    fn at(&mut self, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
+        self
+    }
+
+    #[track_caller]
+    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+        self.mcu.write(EXTI + offset, Size::Word, value).unwrap();
+        self
+    }
+
+    /// The text of the fault that a write raises.
+    #[track_caller]
+    fn refused(&mut self, offset: u32, value: u32) -> String {
+        self.mcu.write(EXTI + offset, Size::Word, value).unwrap_err().to_string()
+    }
+
+    fn read(&mut self, offset: u32) -> u32 {
+        self.mcu.read(EXTI + offset, Size::Word).unwrap()
+    }
+
+    /// Unmask `lines`, with the edges that `rtsr` and `ftsr` select.
+    fn lines(&mut self, lines: u32, rtsr: u32, ftsr: u32) -> &mut Self {
+        self.set(reg::RTSR, rtsr).set(reg::FTSR, ftsr).set(reg::IMR, IMR_RESET | lines)
+    }
+
+    /// Drive a pin from outside at the edge of `cycle`.
+    fn drive(&mut self, pin: usize, drive: Drive, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        self.mcu.schedule_drive(self.drivers[pin], drive, time);
+        self
+    }
+
+    /// The interrupts of EXTI that are requested at `cycle`.
+    fn requested(&self, cycle: u64) -> Vec<u32> {
+        let requests = self.mcu.chip.io.interrupts(cycle);
+        [1, 5, 6, 7, 12].into_iter().filter(|irq| requests >> irq & 1 != 0).collect()
+    }
+}
+
+/// RM sections 12.3.1, 12.3.2 and 12.3.4: the edges that EXTI_RTSR and
+/// EXTI_FTSR select set the line's bit in EXTI_PR, and "both edges will
+/// generate a trigger condition" if both are.
+#[test]
+fn the_selected_edges_set_the_pending_bit() {
+    for (rtsr, ftsr, after_rise, after_fall) in [(1, 0, 1, 0), (0, 1, 0, 1), (1, 1, 1, 1)] {
+        let mut b = bench();
+        b.lines(1, rtsr, ftsr).drive(PA0, Drive::High, 100).drive(PA0, Drive::Low, 200);
+        assert_eq!(b.at(100).read(reg::PR), 0);
+        assert_eq!(b.at(101).read(reg::PR), after_rise);
+        b.set(reg::PR, 1);
+        assert_eq!(b.at(200).read(reg::PR), 0);
+        assert_eq!(b.at(201).read(reg::PR), after_fall);
+    }
+}
+
+/// RM section 12.2.4: "The pending register is only set when the CPU Interrupt
+/// Mask Register (EXTI_IMR) is configured as unmasked."
+#[test]
+fn a_masked_line_sets_no_pending_bit() {
+    let mut b = bench();
+    b.lines(0, 1, 0).drive(PA0, Drive::High, 100);
+    b.at(110).set(reg::SWIER, 1);
+    assert_eq!(b.at(120).read(reg::PR), 0);
+}
+
+/// RM section 12.1.3: the interrupts are PVD at position 1 for line 16, EXTI0_1
+/// at 5, EXTI2_3 at 6, EXTI4_15 at 7, and at 12 the comparators' lines 17 and
+/// 18. Section 12.3.3: EXTI_SWIER triggers any configurable line, and reads as
+/// 0 after.
+#[test]
+fn software_triggers_every_configurable_line_and_its_interrupt() {
+    for line in 0..=18 {
+        let mut b = bench();
+        b.set(reg::IMR, IMR_RESET | 1 << line).at(100).set(reg::SWIER, 1 << line);
+        assert_eq!((b.read(reg::PR), b.read(reg::SWIER)), (1 << line, 0));
+        let irq = match line {
+            0..=1 => 5,
+            2..=3 => 6,
+            4..=15 => 7,
+            16 => 1,
+            _ => 12,
+        };
+        assert_eq!(b.requested(100), [], "line {line}");
+        assert_eq!(b.requested(101), [irq], "line {line}");
+        b.set(reg::PR, 1 << line);
+        assert_eq!(b.requested(101), [], "line {line}");
+    }
+}
+
+/// An edge requests the interrupt from the cycle after its pending bit.
+#[test]
+fn an_edge_requests_the_interrupt() {
+    let mut b = bench();
+    b.lines(1, 1, 0).drive(PA0, Drive::High, 100);
+    assert_eq!(b.at(101).requested(101), []);
+    assert_eq!(b.at(102).requested(102), [5]);
+}
+
+/// RM section 12.3.5: EXTI0 is "00: PA[0] pin", "01: PB[0] pin" and "10: PF[0]
+/// pin".
+#[test]
+fn exticr_selects_the_port() {
+    for (port, pin) in [(0, PA0), (1, PB0), (2, PF0)] {
+        let mut b = bench();
+        b.set(reg::EXTICR1, port).lines(1, 1, 0);
+        for other in [PA0, PB0, PF0].into_iter().filter(|&other| other != pin) {
+            b.drive(other, Drive::High, 100);
+        }
+        b.drive(pin, Drive::High, 200);
+        assert_eq!(b.at(150).read(reg::PR), 0);
+        assert_eq!(b.at(210).read(reg::PR), 1);
+    }
+}
+
+/// RM section 12.3.7: EXTI_EXTICR3 has a field for line 8 only, so lines 9 to
+/// 15 are on port A (figure 12-2). Puya's HAL
+/// writes 0 to a fourth EXTI_EXTICRx for lines 12 to 15.
+#[test]
+fn line_12_is_on_pa12() {
+    let mut b = bench();
+    assert_eq!(b.read(reg::EXTICR4), 0);
+    b.set(reg::EXTICR4, 0).lines(1 << 12, 1 << 12, 0).drive(PA12, Drive::High, 100);
+    assert_eq!(b.at(110).read(reg::PR), 1 << 12);
+}
+
+/// RM section 9.3.12: in analog mode, "The output of Schmitt trigger is forced
+/// to '0'".
+#[test]
+fn a_pin_in_analog_mode_raises_nothing() {
+    let mut b = bench();
+    b.mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFFF).unwrap();
+    b.lines(1, 1, 0).drive(PA0, Drive::High, 100);
+    assert_eq!(b.at(110).read(reg::PR), 0);
+}
+
+/// A line on a pin that nobody drives reads noise on hardware.
+#[test]
+fn a_line_on_a_floating_pin_is_a_finding() {
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::FloatingInput);
+    b.lines(1, 1, 0).drive(PA0, Drive::HighZ, 100).at(110);
+    assert_eq!(b.mcu.sim.findings().len(), 1);
+}
+
+/// RM section 12.3: the registers take bytes and half-words.
+#[test]
+fn registers_take_bytes_and_halfwords() {
+    let mut b = bench();
+    b.mcu.write(EXTI + reg::FTSR + 1, Size::Byte, 0x80).unwrap();
+    assert_eq!(b.read(reg::FTSR), 0x8000);
+    assert_eq!(b.mcu.read(EXTI + reg::IMR + 2, Size::Half), Ok(0x2008));
+}
+
+/// RM sections 12.3.5 to 12.3.9: what has no model or is reserved is refused by
+/// name.
+#[test]
+fn what_is_not_modelled_is_refused() {
+    for (offset, value, what) in [
+        (reg::EMR, 1, "EXTI_EMR"),
+        (reg::EXTICR1, 3, "reserved port"),
+        (reg::EXTICR1, 1 << 2, "reserved port"),
+        (reg::EXTICR2, 2 << 8, "reserved port"),
+        (reg::EXTICR3, 1 << 8, "reserved port"),
+        (reg::EXTICR4, 1, "lines 12 to 15"),
+        (reg::RTSR, 1 << 19, "EXTI_RTSR"),
+        (reg::IMR, 1 << 20, "EXTI_IMR"),
+    ] {
+        let text = bench().refused(offset, value);
+        assert!(text.contains(what), "{text}");
+    }
+}
+
+/// RM section 7.1.3: as the reset pin, "the PF2 function of the GPIO is
+/// invalid".
+#[test]
+fn a_line_on_the_nrst_pin_is_a_fault() {
+    let mut b = bench();
+    b.set(reg::EXTICR1, 2 << 16).set(reg::RTSR, 1 << 2);
+    assert!(b.refused(reg::IMR, IMR_RESET | 1 << 2).contains("the NRST pin"));
+    assert_eq!(b.read(reg::IMR), IMR_RESET, "the line stays masked");
+}
+
+/// Firmware that sleeps until a button pulls PB0 low: EXTI line 0 on the
+/// falling edge, whose handler clears the pending bit and toggles PA5.
+const BUTTON: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .fill 19, 4, 0
+        .word exti0_1 @ IRQ 5
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR: GPIOA and GPIOB
+        movs r1, #3
+        str r1, [r0]
+        ldr r0, =0x50000400 @ GPIOB: PB0 an input, pulled up
+        movs r1, #1
+        str r1, [r0, #0x0C]
+        ldr r1, =0xFFFFFFFC
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA5 an output
+        ldr r1, =0xEBFFF7FF
+        str r1, [r0]
+        ldr r0, =0x40021800 @ EXTI
+        movs r1, #1
+        str r1, [r0, #0x60] @ EXTICR1: port B for line 0
+        str r1, [r0, #0x04] @ FTSR: line 0 falling
+        movs r2, #0x80
+        ldr r3, [r0, r2]
+        orrs r3, r1
+        str r3, [r0, r2]    @ IMR: line 0 unmasked
+        ldr r0, =0xE000E100 @ NVIC_ISER
+        movs r1, #0x20
+        str r1, [r0]
+    spin:
+        wfi
+        b spin
+        .thumb_func
+    exti0_1:
+        ldr r0, =0x4002180C @ EXTI_PR
+        movs r1, #1
+        str r1, [r0]
+        ldr r0, =0x50000014 @ GPIOA_ODR
+        ldr r1, [r0]
+        movs r2, #0x20
+        eors r1, r2
+        str r1, [r0]
+        bx lr
+    "
+);
+
+/// A button press wakes the firmware from WFI into the EXTI0_1 handler, which
+/// toggles PA5. Releasing the button does nothing, as only the falling edge is
+/// selected. RM sections 12.1.3 and 12.3.2.
+#[test]
+fn a_button_wakes_firmware_through_exti() {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
+    let (pb0, pa5) = (mcu.pin("PB0").unwrap(), mcu.pin("PA5").unwrap());
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
+    let at = |step: u64| Time::from_us(1_000 + step * 100);
+    for (step, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low), (4, Drive::HighZ)] {
+        mcu.schedule_drive(button, drive, at(step));
+    }
+    assert!(mcu.run_until(at(5)).is_ok());
+    let history = mcu.nets().history(pa5);
+    let toggles: Vec<_> = history.iter().filter(|&&(time, _)| time > at(0)).collect();
+    let [&(up, Level::High), &(down, Level::Low)] = toggles[..] else { panic!("{history:?}") };
+    assert!(up > at(1) && up < at(1) + Time::from_us(10), "{up}");
+    assert!(down > at(3) && down < at(3) + Time::from_us(10), "{down}");
+}

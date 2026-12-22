@@ -1,0 +1,203 @@
+//! The system configuration controller, SYSCFG: PY32F030 Reference Manual V1.6
+//! section 10.1.
+//!
+//! The I2Cx_ANF bits of SYSCFG_CFGR1 switch on the analog filters of the I2C's
+//! pins. The nets have no glitches of their own for a filter to take away, so
+//! the model keeps the bits and they change nothing. LOCKUP_LOCK connects the
+//! core's LOCKUP to the timers' break inputs. A lockup ends the run with a
+//! fault in the model, so the break never comes into play, and the bit is kept.
+//! Software sets it and only a reset clears it (section 10.1.2).
+//!
+//! MEM_MODE reads as main flash after reset, as the model boots from nothing
+//! else (see [`crate::gpio`]).
+//!
+//! A byte or half-word access is the word that the AHB-to-APB bridge makes of
+//! it (section 11.3.4, see [`microsim_stm32::apb`]).
+//!
+//! Not modelled, and a fault: the system memory or the SRAM at address 0, the
+//! comparators and the voltage detector as break inputs, the source of TIM1's
+//! ETR, the DMA's requests in SYSCFG_CFGR3, and reserved bits.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_stm32::apb::Word;
+use microsim_stm32::gate::Gate;
+use microsim_stm32::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+
+pub mod reg {
+    pub const CFGR1: u32 = 0x00;
+    pub const CFGR2: u32 = 0x18;
+    pub const CFGR3: u32 = 0x1C;
+}
+
+// SYSCFG_CFGR1.
+const MEM_MODE: u32 = 0b11;
+/// I2C_PA2_ANF to I2C_PF1_ANF.
+const ANF: u32 = 0x1FFF << 18;
+
+// SYSCFG_CFGR2.
+const LOCKUP_LOCK: u32 = 1 << 0;
+
+/// The registers of SYSCFG. SYSCFG_CFGR1 resets to the boot mode's MEM_MODE.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+];
+
+pub struct Syscfg {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    cfgr1: u32,
+    cfgr2: u32,
+}
+
+/// Add SYSCFG.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let syscfg = Syscfg {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        cfgr1: 0,
+        cfgr2: 0,
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, syscfg);
+}
+
+fn refuse(refused: bool, what: &'static str) -> Result<(), PeripheralFault> {
+    if refused { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
+}
+
+impl Syscfg {
+    fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        refuse(!self.gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
+    }
+
+    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::CFGR1 => {
+                refuse(value & !(MEM_MODE | ANF) != 0, "a reserved bit of SYSCFG_CFGR1")?;
+                // "X0: Main Flash", "01: System Flash", "11: SRAM".
+                refuse(
+                    value & 1 != 0,
+                    "the system memory or the SRAM at address 0 (SYSCFG_CFGR1 MEM_MODE)",
+                )?;
+                self.cfgr1 = value;
+            }
+            reg::CFGR2 => {
+                refuse(value & (1 << 1 | !0x7FF) != 0, "a reserved bit of SYSCFG_CFGR2")?;
+                refuse(value & 1 << 2 != 0, "the voltage detector's lock (PVD_LOCK)")?;
+                refuse(value & 0x3F << 3 != 0, "a comparator as a timer's break input")?;
+                refuse(value & 0b11 << 9 != 0, "a source of TIM1's ETR (ETR_SRC_TIM1)")?;
+                self.cfgr2 |= value & LOCKUP_LOCK;
+            }
+            reg::CFGR3 => refuse(value != 0, "the DMA's requests (SYSCFG_CFGR3)")?,
+            _ => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Syscfg {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.check_clock(cx)?;
+        let word = Word::of(addr, size);
+        let value = match word.addr - self.base {
+            reg::CFGR1 => self.cfgr1,
+            reg::CFGR2 => self.cfgr2,
+            reg::CFGR3 => 0,
+            offset => return Err(self.names.no_model(offset)),
+        };
+        Ok(word.read(value))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.check_clock(cx)?;
+        let word = Word::of(addr, size);
+        self.write_register(word.addr - self.base, word.written(value))
+    }
+}
+
+/// Nothing here changes over time.
+impl Peripheral for Syscfg {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        (self.cfgr1, self.cfgr2) = (0, 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::py32f030::{Config, Standalone, device};
+
+    const SYSCFG: u32 = 0x4001_0000;
+
+    /// A PY32F030 with SYSCFG clocked.
+    fn chip() -> Standalone {
+        let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+        mcu.write(0x4002_1040, Size::Word, 1).unwrap(); // RCC_APBENR2: SYSCFG
+        mcu
+    }
+
+    fn refused(mcu: &mut Standalone, offset: u32, value: u32) -> String {
+        mcu.write(SYSCFG + offset, Size::Word, value).unwrap_err().to_string()
+    }
+
+    /// Section 10.1.1: I2C_IOx_ANF are bits 30:18, and MEM_MODE "take on the
+    /// actual boot mode configuration values", X0 for main flash.
+    #[test]
+    fn cfgr1_starts_with_main_flash_and_keeps_the_analog_filters() {
+        let mut mcu = chip();
+        assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(0));
+        mcu.write(SYSCFG, Size::Word, ANF | 0b10).unwrap();
+        assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(0x7FFC_0002));
+    }
+
+    /// Section 10.1.2, LOCKUP_LOCK: "Set by software and cleared by system
+    /// reset."
+    #[test]
+    fn software_sets_lockup_lock_and_cannot_clear_it() {
+        let mut mcu = chip();
+        for value in [LOCKUP_LOCK, 0] {
+            mcu.write(SYSCFG + reg::CFGR2, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(SYSCFG + reg::CFGR2, Size::Word), Ok(LOCKUP_LOCK));
+        }
+    }
+
+    /// Sections 10.1.1 to 10.1.3: what has no model is refused by name.
+    #[test]
+    fn what_is_not_modelled_is_refused() {
+        for (offset, value, what) in [
+            (reg::CFGR1, 0b01, "MEM_MODE"),
+            (reg::CFGR1, 0b11, "MEM_MODE"),
+            (reg::CFGR1, 1 << 17, "reserved bit of SYSCFG_CFGR1"),
+            (reg::CFGR2, 1 << 1, "reserved bit of SYSCFG_CFGR2"),
+            (reg::CFGR2, 1 << 2, "PVD_LOCK"),
+            (reg::CFGR2, 1 << 3, "break input"),
+            (reg::CFGR2, 1 << 8, "break input"),
+            (reg::CFGR2, 1 << 9, "ETR_SRC_TIM1"),
+            (reg::CFGR3, 5, "SYSCFG_CFGR3"),
+        ] {
+            let text = refused(&mut chip(), offset, value);
+            assert!(text.contains(what), "{text}");
+        }
+    }
+
+    /// Section 8.6.16: SYSCFGEN gates its clock.
+    #[test]
+    fn syscfg_without_its_clock_is_a_fault() {
+        let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+        assert!(refused(&mut mcu, reg::CFGR1, 0).contains("clock disabled"));
+    }
+}

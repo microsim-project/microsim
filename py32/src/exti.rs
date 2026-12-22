@@ -1,0 +1,359 @@
+//! EXTI, the extended interrupt and event controller: PY32F030 Reference Manual
+//! V1.6 sections 12.2 and 12.3.
+//!
+//! Lines 0 to 15 turn edges on GPIO pins into interrupts. An async peripheral
+//! (see [`microsim_core::peripheral::task`]): the registers are [`Regs`], and
+//! the function wakes when the pin of a line that can raise an interrupt
+//! changes.
+//!
+//! Lines 0 to 8 select their pin's port in EXTI_EXTICRx, and lines 9 to 15 are
+//! on port A (figure 12-2). A line sees its pin's input, which analog mode
+//! switches off (section 9.3.12). A floating or unknown input reads as low, and
+//! is a finding. An edge that EXTI_RTSR or EXTI_FTSR selects sets the line's
+//! bit in EXTI_PR, one for both edges, but only while EXTI_IMR unmasks the line
+//! (section 12.2.4). Setting a bit of EXTI_SWIER is a rising edge on its line,
+//! whatever EXTI_RTSR says (section 12.3.3). Writing 1 to a bit of EXTI_PR
+//! clears it.
+//!
+//! An edge sets the pending bit at the first HCLK edge after it, and a pending
+//! bit requests the interrupt from the edge after that. Line 16 requests PVD,
+//! lines 17 and 18 the interrupt that the comparators share with the ADC, and
+//! the others EXTI0_1, EXTI2_3 and EXTI4_15 (section 12.1.3).
+//!
+//! The voltage detector and the comparators, which lines 16 to 18 are for, have
+//! no model, so only software triggers those lines. Lines 19 and 29 are direct.
+//! Their masks are kept, and matter only to a chip that sleeps in Stop mode,
+//! which has no model either.
+//!
+//! Not modelled, and a fault when selected: CPU events (EXTI_EMR), reserved
+//! ports, and a line on a pin that the option bytes or a crystal take.
+// TODO: measure on hardware: how many HCLK cycles the edge detection and
+// synchronisation take, whether an edge reaches EXTI when its pin leaves analog
+// mode or when EXTI_EXTICRx moves a line to a pin at another level (the model:
+// no), and whether a pending bit still requests the interrupt after its line is
+// masked again (the model: it does).
+
+use std::iter;
+
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::rcc::lanes;
+use microsim_stm32::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
+};
+
+pub mod reg {
+    pub const RTSR: u32 = 0x00;
+    pub const FTSR: u32 = 0x04;
+    pub const SWIER: u32 = 0x08;
+    pub const PR: u32 = 0x0C;
+    pub const EXTICR1: u32 = 0x60;
+    pub const EXTICR2: u32 = 0x64;
+    pub const EXTICR3: u32 = 0x68;
+    /// Not in the manual. Puya's HAL accesses it for lines 12 to 15.
+    pub const EXTICR4: u32 = 0x6C;
+    pub const IMR: u32 = 0x80;
+    pub const EMR: u32 = 0x84;
+}
+
+/// The configurable lines, 0 to 18, one bit each.
+const LINES: u32 = 0x7_FFFF;
+/// The lines on GPIO pins.
+const PINS: usize = 16;
+/// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
+const IMR_RESET: u32 = 1 << 29 | 1 << 19;
+
+/// The lines of each interrupt, in the order of the description's.
+const GROUPS: [u32; 5] = [1 << 16, 0b11, 0b1100, 0xFFF0, 0b11 << 17];
+
+/// The bits of EXTI_EXTICR1 to EXTI_EXTICR3: two for lines 0 to 4, which port F
+/// has too, and one for lines 5 to 8.
+const EXTICR_BITS: [u32; 3] = [0x0303_0303, 0x0101_0103, 0x1];
+
+/// Who reports an unclear input.
+const BY: &str = "an EXTI line";
+
+/// The registers of EXTI. EXTI_PR's reset value is "undefined" in the manual,
+/// and each of its bits' 0.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "RTSR", offset: reg::RTSR, reset: Some(0) },
+    ModelledRegister { name: "FTSR", offset: reg::FTSR, reset: Some(0) },
+    ModelledRegister { name: "SWIER", offset: reg::SWIER, reset: Some(0) },
+    ModelledRegister { name: "PR", offset: reg::PR, reset: None },
+    ModelledRegister { name: "EXTICR1", offset: reg::EXTICR1, reset: Some(0) },
+    ModelledRegister { name: "EXTICR2", offset: reg::EXTICR2, reset: Some(0) },
+    ModelledRegister { name: "EXTICR3", offset: reg::EXTICR3, reset: Some(0) },
+    ModelledRegister { name: "IMR", offset: reg::IMR, reset: Some(IMR_RESET) },
+    ModelledRegister { name: "EMR", offset: reg::EMR, reset: Some(0) },
+];
+
+/// Add EXTI.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let irqs = description.interrupts.as_slice().try_into().expect("EXTI has five interrupts");
+    let last = description.base + description.size - 1;
+    let regs = Regs::new(description, irqs);
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Catch up, and again when a watched pin changes, when a pending bit's request
+/// becomes visible, and after a write.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        let (watched, wake) = cx.access(|regs, bus| {
+            regs.catch_up(bus);
+            (regs.watched(bus.shared::<Shared>()), regs.next_wake(bus.cycle))
+        });
+        let changes = watched.into_iter().map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle))).chain(changes))
+            .await;
+    }
+}
+
+/// The numbers of the lines in `lines`, one bit each.
+fn each(lines: u32) -> impl Iterator<Item = usize> {
+    (0..32).filter(move |line| lines >> line & 1 != 0)
+}
+
+/// The registers and the pending edges.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    irqs: [u32; 5],
+    rtsr: u32,
+    ftsr: u32,
+    pr: u32,
+    exticr: [u32; 3],
+    imr: u32,
+    /// The pins' changes up to this time have been looked at.
+    seen: Time,
+    /// Edges found but not yet synchronised: the cycle at which each sets its
+    /// pending bit, and its line.
+    arriving: Vec<(u64, usize)>,
+    /// The cycle at which each configurable line last became pending.
+    raised_at: [u64; 19],
+}
+
+impl Regs {
+    fn new(description: &PeripheralDescription, irqs: [u32; 5]) -> Self {
+        Regs {
+            base: description.base,
+            names: Names::new(description),
+            irqs,
+            rtsr: 0,
+            ftsr: 0,
+            pr: 0,
+            exticr: [0; 3],
+            imr: IMR_RESET,
+            seen: Time::ZERO,
+            arriving: Vec::new(),
+            raised_at: [0; 19],
+        }
+    }
+
+    /// The lines on pins that can set a pending bit: an edge selected and the
+    /// interrupt unmasked.
+    fn active(&self) -> u32 {
+        (self.rtsr | self.ftsr) & self.imr & ((1 << PINS) - 1)
+    }
+
+    /// The inputs of the port that `line` is on.
+    fn source<'a>(&self, line: usize, shared: &'a Shared) -> &'a PortInputs {
+        let port = self.exticr.get(line / 4).map_or(0, |ports| ports >> (8 * (line % 4)) & 0b11);
+        // The value 11 is reserved, and checked on writing.
+        &shared.inputs[&['A', 'B', 'F'][port as usize]]
+    }
+
+    /// The nets of the active lines' pins.
+    fn watched(&self, shared: &Shared) -> Vec<NetId> {
+        each(self.active()).map(|line| self.source(line, shared).nets[line]).collect()
+    }
+
+    /// Look at the active lines' pins up to `cx.cycle`, and set the pending
+    /// bits that are due.
+    fn catch_up(&mut self, cx: &mut BusCx) {
+        let mut findings = Vec::new();
+        let until = cx.clock.time_of_edge(cx.cycle);
+        let shared = cx.shared::<Shared>();
+        for line in each(self.active()) {
+            let inputs = self.source(line, shared);
+            if inputs.analog >> line & 1 != 0 {
+                continue;
+            }
+            let net = inputs.nets[line];
+            let history = cx.nets.history(net);
+            let start = history.partition_point(|&(time, _)| time <= self.seen);
+            let mut high = history[start.saturating_sub(1)].1 == Level::High;
+            for &(time, level) in history[start..].iter().take_while(|&&(time, _)| time <= until) {
+                findings.extend(Finding::unclear_input(level, net, time, BY));
+                let now_high = level == Level::High;
+                let selected = if now_high { self.rtsr } else { self.ftsr };
+                if now_high != high && selected >> line & 1 != 0 {
+                    let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
+                    self.arriving.push((at, line));
+                }
+                high = now_high;
+            }
+        }
+        self.seen = until;
+        for finding in findings {
+            cx.report(finding);
+        }
+        // Set the pending bits of the edges synchronised by now.
+        let (due, later) = self.arriving.drain(..).partition(|&(at, _)| at <= cx.cycle);
+        self.arriving = later;
+        for (at, line) in due {
+            self.raise(line, at);
+        }
+    }
+
+    fn raise(&mut self, line: usize, cycle: u64) {
+        if self.pr >> line & 1 == 0 {
+            self.raised_at[line] = cycle;
+        }
+        self.pr |= 1 << line;
+    }
+
+    /// The next cycle after `cycle` at which an edge sets its pending bit, or
+    /// at which the interrupts can change without an access.
+    fn next_wake(&self, cycle: u64) -> Option<u64> {
+        let raised = each(self.pr).map(|line| self.raised_at[line]);
+        let visible = raised.filter(|&at| at >= cycle).map(|at| at + 1);
+        self.arriving.iter().map(|&(at, _)| at).chain(visible).min()
+    }
+
+    /// Check that no active line is on a pin that something else takes, and
+    /// report the newly active lines whose pin is unclear now.
+    fn check_lines(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let mut findings = Vec::new();
+        for line in each(self.active()) {
+            let inputs = self.source(line, shared);
+            if let Some(taken) = inputs.reserved[line] {
+                return Err(PeripheralFault::Unmodelled { what: taken.exti() });
+            }
+            if was_active >> line & 1 == 0 && inputs.analog >> line & 1 == 0 {
+                let net = inputs.nets[line];
+                let time = cx.clock.time_of_edge(cx.cycle);
+                findings.extend(Finding::unclear_input(cx.nets.level(net), net, time, BY));
+            }
+        }
+        for finding in findings {
+            cx.report(finding);
+        }
+        Ok(())
+    }
+
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
+        Ok(match offset {
+            reg::RTSR => self.rtsr,
+            reg::FTSR => self.ftsr,
+            // Section 12.3.3: "a read returns 0 (after hardware clearing)".
+            reg::SWIER | reg::EXTICR4 | reg::EMR => 0,
+            reg::PR => self.pr,
+            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {
+                self.exticr[((offset - reg::EXTICR1) / 4) as usize]
+            }
+            reg::IMR => self.imr,
+            _ => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    /// Write the bits under `mask` of the register at `offset`.
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        mask: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let only = |bits: u32, what: &'static str| {
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
+        };
+        let was_active = self.active();
+        let old = (self.rtsr, self.ftsr, self.exticr, self.imr);
+        match offset {
+            reg::RTSR => {
+                only(LINES, "a reserved bit of EXTI_RTSR")?;
+                self.rtsr = self.rtsr & !mask | value;
+            }
+            reg::FTSR => {
+                only(LINES, "a reserved bit of EXTI_FTSR")?;
+                self.ftsr = self.ftsr & !mask | value;
+            }
+            reg::SWIER => {
+                only(LINES, "a reserved bit of EXTI_SWIER")?;
+                for line in each(value & self.imr) {
+                    self.raise(line, cx.cycle);
+                }
+            }
+            reg::PR => {
+                only(LINES, "a reserved bit of EXTI_PR")?;
+                self.pr &= !value;
+            }
+            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {
+                let index = ((offset - reg::EXTICR1) / 4) as usize;
+                only(EXTICR_BITS[index], "a reserved port or bit of EXTI_EXTICRx")?;
+                if value & value >> 1 & 0x0101_0101 != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved port or bit of EXTI_EXTICRx",
+                    });
+                }
+                self.exticr[index] = self.exticr[index] & !mask | value;
+            }
+            reg::EXTICR4 => only(0, "a port other than A for EXTI lines 12 to 15")?,
+            reg::IMR => {
+                only(LINES | IMR_RESET, "a reserved bit of EXTI_IMR")?;
+                self.imr = self.imr & !mask | value;
+            }
+            reg::EMR => only(0, "CPU events from EXTI (EXTI_EMR)")?,
+            _ => return Err(self.names.no_model(offset)),
+        }
+        if let Err(fault) = self.check_lines(was_active, cx) {
+            (self.rtsr, self.ftsr, self.exticr, self.imr) = old;
+            return Err(fault);
+        }
+        Ok(())
+    }
+}
+
+/// Section 12.3: "The registers of this peripheral can be accessed with word
+/// (32bit), half-word (16bit) and byte (8bit)."
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.catch_up(cx);
+        let offset = addr - self.base;
+        let (mask, shift) = lanes(offset, size);
+        Ok((self.register(offset & !3)? & mask) >> shift)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.catch_up(cx);
+        let offset = addr - self.base;
+        let (mask, shift) = lanes(offset, size);
+        self.write_register(offset & !3, value << shift & mask, mask, cx)
+    }
+}
+
+impl Registers for Regs {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requesting = each(self.pr)
+            .filter(|&line| self.raised_at[line] < cycle)
+            .fold(0, |lines, line| lines | 1 << line);
+        iter::zip(GROUPS, self.irqs)
+            .filter(|&(group, _)| requesting & group != 0)
+            .fold(0, |requests, (_, irq)| requests | 1 << irq)
+    }
+}
+
+#[cfg(test)]
+mod tests;
