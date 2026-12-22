@@ -89,6 +89,9 @@ struct Rst {
     /// Whether it takes the core's reset requests, holding the chip in
     /// reset until the next poll.
     takes_requests: bool,
+    /// Whether NRST low while the pin holds the chip is a power-on reset,
+    /// which resets it again.
+    outranks: bool,
 }
 
 impl MemoryMapped for Rst {
@@ -111,14 +114,17 @@ impl Registers for Rst {
 }
 
 async fn pin(cx: Cx<Rst>) {
-    let (nrst, start_from) = cx.regs(|rst| (rst.nrst, rst.start_from));
+    let (nrst, start_from, outranks) = cx.regs(|rst| (rst.nrst, rst.start_from, rst.outranks));
     // A reset that the core asked for is over at once.
     if cx.last_reset().is_some_and(|(cause, _)| cause == Reset::Software) {
         cx.access(|_, bus| bus.release_reset());
     }
     loop {
         match cx.level(nrst) {
-            Level::Low => cx.access(|_, bus| bus.hold_in_reset(Reset::External)),
+            Level::Low => cx.access(|_, bus| match bus.last_reset() {
+                Some((Reset::External, _)) if outranks => bus.hold_in_reset_again(Reset::PowerOn),
+                _ => bus.hold_in_reset(Reset::External),
+            }),
             Level::High => match start_from {
                 Some(address) => cx.access(|_, bus| bus.release_reset_from(address)),
                 None => cx.access(|_, bus| bus.release_reset()),
@@ -169,7 +175,7 @@ fn build(ops: &[Op], supplies: Vec<SupplyPin>, rst: Option<MakeRst>) -> Standalo
 
 /// A reset pin that lets the chip go from its reset vector.
 fn plain(nrst: NetId) -> Rst {
-    Rst { nrst, start_from: None, takes_requests: false }
+    Rst { nrst, start_from: None, takes_requests: false, outranks: false }
 }
 
 /// Drive NRST from the bench, at each time to each level.
@@ -307,6 +313,21 @@ fn a_chip_held_in_reset_does_not_run_until_let_go() {
         chip.cpu.done,
         [(0, Done::Read(1)), (1, Done::Read(NO_RESET)), (10, Done::Read(1)), (11, Done::Read(3))]
     );
+}
+
+/// A reset that outranks the one that holds the chip resets it again: NRST
+/// low holds the chip in reset, which starts the pin's function again, which
+/// then finds the pin low and makes it a power-on reset.
+#[test]
+fn a_reset_that_outranks_the_one_that_holds_the_chip_resets_it_again() {
+    let rst = |nrst| Rst { outranks: true, ..plain(nrst) };
+    let mut chip = chip_with_pin(&[Op::Read(COUNT), Op::Read(LAST)], rst);
+    drive_nrst(&mut chip, &[(1, Drive::High), (3, Drive::Low), (10, Drive::High)]);
+    assert_eq!(chip.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+    assert!(chip.chip.held_in_reset());
+    assert_eq!(chip.chip.last_reset(), Some((Reset::PowerOn, 3)));
+    run_out(&mut chip);
+    assert_eq!(chip.chip.running_since(), Some(10));
 }
 
 /// A peripheral can let the chip go with its core starting from an address

@@ -593,6 +593,12 @@ impl Chip {
                     self.fault.get_or_insert(fault);
                 }
             }
+            ResetRequest::HoldAgain(cause) => {
+                self.held = true;
+                if let Err(fault) = self.reset(cx, mem, cycle, cause) {
+                    self.fault.get_or_insert(fault);
+                }
+            }
             ResetRequest::Release if self.held => self.release(cx, mem, cycle, None),
             ResetRequest::ReleaseFrom(address) if self.held => {
                 self.release(cx, mem, cycle, Some(address));
@@ -693,6 +699,12 @@ impl Chip {
     /// Whether a peripheral holds the chip in reset.
     pub fn held_in_reset(&self) -> bool {
         self.held
+    }
+
+    /// The chip's last reset, its cause and its cycle. See
+    /// [`BusCx::last_reset`].
+    pub fn last_reset(&self) -> Option<(Reset, u64)> {
+        self.last_reset
     }
 
     /// The cycle from which the chip runs, or `None` while it is held in

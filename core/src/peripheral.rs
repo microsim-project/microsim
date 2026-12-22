@@ -104,6 +104,9 @@ pub struct BusCx<'a> {
 pub enum ResetRequest {
     /// Reset the chip now, after the cause, and hold it in reset.
     Hold(Reset),
+    /// Reset the chip now, after the cause, and hold it in reset, also if a
+    /// reset holds it already.
+    HoldAgain(Reset),
     /// Let the chip out of reset: its core starts from its reset vector.
     Release,
     /// Let the chip out of reset, its core starting from this address, as
@@ -657,6 +660,15 @@ impl<'a> BusCx<'a> {
     /// by any other cause.
     pub fn hold_in_reset(&mut self, cause: Reset) {
         self.reset = Some(ResetRequest::Hold(cause));
+    }
+
+    /// Reset the chip at this cycle after `cause`, and hold it in reset, as
+    /// [`BusCx::hold_in_reset`] does, also if it is held in reset already:
+    /// for a reset that outranks the one that holds the chip, such as a
+    /// power-on reset that comes while a lesser one holds it. The chip
+    /// resets every peripheral again, the one that asks included.
+    pub fn hold_in_reset_again(&mut self, cause: Reset) {
+        self.reset = Some(ResetRequest::HoldAgain(cause));
     }
 
     /// Let the chip out of reset at this cycle: its core starts from its
@@ -1482,6 +1494,8 @@ mod tests {
         assert_eq!(cx.take_reset(), Some(ResetRequest::Release));
         cx.release_reset_from(0x7E00);
         assert_eq!(cx.take_reset(), Some(ResetRequest::ReleaseFrom(0x7E00)));
+        cx.hold_in_reset_again(Reset::PowerOn);
+        assert_eq!(cx.take_reset(), Some(ResetRequest::HoldAgain(Reset::PowerOn)));
     }
 
     #[test]
