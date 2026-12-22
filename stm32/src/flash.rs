@@ -160,6 +160,8 @@ impl Peripheral for Flash {
     }
 }
 
+pub mod f3;
+
 #[cfg(test)]
 mod tests {
     use microsim_core::sim::{Clock, Sim};

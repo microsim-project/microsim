@@ -1,5 +1,6 @@
 use microsim_asm::thumb_asm;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::peripheral::Size;
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_desc::Limits;
@@ -7,6 +8,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::CoreConfig;
+use crate::clocks::TOO_FAST;
 
 /// RM0316 rev 10 table 3: flash memory from 0x0800_0000 and 64 Kbytes of
 /// SRAM from 0x2000_0000. DocID026415 rev 5 table 2: 512 Kbytes of flash on
@@ -152,6 +154,58 @@ fn the_chip_starts_up_after_its_temporization() {
 fn the_rcc_resets_with_the_hsi_on_and_the_power_on_flags_set() {
     assert_eq!(word_at(0x4002_1000), Ok(0x83));
     assert_eq!(word_at(0x4002_1024), Ok(0x0C00_0000));
+}
+
+/// Run the chip at 72 MHz from the HSI's PLL, x9 from PREDIV's 8 MHz, with
+/// LATENCY at `latency` and PCLK1 at 36 MHz.
+fn run_at_72_mhz(latency: u32) -> (Standalone, Result<Stop, Fault>) {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r2, [r1]
+            ldr r3, =0x001C8400
+            str r3, [r0, #4]
+            ldr r3, [r0]
+            orr r3, r3, #0x01000000
+            str r3, [r0]
+        wait:
+            ldr r3, [r0]
+            tst r3, #0x02000000
+            beq wait
+            ldr r3, [r0, #4]
+            orr r3, r3, #2
+            str r3, [r0, #4]
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[0..3].copy_from_slice(&[0x4002_1000, 0x4002_2000, 0x10 | latency]);
+    let stop = mcu.run_until(Time::from_us(300));
+    (mcu, stop)
+}
+
+/// RM0316 rev 10 section 4.5.1: LATENCY 010, "Two wait states, if 48 < HCLK
+/// ≤ 72 MHz". With them the chip runs at 72 MHz, and RCC_CFGR's SWS reads
+/// the PLL (section 9.4.2).
+#[test]
+fn the_chip_runs_at_72_mhz_with_two_wait_states() {
+    let (mut mcu, stop) = run_at_72_mhz(2);
+    assert_eq!(stop, Ok(Stop::Halted), "the program ends in a loop");
+    assert_eq!(mcu.read(0x4002_1004, Size::Word).map(|cfgr| cfgr >> 2 & 3), Ok(0b10));
+}
+
+/// RM0316 rev 10 section 4.5.1: one wait state is good for 48 MHz at most,
+/// so switching to 72 MHz is refused.
+#[test]
+fn the_chip_refuses_72_mhz_with_one_wait_state() {
+    let fault = PeripheralFault::Unmodelled { what: TOO_FAST };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: "RCC".into(), fault };
+    assert_eq!(run_at_72_mhz(1).1, Err(Fault::Component { component, fault }));
 }
 
 /// The word at `addr`, loaded by a program.

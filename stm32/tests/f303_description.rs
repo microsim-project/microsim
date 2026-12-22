@@ -195,6 +195,11 @@ const DIFFERENCES: &[&str] = &[
     // EXTI_PR flags, as PWR has no flag. Vectors 2 and 76 are RTC's tamper and
     // timestamp and the USB's remapped wakeup, which RTC_ISR and USB_ISTR flag.
     "EXTI: interrupts [1, 6, 7, 8, 9, 10, 23, 40, 64, 65, 66], SVD [2, 6, 7, 8, 9, 10, 23, 40, 76]",
+    // Sections 4.5.2 and 4.5.3: "Reset value: 0xXXXX XXXX". Section 4.5.7:
+    // FLASH_OBR "0xXXXX XX0X", as programmed in the option bytes.
+    "FLASH.KEYR: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
+    "FLASH.OPTKEYR: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
+    "FLASH.OBR: reset 0x00000000/0x000000F0, SVD 0xFFFFFF02/0xFFFFFFFF",
     // RM0316 rev 10 sections 11.4.1, 11.4.3 and 11.4.4: port A's MODER resets
     // to 0xA800_0000, OSPEEDR to 0x0C00_0000 and PUPDR to 0x6400_0000, port
     // B's to 0x0000_0280, 0x0000_00C0 and 0x0000_0100.

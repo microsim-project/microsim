@@ -1,16 +1,18 @@
 # The flash interface of the STM32F3 series. RM0316 rev 10 chapter 4.
 # The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+# version 1.8, and checked against section 4.5.
 
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
 [register]
-ACR = { offset = 0x00, reset = 0x0000_0030 }
-KEYR = { offset = 0x04, reset = 0x0000_0000 }
-OPTKEYR = { offset = 0x08, reset = 0x0000_0000 }
-SR = { offset = 0x0C, reset = 0x0000_0000 }
-CR = { offset = 0x10, reset = 0x0000_0080 }
-AR = { offset = 0x14, reset = 0x0000_0000 }
-OBR = { offset = 0x1C, reset = 0xFFFF_FF02 }
-WRPR = { offset = 0x20, reset = 0xFFFF_FFFF }
+ACR = { offset = 0x00, reset = 0x0000_0030, checked = true }       # 4.5.1
+KEYR = { offset = 0x04, reset = "0xXXXX_XXXX", checked = true }    # 4.5.2
+OPTKEYR = { offset = 0x08, reset = "0xXXXX_XXXX", checked = true } # 4.5.3
+SR = { offset = 0x0C, reset = 0x0000_0000, checked = true }        # 4.5.4
+CR = { offset = 0x10, reset = 0x0000_0080, checked = true }        # 4.5.5
+AR = { offset = 0x14, reset = 0x0000_0000, checked = true }        # 4.5.6
+# Section 4.5.7: the reset value "depends on the value programmed in the
+# option byte".
+OBR = { offset = 0x1C, reset = "0xXXXX_XX0X", checked = true }
+WRPR = { offset = 0x20, reset = 0xFFFF_FFFF, checked = true }  # 4.5.8
