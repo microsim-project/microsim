@@ -28,7 +28,9 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
-use crate::{adc, cpu, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use crate::{
+    adc, comparator, cpu, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem,
+};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -293,6 +295,14 @@ pub(crate) enum Model {
         size: usize,
         eear_bits: u16,
     },
+    /// The analog comparator with a multiplexer of its own.
+    Ac {
+        layout: Layout,
+        vector: u32,
+        /// The pins of AIN0, and of AIN1 to AIN6.
+        ain0: Pin,
+        negatives: [Pin; 6],
+    },
     /// The ADC, with the analog comparator, which shares its multiplexer.
     Adc {
         layout: Layout,
@@ -408,13 +418,14 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 19] = [
+const MODELS: [(&str, Plan); 20] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("adc", plan_adc),
+    ("ac", plan_ac),
     ("tc8", plan_timer8),
     ("tc8_async", plan_timer8_async),
     ("tc16", plan_timer16),
@@ -593,13 +604,34 @@ fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
         return unsupported(format!("{} has no analog comparator for {name}", chip.name));
     };
-    let parts = [(peripheral, &adc::REGISTERS[..]), (ac, &adc::comparator::REGISTERS[..])];
+    let parts = [(peripheral, &adc::REGISTERS[..]), (ac, &comparator::WITH_ADC[..])];
     let (layout, addresses) = planner.layout_of(name, &parts)?;
     let vector = planner.vector(peripheral, "ADC")?;
     let comparator = planner.vector(ac, "ANALOG_COMP")?;
     let [ain0, ain1] = ["AIN0", "AIN1"].map(|signal| planner.signal(ac, signal));
     let ain = [ain0?, ain1?];
     planner.add(name, addresses, Model::Adc { layout, vector, inputs, comparator, ain });
+    Ok(())
+}
+
+/// The analog comparator of the ATmega8U2 family, whose ACMUX selects the
+/// negative input (Atmel-7799E section 22.2.2). [`plan_adc`] takes one that
+/// shares the ADC's multiplexer.
+fn plan_ac(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    if !peripheral.registers.iter().any(|r| r.name == "ACMUX") {
+        return Ok(());
+    }
+    let inputs = planner.signals(peripheral, "AIN")?;
+    let numbers: Vec<u32> = inputs.iter().map(|&(number, _)| number).collect();
+    if numbers != Vec::from_iter(0..7) {
+        return unsupported(format!("{name} has the inputs {numbers:?}, not AIN0 to AIN6"));
+    }
+    let (layout, addresses) = planner.layout(peripheral, name, &comparator::REGISTERS)?;
+    let vector = planner.vector(peripheral, "ANALOG_COMP")?;
+    let ain0 = inputs[0].1;
+    let negatives = std::array::from_fn(|input| inputs[input + 1].1);
+    planner.add(name, addresses, Model::Ac { layout, vector, ain0, negatives });
     Ok(())
 }
 

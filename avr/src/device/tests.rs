@@ -41,6 +41,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     assert_eq!((device.ram_start, device.ram_end), (RAM_START, RAM_END));
     for planned in &device.models {
         match &planned.model {
+            Model::Ac { .. } => panic!("the ATmega328P's comparator has no model"),
             Model::Adc { .. } => panic!("the ATmega328P's ADC has no model"),
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
             Model::Timer8 { layout, vectors, asynchronous: false, t, outputs } => {

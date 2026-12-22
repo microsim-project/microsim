@@ -56,6 +56,7 @@ fn every_part_of_the_atmega32u4_is_built_from_its_description() {
 fn the_models_have_the_atmega32u4s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
+            Model::Ac { .. } => panic!("the ATmega32U4's comparator has no model"),
             Model::Adc { .. } => panic!("the ATmega32U4's ADC has no model"),
             Model::Exint { vectors, int, pcint, .. } => {
                 let mut expected = exint::Vectors { int: [None; 8], pcint: [None; 3] };

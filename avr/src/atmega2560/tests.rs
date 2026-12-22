@@ -145,6 +145,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // Table 14-1: ADC is vector 30 and ANALOG COMP 29, counted from
             // 1. Tables 13-18 and 13-30: ADC0 to ADC7 on port F and ADC8 to
             // ADC15 on port K. Table 13-15: AIN0 on PE2 and AIN1 on PE3.
+            Model::Ac { .. } => panic!("the ATmega2560's comparator is the ADC's"),
             Model::Adc { vector, inputs, comparator, ain, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
                 let expected = std::array::from_fn(|n| pin(port(n as u8), n as u8 % 8));

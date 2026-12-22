@@ -43,8 +43,8 @@ use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{
-    Bus, ComponentFault, Cycles, adc, exint, jtag, reset, spi, spm, timer8, timer10, timer16, twi,
-    usart, usb, wdt, xmem, xtal1,
+    Bus, ComponentFault, Cycles, adc, comparator, exint, jtag, reset, spi, spm, timer8, timer10,
+    timer16, twi, usart, usb, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
 
@@ -312,31 +312,49 @@ impl Config {
 
     /// The ADC's internal references, for the chip that `sim` builds, if it
     /// has a model of the ADC: its description's checked parameters VINT1,
-    /// VINT2, VBG and tBG. The bandgap reference is on whatever the ADC does
-    /// while BODLEVEL enables the brown-out detector (DS40002211A section
-    /// 12.3.1), which all its bits unprogrammed disable (table 31-6).
+    /// VINT2, VBG and tBG.
     fn adc_references(&self, sim: &Builder) -> Result<Option<adc::References>, String> {
         if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Adc { .. })) {
             return Ok(None);
         }
-        let parameter = |symbol: &str| {
-            let found = self.device.parameters.iter().find(|parameter| parameter.symbol == symbol);
-            found.ok_or_else(|| format!("its description needs a checked parameter {symbol}"))
-        };
-        let volts = |symbol: &str| -> Result<f64, String> {
-            Ok(parameter(symbol)?.voltage_in(&self.params, sim, sim.component())?.as_volts())
-        };
-        let tbg = parameter("tBG")?.time_in(&self.params, sim, sim.component())?;
-        let bandgap_on = fuses::find(self.device, "BODLEVEL").is_some_and(|(_, field)| {
+        Ok(Some(adc::References {
+            vint1: self.reference("VINT1", sim)?,
+            vint2: self.reference("VINT2", sim)?,
+            bandgap: self.bandgap(sim)?,
+        }))
+    }
+
+    /// The bandgap reference of an analog comparator that is not part of the
+    /// ADC, if the chip has one.
+    fn comparator_bandgap(&self, sim: &Builder) -> Result<Option<comparator::Bandgap>, String> {
+        let mut models = self.device.models.iter();
+        let has = models.any(|planned| matches!(planned.model, Model::Ac { .. }));
+        has.then(|| self.bandgap(sim)).transpose()
+    }
+
+    /// The bandgap reference: its description's checked parameters VBG and
+    /// tBG. It is on whatever the peripherals do while BODLEVEL enables the
+    /// brown-out detector (DS40002211A section 12.3.1, Atmel-7799E section
+    /// 10.3.1), which all its bits unprogrammed disable (DS40002211A table
+    /// 31-6, Atmel-7799E table 26-4).
+    fn bandgap(&self, sim: &Builder) -> Result<comparator::Bandgap, String> {
+        let start_up = self.parameter("tBG")?.time_in(&self.params, sim, sim.component())?;
+        let always_on = fuses::find(self.device, "BODLEVEL").is_some_and(|(_, field)| {
             fuses::value(self.device, &self.fuses, "BODLEVEL") != field.mask() >> field.bit
         });
-        Ok(Some(adc::References {
-            vint1: volts("VINT1")?,
-            vint2: volts("VINT2")?,
-            vbg: volts("VBG")?,
-            tbg,
-            bandgap_on,
-        }))
+        Ok(comparator::Bandgap { volts: self.reference("VBG", sim)?, start_up, always_on })
+    }
+
+    /// The description's checked parameter `symbol`, a voltage, in volts.
+    fn reference(&self, symbol: &str, sim: &Builder) -> Result<f64, String> {
+        let volts = self.parameter(symbol)?.voltage_in(&self.params, sim, sim.component())?;
+        Ok(volts.as_volts())
+    }
+
+    /// The description's checked parameter `symbol`.
+    fn parameter(&self, symbol: &str) -> Result<&microsim_desc::Parameter, String> {
+        let found = self.device.parameters.iter().find(|parameter| parameter.symbol == symbol);
+        found.ok_or_else(|| format!("its description needs a checked parameter {symbol}"))
     }
 
     /// The clock source the fuses select, with a watchdog oscillator of
@@ -1405,6 +1423,23 @@ fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &mut Builder
     }
 }
 
+/// The nets of the comparator that is not part of the ADC, its crossing, and
+/// the nets of its negative inputs, AIN1 to AIN6.
+fn comparator_wires(
+    device: &Device,
+    names: &BTreeMap<String, NetId>,
+    sim: &mut Builder,
+) -> (comparator::Wires, [NetId; 6]) {
+    let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Ac { .. }));
+    let Some(Model::Ac { ain0, negatives, .. }) = planned.map(|planned| &planned.model) else {
+        unreachable!("the chip has a model of the comparator");
+    };
+    let gnd = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
+    let crossing = sim.nets_mut().add_movable_crossing(gnd, gnd, 1.0, Time::ZERO);
+    let net = |pin: &Pin| names[&port_pin_name(pin)];
+    (comparator::Wires { ain0: net(ain0), crossing, gnd }, negatives.map(|pin| net(&pin)))
+}
+
 /// Such as `PB5`.
 fn port_pin_name(pin: &Pin) -> String {
     format!("P{}{}", pin.port, pin.bit)
@@ -1703,6 +1738,9 @@ struct Wiring<'a> {
     /// The nets the ADC converts and its references, where the chip has a
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
+    /// The comparator's nets and its negative inputs, if it is not part of
+    /// the ADC, and its bandgap reference.
+    comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Bandgap)>,
 }
 
 impl Wiring<'_> {
@@ -1814,6 +1852,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Gpior { .. }
         | Model::Exint { .. }
         | Model::Eeprom { .. }
+        | Model::Ac { .. }
         | Model::Adc { .. }
         | Model::Xmem { .. } => false,
     }
@@ -1987,6 +2026,11 @@ fn add_model(
             let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
         }
+        Model::Ac { layout, vector, .. } => {
+            let ((wires, negatives), bandgap) = wiring.comparator.expect("the comparator is wired");
+            let ac = comparator::placed(layout.clone(), *vector, wires, negatives, bandgap);
+            peripherals.push(name, ac)
+        }
         Model::Adc { layout, vector, comparator, .. } => {
             let (wires, references) = wiring.adc.expect("the ADC is wired");
             let adc = adc::placed(layout.clone(), *vector, *comparator, wires, references);
@@ -2046,6 +2090,7 @@ impl Core for Cpu {
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
         let adc_references = config.adc_references(sim).map_err(refused)?;
+        let bandgap = config.comparator_bandgap(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, .. } = config;
@@ -2104,6 +2149,7 @@ impl Core for Cpu {
             watchdog_hz,
             spm_time,
             adc: adc_references.map(|references| (adc_wires(device, &names, sim), references)),
+            comparator: bandgap.map(|bandgap| (comparator_wires(device, &names, sim), bandgap)),
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

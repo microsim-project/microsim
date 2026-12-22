@@ -3,7 +3,7 @@
 //!
 //! The converter is that of DS40002211A chapter 26: single-ended conversions of
 //! ADC0 to ADC15, the bandgap reference and GND. The analog comparator of
-//! chapter 25 shares its multiplexer: see [`comparator`].
+//! chapter 25 shares its multiplexer: see [`crate::comparator`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function converts and compares.
@@ -74,12 +74,9 @@ use microsim_core::sim::net::{InputId, Level, NetId, Rails};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
+use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1};
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::Mode;
-
-pub mod comparator;
-
-use comparator::{ACSR, Comparator, DIDR1};
 
 pub const ADCL: u16 = 0x78;
 pub const ADCH: u16 = 0x79;
@@ -155,13 +152,7 @@ pub struct References {
     /// VINT1 and VINT2, in volts.
     pub vint1: f64,
     pub vint2: f64,
-    /// VBG, in volts.
-    pub vbg: f64,
-    /// tBG, how long the bandgap reference takes to start.
-    pub tbg: Time,
-    /// Whether the bandgap reference is on whatever the ADC and the
-    /// comparator do, as it is while the brown-out detector is enabled.
-    pub bandgap_on: bool,
+    pub bandgap: Bandgap,
 }
 
 /// The reference a conversion compares its input with.
@@ -239,11 +230,13 @@ pub fn placed(
     wires: Wires,
     references: References,
 ) -> Adc {
+    let compared =
+        comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
     let regs = Regs {
         layout,
         vector,
         wires,
-        comparator: Comparator::new(comparator),
+        comparator: Comparator::new(comparator, compared, references.bandgap),
         references,
         aden: false,
         adate: false,
@@ -408,7 +401,7 @@ impl Regs {
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
-            Input::Bandgap => Some(references.vbg),
+            Input::Bandgap => Some(references.bandgap.volts),
             Input::Ground => Some(0.0),
         };
         Ok(volts.map(|volts| code(volts, reference)))
@@ -455,14 +448,7 @@ impl Regs {
     /// Report a use of the bandgap reference by `by` before it has started,
     /// unless the brown-out detector keeps it on.
     fn check_bandgap(&self, by: &'static str, cx: &mut BusCx) {
-        if self.references.bandgap_on {
-            return;
-        }
-        let since = self.bandgap_since(cx).expect("the bandgap is on while it is used");
-        if cx.time() < since + self.references.tbg {
-            let (kind, time) = (FindingKind::SetupTime, cx.time());
-            cx.report(Finding { kind, net: None, time, by, component: () });
-        }
+        self.references.bandgap.check(self.bandgap_since(cx), by, cx);
     }
 
     /// The result as ADCH and ADCL present it, as ADLAR has it.
@@ -543,6 +529,23 @@ impl Regs {
     }
 }
 
+impl Compares for Regs {
+    fn comparator(&mut self) -> &mut Comparator {
+        &mut self.comparator
+    }
+
+    /// AIN1, or with ACME set and ADEN clear a channel of the multiplexer
+    /// (table 25-1).
+    fn negative(&self) -> NetId {
+        if self.acme && !self.aden {
+            let pin = u8::from(self.mux5) << 3 | self.admux & 0b111;
+            self.wires.inputs[usize::from(pin)]
+        } else {
+            self.wires.ain[1]
+        }
+    }
+}
+
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
@@ -561,7 +564,7 @@ impl MemoryMapped for Regs {
                 bit(self.acme, ACME) | bit(self.mux5, MUX5) | self.adts
             }
             ADMUX => self.admux,
-            ACSR => self.read_acsr(cx),
+            ACSR => self.comparator.read(self.bandgap_since(cx), cx),
             DIDR0 | DIDR1 | DIDR2 => 0,
             addr => unreachable!("not an ADC register: {addr:#x}"),
         }))
@@ -584,7 +587,7 @@ impl MemoryMapped for Regs {
                 self.admux = value;
                 Ok(())
             }
-            ACSR => self.write_acsr(value, cx),
+            ACSR => self.comparator.write(value, cx),
             DIDR0 | DIDR2 if value != 0 => {
                 unmodelled("disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)")
             }

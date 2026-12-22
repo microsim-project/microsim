@@ -741,7 +741,7 @@ fn aco_follows_the_comparison_one_to_two_cycles_later() {
     let mut mcu = comparing(board(), 0, Some(2.0), None);
     let ain1 = hold(&mut mcu, "PE3", 1.0);
     step_to(&mut mcu, COMPARE, "compared");
-    let aco = |mcu: &Standalone| adc(mcu, |regs| regs.read_acsr_bits() & ACO);
+    let aco = |mcu: &Standalone| adc(mcu, |regs| regs.comparator.bits() & ACO);
     assert_eq!(aco(&mcu), ACO);
     mcu.sim.set_source(ain1, 3.0);
     let changed = mcu.cycles();
@@ -774,7 +774,7 @@ fn aci_is_set_by_the_edges_that_acis_selects() {
             counted.push(mcu.cpu.r[20]);
         }
         assert_eq!(counted, interrupts, "ACIS {acis}");
-        assert_eq!(adc(&mcu, |regs| regs.read_acsr_bits() & ACI), 0, "ACIS {acis}");
+        assert_eq!(adc(&mcu, |regs| regs.comparator.bits() & ACI), 0, "ACIS {acis}");
     }
 }
 

@@ -101,6 +101,7 @@ OCR1C = 0x8C
 kind = "ac"
 interrupts = { ANALOG_COMP = 27 }
 at = { ACSR = 0x50, ACMUX = 0x7D, DIDR1 = 0x7F }
+checked = true
 
 [peripheral.PORTB]
 kind = "port"
@@ -471,6 +472,23 @@ checked = true
 [parameter.fWDT]
 type = "frequency"
 typical = "128 kHz"
+checked = true
+
+# Table 26-3: the bandgap reference, which the analog comparator can compare
+# with.
+[parameter.VBG]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 2.7 V to 5.5 V"
+checked = true
+
+# Table 26-3: how long the bandgap reference takes to start.
+[parameter.tBG]
+type = "time"
+typical = "40 us"
+maximum = "70 us"
 checked = true
 
 # Section 26.2: the pull-up of an I/O pin.

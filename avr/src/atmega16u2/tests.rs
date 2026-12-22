@@ -46,10 +46,18 @@ fn the_atmega16u2_has_no_multiply_instructions() {
 /// Table 11-1 has the vectors, counted from 0 here as the core counts them,
 /// and tables 12-3, 12-6 and 12-9 the pins.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn the_models_have_the_atmega16u2s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
-            Model::Adc { .. } => panic!("the ATmega16U2's ADC has no model"),
+            Model::Ac { vector, ain0, negatives, .. } => {
+                assert_eq!(*vector, 26);
+                // Figure 1-1.
+                assert_eq!(ain0, &pin('D', 1));
+                let ports = [('D', 2), ('C', 2), ('D', 4), ('D', 5), ('D', 6), ('D', 7)];
+                assert_eq!(negatives, &ports.map(|(port, bit)| pin(port, bit)));
+            }
+            Model::Adc { .. } => panic!("the ATmega16U2 has no ADC"),
             // INT0 to INT3 are on PD0 to PD3, INT4 on PC7, INT5 on PD4, and
             // INT6 and INT7 on PD6 and PD7. PCINT0 to PCINT7 are on port B,
             // and PCINT8 to PCINT12 on PC6, PC5, PC4, PC2 and PD5.
@@ -139,8 +147,19 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    let expected =
-        ["EXINT", "EEPROM", "TC0", "TC1", "USART1", "SPI", "WDT", "USB_DEVICE", "SYSTEM", "GPIOR"];
+    let expected = [
+        "EXINT",
+        "EEPROM",
+        "AC",
+        "TC0",
+        "TC1",
+        "USART1",
+        "SPI",
+        "WDT",
+        "USB_DEVICE",
+        "SYSTEM",
+        "GPIOR",
+    ];
     assert_eq!(names, expected);
 }
 
@@ -297,15 +316,13 @@ fn port_c_has_no_pc3() {
     assert!(mcu.pin("PC3").is_err());
 }
 
-/// What the model does not have faults, naming the register: here the
-/// analog comparator's ACSR and ACMUX (sections 22.2.1 and 22.2.2).
+/// What the model does not have faults, naming the register: here
+/// SPMCSR, of self-programming (section 23.9.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in [(0x50, "ACSR"), (0x7D, "ACMUX")] {
-        assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
-    }
+    assert_eq!(mcu.read(0x57, Size::Byte), unmodelled("SPMCSR"));
 }
 
 /// Chapter 28 has nothing at 0x67, where the ATmega32U4 has RCCTRL.

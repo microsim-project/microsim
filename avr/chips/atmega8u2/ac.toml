@@ -1,12 +1,14 @@
 # The analog comparator. Atmel-7799E chapter 22.
-# Drafted from Microchip's ATmega16U2.atdf, and not checked.
 
 # Table 11-1.
 interrupts = ["ANALOG_COMP"]
 
-signals = { "AIN{i}" = "inout" }
+# Section 22.1 and table 22-2: AIN0 is the positive input, AIN1 to AIN6 the
+# negative ones.
+signals = { "AIN{i}" = "in" }
 
 [register]
-ACSR = { reset = "0xXX" }
-ACMUX = { reset = "0xXX" }
-DIDR1 = { reset = "0xXX" }
+# 22.2.1: ACO, the comparator's output, is N/A after reset.
+ACSR = { reset = "0b00X0_0000", checked = true }
+ACMUX = { reset = 0x00, checked = true }         # 22.2.2
+DIDR1 = { reset = 0x00, checked = true }         # 22.2.3

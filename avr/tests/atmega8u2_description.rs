@@ -335,9 +335,8 @@ fn there_is_no_rcctrl() {
     assert!(cpu.registers.iter().all(|register| register.name != "RCCTRL"));
 }
 
-/// Everything is checked but the analog comparator, which no model takes yet
-/// and which is drafted from the ATDF.
+/// The whole description is checked against the datasheet.
 #[test]
-fn only_the_analog_comparator_is_unchecked() {
-    assert_eq!(atmega16u2().unchecked(), ["peripheral AC"]);
+fn everything_is_checked() {
+    assert_eq!(atmega16u2().unchecked(), [""; 0]);
 }
