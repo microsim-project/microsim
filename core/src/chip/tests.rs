@@ -10,8 +10,9 @@ use crate::peripheral::{
     AddressMap, BusError, MemoryMapped, MemoryRequest, Peripheral, PeripheralId, Peripherals,
     Signal, WaitFor, WaitRequest,
 };
-use crate::sim::net::{Drive, DriverId, Electrical, Nets};
+use crate::sim::net::{Drive, DriverId, Electrical, Nets, Square};
 use crate::sim::{ClockChange, Effect, first};
+use crate::units::Frequency;
 
 /// The component that the drivers of these tests belong to.
 const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
@@ -1057,6 +1058,31 @@ fn a_wait_that_is_renewed_waits_for_the_next_time() {
         bench.poll(cycle);
     }
     let done = [("written", 3), ("net", 4), ("net", 6), ("written", 7), ("clock", 8), ("clock", 9)];
+    assert_eq!(bench.notes(|notes| notes.done.clone()), done);
+}
+
+/// The edges of a clock are not changes of the wave, so a wait that is renewed
+/// among them goes on until the clock stops.
+#[test]
+fn a_wait_for_the_wave_that_is_renewed_waits_for_the_next_wave() {
+    let mut bench = Bench::with_function(|cx, net| async move {
+        let mut waits = [cx.written(), cx.wave_changed(net)];
+        loop {
+            waits.iter_mut().for_each(Wait::renew);
+            let (over, ()) = first(&mut waits).await;
+            cx.regs(|notes| notes.done.push((["written", "wave"][over], cx.now())));
+        }
+    });
+    let clock = Square::new(Frequency::from_mhz(10), bench.clock.time_of_edge(3));
+    bench.change(3, Drive::Clock(clock));
+    let edges = bench.nets.changes(bench.net);
+    // The same clock again, some edges later.
+    bench.change(5, Drive::Clock(clock));
+    assert!(bench.nets.changes(bench.net) > edges);
+    bench.write(6, 0x10, 0);
+    bench.change(7, Drive::Clock(clock));
+    bench.change(8, Drive::Low);
+    let done = [("wave", 3), ("written", 6), ("wave", 8)];
     assert_eq!(bench.notes(|notes| notes.done.clone()), done);
 }
 

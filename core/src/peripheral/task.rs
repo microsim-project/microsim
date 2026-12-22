@@ -517,6 +517,7 @@ impl<R> Wait<'_, R> {
     pub fn renew(&mut self) {
         let on = match self.on {
             On::Net(net, _) => On::Net(net, self.cx.with_bus(|bus| bus.nets.changes(net))),
+            On::Wave(net, _) => On::Wave(net, self.cx.with_bus(|bus| bus.nets.wave_changes(net))),
             On::Written(_) => On::Written(self.cx.with_shared(|shared| shared.writes)),
             On::Clock(_) => On::Clock(self.cx.with_bus(|bus| bus.clock.changes())),
             On::Cycle(_) | On::Running => return,
