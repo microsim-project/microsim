@@ -593,6 +593,11 @@ impl Peripheral for Sfr {
                     what: "a window watchdog's reset, which the chip has no window watchdog for",
                 });
             }
+            Reset::OptionBytes => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset to load option bytes, which the chip does not have",
+                });
+            }
         };
         if puc {
             let (kept, por_only) = (self.seen, self.por_only);

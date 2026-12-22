@@ -920,6 +920,9 @@ pub enum Reset {
     /// WWDG, was not refreshed in time, was refreshed too early, or was
     /// told to reset the chip.
     WindowWatchdog,
+    /// Firmware had the chip load its option bytes anew, as an STM32 does
+    /// after FLASH_CR's OBL_LAUNCH.
+    OptionBytes,
 }
 
 /// Something the core tells one peripheral other than by an access to its

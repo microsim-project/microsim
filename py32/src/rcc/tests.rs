@@ -424,6 +424,8 @@ fn the_reset_flags_add_up_until_rmvf_or_a_power_reset() {
     b.reset(Reset::Watchdog);
     b.reset(Reset::WindowWatchdog);
     assert_eq!(b.read(CSR), 0b1111 << 27 & !(1 << 27) | 1 << 26);
+    b.reset(Reset::OptionBytes);
+    assert_eq!(b.read(CSR), 0b1110 << 27 | 0b11 << 25);
     b.reset(Reset::PowerOn);
     assert_eq!(b.read(CSR), 1 << 27);
 }

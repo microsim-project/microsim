@@ -143,6 +143,9 @@ impl Block for ChipReset {
                 Reset::WindowWatchdog => {
                     Err(Refused::Unmodelled("CHIP_RESET after a window watchdog reset"))
                 }
+                Reset::OptionBytes => {
+                    Err(Refused::Unmodelled("CHIP_RESET after a reset to load option bytes"))
+                }
             },
             _ => Err(Refused::NoModel),
         }

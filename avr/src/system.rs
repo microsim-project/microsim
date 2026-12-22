@@ -483,6 +483,11 @@ impl Peripheral for System {
                     what: "a window watchdog reset, which an AVR cannot have",
                 });
             }
+            Reset::OptionBytes => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset to load option bytes, which an AVR cannot have",
+                });
+            }
         };
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         if let Some(Jtd { enabled: Some(driver) }) = jtd

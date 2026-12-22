@@ -112,6 +112,11 @@ impl Peripheral for Rst {
             }
             Reset::Watchdog => self.sr |= IWDGF,
             Reset::WindowWatchdog => self.sr |= WWDGF,
+            Reset::OptionBytes => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset to load the option bytes, which an STM8 does not have",
+                });
+            }
         }
         Ok(())
     }

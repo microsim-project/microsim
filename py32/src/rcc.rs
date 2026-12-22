@@ -163,6 +163,7 @@ const LSION: u32 = 1 << 0;
 const LSIRDY: u32 = 1 << 1;
 const NRST_FLTDIS: u32 = 1 << 8;
 const RMVF: u32 = 1 << 23;
+const OBLRSTF: u32 = 1 << 25;
 const PINRSTF: u32 = 1 << 26;
 const PWRRSTF: u32 = 1 << 27;
 const SFTRSTF: u32 = 1 << 28;
@@ -257,6 +258,7 @@ fn flag(cause: Reset) -> u32 {
         Reset::Software => SFTRSTF,
         Reset::Watchdog => IWDGRSTF,
         Reset::WindowWatchdog => WWDGRSTF,
+        Reset::OptionBytes => OBLRSTF,
     }
 }
 

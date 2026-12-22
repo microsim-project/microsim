@@ -212,6 +212,7 @@ const CSR1_BITS: u32 =
 const LSION: u32 = 1 << 0;
 const LSIRDY: u32 = 1 << 1;
 const RMVF: u32 = 1 << 23;
+const OBLRSTF: u32 = 1 << 25;
 const PINRSTF: u32 = 1 << 26;
 const PWRRSTF: u32 = 1 << 27;
 const SFTRSTF: u32 = 1 << 28;
@@ -600,7 +601,8 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
 /// independent watchdog reset domain occurs", WWDGRSTF "when a window
 /// watchdog reset occurs", and PINRSTF "when a system reset from PF2-NRST
 /// pin or from any other source occurs". Section 6.1.2 lists the power-on
-/// reset among the sources of a system reset.
+/// reset among the sources of a system reset. OBLRSTF is set "when a reset from
+/// the Option byte loading occurs".
 fn flags(cause: Reset) -> u32 {
     match cause {
         Reset::PowerOn => PWRRSTF | PINRSTF,
@@ -608,6 +610,7 @@ fn flags(cause: Reset) -> u32 {
         Reset::Software => SFTRSTF | PINRSTF,
         Reset::Watchdog => IWDGRSTF | PINRSTF,
         Reset::WindowWatchdog => WWDGRSTF | PINRSTF,
+        Reset::OptionBytes => OBLRSTF | PINRSTF,
     }
 }
 
@@ -1761,7 +1764,8 @@ mod tests {
     /// RM0490 rev 6 section 6.4.23: the register "is reset upon system reset,
     /// except for reset flags that are only reset upon power reset". SFTRSTF,
     /// bit 28, is set "when a software reset occurs", and WWDGRSTF, bit 30,
-    /// "when a window watchdog reset occurs".
+    /// "when a window watchdog reset occurs". OBLRSTF, bit 25, is set "when a
+    /// reset from the Option byte loading occurs".
     #[test]
     fn a_reset_adds_its_flags_until_a_power_reset() {
         let mut b = bench();
@@ -1772,6 +1776,9 @@ mod tests {
         assert_eq!(b.read(CSR2, Size::Word), Ok(SFTRSTF | PINRSTF));
         reset(&mut b, Reset::WindowWatchdog);
         assert_eq!(b.read(CSR2, Size::Word), Ok(WWDGRSTF | SFTRSTF | PINRSTF));
+        reset(&mut b, Reset::OptionBytes);
+        let flags = 1 << 25 | WWDGRSTF | SFTRSTF | PINRSTF;
+        assert_eq!(b.read(CSR2, Size::Word), Ok(flags));
         reset(&mut b, Reset::PowerOn);
         assert_eq!(b.read(CSR2, Size::Word), Ok(PWRRSTF | PINRSTF));
     }
