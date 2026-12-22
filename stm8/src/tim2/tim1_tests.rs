@@ -17,6 +17,8 @@ use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, named};
 use crate::stm8s105;
 
+mod clock;
+
 /// TIM1's registers. DS5855 rev 16 table 8, RM0016 rev 14 table 39.
 const CR1: u32 = 0x5250;
 const CR2: u32 = 0x5251;

@@ -137,12 +137,15 @@
 //! with external clock mode 1, or with ETRF as TRGI, which section 17.7.4,
 //! ECE, rules out, the prescaler with the filter or with gated mode on ETRF,
 //! where ETRP's level after the prescaler would matter, which the manual
-//! does not give, changing TIM1_ETR while the counter runs on it, and
-//! stopping TIM1's clock while ETR is in use.
+//! does not give, changing TIM1_ETR while the counter runs on it or to run
+//! on it, and stopping TIM1's clock while ETR is in use.
 // TODO: measure on hardware how many cycles after an edge of ETR the
 // counter steps, which section 17.4.4 puts down to "the resynchronization
 // circuit on the external trigger signal (ETRP)", and the duty of ETRP with
 // the prescaler on.
+//!
+//! Where the pin carries a clock ([`Drive::Clock`]), its pulses are counted
+//! without a wake at each.
 //!
 //! With the counter enabled, encoder mode needs CC1S and CC2S at 01, as
 //! figure 80 has them, edge-aligned counting, and the pins of TI1 and TI2,
@@ -214,7 +217,7 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Edges, InputId, Level, NetId, Nets, Wave};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use output::{Control, Output};
@@ -595,6 +598,34 @@ struct Filtered {
     from: u64,
 }
 
+/// Count pulses that a clock on a pin gives, which are not looked at one by
+/// one: how many there are by a cycle, and the cycle of the n-th, follow from
+/// the clock. A pulse is at the first cycle after its edge.
+#[derive(Clone, Copy, Debug)]
+struct Pulses {
+    /// TI1 or TI2, by index, or none for ETR.
+    source: Option<usize>,
+    pin: Pin,
+    /// What the pin reads, and its active edges, of which every `every`-th is
+    /// a pulse. There were `before` since the last pulse.
+    wave: Wave,
+    edges: Edges,
+    every: u64,
+    before: u64,
+    /// The time after which the edges have not been counted.
+    from: Time,
+    /// The last cycle by which the pin carries nothing else.
+    until: u64,
+}
+
+impl Pulses {
+    /// The cycle of the `n`-th pulse to come, counting from 1.
+    fn nth(&self, n: u64, clock: &Clock) -> Option<u64> {
+        let time = self.edges.nth_after(self.from, n * self.every - self.before)?;
+        Some(clock.edge_at_or_after(time + Time::from_ps(1)))
+    }
+}
+
 /// fSAMPLING's divider of fMASTER, and the samples N in a row at a new level
 /// that change the filter's output, for ICiF in `ccmr`, if it filters.
 /// Sections 17.7.9 and 18.6.8, IC1F.
@@ -701,7 +732,7 @@ pub struct Regs {
     pins: [Option<Pin>; 4],
     /// The pin of BKIN with them.
     bkin: Option<Pin>,
-    /// The cycle at which each flag of TIMx_SR1 was last set.
+    /// The cycle at which each flag of TIMx_SR1 that is set went from clear.
     raised_at: [u64; 8],
     /// The cycle of the counter's next tick while it runs.
     next_tick: Option<u64>,
@@ -715,6 +746,9 @@ pub struct Regs {
     levels: Option<[bool; 2]>,
     /// The cycle up to which the inputs' edges were looked at.
     seen: u64,
+    /// The cycle up to which the count pulses of a clock on a pin were
+    /// counted, which can be the one before `seen`: see [`Pulses`].
+    pulsed: u64,
     /// When an input was last found unclear, for a finding once.
     unclear: Option<Time>,
     /// TIM1_ETR.
@@ -726,7 +760,8 @@ pub struct Regs {
     /// ETRF, after ETP's polarity, high if set, while ETR is in use and
     /// without its prescaler.
     etrf: Option<bool>,
-    /// The active edges of ETR that its prescaler has counted.
+    /// The active edges of ETR that its prescaler has counted since the last
+    /// of ETRP.
     etr_edges: u32,
     /// The cycle of the last active edge of ETRP, and whether it came too
     /// soon after the one before it.
@@ -815,6 +850,7 @@ pub fn new(
         smcr: 0,
         levels: None,
         seen: 0,
+        pulsed: 0,
         unclear: None,
         etr: 0,
         etr_pin: None,
@@ -854,8 +890,11 @@ async fn behaviour(cx: Cx<Regs>) {
                 cx.report(finding);
             }
         }
-        let changes = inputs.into_iter().map(|pin| cx.changed(pin.net));
-        let waits = iter::once(cx.written()).chain(changes);
+        // The edges of a clock are at cycles that `wake` has, if they matter.
+        // They are at others once fMASTER changes.
+        let clock = (!inputs.is_empty()).then(|| cx.clock_changed());
+        let changes = inputs.into_iter().map(|pin| cx.wave_changed(pin.net));
+        let waits = iter::once(cx.written()).chain(clock).chain(changes);
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -899,9 +938,13 @@ impl Regs {
 
     /// The next event of the counter: the cycle of the tick, and the ticks
     /// to it from the next. It is the overflow or underflow, or a match of
-    /// a channel in output mode.
-    fn next_event(&self) -> Option<(u64, u64)> {
-        let next = self.next_tick?;
+    /// a channel in output mode. With `pulses`, they clock the counter.
+    fn next_event(&self, pulses: Option<&Pulses>, clock: &Clock) -> Option<(u64, u64)> {
+        match pulses {
+            Some(_) if !self.counting() => return None,
+            None if self.next_tick.is_none() => return None,
+            _ => {}
+        }
         let down = self.next_down();
         let (cnt, arr) = (self.cnt, self.arr_now);
         let matches = self.channels.iter().filter(|c| c.output()).filter_map(|c| {
@@ -913,7 +956,11 @@ impl Regs {
         });
         let end = self.ticks_to_end(down);
         let ticks = matches.chain(iter::once(end)).min().expect("the end is one");
-        Some((next + (ticks - 1) * self.period(), ticks))
+        let at = match pulses {
+            Some(pulses) => pulses.nth(ticks * self.period() - self.prescaled, clock)?,
+            None => self.next_tick? + (ticks - 1) * self.period(),
+        };
+        Some((at, ticks))
     }
 
     /// Count the ticks up to `cycle`, which comes before the next event.
@@ -922,13 +969,123 @@ impl Regs {
             && next <= cycle
         {
             let ticks = (cycle - next) / self.period() + 1;
-            self.down = self.next_down();
-            match self.down {
-                false => self.cnt += ticks as u16,
-                true => self.cnt -= ticks as u16,
-            }
+            self.step(ticks);
             self.next_tick = Some(next + ticks * self.period());
         }
+    }
+
+    /// Step the counter by `ticks` ticks, which do not reach its next event.
+    fn step(&mut self, ticks: u64) {
+        self.down = self.next_down();
+        match self.down {
+            false => self.cnt += ticks as u16,
+            true => self.cnt -= ticks as u16,
+        }
+    }
+
+    // ---- a clock on a pin ----
+
+    /// The count pulses after cycle `pulsed`, if they are the edges of a clock
+    /// that can be counted by arithmetic, for a look up to cycle `to`.
+    ///
+    /// It has to clock the counter through ETR, or through TI1 or TI2 in
+    /// external clock mode 1, and do nothing else: not go through a filter or
+    /// be captured. TI1F_ED has a pulse at both edges, which are followed. So
+    /// are those of a clock too fast for each pulse to be seen, or for ETRP.
+    fn pulses(&self, nets: &Nets, clock: &Clock, to: u64) -> Option<Pulses> {
+        let ti1_ed = (self.smcr & TS) >> 4 == 0b100;
+        let (source, pin, inverted, every) = if self.etr & ECE != 0
+            || self.external_clock() && self.etr_trgi()
+        {
+            let every = 1 << ((self.etr & ETPS) >> 4);
+            let pin = self.etr_input().filter(|_| self.etr_filtered.is_none())?;
+            (None, pin, self.etr & ETP != 0, every)
+        } else {
+            let index = self.trigger().filter(|_| self.external_clock() && !ti1_ed)?;
+            let pin = self.listened(index).flatten()?;
+            let captured = (0..self.channels.len()).any(|i| self.input(i).flatten() == Some(pin));
+            if captured || self.channels[index].filtered.is_some() {
+                return None;
+            }
+            (Some(index), pin, self.channels[index].ccer & CCP != 0, 1)
+        };
+        let from = clock.time_of_edge(self.pulsed);
+        let (times, wave) = nets.reading_wave_at(pin.input, from);
+        // As the clock starts, its level can change without an edge of its own.
+        if times.start >= from {
+            return None;
+        }
+        let edges = wave.edges_to(if inverted { Level::Low } else { Level::High })?;
+        let half = wave.clock()?.half_period().as_ps();
+        let cycle = clock.longest_cycle(self.pulsed, to.max(self.pulsed + 1)).as_ps();
+        let slow = match source {
+            Some(_) => half >= cycle,
+            // Section 17.7.4, ETPS: ETRP at most at a quarter of fMASTER.
+            None => half.saturating_mul(2 * every) >= 4 * cycle,
+        };
+        let until = match times.end {
+            end if end >= clock.time_of_edge(to) => u64::MAX,
+            end => clock.edge_at_or_after(end + Time::from_ps(1)) - 1,
+        };
+        let before = u64::from(self.etr_edges);
+        let from = from - Time::from_ps(1);
+        let pulses = Pulses { source, pin, wave, edges, every, before, from, until };
+        (slow && until > self.pulsed).then_some(pulses)
+    }
+
+    /// Take `pulses` up to `cycle`, and give how many there are, which the
+    /// counter has yet to count.
+    fn take_pulses(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) -> u64 {
+        let last = clock.time_of_edge(cycle) - Time::from_ps(1);
+        let edges = pulses.before + pulses.edges.between(pulses.from, last);
+        let count = edges / pulses.every;
+        self.pulsed = cycle;
+        let high = pulses.wave.at(last) == Level::High;
+        match pulses.source {
+            Some(index) => {
+                if let Some(levels) = &mut self.levels {
+                    levels[index] = high;
+                }
+            }
+            None => {
+                self.etr_edges = (edges % pulses.every) as u32;
+                self.etrf = self.etrf.map(|_| high != (self.etr & ETP != 0));
+            }
+        }
+        if count > 0 {
+            let at = |n| pulses.nth(n, clock).expect("the pulse was counted");
+            if pulses.source.is_none() {
+                self.etrp(at(1), pulses.pin.net, clock);
+                if count > 1 {
+                    (self.etrp_at, self.etrp_fast) = (Some(at(count)), false);
+                }
+            }
+            if self.external_clock() {
+                self.raise(TRIGGER, at(1));
+            }
+        }
+        count
+    }
+
+    /// Count `pulses` up to `cycle`, which comes before the next event.
+    fn advance_pulses(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) {
+        let counting = self.counting();
+        let count = self.take_pulses(pulses, cycle, clock);
+        if counting {
+            let count = self.prescaled + count;
+            self.prescaled = count % self.period();
+            self.step(count / self.period());
+        }
+    }
+
+    /// The next of `pulses` if it does more than count: with TIF clear and
+    /// TIE set it requests the interrupt, and too soon after the last it is a
+    /// finding.
+    fn next_pulse(&self, pulses: &Pulses, clock: &Clock) -> Option<u64> {
+        let requests = self.external_clock() && self.ier & !self.sr1 & TRIGGER != 0;
+        let last = self.etrp_at.filter(|_| pulses.source.is_none());
+        let at = pulses.nth(1, clock)?;
+        (requests || last.is_some_and(|last| at < last + 4)).then_some(at)
     }
 
     /// Catch up with every event of the counter, every change of the break
@@ -937,20 +1094,38 @@ impl Regs {
     pub fn sync(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         self.start_filters(nets, clock);
         loop {
-            let event = self.next_event().filter(|&(at, _)| at <= cycle);
+            let pulses = self.pulses(nets, clock, cycle);
+            let pulses = pulses.as_ref();
+            // The cycle up to which the pulses are counted, and not followed.
+            let until = pulses.map_or(0, |pulses| pulses.until.min(cycle));
+            let last = if pulses.is_some() { until } else { cycle };
+            let event = self.next_event(pulses, clock).filter(|&(at, _)| at <= last);
             let brake = self.next_break(nets, clock, cycle);
-            let edges = self.next_edges(nets, clock, cycle);
-            let etr = self.next_etr(nets, clock, cycle);
+            let edges = self.next_edges(nets, clock, cycle, pulses);
+            let etr = self.next_etr(nets, clock, cycle, pulses);
             // The inputs' changes at the same cycle go together, as the
             // cycle they come at is all that is seen of them.
             let brake_at = brake.map(|(at, ..)| at);
             let change = brake_at.into_iter().chain(edges.as_ref().map(|e| e.0)).chain(etr).min();
             match (event, change) {
-                (Some((at, ticks)), _) if change.is_none_or(|change| at <= change) => {
+                // An input's change comes before a count pulse at its cycle,
+                // as it can start the counter.
+                (Some((at, ticks)), _)
+                    if change.is_none_or(|change| at + u64::from(until > 0) <= change) =>
+                {
+                    if let Some(pulses) = pulses {
+                        self.take_pulses(pulses, at, clock);
+                        self.prescaled = 0;
+                    }
                     self.tick(at, ticks);
                 }
                 (_, Some(at)) => {
                     self.advance(at);
+                    if let Some(pulses) = pulses {
+                        self.advance_pulses(pulses, until.min(at - 1), clock);
+                    }
+                    // Whether the clock's pulses at this cycle are left.
+                    let left = at <= until;
                     if let Some((_, onset, active)) = brake.filter(|b| b.0 == at) {
                         self.change_break(at, onset, active);
                     }
@@ -961,17 +1136,22 @@ impl Regs {
                             }
                         }
                         self.change_filters(at, nets, clock);
-                        self.encode(at, nets, clock);
+                        let clocked = pulses.filter(|_| left).and_then(|p| p.source);
+                        self.encode(at, nets, clock, clocked);
                     }
                     if etr == Some(at) {
                         self.change_etr(at, nets, clock);
                     }
                     self.seen = at;
+                    self.pulsed = if left { at - 1 } else { at };
                 }
                 _ => {
                     self.advance(cycle);
+                    if let Some(pulses) = pulses {
+                        self.advance_pulses(pulses, until, clock);
+                    }
                     self.settle_filters(cycle, nets, clock);
-                    self.seen = cycle;
+                    (self.seen, self.pulsed) = (cycle, cycle);
                     return;
                 }
             }
@@ -1086,9 +1266,13 @@ impl Regs {
         }
     }
 
+    /// Set `flag` of TIMx_SR1 at `cycle`. One that is set already goes on
+    /// requesting its interrupt.
     fn raise(&mut self, flag: u8, cycle: u64) {
-        self.sr1 |= flag;
-        self.raised_at[flag.trailing_zeros() as usize] = cycle;
+        if self.sr1 & flag == 0 {
+            self.sr1 |= flag;
+            self.raised_at[flag.trailing_zeros() as usize] = cycle;
+        }
     }
 
     /// What stopping the timer's clock does to it. See [`crate::gate`].
@@ -1323,8 +1507,15 @@ impl Regs {
 
     /// The first cycle after the edges seen and at or before `cycle` at
     /// which a capturing input has an edge of its polarity, or a filter's
-    /// output changes, with the edges of each channel then.
-    fn next_edges(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, Vec<u32>)> {
+    /// output changes, with the edges of each channel then. The edges among
+    /// `pulses` are left out.
+    fn next_edges(
+        &self,
+        nets: &Nets,
+        clock: &Clock,
+        cycle: u64,
+        pulses: Option<&Pulses>,
+    ) -> Option<(u64, Vec<u32>)> {
         // An edge at a time from that of cycle `seen` on is seen after it,
         // and one before the time of `cycle` by then.
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
@@ -1352,6 +1543,10 @@ impl Regs {
             if self.channels[index].filtered.is_some() {
                 return None;
             }
+            let from = match pulses.filter(|pulses| pulses.source == Some(index)) {
+                Some(pulses) => from.max(clock.time_of_edge(pulses.until.min(cycle))),
+                None => from,
+            };
             let change = nets.reading_changes_in(input, from..to).next()?;
             Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         };
@@ -1393,36 +1588,46 @@ impl Regs {
         self.start_etr(nets, clock);
         let clocked = self.encoder_mode() || self.trigger().is_some();
         self.levels = match clocked {
-            true => Some(self.levels.unwrap_or_else(|| self.encoded(seen + 1, nets, clock))),
+            true => Some(self.levels.unwrap_or_else(|| self.encoded(seen, nets, clock))),
             false => None,
         };
     }
 
-    /// Start ETR's filter and ETRF, while ETR is in use, from the cycle after
-    /// the changes seen, or stop them.
+    /// Start ETR's filter and ETRF, while ETR is in use, after the changes
+    /// seen, or stop them.
     fn start_etr(&mut self, nets: &Nets, clock: &Clock) {
         let Some(pin) = self.etr_input() else {
             (self.etr_filtered, self.etrf, self.etr_edges, self.etrp_at) = (None, None, 0, None);
             return;
         };
         let from = self.seen + 1;
-        let read = || nets.reading_before(pin.input, clock.time_of_edge(from));
+        let read = |cycle| nets.reading_before(pin.input, clock.time_of_edge(cycle));
         if filter_of(self.etr & ETF).is_some() && self.etr_filtered.is_none() {
-            self.etr_filtered = Some(Filtered { level: read(), from });
+            self.etr_filtered = Some(Filtered { level: read(from), from });
         }
         // Without the prescaler, ETRF is ETR through the filter and ETP. With
         // it, only its active edges are known.
         if self.etr & ETPS == 0 && self.etrf.is_none() {
-            let level = self.etr_filtered.map_or_else(read, |filtered| filtered.level);
+            let level = self.etr_filtered.map_or_else(|| read(self.seen), |filter| filter.level);
             self.etrf = Some((level == Level::High) != (self.etr & ETP != 0));
         }
     }
 
     /// The first cycle after the changes seen and at or before `cycle` at
     /// which ETR, while it is in use, changes, or its filter's output does.
-    fn next_etr(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<u64> {
+    /// The changes among `pulses` are left out.
+    fn next_etr(
+        &self,
+        nets: &Nets,
+        clock: &Clock,
+        cycle: u64,
+        pulses: Option<&Pulses>,
+    ) -> Option<u64> {
         let input = self.etr_input()?.input;
-        let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let pulses = pulses.filter(|pulses| pulses.source.is_none());
+        let counted = pulses.map_or(0, |pulses| pulses.until.min(cycle));
+        let from = clock.time_of_edge(self.seen.max(counted));
+        let to = clock.time_of_edge(cycle);
         let change = nets.reading_changes_in(input, from..to).next();
         let change = change.map(|change| clock.edge_at_or_after(change.time + Time::from_ps(1)));
         let flip = self.next_etr_flip(nets, clock, cycle).map(|(at, _)| at);
@@ -1440,15 +1645,16 @@ impl Regs {
     /// for, ETRF takes a new level as an input capture filter does.
     fn change_etr(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         let Some(pin) = self.etr_input() else { return };
-        let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let from = clock.time_of_edge(self.seen.max(self.pulsed));
+        let to = clock.time_of_edge(cycle);
         let inverted = self.etr & ETP != 0;
         let active = if inverted { Level::Low } else { Level::High };
         let changes: Vec<Change> = nets.reading_changes_in(pin.input, from..to).collect();
         for change in changes {
             let rise = change.to == active && change.from != active;
             if rise {
-                self.etr_edges += 1;
-                if !self.etr_edges.is_multiple_of(1 << ((self.etr & ETPS) >> 4)) {
+                self.etr_edges = (self.etr_edges + 1) % (1 << ((self.etr & ETPS) >> 4));
+                if self.etr_edges != 0 {
                     continue;
                 }
                 self.etrp(cycle, pin.net, clock);
@@ -1524,15 +1730,16 @@ impl Regs {
     /// pulse. That is while CEN is set. Otherwise TRGI has an active edge
     /// at each transition of TI1F for TI1F_ED, and at the rises of TI1FP1
     /// and TI2FP2, and in gated mode at both edges: see [`Self::trigger_edge`].
-    /// The prescaler divides the pulses.
+    /// The prescaler divides the pulses. Those of input `clocked` are
+    /// counted elsewhere.
     // TODO: check on hardware what TI1 and TI2 changing at the same cycle
     // do, which table 37 assumes they do not. The model takes TI1's
     // transition first.
-    fn encode(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+    fn encode(&mut self, cycle: u64, nets: &Nets, clock: &Clock, clocked: Option<usize>) {
         let Some(mut levels) = self.levels else { return };
         let now = self.encoded(cycle, nets, clock);
         for index in 0..2 {
-            if levels[index] == now[index] {
+            if levels[index] == now[index] || clocked == Some(index) {
                 continue;
             }
             levels[index] = now[index];
@@ -1781,7 +1988,11 @@ impl Regs {
     /// dead time. The timer must be synced to `cycle`.
     fn next_wake(&mut self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
         let end = clock.time_of_edge(cycle);
-        let changes = self.inputs().into_iter().filter_map(|pin| {
+        let pulses = self.pulses(nets, clock, cycle);
+        let pulses = pulses.as_ref();
+        let clocked = pulses.map(|pulses| pulses.pin);
+        let followed = self.inputs().into_iter().filter(|&pin| Some(pin) != clocked);
+        let changes = followed.filter_map(|pin| {
             let change = nets.reading_changes_in(pin.input, end..).next()?;
             Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         });
@@ -1796,7 +2007,9 @@ impl Regs {
         let outputs =
             self.channels.iter().flat_map(|c| iter::once(&c.main).chain(&c.complementary));
         let dead_times = outputs.filter_map(|output| output.pending(cycle));
-        let next = self.next_event().map(|(at, _)| at).into_iter().chain(changes).chain(flips);
+        let pulse = pulses.and_then(|pulses| self.next_pulse(pulses, clock));
+        let event = self.next_event(pulses, clock).map(|(at, _)| at);
+        let next = event.into_iter().chain(pulse).chain(changes).chain(flips);
         next.chain(pending).chain(dead_times).min()
     }
 
@@ -2084,7 +2297,8 @@ impl Regs {
     /// TIM1_ETR. The model starts ETR's filter and prescaler again, so a
     /// change while the counter runs on ETR faults.
     fn write_etr(&mut self, value: u8) -> Result<(), PeripheralFault> {
-        if value != self.etr && self.etr_used() && self.cr1 & CEN != 0 {
+        let used = self.etr_used() || value & ECE != 0;
+        if value != self.etr && used && self.cr1 & CEN != 0 {
             return self.unmodelled("changing TIM1's ETR while the counter runs");
         }
         self.etr = value;

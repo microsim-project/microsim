@@ -128,10 +128,10 @@ firmware switches on, such as the HSE of an STM32, looks for its clock then.
 
 A timer that counts a pin that carries a clock need not see its edges either.
 `Wave::edges_to` has those that go one way, and says how many there are between
-two times and when the n-th comes. An AVR's timers count Tn with it, and the
-RP2040's PWM its B inputs. They wake only for a count that raises an interrupt
-or changes an output, unless the clock is too fast for the chip's own, when they
-have to look at each edge.
+two times and when the n-th comes. An AVR's timers count Tn with it, the
+RP2040's PWM its B inputs, and an STM8S's TIM1 ETR, TI1 or TI2. They wake only
+for a count that raises an interrupt or changes an output, unless the clock is
+too fast for the chip's own, when they have to look at each edge.
 
 A chip puts a clock out the same way. The clock controller drives a net inside
 the chip, and the port passes the clock on to the pin, as an STM8S does for
