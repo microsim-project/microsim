@@ -501,6 +501,16 @@ fn the_prescalers_divide_the_clocks() {
     assert_eq!(b.switched, Some(125_000));
 }
 
+/// ES0261 rev 5 section 2.1.2: "The minimum frequency that can be used as CPU
+/// clock is 100 kHz." HPRE 1101 divides the HSI by 128, to 62.5 kHz.
+#[test]
+fn an_hclk_below_100_khz_is_refused() {
+    let mut b = bench();
+    let refusal = refusal("an HCLK below 100 kHz (ES0261 rev 5 section 2.1.2)");
+    assert_eq!(b.write(CFGR, 0b1101 << 4), refusal);
+    assert_eq!(b.read(CFGR), Ok(0));
+}
+
 /// FLASH_ACR's wait states limit HCLK: RM0316 rev 10 section 4.5.1 allows 24
 /// MHz without one.
 #[test]

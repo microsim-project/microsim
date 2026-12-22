@@ -5,8 +5,9 @@
 //! asks for the HSI, the HSE or the PLL, and SWS shows the one in use, which
 //! follows SW once the clock asked for is ready. HCLK is SYSCLK divided by the
 //! AHB prescaler, PCLK1 and PCLK2 are HCLK divided by the APB1 and APB2
-//! prescalers (section 9.4.2), and PCLK1 may not exceed 36 MHz (section 9.2):
-//! see [`crate::clocks`].
+//! prescalers (section 9.4.2). PCLK1 may not exceed 36 MHz (section 9.2), and
+//! HCLK may not go below 100 kHz (ES0261 rev 5 section 2.1.2): see
+//! [`crate::clocks`].
 //!
 //! The PLL multiplies its input by PLLMUL, from 2 to 16. PLLSRC selects the
 //! input: the HSI divided by 2, or the HSI or the HSE divided by PREDIV
@@ -240,6 +241,9 @@ const PLL_OUT: RangeInclusive<u64> = 16_000_000..=72_000_000;
 
 /// PCLK1's highest frequency, section 9.2.
 const PCLK1_MAX: u64 = 36_000_000;
+
+/// The CPU clock's lowest frequency, ES0261 rev 5 section 2.1.2.
+const HCLK_MIN: u64 = 100_000;
 
 /// fHSE_ext, the clock a bypassed HSE takes: DocID026415 rev 5 table 36.
 const BYPASS_HZ: RangeInclusive<u64> = 1_000_000..=32_000_000;
@@ -588,6 +592,9 @@ impl Rcc {
         let (pclk1, pclk2) = (ppre(tree.cfgr, PPRE1), ppre(tree.cfgr, PPRE2));
         if hz / pclk1 > PCLK1_MAX {
             return refused("a PCLK1 above 36 MHz (RM0316 rev 10 section 9.2)");
+        }
+        if hz < HCLK_MIN {
+            return refused("an HCLK below 100 kHz (ES0261 rev 5 section 2.1.2)");
         }
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let changed = hz != clocks.hclk();
