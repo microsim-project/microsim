@@ -1,13 +1,17 @@
-//! RCC's peripheral reset registers, RCC_IOPRSTR, RCC_AHBRSTR, RCC_APBRSTR1 and
-//! RCC_APBRSTR2: RM0490 rev 6 sections 6.4.8 to 6.4.11 and RM0444 rev 6
-//! sections 5.4.9 to 5.4.12.
+//! RCC's peripheral reset registers, which hold peripherals in reset.
+//!
+//! They are RCC_IOPRSTR, RCC_AHBRSTR, RCC_APBRSTR1 and RCC_APBRSTR2 on the C0
+//! and the G0 (RM0490 rev 6 sections 6.4.8 to 6.4.11, RM0444 rev 6 sections
+//! 5.4.9 to 5.4.12), and RCC_APB2RSTR, RCC_APB1RSTR and RCC_AHBRSTR on the F3
+//! (RM0316 rev 10 sections 9.4.4, 9.4.5 and 9.4.11).
 //!
 //! A bit that is set holds a peripheral in reset: its registers at their reset
 //! values, and its pins and requests released. The manuals do not say what an
 //! access to one in reset does, so that is a fault. Each bit has the place of
-//! the peripheral's bit in the clock enable registers. The WWDG and the RTC
-//! have none, and FLASHRST "can only be set when the flash memory is in power
-//! down mode", so it stays 0.
+//! the peripheral's bit in a clock enable register, which [`ResetRegister`]
+//! names. On the C0 and the G0, the WWDG and the RTC have none, and FLASHRST
+//! "can only be set when the flash memory is in power down mode", so it stays
+//! 0. On the F3, the DMAs and CRC have none.
 //!
 //! Setting a reserved bit is a fault, but for a write that sets all 32, as the
 //! `HAL_DeInit` of the vendors' HALs does to reset every peripheral.
@@ -22,20 +26,48 @@ pub const AHBRSTR: u32 = 0x28;
 pub const APBRSTR1: u32 = 0x2C;
 pub const APBRSTR2: u32 = 0x30;
 
-/// How far after a reset register its peripherals' enable register is.
-const ENABLES: u32 = 0x10;
-
-/// RCC_AHBRSTR's FLASHRST.
+/// RCC_AHBRSTR's FLASHRST on the C0 and the G0.
 const FLASHRST: u32 = 1 << 8;
 
-/// The registers, each with the bits that do not reset the peripheral which the
-/// enable register clocks by them: FLASHRST, and in RCC_APBRSTR1 those of
-/// RTCAPBEN and WWDGEN.
-const REGISTERS: [(u32, u32); 4] =
-    [(IOPRSTR, 0), (AHBRSTR, FLASHRST), (APBRSTR1, 0b11 << 10), (APBRSTR2, 0)];
+/// A peripheral reset register, as a family has it.
+#[derive(Clone, Copy, Debug)]
+pub struct ResetRegister {
+    /// Its offset in RCC.
+    pub offset: u32,
+    /// The offset of the enable register whose bits are in the same places.
+    pub enables: u32,
+    /// The bits of the enable register that reset nothing.
+    pub without: u32,
+    /// Of those, the bits that can be written, and stay 0, if they clock a
+    /// peripheral.
+    pub ignored: u32,
+}
+
+/// The C0's and the G0's: each 0x10 before its enable register. RCC_AHBRSTR
+/// has no FLASHRST to speak of, and RCC_APBRSTR1 nothing for RTCAPBEN and
+/// WWDGEN.
+pub const C0: [ResetRegister; 4] = [
+    ResetRegister { offset: IOPRSTR, enables: IOPRSTR + 0x10, without: 0, ignored: 0 },
+    ResetRegister {
+        offset: AHBRSTR,
+        enables: AHBRSTR + 0x10,
+        without: FLASHRST,
+        ignored: FLASHRST,
+    },
+    ResetRegister { offset: APBRSTR1, enables: APBRSTR1 + 0x10, without: 0b11 << 10, ignored: 0 },
+    ResetRegister { offset: APBRSTR2, enables: APBRSTR2 + 0x10, without: 0, ignored: 0 },
+];
+
+/// The F3's, RM0316 rev 10 sections 9.4.4 to 9.4.8 and 9.4.11. RCC_AHBRSTR has
+/// nothing for DMA1EN, DMA2EN and CRCEN of RCC_AHBENR, and is reserved there.
+pub const F3: [ResetRegister; 3] = [
+    ResetRegister { offset: 0x0C, enables: 0x18, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x10, enables: 0x1C, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x28, enables: 0x14, without: 0b100_0011, ignored: 0 },
+];
 
 /// The peripheral reset registers of a chip.
-pub struct PeripheralResets([Register; 4]);
+pub struct PeripheralResets(Vec<Register>);
 
 /// One register, with the base address of the peripheral behind each bit.
 struct Register {
@@ -46,21 +78,31 @@ struct Register {
     ignored: u32,
 }
 
+impl Register {
+    /// The register `register` of `chip`, as after reset.
+    fn of(chip: &Description, register: &ResetRegister) -> Register {
+        let gates = chip.gates.iter().filter(|gate| gate.register == register.enables);
+        let gates: Vec<_> = gates.map(|gate| (1 << gate.bit, &gate.peripheral)).collect();
+        let gated = gates.iter().fold(0, |bits, &(bit, _)| bits | bit);
+        let peripherals = gates.into_iter().filter(|&(bit, _)| register.without & bit == 0);
+        let peripherals = peripherals.map(|(bit, name)| {
+            let peripheral = chip.peripheral(name).expect("a gate's peripheral is described");
+            (bit, peripheral.base)
+        });
+        let (offset, peripherals) = (register.offset, peripherals.collect());
+        Register { offset, value: 0, peripherals, ignored: register.ignored & gated }
+    }
+}
+
 impl PeripheralResets {
-    /// The registers of `chip`, as after reset.
+    /// The registers of `chip`, a C0 or a G0, as after reset.
     pub fn new(chip: &Description) -> PeripheralResets {
-        PeripheralResets(REGISTERS.map(|(offset, without)| {
-            let gates = chip.gates.iter().filter(|gate| gate.register == offset + ENABLES);
-            let gates: Vec<_> = gates.map(|gate| (1 << gate.bit, &gate.peripheral)).collect();
-            let has = |bit: u32| gates.iter().any(|&(gate, _)| gate == bit);
-            let ignored = if offset == AHBRSTR && has(FLASHRST) { FLASHRST } else { 0 };
-            let peripherals = gates.into_iter().filter(|&(bit, _)| without & bit == 0);
-            let peripherals = peripherals.map(|(bit, name)| {
-                let peripheral = chip.peripheral(name).expect("a gate's peripheral is described");
-                (bit, peripheral.base)
-            });
-            Register { offset, value: 0, peripherals: peripherals.collect(), ignored }
-        }))
+        PeripheralResets::with(chip, &C0)
+    }
+
+    /// The registers `registers` of `chip`, as after reset.
+    pub fn with(chip: &Description, registers: &[ResetRegister]) -> PeripheralResets {
+        PeripheralResets(registers.iter().map(|register| Register::of(chip, register)).collect())
     }
 
     /// The value of the register at `offset` in RCC, if it is one of them.
