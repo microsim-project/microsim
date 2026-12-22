@@ -40,6 +40,11 @@ pub(crate) struct SysTick {
     // with the core clock's. The model assumes every `divider`-th cycle,
     // counting from power-on.
     divider: Option<u32>,
+    /// The core cycle at which its clocks stopped, while they are.
+    stopped_at: Option<u64>,
+    /// The core cycles for which its clocks were stopped before that, which
+    /// it does not count. Its other cycles are less these.
+    stopped_for: u64,
     /// What SYST_CALIB reads as.
     calib: u32,
 }
@@ -59,25 +64,49 @@ impl SysTick {
             countflag: false,
             synced: 0,
             divider,
+            stopped_at: None,
+            stopped_for: 0,
             calib,
         }
+    }
+
+    /// Stop its clocks at `cycle`, after [`SysTick::pends`]: it holds its
+    /// count until [`SysTick::start`].
+    pub(crate) fn stop(&mut self, cycle: u64) {
+        self.stopped_at = Some(cycle);
+    }
+
+    /// Start its clocks again at `cycle`.
+    pub(crate) fn start(&mut self, cycle: u64) {
+        if let Some(stopped) = self.stopped_at.take() {
+            self.stopped_for += cycle - stopped;
+        }
+    }
+
+    /// The cycle that it counts at the core's cycle `cycle`.
+    fn own(&self, cycle: u64) -> u64 {
+        self.stopped_at.map_or(cycle, |stopped| stopped.min(cycle)) - self.stopped_for
     }
 
     /// Bring SysTick up to `cycle`. Returns whether it reached zero with
     /// TICKINT set, which pends the SysTick exception.
     pub(crate) fn pends(&mut self, cycle: u64) -> bool {
-        self.sync(cycle) && self.tickint
+        self.sync(self.own(cycle)) && self.tickint
     }
 
     /// The next cycle at which SysTick will pend its exception, for a core
-    /// that sleeps until then.
+    /// that sleeps until then. None while its clocks are stopped.
     pub(crate) fn next_event(&self) -> Option<u64> {
-        if self.tickint { self.next_crossing_cycle() } else { None }
+        if !self.tickint || self.stopped_at.is_some() {
+            return None;
+        }
+        Some(self.next_crossing_cycle()? + self.stopped_for)
     }
 
     /// Read the register at `offset` at `cycle`, after [`SysTick::pends`].
     /// `None` if it is not one of SysTick's.
     pub(crate) fn read(&mut self, offset: u32, cycle: u64) -> Option<u32> {
+        let cycle = self.own(cycle);
         Some(match offset {
             reg::SYST_CSR => {
                 let value = u32::from(self.enable)
@@ -97,6 +126,7 @@ impl SysTick {
     /// Write the register at `offset` at `cycle`, after [`SysTick::pends`].
     /// `false` if it is not one of SysTick's.
     pub(crate) fn write(&mut self, offset: u32, value: u32, cycle: u64) -> bool {
+        let cycle = self.own(cycle);
         match offset {
             reg::SYST_CSR => {
                 self.reanchor(cycle);
@@ -213,6 +243,8 @@ mod tests {
             countflag: false,
             synced: 0,
             divider: None,
+            stopped_at: None,
+            stopped_for: 0,
             calib: 0,
         }
     }
@@ -279,5 +311,30 @@ mod tests {
         assert_eq!(st.value_at(23), 1);
         assert_eq!(st.value_at(24), 0);
         assert_eq!(st.next_crossing_cycle(), Some(24));
+    }
+
+    /// While its clocks are stopped, SysTick holds its count and has no event,
+    /// and then counts on from there. On the reference clock, the divider holds
+    /// where it was too.
+    #[test]
+    fn a_stopped_systick_counts_on_from_where_it_was() {
+        for divider in [None, Some(8)] {
+            let mut running = systick(5, 9);
+            running.core_clock = divider.is_none();
+            running.divider = divider;
+            let mut stopped = running.clone();
+            assert!(!stopped.pends(3));
+            stopped.stop(3);
+            assert!(!stopped.pends(1000), "{divider:?}");
+            assert_eq!(stopped.next_event(), None, "{divider:?}");
+            stopped.start(1003);
+            assert_eq!(stopped.next_event(), running.next_event().map(|at| at + 1000));
+            for cycle in 3..200 {
+                let pends = running.pends(cycle);
+                assert_eq!(stopped.pends(cycle + 1000), pends, "{divider:?} at {cycle}");
+                let count = running.read(reg::SYST_CVR, cycle);
+                assert_eq!(stopped.read(reg::SYST_CVR, cycle + 1000), count);
+            }
+        }
     }
 }

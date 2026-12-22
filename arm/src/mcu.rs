@@ -26,6 +26,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
 
+use crate::deep_sleep::{self, DeepSleep};
 use crate::step::Slowly;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
 
@@ -458,7 +459,7 @@ impl<K: Send + 'static> Describe<K> for Builder<K> {
 /// What the chip around an Arm core needs of it, whichever architecture
 /// it has. Each core's [`Core`] impl hands its work to the functions
 /// below, which do it alike for each.
-trait Cortex: Sized + Send + 'static {
+pub(crate) trait Cortex: Sized + Send + 'static {
     type Config;
 
     fn new(config: Self::Config) -> Self;
@@ -472,6 +473,14 @@ trait Cortex: Sized + Send + 'static {
     /// changes something: the PC, the SP and IPSR.
     fn place(&self) -> (u32, u32, u32);
     fn sleeping(&self) -> bool;
+    /// Where the core stands in deep sleep, if it sleeps that way.
+    fn deep_sleep(&mut self) -> &mut Option<DeepSleep>;
+    /// Whether something wakes the core, with its lines as they were set.
+    fn wakes(&mut self) -> bool;
+    /// Stop SysTick's clocks at the current cycle.
+    fn stop_systick(&mut self);
+    /// Start SysTick's clocks again at the current cycle.
+    fn start_systick(&mut self);
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles>;
     fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
     where
@@ -506,6 +515,22 @@ impl Cortex for Cpu {
 
     fn sleeping(&self) -> bool {
         Cpu::sleeping(self)
+    }
+
+    fn deep_sleep(&mut self) -> &mut Option<DeepSleep> {
+        &mut self.deep_sleep
+    }
+
+    fn wakes(&mut self) -> bool {
+        Cpu::has_work(self)
+    }
+
+    fn stop_systick(&mut self) {
+        self.scs.stop_systick(Cpu::now(self));
+    }
+
+    fn start_systick(&mut self) {
+        self.scs.start_systick(Cpu::now(self));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -555,6 +580,22 @@ impl Cortex for v7m::Cpu {
 
     fn sleeping(&self) -> bool {
         v7m::Cpu::sleeping(self)
+    }
+
+    fn deep_sleep(&mut self) -> &mut Option<DeepSleep> {
+        &mut self.deep_sleep
+    }
+
+    fn wakes(&mut self) -> bool {
+        v7m::Cpu::has_work(self)
+    }
+
+    fn stop_systick(&mut self) {
+        self.scs.stop_systick(v7m::Cpu::now(self));
+    }
+
+    fn start_systick(&mut self) {
+        self.scs.start_systick(v7m::Cpu::now(self));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -610,6 +651,9 @@ fn advance<C: Cortex>(
         return Ok(Step::Waiting(core.now(), Request::Reset(what)));
     }
     core.set_lines(lines);
+    if let Some(step) = deep_sleep::advance(core) {
+        return Ok(step);
+    }
     let (place, start) = (core.place(), core.now());
     let mut bus = InstructionBus { mem, chip, start };
     let cycles = match core.begin(&mut bus) {
@@ -643,6 +687,9 @@ fn resume<C: Cortex>(
     mem: &mut Memory,
     chip: &Chip,
 ) -> Result<Step, ComponentFault> {
+    if let Some(step) = deep_sleep::heard(core) {
+        return answer.map(|_| step);
+    }
     let mut bus = InstructionBus { mem, chip, start: core.now() };
     match core.resume(&mut bus, answer) {
         Slowly::Done(result) => result.map(|_| Step::Running),

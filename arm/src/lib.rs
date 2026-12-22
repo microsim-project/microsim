@@ -11,6 +11,7 @@ pub use microsim_core::peripheral::Size;
 mod alu;
 pub mod bare;
 pub mod cpu;
+pub mod deep_sleep;
 pub mod mcu;
 pub mod scs;
 mod step;

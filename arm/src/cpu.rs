@@ -27,6 +27,7 @@ use std::convert::Infallible;
 use super::{Answer, Bus, ComponentFault, Size};
 pub use crate::alu::flag;
 use crate::alu::{add_with_carry, sign_extend};
+use crate::deep_sleep::{self, DeepSleep};
 use crate::scs::{self, Scs, exception};
 use crate::step::{self, Cx, Finished, Slowly, Stepping, Waiting};
 
@@ -66,6 +67,10 @@ pub struct Config {
     /// HardFault handler. For machines without a vector table, and for
     /// finding the cause of a HardFault.
     pub stop_on_hard_fault: bool,
+    /// Whether the chip around the core models deep sleep, which stops the
+    /// core's clock: see [`crate::deep_sleep`]. Without it, going into deep
+    /// sleep is a fault, as it has to be on a core with no chip around it.
+    pub deep_sleep: bool,
 }
 
 impl Config {
@@ -83,6 +88,7 @@ impl Config {
             // NOREF: no reference clock. SKEW: no exact 10 ms value.
             systick_calib: 0xC000_0000,
             stop_on_hard_fault: false,
+            deep_sleep: false,
         }
     }
 }
@@ -131,13 +137,6 @@ impl From<ComponentFault> for Trap {
 
 type Exec = Result<Cycles, Trap>;
 
-/// SCR.SLEEPDEEP selects deep sleep, which the architecture leaves to the
-/// chip (ARMv6-M ARM B3.2.7). On the STM32C0 it is Stop or Standby mode,
-/// with the clocks stopped (RM0490 rev 6 section 5.3.2), which is not
-/// modelled.
-const DEEP_SLEEP: ComponentFault =
-    ComponentFault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" };
-
 /// How the core sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sleep {
@@ -170,6 +169,8 @@ pub struct Cpu {
     /// CONTROL.nPRIV: Thread mode is unprivileged.
     npriv: bool,
     sleep: Option<Sleep>,
+    /// Where the core stands in deep sleep, if it sleeps that way.
+    pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
     event: bool,
     /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
@@ -421,6 +422,7 @@ impl Cpu {
             spsel: false,
             npriv: false,
             sleep: None,
+            deep_sleep: None,
             event: false,
             reset_requested: false,
             scs: Scs::new(config),
@@ -762,11 +764,14 @@ impl Cpu {
         Ok(RETURN_CYCLES)
     }
 
-    /// Sleep, unless SCR.SLEEPDEEP selects deep sleep, which is not
-    /// modelled. WFI, WFE and sleep-on-exit all come here.
+    /// Sleep, deeply if SCR.SLEEPDEEP selects that. It is a fault if the
+    /// chip does not model it. WFI, WFE and sleep-on-exit all come here.
     fn go_to_sleep(&mut self, sleep: Sleep) -> Result<(), ComponentFault> {
         if self.scs.sleep_deep {
-            return Err(DEEP_SLEEP);
+            if !self.config.deep_sleep {
+                return Err(deep_sleep::UNMODELLED);
+            }
+            self.deep_sleep = Some(DeepSleep::Entering);
         }
         self.sleep = Some(sleep);
         Ok(())

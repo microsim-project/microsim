@@ -477,8 +477,10 @@ impl<'a> BusCx<'a> {
     }
 
     /// Halt the core for `cycles` after the instruction that made this
-    /// access, as an AVR does after it reads its EEPROM. Only a register
-    /// access may ask for this.
+    /// access, as an AVR does after it reads its EEPROM. A peripheral that
+    /// hears in [`Peripheral::sleep`] that the core wakes may ask for it too,
+    /// for the time the chip takes to wake: then the core halts from there.
+    /// Nothing else may.
     pub fn halt_core(&mut self, cycles: u64) {
         self.halt += cycles;
     }

@@ -798,6 +798,17 @@ impl Scs {
         self.systick.next_event()
     }
 
+    /// Stop SysTick's clocks at `cycle`, as deep sleep does.
+    pub(crate) fn stop_systick(&mut self, cycle: u64) {
+        self.sync(cycle);
+        self.systick.stop(cycle);
+    }
+
+    /// Start SysTick's clocks again at `cycle`.
+    pub(crate) fn start_systick(&mut self, cycle: u64) {
+        self.systick.start(cycle);
+    }
+
     // ---- registers ----
 
     /// Read `size` at `offset`, of a register that takes it: see

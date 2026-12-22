@@ -17,19 +17,19 @@ use microsim_core::chip::{BuildError, Wiring};
 use crate::{Config, Size, v7m};
 
 /// `fault`, raised by the peripheral `peripheral`, as the chip names it.
-fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+pub(crate) fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
     ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
 /// The fault `fault` in U1, the chip "TEST" that most tests build.
-fn in_u1(fault: ComponentFault) -> Fault {
+pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
     let component = Component { reference: "U1".into(), value: Some("TEST".into()) };
     Fault::Component { component, fault }
 }
 
 /// A chip that a closure describes, adding the nets and drivers of its
 /// peripherals to the chip's component.
-struct Described<F>(F);
+pub(crate) struct Described<F>(pub(crate) F);
 
 impl<K, F> Describe<K> for Described<F>
 where
@@ -238,7 +238,7 @@ async fn answer_fetches_slowly(cx: Cx<Code>) {
 /// Writing 1 starts a count of 100 cycles, after which it requests IRQ 0
 /// until 0 is written.
 #[derive(Clone, Default)]
-struct TimerRegs {
+pub(crate) struct TimerRegs {
     start: bool,
     flag_at: Option<u64>,
 }
@@ -265,7 +265,7 @@ impl Registers for TimerRegs {
     }
 }
 
-async fn count(cx: Cx<TimerRegs>) {
+pub(crate) async fn count(cx: Cx<TimerRegs>) {
     loop {
         while !cx.regs(|regs| std::mem::take(&mut regs.start)) {
             cx.written().await;

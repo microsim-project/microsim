@@ -506,6 +506,7 @@ impl Describe for Config {
             systick_divider: core.systick.map(|systick| systick.divider),
             systick_calib: core.systick.map_or(0, |systick| systick.calibration),
             stop_on_hard_fault: false,
+            deep_sleep: false,
         };
         let mut builder = Builder::new(&chip.name, config, core.reset_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);

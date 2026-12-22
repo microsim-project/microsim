@@ -425,15 +425,15 @@ fn sleep_on_exit_sleeps_after_the_handler() {
     assert_eq!(step(&mut m), 0);
 }
 
-/// Each way into deep sleep is a fault, as the chips' deep sleep modes are not
-/// modelled.
+/// Each way into deep sleep is a fault on a core whose config does not say
+/// that the chip around it models deep sleep.
 ///
 /// DDI 0419E sections B3.2.7, "System Control Register, SCR", and B1.5.17,
 /// "Power management": SLEEPDEEP selects deep sleep for WFI, WFE and
 /// sleep-on-exit, and the chip decides what that is. On the STM32C0 it is Stop
 /// or Standby mode (RM0490 rev 6 section 5.3.2, table 28).
 #[test]
-fn deep_sleep_is_not_modelled() {
+fn deep_sleep_without_a_chip_that_models_it_is_a_fault() {
     let wfi = thumb_asm!(
         "
             .word 0x20003000, main
