@@ -118,6 +118,14 @@
 //! with BKIN after BKP, they reach the timer on the signal `<TIMx>_BRK_ACTH`
 //! (see [`internal_break_of`]).
 //!
+//! In one-pulse mode (OPM) the counter stops "at the next update event
+//! (clearing the bit CEN)" (sections 17.3.20 and 17.4.1), one that UG or a
+//! trigger makes included, but not an overflow that is none because of UDIS or
+//! the repetition counter. The combined reset and trigger mode starts it again
+//! at once.
+// TODO: check on hardware that UG clears CEN with OPM set, as section 17.4.1
+// reads.
+//!
 //! A channel with CCxS = 01 captures from its own input, and with 10 from its
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
 //! (section 18.4.7). While CCxE is set, each active edge, rising, falling or
@@ -219,7 +227,7 @@
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC,
-//! one-pulse mode, encoder modes 1 and 2, ETR's sources on the
+//! encoder modes 1 and 2, ETR's sources on the
 //! chip, OCREF clear by a comparator, the combined, asymmetric and
 //! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
@@ -247,10 +255,8 @@
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
 //! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
-//! `Regs::tick`). Errata that cannot arise, as they need what is refused:
-//! one-pulse mode in combined reset and trigger mode (ES0568 section 2.6.1,
-//! ES0418 section 2.8.1) and the bidirectional break
-//! (ES0418 section 2.8.4).
+//! `Regs::tick`). An erratum that cannot arise, as it needs what is refused, is
+//! that of the bidirectional break (ES0418 section 2.8.4).
 
 use std::iter;
 
@@ -1611,6 +1617,13 @@ struct Break {
     active: bool,
 }
 
+impl Break {
+    fn new(source: BreakSource, net: NetId) -> Self {
+        let seen = Cursor::START;
+        Break { source, net, seen, level: Level::Floating, enabled: false, active: false }
+    }
+}
+
 /// A DMA request: the update's, or a channel's.
 #[derive(Clone)]
 struct Request {
@@ -1666,6 +1679,29 @@ struct Channel {
     filter: Filter,
     high: bool,
     events: u32,
+}
+
+impl Channel {
+    /// A channel as after a reset, with the drivers of its outputs.
+    fn new(output: Option<DriverId>, complement: Option<DriverId>) -> Self {
+        Channel {
+            output,
+            complement,
+            ccr: 0,
+            ccr_now: 0,
+            ocref: false,
+            compare: false,
+            matched: false,
+            driven: Drive::HighZ,
+            driven_n: Drive::HighZ,
+            ref_seen: false,
+            ref_at: 0,
+            seen: Cursor::START,
+            filter: Filter::new(Level::Low),
+            high: false,
+            events: 0,
+        }
+    }
 }
 
 /// The flags of TIMx_SR that request the interrupt, each at the bit of its
@@ -1744,6 +1780,9 @@ pub struct Regs {
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
     /// The clock tree keeps it while CEN is.
     ck_psc: u64,
+    /// Whether the clock tree keeps the timer's clock for it, as CEN was at the
+    /// last [`Regs::hold_clock`].
+    held: bool,
     /// The cycle of the counter's next tick while it runs.
     next_tick: Option<u64>,
     /// CK_PSC cycles the prescaler had counted when the counter stopped, or has
@@ -1782,32 +1821,12 @@ impl Regs {
             pins;
         let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
             .chain(internal_break.map(|net| (BreakSource::Internal, net)))
-            .map(|(source, net)| Break {
-                source,
-                net,
-                seen: Cursor::START,
-                level: Level::Floating,
-                enabled: false,
-                active: false,
-            })
+            .map(|(source, net)| Break::new(source, net))
             .collect();
         let channels = (0..caps.channels)
-            .map(|index| Channel {
-                output: outputs.get(index).copied(),
-                complement: complements.get(index).copied().flatten(),
-                ccr: 0,
-                ccr_now: 0,
-                ocref: false,
-                compare: false,
-                matched: false,
-                driven: Drive::HighZ,
-                driven_n: Drive::HighZ,
-                ref_seen: false,
-                ref_at: 0,
-                seen: Cursor::START,
-                filter: Filter::new(Level::Low),
-                high: false,
-                events: 0,
+            .map(|index| {
+                let complement = complements.get(index).copied().flatten();
+                Channel::new(outputs.get(index).copied(), complement)
             })
             .collect();
         Regs {
@@ -1850,6 +1869,7 @@ impl Regs {
             arr_now: caps.counter,
             raised_at: [0; 18],
             ck_psc: 1,
+            held: false,
             next_tick: None,
             prescaled: 0,
             dead_time: 0,
@@ -2024,6 +2044,7 @@ impl Regs {
         self.follow_acknowledges(cx);
         self.follow_inputs(cx);
         self.sync(cx.cycle);
+        self.hold_clock(cx);
     }
 
     /// Catch up with every tick at or before `cycle`.
@@ -2042,7 +2063,8 @@ impl Regs {
             self.count(quiet as u32);
             let at = next + quiet * period;
             self.tick(at);
-            self.next_tick = Some(at + self.period());
+            // One-pulse mode may have stopped the counter.
+            self.next_tick = self.running().then(|| at + self.period());
         }
     }
 
@@ -2205,7 +2227,8 @@ impl Regs {
 
     /// An update event: the active registers take the preload values.
     /// Without preload, ARR and CCRx already hold them. With AOE set and no
-    /// break requested, MOE is set (section 20.6.14).
+    /// break requested, MOE is set (section 20.6.14). With OPM set, the counter
+    /// stops.
     fn update(&mut self) {
         (self.psc_now, self.arr_now) = (self.psc, self.arr);
         for channel in &mut self.channels {
@@ -2215,6 +2238,9 @@ impl Regs {
         // active".
         if self.bdtr & AOE != 0 && !self.breaking() {
             self.bdtr |= MOE;
+        }
+        if self.cr1 & OPM != 0 {
+            self.cr1 &= !CEN;
         }
     }
 
@@ -2817,6 +2843,7 @@ impl Regs {
         }
         if value & UG != 0 {
             self.generate_update(cx.cycle);
+            self.hold_clock(cx);
         }
         // Section 18.4.6: with the channel an output, "CC1IF flag is
         // set". With it an input, "The current value of the counter is
@@ -3061,9 +3088,6 @@ impl Regs {
         if value & !self.caps.cr1 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
         }
-        if value & OPM != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "timer one-pulse mode (OPM)" });
-        }
         if value & CKD == CKD {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
@@ -3184,7 +3208,7 @@ impl Regs {
         self.forget_matches();
         self.prescaled = 0;
         if self.next_tick.is_some() {
-            self.next_tick = Some(cycle + self.period());
+            self.next_tick = self.running().then(|| cycle + self.period());
         }
         self.compare();
     }
@@ -3586,6 +3610,8 @@ mod capabilities_tests;
 mod filter_tests;
 #[cfg(test)]
 mod g0_tests;
+#[cfg(test)]
+mod one_pulse_tests;
 #[cfg(test)]
 mod slave_tests;
 #[cfg(test)]

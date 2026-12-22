@@ -65,6 +65,17 @@
 //! event itself only with URS clear, section 18.4.1 the update interrupt alone.
 //! The model follows the second, as for UG.
 //!
+//! OCxFE, on a channel in PWM mode 1 or 2, makes an edge of TRGI in the reset,
+//! trigger and combined modes act "like a compare match" on OCxREF, which takes
+//! the level that it has after the match (sections 17.3.20 and 17.4.8). It sets
+//! no flag. In the other slave modes OCxFE is a fault, as the manuals do not
+//! say what it does there.
+//!
+//! In combined reset and trigger mode with OPM and MSM set, a trigger that
+//! comes while the counter is at ARR gives no pulse (ES0568 rev 4 section 2.6.1
+//! and ES0418 rev 6 section 2.8.1), which is a finding. With it allowed, the
+//! model gives the pulse.
+//!
 //! ES0418 rev 6 section 2.8.5, a trigger from TIM1 or TIM15 that a slave with a
 //! slower clock misses, cannot arise, as the model's timers share one clock.
 
@@ -92,6 +103,11 @@ pub mod ts {
 
 /// What a timer reads ETR for, in findings.
 const ETR: &str = "a timer's external trigger input ETR";
+
+/// What a one-pulse timer in the combined mode with MSM runs into.
+const LOST_PULSE: &str = "a one-pulse timer in combined reset and trigger mode with MSM, whose \
+                          trigger comes at CNT = ARR (ES0568 rev 4 section 2.6.1, ES0418 rev 6 \
+                          section 2.8.1)";
 
 /// The SMS of `smcr`, a TIMx_SMCR.
 pub(super) fn sms_of(smcr: u32) -> u32 {
@@ -266,13 +282,22 @@ impl Regs {
         }
     }
 
-    /// Set or clear CEN. While it is set, the clock tree keeps the timer's
-    /// clock.
+    /// Set or clear CEN.
     pub(super) fn enable(&mut self, on: bool, cx: &mut BusCx) {
         if on == self.running() {
             return;
         }
         self.cr1 = if on { self.cr1 | CEN } else { self.cr1 & !CEN };
+        self.hold_clock(cx);
+    }
+
+    /// Have the clock tree keep the timer's clock while CEN is set, which an
+    /// update event clears in one-pulse mode.
+    pub(super) fn hold_clock(&mut self, cx: &mut BusCx) {
+        let on = self.running();
+        if std::mem::replace(&mut self.held, on) == on {
+            return;
+        }
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
         shared.gates.hold(self.gate, on);
@@ -469,6 +494,14 @@ impl Regs {
     fn triggered(&mut self, cycle: u64, cx: &mut BusCx) {
         self.raise(TIF, cycle);
         let mode = self.slave_mode();
+        if mode == sms::RESET_TRIGGER
+            && self.running()
+            && self.cr1 & OPM != 0
+            && self.smcr & MSM != 0
+            && self.cnt == self.arr_now
+        {
+            cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), LOST_PULSE));
+        }
         if matches!(mode, sms::RESET | sms::RESET_TRIGGER) {
             self.generate_update(cycle);
         }
@@ -478,7 +511,23 @@ impl Regs {
         }
         if mode == sms::EXTERNAL_CLOCK {
             self.clock_edge(cycle);
+        } else {
+            self.match_fast_outputs();
         }
+    }
+
+    /// Give OCxREF of the channels with OCxFE in a PWM mode the level that it
+    /// has after a match: that of CNT = CCRx, which is not below CCRx counting
+    /// up.
+    fn match_fast_outputs(&mut self) {
+        for index in self.outputs() {
+            if fast(self.ccmr, index + 1)
+                && let Some(pwm2) = self.pwm2(index)
+            {
+                self.channels[index].ocref = self.down != pwm2;
+            }
+        }
+        self.clear_outputs();
     }
 
     /// Take a write of TIMx_SMCR.
@@ -541,6 +590,13 @@ impl Regs {
         if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }
+        if matches!(mode, sms::ENCODER_3 | sms::GATED | sms::EXTERNAL_CLOCK)
+            && (1..=6).any(|n| fast(ccmr, n))
+        {
+            return refuse(
+                "a timer's fast output (OCxFE) in gated, external clock or encoder mode",
+            );
+        }
         match mode {
             sms::DISABLED => return Ok(()),
             0b0001 | 0b0010 if self.caps.up_down => {
@@ -587,6 +643,12 @@ impl Regs {
 fn clearable(ccmr: [u32; 3], n: usize) -> bool {
     let channel = ccmr[(n - 1) / 2] >> ccmr_shift(n);
     channel & CC1S == 0 && channel & OC1CE != 0
+}
+
+/// Whether channel `n` is an output with OCxFE set in `ccmr`, the TIMx_CCMRx.
+fn fast(ccmr: [u32; 3], n: usize) -> bool {
+    let channel = ccmr[(n - 1) / 2] >> ccmr_shift(n);
+    channel & CC1S == 0 && channel & OC1FE != 0
 }
 
 /// Whether ETR can clock or trigger the counter with `cr1` and `smcr`.

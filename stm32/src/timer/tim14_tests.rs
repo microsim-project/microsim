@@ -497,7 +497,6 @@ fn registers_read_by_byte_and_written_by_halfword() {
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::CR1, OPM), refused("timer one-pulse mode (OPM)"));
     assert_eq!(b.write(reg::CR1, CKD), refused("the reserved TIMx_CR1 CKD value 11"));
     assert_eq!(b.write(reg::CR1, 1 << 4), refused("a reserved bit of TIMx_CR1"));
     assert_eq!(b.write(reg::DIER, 1 << 2), refused("a reserved bit of TIMx_DIER"));

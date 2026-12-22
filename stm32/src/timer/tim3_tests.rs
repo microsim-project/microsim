@@ -556,7 +556,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         b.write(reg::CCER, ccnp(4)),
         refused("TIMx_CCER CCxNP, which only input capture uses")
     );
-    assert_eq!(b.write(reg::CR1, OPM), refused("timer one-pulse mode (OPM)"));
     assert_eq!(b.write(reg::CR1, 1 << 10), refused("a reserved bit of TIMx_CR1"));
 
     // Section 18.3.9: "the DIR and CMS bits must not be changed at the same

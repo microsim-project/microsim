@@ -511,3 +511,15 @@ fn a_comparator_limits_the_current_cycle_by_cycle() {
         assert!(changes.iter().all(|&(_, level)| level == Level::Low));
     }
 }
+
+/// RM sections 17.4.1, 18.4.1 and 20.3.1: with OPM set, "Counter stops counting
+/// at the next update event (clearing the bit CEN)". TIM14 has no OPM.
+#[test]
+fn a_one_pulse_counter_stops_at_the_update_event() {
+    for base in [TIM1_BASE, TIM3_BASE, TIM16_BASE, TIM17_BASE] {
+        let mut b = bench(base);
+        b.set(reg::ARR, 9).at(100).set(reg::CR1, OPM | CEN);
+        assert_eq!((b.at(109).read(reg::CNT), b.read(reg::CR1)), (9, OPM | CEN), "{base:#x}");
+        assert_eq!((b.at(150).read(reg::CNT), b.read(reg::CR1)), (0, OPM), "{base:#x}");
+    }
+}
