@@ -119,6 +119,20 @@ fn the_selected_edges_set_the_pending_bit() {
     }
 }
 
+/// A pin that changes right after an access at the same edge has changed after
+/// it, and its edge counts like any other, once.
+#[test]
+fn an_edge_at_the_instant_of_an_access_is_not_lost() {
+    let mut b = bench();
+    b.lines(1, 1, 0).at(100).set(reg::PR, 1);
+    let driver = b.drivers[PA0];
+    b.mcu.drive(driver, Drive::High);
+    assert_eq!(b.read(reg::PR), 0);
+    assert_eq!(b.at(101).read(reg::PR), 1);
+    b.set(reg::PR, 1);
+    assert_eq!(b.at(110).read(reg::PR), 0);
+}
+
 /// RM section 12.2.4: "The pending register is only set when the CPU Interrupt
 /// Mask Register (EXTI_IMR) is configured as unmasked."
 #[test]

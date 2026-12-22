@@ -125,6 +125,30 @@ fn a_rising_edge_sets_the_rising_pending_bit() {
     assert_eq!(b.at(210).pending(), (1, 0), "the falling edge is not selected");
 }
 
+/// A pin that changes right after an access at the same edge has changed after
+/// it, and its edge counts like any other, once.
+#[test]
+fn an_edge_at_the_instant_of_an_access_is_not_lost() {
+    let mut b = bench();
+    b.line0(1, 0).at(100).set(reg::RPR1, 1);
+    let pa0 = b.pa0;
+    b.mcu.drive(pa0, Drive::High);
+    assert_eq!(b.pending(), (0, 0));
+    assert_eq!(b.at(101).pending(), (1, 0));
+    b.set(reg::RPR1, 1);
+    assert_eq!(b.at(110).pending(), (0, 0));
+}
+
+/// So does one right after the write that unmasks the line.
+#[test]
+fn an_edge_at_the_instant_that_unmasks_its_line_counts() {
+    let mut b = bench();
+    b.at(100).line0(1, 0);
+    let pa0 = b.pa0;
+    b.mcu.drive(pa0, Drive::High);
+    assert_eq!(b.at(101).pending(), (1, 0));
+}
+
 /// RM0490 rev 6 section 14.5.5: FPIF "is set upon a falling edge event", which
 /// FTSR1 enables (section 14.5.2).
 #[test]

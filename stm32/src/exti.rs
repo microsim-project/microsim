@@ -55,7 +55,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Change, Level, NetId};
+use microsim_core::sim::net::{Change, Level, NetId, Nets};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::{
@@ -184,6 +184,44 @@ fn each(mut lines: u32) -> impl Iterator<Item = usize> {
     })
 }
 
+/// What an EXTI line saw of its net when the line was last looked at.
+///
+/// A net can change again at the very instant of an access, after it, so the
+/// time alone does not tell what is new.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    net: NetId,
+    level: Level,
+}
+
+impl Seen {
+    /// The changes of `net` up to `until` since `last`, which was at `since`,
+    /// and what the line has seen with them.
+    ///
+    /// Without a `last`, or with one on another net, the line starts at the
+    /// level that `net` has at `since`.
+    pub fn changes(
+        last: Option<Seen>,
+        nets: &Nets,
+        net: NetId,
+        since: Time,
+        until: Time,
+    ) -> (Vec<Change>, Seen) {
+        let then = nets.level_at(net, since);
+        let mut from = last.filter(|seen| seen.net == net).map_or(then, |seen| seen.level);
+        let later = nets.changes_in(net, (Bound::Excluded(since), Bound::Included(until)));
+        let levels = iter::once((since, then)).chain(later.map(|change| (change.time, change.to)));
+        let mut changes = vec![];
+        for (time, to) in levels {
+            if to != from {
+                changes.push(Change { time, from, to });
+                from = to;
+            }
+        }
+        (changes, Seen { net, level: from })
+    }
+}
+
 /// The registers and the pending edges.
 #[derive(Clone)]
 pub struct Regs {
@@ -216,6 +254,8 @@ pub struct Regs {
     /// For each line that can set its pending bit, its port value and the
     /// net it was last caught up on.
     watching: [Option<(u32, NetId)>; 16],
+    /// What each of these lines has seen at `seen`.
+    last: [Option<Seen>; 16],
 }
 
 impl Regs {
@@ -254,6 +294,7 @@ impl Regs {
             raised_at: [0; 32],
             remaps,
             watching: [None; 16],
+            last: [None; 16],
         }
     }
 
@@ -291,6 +332,7 @@ impl Regs {
         let shared = cx.shared::<Shared>();
         let mut remapped = false;
         let watching = std::mem::take(&mut self.watching);
+        let last = std::mem::take(&mut self.last);
         for line in each(self.active()) {
             let Some(inputs) = self.source(line, shared) else { continue };
             let net = inputs.nets[line];
@@ -300,17 +342,16 @@ impl Regs {
             if inputs.analog >> line & 1 != 0 {
                 continue;
             }
-            let mut high = cx.nets.level_at(net, self.seen) == Level::High;
-            let unseen = (Bound::Excluded(self.seen), Bound::Included(until));
-            for Change { time, to: level, .. } in cx.nets.changes_in(net, unseen) {
-                findings.extend(Finding::unclear_input(level, net, time, BY));
-                let now_high = level == Level::High;
-                let selected = if now_high { self.rtsr } else { self.ftsr };
-                if now_high != high && selected >> line & 1 != 0 {
+            let (changes, seen) = Seen::changes(last[line], cx.nets, net, self.seen, until);
+            self.last[line] = Some(seen);
+            for Change { time, from, to } in changes {
+                findings.extend(Finding::unclear_input(to, net, time, BY));
+                let [was_high, high] = [from, to].map(|level| level == Level::High);
+                let selected = if high { self.rtsr } else { self.ftsr };
+                if high != was_high && selected >> line & 1 != 0 {
                     let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
-                    self.arriving.push((at, line, now_high));
+                    self.arriving.push((at, line, high));
                 }
-                high = now_high;
             }
         }
         self.seen = until;
@@ -578,7 +619,10 @@ impl Regs {
         self.catch_up(cx);
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        self.write_register(offset & !3, value << shift, size_mask(size) << shift, cx)
+        self.write_register(offset & !3, value << shift, size_mask(size) << shift, cx)?;
+        // A line that this enables sees its pin from now on.
+        self.catch_up(cx);
+        Ok(())
     }
 }
 

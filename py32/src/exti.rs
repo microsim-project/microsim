@@ -40,9 +40,10 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Change, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::exti::Seen;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
@@ -148,6 +149,8 @@ pub struct Regs {
     imr: u32,
     /// The pins' changes up to this time have been looked at.
     seen: Time,
+    /// What each line that can raise an interrupt has seen by then.
+    last: [Option<Seen>; 19],
     /// Edges found but not yet synchronised: the cycle at which each sets its
     /// pending bit, and its line.
     arriving: Vec<(u64, usize)>,
@@ -172,6 +175,7 @@ impl Regs {
             exticr: [0; 3],
             imr: IMR_RESET,
             seen: Time::ZERO,
+            last: [None; 19],
             arriving: Vec::new(),
             raised_at: [0; 19],
         }
@@ -215,23 +219,22 @@ impl Regs {
         let mut findings = Vec::new();
         let until = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
+        let last = std::mem::take(&mut self.last);
         for line in each(self.active()) {
             if self.is_analog(line, shared) {
                 continue;
             }
             let net = self.net(line, shared);
-            let history = cx.nets.history(net);
-            let start = history.partition_point(|&(time, _)| time <= self.seen);
-            let mut high = history[start.saturating_sub(1)].1 == Level::High;
-            for &(time, level) in history[start..].iter().take_while(|&&(time, _)| time <= until) {
-                findings.extend(Finding::unclear_input(level, net, time, BY));
-                let now_high = level == Level::High;
-                let selected = if now_high { self.rtsr } else { self.ftsr };
-                if now_high != high && selected >> line & 1 != 0 {
+            let (changes, seen) = Seen::changes(last[line], cx.nets, net, self.seen, until);
+            self.last[line] = Some(seen);
+            for Change { time, from, to } in changes {
+                findings.extend(Finding::unclear_input(to, net, time, BY));
+                let [was_high, high] = [from, to].map(|level| level == Level::High);
+                let selected = if high { self.rtsr } else { self.ftsr };
+                if high != was_high && selected >> line & 1 != 0 {
                     let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
                     self.arriving.push((at, line));
                 }
-                high = now_high;
             }
         }
         self.seen = until;
@@ -381,7 +384,10 @@ impl MemoryMapped for Regs {
         self.catch_up(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        self.write_register(offset & !3, value << shift & mask, mask, cx)
+        self.write_register(offset & !3, value << shift & mask, mask, cx)?;
+        // A line that this enables sees its input from now on.
+        self.catch_up(cx);
+        Ok(())
     }
 }
 
