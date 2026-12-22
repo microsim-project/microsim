@@ -345,8 +345,8 @@ mod pin_tests {
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 
-    use crate::rp2040::{self, Config};
-    use crate::tests::{in_u1, release, rom};
+    use crate::rp2040::{self};
+    use crate::tests::{config, in_u1, release, rom};
 
     const GPIO_IN: u32 = 0xD000_0004;
     const GPIO_HI_IN: u32 = 0xD000_0008;
@@ -359,7 +359,7 @@ mod pin_tests {
         let wire = sim.add_net("WIRE");
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
-        let id = Mcu::builder("U1", Config::new(&rom()))
+        let id = Mcu::builder("U1", config(&rom()))
             .connect(name, wire)
             .rails(rails)
             .build(&mut sim)
@@ -564,7 +564,7 @@ mod pin_tests {
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
-        let chip = Mcu::builder("U1", Config::new(&rom())).connect("QSPI_SD4", wire);
+        let chip = Mcu::builder("U1", config(&rom())).connect("QSPI_SD4", wire);
         let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");
         };

@@ -201,8 +201,7 @@ mod tests {
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::rp2040::Config;
-    use crate::tests::{in_u1, rom_with};
+    use crate::tests::{config, in_u1, rom_with};
 
     const VREG: u32 = 0x4006_4000;
     const CHIP_RESET: u32 = 0x4006_4008;
@@ -253,7 +252,7 @@ mod tests {
             external
         };
         // nop, and a branch back to it.
-        let chip = Mcu::builder("U1", Config::new(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
+        let chip = Mcu::builder("U1", config(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
         let chip = chip.supply("45", vout).supply("23", dvdd).supply("50", dvdd);
         let id = chip.rails(rails).build(&mut sim).unwrap();
         (Standalone { sim, id, rails }, vout)

@@ -3,8 +3,8 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::rp2040::{self, Config};
-use crate::tests::{in_u1, release, rom_with};
+use crate::rp2040::{self};
+use crate::tests::{config, in_u1, release, rom_with};
 
 const RTC: u32 = 0x4005_C000;
 const CLK_RTC_CTRL: u32 = 0x4000_806C;
@@ -48,7 +48,7 @@ const SECOND: u64 = 10 * PERIOD;
 fn bare() -> Standalone {
     // wfi, and a branch back to it.
     let rom = rom_with(&[0x30, 0xBF, 0xFD, 0xE7]);
-    rp2040::standalone(Config::new(&rom)).unwrap()
+    rp2040::standalone(config(&rom)).unwrap()
 }
 
 /// [`bare`], with `clk_rtc` from the ring oscillator, 6.5 MHz, divided by

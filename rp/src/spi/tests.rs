@@ -6,8 +6,7 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
-use crate::rp2040::Config;
-use crate::tests::{add_crystal, in_u1, release, rom_with};
+use crate::tests::{add_crystal, config, in_u1, release, rom_with};
 
 const SPI0: u32 = 0x4003_C000;
 const SPI1: u32 = 0x4004_0000;
@@ -65,7 +64,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", Config::new(&rom));
+    let chip = Mcu::builder("U1", config(&rom));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };

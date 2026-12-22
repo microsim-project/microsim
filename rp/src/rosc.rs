@@ -1,10 +1,13 @@
 //! The ring oscillator: RP2040 datasheet section 2.17.
 //!
 //! The oscillator clocks the chip from power-up. Its frequency after
-//! reset is the nominal one of the chip's description: "During boot the
+//! reset is the parameter fROSC of the chip's description: "During boot the
 //! ROSC runs at a nominal 6.5 MHz and is guaranteed to be in the range
-//! 1.8 MHz to 12 MHz" (section 2.17.1). A real chip's is somewhere in
-//! that range.
+//! 1.8 MHz to 12 MHz" (section 2.17.1).
+//!
+//! The limits of the clocks that come from it are judged by its actual
+//! frequency, and not by the nominal one. "The user must take care to avoid
+//! exceeding the maximum frequencies" as it varies (section 2.15.2.1).
 //!
 //! Two of the three things that set the frequency are modelled:
 //!
@@ -107,7 +110,7 @@ impl Rosc {
     fn retune(&mut self, code: u32, div: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let (_, (times, over)) = range(code).expect("the range has a model");
         let tree = cx.shared::<Shared>().clocks;
-        let ring_hz = tree.nominal_rosc_hz * u64::from(DIV_RESET);
+        let ring_hz = tree.reset_rosc_hz * u64::from(DIV_RESET);
         tree.with_rosc(ring_hz * times / (over * u64::from(div))).set(cx)?;
         (self.range, self.div) = (code, div);
         Ok(())
@@ -184,10 +187,12 @@ impl Block for Rosc {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
+    use microsim_core::param::Param;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::in_u1;
+    use crate::rp2040::{Config, standalone};
+    use crate::tests::{in_u1, rom};
 
     const ROSC: u32 = 0x4006_0000;
     const CTRL: u32 = ROSC;
@@ -205,7 +210,7 @@ mod tests {
     const TOOHIGH: u32 = 0xFA6;
     const PASS: u32 = 0x9696 << 16;
 
-    /// The ring oscillator's frequency in the chip's description.
+    /// The ring oscillator's nominal frequency, section 2.17.1.
     const ROSC_HZ: u64 = 6_500_000;
 
     fn unmodelled(what: &'static str) -> Result<(), Fault> {
@@ -239,6 +244,35 @@ mod tests {
         assert_eq!(chip.read(FREQB, Size::Word), Ok(0));
         assert_eq!(chip.read(DIV, Size::Word), Ok(0xAA0 + 16));
         assert_eq!(hz(&chip), ROSC_HZ);
+    }
+
+    /// Section 2.17.1: "During boot the ROSC runs at a nominal 6.5 MHz and is
+    /// guaranteed to be in the range 1.8 MHz to 12 MHz."
+    #[test]
+    fn the_oscillator_runs_at_18_to_12_mhz_after_reset() {
+        let after_reset = |param| {
+            let config = Config::new(&rom()).param("fROSC", param).unwrap();
+            hz(&standalone(config).unwrap())
+        };
+        assert_eq!(after_reset(Param::Minimum), 1_800_000);
+        assert_eq!(after_reset(Param::Typical), ROSC_HZ);
+        assert_eq!(after_reset(Param::Maximum), 12_000_000);
+        assert!((1_800_000..=12_000_000).contains(&after_reset(Param::Random)));
+    }
+
+    /// Section 2.15.2.1: "The frequency will vary with PVT ... so the user must
+    /// take care to avoid exceeding the maximum frequencies", of which that of
+    /// clk_sys is 133 MHz (section 2.15.3.1). Undivided, the ring is 16 times
+    /// as fast as after reset: 104 MHz nominally, and 192 MHz on the fastest
+    /// chip.
+    #[test]
+    fn a_fast_oscillator_exceeds_the_highest_clk_sys_where_a_nominal_one_does_not() {
+        let undivided = |param| {
+            let config = Config::new(&rom()).param("fROSC", param).unwrap();
+            standalone(config).unwrap().write(DIV, Size::Word, 0xAA0 + 1)
+        };
+        assert_eq!(undivided(Param::Typical), Ok(()));
+        assert_eq!(undivided(Param::Maximum), unmodelled("a clk_sys of more than 133 MHz"));
     }
 
     /// STATUS reads as that of a running and stable oscillator, and a write

@@ -7,7 +7,7 @@ use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::tests::{in_u1, release, rom_with};
+use crate::tests::{config, in_u1, release, rom_with};
 
 const PWM: u32 = 0x4005_0000;
 const IO_BANK0: u32 = 0x4001_4000;
@@ -43,7 +43,7 @@ const IRQ_WRAP: u32 = 4;
 fn chip() -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let mut chip = crate::rp2040::standalone(crate::rp2040::Config::new(&rom)).unwrap();
+    let mut chip = crate::rp2040::standalone(config(&rom)).unwrap();
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);
     }
@@ -472,7 +472,7 @@ fn chip_with_host() -> (Standalone, DriverId) {
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let config = crate::rp2040::Config::new(&rom);
+    let config = config(&rom);
     let id =
         Mcu::builder("U1", config).connect("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };

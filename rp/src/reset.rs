@@ -155,8 +155,7 @@ mod tests {
     use microsim_core::{ComponentFault, Fault, FindingKind};
 
     use super::*;
-    use crate::rp2040::Config;
-    use crate::tests::{release, rom_with};
+    use crate::tests::{config, release, rom_with};
 
     const CHIP_RESET: u32 = 0x4006_4008;
     const SCRATCH0: u32 = 0x4005_800C;
@@ -188,7 +187,7 @@ mod tests {
             sim.build_component("bench", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(bench, run);
         let program: Vec<u8> = GPIO25_ON.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let id = Mcu::builder("U1", Config::new(&rom_with(&program)))
+        let id = Mcu::builder("U1", config(&rom_with(&program)))
             .connect("RUN", net)
             .rails(rails)
             .build(&mut sim)

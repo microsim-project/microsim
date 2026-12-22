@@ -859,8 +859,7 @@ mod interrupt_tests {
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
-    use crate::rp2040::Config;
-    use crate::tests::{in_u1, release, rom_with};
+    use crate::tests::{config, in_u1, release, rom_with};
 
     const IO_BANK0: u32 = 0x4001_4000;
     const GPIO0_CTRL: u32 = IO_BANK0 + 0x04;
@@ -895,7 +894,7 @@ mod interrupt_tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = Mcu::builder("U1", Config::new(&rom))
+        let id = Mcu::builder("U1", config(&rom))
             .connect("GPIO15", wire)
             .rails(rails)
             .build(&mut sim)

@@ -285,6 +285,20 @@ fn characteristics(
     Ok(Characteristics { thresholds, pad_drivers })
 }
 
+/// The frequency in Hz of the ring oscillator after reset, for the chip being
+/// built, which `chip` describes, with the chip's `params`: the parameter
+/// fROSC.
+fn rosc_hz(chip: &Chip, params: &Params, sim: &sim::Builder) -> Result<u64, String> {
+    let found = chip.parameters.iter().find(|parameter| parameter.symbol == "fROSC");
+    let Some(found) = found.filter(|parameter| parameter.frequency().is_some()) else {
+        return Err("its description needs a checked parameter fROSC, a frequency".into());
+    };
+    match found.frequency_in(params, sim, sim.component())?.as_hz() {
+        0 => Err("parameter fROSC: an oscillator does not run at 0 Hz".into()),
+        hz => Ok(hz),
+    }
+}
+
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
     Err(BuildError::Config { chip: "RP2040".into(), why: why.into() })
 }
@@ -580,7 +594,8 @@ impl Describe for Config {
             stop_on_hard_fault: false,
             deep_sleep: false,
         };
-        let mut builder = Builder::new(&chip.name, config, core.reset_hz);
+        let rosc_hz = rosc_hz(&chip, &self.params, sim).or_else(error)?;
+        let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
         let windows = [memory("xip")?, memory("xip_cache")?];
@@ -654,12 +669,10 @@ impl Describe for Config {
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks };
-        let shared =
-            Shared::new(sim, nets, gpios, &characteristics, outputs, core.reset_hz, crystal);
+        let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
-        let hz = core.reset_hz;
         builder.shared_with(move |chip| {
-            let clk_peri = chip.add_oscillator(hz, false);
+            let clk_peri = chip.add_oscillator(rosc_hz, false);
             for id in on_clk_peri {
                 chip.place(id, clk_peri);
             }
@@ -681,7 +694,7 @@ mod tests {
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use super::*;
-    use crate::tests::{in_u1, rom};
+    use crate::tests::{config, in_u1, rom};
 
     /// The interrupts of a peripheral, by number.
     fn interrupts(chip: &Chip, name: &str) -> Vec<u32> {
@@ -821,7 +834,7 @@ mod tests {
     /// at VTOR, which is 0 after reset.
     #[test]
     fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
-        let chip = standalone(Config::new(&rom())).unwrap();
+        let chip = standalone(config(&rom())).unwrap();
         assert_eq!(chip.cpu.pc, 0x100);
     }
 
@@ -830,9 +843,7 @@ mod tests {
     /// The ROM is 16 kB (section 2.6.1), and so is its image.
     #[test]
     fn a_boot_rom_image_of_another_size_is_refused() {
-        let Err(error) = standalone(Config::new(&[0; 0x3FFF])) else {
-            panic!("the image is too short")
-        };
+        let Err(error) = standalone(config(&[0; 0x3FFF])) else { panic!("the image is too short") };
         assert_eq!(
             error.to_string(),
             "cannot build the RP2040: the boot ROM's image has 16383 bytes, and the ROM 16384"
@@ -845,7 +856,7 @@ mod tests {
     /// fault is generated)."
     #[test]
     fn a_write_to_the_rom_has_no_effect() {
-        let mut chip = standalone(Config::new(&rom())).unwrap();
+        let mut chip = standalone(config(&rom())).unwrap();
         assert_eq!(chip.write(0, Size::Word, 0), Ok(()));
         assert_eq!(chip.read(0, Size::Word), Ok(0x2004_2000));
     }
@@ -857,7 +868,7 @@ mod tests {
     /// as a bad address. What it does on the chip, the section does not say.
     #[test]
     fn the_sram_is_one_region_of_264_kb() {
-        let mut chip = standalone(Config::new(&rom())).unwrap();
+        let mut chip = standalone(config(&rom())).unwrap();
         for address in [0x2000_0000, 0x2004_0000, 0x2004_1FFC] {
             assert_eq!(chip.write(address, Size::Word, address), Ok(()));
             assert_eq!(chip.read(address, Size::Word), Ok(address));
@@ -874,7 +885,7 @@ mod tests {
     /// Hardware without a model never acts as a plain register file.
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
-        let mut chip = standalone(Config::new(&rom())).unwrap();
+        let mut chip = standalone(config(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0050, Size::Word), Err(no_model("SIO", Some("FIFO_ST"), 0x50)));
         assert_eq!(
             chip.write(0x4000_C004, Size::Word, 0),
@@ -895,7 +906,7 @@ mod tests {
     /// through "a bus interposer".
     #[test]
     fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
-        let mut chip = standalone(Config::new(&rom())).unwrap();
+        let mut chip = standalone(config(&rom())).unwrap();
         assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
         for alias in [0x1000, 0x2000, 0x3000] {
             assert_eq!(
@@ -915,7 +926,7 @@ mod tests {
     /// level".
     #[test]
     fn the_sio_has_no_aliases_for_atomic_access() {
-        let mut chip = standalone(Config::new(&rom())).unwrap();
+        let mut chip = standalone(config(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0FFC, Size::Word), Err(no_model("SIO", None, 0xFFC)));
         assert_eq!(
             chip.write(0xD000_1000, Size::Word, 1),
@@ -1012,7 +1023,7 @@ mod tests {
     fn the_supply_pins_are_those_of_table_642() {
         use microsim_core::chip::Supply;
 
-        let supplies = Describe::supplies(&Config::new(&rom()));
+        let supplies = Describe::supplies(&config(&rom()));
         let pins: Vec<(&str, &str, Supply)> = supplies
             .iter()
             .map(|supply| (&supply.pin[..], &supply.name[..], supply.kind))
@@ -1059,7 +1070,7 @@ mod tests {
 
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
-        let chip = || Mcu::builder("U1", Config::new(&rom()));
+        let chip = || Mcu::builder("U1", config(&rom()));
         let error = chip().supply("1", rails.vcc).build(&mut sim).err();
         let why = "its pin 10, IOVDD, is not connected".to_owned();
         assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));
@@ -1085,7 +1096,7 @@ mod tests {
         let mut y1 = sim.build_component("Y1", None);
         let crystal = Crystal::new(Frequency::from_mhz(12));
         add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
-        let chip = Mcu::builder("U1", Config::new(&rom())).rails(rails);
+        let chip = Mcu::builder("U1", config(&rom())).rails(rails);
         let chip = chip.connect("XIN", ends[0]).connect("XOUT", ends[1]);
         let id = chip.build(&mut sim).unwrap();
         let mut chip = Standalone { sim, id, rails };

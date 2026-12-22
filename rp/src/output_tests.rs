@@ -7,7 +7,7 @@ use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
 use crate::rp2040::{Config, standalone};
-use crate::tests::{release, rom, rom_with};
+use crate::tests::{config, release, rom, rom_with};
 
 // RP2040-datasheet build 4c5ccacb2c2f tables 344, 283, 287 and 17.
 const PAD_GPIO4: u32 = 0x4001_C014;
@@ -55,7 +55,7 @@ fn measured(config: Config, volts: f64, high: bool) -> [f64; 4] {
 /// table 346.
 #[test]
 fn a_pin_drives_through_the_resistance_of_its_drive_strength() {
-    let config = || Config::new(&rom());
+    let config = || config(&rom());
     assert_eq!(measured(config(), 3.3, false), [250.0, 125.0, 63.0, 42.0]);
     assert_eq!(measured(config(), 3.3, true), [340.0, 170.0, 85.0, 57.0]);
 }
@@ -63,7 +63,7 @@ fn a_pin_drives_through_the_resistance_of_its_drive_strength() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 346: DRIVE resets to 1, 4 mA.
 #[test]
 fn a_test_sets_the_resistance_at_every_strength() {
-    let config = Config::new(&rom()).param("ROL(GPIO4)", "40 ohm").unwrap();
+    let config = config(&rom()).param("ROL(GPIO4)", "40 ohm").unwrap();
     assert_eq!(measured(config, 3.3, false), [40.0; 4]);
 }
 
@@ -74,7 +74,7 @@ fn a_test_sets_the_resistance_at_every_strength() {
 fn a_change_of_the_strength_leaves_the_pin_at_its_level() {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let mut chip = standalone(Config::new(&rom)).unwrap();
+    let mut chip = standalone(config(&rom)).unwrap();
     // Past the power-on reset, which resets the pads.
     chip.run_to(Time::from_us(10)).unwrap();
     drive(&mut chip, true);

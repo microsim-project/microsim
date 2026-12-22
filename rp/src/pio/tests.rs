@@ -12,8 +12,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::rp2040::Config;
-use crate::tests::{in_u1, release, rom_with};
+use crate::tests::{config, in_u1, release, rom_with};
 
 const PIO0: u32 = 0x5020_0000;
 const PIO1: u32 = 0x5030_0000;
@@ -88,7 +87,7 @@ fn chip() -> (Standalone, DriverId) {
     sim.drive(host, Drive::Low);
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let id = Mcu::builder("U1", Config::new(&rom))
+    let id = Mcu::builder("U1", config(&rom))
         .connect("GPIO3", wire)
         .rails(rails)
         .build(&mut sim)

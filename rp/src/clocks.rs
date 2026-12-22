@@ -311,7 +311,7 @@ pub(crate) struct Xosc {
 pub(crate) struct Tree {
     /// The frequency of the ring oscillator's output after reset, in
     /// hertz.
-    pub(crate) nominal_rosc_hz: u64,
+    pub(crate) reset_rosc_hz: u64,
     /// The frequency of the ring oscillator's output, in hertz.
     rosc_hz: u64,
     /// The crystal oscillator, if it is enabled.
@@ -339,7 +339,7 @@ impl Tree {
     /// from clk_ref" (section 2.13.2).
     pub(crate) fn new(rosc_hz: u64) -> Tree {
         Tree {
-            nominal_rosc_hz: rosc_hz,
+            reset_rosc_hz: rosc_hz,
             rosc_hz,
             xosc: None,
             plls: [Pll::Off; 2],

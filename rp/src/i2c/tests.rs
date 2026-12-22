@@ -6,8 +6,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::{ComponentFault, ComponentId, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
-use crate::rp2040::Config;
-use crate::tests::{in_u1, release, rom_with};
+use crate::tests::{config, in_u1, release, rom_with};
 
 const I2C0: u32 = 0x4004_4000;
 const I2C1: u32 = 0x4004_8000;
@@ -112,7 +111,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", Config::new(&rom));
+    let chip = Mcu::builder("U1", config(&rom));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };

@@ -120,8 +120,8 @@ mod tests {
     use microsim_core::{ComponentFault, Fault};
 
     use super::*;
-    use crate::rp2040::{Config, RUN, USB};
-    use crate::tests::{in_u1, rom_with};
+    use crate::rp2040::{RUN, USB};
+    use crate::tests::{config, in_u1, rom_with};
 
     /// An RP2040 that loops for ever, with the pins that `wire` puts on nets.
     fn board(wire: impl Fn(&mut Sim, Rails) -> Vec<(&'static str, NetId)>) -> Standalone {
@@ -129,7 +129,7 @@ mod tests {
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let pins = wire(&mut sim, rails);
         // nop, and a branch back to it.
-        let mut chip = Mcu::builder("U1", Config::new(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
+        let mut chip = Mcu::builder("U1", config(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
         for (pin, net) in pins {
             chip = chip.connect(pin, net);
         }

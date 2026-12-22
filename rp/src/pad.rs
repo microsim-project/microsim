@@ -559,8 +559,8 @@ mod tests {
     use microsim_core::{ComponentFault, Fault, FindingKind};
 
     use super::*;
-    use crate::rp2040::{Config, RUN};
-    use crate::tests::{release, rom_with};
+    use crate::rp2040::RUN;
+    use crate::tests::{config, release, rom_with};
 
     const GPIO_IN: u32 = 0xD000_0004;
     const GPIO_HI_IN: u32 = 0xD000_0008;
@@ -583,7 +583,7 @@ mod tests {
         sim.add_source(usb, rails.gnd, 3.3);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = Mcu::builder("U1", Config::new(&rom))
+        let id = Mcu::builder("U1", config(&rom))
             .connect(pin, net)
             .supply("48", usb)
             .rails(rails)

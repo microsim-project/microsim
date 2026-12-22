@@ -14,8 +14,8 @@ name = "RP2040"
 # fields", DDI0419 E section B1.5.4.
 #
 # Not checked, for two reasons. The core clock after reset is the ring
-# oscillator's, "a nominal 6.5 MHz and is guaranteed to be in the range 1.8
-# MHz to 12 MHz", section 2.17: the value here is the nominal one. And the
+# oscillator's: the value here is the nominal one, and the model takes the
+# parameter fROSC. And the
 # SysTick's reference is not the core clock divided, but "a 1 us pulse",
 # "generated in the watchdog block as timer_tick", section 2.4.5.1.1, which
 # this format cannot say yet. Table 92 gives a calibration value of 0.
@@ -469,6 +469,17 @@ checked = true
 vcc = 3.3
 low = { volts = 0.5, current = "12 mA" }
 high = { volts = 2.62, current = "12 mA" }
+checked = true
+
+# The ring oscillator's frequency during boot, which the core starts with and
+# for which the datasheet has no symbol. Section 2.17.1: "a nominal 6.5 MHz and
+# is guaranteed to be in the range 1.8 MHz to 12 MHz". Section 2.15.2.1 has it
+# "typically 6 MHz", with the same limits.
+[parameter.fROSC]
+type = "frequency"
+minimum = "1.8 MHz"
+typical = "6.5 MHz"
+maximum = "12 MHz"
 checked = true
 
 # Table 646: the pulls of the digital pins, "Standard and FT". By tables 639
