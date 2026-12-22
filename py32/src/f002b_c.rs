@@ -8,8 +8,14 @@
 use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{Context, PeripheralDescription};
 
-use crate::f002b::{PWR_LACKS, SYSCFG_LACKS, TIM14_LACKS, add_boot};
-use crate::{Description, dbg, flash, pwr, spi, syscfg, timer};
+use crate::f002b::{ADC_LACKS, PWR_LACKS, SYSCFG_LACKS, TIM14_LACKS, add_boot};
+use crate::{Description, adc, dbg, flash, pwr, spi, syscfg, timer};
+
+/// Add the ADC. Section 13.4.4: ADC_CFGR1 has no DMAEN and DMACFG either.
+pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    adc::add_f002b_c(description, chip, cx);
+    lacking::add(description, ADC_LACKS, cx);
+}
 
 /// Add DBG, whose DBG_IDCODE is known.
 pub fn add_dbg(description: &PeripheralDescription, _: &Description, cx: &mut Context) {

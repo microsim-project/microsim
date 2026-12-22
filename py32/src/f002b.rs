@@ -22,10 +22,13 @@ use microsim_stm32::{BootMemory, Context, PeripheralDescription, Shared, gpio};
 use crate::flash::SWDIO_ON_PC0;
 use crate::{Description, adc, dbg, exti, f002a, flash, pwr, spi, syscfg, timer, usart};
 
-/// Add the ADC. Section 13.10.4: ADC_CFGR1 has no DMAEN and DMACFG.
+/// What ADC_CFGR1 lacks: DMAEN and DMACFG. Section 13.10.4.
+pub(crate) const ADC_LACKS: &[(u32, Lack)] = &[(adc::reg::CFGR1, Lack::Bits(0b11))];
+
+/// Add the ADC.
 pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     adc::add_f002b(description, chip, cx);
-    lacking::add(description, &[(adc::reg::CFGR1, Lack::Bits(0b11))], cx);
+    lacking::add(description, ADC_LACKS, cx);
 }
 
 /// Add DBG. Section 22.9.3: DBG_APB_FZ1 has only the bit of the LPTIM. Section

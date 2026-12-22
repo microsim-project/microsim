@@ -14,6 +14,7 @@ use crate::py32f030::{Config, device};
 use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1};
 
 mod f002b;
+mod f002b_c;
 
 const ADC: u32 = 0x4001_2400;
 const RCC_APBENR2: u32 = 0x4002_1040;

@@ -123,21 +123,23 @@ pub const F002B_C_FAMILY: Family = Family {
         "BOOT_SIZE",
     ],
     factory: &F002B_C_FACTORY,
-    calibration: |_, _| vec![],
+    calibration: adc::calibration_f002b_c,
     // Section 4.3 of that manual has no layout of the unique ID, so this one
     // has the PY32F002B's.
     ..F002B_FAMILY
 };
 
 /// The factory configuration bytes of the PY32F002B-C that have a model:
-/// [`rcc::F002B_C_FACTORY`] and [`flash::F002B_C_FACTORY`].
-const F002B_C_FACTORY: [(u32, u32); 25] = {
-    let mut words = [(0, 0); 25];
+/// [`rcc::F002B_C_FACTORY`], [`flash::F002B_C_FACTORY`] and
+/// [`adc::F002B_C_FACTORY`].
+const F002B_C_FACTORY: [(u32, u32); 31] = {
+    let mut words = [(0, 0); 31];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
             0..5 => rcc::F002B_C_FACTORY[index],
-            _ => flash::F002B_C_FACTORY[index - 5],
+            5..25 => flash::F002B_C_FACTORY[index - 5],
+            _ => adc::F002B_C_FACTORY[index - 25],
         };
         index += 1;
     }
@@ -194,6 +196,7 @@ fn model(kind: &str) -> Option<Model> {
         "adc" => (adc::add, adc::REGISTERS, &[]),
         "adc_f002a" => (f002a::add_adc, adc::REGISTERS, &[]),
         "adc_f002b" => (f002b::add_adc, adc::REGISTERS, &[]),
+        "adc_f002b_c" => (f002b_c::add_adc, adc::REGISTERS, &[]),
         "comp" => (comp::add, comp::REGISTERS, comp::SIGNALS),
         "comp_f002b" => (comp::add_f002b, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
