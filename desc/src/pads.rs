@@ -42,8 +42,9 @@ struct Through {
 impl PadDrivers {
     /// The pads of `component` in `sim`, with `outputs`, whose datasheet calls
     /// the resistance of a pull-up `up` and that of a pull-down `down`, for the
-    /// chip's `pads`. Those that are not among its `parameters`, and outputs
-    /// that are not given, are as [`Electrical::PLACEHOLDER`] has them.
+    /// chip's `pads`. A pad whose resistance is a parameter of its own, as
+    /// `RPU(NRST)` is, has that. Those that are not among its `parameters`, and
+    /// outputs that are not given, are as [`Electrical::PLACEHOLDER`] has them.
     pub fn new(
         [up, down]: [&str; 2],
         pads: &[String],
@@ -53,7 +54,8 @@ impl PadDrivers {
         sim: &Sim,
         component: ComponentId,
     ) -> Result<PadDrivers, String> {
-        let described = |symbol| parameters.iter().find(|parameter| parameter.symbol == symbol);
+        let described =
+            |symbol: &str| parameters.iter().find(|parameter| parameter.symbol == symbol);
         let ohms = |parameter: &Parameter| {
             let resistance = parameter.resistance_in(params, sim, component);
             resistance.map(Resistance::as_ohms)
@@ -66,12 +68,14 @@ impl PadDrivers {
         let mut own = BTreeMap::new();
         for pad in pads {
             let pull = |symbol| {
-                let of_pad = described(symbol).map(|parameter| Parameter {
-                    symbol: format!("{symbol}({pad})"),
-                    ..parameter.clone()
-                });
-                let set = of_pad.filter(|parameter| params.is_set(&parameter.symbol));
-                set.map(|parameter| ohms(&parameter)).transpose()
+                let own = format!("{symbol}({pad})");
+                // The STM8S has Rpu for its ports and RPU(NRST) for NRST.
+                let named = |other: &&Parameter| other.symbol.eq_ignore_ascii_case(&own);
+                if let Some(parameter) = parameters.iter().find(named) {
+                    return ohms(parameter).map(Some);
+                }
+                let of_pad = described(symbol).filter(|_| params.is_set(&own));
+                of_pad.map(|given| ohms(&Parameter { symbol: own, ..given.clone() })).transpose()
             };
             let output = |symbol| output(&format!("{symbol}({pad})"));
             let set =

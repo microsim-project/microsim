@@ -60,8 +60,9 @@ STM32F303RET = { package = "LQFP64", memory = { flash = 0x8_0000 }, checked = tr
 # The alternate functions of table 14 are not described yet: they are for a
 # model of the GPIO to add, with the signals of the kinds they name.
 [pad]
-PC14 = { functions = ["OSC32_IN"], checked = true }
-PC15 = { functions = ["OSC32_OUT"], checked = true }
+PC13 = { functions = [], output = "power_switch", checked = true }
+PC14 = { functions = ["OSC32_IN"], output = "power_switch", checked = true }
+PC15 = { functions = ["OSC32_OUT"], output = "power_switch", checked = true }
 PF0 = { functions = ["OSC_IN"], checked = true }
 PF1 = { functions = ["OSC_OUT"], checked = true }
 NRST = { functions = ["RCC.NRST"], port = false, checked = true }
@@ -662,6 +663,48 @@ checked = true
 type = "time"
 maximum = "85 us"
 conditions = "VDDA = 3.3 V, TA = -40 to 105 C"
+checked = true
+
+# DocID026415 rev 5 table 67: VOL and VOH of the I/Os. The table gives them at
+# two currents from 2.7 V. This is the one that is not from design simulation, 8
+# mA. The table has 48 mA for the CMOS port, which is a misprint: it has 8 mA for
+# the TTL port, and DS9118 rev 14 table 55, the STM32F303xC's, for both. Table
+# 17: 25 mA for any I/O and control pin. NRST drives low as the I/Os do, as the
+# table gives it nothing of its own.
+[output.standard]
+max_sink = "25 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.0
+low = { volts = 0.4, current = "6 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "6 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 13 note 2: PC13, PC14 and PC15 are supplied through the power switch,
+# which gives 3 mA.
+[output.power_switch]
+max_sink = "25 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 2.0
+low = { volts = 0.4, current = "6 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "6 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 
 # DocID026415 rev 5 table 66: the pull-up of a pad.

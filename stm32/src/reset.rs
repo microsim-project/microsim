@@ -58,7 +58,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Electricals, InputId, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
 
 use crate::{Pin, Shared};
@@ -162,7 +162,7 @@ pub const WOKEN: &str = "PWR_WOKEN";
 /// What the reset logic hears of a reset from.
 pub(crate) struct Sources {
     /// The pin that carries NRST and what its driver is like, if a pin does.
-    pub nrst: Option<(Pin, Electrical)>,
+    pub nrst: Option<(Pin, Electricals)>,
     /// The net of [`WOKEN`].
     pub woken: NetId,
 }
@@ -199,13 +199,13 @@ pub(crate) fn add(
     temporization: Option<Time>,
 ) {
     let woken = sources.woken;
-    let nrst = sources.nrst.map(|(pin, electrical)| {
-        let driver = sim.add_driver(pin.net, electrical);
+    let nrst = sources.nrst.as_ref().map(|(pin, electricals)| {
+        let driver = sim.add_driver(pin.net, electricals.clone());
         if mode.resets() {
             let now = sim.now();
             sim.nets_mut().drive(driver, Drive::PullUp, now);
         }
-        (pin, driver)
+        (*pin, driver)
     });
     let detector = traits.has_brown_out.then(|| Detector::new(sim));
     let logic = Logic { traits, nrst, woken, irhen, temporization, detector };

@@ -38,7 +38,7 @@ use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
+use microsim_core::sim::net::{Electricals, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::{
@@ -87,6 +87,8 @@ pub mod wwdg;
 
 #[cfg(test)]
 mod input_voltage_tests;
+#[cfg(test)]
+mod output_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
@@ -1846,14 +1848,12 @@ fn pad_drivers(
     params: &Params,
     sim: &sim::Sim,
     component: ComponentId,
-) -> Result<(PadDrivers, Electrical), String> {
+) -> Result<(PadDrivers, Electricals), String> {
     let Description { parameters, outputs, pins, .. } = device;
+    let pads: Vec<_> = pins.iter().cloned().chain(["NRST".to_owned()]).collect();
     let pad_drivers =
-        PadDrivers::new(["RPU", "RPD"], pins, outputs, parameters, params, sim, component)?;
-    let mut nrst = Electrical::PLACEHOLDER;
-    if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
-        nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
-    }
+        PadDrivers::new(["RPU", "RPD"], &pads, outputs, parameters, params, sim, component)?;
+    let nrst = pad_drivers.of("NRST");
     Ok((pad_drivers, nrst))
 }
 
@@ -1930,7 +1930,7 @@ struct Options {
     /// See [`Context::voltages`].
     voltages: Voltages,
     /// See [`Context::pad_drivers`], and what the driver of NRST is like.
-    pad_drivers: (PadDrivers, Electrical),
+    pad_drivers: (PadDrivers, Electricals),
     /// See [`Context::temperature`].
     temperature: Option<f64>,
     /// See [`Context::options`].
@@ -1957,7 +1957,7 @@ fn describe<K>(
         voltage_scaling,
         flash_times,
         voltages,
-        pad_drivers: (pad_drivers, nrst_electrical),
+        pad_drivers: (pad_drivers, nrst_electricals),
         temperature,
         words,
         revision,
@@ -2008,7 +2008,7 @@ fn describe<K>(
         stopped.map(|peripheral| id(&peripheral.name)).collect()
     });
     // NRST is a pin whether or not a model of its port takes it.
-    let nrst = chip.nrst.as_ref().map(|pad| (cx.nrst(pad, &chip.inputs.nrst), nrst_electrical));
+    let nrst = chip.nrst.as_ref().map(|pad| (cx.nrst(pad, &chip.inputs.nrst), nrst_electricals));
     if let Some(pin) = cx.board.keys().next() {
         return Err(BuildError::NoSuchPin(NoSuchPin {
             chip: chip.name.clone(),

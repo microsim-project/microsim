@@ -31,7 +31,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{
-    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Thresholds,
+    Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
 };
 use microsim_core::sim::{Builder, Clock, Time, first};
 
@@ -81,17 +81,19 @@ impl MemoryMapped for Logic {
 impl Registers for Logic {}
 
 /// The reset logic, with the NRST pin on `nrst`, which it reads by
-/// `thresholds`, holding the chip in reset for `delay` after power-on if
-/// that is given. The pin has its pull-up, that of `electrical`, from now on.
+/// `thresholds`.
+///
+/// It holds the chip in reset for `delay` after power-on if that is given. The
+/// pin has its pull-up, that of `electricals`, from now on.
 pub fn new(
     sim: &mut Builder,
     nrst: NetId,
-    electrical: Electrical,
+    electricals: Electricals,
     thresholds: &[(f64, Thresholds)],
     delay: Option<Time>,
 ) -> Async<Logic> {
     let input = gpio::input(sim, nrst, thresholds);
-    let driver = sim.add_driver(nrst, electrical);
+    let driver = sim.add_driver(nrst, electricals);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     Async::new(Logic { nrst: (nrst, input, driver), delay }, behaviour)

@@ -255,9 +255,9 @@ PA3 = { functions = [
   "TIM2.CH3",
   "EXTI.PA",
 ], af = { 1 = "TIM3.CH1" }, checked = true }
-PA4 = { functions = ["EXTI.PA"], checked = true }
-PA5 = { functions = ["EXTI.PA"], checked = true }
-PA6 = { functions = ["EXTI.PA"], checked = true }
+PA4 = { functions = ["EXTI.PA"], output = "high_sink", checked = true }
+PA5 = { functions = ["EXTI.PA"], output = "high_sink", checked = true }
+PA6 = { functions = ["EXTI.PA"], output = "high_sink", checked = true }
 PB0 = { functions = [
   "ADC1.AIN0",
   "EXTI.PB",
@@ -284,39 +284,73 @@ PB5 = { functions = [
 ], af = { 6 = "I2C.SDA" }, checked = true }
 PB6 = { functions = ["ADC1.AIN6", "EXTI.PB"], checked = true }
 PB7 = { functions = ["ADC1.AIN7", "EXTI.PB"], checked = true }
-PC1 = { functions = ["TIM1.CH1", "UART2.CK", "EXTI.PC"], checked = true }
-PC2 = { functions = ["TIM1.CH2", "EXTI.PC"], checked = true }
-PC3 = { functions = ["TIM1.CH3", "EXTI.PC"], checked = true }
-PC4 = { functions = ["TIM1.CH4", "EXTI.PC"], checked = true }
-PC5 = { functions = ["SPI.SCK", "EXTI.PC"], checked = true }
-PC6 = { functions = ["SPI.MOSI", "EXTI.PC"], checked = true }
-PC7 = { functions = ["SPI.MISO", "EXTI.PC"], checked = true }
+PC1 = { functions = [
+  "TIM1.CH1",
+  "UART2.CK",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC2 = { functions = [
+  "TIM1.CH2",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC3 = { functions = [
+  "TIM1.CH3",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC4 = { functions = [
+  "TIM1.CH4",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC5 = { functions = [
+  "SPI.SCK",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC6 = { functions = [
+  "SPI.MOSI",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
+PC7 = { functions = [
+  "SPI.MISO",
+  "EXTI.PC",
+], output = "high_sink", checked = true }
 PD0 = { functions = [
   "TIM3.CH2",
   "EXTI.PD",
-], af = { 2 = "CLK.CCO", 3 = "TIM1.BKIN" }, checked = true }
-PD1 = { functions = ["SWIM.SWIM", "EXTI.PD"], checked = true }
+], af = { 2 = "CLK.CCO", 3 = "TIM1.BKIN" }, output = "high_sink", checked = true }
+PD1 = { functions = [
+  "SWIM.SWIM",
+  "EXTI.PD",
+], output = "high_sink", checked = true }
 PD2 = { functions = [
   "TIM3.CH1",
   "EXTI.PD",
-], af = { 1 = "TIM2.CH3" }, checked = true }
+], af = { 1 = "TIM2.CH3" }, output = "high_sink", checked = true }
 PD3 = { functions = [
   "TIM2.CH2",
   "EXTI.PD",
-], af = { 0 = "ADC1.ETR" }, checked = true }
+], af = { 0 = "ADC1.ETR" }, output = "high_sink", checked = true }
 PD4 = { functions = [
   "TIM2.CH1",
   "EXTI.PD",
-], af = { 7 = "BEEP.BEEP" }, checked = true }
+], af = { 7 = "BEEP.BEEP" }, output = "high_sink", checked = true }
 PD5 = { functions = ["UART2.TX", "EXTI.PD"], checked = true }
 PD6 = { functions = ["UART2.RX", "EXTI.PD"], checked = true }
 PD7 = { functions = [
   "EXTI.TLI",
   "EXTI.PD",
 ], af = { 4 = "TIM1.CH4" }, checked = true }
-PE0 = { functions = ["CLK.CCO", "EXTI.PE"], checked = true }
-PE1 = { functions = ["I2C.SCL", "EXTI.PE"], open_drain = true, checked = true }
-PE2 = { functions = ["I2C.SDA", "EXTI.PE"], open_drain = true, checked = true }
+PE0 = { functions = [
+  "CLK.CCO",
+  "EXTI.PE",
+], output = "high_sink", checked = true }
+PE1 = { functions = [
+  "I2C.SCL",
+  "EXTI.PE",
+], open_drain = true, output = "open_drain", checked = true }
+PE2 = { functions = [
+  "I2C.SDA",
+  "EXTI.PE",
+], open_drain = true, output = "open_drain", checked = true }
 PE3 = { functions = ["TIM1.BKIN", "EXTI.PE"], checked = true }
 PE5 = { functions = ["SPI.NSS", "EXTI.PE"], checked = true }
 PE6 = { functions = ["ADC1.AIN9", "EXTI.PE"], checked = true }
@@ -324,7 +358,72 @@ PE7 = { functions = ["ADC1.AIN8", "EXTI.PE"], checked = true }
 PF4 = { functions = ["ADC1.AIN12"], checked = true }
 PG0 = { functions = [], checked = true }
 PG1 = { functions = [], checked = true }
-NRST = { functions = ["RST.NRST"], port = false, checked = true }
+NRST = { functions = [
+  "RST.NRST",
+], port = false, output = "nrst", checked = true }
+
+# VOL and VOH. DS5855 rev 16 table 38: the standard ports. Table 16: 20 mA for any
+# I/O and control pin.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.3
+low = { volts = 1.0, current = "4 mA" }
+high = { volts = 2.0, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 2.0, current = "10 mA" }
+high = { volts = 2.4, current = "10 mA" }
+checked = true
+
+# Table 40: the high sink ports, "HS" in table 5. At 5 V the table has 20 mA
+# too, which is not tested in production as 10 mA is.
+[output.high_sink]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 3.3
+low = { volts = 1.1, current = "10 mA" }
+high = { volts = 1.9, current = "10 mA" }
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 5.0
+low = { volts = 0.9, current = "10 mA" }
+high = { volts = 3.8, current = "10 mA" }
+checked = true
+
+# Table 39: the true open drain ports.
+[output.open_drain]
+max_sink = "20 mA"
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 3.3
+low = { volts = 1.5, current = "10 mA" }
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 5.0
+low = { volts = 1.0, current = "10 mA" }
+checked = true
+
+# Table 41: NRST, whose VOL is given for every VDD.
+[output.nrst]
+max_sink = "20 mA"
+checked = true
+
+[[output.nrst.levels]]
+vcc = 2.95
+low = { volts = 0.5, current = "3 mA" }
+checked = true
 
 # The input thresholds of the pads, VIL and VIH: sure to read low up to
 # 0.3 VDD and high from 0.7 VDD. DS5855 rev 16 table 37, the I/O static

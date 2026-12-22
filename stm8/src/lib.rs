@@ -59,6 +59,8 @@ pub mod unmodelled;
 pub mod wwdg;
 
 #[cfg(test)]
+mod output_tests;
+#[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
 mod tests;

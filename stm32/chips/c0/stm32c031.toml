@@ -938,6 +938,27 @@ BORR_LEV = "10:9"
 BOR_EN = 8
 RDP = "7:0"
 
+# DS13867 rev 4 table 51: VOL and VOH of the I/Os. The table gives them at two
+# currents from 2.7 V. This is the one tested in production, 8 mA. Table 22: 20
+# mA for any I/O and control pin. NRST drives low as the I/Os do, as the table
+# gives it nothing of its own.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.0
+low = { volts = 0.45, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
 # DS13867 rev 4 table 50: VIL and VIH of the I/Os, for VDDIO1 from 2 V to 3.6 V.
 [[thresholds]]
 vcc = 2.0

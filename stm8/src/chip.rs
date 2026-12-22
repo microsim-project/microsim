@@ -71,7 +71,7 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Electrical, InputId, NetId, Rails};
+use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId};
 use microsim_loader::{LoadError, Segment};
@@ -211,15 +211,13 @@ fn pad_drivers(
     params: &Params,
     sim: &Sim,
     component: ComponentId,
-) -> Result<(PadDrivers, Electrical), String> {
+) -> Result<(PadDrivers, Electricals), String> {
     let Description { pads, parameters, outputs, .. } = device;
-    let pads: Vec<_> = pads.iter().map(|pad| pad.name.clone()).collect();
+    let pads = pads.iter().map(|pad| pad.name.clone());
+    let pads: Vec<_> = pads.chain(["NRST".to_owned()]).collect();
     let pad_drivers =
         PadDrivers::new(["Rpu", "Rpd"], &pads, outputs, parameters, params, sim, component)?;
-    let mut nrst = Electrical::PLACEHOLDER;
-    if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
-        nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
-    }
+    let nrst = pad_drivers.of("NRST");
     Ok((pad_drivers, nrst))
 }
 
@@ -1149,7 +1147,7 @@ impl Core for Processor {
             ),
         };
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
-        let (pad_drivers, nrst_electrical) =
+        let (pad_drivers, nrst_electricals) =
             pad_drivers(device, &params, sim, component).map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);
@@ -1284,7 +1282,7 @@ impl Core for Processor {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
         let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
-        let reset = reset::new(sim, nrst, nrst_electrical, &device.thresholds, delay);
+        let reset = reset::new(sim, nrst, nrst_electricals, &device.thresholds, delay);
         peripherals.push("RESET", reset);
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));

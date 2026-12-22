@@ -191,6 +191,7 @@ af.1 = "SPI2.NSS"
 af.2 = "TIM1.CH1"
 af.5 = "LPTIM2.OUT"
 af.7 = "EVENTOUT"
+output = "FT_c"
 checked = true
 
 # An FT_c I/O, as DS12232 rev 5 table 12 has it. Its table 51 gives those a
@@ -215,6 +216,7 @@ af.4 = "SPI2.MISO"
 af.5 = "TIM15.BKIN"
 af.6 = "I2C1.SCL"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PA10]
@@ -224,6 +226,7 @@ af.2 = "TIM1.CH3"
 af.5 = "TIM17.BKIN"
 af.6 = "I2C1.SDA"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PA11]
@@ -233,6 +236,7 @@ af.2 = "TIM1.CH4"
 af.5 = "TIM1.BKIN2"
 af.6 = "I2C2.SCL"
 af.7 = "COMP.COMP1_OUT"
+output = "FT_f"
 checked = true
 
 [pad.PA12]
@@ -242,6 +246,7 @@ af.2 = "TIM1.ETR"
 af.5 = "RCC.I2S_CKIN"
 af.6 = "I2C2.SDA"
 af.7 = "COMP.COMP2_OUT"
+output = "FT_f"
 checked = true
 
 [pad.PA13]
@@ -326,6 +331,7 @@ af.4 = "SPI2.MISO"
 af.5 = "LPTIM1.ETR"
 af.6 = "I2C1.SCL"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB7]
@@ -336,6 +342,7 @@ af.4 = "USART4.CTS"
 af.5 = "LPTIM1.IN2"
 af.6 = "I2C1.SDA"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB8]
@@ -346,6 +353,7 @@ af.4 = "USART3.TX"
 af.5 = "TIM15.BKIN"
 af.6 = "I2C1.SCL"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB9]
@@ -356,6 +364,7 @@ af.4 = "USART3.RX"
 af.5 = "SPI2.NSS"
 af.6 = "I2C1.SDA"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB10]
@@ -366,6 +375,7 @@ af.4 = "USART3.TX"
 af.5 = "SPI2.SCK"
 af.6 = "I2C2.SCL"
 af.7 = "COMP.COMP1_OUT"
+output = "FT_f"
 checked = true
 
 [pad.PB11]
@@ -375,6 +385,7 @@ af.2 = "TIM2.CH4"
 af.4 = "USART3.RX"
 af.6 = "I2C2.SDA"
 af.7 = "COMP.COMP2_OUT"
+output = "FT_f"
 checked = true
 
 [pad.PB12]
@@ -394,6 +405,7 @@ af.4 = "USART3.CTS"
 af.5 = "TIM15.CH1N"
 af.6 = "I2C2.SCL"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB14]
@@ -404,6 +416,7 @@ af.4 = "USART3.RTS_DE_CK"
 af.5 = "TIM15.CH1"
 af.6 = "I2C2.SDA"
 af.7 = "EVENTOUT"
+output = "FT_f"
 checked = true
 
 [pad.PB15]
@@ -412,6 +425,7 @@ af.2 = "TIM1.CH3N"
 af.4 = "TIM15.CH1N"
 af.5 = "TIM15.CH2"
 af.7 = "EVENTOUT"
+output = "FT_c"
 checked = true
 
 # An FT_c I/O, as PA8.
@@ -509,12 +523,14 @@ checked = true
 [pad.PC13]
 af.2 = "TIM1.BKIN"
 functions = ["WKUP2"]
+output = "power_switch"
 checked = true
 
 # DS12232 rev 5 table 12 gives PC14-OSC32_IN the additional function OSC32_IN.
 [pad.PC14]
 af.2 = "TIM1.BKIN2"
 functions = ["OSC32_IN"]
+output = "power_switch"
 checked = true
 
 # DS12232 rev 5 table 12 gives PC15-OSC32_OUT the additional function
@@ -524,12 +540,14 @@ af.0 = "OSC32_EN"
 af.1 = "RCC.OSC_EN"
 af.2 = "TIM15.BKIN"
 functions = ["OSC32_OUT"]
+output = "power_switch"
 checked = true
 
 [pad.PD0]
 af.0 = "EVENTOUT"
 af.1 = "SPI2.NSS"
 af.2 = "TIM16.CH1"
+output = "FT_c"
 checked = true
 
 # An FT_c I/O, as PA8.
@@ -555,6 +573,7 @@ checked = true
 af.0 = "USART3.RTS_DE_CK"
 af.1 = "TIM3.ETR"
 af.2 = "TIM1.CH1N"
+output = "FT_c"
 checked = true
 
 # An FT_c I/O, as PA8.
@@ -1588,6 +1607,82 @@ BORF_LEV = "12:11"
 BORR_LEV = "10:9"
 BOR_EN = 8
 RDP = "7:0"
+
+# DS12232 rev 5 table 52: VOL and VOH of the I/Os. The table gives them at two
+# currents from 2.7 V. This is the one tested in production, 8 mA. The lowest
+# VDD is 1.7 V (table 21). Table 19: 15 mA for any I/O and control pin. NRST
+# drives low as the I/Os do, as the table gives it nothing of its own.
+[output.standard]
+max_sink = "15 mA"
+max_source = "15 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.7
+low = { volts = 0.4, current = "3 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "3 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 52: an FT_c I/O is weaker.
+[output.FT_c]
+max_sink = "15 mA"
+max_source = "15 mA"
+checked = true
+
+[[output.FT_c.levels]]
+vcc = 1.7
+low = { volts = 0.4, current = "1 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "1 mA" }
+checked = true
+
+[[output.FT_c.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "2 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "2 mA" }
+checked = true
+
+# Table 19: an FT_f I/O may sink 20 mA.
+[output.FT_f]
+max_sink = "20 mA"
+max_source = "15 mA"
+checked = true
+
+[[output.FT_f.levels]]
+vcc = 1.7
+low = { volts = 0.4, current = "3 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "3 mA" }
+checked = true
+
+[[output.FT_f.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 52 note 2: PC13, PC14 and PC15 are supplied through the power switch and
+# may source 3 mA together, which one may then source at most.
+[output.power_switch]
+max_sink = "15 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 1.7
+low = { volts = 0.4, current = "3 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "3 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
 
 # DS12232 rev 5 table 51: VIL and VIH of the I/Os but the FT_c ones, for VDDIO1
 # from 1.62 V to 3.6 V. These are the limits that note 2 has tested in

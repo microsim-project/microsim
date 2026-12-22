@@ -207,57 +207,133 @@ PA2 = { functions = ["CLK.OSCOUT", "EXTI.PA"], checked = true }
 PA3 = { functions = [
   "TIM2.CH3",
   "EXTI.PA",
-], af = { 1 = "SPI.NSS" }, checked = true }
+], af = { 1 = "SPI.NSS" }, output = "high_sink", checked = true }
 PB4 = { functions = [
   "I2C.SCL",
   "EXTI.PB",
-], af = { 4 = "ADC1.ETR" }, open_drain = true, checked = true }
+], af = { 4 = "ADC1.ETR" }, open_drain = true, output = "open_drain", checked = true }
 PB5 = { functions = [
   "I2C.SDA",
   "EXTI.PB",
-], af = { 4 = "TIM1.BKIN" }, open_drain = true, checked = true }
+], af = { 4 = "TIM1.BKIN" }, open_drain = true, output = "open_drain", checked = true }
 PC3 = { functions = [
   "TIM1.CH3",
   "EXTI.PC",
-], af = { 3 = "EXTI.TLI", 7 = "TIM1.CH1N" }, checked = true }
+], af = { 3 = "EXTI.TLI", 7 = "TIM1.CH1N" }, output = "high_sink", checked = true }
 PC4 = { functions = [
   "CLK.CCO",
   "TIM1.CH4",
   "ADC1.AIN2",
   "EXTI.PC",
-], af = { 7 = "TIM1.CH2N" }, checked = true }
+], af = { 7 = "TIM1.CH2N" }, output = "high_sink", checked = true }
 PC5 = { functions = [
   "SPI.SCK",
   "EXTI.PC",
-], af = { 0 = "TIM2.CH1" }, checked = true }
+], af = { 0 = "TIM2.CH1" }, output = "high_sink", checked = true }
 PC6 = { functions = [
   "SPI.MOSI",
   "EXTI.PC",
-], af = { 0 = "TIM1.CH1" }, checked = true }
+], af = { 0 = "TIM1.CH1" }, output = "high_sink", checked = true }
 PC7 = { functions = [
   "SPI.MISO",
   "EXTI.PC",
-], af = { 0 = "TIM1.CH2" }, checked = true }
-PD1 = { functions = ["SWIM.SWIM", "EXTI.PD"], checked = true }
+], af = { 0 = "TIM1.CH2" }, output = "high_sink", checked = true }
+PD1 = { functions = [
+  "SWIM.SWIM",
+  "EXTI.PD",
+], output = "high_sink", checked = true }
 PD2 = { functions = [
   "ADC1.AIN3",
   "EXTI.PD",
-], af = { 1 = "TIM2.CH3" }, checked = true }
+], af = { 1 = "TIM2.CH3" }, output = "high_sink", checked = true }
 PD3 = { functions = [
   "ADC1.AIN4",
   "TIM2.CH2",
   "ADC1.ETR",
   "EXTI.PD",
-], checked = true }
+], output = "high_sink", checked = true }
 PD4 = { functions = [
   "BEEP.BEEP",
   "TIM2.CH1",
   "UART1.CK",
   "EXTI.PD",
-], checked = true }
-PD5 = { functions = ["ADC1.AIN5", "UART1.TX", "EXTI.PD"], checked = true }
-PD6 = { functions = ["ADC1.AIN6", "UART1.RX", "EXTI.PD"], checked = true }
-NRST = { functions = ["RST.NRST"], port = false, checked = true }
+], output = "high_sink", checked = true }
+PD5 = { functions = [
+  "ADC1.AIN5",
+  "UART1.TX",
+  "EXTI.PD",
+], output = "high_sink", checked = true }
+PD6 = { functions = [
+  "ADC1.AIN6",
+  "UART1.RX",
+  "EXTI.PD",
+], output = "high_sink", checked = true }
+NRST = { functions = [
+  "RST.NRST",
+], port = false, output = "nrst", checked = true }
+
+# VOL and VOH. DS7147 rev 10 table 39: the standard ports. Table 17: 20 mA for any
+# I/O and control pin.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.3
+low = { volts = 1.0, current = "4 mA" }
+high = { volts = 2.1, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 2.0, current = "10 mA" }
+high = { volts = 2.8, current = "10 mA" }
+checked = true
+
+# Table 41: the high sink ports, "HS" in table 6. At 5 V the table has 20 mA
+# too, which is not tested in production as 10 mA is.
+[output.high_sink]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 3.3
+low = { volts = 1.0, current = "10 mA" }
+high = { volts = 2.1, current = "10 mA" }
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 5.0
+low = { volts = 0.8, current = "10 mA" }
+high = { volts = 4.0, current = "10 mA" }
+checked = true
+
+# Table 40: the true open drain ports.
+[output.open_drain]
+max_sink = "20 mA"
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 3.3
+low = { volts = 1.5, current = "10 mA" }
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 5.0
+low = { volts = 1.0, current = "10 mA" }
+checked = true
+
+# Table 42: NRST, whose VOL is given for every VDD.
+[output.nrst]
+max_sink = "20 mA"
+checked = true
+
+[[output.nrst.levels]]
+vcc = 2.95
+low = { volts = 0.5, current = "2 mA" }
+checked = true
 
 # The input thresholds of the pads, VIL and VIH: sure to read low up to
 # 0.3 VDD and high from 0.7 VDD. DS7147 rev 10 table 38, the I/O static
