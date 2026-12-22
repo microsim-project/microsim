@@ -355,8 +355,8 @@ pub struct Memory {
     /// The external memory interface, which shows accesses to internal
     /// memory on its pins while it is on.
     xmem: Option<PeripheralId>,
-    /// Whether the chip has a watchdog with a model, which WDR restarts.
-    watchdog: bool,
+    /// The watchdog, if it has a model, which WDR restarts.
+    watchdog: Option<PeripheralId>,
 }
 
 impl Memory {
@@ -369,7 +369,7 @@ impl Memory {
             fuses,
             plain_io: None,
             xmem: None,
-            watchdog: device.has_watchdog(),
+            watchdog: None,
         }
     }
 
@@ -764,11 +764,10 @@ impl Bus for InstructionBus<'_> {
     /// A watchdog without a model cannot run, as its registers fault, and
     /// then WDR does nothing.
     fn restart_watchdog(&mut self) -> Result<(), Stopped> {
-        if !self.mem.watchdog {
+        let Some(watchdog) = self.mem.watchdog else {
             return Ok(());
-        }
-        let access = IoAccess::Write(wdt::RESTART, Size::Byte, 0);
-        self.request(self.start + 1, Request::Access(access)).map(|_| ())
+        };
+        self.request(self.start + 1, Request::Signal(watchdog, wdt::RESTART)).map(|_| ())
     }
 }
 
@@ -1235,8 +1234,16 @@ fn claim(map: &mut AddressMap, addresses: impl IntoIterator<Item = u16>, id: Per
     }
 }
 
-/// Add the device's models and give them their addresses. Returns the
-/// external memory interface, if the device has one.
+/// The models that some instructions reach other than through their registers,
+/// of those the device has.
+#[derive(Default)]
+struct Reached {
+    /// The external memory interface.
+    xmem: Option<PeripheralId>,
+    watchdog: Option<PeripheralId>,
+}
+
+/// Add the device's models and give them their addresses.
 fn add_models(
     peripherals: &mut Peripherals,
     map: &mut AddressMap,
@@ -1244,21 +1251,21 @@ fn add_models(
     wiring: &Wiring,
     clock: fuses::SystemClock,
     fused: Fused,
-) -> Option<PeripheralId> {
-    let mut xmem = None;
+) -> Reached {
+    let mut reached = Reached::default();
     for planned in &device.models {
         let id = add_model(peripherals, planned, device, wiring, clock, fused);
         claim(map, planned.addresses.iter().copied(), id);
         if let Model::Wdt { .. } = planned.model {
-            map.claim(wdt::RESTART, wdt::RESTART, id);
+            reached.watchdog = Some(id);
         }
         if let Model::Xmem { external, .. } = planned.model {
             claim(map, external..=0xFFFF, id);
             map.claim(xmem::INTERNAL, xmem::INTERNAL + 0xFFFF, id);
-            xmem = Some(id);
+            reached.xmem = Some(id);
         }
     }
-    xmem
+    reached
 }
 
 /// Whether the peripheral of `model` runs from clkI/O. DS40002061B section
@@ -1471,7 +1478,7 @@ impl Core for Cpu {
             twi,
             wdton: fuses::programmed(device, &fuses, "WDTON"),
         };
-        let xmem = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
+        let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
         // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
         // HWBE is programmed.
@@ -1488,7 +1495,8 @@ impl Core for Cpu {
         let chip = clocked(device, peripherals, map, clock.hz());
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
-        memory.xmem = xmem;
+        memory.xmem = reached.xmem;
+        memory.watchdog = reached.watchdog;
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {
             sim.drive(driver, Drive::PullUp);

@@ -7,7 +7,8 @@ use super::*;
 use crate::fault::PeripheralFault;
 use crate::peripheral::task::{Async, Cx, Registers, Wait};
 use crate::peripheral::{
-    AddressMap, BusError, MemoryMapped, Peripheral, PeripheralId, Peripherals, WaitFor, WaitRequest,
+    AddressMap, BusError, MemoryMapped, Peripheral, PeripheralId, Peripherals, Signal, WaitFor,
+    WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets};
 use crate::sim::{ClockChange, first};
@@ -29,6 +30,7 @@ struct Probe {
     acknowledged: Vec<u32>,
     /// The sleep modes it heard of, `None` for a wakeup.
     slept: Vec<Option<u32>>,
+    signals: Vec<Signal>,
     waker: Option<Waker>,
     /// The sources it says request its line.
     sources: u32,
@@ -106,6 +108,14 @@ impl Peripheral for Probe {
         self.slept.push(mode);
         match mode {
             Some(0) => Err(PeripheralFault::Unmodelled { what: "mode 0" }),
+            _ => Ok(()),
+        }
+    }
+
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.signals.push(signal);
+        match signal.number {
+            0 => Err(PeripheralFault::Unmodelled { what: "signal 0" }),
             _ => Ok(()),
         }
     }
@@ -575,6 +585,28 @@ fn a_peripheral_that_cannot_sleep_faults_by_its_name() {
         fault: PeripheralFault::Unmodelled { what: "mode 0" },
     };
     assert_eq!(bench.at(7, |io, cx| io.sleep(Some(0), cx)), Err(fault));
+}
+
+#[test]
+fn a_signal_tells_and_polls_only_its_peripheral() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    let (id, signal) = (bench.ids[1], Signal { number: 1, data: [2, 3] });
+    assert_eq!(bench.at(7, |io, cx| io.signal(id, signal, cx)), Ok(()));
+    assert_eq!(bench.polls(), [&[0][..], &[0, 7]]);
+    let signals = bench.ids.map(|id| bench.io.peripherals.typed::<Probe>(id).signals.clone());
+    assert_eq!(signals, [vec![], vec![signal]]);
+}
+
+#[test]
+fn a_peripheral_that_does_not_expect_a_signal_faults_by_its_name() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    let id = bench.ids[1];
+    let fault = ComponentFault::Peripheral {
+        peripheral: bench.io.peripherals.name(id).to_owned(),
+        fault: PeripheralFault::Unmodelled { what: "signal 0" },
+    };
+    let signal = Signal { number: 0, data: [0; 2] };
+    assert_eq!(bench.at(7, |io, cx| io.signal(id, signal, cx)), Err(fault));
 }
 
 /// A flag raised at one edge requests its interrupt from the next, and

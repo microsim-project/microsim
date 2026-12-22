@@ -43,7 +43,7 @@ use crate::Shared;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::{Time, first};
 
 /// Watchdog Timer Control Register.
@@ -66,10 +66,9 @@ const WDP2_0: u8 = 0b111;
 pub const REGISTERS: [ModelledRegister; 1] =
     [ModelledRegister { name: "WDTCSR", bytes: &[WDTCSR], reset: None }];
 
-/// Where the chip sends the WDR instruction, as a write: past the data
-/// space, and past the external memory interface's
-/// [`INTERNAL`](crate::xmem::INTERNAL).
-pub const RESTART: u32 = 0x2_0000;
+/// What the core tells the watchdog with the WDR instruction: count from zero
+/// again.
+pub const RESTART: Signal = Signal { number: 0, data: [0; 2] };
 
 /// Cycles for which WDCE stays set: "Once written to one, hardware will
 /// clear WDCE after four clock cycles."
@@ -242,10 +241,6 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        if addr == RESTART {
-            self.from = self.from.map(|_| edge(cx));
-            return Ok(());
-        }
         debug_assert_eq!(self.layout.model(addr as u16), WDTCSR);
         self.write_wdtcsr(value as u8, cx)
     }
@@ -265,6 +260,12 @@ impl Registers for Regs {
         self.wdif = false;
         self.wdie &= !self.wde;
         true
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        debug_assert_eq!(signal, RESTART, "the core has no other signal for the watchdog");
+        self.from = self.from.map(|_| edge(cx));
+        Ok(())
     }
 }
 

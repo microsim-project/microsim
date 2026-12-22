@@ -442,6 +442,10 @@ impl<C: Core> Cpu for Machine<C> {
                 let mem = &mut self.mem;
                 self.chip.perform(cx, mem, cycle, |io, bus| io.sleep(mode, bus)).map(|()| 0)
             }
+            Request::Signal(id, signal) => {
+                let mem = &mut self.mem;
+                self.chip.perform(cx, mem, cycle, |io, bus| io.signal(id, signal, bus)).map(|()| 0)
+            }
             Request::Report(kind, by) => {
                 let time = self.chip.clock().time_of_edge(cycle);
                 cx.report(Finding { kind, net: None, time, by, component: () });

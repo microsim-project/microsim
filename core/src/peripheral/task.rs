@@ -48,7 +48,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitFor, WaitRequest};
+use super::{
+    BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Signal, Size, WaitFor, WaitRequest,
+};
 use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
@@ -90,6 +92,12 @@ pub trait Registers: MemoryMapped + Send + 'static {
     /// [`Peripheral::sleep`].
     fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         Ok(false)
+    }
+
+    /// The core tells the peripheral something, at `cx.cycle`. Like a write,
+    /// that wakes the function's waits for writes. See [`Peripheral::signal`].
+    fn signal(&mut self, _signal: Signal, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a signal from the core" })
     }
 
     /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
@@ -778,6 +786,14 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         })
     }
 
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.noting(cx, |this, cx| {
+            this.shared.regs.signal(signal, cx)?;
+            this.shared.wrote();
+            Ok(())
+        })
+    }
+
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         self.noting(cx, |this, cx| this.shared.regs.reset_requested(cx))
     }
@@ -1381,6 +1397,53 @@ mod tests {
         assert_eq!(peripheral.sleep(Some(0), &mut cx), refused);
     }
 
+    /// Registers that keep the last signal, and refuse signal 0. They read as
+    /// how often the function saw a write.
+    #[derive(Clone, Default)]
+    struct Signalled {
+        last: Option<Signal>,
+        seen: u32,
+    }
+
+    impl MemoryMapped for Signalled {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(self.seen)
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            Ok(())
+        }
+    }
+
+    impl Registers for Signalled {
+        fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            if signal.number == 0 {
+                return Err(PeripheralFault::Unmodelled { what: "signal 0" });
+            }
+            self.last = Some(signal);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_signal_reaches_the_registers_and_wakes_a_wait_for_writes() {
+        let mut peripheral = Async::new(Signalled::default(), |cx: Cx<Signalled>| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|regs| regs.seen += 1);
+            }
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        let signal = Signal { number: 1, data: [2, 3] };
+        assert_eq!(peripheral.signal(signal, &mut cx), Ok(()));
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.regs(|regs| (regs.last, regs.seen)), (Some(signal), 1));
+        let refused = Err(PeripheralFault::Unmodelled { what: "signal 0" });
+        assert_eq!(peripheral.signal(Signal { number: 0, data: [0; 2] }, &mut cx), refused);
+    }
+
     impl MemoryMapped for u8 {
         fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(u32::from(*self))
@@ -1551,6 +1614,9 @@ mod tests {
         assert!(!Registers::acknowledge(&mut regs, 1, &mut cx));
         assert_eq!(Registers::sleep(&mut regs, Some(0), &mut cx), Ok(false));
         assert!(!Registers::reset_requested(&mut regs, &mut cx));
+        let unexpected = PeripheralFault::Unmodelled { what: "a signal from the core" };
+        let signal = Signal { number: 0, data: [0; 2] };
+        assert_eq!(Registers::signal(&mut regs, signal, &mut cx), Err(unexpected));
         let mut peripheral = Async::new(0u8, |_: Cx<u8>| async {});
         assert_eq!(peripheral.interrupts(5), 0);
         assert!(!peripheral.reset_requested(&mut cx));

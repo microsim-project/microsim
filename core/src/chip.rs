@@ -32,7 +32,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::fault::ComponentFault;
 use crate::finding::FindingKind;
-use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Size};
+use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size};
 use crate::sim::net::NetId;
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
 use crate::units::Frequency;
@@ -526,6 +526,11 @@ pub enum Request {
     ///
     /// [`Peripheral::sleep`]: crate::peripheral::Peripheral::sleep
     Sleep(Option<u32>),
+    /// The core tells one peripheral something other than by an access to
+    /// its registers, with [`Peripheral::signal`]. The answer is 0.
+    ///
+    /// [`Peripheral::signal`]: crate::peripheral::Peripheral::signal
+    Signal(PeripheralId, Signal),
     /// The core asks the chip for a reset, between two instructions, as
     /// the firmware told it to: this says how, such as "a system reset
     /// request (AIRCR.SYSRESETREQ)". It is a fault if no peripheral takes

@@ -886,6 +886,24 @@ pub enum Reset {
     WindowWatchdog,
 }
 
+/// Something the core tells one peripheral other than by an access to its
+/// registers.
+///
+/// An instruction for one peripheral does this, such as an AVR's WDR, which
+/// restarts the watchdog. See [`Request::Signal`].
+///
+/// [`Request::Signal`]: crate::chip::Request::Signal
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    /// What is told. Each peripheral numbers its own.
+    pub number: u32,
+    /// What belongs to it, as the number says.
+    // Two words are enough so far, and keep a request `Copy` and comparable.
+    // If another signal needs more, rethink this and carry the data in a more
+    // generic way.
+    pub data: [u32; 2],
+}
+
 pub trait Peripheral: MemoryMapped + Any + Send {
     /// Do whatever is due at `cx.cycle`.
     ///
@@ -949,6 +967,14 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// [`Request::Sleep`]: crate::chip::Request::Sleep
     fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
+    }
+
+    /// The core tells the peripheral something, at `cx.cycle`, and the chip
+    /// polls it after. See [`Signal`].
+    ///
+    /// A peripheral that does not expect the signal faults.
+    fn signal(&mut self, _signal: Signal, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a signal from the core" })
     }
 
     /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
@@ -1188,6 +1214,8 @@ mod tests {
         let mut byte = Byte(0);
         assert_eq!(byte.interrupts(5), 0);
         assert!(!byte.reset_requested(cx));
+        let unexpected = PeripheralFault::Unmodelled { what: "a signal from the core" };
+        assert_eq!(byte.signal(Signal { number: 0, data: [0; 2] }, cx), Err(unexpected));
         let shared = ();
         assert_eq!(byte.peek(0, Size::Byte, &PeekCx::new(5, &shared)), None);
     }

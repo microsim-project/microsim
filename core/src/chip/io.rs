@@ -12,8 +12,8 @@ use std::task::{Wake, Waker};
 use super::{DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::peripheral::{
-    AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitFor,
-    WaitRequest,
+    AddressMap, BusCx, BusError, PeripheralId, Peripherals, Reset, ResetRequest, Signal, Size,
+    WaitFor, WaitRequest,
 };
 use crate::sim::net::NetId;
 use crate::sim::{ClockChange, Time};
@@ -39,7 +39,7 @@ impl IoAccess {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Also {
     Nothing,
-    /// The peripheral whose registers were accessed.
+    /// The peripheral whose registers were accessed, or that got a signal.
     One(PeripheralId),
     /// Something any of them may depend on has changed.
     All,
@@ -891,6 +891,20 @@ impl Io {
             }
         }
         (Ok(()), Also::All)
+    }
+
+    /// Give the peripheral `id` the core's `signal`. One that does not expect
+    /// it faults, by its name.
+    pub(super) fn signal(
+        &mut self,
+        id: PeripheralId,
+        signal: Signal,
+        cx: &mut BusCx,
+    ) -> (Result<(), ComponentFault>, Also) {
+        cx.enter(self.domains[id.index()]);
+        let result = self.peripherals.get_mut(id).signal(signal, cx);
+        cx.enter(DomainId::CHIP);
+        (result.map_err(|fault| self.named(id, fault)), Also::One(id))
     }
 
     /// `fault`, raised by the peripheral `id`, with its name.
