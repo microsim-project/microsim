@@ -1074,6 +1074,24 @@ fn a_change_of_the_clock_wakes_the_functions_that_wait_for_it() {
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5)]);
 }
 
+/// A function that waits for the clock hears of a second change from the
+/// same edge as the first, which it has seen.
+#[test]
+fn a_second_change_of_the_clock_from_the_same_edge_wakes_the_functions_too() {
+    let function = |cx: Cx<Notes>, _| async move {
+        loop {
+            cx.clock_changed().await;
+            cx.regs(|notes| notes.done.push(("changed", cx.now())));
+        }
+    };
+    let mut bench = Bench::with_function(function);
+    for hz in [2_000_000, 4_000_000] {
+        bench.clock.set_frequency(5, hz);
+        bench.poll(5);
+    }
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5), ("changed", 5)]);
+}
+
 /// A function can change the clock as it is polled, as a clock controller
 /// does that switches once an oscillator is ready, and the chip hears of it
 /// as of a write that changes the clock.

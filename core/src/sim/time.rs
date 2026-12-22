@@ -233,8 +233,8 @@ pub struct Clock {
     segments: Vec<Segment>,
     /// The last edge before the clock stopped, while it is stopped.
     stopped: Option<u64>,
-    /// How often the clock has stopped.
-    stops: usize,
+    /// How often the clock has changed its frequency, stopped or started.
+    changes: usize,
 }
 
 /// A change of a clock's frequency, from an edge on.
@@ -251,7 +251,7 @@ pub struct ClockChange {
 }
 
 /// A stretch of edges at one frequency.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Segment {
     hz: u64,
     /// The edge and time at which this frequency took effect.
@@ -300,7 +300,7 @@ impl Clock {
     /// a simulation that has already run.
     pub fn starting(hz: u64, time: Time) -> Clock {
         Self::check(hz);
-        Clock { segments: vec![Segment::new(hz, 0, time)], stopped: None, stops: 0 }
+        Clock { segments: vec![Segment::new(hz, 0, time)], stopped: None, changes: 0 }
     }
 
     fn check(hz: u64) {
@@ -313,10 +313,13 @@ impl Clock {
         self.segments[self.segments.len() - 1].hz
     }
 
-    /// How often the clock has changed its frequency or stopped. Lets a
-    /// copy of a clock tell whether it is out of date.
+    /// How often the clock has changed its frequency, stopped or started.
+    ///
+    /// Lets a copy of a clock tell whether it is out of date. Each change
+    /// counts, also one from the same edge as the last, unless it leaves the
+    /// clock as it is.
     pub fn changes(&self) -> usize {
-        self.segments.len() - 1 + self.stops
+        self.changes
     }
 
     /// The last edge before the clock stopped, while it is stopped.
@@ -380,7 +383,7 @@ impl Clock {
             assert!(last >= base, "a clock's past cannot be changed");
         }
         self.stopped = Some(last);
-        self.stops += 1;
+        self.changes += 1;
     }
 
     /// From edge `from_edge` on, have the edges fall on those of `other`
@@ -414,10 +417,9 @@ impl Clock {
             assert!(segment.base_time > before, "a clock's edges come one after another");
         }
         self.stopped = None;
-        if from_edge == last.base_edge {
-            self.segments.pop();
+        if segment != last {
+            self.begin(segment);
         }
-        self.segments.push(segment);
     }
 
     /// Change the frequency from the given edge onwards. Edges before it
@@ -445,10 +447,19 @@ impl Clock {
                 Segment { hz, base_edge: from_edge, base_time, phase, periods, restarted }
             }
         };
-        if from_edge == last.base_edge {
+        if segment != last {
+            self.begin(segment);
+        }
+    }
+
+    /// Go on with `segment`, which replaces the last one if it is from the same
+    /// edge.
+    fn begin(&mut self, segment: Segment) {
+        if self.segments[self.segments.len() - 1].base_edge == segment.base_edge {
             self.segments.pop();
         }
         self.segments.push(segment);
+        self.changes += 1;
     }
 }
 
@@ -604,8 +615,57 @@ mod tests {
         }
         // A second change at the same edge replaces the first.
         clock.set_frequency(1010, 4_000_000);
-        assert_eq!(clock.changes(), 2);
         assert_eq!(clock.time_of_edge(1011), Time::from_ps(72_750_000));
+    }
+
+    /// Two changes from one edge count as two, though the second replaces the
+    /// first, so that who saw the clock between them can tell.
+    #[test]
+    fn a_second_change_from_the_same_edge_counts_too() {
+        let mut clock = Clock::new(1_000_000);
+        clock.set_frequency(5, 2_000_000);
+        assert_eq!(clock.changes(), 1);
+        clock.set_frequency(5, 4_000_000);
+        assert_eq!(clock.changes(), 2);
+        // So does a change back to what the clock was.
+        clock.set_frequency(5, 1_000_000);
+        assert_eq!(clock.changes(), 3);
+
+        let mut gated = Clock::new(1_000_000);
+        gated.follow(5, &clock, 5);
+        clock.set_frequency(5, 2_000_000);
+        gated.follow(5, &clock, 5);
+        assert_eq!(gated.changes(), 2);
+    }
+
+    /// A change that leaves the clock as it is from that edge on moves no edge,
+    /// and does not count.
+    #[test]
+    fn the_same_change_made_again_does_not_count() {
+        let change = ClockChange { from_edge: 5, hz: 120_000, phase: Some(Time::from_us(3)) };
+        let mut clock = Clock::new(1_000_000);
+        clock.change(change);
+        clock.change(change);
+        assert_eq!(clock.changes(), 1);
+
+        let mut gated = Clock::new(1_000_000);
+        gated.follow(5, &clock, 5);
+        gated.follow(5, &clock, 5);
+        assert_eq!(gated.changes(), 1);
+    }
+
+    /// A clock that starts and stops again before its first edge has changed
+    /// twice, though it is as it was.
+    #[test]
+    fn a_start_and_a_stop_before_the_first_edge_both_count() {
+        let lead = Clock::new(1_000_000);
+        let mut gated = Clock::new(1_000_000);
+        gated.stop(10);
+        assert_eq!(gated.changes(), 1);
+        gated.follow(11, &lead, 25);
+        assert_eq!(gated.changes(), 2);
+        gated.stop(10);
+        assert_eq!(gated.changes(), 3);
     }
 
     /// A switch to a clock with a phase of its own stretches the last

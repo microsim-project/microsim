@@ -1186,6 +1186,26 @@ mod tests {
     }
 
     #[test]
+    fn a_peripheral_polled_by_hand_hears_of_two_clock_changes_from_one_edge() {
+        let nets = Nets::new();
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            cx.clock_changed().await;
+            cx.clock_changed().await;
+            cx.until(20).await;
+        });
+        let (mut clock, mut waits) = (Clock::new(1_000_000), Waits::default());
+        let mut poll = |cycle: u64, clock: &Clock| {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, clock, &mut Vec::new()));
+            (waits.waits_for_clock(), waits.next_cycle())
+        };
+        assert_eq!(poll(0, &clock), (true, None));
+        clock.set_frequency(5, 2_000_000);
+        assert_eq!(poll(5, &clock), (true, None), "it waits for the second");
+        clock.set_frequency(5, 4_000_000);
+        assert_eq!(poll(5, &clock), (false, Some(20)), "the clock has changed again");
+    }
+
+    #[test]
     fn the_waits_for_leaving_reset_of_a_peripheral_polled_by_hand_are_kept_track_of() {
         let (nets, clock) = (Nets::new(), Clock::new(1_000_000));
         let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
