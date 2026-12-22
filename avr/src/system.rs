@@ -40,6 +40,9 @@ pub const MCUSR_PORF: u8 = 1 << 0;
 /// External Reset Flag: "set if an External Reset occurs". A power-on
 /// reset clears it, and so does writing a zero.
 pub const MCUSR_EXTRF: u8 = 1 << 1;
+/// Brown-out Reset Flag: "set if a Brown-out Reset occurs". A power-on reset
+/// clears it, and so does writing a zero.
+pub const MCUSR_BORF: u8 = 1 << 2;
 /// Watchdog System Reset Flag: "set if a Watchdog System Reset occurs". A
 /// power-on reset clears it, and so does writing a zero.
 pub const MCUSR_WDRF: u8 = 1 << 3;
@@ -583,6 +586,7 @@ impl Peripheral for System {
                 });
             }
             Reset::Watchdog => self.mcusr | MCUSR_WDRF,
+            Reset::BrownOut => self.mcusr | MCUSR_BORF,
             Reset::WindowWatchdog => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a window watchdog reset, which an AVR cannot have",

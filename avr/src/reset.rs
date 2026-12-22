@@ -1,5 +1,5 @@
 //! The chip's reset logic, DS40002061B section 11: the power-on reset, the
-//! RESET pin and the reset by the watchdog.
+//! RESET pin, the reset by the watchdog and the brown-out reset.
 //!
 //! Section 11.1: "After all reset sources have gone inactive, a delay
 //! counter is invoked, stretching the internal reset." The delay is the
@@ -22,6 +22,10 @@
 //! of one CK cycle duration. On the falling edge of this pulse, the delay
 //! timer starts counting" (section 11.6).
 //!
+//! The brown-out detector resets the chip while VCC is too low, and the
+//! start-up time follows once VCC is above VBOT+ (section 11.5): see
+//! `brown_out.rs`.
+//!
 //! On the ATmega32U4, with the HWBE fuse programmed, the HWB pin chooses
 //! where the chip starts as an external reset ends (Atmel-7766J section
 //! 27.5.3): low, the boot loader reset, whatever BOOTRST says. Table 29-6
@@ -39,6 +43,7 @@
 //! its polls, which is one shorter than a cycle of the chip.
 
 use std::ops::Bound;
+use std::pin::Pin;
 
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
@@ -49,6 +54,10 @@ use microsim_core::sim::{Clock, Time, first};
 
 use crate::fuses::Delay;
 
+mod brown_out;
+
+pub(crate) use brown_out::{Detector, Levels};
+
 /// What a finding of the RESET pin names as having noticed it.
 const BY: &str = "the RESET pin";
 
@@ -57,8 +66,8 @@ const BY_HWB: &str = "the HWB pin";
 
 /// The chip's reset logic: the input of its RESET pin, if it has one, how
 /// long a pulse on it has to be, how long the chip stays in reset after a
-/// reset, whether it does so after power-on, and the HWB pin if it chooses
-/// where the chip starts.
+/// reset, whether it does so after power-on, the HWB pin if it chooses where
+/// the chip starts, and the brown-out detector if BODLEVEL enables it.
 #[derive(Clone)]
 pub(crate) struct Logic {
     pin: Option<InputId>,
@@ -70,6 +79,7 @@ pub(crate) struct Logic {
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
+    brown_out: Option<Detector>,
 }
 
 /// The HWB pin, while the HWBE fuse is programmed.
@@ -86,15 +96,17 @@ pub(crate) struct Hwb {
 /// of the RESET pin, reads low and for `delay` after it rises, and for `delay`
 /// after power-on if `power_on`. With `hwb`, that pin chooses where the chip
 /// starts after a reset on the RESET pin. A pulse on the pin shorter than
-/// `shortest_pulse` is a finding.
+/// `shortest_pulse` is a finding. `brown_out` resets the chip while its supply
+/// is too low.
 pub(crate) fn logic(
     pin: Option<InputId>,
     shortest_pulse: Time,
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
+    brown_out: Option<Detector>,
 ) -> Async<Logic> {
-    Async::new(Logic { pin, shortest_pulse, delay, power_on, hwb }, behaviour)
+    Async::new(Logic { pin, shortest_pulse, delay, power_on, hwb, brown_out }, behaviour)
 }
 
 impl Logic {
@@ -132,16 +144,16 @@ enum State {
 }
 
 /// What is to be done at cycle `now` of `clock`, with `start_up` after each
-/// reset, after power-on at `power_on` if that is given, `watchdog` when the
-/// watchdog's reset pulse ended if the last reset was its, and `pin` what the
-/// RESET pin has read, newest first, if the chip has one. Also a level of RESET
-/// that nobody knows, with its time.
+/// reset, after power-on at `power_on` if that is given, `inside` the cause
+/// of the last reset and when it ended, if it came from inside the chip and
+/// not at power-on, and `pin` what the RESET pin has read, newest first, if the
+/// chip has one. Also a level of RESET that nobody knows, with its time.
 fn state(
     pin: Option<impl Iterator<Item = (Time, Level)>>,
     clock: &Clock,
     start_up: Time,
     power_on: Option<Time>,
-    watchdog: Option<Time>,
+    inside: Option<(Reset, Time)>,
     now: u64,
 ) -> (State, Option<(Level, Time)>) {
     // RESET low since power-on extends the power-on reset (figure 11-3).
@@ -149,8 +161,8 @@ fn state(
         if power_on.is_some_and(|at| fell <= at) { Reset::PowerOn } else { Reset::External }
     };
     // When the last reset source went inactive.
-    let mut since = match watchdog {
-        Some(ended) => Some((ended, Reset::Watchdog, None, None)),
+    let mut since = match inside {
+        Some((cause, ended)) => Some((ended, cause, None, None)),
         None => power_on.map(|at| (at, Reset::PowerOn, None, None)),
     };
     let mut unclear = None;
@@ -239,14 +251,38 @@ fn boot(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { pin, shortest_pulse, delay, power_on, hwb } = cx.regs(|logic| logic.clone());
-    let start_up = delay.time();
-    let power_on = power_on.then(|| cx.powered_at());
-    let watchdog = match cx.last_reset() {
-        Some((Reset::Watchdog, at)) => {
-            Some(cx.nets(|_, clock| clock.time_of_edge(at)) + delay.clock_period())
+    let Some(detector) = cx.regs(|logic| logic.brown_out) else { return reset(&cx, None).await };
+    let rose = match cx.last_reset() {
+        Some((Reset::BrownOut, at)) => Some(detector.recovery(&cx, at).await),
+        None | Some((Reset::PowerOn, _)) if detector.is_low(&cx) => {
+            // The reset starts this again.
+            cx.access(|_, bus| bus.hold_in_reset_again(Reset::BrownOut));
+            return;
         }
         _ => None,
+    };
+    let since = rose.unwrap_or_else(|| cx.powered_at());
+    let parts: [Part<'_>; 2] = [Box::pin(detector.watch(&cx, since)), Box::pin(reset(&cx, rose))];
+    // A brown-out ends the other part, which would let the chip go. The reset
+    // starts both again.
+    first(parts).await;
+}
+
+/// A part of the reset logic, which runs beside the other.
+type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// See to every reset but the brown-out's, and to the end of that: `rose` is
+/// when VCC was high enough again, if the last reset was one.
+async fn reset(cx: &Cx<Logic>, rose: Option<Time>) {
+    let Logic { pin, shortest_pulse, delay, power_on, hwb, .. } = cx.regs(|logic| logic.clone());
+    let start_up = delay.time();
+    let power_on = power_on.then(|| cx.powered_at());
+    let inside = match cx.last_reset() {
+        Some((Reset::Watchdog, at)) => {
+            let began = cx.nets(|_, clock| clock.time_of_edge(at));
+            Some((Reset::Watchdog, began + delay.clock_period()))
+        }
+        _ => rose.map(|at| (Reset::BrownOut, at)),
     };
     let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));
     let mut released = false;
@@ -255,7 +291,7 @@ async fn behaviour(cx: Cx<Logic>) {
         let now = cx.now();
         let (state, unclear) = cx.nets(|nets, clock| {
             let stretches = |input| nets.reading_stretches(input, clock.time_of_edge(now));
-            state(pin.map(stretches), clock, start_up, power_on, watchdog, now)
+            state(pin.map(stretches), clock, start_up, power_on, inside, now)
         });
         if let (Some(net), Some((level, at))) = (net, unclear)
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)

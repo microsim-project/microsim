@@ -498,14 +498,16 @@ const WRITE_ONCE: &[u8] = avr_asm!(
 /// will be reset to 0b00 unless the EEPROM is busy programming."
 #[test]
 fn a_write_goes_on_through_a_reset() {
-    let mut mcu = load_elf(WRITE_ONCE);
-    mcu.eeprom_mut().contents_mut()[0] = 0x3C;
-    mcu.run_to(Time::from_ms(1)).unwrap();
-    mcu.reset(Reset::External).unwrap();
-    assert_eq!(mcu.eeprom().contents()[0], 0x3C);
-    mcu.run(tenths(20)).unwrap();
-    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x12, 0x10));
-    assert_eq!(mcu.eeprom().contents()[0], 0xFF);
+    for cause in [Reset::External, Reset::BrownOut] {
+        let mut mcu = load_elf(WRITE_ONCE);
+        mcu.eeprom_mut().contents_mut()[0] = 0x3C;
+        mcu.run_to(Time::from_ms(1)).unwrap();
+        mcu.reset(cause).unwrap();
+        assert_eq!(mcu.eeprom().contents()[0], 0x3C);
+        mcu.run(tenths(20)).unwrap();
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x12, 0x10));
+        assert_eq!(mcu.eeprom().contents()[0], 0xFF);
+    }
 }
 
 /// DS40002061B section 8.4.2 completes a write only "provided that the power

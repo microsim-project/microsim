@@ -122,6 +122,9 @@ impl Peripheral for Rst {
                     what: "a Standby or Shutdown mode, which an STM8 does not have",
                 });
             }
+            Reset::BrownOut => {
+                return Err(PeripheralFault::Unmodelled { what: "a reset by a low supply" });
+            }
             Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a software brownout or power-on reset, which an STM8 cannot have",

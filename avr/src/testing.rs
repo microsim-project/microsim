@@ -211,11 +211,12 @@ pub fn without_self_programming() -> &'static Device {
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in
 /// PIND, where a part on a supply of `pin` volts drives it high: the bit,
 /// and the findings on the pin. The supplies share their GND, and the chip's
-/// may be outside its operating range, or too low for its clock.
+/// may be outside its operating range, or too low for its clock. Its brown-out
+/// detector is off.
 pub fn read_pd2(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
     // PIND is at I/O address 0x09 on every chip here: DS40002061B section
     // 14.4.10, Atmel-7766J section 10.4.12.
-    let mut mcu = build_for(config, |a| {
+    let mut mcu = build_for(config.into().fuse("BODLEVEL", 0b111), |a| {
         a.input(20, 0x09).halt();
     });
     let pd2 = mcu.pin("PD2").unwrap();

@@ -226,15 +226,14 @@ fn wdton_is_refused_without_a_model_of_the_watchdog() {
     assert_eq!(without.starts_at(), Err(why.into()));
 }
 
-/// SPIEN, EESAVE and BODLEVEL are taken as they are, as they change nothing
-/// the chip does while it runs here.
+/// SPIEN and EESAVE are taken as they are, as they change nothing the chip
+/// does while it runs here.
 ///
-/// DS40002061B tables 28-6 and 28-8: SPIEN enables serial programming,
-/// EESAVE keeps the EEPROM through a chip erase, and BODLEVEL sets the
-/// brown-out level, which concerns the supply.
+/// DS40002061B table 28-8: SPIEN enables serial programming, and EESAVE keeps
+/// the EEPROM through a chip erase.
 #[test]
-fn fuses_for_a_programmer_or_the_supply_are_taken_as_they_are() {
-    let config = shipped().unprogram("SPIEN").program("EESAVE").fuse("BODLEVEL", 0b100);
+fn fuses_for_a_programmer_are_taken_as_they_are() {
+    let config = shipped().unprogram("SPIEN").program("EESAVE");
     assert_eq!(config.starts_at(), Ok(1_000_000));
 }
 

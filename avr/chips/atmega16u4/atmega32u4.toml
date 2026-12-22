@@ -643,6 +643,64 @@ typical = "400 ns"
 conditions = "VCC = 5 V, 25 C"
 checked = true
 
+# Table 8-2: the brown-out detector's hysteresis. The table leaves out the
+# value of tBOD, for how long VCC has to be too low for it.
+[parameter.VHYST]
+type = "voltage"
+typical = "50 mV"
+checked = true
+
+# Table 8-1: the brown-out detector's level by BODLEVEL. The value 111 disables
+# it.
+[parameter."VBOT(110)"]
+type = "voltage"
+minimum = "1.8 V"
+typical = "2.0 V"
+maximum = "2.2 V"
+checked = true
+
+[parameter."VBOT(101)"]
+type = "voltage"
+minimum = "2.0 V"
+typical = "2.2 V"
+maximum = "2.4 V"
+checked = true
+
+[parameter."VBOT(100)"]
+type = "voltage"
+minimum = "2.2 V"
+typical = "2.4 V"
+maximum = "2.6 V"
+checked = true
+
+[parameter."VBOT(011)"]
+type = "voltage"
+minimum = "2.4 V"
+typical = "2.6 V"
+maximum = "2.8 V"
+checked = true
+
+[parameter."VBOT(010)"]
+type = "voltage"
+minimum = "3.2 V"
+typical = "3.4 V"
+maximum = "3.6 V"
+checked = true
+
+[parameter."VBOT(001)"]
+type = "voltage"
+minimum = "3.3 V"
+typical = "3.5 V"
+maximum = "3.7 V"
+checked = true
+
+[parameter."VBOT(000)"]
+type = "voltage"
+minimum = "4.0 V"
+typical = "4.3 V"
+maximum = "4.5 V"
+checked = true
+
 # How long the EEPROM takes to erase and write a byte, to erase it only and to
 # write it only, for which the datasheet has no symbols. Section 5.3.4, table
 # 5-2: the programming mode bits select which. Table 5-3 has 26,368 cycles of

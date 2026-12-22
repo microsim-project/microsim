@@ -7,11 +7,11 @@
 //! external reset. They also choose where the chip starts, BOOTRST and
 //! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
 //! pin, RSTDISBL. On a chip with an HWB pin, HWBE lets that pin choose the
-//! boot loader as an external reset ends. WDTON keeps the watchdog on. A fuse
-//! whose effect is not modelled is refused unless it is unprogrammed. Fuses
-//! that matter only to a programmer, or to a supply that is not modelled, are
-//! taken as they are: SPIEN, EESAVE and BODLEVEL. A chip with a fuse that is
-//! none of these is not built.
+//! boot loader as an external reset ends. WDTON keeps the watchdog on, and
+//! BODLEVEL selects the level of the brown-out detector. A fuse whose effect is
+//! not modelled is refused unless it is unprogrammed. Fuses that matter only to
+//! a programmer are taken as they are: SPIEN and EESAVE. A chip with a fuse
+//! that is none of these is not built.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -69,8 +69,7 @@ pub(crate) enum Effect {
     /// Not modelled: the fuse is refused when programmed. The text says
     /// what it does.
     Unmodelled(&'static str),
-    /// Nothing the models do: the fuse concerns a programmer, or a supply,
-    /// which is not modelled.
+    /// Nothing the models do: the fuse concerns a programmer.
     Inert,
 }
 
@@ -90,7 +89,7 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("HWBE", 1, Effect::Optional),
     ("SPIEN", 1, Effect::Inert),
     ("EESAVE", 1, Effect::Inert),
-    ("BODLEVEL", 3, Effect::Inert),
+    ("BODLEVEL", 3, Effect::Optional),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.

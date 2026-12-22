@@ -527,8 +527,12 @@ fn flag(cause: Reset) -> u32 {
         Reset::OptionBytes => OBLRSTF,
         // The chip has no such modes, and the reset is refused.
         // Nor does any peripheral of the chip ask for a software brownout or
-        // power-on reset.
-        Reset::Standby | Reset::Shutdown | Reset::SoftwareBrownout | Reset::SoftwarePowerOn => 0,
+        // power-on reset, and a brown-out is a power-on reset there.
+        Reset::Standby
+        | Reset::Shutdown
+        | Reset::BrownOut
+        | Reset::SoftwareBrownout
+        | Reset::SoftwarePowerOn => 0,
     }
 }
 

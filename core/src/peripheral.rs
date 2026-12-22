@@ -1087,6 +1087,10 @@ pub enum Reset {
     /// WWDG, was not refreshed in time, was refreshed too early, or was
     /// told to reset the chip.
     WindowWatchdog,
+    /// The supply fell below the level of a brown-out detector whose reset
+    /// has a cause of its own, such as an AVR's. A chip that does not tell it
+    /// from a power-on reset, such as an STM32, has a [`Reset::PowerOn`].
+    BrownOut,
     /// Firmware had the chip load its option bytes anew, as an STM32 does
     /// after FLASH_CR's OBL_LAUNCH.
     OptionBytes,

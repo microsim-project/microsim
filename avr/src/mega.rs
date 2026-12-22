@@ -374,10 +374,35 @@ impl Config {
     /// 31-6, Atmel-7799E table 26-4).
     fn bandgap(&self, sim: &Builder) -> Result<comparator::Bandgap, String> {
         let start_up = self.parameter("tBG")?.time_in(&self.params, sim, sim.component())?;
-        let always_on = fuses::find(self.device, "BODLEVEL").is_some_and(|(_, field)| {
-            fuses::value(self.device, &self.fuses, "BODLEVEL") != field.mask() >> field.bit
-        });
+        let always_on = self.bodlevel().is_some();
         Ok(comparator::Bandgap { volts: self.reference("VBG", sim)?, start_up, always_on })
+    }
+
+    /// BODLEVEL, if it enables the brown-out detector: not all its bits are
+    /// unprogrammed (DS40002061B table 29-12).
+    fn bodlevel(&self) -> Option<u8> {
+        let (_, field) = fuses::find(self.device, "BODLEVEL")?;
+        let value = fuses::value(self.device, &self.fuses, "BODLEVEL");
+        (value != field.mask() >> field.bit).then_some(value)
+    }
+
+    /// What the brown-out detector goes by, if BODLEVEL enables it: its
+    /// description's checked parameters VHYST, tBOD if it has one, and VBOT of
+    /// the value of BODLEVEL, such as VBOT(101). A value without one is
+    /// reserved.
+    fn brown_out(&self, sim: &Builder) -> Result<Option<reset::Levels>, String> {
+        let Some(bodlevel) = self.bodlevel() else { return Ok(None) };
+        let vbot = format!("VBOT({bodlevel:03b})");
+        let has = |symbol: &str| self.parameter(symbol).is_ok();
+        if !has(&vbot) {
+            return Err(format!("BODLEVEL = {bodlevel:03b} is reserved"));
+        }
+        let shortest_drop = if has("tBOD") { self.time("tBOD", sim)? } else { Time::ZERO };
+        Ok(Some(reset::Levels {
+            vbot: self.reference(&vbot, sim)?,
+            hysteresis: self.reference("VHYST", sim)?,
+            shortest_drop,
+        }))
     }
 
     /// The description's checked parameter `symbol`, a voltage, in volts.
@@ -2227,6 +2252,7 @@ impl Core for Cpu {
         let spm_time = config.spm_time(sim).map_err(refused)?;
         let eeprom_times = config.eeprom_times(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
+        let brown_out = config.brown_out(sim).map_err(refused)?;
         let adc_references = config.adc_references(sim).map_err(refused)?;
         let comparator = config.comparator_parameters(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
@@ -2301,8 +2327,9 @@ impl Core for Cpu {
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
-        let reset = peripherals
-            .push("RESET", reset::logic(reset_input, shortest_reset, delay, power_on, hwb));
+        let brown_out = brown_out.map(|levels| reset::Detector::new(sim, levels));
+        let logic = reset::logic(reset_input, shortest_reset, delay, power_on, hwb, brown_out);
+        let reset = peripherals.push("RESET", logic);
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
         let has_switch = device
             .models

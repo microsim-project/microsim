@@ -626,6 +626,9 @@ impl Peripheral for Sfr {
                     what: "a Standby or Shutdown mode, which the chip does not have",
                 });
             }
+            Reset::BrownOut => {
+                return Err(PeripheralFault::Unmodelled { what: "a reset by a low supply" });
+            }
             Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a software brownout or power-on reset, which the chip cannot have",

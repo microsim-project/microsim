@@ -599,6 +599,41 @@ type = "time"
 maximum = "2.5 us"
 checked = true
 
+# Table 29-11: the brown-out detector's hysteresis, and for how long VCC has to
+# be too low for it.
+[parameter.VHYST]
+type = "voltage"
+typical = "50 mV"
+checked = true
+
+[parameter.tBOD]
+type = "time"
+typical = "2 us"
+checked = true
+
+# Table 29-12: the brown-out detector's level by BODLEVEL. The values without
+# one are reserved, but for 111, which disables the detector.
+[parameter."VBOT(110)"]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "2.0 V"
+checked = true
+
+[parameter."VBOT(101)"]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.7 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter."VBOT(100)"]
+type = "voltage"
+minimum = "4.1 V"
+typical = "4.3 V"
+maximum = "4.5 V"
+checked = true
+
 # Table 30-1: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

@@ -63,6 +63,8 @@ fn every_chip_drives_its_pins_through_the_resistance_of_vol_and_voh() {
         // The low power crystal oscillator, which every chip here has.
         let board = Board::new(device).crystal(8_000_000).fuse("CKSEL", 0b1111);
         let board = board.unprogram("CKDIV8").skip_start_up();
+        // The ATmega16U2 as shipped resets itself at 3 V.
+        let board = board.fuse("BODLEVEL", 0b111);
         assert_eq!(measured(&board, 3.0), [low_at_3, high_at_3], "{}", device.name);
         assert_eq!(measured(&board, 5.0), [low_at_5, high_at_5], "{}", device.name);
     }
