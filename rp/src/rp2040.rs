@@ -54,6 +54,7 @@ use std::ops::RangeInclusive;
 
 use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
+use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
@@ -265,6 +266,8 @@ struct Context<'a, 'b> {
     windows: [(u32, u32); 2],
     /// The voltage regulator's output.
     regulator: chip_reset::Output,
+    /// The peripherals that `clk_peri` clocks.
+    on_clk_peri: Vec<PeripheralId>,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -302,7 +305,8 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let txd = cx.sim.add_driver(cx.uart_tx[index], INTERNAL);
     let block = Uart::new(index, interrupt, txd, cx.uart_rx[index]);
     let uart = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
+    cx.on_clk_peri.push(id);
 }
 
 /// Add an SPI: SPI0, or else SPI1.
@@ -540,6 +544,7 @@ impl Describe for Config {
             dreqs,
             windows,
             regulator,
+            on_clk_peri: Vec::new(),
         };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
@@ -558,7 +563,7 @@ impl Describe for Config {
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
         }
-        let Context { mut builder, sim, .. } = cx;
+        let Context { mut builder, sim, on_clk_peri, .. } = cx;
         // A pin is on the board's net, if the board gives one.
         let mut pins = wiring.pins;
         let mut net = |name| {
@@ -581,7 +586,15 @@ impl Describe for Config {
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
         let shared =
             Shared::new(sim, nets, gpios, &thresholds, outputs, core.reset_hz, self.crystal_hz);
-        builder.shared(shared);
+        // clk_peri is off after reset, and its frequency is its source's.
+        let hz = core.reset_hz;
+        builder.shared_with(move |chip| {
+            let clk_peri = chip.add_oscillator(hz, false);
+            for id in on_clk_peri {
+                chip.place(id, clk_peri);
+            }
+            Shared { clk_peri, ..shared }
+        });
         reset::add(sim, &mut builder, run, &thresholds);
         for (pin, net) in fixed {
             fixed::add(sim, &mut builder, pin, net, &thresholds);

@@ -98,6 +98,11 @@ pub enum FindingKind {
     /// peripheral freezes where it was, and what it drives holds until its
     /// clock runs again, which the firmware may not expect.
     ClockStopped,
+    /// Firmware changed the frequency of the clock of a peripheral that was
+    /// at work, such as a UART with a character on its line. On hardware the
+    /// rest of the work goes at the new speed, so the character is probably
+    /// garbled.
+    ClockChanged,
 }
 
 impl fmt::Display for FindingKind {
@@ -122,6 +127,7 @@ impl fmt::Display for FindingKind {
             FindingKind::Overrun => "raised a request again before the last was served",
             FindingKind::Protocol => "broke the protocol of its bus",
             FindingKind::ClockStopped => "had its clock stopped while at work",
+            FindingKind::ClockChanged => "had its clock changed while at work",
         })
     }
 }
@@ -242,6 +248,12 @@ impl Finding<()> {
     /// `by`, a peripheral at work, had its clock stopped at `time`.
     pub fn clock_stopped(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::ClockStopped, net: None, time, by, component: () }
+    }
+
+    /// `by`, a peripheral at work, had the frequency of its clock changed at
+    /// `time`.
+    pub fn clock_changed(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::ClockChanged, net: None, time, by, component: () }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

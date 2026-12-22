@@ -153,7 +153,7 @@ mod tests {
 
     use super::*;
     use crate::rp2040::Config;
-    use crate::tests::rom_with;
+    use crate::tests::{release, rom_with};
 
     const CHIP_RESET: u32 = 0x4006_4008;
     const SCRATCH0: u32 = 0x4005_800C;
@@ -275,6 +275,30 @@ mod tests {
         chip.run_to(edge + Time::from_us(100)).unwrap();
         assert!(!chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::High);
+    }
+
+    /// A reset by RUN stops `clk_peri`, which had been running from a source
+    /// other than the system clock, and a UART without it is a finding.
+    ///
+    /// Table 227: CLK_PERI_CTRL's ENABLE is 0 after reset.
+    #[test]
+    fn a_reset_by_run_stops_clk_peri() {
+        const CLK_PERI_CTRL: u32 = 0x4000_8048;
+        const UARTCR: u32 = 0x4003_4030;
+        let (mut chip, _, bench) = board(Drive::High);
+        chip.sim.allow(FindingKind::ClockStopped);
+        // AUXSRC 3, the ring oscillator.
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 3 << 5).unwrap();
+        chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
+        chip.schedule_drive(bench, Drive::High, Time::from_us(101));
+        chip.run_to(Time::from_us(200)).unwrap();
+        assert_eq!(chip.read(CLK_PERI_CTRL, Size::Word), Ok(0));
+        release(&mut chip, "UART0");
+        // UARTIBRD, UARTLCR_H and then UARTCR.
+        chip.write(0x4003_4024, Size::Word, 4).unwrap();
+        chip.write(0x4003_402C, Size::Word, 0x70).unwrap();
+        chip.write(UARTCR, Size::Word, 0x301).unwrap();
+        assert_eq!(chip.sim.findings().last().unwrap().kind, FindingKind::ClockStopped);
     }
 
     /// A reset by RUN clears the watchdog's scratch registers.

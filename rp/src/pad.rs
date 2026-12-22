@@ -425,11 +425,12 @@ impl Pad {
         self.control & IE != 0
     }
 
-    /// Have the pin driven as the control says.
+    /// Have the pin driven as the control says, at the time being processed,
+    /// as no clock is between a function's output and its pin.
     pub fn settle(&self, cx: &mut BusCx) {
         let drive = self.drive(cx.nets);
         if cx.nets.drive_of(self.driver) != drive {
-            cx.drive(self.driver, drive);
+            cx.pass_on(self.driver, drive);
         }
     }
 

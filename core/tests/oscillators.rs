@@ -21,6 +21,7 @@ use toy::{Config, Done, Op, Toy};
 
 /// Where the peripheral is on the bus.
 const TOGGLER: u32 = 0x4000_0000;
+const NEXT_EDGE: u32 = TOGGLER + 4;
 
 /// The oscillator's frequency: an edge every 2.5 µs, on the chip's edges
 /// at every other one.
@@ -28,8 +29,8 @@ const HZ: u64 = 400_000;
 
 /// A peripheral that toggles its output every third cycle of its clock,
 /// from low, and notes each change of its input with the cycle and the
-/// time. It requests interrupt 0 from its cycle `irq_from` on, and its
-/// register reads as its cycle.
+/// time. It requests interrupt 0 from its cycle `irq_from` on. Its register
+/// reads as its cycle, and the one after it as its next edge.
 #[derive(Clone)]
 struct Toggler {
     output: DriverId,
@@ -39,8 +40,8 @@ struct Toggler {
 }
 
 impl MemoryMapped for Toggler {
-    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(cx.cycle as u32)
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(if addr == NEXT_EDGE { cx.next_edge() } else { cx.cycle } as u32)
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -446,4 +447,21 @@ fn a_register_read_sees_the_edges_counted_from_the_chips_clock() {
     let (mut chip, _) = chip_planned(&[Op::Run(12), Op::Read(TOGGLER)], u64::MAX, true, plan);
     let _ = chip.run_until(ns(20_000));
     assert_eq!(chip.cpu.done, [(12, Done::Read(7))]);
+}
+
+/// The next edge is the current one at an edge of the oscillator, as at 45
+/// µs, its 18, and else the one after its last, as at 42 µs. While the
+/// oscillator is stopped, it is the one that it starts again with.
+#[test]
+fn the_next_edge_is_the_first_at_or_after_the_time() {
+    let ops = [Op::Run(42), Op::Read(NEXT_EDGE), Op::Run(2), Op::Read(NEXT_EDGE)];
+    let (mut running, _) = chip(&ops, u64::MAX);
+    let _ = running.run_until(ns(60_000));
+    assert_eq!(running.cpu.done, [(42, Done::Read(17)), (45, Done::Read(18))]);
+
+    let plan = vec![(10, Act::Start(ns(10_300))), (20, Act::Stop)];
+    let ops = [Op::Run(25), Op::Read(NEXT_EDGE)];
+    let (mut stopped, _) = chip_planned(&ops, u64::MAX, false, plan);
+    let _ = stopped.run_until(ns(40_000));
+    assert_eq!(stopped.cpu.done, [(25, Done::Read(5))]);
 }

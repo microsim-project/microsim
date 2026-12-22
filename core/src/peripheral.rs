@@ -588,6 +588,17 @@ impl<'a> BusCx<'a> {
         self.fault.take()
     }
 
+    /// The first edge of its clock at or after the time being processed, for
+    /// a peripheral that takes in something at an edge of its own.
+    ///
+    /// That is `cycle` at that edge, and the one after it for a peripheral
+    /// in an oscillator that is polled between two, as for a register access.
+    /// While the clock is stopped, it is the edge that it starts again with.
+    pub fn next_edge(&self) -> u64 {
+        let between = self.own_time && self.clock.time_of_edge(self.cycle) != self.own_moment();
+        if between || self.clock.stopped().is_some() { self.cycle + 1 } else { self.cycle }
+    }
+
     /// The time being processed. For a peripheral whose domain is the
     /// chip's clock or gated from it, that is the chip's edge, the time of
     /// `cycle` while the domain runs. For one in an oscillator, it is the

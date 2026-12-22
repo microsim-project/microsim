@@ -308,7 +308,7 @@ pub struct Layout {
     peripherals: Peripherals,
     map: AddressMap,
     pins: BTreeMap<String, NetId>,
-    shared: SharedState,
+    shared: Box<dyn FnOnce(&mut Chip) -> SharedState + Send>,
     /// The core starts from reset as the chip is built.
     starts: bool,
 }
@@ -319,7 +319,17 @@ impl Layout {
     ///
     /// [`BusCx::shared`]: microsim_core::peripheral::BusCx::shared
     pub fn shared(&mut self, state: impl Any + Send + Clone) -> &mut Self {
-        self.shared = SharedState::new(state);
+        self.shared_with(|_| state)
+    }
+
+    /// Have the peripherals share what `state` returns, as with
+    /// [`Layout::shared`]: for a state that names the clock domains that it
+    /// adds to the chip.
+    pub fn shared_with<T: Any + Send + Clone>(
+        &mut self,
+        state: impl FnOnce(&mut Chip) -> T + Send + 'static,
+    ) -> &mut Self {
+        self.shared = Box::new(|chip| SharedState::new(state(chip)));
         self
     }
 
@@ -425,7 +435,7 @@ impl<K> Builder<K> {
             peripherals: Peripherals::new(),
             map: AddressMap::new(),
             pins: BTreeMap::new(),
-            shared: SharedState::default(),
+            shared: Box::new(|_| SharedState::default()),
             starts: false,
         };
         Builder { config, layout }
@@ -631,7 +641,9 @@ fn build<C: Cortex + Core<Memory = Memory>>(
         });
     }
     let io = Io::new(layout.peripherals, layout.map);
-    let chip = Chip::new(io, layout.hz).with_shared(layout.shared);
+    let mut chip = Chip::new(io, layout.hz);
+    let shared = (layout.shared)(&mut chip);
+    let chip = chip.with_shared(shared);
     let mut machine = Machine::new(layout.name, C::new(config), layout.mem, chip, layout.pins);
     if layout.starts {
         machine.reset_core();

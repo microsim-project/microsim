@@ -37,6 +37,7 @@ mod xip;
 mod xip_ctrl;
 mod xosc;
 
+use microsim_core::chip::DomainId;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{NetId, Thresholds};
 use microsim_core::sim::{self, Time};
@@ -63,6 +64,9 @@ struct Shared {
     bank0: [pad::Pad; 30],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
+    /// The clock domain of `clk_peri`, which the UARTs are in. The clock
+    /// generators run it.
+    clk_peri: DomainId,
     /// The tick generator's count at which the timer's time was 0.
     timer_zero: u64,
     /// An alarm of the timer was armed when its registers were last
@@ -134,7 +138,7 @@ impl Shared {
     /// user bank's on `gpios`, pulling as after reset, reading by
     /// `thresholds` and following `outputs`. The ring oscillator runs at
     /// `rosc_hz` after reset, and the board's crystal, if it has one, at
-    /// `crystal_hz`.
+    /// `crystal_hz`. The clock domains are for the chip to add.
     fn new(
         sim: &mut sim::Builder,
         nets: [NetId; 6],
@@ -164,6 +168,7 @@ impl Shared {
             qspi,
             bank0,
             clocks: clocks::Tree::new(rosc_hz, crystal_hz),
+            clk_peri: DomainId::CHIP,
             timer_zero: 0,
             timer_armed: false,
             timer_resets: 0,

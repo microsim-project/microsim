@@ -19,6 +19,13 @@
 //! gives a clock. The UARTs and the SPIs run from `clk_peri`, and the RTC
 //! from `clk_rtc`.
 //!
+//! `clk_peri` is a clock domain of the chip, which the UARTs are in: it
+//! follows the system clock if that is its source, and has edges of its own
+//! from any other, the first a period after the write that selects it. While
+//! its generator is disabled, it is stopped.
+// TODO: measure on hardware how long a generator takes to start and stop,
+// and the phase of clk_peri from a PLL against clk_sys from the same one.
+//!
 //! The tree has the watchdog's tick generator too, which counts cycles
 //! of `clk_ref` for the timer.
 //!
@@ -35,11 +42,12 @@
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
+use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
-use crate::{Shared, resets};
+use crate::{Shared, resets, uart};
 
 const CLK_REF_CTRL: u32 = 0x030;
 const CLK_REF_DIV: u32 = 0x034;
@@ -158,6 +166,15 @@ enum Tick {
     Undefined,
     /// A tick every `cycles` cycles of a `clk_ref` of `ref_hz` hertz.
     Every { cycles: u64, ref_hz: u64 },
+}
+
+/// What `clk_peri` runs from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Peri {
+    /// `clk_sys`.
+    Sys,
+    /// Another source, of this many hertz.
+    Own(u64),
 }
 
 /// What an INT of a divider divides by: "0 -> divide by 2^16".
@@ -374,7 +391,7 @@ impl Tree {
     ///
     /// An INT of 0 is a division "by 2^16" (tables 222 and 225). A
     /// frequency that is not a whole number of hertz is rounded down.
-    fn sys_hz(&self, now: Time) -> Result<u64, &'static str> {
+    pub(crate) fn sys_hz(&self, now: Time) -> Result<u64, &'static str> {
         let source = match self.sys_ctrl & SYS_SRC {
             0 => self.ref_hz(now)?,
             _ => self.source_hz(SYS_SOURCES[((self.sys_ctrl & AUXSRC) >> 5) as usize], now)?,
@@ -390,6 +407,30 @@ impl Tree {
     pub(crate) fn peri_hz(&self, now: Time) -> Option<u64> {
         let source = GENERATORS[0].sources.get(((self.ctrl[0] & AUXSRC) >> 5) as usize)?;
         (self.ctrl[0] & ENABLE != 0).then(|| self.source_hz(*source, now).ok()).flatten()
+    }
+
+    /// What `clk_peri` runs from at `now`, if it is enabled and its source
+    /// gives a clock.
+    fn peri(&self, now: Time) -> Option<Peri> {
+        let hz = self.peri_hz(now)?;
+        Some(if (self.ctrl[0] & AUXSRC) >> 5 == 0 { Peri::Sys } else { Peri::Own(hz) })
+    }
+
+    /// Have the clock domain of `clk_peri` run as these clocks say, where
+    /// the clocks were `old` before.
+    fn run_peri(&self, old: &Tree, now: Time, cx: &mut BusCx) {
+        let (peri, domain) = (self.peri(now), cx.shared::<Shared>().clk_peri);
+        if peri == old.peri(now) {
+            return;
+        }
+        match peri {
+            None => cx.stop_oscillator(domain),
+            Some(Peri::Sys) => cx.switch_oscillator(domain, OscillatorSource::Chip),
+            Some(Peri::Own(hz)) => {
+                let first = now + Time::from_ps(PS as u64 / hz);
+                cx.switch_oscillator(domain, OscillatorSource::Own { hz, first });
+            }
+        }
     }
 
     /// `clk_rtc` at `now`, if its generator is enabled: the frequency of
@@ -446,13 +487,10 @@ impl Tree {
                 "a change of the system clock or the tick while an alarm of the timer is armed",
             ));
         }
-        // A UART works out the edges of its bits from both clocks.
-        if uarts != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
-            return Err(Refused::Unmodelled(
-                "a change of the system clock or clk_peri while a UART is enabled",
-            ));
+        if uarts != 0 && self.peri_hz(now).is_some_and(|peri| uart::too_fast(peri, hz)) {
+            return Err(Refused::Unmodelled(uart::TOO_FAST));
         }
-        // So does an SPI, the halves of its bits.
+        // An SPI works out the edges of its bits from both clocks.
         if spis != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or clk_peri while an SPI is enabled",
@@ -469,6 +507,7 @@ impl Tree {
         if hz != cx.clock.hz() {
             cx.set_frequency(cx.cycle, hz);
         }
+        self.run_peri(&old, now, cx);
         Ok(())
     }
 }

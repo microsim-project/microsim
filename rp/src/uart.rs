@@ -21,22 +21,37 @@
 //!
 //! # Timing model
 //!
-//! A bit lasts 16 periods of Baud16, which is `clk_peri` divided by the
-//! baud rate divisor (section 4.2.3.2.1). The divisor is the one that the
-//! last write of UARTLCR_H latched. The model works the edges of the bits
-//! out in time and moves each to the next edge of the system clock, which
-//! is the only clock it can wait for. The system clock and `clk_peri`
-//! cannot change while a UART is enabled.
+//! The UART is in the clock domain of `clk_peri` (see [`crate::clocks`]),
+//! and counts its cycles. A bit lasts 16 periods of Baud16, which is
+//! `clk_peri` divided by the baud rate divisor (section 4.2.3.2.1), and
+//! ends at an edge of `clk_peri`: Baud16 is "a stream of one UARTCLK wide
+//! pulses" (section 4.2.3.2.1). The divisor is the one that the last write
+//! of UARTLCR_H latched.
+//!
+//! The system clock can change without a UART noticing. If `clk_peri`
+//! changes or stops, what is left of a character on the line goes at the
+//! new speed, or waits, and that is a finding. So is enabling a UART while
+//! `clk_peri` is stopped, or giving it a character to send then: the
+//! registers are on the system clock and hold it, and nothing is sent until
+//! `clk_peri` runs. So is a start bit that comes then, as the receiver
+//! misses it.
 //!
 //! Transmitter: a character written while nothing is being sent starts at
-//! the edge of the write. The characters behind it follow without a gap.
+//! the first edge of `clk_peri` at or after the write. The characters
+//! behind it follow without a gap.
 //!
-//! Receiver: a start bit is the receive data going low after it was high.
+//! Receiver: a start bit is the receive data going low after it was high,
+//! at the first edge of `clk_peri` at or after it does.
 //! It is valid if the data is still low half a bit later, and the bits
 //! that follow are sampled a bit apart from there, once each. The
 //! character enters the FIFO at the sample of its stop bit. The timeout
 //! is 32 bits from there, and a start bit ends it.
-// TODO: measure on hardware: the phase of Baud16 against a write of UARTDR
+//!
+//! An interrupt that is raised at an edge of `clk_peri` is requested from
+//! its next.
+// TODO: measure on hardware: the delays of the "Synchronization registers
+// and handshaking logic" between the two clocks (section 4.2.2.10), which the
+// datasheet does not give, the phase of Baud16 against a write of UARTDR
 // and against the start bit's edge (the model: both begin a period), the
 // two samples besides the middle one that the majority is taken of,
 // whether a start bit needs the data to have been high after a framing
@@ -48,10 +63,11 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Time, first, join};
+use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -133,9 +149,6 @@ const RX: u32 = 1 << 4;
 const INTERRUPTS: u32 = 0x7F0;
 const MODEM: u32 = 0xF;
 
-/// Picoseconds in a second.
-const PS: u128 = 1_000_000_000_000;
-
 /// How many characters a FIFO holds at the trigger point `select` of
 /// UARTIFLS (table 455): an eighth, a quarter, a half, three quarters or
 /// seven eighths of its 32.
@@ -143,13 +156,21 @@ fn trigger(select: u32) -> usize {
     [4, 8, 16, 24, 28][select as usize]
 }
 
-/// The start of a character on the line, and the clock its bits are
-/// counted with.
+/// Whether a `clk_peri` of `peri` hertz is too fast for a UART with a system
+/// clock of `sys`: "The frequency of UARTCLK must be no more than 5/3 times
+/// faster than the frequency of PCLK" (section 4.2.3.1).
+pub(crate) fn too_fast(peri: u64, sys: u64) -> bool {
+    3 * peri > 5 * sys
+}
+
+/// Why a UART refuses clocks that are [`too_fast`].
+pub(crate) const TOO_FAST: &str = "a clk_peri of more than 5/3 of clk_sys";
+
+/// A character on the line, and what its bits are counted with.
 #[derive(Clone, Copy)]
 struct Frame {
-    start: Time,
-    /// The frequency of `clk_peri`, in hertz.
-    hz: u64,
+    /// The cycle of `clk_peri` that it began at.
+    start: u64,
     /// The baud rate divisor, in 64ths.
     divisor: u32,
     /// How often RESETS had put the UART into reset.
@@ -282,31 +303,48 @@ impl Uart {
             // "a maximum baud rate of UARTCLK / 16" (section 4.2.1).
             "a baud rate divisor of less than 1"
         } else {
-            let now = cx.clock.time_of_edge(cx.cycle);
-            match cx.shared::<Shared>().clocks.peri_hz(now) {
-                None => "a UART enabled without clk_peri",
-                // "The frequency of UARTCLK must be no more than 5/3
-                // times faster than the frequency of PCLK" (section
-                // 4.2.3.1).
-                Some(hz) if 3 * hz > 5 * cx.clock.hz() => "a clk_peri of more than 5/3 of clk_sys",
-                Some(_) => return Ok(()),
+            let (clocks, now) = (cx.shared::<Shared>().clocks, cx.time());
+            let sys = clocks.sys_hz(now).expect("the system clock runs");
+            if !clocks.peri_hz(now).is_some_and(|peri| too_fast(peri, sys)) {
+                return Ok(());
             }
+            TOO_FAST
         };
         Err(Refused::Unmodelled(what))
     }
 
+    /// The name that findings know the UART by.
+    fn name(&self) -> &'static str {
+        ["UART0", "UART1"][self.index]
+    }
+
+    /// Report a UART that is enabled, or given work, while `clk_peri` is
+    /// stopped.
+    fn needs_clock(&self, cx: &mut BusCx) {
+        let now = cx.time();
+        if self.cr & UARTEN != 0 && cx.shared::<Shared>().clocks.peri_hz(now).is_none() {
+            cx.report(Finding::clock_stopped(now, self.name()));
+        }
+    }
+
     /// The character that begins on the line at this cycle.
     fn frame(&self, cx: &BusCx) -> Frame {
-        let start = cx.clock.time_of_edge(cx.cycle);
-        let hz = cx.shared::<Shared>().clocks.peri_hz(start).expect("checked when it was enabled");
-        Frame { start, hz, divisor: self.divisor, resets: self.resets }
+        Frame { start: cx.cycle, divisor: self.divisor, resets: self.resets }
+    }
+
+    /// The edge of `clk_peri` at which the next character of the transmit
+    /// FIFO can begin, if the transmitter is enabled and has one.
+    fn due(&mut self, cx: &BusCx) -> Option<u64> {
+        self.sync(cx);
+        self.sending = false;
+        let enabled = self.cr & (UARTEN | TXE) == UARTEN | TXE;
+        (enabled && !self.tx.is_empty()).then(|| cx.next_edge())
     }
 
     /// Take the next character out of the transmit FIFO, if the
     /// transmitter is enabled and has one.
     fn send(&mut self, cx: &BusCx) -> Option<(u8, Frame)> {
         self.sync(cx);
-        self.sending = false;
         if self.cr & (UARTEN | TXE) != UARTEN | TXE {
             return None;
         }
@@ -367,7 +405,7 @@ impl Uart {
             let level = if self.rx.len() >= trigger(self.ifls >> 3) { RX } else { 0 };
             self.raise(level | if stop { 0 } else { FE }, cx.cycle);
         }
-        self.timeout_at = Some(edge(frame, STOP_SAMPLE + 32 * 16, cx));
+        self.timeout_at = Some(edge(frame, STOP_SAMPLE + 32 * 16));
     }
 }
 
@@ -376,23 +414,43 @@ impl Uart {
 const START_SAMPLE: u64 = 8;
 const STOP_SAMPLE: u64 = START_SAMPLE + 9 * 16;
 
-/// The cycle of the system clock at or after `periods` periods of Baud16
-/// from the start of `frame`.
+/// The cycle of `clk_peri` at or after `periods` periods of Baud16 from the
+/// start of `frame`.
 ///
 /// Baud16 has "a frequency of 16 times the baud rate" (section
 /// 4.2.2.3), and the divisor is UARTCLK / (16 × baud rate) (section
 /// 4.2.3.2.1). Worked out from the start each time, so that a period
-/// that is not a whole number of picoseconds does not add up to an
-/// error. Rounded down, as the times of the system clock's edges are, so
-/// that an edge of both clocks is not taken for the one after it.
-fn edge(frame: Frame, periods: u64, cx: &BusCx) -> u64 {
-    let ps = u128::from(periods) * u128::from(frame.divisor) * PS / (64 * u128::from(frame.hz));
-    cx.clock.edge_at_or_after(frame.start + Time::from_ps(ps as u64))
+/// that is not a whole number of cycles does not add up to an error.
+fn edge(frame: Frame, periods: u64) -> u64 {
+    frame.start + (periods * u64::from(frame.divisor)).div_ceil(64)
 }
 
 /// Send and receive characters, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
-    join(transmit(&cx), receive(&cx)).await;
+    // The clock first, to go by the characters that were on the line before.
+    join(watch_clock(&cx), join(transmit(&cx), receive(&cx))).await;
+}
+
+/// Report each change of `clk_peri` while a character is on the line, and
+/// each time it stops then.
+async fn watch_clock(cx: &Cx<Bus<Uart>>) {
+    // The frequency that clk_peri runs at, and that it last ran at.
+    let (mut hz, mut last) = (None, None);
+    loop {
+        cx.access(|uart, bus| {
+            let (uart, now) = (&uart.block, bus.time());
+            let new = bus.shared::<Shared>().clocks.peri_hz(now);
+            if uart.sending || uart.receiving {
+                if new.is_none() && hz.is_some() {
+                    bus.report(Finding::clock_stopped(now, uart.name()));
+                } else if new.is_some() && last.is_some() && new != last {
+                    bus.report(Finding::clock_changed(now, uart.name()));
+                }
+            }
+            (hz, last) = (new, new.or(last));
+        });
+        cx.clock_changed().await;
+    }
 }
 
 /// Send the characters of the transmit FIFO: a start bit, the data "with
@@ -403,15 +461,21 @@ async fn transmit(cx: &Cx<Bus<Uart>>) {
     // The marking state.
     cx.drive(txd, Drive::High);
     loop {
-        let Some((character, frame)) = cx.access(|uart, bus| uart.block.send(bus)) else {
+        let Some(due) = cx.access(|uart, bus| uart.block.due(bus)) else {
             cx.written().await;
+            continue;
+        };
+        if due > cx.now() {
+            first([cx.until(due), cx.written()]).await;
+            continue;
+        }
+        let Some((character, frame)) = cx.access(|uart, bus| uart.block.send(bus)) else {
             continue;
         };
         let bits = u32::from(character) << 1 | 1 << 9;
         for bit in 0..10 {
             cx.drive(txd, if bits >> bit & 1 != 0 { Drive::High } else { Drive::Low });
-            let end = cx.access(|_, bus| edge(frame, 16 * (bit + 1), bus));
-            cx.until(end).await;
+            cx.until(edge(frame, 16 * (bit + 1))).await;
         }
     }
 }
@@ -422,6 +486,8 @@ async fn receive(cx: &Cx<Bus<Uart>>) {
     // The receive data was high since the receiver was enabled or took
     // in a character.
     let mut marking = false;
+    // A start bit that clk_peri did not run for was reported.
+    let mut told = false;
     loop {
         let (enabled, timeout) = cx.access(|uart, bus| uart.block.listen(bus));
         let level = cx.level(rxd);
@@ -432,11 +498,21 @@ async fn receive(cx: &Cx<Bus<Uart>>) {
             first(waits).await;
             continue;
         }
-        marking = false;
+        // The UART takes the start bit in at an edge of its clock, if the
+        // data is still low then.
+        let taken = cx.access(|_, bus| bus.next_edge());
+        if taken > cx.now() {
+            if !told {
+                cx.access(|uart, bus| uart.block.needs_clock(bus));
+                told = true;
+            }
+            first([cx.until(taken), cx.changed(rxd), cx.written()]).await;
+            continue;
+        }
+        (marking, told) = (false, false);
         let frame = cx.access(|uart, bus| uart.block.begin(bus));
         let sample = async |periods: u64| {
-            let at = cx.access(|_, bus| edge(frame, periods, bus));
-            cx.until(at).await;
+            cx.until(edge(frame, periods)).await;
             match cx.level(rxd) {
                 Level::High => true,
                 Level::Low => false,
@@ -529,6 +605,9 @@ impl Block for Uart {
                     let full = "a write to UARTDR with the transmit FIFO full";
                     return Err(Refused::Unmodelled(full));
                 }
+                if self.tx.is_empty() {
+                    self.needs_clock(cx);
+                }
                 self.tx.push_back(value as u8);
                 // "The transmit interrupt is cleared by writing data to
                 // the transmit FIFO until it becomes greater than the
@@ -554,8 +633,12 @@ impl Block for Uart {
             UARTCR => {
                 let cr = value & CR_BITS;
                 Uart::check(cr, self.lcr_h, self.divisor, cx)?;
+                let enables = cr & !self.cr & UARTEN != 0;
                 self.cr = cr;
                 self.share(cx);
+                if enables {
+                    self.needs_clock(cx);
+                }
             }
             UARTIFLS => {
                 if value & 7 > 4 || value >> 3 & 7 > 4 {
@@ -592,7 +675,8 @@ impl Block for Uart {
         };
     }
 
-    /// An interrupt raised at one clock edge is requested from the next.
+    /// An interrupt raised at one edge of `clk_peri` is requested from the
+    /// next.
     ///
     /// "The combined UART interrupt is asserted if any of the individual
     /// interrupts are asserted and enabled" (section 4.2.6.6).
@@ -609,7 +693,7 @@ mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{ComponentFault, Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
     use crate::rp2040::Config;
     use crate::tests::{in_u1, release, rom_with};
@@ -655,9 +739,9 @@ mod tests {
     /// of 4.
     const BIT: u64 = 64;
 
-    /// A chip whose ROM loops, so that time passes, with a host on GPIO1
-    /// that drives it high. `clk_peri` is the system clock, of 6.5 MHz,
-    /// and UART0 and the pads are out of reset.
+    /// A chip with a crystal of 4 MHz whose ROM loops, so that time passes,
+    /// with a host on GPIO1 that drives it high. `clk_peri` is the system
+    /// clock, of 6.5 MHz, and UART0 and the pads are out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
@@ -667,7 +751,7 @@ mod tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = Mcu::builder("U1", Config::new(&rom))
+        let id = Mcu::builder("U1", Config::new(&rom).crystal(4_000_000))
             .connect("GPIO1", wire)
             .rails(rails)
             .build(&mut sim)
@@ -677,6 +761,8 @@ mod tests {
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {
             release(&mut chip, name);
         }
+        // clk_peri has its first edge at the next of the system clock's.
+        run(&mut chip, 1);
         (chip, host)
     }
 
@@ -688,6 +774,8 @@ mod tests {
         chip.write(UART0 + CR, Size::Word, ENABLED).unwrap();
         chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
         chip.write(IO_BANK0 + 0x0C, Size::Word, F2).unwrap();
+        // The line marks before the first character.
+        run(&mut chip, 1);
         (chip, host)
     }
 
@@ -801,7 +889,7 @@ mod tests {
     /// of a 16-bit integer and a 6-bit fractional part", and the fraction is "m
     /// = integer(BRDF × 2^n + 0.5)" with n the 6 bits of UARTFBRD. A divisor of
     /// 3 and 34/64 makes a bit of 56.5 cycles of clk_peri, which the model
-    /// rounds up to edges of the system clock.
+    /// rounds up to edges of clk_peri.
     #[test]
     fn the_baud_rate_divisor_has_a_fraction_of_64ths() {
         let (mut chip, _) = chip();
@@ -810,6 +898,7 @@ mod tests {
         write(&mut chip, LCR_H, FORMAT);
         write(&mut chip, CR, ENABLED);
         chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
+        run(&mut chip, 1);
         let start = chip.cycles();
         write(&mut chip, DR, 0x00);
         run(&mut chip, 600);
@@ -1283,7 +1372,6 @@ mod tests {
         write(&mut chip, IBRD, 1);
         write(&mut chip, LCR_H, FORMAT);
         chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
-        assert_eq!(enable(&mut chip), Err(unmodelled("a UART enabled without clk_peri")));
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 3 << 5).unwrap();
         chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
         assert_eq!(enable(&mut chip), Err(unmodelled("a clk_peri of more than 5/3 of clk_sys")));
@@ -1291,23 +1379,254 @@ mod tests {
         assert_eq!(enable(&mut chip), Ok(()));
     }
 
-    /// The system clock and the peripheral clock cannot change while a UART is
-    /// enabled.
+    /// The UARTs' findings so far, each with its kind and the UART.
+    fn findings(chip: &Standalone) -> Vec<(FindingKind, &'static str)> {
+        chip.sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect()
+    }
+
+    /// [`enabled`] with a crystal of 4 MHz, which `clk_peri` runs from: it
+    /// has an edge every 250 ns, and the system clock one every 153.8 ns.
+    fn enabled_on_the_crystal() -> (Standalone, DriverId) {
+        let (mut chip, host) = chip();
+        write(&mut chip, IBRD, 4);
+        write(&mut chip, LCR_H, FORMAT);
+        chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
+        chip.write(IO_BANK0 + 0x0C, Size::Word, F2).unwrap();
+        // XOSC's STARTUP and CTRL, tables 260 and 263.
+        chip.write(0x4002_400C, Size::Word, 1).unwrap();
+        chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
+        let stable = chip.now() + Time::from_us(65);
+        chip.run_to(stable).unwrap();
+        // ENABLE, and AUXSRC 4, the crystal oscillator (table 227).
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 4 << 5).unwrap();
+        write(&mut chip, CR, ENABLED);
+        // Off the edge that clk_peri started from.
+        run(&mut chip, 5);
+        (chip, host)
+    }
+
+    /// A bit of 64 cycles of the 4 MHz crystal.
+    const CRYSTAL_BIT: Time = Time::from_us(16);
+
+    /// The changes of GPIO0 from `from` on.
+    fn changes(chip: &Standalone, from: Time) -> Vec<(Time, Level)> {
+        let history = chip.nets().history(chip.pin("GPIO0").unwrap());
+        history.iter().copied().filter(|&(time, _)| time >= from).collect()
+    }
+
+    /// Have the host send 0x55 from `start`, in bits of `bit`.
+    fn send_at(chip: &mut Standalone, host: DriverId, start: Time, bit: Time) {
+        for index in 0..10 {
+            let drive = if index % 2 == 0 { Drive::Low } else { Drive::High };
+            chip.schedule_drive(host, drive, start + Time::from_ps(index * bit.as_ps()));
+        }
+    }
+
+    /// The bits on the pin are of `clk_peri`, whose edges need not fall on the
+    /// system clock's.
     ///
-    /// The model works the edges of a UART's bits out from both. On the chip
-    /// the bits would follow clk_peri (section 4.2.2.3).
+    /// The introduction of section 4.2: "The UARTCLK is driven from clk_peri",
+    /// and section 4.2.3.2.1: the divisor is UARTCLK / (16 × baud rate). At 4
+    /// MHz and a divisor of 4 a bit is 16 µs. The character begins at the first
+    /// edge of `clk_peri` after the write.
     #[test]
-    fn the_clocks_cannot_change_while_a_uart_is_enabled() {
+    fn the_bits_on_the_pin_are_timed_by_clk_peri() {
+        let (mut chip, _) = enabled_on_the_crystal();
+        let written = chip.time_of_cycle(chip.cycles());
+        write(&mut chip, DR, 0x55);
+        chip.run_to(written + Time::from_us(200)).unwrap();
+        let changes = changes(&chip, written);
+        let start = changes[0].0;
+        assert!(start - written <= Time::from_ns(250), "{start} after {written}");
+        let expected: Vec<_> = (0..10)
+            .map(|bit| {
+                let level = if bit % 2 == 0 { Level::Low } else { Level::High };
+                (start + Time::from_us(16 * bit), level)
+            })
+            .collect();
+        assert_eq!(changes, expected);
+        let (sys, off) = (chip.chip.clock(), start + CRYSTAL_BIT);
+        assert_ne!(sys.time_of_edge(sys.edge_at_or_after(off)), off, "between two edges of it");
+    }
+
+    /// A change of the system clock does not touch a UART whose `clk_peri` has
+    /// another source, with a character on its way out and one on its way in.
+    ///
+    /// Section 4.4.2.3: `clk_peri` "can be detached to maintain constant SPI
+    /// frequency if the system clock is varied dynamically".
+    #[test]
+    fn a_change_of_the_system_clock_does_not_touch_the_bits() {
+        let (mut chip, host) = enabled_on_the_crystal();
+        let written = chip.time_of_cycle(chip.cycles());
+        write(&mut chip, DR, 0x55);
+        send_at(&mut chip, host, written + Time::from_us(3), CRYSTAL_BIT);
+        chip.run_to(written + Time::from_us(50)).unwrap();
+        // 3.25 MHz, and then 6.5 MHz again.
+        chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
+        chip.run_to(written + Time::from_us(100)).unwrap();
+        chip.write(CLK_SYS_DIV, Size::Word, 1 << 8).unwrap();
+        chip.run_to(written + Time::from_us(200)).unwrap();
+        let changes = changes(&chip, written);
+        assert_eq!(changes.len(), 10);
+        let bits = changes.windows(2).map(|pair| pair[1].0 - pair[0].0);
+        assert!(bits.into_iter().all(|bit| bit == CRYSTAL_BIT), "{changes:?}");
+        assert_eq!(read(&mut chip, DR), 0x55);
+        assert_eq!(findings(&chip), []);
+    }
+
+    /// The UART's clocks can change while it is enabled and idle, and the next
+    /// character has the new bits.
+    ///
+    /// Table 227: CLK_PERI_CTRL "can be changed on-the-fly (except for
+    /// auxsrc)".
+    #[test]
+    fn a_change_of_clk_peri_between_characters_gives_the_next_its_bits() {
         let (mut chip, _) = enabled();
-        let what = "a change of the system clock or clk_peri while a UART is enabled";
-        let clocks = |what| ComponentFault::Peripheral {
-            peripheral: "CLOCKS".into(),
-            fault: PeripheralFault::Unmodelled { what },
-        };
-        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(in_u1(clocks(what))));
-        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Err(in_u1(clocks(what))));
+        // clk_peri follows clk_sys, now of 3.25 MHz.
+        chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+        run(&mut chip, 2);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 11 * BIT);
+        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
+        assert_eq!(chip.chip.clock().hz(), 3_250_000);
+        assert_eq!(findings(&chip), []);
+    }
+
+    /// A change of `clk_peri` with a character on the line is a finding, and
+    /// the rest of the character has the new bits.
+    ///
+    /// Section 4.2.2.3: the baud rate generator's Baud16 comes from UARTCLK, so
+    /// the 64 cycles of a bit take twice as long at half the frequency.
+    #[test]
+    fn a_change_of_clk_peri_in_a_character_is_a_finding() {
+        let (mut chip, _) = enabled();
+        chip.sim.allow(FindingKind::ClockChanged);
+        let written = chip.time_of_cycle(chip.cycles());
+        write(&mut chip, DR, 0x55);
+        run(&mut chip, BIT + BIT / 2);
+        chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
+        run(&mut chip, 10 * BIT);
+        assert_eq!(findings(&chip), [(FindingKind::ClockChanged, "UART0")]);
+        let bits: Vec<_> = changes(&chip, written).into_iter().map(|(time, _)| time).collect();
+        let bits: Vec<_> = bits.windows(2).map(|pair| (pair[1] - pair[0]).as_ps() / 1000).collect();
+        // 64 cycles of 6.5 MHz are 9.846 µs, and of 3.25 MHz 19.692 µs.
+        assert_eq!(bits.len(), 9);
+        assert_eq!(bits[0], 9_846, "the start bit, before the change");
+        assert!((14_000..16_000).contains(&bits[1]), "the bit it fell into: {bits:?}");
+        assert!(bits[2..].iter().all(|bit| (19_691..=19_693).contains(bit)), "{bits:?}");
+    }
+
+    /// A character waits while `clk_peri` is stopped, which is a finding, and
+    /// goes on once it runs.
+    ///
+    /// Table 227: ENABLE "Starts and stops the clock generator cleanly".
+    #[test]
+    fn stopping_clk_peri_in_a_character_is_a_finding() {
+        let (mut chip, _) = enabled();
+        chip.sim.allow(FindingKind::ClockStopped);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 20);
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "UART0")]);
+        let stopped = chip.cycles();
+        run(&mut chip, 1000);
+        assert_eq!(read(&mut chip, FR) & BUSY, BUSY);
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+        let held = chip.cycles() - stopped;
+        run(&mut chip, 11 * BIT);
+        let levels = levels_from(&chip, "GPIO0", start);
+        assert_eq!(levels, [(0, Level::Low), (BIT + held, Level::High)]);
+        assert_eq!(read(&mut chip, FR) & BUSY, 0);
+        assert_eq!(findings(&chip).len(), 1);
+    }
+
+    /// Enabling a UART without `clk_peri` is a finding. Its registers work, and
+    /// it sends once `clk_peri` runs, from its first edge.
+    ///
+    /// The introduction of section 4.2: the registers' clock, "PCLK is driven
+    /// from the system clock clk_sys".
+    #[test]
+    fn a_uart_without_clk_peri_sends_nothing_until_it_runs() {
+        let (mut chip, _) = chip();
+        chip.sim.allow(FindingKind::ClockStopped);
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        write(&mut chip, IBRD, 4);
+        write(&mut chip, LCR_H, FORMAT);
+        assert_eq!(findings(&chip), []);
+        write(&mut chip, CR, ENABLED);
+        assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "UART0")]);
+        chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
+        run(&mut chip, 2);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 1000);
+        assert_eq!(read(&mut chip, FR) & (BUSY | TXFE), BUSY);
+        assert_eq!(levels_from(&chip, "GPIO0", start), []);
+        let runs = chip.cycles();
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+        run(&mut chip, 11 * BIT);
+        let levels = levels_from(&chip, "GPIO0", runs);
+        assert_eq!(levels, [(1, Level::Low), (1 + BIT, Level::High)]);
+    }
+
+    /// Giving an enabled UART a character to send after `clk_peri` was stopped
+    /// is a finding. Stopping it while the UART was idle was none.
+    #[test]
+    fn a_character_for_a_uart_whose_clk_peri_was_stopped_is_a_finding() {
+        let (mut chip, _) = enabled();
+        chip.sim.allow(FindingKind::ClockStopped);
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        run(&mut chip, 10);
+        assert_eq!(findings(&chip), []);
+        write(&mut chip, DR, 0xFF);
+        assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "UART0")]);
+    }
+
+    /// A character that comes in while `clk_peri` is stopped is lost, which is
+    /// a finding, once until the UART takes in a start bit again.
+    ///
+    /// Section 4.2.3.2.2: the receiver finds a start bit when "the receive
+    /// counter, with the clock enabled by Baud16, begins running", and Baud16
+    /// comes from UARTCLK (section 4.2.2.3).
+    #[test]
+    fn a_character_that_comes_in_without_clk_peri_is_a_finding() {
+        let (mut chip, host) = enabled();
+        chip.sim.allow(FindingKind::ClockStopped);
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        run(&mut chip, 10);
+        let start = chip.now();
+        send_at(&mut chip, host, start, CRYSTAL_BIT);
+        chip.run_to(start + Time::from_us(200)).unwrap();
+        assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "UART0")]);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
+        // The next one, in bits of 64 cycles of 6.5 MHz, comes in.
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+        run(&mut chip, 10);
+        let start = chip.now();
+        send_at(&mut chip, host, start, Time::from_ps(9_846_154));
+        chip.run_to(start + Time::from_us(120)).unwrap();
+        assert_eq!(read(&mut chip, DR), 0x55);
+        assert_eq!(findings(&chip).len(), 1);
+    }
+
+    /// The clocks cannot change to a `clk_peri` too fast for the system clock
+    /// while a UART is enabled.
+    ///
+    /// Section 4.2.3.1: "The frequency of UARTCLK must be no more than 5/3
+    /// times faster than the frequency of PCLK". 4 MHz is 2.46 times 1.625 MHz.
+    #[test]
+    fn a_system_clock_too_slow_for_an_enabled_uart_faults() {
+        let (mut chip, _) = enabled_on_the_crystal();
+        let fault = PeripheralFault::Unmodelled { what: "a clk_peri of more than 5/3 of clk_sys" };
+        let fault = in_u1(ComponentFault::Peripheral { peripheral: "CLOCKS".into(), fault });
+        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 4 << 8), Err(fault));
         write(&mut chip, CR, 0x300);
-        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Ok(()));
+        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 4 << 8), Ok(()));
     }
 
     /// The line control and the divisor cannot change while a character is on

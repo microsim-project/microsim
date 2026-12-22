@@ -307,7 +307,7 @@ impl IoBank0 {
                 None => Drive::HighZ,
             };
             if cx.nets.drive_of(driver) != drive {
-                cx.drive(driver, drive);
+                cx.pass_on(driver, drive);
             }
         }
         inputs
@@ -320,6 +320,10 @@ impl IoBank0 {
 /// or the PWM's output that a pin has does, or a pin that is receive data,
 /// a B input or has an interrupt enabled does. `rx` drive the UARTs'
 /// receive data, and `b` the PWM's B inputs.
+///
+/// The signals pass with no clock, at the time they change: the bits of a
+/// UART on a `clk_peri` of its own change between the edges of the system
+/// clock.
 pub(crate) async fn follow(
     cx: Cx<Bus<IoBank0>>,
     tx: [NetId; 2],
