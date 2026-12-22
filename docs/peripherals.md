@@ -40,7 +40,8 @@ such as a transmitter and a receiver, are joined with `sim::join`.
 A net that changes between two edges of the chip's clock has the function run at
 the next edge, where it sees all that has changed by then and what it drives
 changes. For what hardware does with no clock, such as a port that passes a
-level on to a pin, `Async::between_edges` has it run at once.
+level on to a pin, `Async::between_edges` has it run at once. Such a function
+leaves the rest of its work to the edge with `cx.edge()`.
 
 A register that cannot answer within the access defers it, with
 `cx.defer()?` in its read or write. The instruction that made the access

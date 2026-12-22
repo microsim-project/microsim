@@ -1,6 +1,7 @@
 //! The idle levels of the outputs after a break, and LOCK, on TIM1 of the bench
 //! of `tim1_tests.rs`. HCLK is the timer clock, so a DTG of 4 is 4 cycles.
 
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
 
 use super::tim1_tests::{Bench, bench, refused};
@@ -267,4 +268,24 @@ fn what_the_manual_leaves_open_under_lock_is_refused() {
     let mut b = locked(3, 0);
     let input = "making an input of a timer channel whose mode LOCK protects";
     assert_eq!(b.write(reg::CCMR1, 0b01), refused(input));
+}
+
+/// RM0490 rev 6 section 17.3.16: the outputs go off "asynchronously", whatever
+/// else came earlier in the same cycle of the clock, here a pulse on BKIN2
+/// and an edge that channel 4 captures.
+#[test]
+fn a_break_is_immediate_after_another_change_in_its_cycle() {
+    let mut b = running(oisn(1), CC1E | CC1NE, BKE | BK2E);
+    b.drive_at(4, Drive::Low, b.mcu.time_of_cycle(70));
+    b.at(80).set(reg::CCMR2, 0b01 << 8).set(reg::CCER, CC1E | CC1NE | cce(4)).at(90);
+    let time = b.mcu.time_of_cycle(100) - Time::from_ns(40);
+    b.drive_at(4, Drive::High, time);
+    b.drive_break_at(1, Drive::Low, time + Time::from_ns(10));
+    b.drive_break_at(1, Drive::High, time + Time::from_ns(15));
+    b.drive_break_at(0, Drive::Low, time + Time::from_ns(20));
+    assert_eq!(b.at(100).read(reg::SR) & (BIF | B2IF | ccif(4)), BIF | B2IF | ccif(4));
+    assert_eq!(pair(&mut b, 105), (L, L));
+    assert_eq!(pair(&mut b, 106), (L, H), "BKIN brings the idle levels");
+    let main = b.mcu.nets().history(b.mcu.pin("PA8").unwrap());
+    assert_eq!(main.last(), Some(&(time + Time::from_ns(10), L)), "off by BKIN2");
 }

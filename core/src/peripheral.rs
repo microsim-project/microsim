@@ -322,9 +322,11 @@ impl<'a> BusCx<'a> {
         !self.own_time && self.polled.is_some_and(|time| time < edge())
     }
 
-    /// The time being processed: the chip's edge, or a time before it
-    /// that an oscillator has an edge at.
-    pub(crate) fn moment(&self) -> Time {
+    /// The time being processed, also for a peripheral on the chip's clock
+    /// polled between its edges: the chip's edge, or a time before it at which
+    /// a net changes or an oscillator has an edge. Without a clock, this is
+    /// what [`BusCx::time`] is with one.
+    pub fn moment(&self) -> Time {
         self.at.unwrap_or_else(|| self.chip_clock.time_of_edge(self.chip_cycle))
     }
 
@@ -799,8 +801,8 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::Drive { driver, drive, time });
     }
 
-    /// Change a driver at the time being processed, even for a peripheral
-    /// on the chip's clock polled between its edges: for a path that passes
+    /// Change a driver at [`BusCx::moment`], even for a peripheral on the
+    /// chip's clock polled between its edges: for a path that passes
     /// a level on with no clock, such as a port's alternate function output
     /// from a peripheral in an oscillator.
     pub fn pass_on(&mut self, driver: DriverId, drive: Drive) {

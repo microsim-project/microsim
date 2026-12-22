@@ -386,23 +386,13 @@ impl Setup {
     }
 }
 
-/// Have `driver` go from `old` to `new`, at the cycle being processed. A clock
-/// comes and goes at the exact time, as its edges may be between the chip's.
-fn pass(cx: &Cx<Regs>, driver: DriverId, old: Drive, new: Drive) {
-    hand_over(cx, [driver, driver], old, new);
-}
-
-/// Have the driver `to` drive `new` where `from` drove `old`, as [`pass`] does.
-/// If they differ, `from` lets go after that, so that something drives the pin
+/// Have the driver `to` drive `new` where `from` drove, with no clock. If they
+/// differ, `from` lets go after that, so that something drives the pin
 /// throughout.
-fn hand_over(cx: &Cx<Regs>, [from, to]: [DriverId; 2], old: Drive, new: Drive) {
-    let clock = matches!((old, new), (Drive::Clock(_), _) | (_, Drive::Clock(_)));
-    let drive = |driver, drive| {
-        if clock { cx.pass_on(driver, drive) } else { cx.drive(driver, drive) }
-    };
-    drive(to, new);
+fn hand_over(cx: &Cx<Regs>, [from, to]: [DriverId; 2], new: Drive) {
+    cx.pass_on(to, new);
     if from != to {
-        drive(from, Drive::HighZ);
+        cx.pass_on(from, Drive::HighZ);
     }
 }
 
@@ -509,7 +499,7 @@ impl Pins {
                 let (driver, old) = (self.driving[pad], self.driven[pad]);
                 if (drivers[pad], drive) != (driver, old) {
                     (self.driving[pad], self.driven[pad]) = (drivers[pad], drive);
-                    hand_over(cx, [driver, drivers[pad]], old, drive);
+                    hand_over(cx, [driver, drivers[pad]], drive);
                 }
             }
             for index in 0..self.loose.len() {
@@ -521,8 +511,8 @@ impl Pins {
                 };
                 let loose = &mut self.loose[index];
                 if drive != loose.driven {
-                    let old = std::mem::replace(&mut loose.driven, drive);
-                    pass(cx, loose.driver, old, drive);
+                    loose.driven = drive;
+                    cx.pass_on(loose.driver, drive);
                 }
             }
             for route in &mut self.routes {
@@ -536,7 +526,7 @@ impl Pins {
                 };
                 if drive != route.driven {
                     route.driven = drive;
-                    cx.drive(driver, drive);
+                    cx.pass_on(driver, drive);
                 }
             }
         });

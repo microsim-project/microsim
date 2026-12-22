@@ -647,8 +647,7 @@ impl Chip {
         );
         if let Some(time) = polled {
             bus.set_polled(time);
-            let between = || time < self.domains.chip().time_of_edge(cycle);
-            if self.domains.has_oscillators() && between() {
+            if time < self.domains.chip().time_of_edge(cycle) {
                 bus.set_moment(time);
             }
         }

@@ -152,6 +152,16 @@ impl Bench {
         self
     }
 
+    /// Drive channel n's pin from outside at `time`.
+    pub(super) fn drive_at(&mut self, n: usize, drive: Drive, time: Time) {
+        self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+    }
+
+    /// Drive BKIN (`which` = 0) or BKIN2 (1) from outside at `time`.
+    pub(super) fn drive_break_at(&mut self, which: usize, drive: Drive, time: Time) {
+        self.mcu.schedule_drive(self.breaks[which], drive, time);
+    }
+
     /// ARR = 9, CR1 = `cr1` without CEN, and the repetition count `rcr`,
     /// loaded by UG, with UIF cleared after it.
     fn counting(&mut self, cr1: u32, rcr: u32) -> &mut Self {

@@ -124,8 +124,9 @@
 //! requested while its input is at its active level. That is high when one of
 //! BKINP and BKP is set, or of BK2INP and BK2P, and low when neither or both
 //! are, as BKINP inverts the input before BKP selects (figures 100 and 207). A
-//! break that becomes requested clears MOE and sets BIF or B2IF at the edge
-//! where the GPIO port passes the change. While it is requested, MOE cannot
+//! break that becomes requested clears MOE and sets BIF or B2IF. Without a
+//! filter it turns the outputs off at once, also between two edges of HCLK, and
+//! the registers show it from the next edge. While it is requested, MOE cannot
 //! be set, by software or by AOE, and BIF or B2IF cannot be cleared (section
 //! 17.3.16). BKF and BK2F filter the inputs (see `timer/filter.rs`). BIE
 //! enables the interrupt of both flags. A write of BKE, BKP, BK2E or BK2P acts
@@ -283,7 +284,7 @@
 //! Stop mode stops the timer's clock: the counter and the outputs hold until
 //! the chip wakes. Stop mode is a fault while a channel captures, as it would
 //! miss edges, in a slave mode for the same reason, and while BKE or BK2E is
-//! set, as the model has no break without a clock.
+//! set, as the registers follow a break only at an edge of the clock.
 //!
 //! With CCxS = 11 a channel captures from TRC, which is the internal trigger or
 //! TI1F_ED that TS selects, whatever the slave mode (figures 85 and 112). TRC
@@ -1652,7 +1653,12 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     let pins = Pins { outputs, complements, inputs, breaks, slave_inputs, triggers };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+    cx.builder.peripheral(
+        name,
+        description.base,
+        last,
+        Async::new(regs, behaviour).between_edges(),
+    );
 }
 
 /// The inputs of the slave mode controller of the timer `name`, if it has one,
@@ -1709,6 +1715,8 @@ pub fn second_trigger_output_of(name: &str) -> String {
 /// whenever an interrupt request can change and whenever an input that a
 /// channel captures from changes. The counting and the capturing are in
 /// [`Regs::catch_up`], which the registers also run before each access.
+///
+/// All of that is at the edges of the clock. Between them, only a break acts.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let (wake, watched) = cx.access(|regs, bus| {
@@ -1723,6 +1731,13 @@ async fn behaviour(cx: Cx<Regs>) {
         let changes = watched.into_iter().map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle))).chain(changes))
             .await;
+        while cx.early() {
+            let breaks = cx.access(|regs, bus| {
+                regs.follow_breaks(bus);
+                regs.breaks.iter().map(|brk| brk.net).collect::<Vec<_>>()
+            });
+            first(iter::once(cx.edge()).chain(breaks.into_iter().map(|net| cx.changed(net)))).await;
+        }
     }
 }
 
@@ -2671,6 +2686,37 @@ impl Regs {
 
     // ---- the break ----
 
+    /// Follow the break inputs without a filter between two edges, before the
+    /// edge `cx.cycle`. A break clears MOE "asynchronously" (section 17.3.16),
+    /// so the outputs go off at once. The rest of the timer follows at the
+    /// edge.
+    fn follow_breaks(&mut self, cx: &mut BusCx) {
+        // Not up to the edge, as more can change until then.
+        let now = cx.moment();
+        let unit = self.timer_clock(cx);
+        let mut looked = false;
+        for which in 0..self.breaks.len() {
+            let brk = &mut self.breaks[which];
+            if brk.source.sampling(self.bdtr, self.cr1, unit) != Sampling::DIRECT {
+                continue;
+            }
+            // A level that a filter held back until now passes at the edge.
+            if brk.filter.due.is_some() {
+                continue;
+            }
+            for change in cx.nets.changes_since(brk.net, &mut brk.seen, now) {
+                self.breaks[which].level = change.to;
+                self.breaks[which].filter = Filter::new(change.to);
+                self.look_at_break(which, cx.cycle, change.time, true, cx);
+                looked = true;
+            }
+        }
+        if looked && self.bdtr & MOE == 0 {
+            // What else changes at the edge is not to show yet.
+            self.drive_levels(cx.cycle.saturating_sub(1), cx);
+        }
+    }
+
     /// The [`BREAK_BITS`] as they act at `cycle`: a write of them takes "1 APB
     /// clock cycle" to become effective (sections 17.3.16, 17.4.20 and
     /// 20.4.13).
@@ -2700,9 +2746,14 @@ impl Regs {
     /// requested clears MOE and sets BIF or B2IF (section 17.3.16). An input
     /// that floats or is at a level nobody knows while it is enabled is a
     /// finding, and reads as low.
+    ///
+    /// A change between two edges has a `time` before `cycle`, and meets the
+    /// settings as they are until then.
     fn look_at_break(&mut self, which: usize, cycle: u64, time: Time, edge: bool, cx: &mut BusCx) {
         let source = self.breaks[which].source;
-        let (enabled, active_high) = self.break_setting(source, cycle);
+        let between = time < cx.clock.time_of_edge(cycle);
+        let set = if between { cycle.saturating_sub(1) } else { cycle };
+        let (enabled, active_high) = self.break_setting(source, set);
         let brk = &self.breaks[which];
         if enabled
             && (edge || !brk.enabled)
@@ -2725,7 +2776,7 @@ impl Regs {
             cx.report(Finding::erratum(time, MISSED_BREAK));
         }
         let disarm = source.direction_bits().1;
-        if self.break_bits(cycle) & disarm != 0 {
+        if self.break_bits(set) & disarm != 0 {
             // Table 79: only with MOE clear.
             if self.bdtr & MOE == 0 {
                 self.breaks[which].signalled_at = None;
@@ -3039,6 +3090,12 @@ impl Regs {
                 (channel.ref_seen, channel.ref_at) = (reference, now);
             }
         }
+        self.drive_levels(now, cx);
+    }
+
+    /// Drive the pins with their [`Regs::output_levels`] at the cycle `now`,
+    /// where those changed.
+    fn drive_levels(&mut self, now: u64, cx: &mut BusCx) {
         let drive = |level: Option<bool>| match level {
             None => Drive::HighZ,
             Some(true) => Drive::High,
@@ -3049,13 +3106,13 @@ impl Regs {
             let channel = &mut self.channels[index];
             if drive(main) != channel.driven {
                 channel.driven = drive(main);
-                cx.drive(channel.output.expect("a channel on a pin"), channel.driven);
+                cx.pass_on(channel.output.expect("a channel on a pin"), channel.driven);
             }
             if let Some(output) = channel.complement
                 && drive(complement) != channel.driven_n
             {
                 channel.driven_n = drive(complement);
-                cx.drive(output, channel.driven_n);
+                cx.pass_on(output, channel.driven_n);
             }
         }
     }

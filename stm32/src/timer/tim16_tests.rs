@@ -11,8 +11,8 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -165,6 +165,17 @@ impl Bench {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.brk_driver, drive, time);
         self
+    }
+
+    /// Drive the break input's pin from outside at `time`.
+    fn drive_break_at(&mut self, drive: Drive, time: Time) -> &mut Self {
+        self.mcu.schedule_drive(self.brk_driver, drive, time);
+        self
+    }
+
+    /// Let the chip run up to `time`, which can be between two edges.
+    fn run_to(&mut self, time: Time) {
+        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
     }
 
     /// ARR = 9 and the repetition count `rcr`, loaded by UG, with UIF
@@ -580,6 +591,74 @@ fn a_break_without_a_filter_is_immediate_whatever_ckd() {
     b.set(reg::CR1, 0b10 << 8).drive_break(Drive::High, 40).at(50).set(reg::BDTR, MOE | BKE);
     b.drive_break(Drive::Low, 101);
     assert_eq!(b.at(101).read(reg::SR), BIF);
+}
+
+/// RM0490 rev 6 section 20.4.13: the outputs are put in inactive state
+/// "asynchronously so that it works even if no clock is provided to the timer",
+/// and the "synchronous control bit" in TIMx_BDTR follows after a
+/// "resynchronization". Here a break comes 30 ns before an edge of HCLK.
+#[test]
+fn a_break_between_two_edges_turns_the_outputs_off_at_once() {
+    let mut b = breaking_at_60(MOE | BKE | OSSI | 4);
+    let time = b.mcu.time_of_cycle(100) - Time::from_ns(30);
+    b.drive_break_at(Drive::Low, time).run_to(time - Time::from_ns(1));
+    assert_eq!(b.levels(), (Level::High, Level::Low), "before the break");
+    b.run_to(time);
+    assert_eq!(b.levels(), (Level::Low, Level::Low), "both inactive");
+    assert_eq!(b.mcu.nets().history(b.pin).last(), Some(&(time, Level::Low)));
+    assert_eq!((b.at(100).read(reg::SR), b.read(reg::BDTR) & MOE), (BIF, 0));
+    // OIS1N follows the dead-time of 4 and 2 cycles, which needs the clock.
+    assert_eq!(b.at(105).levels(), (Level::Low, Level::Low));
+    assert_eq!(b.at(106).levels(), (Level::Low, Level::High));
+}
+
+/// RM0444 rev 6 section 21.3.16: "An asynchronous (clockless) operation is only
+/// guaranteed when the programmable filter is disabled." BKF at 0001 needs two
+/// samples, at the edges 100 and 101 here.
+#[test]
+fn a_filtered_break_waits_for_its_samples() {
+    let mut b = breaking_at_60(MOE | BKE | OSSI | 1 << 16);
+    let time = b.mcu.time_of_cycle(99) - Time::from_ns(30);
+    b.drive_break_at(Drive::Low, time);
+    assert_eq!(b.at(100).levels(), (Level::High, Level::Low));
+    assert_eq!(b.at(101).level(), Level::Low);
+    assert_eq!(b.read(reg::SR), BIF);
+}
+
+/// RM0490 rev 6 section 20.6.14, BKF 0000: "No filter, BRK acts
+/// asynchronously". So a pulse that no edge of the clock sees is a break too.
+#[test]
+fn a_break_shorter_than_a_cycle_clears_moe() {
+    let mut b = breaking_at_60(MOE | BKE | OSSI);
+    let time = b.mcu.time_of_cycle(100) - Time::from_ns(30);
+    b.drive_break_at(Drive::Low, time).drive_break_at(Drive::High, time + Time::from_ns(10));
+    b.run_to(time + Time::from_ns(20));
+    assert_eq!(b.level(), Level::Low, "off, though the input is high again");
+    assert_eq!((b.at(100).read(reg::SR), b.read(reg::BDTR) & MOE), (BIF, 0));
+    assert_eq!(b.at(120).level(), Level::Low);
+}
+
+/// RM0490 rev 6 section 20.4.13: a write of BKE is effective after "a delay of
+/// 1 APB clock cycle", which is cycle 72 for a write at 70, as below. A pulse
+/// that is over by then is no break.
+#[test]
+fn a_break_input_acts_only_once_bke_is_effective() {
+    for (end, expected) in [(72, (0, MOE)), (73, (BIF, 0))] {
+        let mut b = breaking_at_60(MOE | OSSI);
+        b.at(70).set(reg::BDTR, MOE | OSSI | BKE);
+        let time = b.mcu.time_of_cycle(end) - Time::from_ns(30);
+        b.drive_break_at(Drive::Low, time).drive_break_at(Drive::High, time + Time::from_ns(10));
+        assert_eq!((b.at(80).read(reg::SR), b.read(reg::BDTR) & MOE), expected, "{end}");
+    }
+}
+
+/// The bench at cycle 60 with OC1REF high, both outputs enabled, an active idle
+/// level of CH1N, BKIN high and `bdtr` in TIM16_BDTR.
+fn breaking_at_60(bdtr: u32) -> Bench {
+    let mut b = bench();
+    b.drive_break(Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.set(reg::CR2, OIS1N).set(reg::CCER, CC1E | CC1NE).set(reg::BDTR, bdtr).at(60);
+    b
 }
 
 /// RM0490 rev 6 section 20.6.17: with BKINE clear, "BKIN input disabled".
