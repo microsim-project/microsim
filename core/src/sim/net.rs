@@ -10,7 +10,8 @@
 //! Nets have voltages too, each between two nets: see [`Nets::voltage`].
 //! A driver that drives high connects its net to the VCC net of its
 //! [`Rails`], and one that drives low to their GND net, each through the
-//! resistance its [`Electrical`] give. A [source](SourceId)
+//! resistance its [`Electrical`] give. An analog output drives a voltage of its
+//! own above its GND net: [`Drive::Voltage`]. A [source](SourceId)
 //! holds a voltage between two nets, as a battery does. No net is 0 V by
 //! itself, so two circuits that nothing connects have no voltage against
 //! each other.
@@ -91,7 +92,7 @@ pub struct Rails {
 pub struct Electrical {
     /// Driving low, to GND.
     pub low: f64,
-    /// Driving high, to VCC.
+    /// Driving high, to VCC, and driving a [voltage](Drive::Voltage).
     pub high: f64,
     /// Pulling down, to GND.
     pub pull_down: f64,
@@ -101,7 +102,8 @@ pub struct Electrical {
     /// pulls down: its absolute maximum rating, such as a pin's DC current.
     /// More is an [`Overcurrent`]. It may be infinite.
     pub max_sink: f64,
-    /// The same while it drives high or pulls up.
+    /// The same while it drives high or pulls up, and in either direction while
+    /// it drives a [voltage](Drive::Voltage).
     pub max_source: f64,
 }
 
@@ -126,7 +128,7 @@ impl Electrical {
     pub fn resistance(self, drive: Drive) -> Option<f64> {
         match drive {
             Drive::Low => Some(self.low),
-            Drive::High => Some(self.high),
+            Drive::High | Drive::Voltage(_) => Some(self.high),
             Drive::PullDown => Some(self.pull_down),
             Drive::PullUp => Some(self.pull_up),
             Drive::HighZ | Drive::Unknown | Drive::Clock(_) => None,
@@ -251,18 +253,31 @@ struct Connection {
     paths: [PathId; 4],
 }
 
+/// What a driver connects its net to: a voltage above a net, through a path.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Target {
+    net: NetId,
+    /// How far above `net` it is: nothing, but for a driver that drives a
+    /// voltage.
+    above: Voltage,
+    path: PathId,
+}
+
 impl Connection {
-    /// The net that `drive` connects a net to, and its path, if it does. For a
-    /// clock it depends on the half of the period.
-    fn path(&self, drive: Drive) -> Option<(NetId, PathId)> {
+    /// What `drive` connects a net to, if it does. For a clock it depends on
+    /// the half of the period.
+    fn target(&self, drive: Drive) -> Option<Target> {
+        let Rails { vcc, gnd } = self.rails;
         let [low, high, pull_down, pull_up] = self.paths;
-        match drive {
-            Drive::Low => Some((self.rails.gnd, low)),
-            Drive::High => Some((self.rails.vcc, high)),
-            Drive::PullDown => Some((self.rails.gnd, pull_down)),
-            Drive::PullUp => Some((self.rails.vcc, pull_up)),
-            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => None,
-        }
+        let (net, path) = match drive {
+            Drive::Low => (gnd, low),
+            Drive::High => (vcc, high),
+            Drive::PullDown => (gnd, pull_down),
+            Drive::PullUp => (vcc, pull_up),
+            Drive::Voltage(above) => return Some(Target { net: gnd, above, path: high }),
+            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => return None,
+        };
+        Some(Target { net, above: Voltage::from_uv(0), path })
     }
 }
 
@@ -336,6 +351,11 @@ pub enum Drive {
     /// Strongly driven to a level nobody knows: 0 or 1, but which is not
     /// known.
     Unknown,
+    /// Strongly driven to a voltage above the driver's GND net, as an analog
+    /// output does. That is no level by itself, so its net is at
+    /// [`Level::Unknown`], and each input reads it by its voltage: see
+    /// [`Nets::read`].
+    Voltage(Voltage),
     /// Strongly driven high and low in turn, by a clock. It is driven once, and
     /// lasts until the driver drives something else.
     Clock(Square),
@@ -344,7 +364,7 @@ pub enum Drive {
 impl Drive {
     /// Whether it drives strongly, rather than pulls.
     fn forces(self) -> bool {
-        matches!(self, Drive::Low | Drive::High | Drive::Unknown | Drive::Clock(_))
+        !matches!(self, Drive::HighZ | Drive::PullDown | Drive::PullUp)
     }
 
     /// What it is in `half` of the clock's period, if it is one.
@@ -365,7 +385,8 @@ pub enum Level {
     /// Nothing drives the net, or opposing pulls cancel out.
     Floating,
     /// Something drives the net, but nobody knows to which level: a driver
-    /// drives [`Drive::Unknown`], or the level depends on an element that is
+    /// drives [`Drive::Unknown`], or a voltage, which each input reads by its
+    /// own thresholds, or the level depends on an element that is
     /// not solved (see [`Nets::add_element`]). That is no short, even with
     /// another driver driving 0 or 1, because nobody knows whether they oppose.
     Unknown,
@@ -567,19 +588,20 @@ impl Driver {
     /// Whether driving `drive` connects its two rails, as its net is one and
     /// it forces the net to the other.
     fn shorts(&self, drive: Drive) -> bool {
-        matches!(
-            (self.on_rail, drive),
-            (Some(Rail::Vcc), Drive::Low)
-                | (Some(Rail::Gnd), Drive::High)
-                | (Some(_), Drive::Clock(_))
-        )
+        match (self.on_rail, drive) {
+            (Some(Rail::Gnd), Drive::Voltage(volts)) => volts != Voltage::from_uv(0),
+            (Some(Rail::Vcc), Drive::Low | Drive::Voltage(_))
+            | (Some(Rail::Gnd), Drive::High)
+            | (Some(_), Drive::Clock(_)) => true,
+            _ => false,
+        }
     }
 
     /// The current in amperes that it carries in `half` of a clock's period, as
     /// `potentials` place its net `net`, if it is more than it may carry.
     fn overcurrent(&self, net: NetId, half: Half, potentials: &Potentials) -> Option<f64> {
-        let (rail, path) = self.connection?.path(self.drive.in_half(half))?;
-        potentials.overcurrent(net, half, rail, path)
+        let target = self.connection?.target(self.drive.in_half(half))?;
+        potentials.overcurrent(net, half, target)
     }
 }
 
@@ -720,10 +742,7 @@ impl Net {
     /// The push-pull driver that forces the net while another driver forces
     /// it too, if one does.
     fn contender(&self) -> Option<(&'static str, ComponentId)> {
-        let forcing: u32 = [Drive::Low, Drive::High, Drive::Unknown]
-            .into_iter()
-            .map(|drive| self.counts.0[Counts::index(drive)])
-            .sum();
+        let forcing: u32 = self.counts.0[Counts::index(Drive::Low)..].iter().sum();
         if forcing < 2 || !self.has_push_pull {
             return None;
         }
@@ -736,9 +755,10 @@ impl Net {
 /// How many drivers drive each [`Drive`] in one half of a clock's period, by
 /// its index.
 #[derive(Clone, Copy, Default)]
-struct Counts([u32; 6]);
+struct Counts([u32; 7]);
 
 impl Counts {
+    /// Those that force the net come last, from [`Drive::Low`] on.
     fn index(drive: Drive) -> usize {
         match drive {
             Drive::HighZ => 0,
@@ -747,6 +767,7 @@ impl Counts {
             Drive::Low => 3,
             Drive::High => 4,
             Drive::Unknown => 5,
+            Drive::Voltage(_) => 6,
             Drive::Clock(_) => unreachable!("a clock is high or low in each half"),
         }
     }
@@ -761,6 +782,11 @@ impl Counts {
 
     fn has(&self, drive: Drive) -> bool {
         self.0[Counts::index(drive)] > 0
+    }
+
+    /// Whether any driver drives a voltage, whichever it is.
+    fn has_voltage(&self) -> bool {
+        self.has(Drive::Voltage(Voltage::from_uv(0)))
     }
 }
 
@@ -777,7 +803,9 @@ fn resolve(counts: &Counts) -> Level {
     let has = |wanted| counts.has(wanted);
     match (has(Drive::Low), has(Drive::High)) {
         (true, true) => Level::Conflict,
-        _ if has(Drive::Unknown) => Level::Unknown,
+        // Which way a voltage reads depends on the reader's thresholds, as with
+        // pulls that oppose each other below.
+        _ if has(Drive::Unknown) || counts.has_voltage() => Level::Unknown,
         (true, false) => Level::Low,
         (false, true) => Level::High,
         (false, false) => match (has(Drive::PullDown), has(Drive::PullUp)) {
@@ -1594,12 +1622,12 @@ impl Nets {
         self.nets[net.index()].track.wave_at(time)
     }
 
-    /// The components of the drivers that drive `net` low or high, each
-    /// once, in the order their drivers were added: those of a short
-    /// circuit, while there is one. A clock drives both.
+    /// The components of the drivers that drive `net` low, high or to a
+    /// voltage, each once, in the order their drivers were added: those of a
+    /// short circuit, while there is one. A clock drives low and high.
     pub fn forcing(&self, net: NetId) -> Vec<ComponentId> {
         self.components_driving(net, |drive| {
-            matches!(drive, Drive::Low | Drive::High | Drive::Clock(_))
+            matches!(drive, Drive::Low | Drive::High | Drive::Voltage(_) | Drive::Clock(_))
         })
     }
 
@@ -1741,6 +1769,8 @@ impl Nets {
     }
 }
 
+#[cfg(test)]
+mod analog_tests;
 #[cfg(test)]
 mod clock_tests;
 

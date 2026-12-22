@@ -45,6 +45,11 @@ output is as weak as that allows, unless a test sets what it measured. A real
 one is likely stronger, so one that carries slightly too much current may not be
 found.
 
+An analog output, such as that of a DAC or of a voltage reference, drives a
+voltage of its own above its GND: `Drive::Voltage`. It has a resistance and a
+largest current like any other, and lets go with `Drive::HighZ`. It drives one
+voltage after another, not a slope between them.
+
 ### Levels
 
 Beside its voltage a net has a level, for models that do not read by voltage. A
@@ -52,7 +57,7 @@ net that a driver forces is at that driver's level, whatever resistors connect
 to it. Any other takes the level of what pulls it, through resistors too. If it
 is pulled both ways, as by a pull-up and by a low output behind a series
 resistor, its level is unknown, and only its voltage says how an input with
-thresholds reads it.
+thresholds reads it. So it is on a net that an analog output drives.
 
 ### Limits
 

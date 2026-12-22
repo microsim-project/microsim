@@ -312,10 +312,7 @@ impl Potentials {
         if group.unsolved || states().any(|net| net.is_mixed() || net.counts.has(Drive::Unknown)) {
             return unknown();
         }
-        let hold = |place, to: NetId, siemens| {
-            let (domain, volts) = self.at(to);
-            Hold { place, domain, volts, siemens }
-        };
+        let hold = |place, (domain, volts), siemens| Hold { place, domain, volts, siemens };
         let mut holds = Vec::new();
         for (place, net) in states().enumerate() {
             let forced = net.drives(half).1.forced(self);
@@ -326,7 +323,7 @@ impl Potentials {
             let pulled = net.drives(half).1.pulled(self);
             holds.extend(pulled.map(|(to, siemens)| hold(place, to, siemens)));
         }
-        holds.extend(group.ties.iter().map(|tie| hold(tie.from, tie.to, tie.siemens)));
+        holds.extend(group.ties.iter().map(|tie| hold(tie.from, self.at(tie.to), tie.siemens)));
 
         let floats = holds.is_empty();
         let in_one = |holds: &[Hold]| holds.iter().all(|hold| hold.domain == holds[0].domain);
