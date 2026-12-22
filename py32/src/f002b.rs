@@ -3,12 +3,21 @@
 //!
 //! What it lacks of them is a fault (see [`lacking`]). Where it has something
 //! else, the peripheral's own module has that: see [`crate::rcc`],
-//! [`crate::pwr`], [`crate::exti`] and [`crate::syscfg`].
+//! [`crate::pwr`], [`crate::exti`], [`crate::syscfg`] and [`crate::flash`].
+//!
+//! The option bytes alone say what the chip boots from, as it has no boot pin
+//! (section 3.6). The memory shows at address 0 after each reset, until SYSCFG
+//! selects another. The SRAM holds what it did before the reset, or as the test
+//! loaded it.
 
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_stm32::lacking::{self, Lack};
-use microsim_stm32::{Context, PeripheralDescription, gpio};
+use microsim_stm32::{BootMemory, Context, PeripheralDescription, Shared, gpio};
 
-use crate::{Description, exti, pwr, syscfg};
+use crate::flash::SWDIO_ON_PC0;
+use crate::{Description, exti, flash, pwr, syscfg};
 
 /// Add EXTI. Section 11.3.6: EXTI_EXTICR2 is the last of its kind, as there are
 /// eight lines on pins.
@@ -16,6 +25,58 @@ pub fn add_exti(description: &PeripheralDescription, _: &Description, cx: &mut C
     exti::add_f002b(description, cx);
     let lacks = &[(exti::reg::EXTICR3, Lack::Register), (exti::reg::EXTICR4, Lack::Register)];
     lacking::add(description, lacks, cx);
+}
+
+/// Add the flash memory interface, and what boots the chip by its options.
+pub fn add_flash(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    flash::add_f002b(description, chip, cx);
+    let boot = Boot { flash: chip.flash.0, ram: chip.ram.0 };
+    cx.builder.unmapped("BOOT", Async::new(boot, behaviour));
+}
+
+/// What boots the chip: where the main flash and the SRAM are.
+#[derive(Clone)]
+struct Boot {
+    flash: u32,
+    ram: u32,
+}
+
+/// It has no registers, so the chip never maps an address to it.
+impl MemoryMapped for Boot {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        unreachable!("the boot logic has no registers")
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        unreachable!("the boot logic has no registers")
+    }
+}
+
+impl Registers for Boot {}
+
+/// Table 3-3: have address 0 show the memory that the chip boots from, before
+/// the core reads its vector.
+async fn behaviour(cx: Cx<Boot>) {
+    let Boot { flash, ram } = cx.regs(|boot| boot.clone());
+    cx.running().await;
+    let memory = cx.access(|_, bus| {
+        let shared = bus.shared_mut::<Shared>();
+        let memory = shared.loaded.boot;
+        (shared.booted_from, shared.at_zero) = (memory, memory);
+        let addr = match memory {
+            BootMemory::Flash => flash,
+            BootMemory::FlashFrom(addr) => addr,
+            BootMemory::Sram => ram,
+        };
+        bus.memory(MemoryRequest::Show { at: 0, addr });
+        memory
+    });
+    // A chip that skips its start-up has its reset vector from the main flash,
+    // from when it is built.
+    if memory != BootMemory::Flash && cx.last_reset().is_none() {
+        cx.clocks(1).await;
+        cx.access(|_, bus| bus.hold_in_reset(Reset::PowerOn));
+    }
 }
 
 /// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
@@ -31,10 +92,6 @@ pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &
     syscfg::add_f002b(description, chip, cx);
     lacking::add(description, &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))], cx);
 }
-
-/// NRST_MODE and SWD_MODE in the user options, section 4.8.6. With both set,
-/// SWDIO is on PC0, and PB6 is a GPIO.
-const SWDIO_ON_PC0: u32 = 1 << 14 | 1 << 13;
 
 /// The registers that reset to something else with SWDIO on PC0, by port:
 /// sections 9.4.1, 9.4.3 and 9.4.4. The description has the values with SWDIO
@@ -62,7 +119,7 @@ pub fn add_gpio(description: &PeripheralDescription, chip: &Description, cx: &mu
     const TWO: [(u32, Lack); 9] = lacks_of_port(2);
     let letter = description.name.chars().last().expect("a port's name ends in its letter");
     let mut port = description.clone();
-    let &[options] = cx.options.as_slice() else { panic!("the user options are one word") };
+    let &[options, ..] = cx.options.as_slice() else { panic!("the chip has user options") };
     if options & SWDIO_ON_PC0 == SWDIO_ON_PC0 {
         for (_, name, value) in WITH_SWDIO_ON_PC0.into_iter().filter(|&(of, ..)| of == letter) {
             let register = port.registers.iter_mut().find(|register| register.name == name);

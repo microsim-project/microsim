@@ -25,7 +25,7 @@
 //! a fault there, even if it is on the die.
 //!
 //! [`py32f002b`] has the PY32F002B's, which is another die. Its GPIO, RCC, PWR,
-//! SYSCFG, EXTI, CRC and IWDG have models so far.
+//! flash, SYSCFG, EXTI, CRC and IWDG have models so far.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the

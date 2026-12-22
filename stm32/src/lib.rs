@@ -208,6 +208,8 @@ pub struct LoadedOptions {
     /// The option nBOOT1, for a chip whose boot pin selects between other
     /// memories than main flash by it.
     pub nboot1: bool,
+    /// The memory that the chip boots from, if only the option bytes say so.
+    pub boot: BootMemory,
     /// The flash is under read protection.
     pub read_protected: bool,
 }
@@ -216,6 +218,8 @@ pub struct LoadedOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootMemory {
     Flash,
+    /// The end of the main flash, from this address on.
+    FlashFrom(u32),
     Sram,
 }
 
@@ -259,6 +263,7 @@ impl Shared {
                 hardware_watchdog: false,
                 brown_out: None,
                 nboot1: true,
+                boot: BootMemory::Flash,
                 read_protected: false,
             },
         }

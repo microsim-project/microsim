@@ -15,6 +15,8 @@ use super::*;
 use crate::py32f030::{Config, Standalone, device};
 use crate::testing::{RCC_AHBENR, RCC_CFGR, RCC_CSR};
 
+mod f002b;
+
 const FLASH: u32 = 0x0800_0000;
 const BASE: u32 = 0x4002_2000;
 const RCC_CR: u32 = 0x4002_1000;

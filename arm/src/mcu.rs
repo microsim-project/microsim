@@ -78,8 +78,9 @@ enum Writes {
 #[derive(Default)]
 pub struct Memory {
     regions: Vec<Region>,
-    /// Another address range that shows a region: base, and the region.
-    aliases: Vec<(u32, usize)>,
+    /// Another address range that shows a region: base, the region, and the
+    /// offset in it that the range starts with.
+    aliases: Vec<(u32, usize, usize)>,
     /// Whether an alias has come to show another region.
     remapped: bool,
     /// The guards of the regions that have one, by the region.
@@ -115,17 +116,18 @@ impl Memory {
 
     /// The region and offset an access of `size` at `addr` lands in.
     fn locate(&self, addr: u32, size: Size) -> Option<(usize, usize)> {
-        let inside = |base: u32, region: &Region| {
-            let offset = addr.checked_sub(base)? as usize;
+        let inside = |base: u32, region: &Region, from: usize| {
+            let offset = addr.checked_sub(base)? as usize + from;
             (offset + size.bytes() as usize <= region.data.len()).then_some(offset)
         };
         let direct = self
             .regions
             .iter()
             .enumerate()
-            .find_map(|(i, region)| Some((i, inside(region.base, region)?)));
+            .find_map(|(i, region)| Some((i, inside(region.base, region, 0)?)));
         direct.or_else(|| {
-            self.aliases.iter().find_map(|&(base, i)| Some((i, inside(base, &self.regions[i])?)))
+            let mut aliases = self.aliases.iter();
+            aliases.find_map(|&(base, i, from)| Some((i, inside(base, &self.regions[i], from)?)))
         })
     }
 
@@ -252,11 +254,11 @@ impl chip::Memory for Memory {
         }
         if let MemoryRequest::Show { at, addr } = request {
             let found = self.locate(addr, Size::Byte);
-            let (region, _) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
-            let alias = self.aliases.iter_mut().find(|&&mut (base, _)| base == at);
-            let (_, shown) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
-            self.remapped |= *shown != region;
-            *shown = region;
+            let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+            let alias = self.aliases.iter_mut().find(|&&mut (base, ..)| base == at);
+            let (_, region, from) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
+            self.remapped |= (*region, *from) != to;
+            (*region, *from) = to;
             return Ok(());
         }
         let (MemoryRequest::Close(addr)
@@ -507,7 +509,7 @@ impl Layout {
     /// address 0 for the vector table.
     pub fn alias(&mut self, base: u32, name: &str) -> &mut Self {
         let region = self.region(name);
-        self.mem.aliases.push((base, region));
+        self.mem.aliases.push((base, region, 0));
         self
     }
 
@@ -539,8 +541,8 @@ impl Layout {
         let region = &mut self.mem.regions[index];
         region.writes = Writes::Programmed;
         let (base, size) = (region.base, region.data.len() as u32);
-        let aliases = self.mem.aliases.iter().filter(|&&(_, shown)| shown == index);
-        for first in std::iter::once(base).chain(aliases.map(|&(base, _)| base)) {
+        let aliases = self.mem.aliases.iter().filter(|&&(_, shown, _)| shown == index);
+        for first in std::iter::once(base).chain(aliases.map(|&(base, ..)| base)) {
             self.map.claim(first, first + (size - 1), peripheral);
         }
         self

@@ -142,7 +142,8 @@ pub enum MemoryRequest {
     /// the one it has. `None` lets every access through.
     Guard { addr: u32, guard: Option<Guard> },
     /// Have the address range that starts at `at`, and shows a memory besides
-    /// that memory's own range, show the memory at `addr` from now on.
+    /// that memory's own range, show the memory from `addr` to its end from now
+    /// on.
     Show { at: u32, addr: u32 },
 }
 

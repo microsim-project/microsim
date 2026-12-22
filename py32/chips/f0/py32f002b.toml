@@ -525,6 +525,18 @@ IWDG_SW = 12
 BOR_LEV = "11:9"
 BOR_EN = 8
 
+# The boot options, as FLASH_BTCR shows them: RM section 4.8.8, and section 4.4.1
+# for the production value 0xFFFF_0000.
+[fuse.BTCR]
+at = 8
+shipped = 0x0000_0000
+checked = true
+
+[fuse.BTCR.fields]
+NBOOT1 = 15
+BOOT0 = 14
+BOOT_SIZE = "2:0"
+
 # DS table 5-21: VOL and VOH of the I/Os with OSPEEDR at 11, for VCC of 1.8 V,
 # from 2.7 V and from 5.0 V. DS table 5-2: 30 mA for any I/O.
 [output.standard]

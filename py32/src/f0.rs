@@ -81,7 +81,7 @@ pub const F002A_FAMILY: Family = Family {
     ..F003_FAMILY
 };
 
-/// The PY32F002B's family, whose flash, ADC and comparators have no models.
+/// The PY32F002B's family, whose ADC and comparators have no models.
 pub const F002B_FAMILY: Family = Family {
     // PY32F002B Datasheet V1.8 table 5-14. It has no other setting.
     hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tStab(HSI)" },
@@ -92,16 +92,22 @@ pub const F002B_FAMILY: Family = Family {
     // no crystal.
     lse_signals: ["OSC32IN", "OSC32OUT"],
     hse_signals: &[["EXTERNAL_CLOCK_IN", ""]],
-    // PY32F002B Reference Manual V1.0 section 4.8.6. SWD_MODE has a meaning
-    // with NRST_MODE at 1 alone, and GPIO sees to it.
-    modelled_options: &["SWD_MODE"],
+    // PY32F002B Reference Manual V1.0 sections 4.8.6 and 4.8.8. SWD_MODE has a
+    // meaning with NRST_MODE at 1 alone, and GPIO sees to it.
+    modelled_options: &["SWD_MODE", "BOR_EN", "BOR_LEV", "NBOOT1", "BOOT0", "BOOT_SIZE"],
     strengths: &[],
-    factory: &rcc::F002B_FACTORY,
+    factory: &F002B_FACTORY,
     calibration: |_, _| vec![],
     // PY32F002B Reference Manual V1.0 section 4.3 has it laid out as the
     // PY32F030's.
     unique_id: Some(UniqueId { address: 0x1FFF_0000, ..UNIQUE_ID }),
     ..FAMILY
+};
+
+/// The factory configuration bytes of the PY32F002B that have a model.
+const F002B_FACTORY: [(u32, u32); 7] = {
+    let ([hsi, lsi], [one, two, three, four, five]) = (rcc::F002B_FACTORY, flash::F002B_FACTORY);
+    [hsi, one, two, three, four, five, lsi]
 };
 
 /// The factory configuration bytes of the PY32F002A that have a model:
@@ -153,6 +159,7 @@ fn model(kind: &str) -> Option<Model> {
         "exti_f002a" => (f002a::add_exti, exti::REGISTERS, &[]),
         "exti_f002b" => (f002b::add_exti, exti::F002B_REGISTERS, &[]),
         "flash" => (flash::add, flash::REGISTERS, &[]),
+        "flash_f002b" => (f002b::add_flash, flash::F002B_REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
         "gpio_f002b" => (f002b::add_gpio, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c" => (i2c::add, i2c::REGISTERS, i2c::SIGNALS),

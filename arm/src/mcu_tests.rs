@@ -1977,6 +1977,12 @@ fn a_peripheral_changes_the_memory_that_an_alias_shows() {
     assert!(mcu.read(0x800, Size::Word).is_err());
     mcu.write(LED, Size::Word, FLASH).unwrap();
     assert_eq!(mcu.read(0, Size::Word), Ok(0x2000_1000));
+    // A part of the flash, up to its end.
+    let word = mcu.read(FLASH + 4, Size::Word);
+    mcu.write(LED, Size::Word, FLASH + 4).unwrap();
+    assert_eq!(mcu.read(0, Size::Word), word);
+    assert!(mcu.read(0xFF8, Size::Word).is_ok());
+    assert!(mcu.read(0xFFC, Size::Word).is_err());
     _ = mcu.write(LED, Size::Word, 0x3000_0000);
     assert!(mcu.run(10).is_err());
 }

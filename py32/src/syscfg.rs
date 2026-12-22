@@ -36,6 +36,11 @@
 //! with them.
 // TODO: measure on hardware what the PY32F002B's pins drive in Fast-mode Plus.
 //!
+//! The PY32F002B has no system memory. The model takes its Load Flash for what
+//! MEM_MODE's 01 selects, and only if the chip booted from it.
+// TODO: check on hardware what MEM_MODE reads after that, and what 01 shows
+// after another boot.
+//!
 //! Not modelled, and a fault: the system memory at address 0, reserved bits and
 //! requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set, of which no section
 //! says whether it ends the lock.
@@ -221,7 +226,11 @@ impl Syscfg {
     /// Have address 0 show `memory`.
     fn show(&self, memory: BootMemory, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().at_zero = memory;
-        let addr = self.memories[usize::from(memory == BootMemory::Sram)];
+        let addr = match memory {
+            BootMemory::Flash => self.memories[0],
+            BootMemory::FlashFrom(addr) => addr,
+            BootMemory::Sram => self.memories[1],
+        };
         cx.memory(MemoryRequest::Show { at: 0, addr });
     }
 
@@ -278,11 +287,18 @@ impl Syscfg {
                 };
                 refuse(value & !(MEM_MODE | pins) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 // "X0: Main Flash", "01: System Flash", "11: SRAM".
-                refuse(
-                    value & MEM_MODE == 0b01,
-                    "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)",
-                )?;
-                self.show(if value & 1 != 0 { BootMemory::Sram } else { BootMemory::Flash }, cx);
+                let booted_from = cx.shared::<Shared>().booted_from;
+                let memory = match (value & MEM_MODE, booted_from) {
+                    (0b01, BootMemory::FlashFrom(_)) => booted_from,
+                    (0b01, _) => {
+                        return Err(PeripheralFault::Unmodelled {
+                            what: "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)",
+                        });
+                    }
+                    (0b11, _) => BootMemory::Sram,
+                    _ => BootMemory::Flash,
+                };
+                self.show(memory, cx);
                 (self.cfgr1, self.remapped) = (value, true);
             }
             reg::CFGR2 => {
@@ -311,8 +327,13 @@ impl MemoryMapped for Syscfg {
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
             reg::CFGR1 => {
-                let from_ram = cx.shared::<Shared>().booted_from == BootMemory::Sram;
-                self.cfgr1 | if from_ram && !self.remapped { MEM_MODE } else { 0 }
+                let mode = match cx.shared::<Shared>().booted_from {
+                    _ if self.remapped => 0,
+                    BootMemory::Flash => 0b00,
+                    BootMemory::FlashFrom(_) => 0b01,
+                    BootMemory::Sram => 0b11,
+                };
+                self.cfgr1 | mode
             }
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => self.cfgr3,
