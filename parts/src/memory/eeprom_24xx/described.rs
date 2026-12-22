@@ -23,14 +23,6 @@ const fn contents(size: Size) -> Contents {
     Contents { bytes: size.bytes(), new }
 }
 
-/// The supply of a part that runs from `minimum` millivolts to 5.5 V. The data
-/// sheets name no typical one.
-const fn supply(minimum: i64) -> Supply {
-    let supply = Supply::vcc_to_gnd(minimum, minimum, 5_500);
-    let range = microsim_core::param::Limits { typical: None, ..supply.range };
-    Supply { gnd: "VSS", range, ..supply }
-}
-
 /// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
 pub(super) fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
@@ -85,7 +77,7 @@ macro_rules! eeprom {
         pub static $part: Description = Description {
             names: names!($device, $($grade)+, $($package)+),
             pins: PINS,
-            supply: supply($minimum),
+            supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd_between($minimum, 5_500) },
             contents: Some(contents(Size::$size)),
             columns: &[$(Column {
                 from: Voltage::from_mv($from),

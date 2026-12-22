@@ -62,13 +62,24 @@
 //! misses it is a [`PulseDuration`](microsim_core::FindingKind::PulseDuration)
 //! or [`SetupTime`](microsim_core::FindingKind::SetupTime) finding, and
 //! the model carries on as if it had been met.
+//!
+//! # Power
+//!
+//! The chip keeps its memory without power, and leaves continuous read. When
+//! the power returns, /CS has to fall before the chip takes an instruction
+//! ("Chip Select (/CS)", page 7).
+
+use std::sync::Arc;
 
 use microsim_core::ComponentFault;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
+use microsim_core::units::Voltage;
 use microsim_logic::In;
-
 use microsim_logic::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
+
+use crate::description::{Column, Contents, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -162,6 +173,17 @@ pub struct Requirements {
 }
 
 impl Timing {
+    /// The maximum delays and minimum requirements at VCC = 2.7 V to 3.0 V,
+    /// where the highest clock frequency is 104 MHz, and 50 MHz for Read Data.
+    pub const MAX_2V7: Timing = Timing {
+        requirements: Requirements {
+            // 45% of 1 / 104 MHz, rounded up.
+            clock_pulse: Time::from_ps(4327),
+            ..Timing::MAX_3V0.requirements
+        },
+        ..Timing::MAX_3V0
+    };
+
     /// The maximum delays and minimum requirements at VCC = 3.0 V to
     /// 3.6 V, where the highest clock frequency is 133 MHz, and 50 MHz for
     /// Read Data.
@@ -176,6 +198,13 @@ impl Timing {
             deselect: Time::from_ns(10),
         },
     };
+
+    /// This timing with the tCLQV and tSHQZ of `parameters`, for the component
+    /// that `sim` builds.
+    fn with(self, parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing { clock_to_output: time("tCLQV"), disable: time("tSHQZ"), ..self }
+    }
 }
 
 /// The instructions of the tables on pages 20 and 21 that have no model,
@@ -249,6 +278,7 @@ pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
+    let memory: Arc<[u8]> = memory.into();
     let hold = In::new(sim, pins.hold).named("/HOLD");
     let required = timing.requirements;
     let clock = |pulse| Clock { high: pulse, low: pulse };
@@ -262,24 +292,27 @@ pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u
             deselect: required.deselect,
         },
     };
-    let mut target = Target::new(sim, bus, spi_timing, &LABELS, ELECTRICAL).with_four_lines(
+    let target = Target::new(sim, bus, spi_timing, &LABELS, ELECTRICAL).with_four_lines(
         sim,
         pins.wp,
         pins.hold,
         &QUAD_LABELS,
     );
     let read_clock = clock(required.read_clock_pulse);
-    sim.spawn(move |cx| async move {
-        // The last Fast Read Quad I/O left the chip in continuous read:
-        // the next instruction has no code.
-        let mut continuous = false;
-        loop {
-            target.select().await;
-            if part == Part::Im && hold.sample() == Some(false) {
-                cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
+    sim.spawn_powered(move |cx| {
+        let (mut target, memory) = (target.clone(), memory.clone());
+        async move {
+            // The last Fast Read Quad I/O left the chip in continuous read:
+            // the next instruction has no code.
+            let mut continuous = false;
+            loop {
+                target.select().await;
+                if part == Part::Im && hold.sample() == Some(false) {
+                    cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
+                }
+                let _: Result<(), Deselected> =
+                    instruction(&cx, &mut target, part, read_clock, &memory, &mut continuous).await;
             }
-            let _: Result<(), Deselected> =
-                instruction(&cx, &mut target, part, read_clock, &memory, &mut continuous).await;
         }
     });
 }
@@ -405,6 +438,120 @@ async fn instruction(
     }
     Err(spi.ignore().await)
 }
+
+/// The pins of the packages with eight pins or pads, from section 3.3. IO0 to
+/// IO3 are DI, DO, WP and HOLD.
+const PINS: &[&str] = &["CS", "DO", "WP", "GND", "DI", "CLK", "HOLD", "VCC"];
+
+/// The supply of the operating ranges on page 57.
+const SUPPLY: Supply = Supply::vcc_to_gnd_between(2_700, 3_600);
+
+/// The datasheet does not say what a new chip holds.
+const CONTENTS: Option<Contents> = Some(Contents { bytes: SIZE, new: None });
+
+/// The delays of page 61, which are the same at every supply.
+const PARAMETERS: Table = Table {
+    rows: &[
+        Row::at_most("tCLQV", Timing::MAX_3V0.clock_to_output),
+        Row::at_most("tSHQZ", Timing::MAX_3V0.disable),
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        cs: pin("CS"),
+        clk: pin("CLK"),
+        di: pin("DI"),
+        r#do: pin("DO"),
+        wp: pin("WP"),
+        hold: pin("HOLD"),
+    }
+}
+
+/// Winbond's W25Q16JV-IQ and -JQ, whose Quad Enable is fixed at 1.
+///
+/// Its names are the product numbers of page 72, without the WLCSP.
+pub static W25Q16JV_Q: Description = Description {
+    names: &[
+        ("W25Q16JVSNIQ", "SN"),
+        ("W25Q16JVSSIQ", "SS"),
+        ("W25Q16JVUXIQ", "UX"),
+        ("W25Q16JVUUIQ", "UU"),
+        ("W25Q16JVXGIQ", "XG"),
+        ("W25Q16JVZPIQ", "ZP"),
+        ("W25Q16JVSNJQ", "SN"),
+        ("W25Q16JVSSJQ", "SS"),
+        ("W25Q16JVUXJQ", "UX"),
+        ("W25Q16JVUUJQ", "UU"),
+        ("W25Q16JVXGJQ", "XG"),
+        ("W25Q16JVZPJQ", "ZP"),
+    ],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[
+        Column {
+            from: Voltage::from_mv(2_700),
+            parameters: PARAMETERS,
+            add: |sim, pin, parameters, contents| {
+                let timing = Timing::MAX_2V7.with(parameters, sim);
+                add(sim, pinout(pin), Part::Iq, timing, contents);
+                None
+            },
+        },
+        Column {
+            from: Voltage::from_mv(3_000),
+            parameters: PARAMETERS,
+            add: |sim, pin, parameters, contents| {
+                let timing = Timing::MAX_3V0.with(parameters, sim);
+                add(sim, pinout(pin), Part::Iq, timing, contents);
+                None
+            },
+        },
+    ],
+};
+
+/// Winbond's W25Q16JV-IM and -JM, whose Quad Enable is 0 from the factory.
+///
+/// Its names are the product numbers of page 73.
+pub static W25Q16JV_M: Description = Description {
+    names: &[
+        ("W25Q16JVSNIM", "SN"),
+        ("W25Q16JVSSIM", "SS"),
+        ("W25Q16JVUXIM", "UX"),
+        ("W25Q16JVUUIM", "UU"),
+        ("W25Q16JVZPIM", "ZP"),
+        ("W25Q16JVSNJM", "SN"),
+        ("W25Q16JVSSJM", "SS"),
+        ("W25Q16JVUXJM", "UX"),
+        ("W25Q16JVUUJM", "UU"),
+        ("W25Q16JVZPJM", "ZP"),
+    ],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[
+        Column {
+            from: Voltage::from_mv(2_700),
+            parameters: PARAMETERS,
+            add: |sim, pin, parameters, contents| {
+                let timing = Timing::MAX_2V7.with(parameters, sim);
+                add(sim, pinout(pin), Part::Im, timing, contents);
+                None
+            },
+        },
+        Column {
+            from: Voltage::from_mv(3_000),
+            parameters: PARAMETERS,
+            add: |sim, pin, parameters, contents| {
+                let timing = Timing::MAX_3V0.with(parameters, sim);
+                add(sim, pinout(pin), Part::Im, timing, contents);
+                None
+            },
+        },
+    ],
+};
 
 #[cfg(test)]
 mod tests;

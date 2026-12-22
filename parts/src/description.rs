@@ -258,6 +258,13 @@ impl Supply {
         Supply { vcc: "VCC", gnd: "GND", range }
     }
 
+    /// A supply between VCC and GND, in millivolts, whose datasheet names no
+    /// typical voltage.
+    pub const fn vcc_to_gnd_between(minimum: i64, maximum: i64) -> Supply {
+        let supply = Supply::vcc_to_gnd(minimum, minimum, maximum);
+        Supply { range: Limits { typical: None, ..supply.range }, ..supply }
+    }
+
     /// Stop the run when the supply is within its range, but below `from`, the
     /// voltage of the column that the part was built with. The part is slower
     /// then than its model, by how much the datasheet may not say.

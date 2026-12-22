@@ -22,13 +22,14 @@ pub(crate) struct Bench {
 }
 
 impl Bench {
-    /// The part that `description` describes, at its typical supply, with the
-    /// longest times and `contents`. The drivers drive nothing yet.
+    /// The part that `description` describes, at its typical supply, or else its
+    /// highest, with the longest times and `contents`. The drivers drive nothing yet.
     pub fn new(description: &'static Description, contents: Option<&[u8]>) -> Bench {
         let mut sim = Sim::new();
         sim.allow(FindingKind::Unpowered);
         let rails = sim.add_rails("VCC", "GND");
-        let volts = description.supply.range.typical.expect("a typical supply").as_volts();
+        let range = description.supply.range;
+        let volts = range.typical.or(range.maximum).expect("a supply").as_volts();
         let supply = sim.add_source(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();

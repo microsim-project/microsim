@@ -222,4 +222,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::m27c322::M27C322_80,
     #[cfg(feature = "memory")]
     &memory::m27c322::M27C322_100,
+    #[cfg(feature = "memory")]
+    &memory::w25q16jv::W25Q16JV_Q,
+    #[cfg(feature = "memory")]
+    &memory::w25q16jv::W25Q16JV_M,
 ];

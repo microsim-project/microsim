@@ -1,11 +1,17 @@
 //! Tests cite Winbond's W25Q16JV datasheet, revision H, by page: its
 //! sections are numbered unreliably.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use std::collections::BTreeSet;
+
+use microsim_core::chip::Wiring;
+use microsim_core::param::{Param, Parameters};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
+use super::{
+    PARAMETERS, Part, Pins, SIZE, Timing, UNMODELLED, W25Q16JV_M, W25Q16JV_Q, add, pinout,
+};
 use microsim_logic::spi;
 use microsim_logic::spi::testing::{Controller, HALF};
 
@@ -851,4 +857,108 @@ fn of_u1(fault: Fault) -> ComponentFault {
         Fault::Component { component, fault } if component == u1() => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
+}
+
+/// /CS is on pin 1, DO on 2, /WP on 3, DI on 5, CLK on 6 and /HOLD on 7, with
+/// GND on 4 and VCC on 8.
+///
+/// Page 5, "Pin Description".
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    for part in [&W25Q16JV_Q, &W25Q16JV_M] {
+        let package = part.package();
+        let wiring = part.wiring(package_nets(package.pins));
+        let Pins { cs, clk, di, r#do, wp, hold } = pinout(&|pin| wiring.pins[pin]);
+        let pins = [cs, r#do, wp, di, clk, hold];
+        assert_eq!(pins.map(pin_number), [1, 2, 3, 5, 6, 7]);
+        check_pinout(package, pins);
+    }
+}
+
+/// Page 61: tCLQV is at most 6 ns and tSHQZ at most 7 ns. The highest clock
+/// frequency is 104 MHz below 3.0 V and 133 MHz from there, and the clock is
+/// high and low for at least 45% of its period.
+#[test]
+fn a_part_has_the_timing_of_its_supply() {
+    let longest = |timing: Timing| {
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
+        let parameters = Parameters::new(PARAMETERS).params(Param::Maximum);
+        timing.with(&parameters, &sim.build(u1))
+    };
+    for timing in [Timing::MAX_2V7, Timing::MAX_3V0] {
+        assert_eq!(longest(timing), timing);
+        assert_eq!((timing.clock_to_output, timing.disable), (ns(6), ns(7)));
+    }
+    let shortest = |mhz: u64| Time::from_ps((450_000_u64).div_ceil(mhz));
+    assert_eq!(Timing::MAX_2V7.requirements.clock_pulse, shortest(104));
+    assert_eq!(Timing::MAX_3V0.requirements.clock_pulse, shortest(133));
+}
+
+/// A clock that is high and low for 4 ns, 125 MHz, is too fast below 3.0 V.
+///
+/// Page 61: fC1 is 104 MHz at 2.7 V to 3.0 V, and 133 MHz at 3.0 V to 3.6 V.
+#[test]
+fn a_clock_too_fast_for_the_supply_is_a_finding() {
+    let findings = |volts| {
+        let mut sim = Sim::new();
+        sim.allow(FindingKind::PulseDuration);
+        let (_, bench, controller) = described(&mut sim, volts);
+        let controller = Controller { half: ns(4), ..controller };
+        sim.build(bench).spawn(move |_| async move {
+            controller.ask(&[0x9F], 1).await;
+        });
+        sim.run_until(Time::from_us(1)).unwrap();
+        sim.findings().iter().map(|found| found.by).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(findings(2.7), BTreeSet::from(["CLK high", "CLK low"]));
+    assert_eq!(findings(3.3), BTreeSet::new());
+}
+
+/// A W25Q16JV-IQ from its description, holding [`image_byte`]s, on a supply that
+/// can be switched, and a controller whose supply stays on.
+fn described(sim: &mut Sim, volts: f64) -> (SourceId, ComponentId, Controller) {
+    let rails = sim.add_rails("VCC", "GND");
+    let supply = sim.add_source(rails.vcc, rails.gnd, volts);
+    let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+    let column = W25Q16JV_Q.column("U1", &wiring, sim).unwrap();
+    let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+    let contents: Vec<u8> = (0..SIZE).map(image_byte).collect();
+    let u1 =
+        W25Q16JV_Q.place(sim, "U1", "W25Q16JVSNIQ", &wiring, &parameters, Some(&contents)).unwrap();
+    let on = sim.add_supply("bench VCC", "bench GND", volts);
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, on);
+    let pin = |name| u1.pin(name).unwrap();
+    let bus = spi::Pins { cs: pin("CS"), clk: pin("CLK"), di: pin("DI"), r#do: pin("DO") };
+    (supply, bench, Controller::on(&mut sim.build(bench), bus))
+}
+
+/// The power goes while the chip shifts a byte out, and returns while /CS is
+/// low.
+///
+/// Page 7, "Chip Select (/CS)": "After power-up, /CS must transition from high
+/// to low before a new instruction will be accepted."
+#[test]
+fn a_loss_of_power_ends_the_instruction_and_keeps_the_memory() {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::Unpowered);
+    let (supply, bench, controller) = described(&mut sim, 3.3);
+    let task = sim.build(bench).spawn(move |cx| async move {
+        controller.select().await;
+        controller.send(&[0x03, 0, 0, 5]).await;
+        cx.until(Time::from_us(20)).await;
+        let lost = controller.receive().await;
+        controller.deselect().await;
+        (lost, controller.ask(&[0x03, 0, 0, 5], 2).await)
+    });
+    for (at, volts) in [(10, 0.0), (15, 3.3)] {
+        sim.run_until(Time::from_us(at)).unwrap();
+        sim.set_source(supply, volts);
+    }
+    let (lost, kept) = finish(&mut sim, &task);
+    assert_eq!(lost, None);
+    assert_eq!(kept, image(5, 2));
 }
