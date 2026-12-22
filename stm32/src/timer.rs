@@ -329,6 +329,7 @@ use microsim_core::sim::net::{Cursor, Drive, DriverId, Electrical, Level, NetId}
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::apb::Word;
 use crate::gate::Gate;
 use crate::{
     Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared, dmamux,
@@ -1929,6 +1930,11 @@ pub struct Regs {
     caps: &'static Capabilities,
     base: u32,
     names: Names,
+    /// Each register's word, by offset, with the bits of it that no register
+    /// of the description has, such as the upper half of a 16-bit
+    /// register's word. None where the description does not say, as for a
+    /// register of 32 bits.
+    reserved: Vec<(u32, Option<u32>)>,
     gate: Gate,
     /// The interrupt lines: one, or for TIM1 BRK_UP_TRG_COM and CC.
     irqs: Vec<u32>,
@@ -2077,6 +2083,7 @@ impl Regs {
             caps,
             base: description.base,
             names: Names::new(description),
+            reserved: reserved_bits(description),
             gate,
             irqs,
             channels,
@@ -4071,6 +4078,33 @@ fn size_mask(size: Size) -> u32 {
     }
 }
 
+/// The fault for a halfword write to a register of 32 bits whose reserved bits
+/// are not known.
+const HALF_OF_32_BITS: &str =
+    "a halfword write to a 32-bit timer register, which the APB bridge copies into both halves";
+
+/// The words of `description`'s registers, by offset, each with the bits
+/// that none of its registers has: those past a register's size, and those
+/// the description reserves. None where a register of 32 bits does not say
+/// which of them it has.
+fn reserved_bits(description: &PeripheralDescription) -> Vec<(u32, Option<u32>)> {
+    let mut words: Vec<(u32, Option<u32>)> = Vec::new();
+    for register in &description.registers {
+        let offset = register.address - description.base;
+        let bits = match register.bits {
+            Some(bits) => Some(bits),
+            None if register.size < 32 => Some(u32::MAX >> (32 - register.size)),
+            None => None,
+        };
+        let bits = bits.map(|bits| bits << (8 * (offset & 3)));
+        match words.iter_mut().find(|(word, _)| *word == offset & !3) {
+            Some((_, reserved)) => *reserved = reserved.zip(bits).map(|(r, b)| r & !b),
+            None => words.push((offset & !3, bits.map(|bits| !bits))),
+        }
+    }
+    words
+}
+
 impl Regs {
     fn read_register(
         &mut self,
@@ -4107,6 +4141,20 @@ impl Regs {
         Ok(value)
     }
 
+    /// The reserved bits of a register whose bits are one plain mask, as
+    /// that of a counter or a prescaler: those it refuses as reserved.
+    fn plain_reserved(&self, register: u32) -> Option<u32> {
+        let ccr =
+            (0..self.caps.channels.min(4) as u32).any(|index| register == reg::CCR1 + 4 * index);
+        match register {
+            reg::CNT | reg::ARR => Some(!self.caps.counter),
+            _ if ccr => Some(!self.caps.counter),
+            reg::PSC => Some(!0xFFFF),
+            reg::RCR if self.caps.rcr != 0 => Some(!self.caps.rcr),
+            _ => None,
+        }
+    }
+
     fn write_sized(
         &mut self,
         addr: u32,
@@ -4117,16 +4165,26 @@ impl Regs {
         self.check_gate(cx)?;
         if size == Size::Byte {
             // Sections 18.4, 19.4 and 20.6: registers are written by
-            // half-words or words.
+            // half-words or words. A revision B STM32G071 copies a byte
+            // written to TIM2_ARR into every lane, as the bridge of section
+            // 2.1 does, but the manual leaves bytes out, so they stay refused.
             return Err(PeripheralFault::Unmodelled { what: "a byte access to a timer register" });
         }
         self.catch_up(cx);
-        let offset = addr - self.base;
-        let (register, shift) = (offset & !3, 8 * (offset & 3));
-        let mask = size_mask(size) << shift;
-        // A halfword keeps the other half of the word. SR keeps its flags
-        // that way, as writing 1 leaves a flag alone.
-        let value = self.register(register)? & !mask | value << shift & mask;
+        // RM0444 rev 6 and RM0490 rev 6 section 2.1: the APB bridge copies a
+        // halfword into both halves of the word, and a revision B STM32G071
+        // does so for its timers: a halfword write of 0x1234 to TIM2_ARR
+        // reads back as 0x1234_1234. A copy that lands in a reserved bit has
+        // no effect, so which bits those are has to be known.
+        let word = Word::of(addr, size);
+        let register = word.addr - self.base;
+        let described = self.reserved.iter().find(|(offset, _)| *offset == register);
+        let reserved = described.map(|&(_, bits)| bits.or(self.plain_reserved(register)));
+        if size == Size::Half && reserved == Some(None) {
+            return Err(PeripheralFault::Unmodelled { what: HALF_OF_32_BITS });
+        }
+        let reserved = reserved.flatten().unwrap_or(0);
+        let value = word.written_but(value, reserved);
         self.write_register(register, value, cx)?;
         self.drive_outputs(cx);
         self.drive_breaks(cx);

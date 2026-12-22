@@ -182,7 +182,7 @@ fn tim3_drives_pwm_on_its_pin() {
     // GPIOA_AFRL's AF1 on PA6, and MODER's alternate function mode.
     mcu.write(0x5000_0020, Size::Word, 1 << 24).unwrap();
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_EFFF).unwrap();
-    mcu.write(TIM3 + 0x18, Size::Half, 0b110 << 4).unwrap();
+    mcu.write(TIM3 + 0x18, Size::Word, 0b110 << 4).unwrap();
     mcu.write(TIM3 + 0x20, Size::Half, 1).unwrap();
     mcu.write(TIM3 + 0x2C, Size::Half, 15).unwrap();
     mcu.write(TIM3 + 0x34, Size::Half, 4).unwrap();
@@ -250,6 +250,19 @@ fn tim2_captures_all_32_bits() {
     // the GPIO port.
     let ccr1 = mcu.read(TIM2 + 0x34, Size::Word).unwrap();
     assert!((0x1234_0010..0x1234_0018).contains(&ccr1), "{ccr1:#x}");
+}
+
+/// RM0444 rev 6 section 2.1: the APB bridge copies a halfword into both
+/// halves of the word. A revision B STM32G071 on a NUCLEO-G071RB does so for
+/// TIM2 (ENG-1147, 2026-12-22): a halfword write of 0x1234 to TIM2_ARR reads
+/// back as 0x1234_1234.
+#[test]
+fn a_halfword_written_to_tim2_arr_lands_in_both_halves() {
+    let mut mcu = chip();
+    mcu.write(TIM2 + 0x2C, Size::Half, 0x1234).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x2C, Size::Word), Ok(0x1234_1234));
+    mcu.write(TIM2 + 0x2E, Size::Half, 0x5678).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x2C, Size::Word), Ok(0x5678_5678), "from the upper half too");
 }
 
 /// RM0444 rev 6 sections 22.4.12 and 22.4.13: bit 31 of TIM2_CNT reads as
@@ -325,7 +338,7 @@ fn tim2_drives_pwm_with_a_32_bit_period() {
     // GPIOA_AFRL's AF2 on PA5, and MODER's alternate function mode.
     mcu.write(0x5000_0020, Size::Word, 2 << 20).unwrap();
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FBFF).unwrap();
-    mcu.write(TIM2 + 0x18, Size::Half, 0b110 << 4).unwrap();
+    mcu.write(TIM2 + 0x18, Size::Word, 0b110 << 4).unwrap();
     mcu.write(TIM2 + 0x20, Size::Half, 1).unwrap();
     mcu.write(TIM2 + 0x2C, Size::Word, 99_999).unwrap();
     mcu.write(TIM2 + 0x34, Size::Word, 70_000).unwrap();

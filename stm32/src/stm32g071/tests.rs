@@ -575,7 +575,7 @@ fn tim14_drives_pwm_on_its_pin() {
     mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
     mcu.write(0x5000_0020, Size::Word, 4 << 16).unwrap();
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FEFF).unwrap();
-    mcu.write(TIM14 + 0x18, Size::Half, 0b110 << 4).unwrap();
+    mcu.write(TIM14 + 0x18, Size::Word, 0b110 << 4).unwrap();
     mcu.write(TIM14 + 0x20, Size::Half, 1).unwrap();
     mcu.write(TIM14 + 0x2C, Size::Half, 15).unwrap();
     mcu.write(TIM14 + 0x34, Size::Half, 4).unwrap();

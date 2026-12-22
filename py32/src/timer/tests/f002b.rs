@@ -67,9 +67,11 @@ fn tim1s_status_shows_which_edge_each_channel_captured() {
         b.mcu.drive(driver, Drive::Low);
         let fell = if n < 4 { rose | ccof(n) | icif(n) } else { ccif(n) | icif(n) };
         assert_eq!(b.at(120).read(reg::SR) & flags, fell, "channel {n}");
-        // Software clears each with a 0, and a write of the lower half leaves
-        // the upper one.
-        b.mcu.write(TIM1_BASE + reg::SR, Size::Half, 0).unwrap();
+        // Software clears each with a 0. The manual does not say what a
+        // halfword write does to the upper half, so that is refused.
+        let half = b.mcu.write(TIM1_BASE + reg::SR, Size::Half, 0).unwrap_err().to_string();
+        assert!(half.contains("a halfword write to a 32-bit timer register"), "{half}");
+        b.set(reg::SR, 0xFF_0000);
         assert_eq!(b.read(reg::SR), fell & 0xFF_0000, "channel {n}");
         assert_eq!(b.set(reg::SR, !icir(n)).read(reg::SR), icif(n), "channel {n}");
         b.read(reg::ccr(n));

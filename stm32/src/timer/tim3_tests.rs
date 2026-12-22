@@ -425,14 +425,21 @@ fn ccxg_and_tg_set_their_flags() {
 }
 
 /// RM0490 rev 6 section 18.4: "The peripheral registers can be accessed by
-/// half-words (16-bit) or words (32-bit)."
+/// half-words (16-bit) or words (32-bit)." Section 2.1: the APB bridge
+/// copies a halfword into both halves of the word, so a write of the
+/// reserved half of a 16-bit register writes the register too.
 #[test]
 fn registers_are_accessed_by_halfword_or_word() {
     let mut b = bench();
-    b.mcu.write(TIM3 + reg::CCMR2, Size::Half, ocm(3, mode::PWM1)).unwrap();
-    b.mcu.write(TIM3 + reg::CCMR2 + 2, Size::Half, 0).unwrap();
-    assert_eq!(b.read(reg::CCMR2), ocm(3, mode::PWM1), "the other half stays");
+    b.set(reg::PSC, 7);
+    b.mcu.write(TIM3 + reg::PSC + 2, Size::Half, 0).unwrap();
+    assert_eq!(b.read(reg::PSC), 0, "the copy in the low half");
+    assert_eq!(b.mcu.read(TIM3 + reg::PSC + 2, Size::Half), Ok(0));
+    b.set(reg::CCMR2, ocm(3, mode::PWM1));
     assert_eq!(b.mcu.read(TIM3 + reg::CCMR2, Size::Half), Ok(ocm(3, mode::PWM1)));
+    let half = "a halfword write to a 32-bit timer register, which the APB bridge copies into \
+                both halves";
+    assert_eq!(b.mcu.write(TIM3 + reg::CCMR2, Size::Half, 0), refused(half));
     let refusal = "a byte access to a timer register";
     assert_eq!(b.mcu.read(TIM3 + reg::PSC, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(TIM3 + reg::PSC, Size::Byte, 1), refused(refusal));

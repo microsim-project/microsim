@@ -480,14 +480,18 @@ fn the_clock_stays_while_the_counter_runs() {
 
 /// RM0490 rev 6 section 19.4: "Read accesses can be done by bytes (8 bits),
 /// half-words (16 bits) or words (32 bits)", and writes by halfwords or words.
+/// Section 2.1: the APB bridge copies a halfword into both halves of the word.
 #[test]
 fn registers_read_by_byte_and_written_by_halfword() {
     let mut b = bench();
     assert_eq!(b.mcu.read(TIM14 + reg::ARR + 1, Size::Byte), Ok(0xFF));
     assert_eq!(b.mcu.read(TIM14 + reg::ARR + 2, Size::Half), Ok(0));
-    b.mcu.write(TIM14 + reg::CCMR1, Size::Half, oc1m(mode::PWM1)).unwrap();
-    b.mcu.write(TIM14 + reg::CCMR1 + 2, Size::Half, 0).unwrap();
-    assert_eq!(b.read(reg::CCMR1), oc1m(mode::PWM1), "the other half stays");
+    b.set(reg::PSC, 7);
+    b.mcu.write(TIM14 + reg::PSC + 2, Size::Half, 0).unwrap();
+    assert_eq!(b.read(reg::PSC), 0, "the copy in the low half");
+    let half = "a halfword write to a 32-bit timer register, which the APB bridge copies into \
+                both halves";
+    assert_eq!(b.mcu.write(TIM14 + reg::CCMR1, Size::Half, oc1m(mode::PWM1)), refused(half));
     assert_eq!(
         b.mcu.write(TIM14 + reg::PSC, Size::Byte, 1),
         refused("a byte access to a timer register")

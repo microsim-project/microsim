@@ -690,13 +690,18 @@ fn tim17_is_the_same_timer_on_its_own_pins() {
 }
 
 /// RM0490 rev 6 section 20.6: "The peripheral registers can be accessed by
-/// half-words (16-bit) or words (32-bit)."
+/// half-words (16-bit) or words (32-bit)." Section 2.1: the APB bridge
+/// copies a halfword into both halves of the word, and in the reserved half
+/// of a 16-bit register the copy has no effect.
 #[test]
 fn registers_are_accessed_by_halfword_or_word() {
     let mut b = bench();
-    b.mcu.write(TIM16 + reg::BDTR + 2, Size::Half, 0).unwrap();
-    b.mcu.write(TIM16 + reg::BDTR, Size::Half, OSSR).unwrap();
-    assert_eq!(b.read(reg::BDTR), OSSR);
+    b.mcu.write(TIM16 + reg::RCR, Size::Half, 3).unwrap();
+    assert_eq!(b.mcu.read(TIM16 + reg::RCR, Size::Word), Ok(3));
+    let half = "a halfword write to a 32-bit timer register, which the APB bridge copies into \
+                both halves";
+    assert_eq!(b.mcu.write(TIM16 + reg::BDTR, Size::Half, OSSR), refused(half));
+    assert_eq!(b.read(reg::BDTR), 0);
     let refusal = "a byte access to a timer register";
     assert_eq!(b.mcu.read(TIM16 + reg::RCR, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(TIM16 + reg::RCR, Size::Byte, 1), refused(refusal));
