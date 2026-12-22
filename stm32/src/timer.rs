@@ -3269,6 +3269,15 @@ impl Registers for Regs {
     fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
         Regs::interrupt_sources(self, line, cycle)
     }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.shared_mut::<Shared>().release(self.gate);
+        self.clone_from(initial);
+        // The DMA's acknowledges until now were for the requests of before.
+        self.follow_acknowledges(cx);
+        self.acknowledged = None;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

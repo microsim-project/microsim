@@ -240,6 +240,12 @@ impl Peripheral for Dbg {
         }
         Ok(())
     }
+
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.cr = 0;
+        self.fz = [0; 2];
+        Ok(())
+    }
 }
 
 #[cfg(test)]

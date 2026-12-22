@@ -774,6 +774,16 @@ impl Regs {
         }
     }
 
+    /// Tell RCC and the DMAMUX which channels are enabled.
+    fn publish_enabled(&self, cx: &mut BusCx) {
+        let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
+        let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.hold(self.gate, enabled != 0);
+        // The DMAMUX keeps a channel's request line while it is enabled.
+        shared.dma.enabled = enabled;
+    }
+
     /// Acknowledge the request that channel `x` serves, as the DMA grants
     /// it, so that the peripheral releases it (section 11.4.3).
     fn acknowledge(&mut self, x: usize, cx: &mut BusCx) {
@@ -892,12 +902,7 @@ impl MemoryMapped for Regs {
         let written = written.and_then(|()| self.write_register(addr - self.base, value, cx));
         written?;
         self.drive_ready(cx);
-        let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
-        let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
-        let shared = cx.shared_mut::<Shared>();
-        shared.gates.hold(self.gate, enabled != 0);
-        // The DMAMUX keeps a channel's request line while it is enabled.
-        shared.dma.enabled = enabled;
+        self.publish_enabled(cx);
         Ok(())
     }
 }
@@ -909,6 +914,19 @@ impl Registers for Regs {
 
     fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
         Regs::interrupt_sources(self, line, cycle)
+    }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let levels: Vec<bool> = self.lines.iter().map(|line| line.level).collect();
+        self.clone_from(initial);
+        for (line, level) in self.lines.iter_mut().zip(levels) {
+            // Every change of an acknowledge is one, so it stays where it is.
+            line.level = level;
+            cx.drive(line.acknowledge, if level { Drive::High } else { Drive::Low });
+        }
+        self.drive_ready(cx);
+        self.publish_enabled(cx);
+        Ok(())
     }
 }
 

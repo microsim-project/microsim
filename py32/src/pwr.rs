@@ -278,6 +278,12 @@ impl Peripheral for Pwr {
         self.publish(cx);
         Ok(())
     }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        (self.cr1, self.cr2) = (CR1_RESET, CR2_RESET);
+        self.publish(cx);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

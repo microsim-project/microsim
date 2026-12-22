@@ -535,6 +535,14 @@ impl Registers for Regs {
         }
         Ok(false)
     }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if let Some(enabled) = self.enabled {
+            self.hold(enabled.kernel, false, cx);
+        }
+        self.clone_from(initial);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

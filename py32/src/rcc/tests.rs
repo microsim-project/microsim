@@ -482,9 +482,6 @@ fn what_is_not_modelled_is_refused() {
     // RM section 8.6.17: the kernel clock selections are kept.
     b.write(CCIPR, CCIPR_BITS);
     assert_eq!(b.read(CCIPR), 0x000C_0380);
-    // RM section 8.6.9: RCC_IOPRSTR.
-    let fault = Err(PeripheralFault::NoModel { register: Some("IOPRSTR".into()), offset: 0x24 });
-    assert_eq!(b.try_write(0x24, 1), fault);
 }
 
 /// What Puya's start-up code does, and then the PLL at 48 MHz: RM sections 4.5,

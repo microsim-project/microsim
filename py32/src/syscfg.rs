@@ -173,6 +173,12 @@ impl Peripheral for Syscfg {
         (self.cfgr1, self.cfgr2, self.cfgr3) = (0, 0, 0);
         Ok(())
     }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.write_cfgr3(0, cx)?;
+        (self.cfgr1, self.cfgr2) = (0, 0);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

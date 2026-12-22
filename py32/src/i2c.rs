@@ -1028,6 +1028,12 @@ impl Registers for Regs {
         }
         Ok(false)
     }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.shared_mut::<Shared>().release(self.gate);
+        self.clone_from(initial);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

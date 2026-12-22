@@ -154,7 +154,12 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {}
+impl Registers for Regs {
+    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.clone_from(initial);
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests;

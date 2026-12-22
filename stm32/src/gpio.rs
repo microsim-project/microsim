@@ -590,10 +590,15 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
         if self.setup.moder != setup.moder {
-            let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
-            inputs.expect("the port is in the shared state").analog = analog(self.setup.moder);
+            self.publish_analog(cx);
         }
         Ok(())
+    }
+
+    /// Tell the others which pins' inputs are off.
+    fn publish_analog(&self, cx: &mut BusCx) {
+        let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
+        inputs.expect("the port is in the shared state").analog = analog(self.setup.moder);
     }
 
     /// What takes the first reserved pin that the registers set up
@@ -636,7 +641,13 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {}
+impl Registers for Regs {
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.clone_from(initial);
+        self.publish_analog(cx);
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {

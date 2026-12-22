@@ -153,6 +153,15 @@ impl Shared {
             hsi: None,
         }
     }
+
+    /// Let go of PCLK and of `gate`, for a peripheral that RCC resets alone and
+    /// that holds both while it runs, if it does.
+    pub fn release(&mut self, gate: Gate) {
+        if self.gates.is_held(gate) {
+            self.gates.hold(gate, false);
+            self.clocks.hold_pclk(false);
+        }
+    }
 }
 
 /// The pins of a GPIO port as the port's inputs see them.
@@ -1735,6 +1744,10 @@ impl Peripheral for Unmodelled {
 
     /// It has no state to reset.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
 }
