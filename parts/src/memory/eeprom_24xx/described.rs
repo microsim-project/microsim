@@ -78,6 +78,7 @@ macro_rules! eeprom {
             names: names!($device, $($grade)+, $($package)+),
             pins: PINS,
             supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd_between($minimum, 5_500) },
+            outputs: &[Size::$size.output()],
             contents: Some(contents(Size::$size)),
             columns: &[$(Column {
                 from: Voltage::from_mv($from),

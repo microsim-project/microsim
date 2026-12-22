@@ -967,7 +967,7 @@ fn described_unique_id(seed: u64, reference: &str, id: Option<&str>) -> Vec<Opti
     let rails = sim.add_supply("VCC", "GND", 3.3);
     let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
     let column = W25Q16JV_Q.column(reference, &wiring, &sim).unwrap();
-    let mut parameters = Parameters::new(column.parameters);
+    let mut parameters = Parameters::new(W25Q16JV_Q.parameters(column));
     if let Some(id) = id {
         parameters = parameters.param("UID", id).unwrap();
     }

@@ -70,7 +70,7 @@
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
@@ -78,10 +78,12 @@ use microsim_core::{ComponentFault, Finding};
 
 use crate::bits::drive;
 use crate::description::{Column, Contents, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from "DC Characteristics". The datasheet gives no maximum
+/// current.
+const OUTPUT: Output =
+    Output::new(&[Voltages::new(4_500, Loaded::limit(400, 2_100), Loaded::limit(2_400, 400))]);
 
 /// How many bytes the chip holds.
 pub const BYTES: usize = 2048;
@@ -245,6 +247,7 @@ struct Cycle {
 ///
 /// If `memory` is not [`BYTES`] long.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Eeprom {
+    let through = OUTPUT.of(sim);
     assert_eq!(memory.len(), BYTES, "an AT28C16 holds {BYTES} bytes");
     let memory = sim.state(Memory { bytes: memory, writing: false });
     let chip = At28c16 {
@@ -252,7 +255,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Ee
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, DATA[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, &through).push_pull(sim, DATA[bit])
             })
             .collect(),
         ce: In::new(sim, pins.ce).named("CE"),
@@ -640,6 +643,7 @@ pub static AT28C16_15: Description = Description {
     ],
     pins: PINS,
     supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C16_15_COLUMN],
 };
@@ -675,6 +679,7 @@ pub static AT28C16E_15: Description = Description {
     ],
     pins: PINS,
     supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C16E_15_COLUMN],
 };

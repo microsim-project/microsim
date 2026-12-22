@@ -738,7 +738,7 @@ fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
     for (column, timing) in MCP23S17.columns.iter().zip([Timing::VDD_1V8, Timing::VDD_2V7]) {
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        let parameters = Parameters::new(MCP23S17.parameters(column)).params(Param::Maximum);
         assert_eq!(timing.with(&parameters, &sim.build(u1)), timing);
     }
     assert_eq!(MCP23S17.columns[1].from.as_volts(), 2.7);

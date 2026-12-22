@@ -31,6 +31,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::units::Voltage;
 
 use super::adder;
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::description::{Add, Column, Description};
 
@@ -106,7 +107,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         carry_in_to_carry: timing.carry_in_to_carry,
         operand_to_carry: timing.operand_to_carry,
     };
-    adder::add(sim, pins, timing, NAMES);
+    adder::add(sim, pins, timing, NAMES, &LS_STANDARD);
 }
 
 /// The SN74LS283's delays, typical and at most, at VCC = 5 V and 25 °C.
@@ -144,6 +145,7 @@ pub static SN74LS283: Description = Description {
         "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

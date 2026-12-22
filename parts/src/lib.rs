@@ -59,6 +59,7 @@ pub mod io;
 pub mod logic;
 #[cfg(feature = "memory")]
 pub mod memory;
+pub mod output;
 #[cfg(feature = "passive")]
 pub mod passive;
 #[cfg(feature = "rtc")]

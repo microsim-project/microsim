@@ -22,17 +22,18 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::supply::LS;
 use crate::buffer::{self, Disable, buffer};
 use crate::description::{Add, Column, Description};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from the datasheet's electrical characteristics. It gives no
+/// typical VOL.
+const OUTPUT: Output = Output::new(&[Voltages::low(4_750, Loaded::limit(500, 24_000))]);
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 6.
@@ -111,6 +112,7 @@ fn enabled([oe, dir]: [Level; 2], towards: bool) -> Option<bool> {
 
 /// Put a 74LS245 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = OUTPUT.of(sim);
     let delays = buffer::Timing {
         propagation: timing.propagation,
         enable: timing.enable,
@@ -119,9 +121,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let controls = [In::new(sim, pins.oe), In::new(sim, pins.dir)];
     for channel in 0..8 {
         let (a, b) = (pins.a[channel], pins.b[channel]);
-        let to_b = Out::delayed(sim, b, Time::ZERO, ELECTRICAL).push_pull(sim, B[channel]);
+        let to_b = Out::delayed(sim, b, Time::ZERO, &through).push_pull(sim, B[channel]);
         buffer(sim, In::new(sim, a), controls, |levels| enabled(levels, true), to_b, delays);
-        let to_a = Out::delayed(sim, a, Time::ZERO, ELECTRICAL).push_pull(sim, A[channel]);
+        let to_a = Out::delayed(sim, a, Time::ZERO, &through).push_pull(sim, A[channel]);
         buffer(sim, In::new(sim, b), controls, |levels| enabled(levels, false), to_a, delays);
     }
 }
@@ -163,6 +165,7 @@ pub static SN74LS245: Description = Description {
         "B3", "B2", "B1", "OE", "VCC",
     ],
     supply: LS,
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

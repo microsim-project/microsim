@@ -168,6 +168,7 @@ pub static AT27C1024_45: Description = Description {
     names: &[("AT27C1024-45PU", "40P6")],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
         Row::at_most("tACC", Timing::AT27C1024_45.address_to_output),
@@ -183,6 +184,7 @@ pub static AT27C1024_70: Description = Description {
     names: &[("AT27C1024-70PU", "40P6")],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
         Row::at_most("tACC", Timing::AT27C1024_70.address_to_output),

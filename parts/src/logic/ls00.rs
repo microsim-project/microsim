@@ -11,18 +11,14 @@
 
 use microsim_core::param::{Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::gates::two_inputs;
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::description::{Add, Column, Description};
 use crate::gate::{TwoInputs, gate};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delays, from the datasheet's switching characteristics
 /// at VCC = 5 V and 25 °C, the only conditions it gives them for.
@@ -47,9 +43,10 @@ const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// Put a 74LS00 on the board, with its 4 gates on `gates`.
 pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
+    let through = LS_STANDARD.of(sim);
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
-        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, ELECTRICAL)
+        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, &through)
             .push_pull(sim, name);
         gate(sim, inputs, output, |[a, b]| !(a && b));
     }
@@ -86,6 +83,7 @@ pub static SN74LS00: Description = Description {
     ],
     pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3B", "3A", "4Y", "4B", "4A", "VCC"],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

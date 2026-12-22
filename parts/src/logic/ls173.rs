@@ -45,14 +45,14 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::LS_BUS;
 use super::supply::LS;
 use crate::bits::drive;
 use crate::buffer::{self, Disable, buffer};
 use crate::description::{Column, Description};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// What drives a net inside the chip, which carries no current.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -201,6 +201,7 @@ fn enabled([m, n]: [Level; 2]) -> Option<bool> {
 
 /// Put a 74LS173 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LS_BUS.of(sim);
     let clk = In::new(sim, pins.clk).named("CLK");
     let controls = [In::new(sim, pins.m).named("M"), In::new(sim, pins.n).named("N")];
     let mut d = [clk; 4];
@@ -213,9 +214,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (index, [name, _, _, q_name, inside_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
         let net = sim.add_net(inside_name);
-        inside.push(Out::delayed(sim, net, Time::ZERO, ELECTRICAL));
-        let output =
-            Out::delayed(sim, pins.q[index], Time::ZERO, ELECTRICAL).push_pull(sim, q_name);
+        inside.push(Out::delayed(sim, net, Time::ZERO, INTERNAL));
+        let output = Out::delayed(sim, pins.q[index], Time::ZERO, &through).push_pull(sim, q_name);
         buffer(sim, In::new(sim, net), controls, enabled, output, delays);
     }
     let chip = Ls173 {
@@ -419,6 +419,7 @@ pub static SN74LS173A: Description = Description {
         "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_BUS],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),

@@ -10,7 +10,7 @@ use microsim_core::sim::{Sim, Task, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_proto::i2c;
 
-use super::Description;
+use super::{Column, Description};
 
 /// A part on a supply that can be switched, with a driver on each of its pins.
 /// The drivers have a supply that stays on.
@@ -36,15 +36,26 @@ impl Bench {
 
     /// The part as [`Bench::new`] has it, at a supply of `volts`.
     pub fn at(description: &'static Description, volts: f64, contents: Option<&[u8]>) -> Bench {
+        let reached = |column: &&Column| column.from.as_volts() <= volts;
+        let column = description.columns.iter().rfind(reached).unwrap_or(&description.columns[0]);
+        let parameters = Parameters::new(description.parameters(column)).params(Param::Maximum);
+        Bench::with(description, volts, contents, &parameters)
+    }
+
+    /// The part as [`Bench::at`] has it, but with `parameters`.
+    pub fn with(
+        description: &'static Description,
+        volts: f64,
+        contents: Option<&[u8]>,
+        parameters: &Parameters,
+    ) -> Bench {
         let mut sim = Sim::new();
         sim.allow(FindingKind::Unpowered);
         let rails = sim.add_rails("VCC", "GND");
         let supply = sim.add_source(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
-        let column = description.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
         let name = description.names[0].0;
-        let part = description.place(&mut sim, "U1", name, &wiring, &parameters, contents).unwrap();
+        let part = description.place(&mut sim, "U1", name, &wiring, parameters, contents).unwrap();
         let on = sim.add_supply("bench VCC", "bench GND", volts);
         let component = sim.add_component("bench", None);
         let mut bench = sim.build(component).on(on);

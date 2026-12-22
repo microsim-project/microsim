@@ -483,7 +483,7 @@ impl Powered {
             Vio::Regulator => _ = wiring.pins.insert("3V3".into(), io),
         }
         let column = UM245R.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        let parameters = Parameters::new(UM245R.parameters(column)).params(Param::Maximum);
         let part = UM245R.place(&mut sim, "U1", "UM245R", &wiring, &parameters, None).unwrap();
         Powered { sim, part, vcc }
     }

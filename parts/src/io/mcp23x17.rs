@@ -4,18 +4,46 @@
 //! section 3.0). [`Expander`] is the chip without its bus. The modules of
 //! the parts put it on one and document what it does.
 
+use microsim_core::param::Limits;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
+use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, Finding};
-
 use microsim_proto::i2c::registers::Byte;
 
 use crate::description::Supply;
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// GP0 to GP7 of both ports, from section 1.1, D070 to D090, and the absolute
+/// maximum ratings. VOL is given at 4.5 V only.
+pub(crate) const GPIO: Output = Output {
+    pull_up: Some(PULL_UP),
+    ..Output::new(&[
+        Voltages::new(1_800, Loaded::limit(600, 8_000), Loaded::limit(1_100, 400)),
+        Voltages::new(4_500, Loaded::limit(600, 8_000), Loaded::limit(3_800, 3_000)),
+    ])
+    .at_most(MOST)
+};
+
+/// INT, from D080 and D090, as [`GPIO`].
+pub(crate) const INT: Output = Output::new(&[
+    Voltages::new(1_800, Loaded::limit(600, 1_600), Loaded::limit(1_100, 400)),
+    Voltages::new(4_500, Loaded::limit(600, 1_600), Loaded::limit(3_800, 3_000)),
+])
+.at_most(MOST);
+
+/// The maximum output current sunk or sourced by any output pin, in
+/// milliamperes.
+pub(crate) const MOST: u64 = 25;
+
+/// The pull-ups: 40 to 115 µA into a pin at VSS with 5 V, typically 75 µA
+/// (D070).
+const PULL_UP: Limits<Resistance> = Limits {
+    minimum: Some(Resistance::from_ohms(43_478)),
+    typical: Some(Resistance::from_ohms(66_667)),
+    maximum: Some(Resistance::from_ohms(125_000)),
+};
 
 /// The nets of the pins the parts share, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -354,9 +382,10 @@ impl Expander {
                 In::new(sim, pins.gp[index]).named(variant.gp_names[index])
             }),
         };
+        let (gpio, int) = (GPIO.of(sim), INT.of(sim));
         let outputs = Outputs {
-            gp: pins.gp.map(|net| Out::delayed(sim, net, timing.output_valid, ELECTRICAL)),
-            int: pins.int.map(|net| Out::delayed(sim, net, timing.interrupt, ELECTRICAL)),
+            gp: pins.gp.map(|net| Out::delayed(sim, net, timing.output_valid, &gpio)),
+            int: pins.int.map(|net| Out::delayed(sim, net, timing.interrupt, &int)),
         };
         let output_only = if variant.pin_7_output_only { PIN_7 } else { 0 };
         let registers = sim.state(Registers { output_only, ..POWER_ON });

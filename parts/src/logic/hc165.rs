@@ -33,17 +33,14 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::check_pulse;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_STANDARD;
 use super::supply::HC;
 use crate::bits::{Bits, drive};
 use crate::description::{Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on. Pin names as in the datasheet's
 /// section 5. SH/LD is low to load.
@@ -209,6 +206,7 @@ fn gated_clock(clk: Level, clk_inh: Level) -> Level {
 
 /// Put a 74HC165 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_STANDARD.of(sim);
     let ser = In::new(sim, pins.ser).named("SER");
     let mut data = [ser; 8];
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {
@@ -220,8 +218,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clk_inh: In::new(sim, pins.clk_inh).named("CLK INH"),
         ser,
         data,
-        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh, ELECTRICAL).push_pull(sim, "QH"),
-        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh, ELECTRICAL).push_pull(sim, "QH̄"),
+        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh, &through).push_pull(sim, "QH"),
+        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh, &through).push_pull(sim, "QH̄"),
         timing,
         register: Bits::UNKNOWN,
         before: Levels { controls: [Level::Unknown; 4], data: [Level::Unknown; 8] },
@@ -473,6 +471,7 @@ pub static SN74HC165: Description = Description {
         "CLK INH", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[
         Column {

@@ -66,17 +66,18 @@
 use microsim_core::ComponentFault;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::task::Signal;
 use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
 use microsim_core::units::Voltage;
-
-use crate::description::{Column, Contents, Description, Supply};
 use microsim_proto::onewire::{self, Labels, Reset, Target};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use crate::description::{Column, Contents, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
+
+/// DQ, from DC Electrical Characteristics. The datasheet gives no maximum
+/// current.
+const OUTPUT: Output = Output::new(&[Voltages::low(3_000, Loaded::limit(400, 4_000))]);
 
 /// The family code of the ROM code (64-Bit Lasered ROM Code).
 pub const FAMILY: u8 = 0x28;
@@ -317,7 +318,7 @@ pub fn add(
     let rom = onewire::rom(FAMILY, serial);
     let chip = sim.state(Chip::new(setup.eeprom, setup.reserved));
     let copies = sim.signal();
-    let bus = Target::new(sim, dq, rom, timing.bus, &LABELS, ELECTRICAL);
+    let bus = Target::new(sim, dq, rom, timing.bus, &LABELS, OUTPUT.of(sim));
     let quantity = temperature.clone();
     let device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing, copies };
     sim.spawn_powered(move |cx| {
@@ -366,6 +367,7 @@ macro_rules! ds18b20 {
             names: &[($code, $package), (concat!($code, "+"), $package)],
             pins: $pins,
             supply: Supply { vcc: "VDD", ..Supply::vcc_to_gnd_between(3_000, 5_500) },
+            outputs: &[&OUTPUT],
             contents: Some(Contents { bytes: Setup::BYTES, new: None }),
             columns: &[Column {
                 from: Voltage::from_mv(3_000),

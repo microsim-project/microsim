@@ -11,18 +11,14 @@
 
 use microsim_core::param::{Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::gates::one_input;
+use super::outputs::HC_STANDARD;
 use super::supply::HCT;
 use crate::description::{Add, Column, Description};
 use crate::gate::{OneInput, gate};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delay, from the datasheet's section 5.5, at a load of
 /// 50 pF.
@@ -48,9 +44,10 @@ const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 
 /// Put a 74HCT04 on the board, with its 6 inverters on `inverters`.
 pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
+    let through = HC_STANDARD.of(sim);
     for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
-        let output = Out::delayed(sim, pins.y, timing.propagation, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, pins.y, timing.propagation, &through).push_pull(sim, name);
         gate(sim, inputs, output, |[a]| !a);
     }
 }
@@ -83,6 +80,7 @@ pub static SN74HCT04: Description = Description {
     ],
     pins: &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"],
     supply: HCT,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD }],
 };

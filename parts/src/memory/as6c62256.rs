@@ -73,17 +73,21 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
 use crate::bits::drive;
 use crate::description::{Column, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from "DC Electrical Characteristics" and the absolute maximum
+/// ratings. VOH is 3 V typically, but with a supply that the datasheet does not
+/// name and that is above the lowest.
+const OUTPUT: Output =
+    Output::new(&[Voltages::new(2_700, Loaded::limit(400, 2_000), Loaded::limit(2_400, 1_000))])
+        .at_most(50);
 
 /// How many bytes the chip holds.
 pub const BYTES: usize = 1 << 15;
@@ -269,13 +273,14 @@ struct Write {
 
 /// Put an AS6C62256 on the board, holding nothing written yet.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
+    let through = OUTPUT.of(sim);
     let memory = sim.state(vec![[None; 8]; BYTES]);
     let chip = As6c62256 {
         address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, DATA[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, &through).push_pull(sim, DATA[bit])
             })
             .collect(),
         ce: In::new(sim, pins.ce).named("CE#"),
@@ -632,6 +637,7 @@ pub static AS6C62256_55: Description = Description {
         "VCC",
     ],
     supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd(2_700, 3_300, 5_500) },
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(2700),

@@ -21,17 +21,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
+use super::outputs::CD74_STANDARD;
 use super::supply::HCT;
 use crate::decoder::{Enable, Input, decoder};
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of one decoder's pins, by the names of the datasheet's page 1
 /// without the decoder's number.
@@ -87,13 +84,14 @@ const Y: [[&str; 4]; 2] = [["1Y0", "1Y1", "1Y2", "1Y3"], ["2Y0", "2Y1", "2Y2", "
 
 /// Put a 74HCT139 on the board, with decoders 1 and 2 on `decoders`.
 pub fn add(sim: &mut Builder, decoders: [Decoder; 2], timing: Timing) {
+    let through = CD74_STANDARD.of(sim);
     for (pins, names) in decoders.into_iter().zip(Y) {
         let select = pins.select.map(|net| In::new(sim, net));
         let enables = [Enable { input: In::new(sim, pins.e), active: false }];
         let mut names = names.into_iter();
         let outputs = pins.y.map(|net| {
             let name = names.next().expect("a name for each output");
-            Out::delayed(sim, net, timing.select_to_y, ELECTRICAL).push_pull(sim, name)
+            Out::delayed(sim, net, timing.select_to_y, &through).push_pull(sim, name)
         });
         decoder(sim, select, enables, outputs, move |input, _, _| match input {
             Input::Select(_) => timing.select_to_y,
@@ -131,6 +129,7 @@ pub static CD74HCT139: Description = Description {
         "2A0", "2E", "VCC",
     ],
     supply: HCT,
+    outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
 };

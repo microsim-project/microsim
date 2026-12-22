@@ -26,15 +26,17 @@
 use std::sync::Arc;
 
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use crate::bits::drive;
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, which both datasheets give the same: the AT27C1024's table 5-3
+/// and the M27C322's table 7. They give no maximum current.
+pub(super) const OUTPUT: Output =
+    Output::new(&[Voltages::new(4_500, Loaded::limit(400, 2_100), Loaded::limit(2_400, 400))]);
 
 /// The nets of the chip's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +104,7 @@ pub(crate) fn add<const A: usize>(
     timing: Timing,
     words: Vec<u16>,
 ) {
+    let through = OUTPUT.of(sim);
     assert_eq!(words.len(), 1 << A, "a word for each address");
     let chip = Eprom {
         address: pins.address.map(|net| In::new(sim, net)),
@@ -109,7 +112,7 @@ pub(crate) fn add<const A: usize>(
         oe: In::new(sim, pins.oe),
         data: (0..16)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, names[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, &through).push_pull(sim, names[bit])
             })
             .collect(),
         timing,

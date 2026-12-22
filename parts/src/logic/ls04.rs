@@ -13,7 +13,6 @@
 
 use microsim_core::param::{Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
@@ -21,10 +20,11 @@ use super::gates::one_input;
 use super::supply::LS;
 use crate::description::{Add, Column, Description};
 use crate::gate::{OneInput, gate};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs. The datasheet has 0.25 V as typical at 8 mA too, where those of
+/// the other 74LS gates have 0.35 V.
+const OUTPUT: Output = Output::new(&[Voltages::low(4_750, Loaded::volts(250, 500, 8_000))]);
 
 /// The propagation delays, from the datasheet's switching characteristics
 /// at VCC = 5 V and 25 °C, the only conditions it gives them for.
@@ -49,9 +49,10 @@ const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 
 /// Put a 74LS04 on the board, with its 6 inverters on `inverters`.
 pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
+    let through = OUTPUT.of(sim);
     for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
-        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, ELECTRICAL)
+        let output = Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall, &through)
             .push_pull(sim, name);
         gate(sim, inputs, output, |[a]| !a);
     }
@@ -88,6 +89,7 @@ pub static SN74LS04: Description = Description {
     ],
     pins: &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"],
     supply: LS,
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

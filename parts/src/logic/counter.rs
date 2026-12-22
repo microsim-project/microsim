@@ -28,14 +28,11 @@
 use microsim_core::Finding;
 use microsim_core::pin::check::{check_frequency, check_pulse};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use crate::bits::drive;
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use crate::output::Output;
 
 /// The nets of the counter's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -156,20 +153,22 @@ fn take(input: In) -> Option<bool> {
     }
 }
 
-/// Put a counter on the board.
+/// Put a counter on the board, whose outputs are each an `output`.
 pub(crate) fn add(
     sim: &mut Builder,
     pins: Pins,
     names: &'static Names,
     timing: Timing,
     required: Requirements,
+    output: &Output,
 ) {
+    let through = output.of(sim);
     let clk = In::new(sim, pins.clk).named(names.clk);
     let mut data = [clk; 4];
     let mut q = Vec::with_capacity(4);
     for (index, [name, .., q_name]) in names.data.into_iter().enumerate() {
         data[index] = In::new(sim, pins.data[index]).named(name);
-        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, ELECTRICAL).push_pull(sim, q_name));
+        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, &through).push_pull(sim, q_name));
     }
     let enables = [(pins.enp, names.enables[0][0]), (pins.ent, names.enables[1][0])]
         .map(|(net, name)| In::new(sim, net).named(name));
@@ -180,7 +179,7 @@ pub(crate) fn add(
         enables,
         data,
         q,
-        rco: Out::delayed(sim, pins.rco, Time::ZERO, ELECTRICAL).push_pull(sim, names.rco),
+        rco: Out::delayed(sim, pins.rco, Time::ZERO, &through).push_pull(sim, names.rco),
         names,
         timing,
         required,

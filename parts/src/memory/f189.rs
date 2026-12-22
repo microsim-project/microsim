@@ -46,17 +46,19 @@
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
 use crate::bits::drive;
 use crate::buffer::Disable;
 use crate::description::{Column, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from "DC Electrical Characteristics". The absolute maximum
+/// ratings name a current for a low output, but give no value. As with a 74LS
+/// part, VOH is not that of a resistance to VCC.
+const OUTPUT: Output = Output::new(&[Voltages::low(4_500, Loaded::limit(500, 24_000))]);
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -233,15 +235,14 @@ fn shows(enabled: Option<bool>, inside: Word) -> [Drive; 4] {
 
 /// Put a 74F189 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = OUTPUT.of(sim);
     let chip = F189 {
         a: std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit])),
         d: std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit])),
         cs: In::new(sim, pins.cs).named("CS"),
         we: In::new(sim, pins.we).named("WE"),
         o: (0..4)
-            .map(|bit| {
-                Out::delayed(sim, pins.o[bit], Time::ZERO, ELECTRICAL).push_pull(sim, O[bit])
-            })
+            .map(|bit| Out::delayed(sim, pins.o[bit], Time::ZERO, &through).push_pull(sim, O[bit]))
             .collect(),
         timing,
         memory: [[None; 4]; 16],
@@ -511,6 +512,7 @@ pub static F189: Description = Description {
         "VCC",
     ],
     supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4500),

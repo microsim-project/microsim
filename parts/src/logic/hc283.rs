@@ -33,6 +33,7 @@ use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::adder;
+use super::outputs::CD74_STANDARD;
 use super::supply::HC;
 use crate::description::{Add, Column, Description};
 
@@ -130,7 +131,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         carry_in_to_carry: both(timing.c_in_to_c_out),
         operand_to_carry: both(timing.operand_to_c_out),
     };
-    adder::add(sim, pins, timing, NAMES);
+    adder::add(sim, pins, timing, NAMES, &CD74_STANDARD);
 }
 
 /// The CD74HC283's delays at VCC = 2 V, at most over −40 °C to 85 °C. The
@@ -182,6 +183,7 @@ pub static CD74HC283: Description = Description {
         "B2", "VCC",
     ],
     supply: HC,
+    outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },

@@ -495,7 +495,7 @@ fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
     let sim = sim.build(u1);
-    let parameters = Parameters::new(AS6C62256_55.columns[0].parameters);
+    let parameters = Parameters::new(AS6C62256_55.parameters(&AS6C62256_55.columns[0]));
     for param in [Param::Minimum, Param::Maximum] {
         let timing = Timing::of(&parameters.clone().params(param), &sim);
         assert_eq!(timing, Timing::AS6C62256_55);

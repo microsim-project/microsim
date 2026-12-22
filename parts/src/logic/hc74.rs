@@ -30,17 +30,14 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::check_pulse;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_STANDARD;
 use super::supply::HC;
 use crate::bits::drive;
 use crate::description::{Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets one flip-flop's pins are on. Pin names as in the datasheet's
 /// section 5, without the flip-flop's number. PRE and CLR are active low.
@@ -221,13 +218,14 @@ pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
 
 /// Put one of the chip's flip-flops on the board.
 fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: Timing) {
+    let through = HC_STANDARD.of(sim);
     let d = In::new(sim, pins.d).named(names.d);
     let clk = In::new(sim, pins.clk).named(names.clk);
     let pre = In::new(sim, pins.pre).named(names.pre);
     let clr = In::new(sim, pins.clr).named(names.clr);
-    let q = Out::delayed(sim, pins.q, timing.clock_to_q, ELECTRICAL).push_pull(sim, names.q);
+    let q = Out::delayed(sim, pins.q, timing.clock_to_q, &through).push_pull(sim, names.q);
     let q_bar =
-        Out::delayed(sim, pins.q_bar, timing.clock_to_q, ELECTRICAL).push_pull(sim, names.q_bar);
+        Out::delayed(sim, pins.q_bar, timing.clock_to_q, &through).push_pull(sim, names.q_bar);
 
     let required = timing.requirements;
     sim.spawn_powered(move |cx| {
@@ -336,6 +334,7 @@ pub static SN74HC74: Description = Description {
         "2CLR", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[
         Column {

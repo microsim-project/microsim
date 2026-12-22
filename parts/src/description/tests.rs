@@ -37,7 +37,7 @@ impl Bench {
         let supply = sim.add_source(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters).params(Param::Typical);
+        let parameters = Parameters::new(SN74HC595.parameters(column)).params(Param::Typical);
         let u1 = SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
         // What drives the inputs has a supply that stays on.
         let on = sim.add_supply("+5V", "0V", 5.0);
@@ -120,7 +120,7 @@ fn a_supply_whose_voltage_nobody_knows_is_a_finding() {
     let mut sim = Sim::new();
     let wiring = Wiring { rails: Some(sim.add_rails("VCC", "GND")), ..Wiring::default() };
     let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
-    let parameters = Parameters::new(column.parameters);
+    let parameters = Parameters::new(SN74HC595.parameters(column));
     SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
     sim.allow(FindingKind::UnknownVoltage);
     sim.run_until(NS(10)).unwrap();
@@ -254,7 +254,7 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
         let pins = pins.iter().map(|&pin| (pin.to_owned(), vcc)).collect();
         let supplies = supplies.iter().map(|&(pin, net)| (pin.to_owned(), net)).collect();
         let wiring = Wiring { pins, supplies, rails: None };
-        let parameters = Parameters::new(SN74HC595.columns[1].parameters);
+        let parameters = Parameters::new(SN74HC595.parameters(&SN74HC595.columns[1]));
         SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None)
     };
     let powered = [("16", vcc), ("8", gnd)];
@@ -279,7 +279,7 @@ fn every_description_places_a_part_that_stops_without_power() {
             let rails = sim.add_rails("VCC", "GND");
             let supply = sim.add_source(rails.vcc, rails.gnd, column.from.as_volts());
             let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
-            let parameters = Parameters::new(column.parameters);
+            let parameters = Parameters::new(description.parameters(column));
             let part = description
                 .place(&mut sim, "U1", name, &wiring, &parameters, contents(description).as_deref())
                 .unwrap();
@@ -317,7 +317,7 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
         let supply = sim.add_source(rails.vcc, rails.gnd, 0.0);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters);
+        let parameters = Parameters::new(description.parameters(column));
         let part = description
             .place(&mut sim, "U1", name, &wiring, &parameters, contents(description).as_deref())
             .unwrap();
@@ -349,7 +349,7 @@ fn a_supply_that_the_datasheet_has_no_timing_for_stops_the_run() {
         let wiring =
             Wiring { rails: Some(sim.add_supply("VDD", "VSS", volts)), ..Wiring::default() };
         let column = CD4017B.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters);
+        let parameters = Parameters::new(CD4017B.parameters(column));
         CD4017B.place(&mut sim, "U1", "CD4017B", &wiring, &parameters, None).unwrap();
         (column.from.as_volts(), sim.run_until(NS(10)))
     };

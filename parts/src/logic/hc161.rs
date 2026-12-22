@@ -52,6 +52,7 @@ use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::counter;
+use super::outputs::HC_STANDARD;
 use super::supply::HC;
 use crate::description::{Column, Description};
 
@@ -262,7 +263,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clear_to_q: timing.clear_to_q,
         clear_to_rco: timing.clear_to_rco,
     };
-    counter::add(sim, pins, &NAMES, timing, required);
+    counter::add(sim, pins, &NAMES, timing, required, &HC_STANDARD);
 }
 
 /// The SN74HC161's delays at VCC = 2 V: typical at 25 °C, and at most over −40
@@ -309,6 +310,7 @@ pub static SN74HC161: Description = Description {
         "RCO", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[
         Column {

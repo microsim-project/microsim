@@ -52,18 +52,23 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::In;
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
+use microsim_proto::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
 
 use super::mcp23x17::{self, Expander, Variant, port};
 use crate::description::{Column, Description};
-use microsim_proto::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// SO, from section 1.1, D080 and D090, and the absolute maximum ratings. VOL
+/// is given at 1.8 V only.
+const SO: Output = Output::new(&[
+    Voltages::new(1_800, Loaded::limit(600, 3_000), Loaded::limit(1_100, 400)),
+    Voltages::new(4_500, Loaded::limit(600, 3_000), Loaded::limit(3_800, 3_000)),
+])
+.at_most(mcp23x17::MOST);
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -211,7 +216,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let chip = Expander::add(sim, shared, pin_timing, &VARIANT);
     let sck = In::new(sim, pins.sck).named(LABELS.clk);
     let bus = spi::Pins { cs: pins.cs, clk: pins.sck, di: pins.si, r#do: pins.so };
-    let bus = Target::new(sim, bus, timing.bus, &LABELS, ELECTRICAL);
+    let bus = Target::new(sim, bus, timing.bus, &LABELS, SO.of(sim));
     sim.spawn_powered(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move {
@@ -308,6 +313,7 @@ pub static MCP23S17: Description = Description {
     names: &[("MCP23S17-E/SO", "SO"), ("MCP23S17-E/SP", "SP"), ("MCP23S17-E/SS", "SS")],
     pins: mcp23x17::pins!("CS" "SCK" "SI" "SO"),
     supply: mcp23x17::SUPPLY,
+    outputs: &[&mcp23x17::GPIO, &mcp23x17::INT, &SO],
     contents: None,
     columns: &[
         Column {

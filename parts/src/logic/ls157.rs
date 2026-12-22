@@ -25,16 +25,13 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of one selector's pins, by the names of the datasheet's page 1
 /// without the selector's number.
@@ -112,11 +109,12 @@ fn select(g: Option<bool>, select: Option<bool>, a: Option<bool>, b: Option<bool
 
 /// Put a 74LS157 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LS_STANDARD.of(sim);
     let g = In::new(sim, pins.g);
     let s = In::new(sim, pins.select);
     for (pins, name) in pins.selectors.into_iter().zip(Y) {
         let [a, b] = [pins.a, pins.b].map(|net| In::new(sim, net));
-        let output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, pins.y, Time::ZERO, &through).push_pull(sim, name);
         sim.spawn_powered(move |cx| {
             let mut output = output.clone();
             async move {
@@ -174,6 +172,7 @@ pub static SN74LS157: Description = Description {
         "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

@@ -50,8 +50,8 @@ use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
+/// The electrical characteristics of the bus keepers, whose strength the
+/// datasheet does not give.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The electrical characteristics of the model's drivers on nets inside the

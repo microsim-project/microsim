@@ -10,18 +10,14 @@
 
 use microsim_core::param::{Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::gates::two_inputs;
+use super::outputs::HC_STANDARD;
 use super::supply::HC;
 use crate::description::{Add, Column, Description};
 use crate::gate::{TwoInputs, gate};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delay, from the datasheet's section 6.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,9 +39,10 @@ const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// Put a 74HC86 on the board, with its 4 gates on `gates`.
 pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
+    let through = HC_STANDARD.of(sim);
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
-        let output = Out::delayed(sim, pins.y, timing.propagation, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, pins.y, timing.propagation, &through).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b]| a != b);
     }
 }
@@ -83,6 +80,7 @@ pub static SN74HC86: Description = Description {
     ],
     pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"],
     supply: HC,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },

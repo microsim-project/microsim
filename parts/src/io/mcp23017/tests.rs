@@ -733,7 +733,7 @@ fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
     for (column, timing) in MCP23017.columns.iter().zip([Timing::VDD_1V8, Timing::VDD_2V7]) {
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        let parameters = Parameters::new(MCP23017.parameters(column)).params(Param::Maximum);
         assert_eq!(timing.with(&parameters, &sim.build(u1)), timing);
     }
     assert_eq!(Timing::VDD_1V8.bus.output_valid, ns(3450));

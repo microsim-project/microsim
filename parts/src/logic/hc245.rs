@@ -21,17 +21,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_BUS;
 use super::supply::HC;
 use crate::buffer::{self, buffer};
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 5.
@@ -102,13 +99,14 @@ fn enabled([oe, dir]: [Level; 2], towards: bool) -> Option<bool> {
 
 /// Put a 74HC245 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_BUS.of(sim);
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     let controls = [In::new(sim, pins.oe), In::new(sim, pins.dir)];
     for channel in 0..8 {
         let (a, b) = (pins.a[channel], pins.b[channel]);
-        let to_b = Out::delayed(sim, b, timing.propagation, ELECTRICAL).push_pull(sim, B[channel]);
+        let to_b = Out::delayed(sim, b, timing.propagation, &through).push_pull(sim, B[channel]);
         buffer(sim, In::new(sim, a), controls, |levels| enabled(levels, true), to_b, delays);
-        let to_a = Out::delayed(sim, a, timing.propagation, ELECTRICAL).push_pull(sim, A[channel]);
+        let to_a = Out::delayed(sim, a, timing.propagation, &through).push_pull(sim, A[channel]);
         buffer(sim, In::new(sim, b), controls, |levels| enabled(levels, false), to_a, delays);
     }
 }
@@ -160,6 +158,7 @@ pub static SN74HC245: Description = Description {
         "B3", "B2", "B1", "OE", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_BUS],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },

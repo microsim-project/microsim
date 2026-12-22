@@ -34,17 +34,14 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::check_pulse;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_BUS;
 use super::supply::HC;
 use crate::bits::Bits;
 use crate::description::{Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 5.
@@ -169,13 +166,14 @@ fn output(latches: Bits, bit: usize, oe: Level) -> Drive {
 
 /// Put a 74HC573 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_BUS.of(sim);
     let oe = In::new(sim, pins.oe).named("OE");
     let le = In::new(sim, pins.le).named("LE");
     let mut d = [oe; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
-        q.push(Out::delayed(sim, pins.q[index], timing.d_to_q, ELECTRICAL).push_pull(sim, q_name));
+        q.push(Out::delayed(sim, pins.q[index], timing.d_to_q, &through).push_pull(sim, q_name));
     }
 
     let required = timing.requirements;
@@ -290,6 +288,7 @@ pub static SN74HC573A: Description = Description {
         "4Q", "3Q", "2Q", "1Q", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_BUS],
     contents: None,
     columns: &[
         Column {

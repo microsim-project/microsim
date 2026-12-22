@@ -161,6 +161,9 @@ not chosen, the simulation chooses: anywhere between the limits, as its seed
 decides, unless `Sim::set_params` says otherwise. `Param::Corner` keeps it to
 the limits themselves.
 
+What the outputs drive through is such a parameter: `ROL` for one that drives
+low and `ROH` for one that drives high. `RPU` is the resistance of a pull-up.
+
 A number that tells one chip from another, such as the DS18B20's serial number,
 is a parameter as well, set by its hexadecimal digits:
 `.param("serial", "00000A1B2C3D")?`. Unless it is set, it follows from the

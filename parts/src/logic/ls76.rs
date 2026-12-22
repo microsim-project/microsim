@@ -44,6 +44,7 @@ use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::jk;
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::description::{Column, Description};
 
@@ -221,6 +222,7 @@ pub static SN74LS76A: Description = Description {
         "GND", "1Q_BAR", "1Q", "1K",
     ],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),

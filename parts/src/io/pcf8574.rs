@@ -67,20 +67,37 @@
 //! Without power, the chip forgets the port and what INT compares it with. The
 //! power-on reset sets them when the power returns (section 8.4).
 
-use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
-use microsim_core::units::Voltage;
+use microsim_core::units::{Resistance, Voltage};
 use microsim_core::{ComponentFault, Finding};
-
 use microsim_proto::i2c::{self, Interrupted, Labels, Requirements, Target};
 
 use crate::description::{Column, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// P0 to P7, from table 9 and the maximum current of table 7. The pull-up is a
+/// current source, of 30 µA to 300 µA into a pin at VSS and 100 µA in
+/// section 1. This is the resistance through which that flows from 5 V.
+const PORT: Output = Output {
+    pull_up: Some(Limits {
+        minimum: Some(Resistance::from_ohms(16_667)),
+        typical: Some(Resistance::from_ohms(50_000)),
+        maximum: Some(Resistance::from_ohms(166_667)),
+    }),
+    ..Output::new(&[Voltages::low(5_000, Loaded::currents(1_000, 25_000, 10_000))]).at_most(MOST)
+};
+
+/// SDA, from table 9 and the maximum current of table 7.
+const SDA: Output = Output::new(&[Voltages::low(2_500, Loaded::limit(400, 3_000))]).at_most(MOST);
+
+/// INT, in the same way.
+const INT: Output = Output::new(&[Voltages::low(2_500, Loaded::limit(400, 1_600))]).at_most(MOST);
+
+/// The output current of table 7, in milliamperes.
+const MOST: u64 = 25;
 
 /// The nets the chip's pins are on, by their names in table 3.
 #[derive(Clone, Copy, Debug)]
@@ -355,6 +372,7 @@ impl Chip {
 
 /// Put a PCF8574 or PCF8574A on the board.
 pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
+    let port = PORT.of(sim);
     let names = variant.names();
     let address = [pins.a0, pins.a1, pins.a2];
     let chip = Chip {
@@ -364,12 +382,12 @@ pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
         address: std::array::from_fn(|bit| In::new(sim, address[bit]).named(names.address[bit])),
         fixed: variant.fixed(),
         p_in: std::array::from_fn(|bit| In::new(sim, pins.p[bit]).named(names.p[bit])),
-        p_out: pins.p.map(|net| Out::delayed(sim, net, timing.output_valid, ELECTRICAL)),
-        int: Out::delayed(sim, pins.int, timing.interrupt_valid, ELECTRICAL),
+        p_out: pins.p.map(|net| Out::delayed(sim, net, timing.output_valid, &port)),
+        int: Out::delayed(sim, pins.int, timing.interrupt_valid, INT.of(sim)),
         memory: sim.state(POWER_ON),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let bus = Target::new(sim, bus_pins, timing.bus, &names.labels, ELECTRICAL);
+    let bus = Target::new(sim, bus_pins, timing.bus, &names.labels, SDA.of(sim));
     let watched = chip.clone();
     sim.spawn_powered(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
@@ -492,6 +510,7 @@ pub static PCF8574: Description = Description {
     names: &[("PCF8574P", "SOT38-4"), ("PCF8574T/3", "SOT162-1")],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&PORT, &SDA, &INT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(2_500),
@@ -508,6 +527,7 @@ pub static PCF8574A: Description = Description {
     names: &[("PCF8574AP", "SOT38-4"), ("PCF8574AT/3", "SOT162-1")],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&PORT, &SDA, &INT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(2_500),

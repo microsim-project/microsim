@@ -97,19 +97,28 @@
 
 use microsim_core::param::Parameters;
 use microsim_core::pin::In;
-use microsim_core::sim::net::{Electrical, NetId};
-use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, task::Signal};
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::task::Signal;
+use microsim_core::sim::{Builder, Sim, State, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
-
 use microsim_proto::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
+
+use crate::output::{Loaded, Output, Voltages};
 
 mod described;
 
 pub use described::*;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// SDA of the sizes up to 16 Kbit, from table 1-1 of the data sheets. They give
+/// no maximum current.
+const UP_TO_16_KBIT: Output = Output::new(&[Voltages::low(2_500, Loaded::limit(400, 3_000))]);
+
+/// SDA of the larger sizes, from table 1-1 of the data sheets. They give no
+/// maximum current.
+const ABOVE_16_KBIT: Output = Output::new(&[
+    Voltages::low(2_500, Loaded::limit(400, 2_100)),
+    Voltages::low(4_500, Loaded::limit(400, 3_000)),
+]);
 
 /// Which of the sizes a chip is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +148,11 @@ pub enum Size {
 }
 
 impl Size {
+    /// SDA, which is the chip's only output.
+    const fn output(self) -> &'static Output {
+        if self.two_address_bytes() { &ABOVE_16_KBIT } else { &UP_TO_16_KBIT }
+    }
+
     /// The size of the memory in bytes.
     pub const fn bytes(self) -> usize {
         match self {
@@ -381,15 +395,10 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
     assert_eq!(memory.len(), bytes, "a {size:?} 24XX EEPROM holds {bytes} bytes");
     let memory = sim.state(Memory { bytes: memory, writing: false });
     let writes = sim.signal();
+    let sda = size.output().of(sim);
     let chip = Chip {
         cx: sim.cx(),
-        bus: Target::new(
-            sim,
-            i2c::Pins { scl: pins.scl, sda: pins.sda },
-            timing.bus,
-            &LABELS,
-            ELECTRICAL,
-        ),
+        bus: Target::new(sim, i2c::Pins { scl: pins.scl, sda: pins.sda }, timing.bus, &LABELS, sda),
         address_pins: [
             In::new(sim, pins.a0).named("24XX A0"),
             In::new(sim, pins.a1).named("24XX A1"),

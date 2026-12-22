@@ -19,14 +19,11 @@
 //!   that higher sum, both of which run through the same look-ahead logic.
 
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time, first};
 
 use crate::bits::drive;
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use crate::output;
 
 /// The nets of the adder's pins, bit 0 the least significant.
 #[derive(Clone, Copy, Debug)]
@@ -108,8 +105,15 @@ fn add_bits(
 }
 
 /// Put an adder on the board, its outputs named in contention findings by
-/// `names`: the four sums, then the carry out.
-pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'static str; 5]) {
+/// `names`: the four sums, then the carry out. They are each an `output`.
+pub(crate) fn add(
+    sim: &mut Builder,
+    pins: Pins,
+    timing: Timing,
+    names: [&'static str; 5],
+    output: &output::Output,
+) {
+    let through = output.of(sim);
     let a = pins.a.map(|net| In::new(sim, net));
     let b = pins.b.map(|net| In::new(sim, net));
     let carry_in = In::new(sim, pins.carry_in);
@@ -117,7 +121,7 @@ pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'stati
     let mut names = names.into_iter();
     let outputs = nets.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, Time::ZERO, ELECTRICAL).push_pull(sim, name)
+        Out::delayed(sim, net, Time::ZERO, &through).push_pull(sim, name)
     });
     let inputs: Vec<(Input, In)> = std::iter::once((Input::CarryIn, carry_in))
         .chain(

@@ -44,17 +44,21 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::{check_frequency, check_pulse};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
 use super::supply::HCT;
 use crate::bits::Bits;
 use crate::description::{Column, Description};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from the datasheet's section 5.4. Its section 5.1 has two
+/// maximum currents for a pin that is between the rails: 35 mA of "drain
+/// current" and 25 mA of "output source or sink current". This is the lower.
+const OUTPUT: Output =
+    Output::new(&[Voltages::new(4_500, Loaded::limit(330, 6_000), Loaded::limit(3_840, 6_000))])
+        .at_most(25);
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -198,6 +202,7 @@ fn output(register: Bits, bit: usize, oe: Level) -> Drive {
 
 /// Put a 74HCT574 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = OUTPUT.of(sim);
     let oe = In::new(sim, pins.oe).named("OE");
     let cp = In::new(sim, pins.cp).named("CP");
     let mut d = [oe; 8];
@@ -205,7 +210,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
         q.push(
-            Out::delayed(sim, pins.q[index], timing.clock_to_q, ELECTRICAL).push_pull(sim, q_name),
+            Out::delayed(sim, pins.q[index], timing.clock_to_q, &through).push_pull(sim, q_name),
         );
     }
 
@@ -300,6 +305,7 @@ pub static CD74HCT574: Description = Description {
         "Q3", "Q2", "Q1", "Q0", "VCC",
     ],
     supply: HCT,
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4500),

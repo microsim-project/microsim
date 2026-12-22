@@ -27,17 +27,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::decoder::{Enable, Input, decoder};
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -103,13 +100,14 @@ const Y: [&str; 8] = ["Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7"];
 
 /// Put a 74LS138 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LS_STANDARD.of(sim);
     let select = pins.select.map(|net| In::new(sim, net));
     let enable = |net, active| Enable { input: In::new(sim, net), active };
     let enables = [enable(pins.g1, true), enable(pins.g2a, false), enable(pins.g2b, false)];
     let mut names = Y.into_iter();
     let outputs = pins.y.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, Time::ZERO, ELECTRICAL).push_pull(sim, name)
+        Out::delayed(sim, net, Time::ZERO, &through).push_pull(sim, name)
     });
     decoder(sim, select, enables, outputs, move |input, output, drive| {
         let delays = match input {
@@ -158,6 +156,7 @@ pub static SN74LS138: Description = Description {
         "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };

@@ -285,7 +285,7 @@ fn each_time_has_a_parameter() {
     for (part, timing) in
         [(&AT27C1024_45, Timing::AT27C1024_45), (&AT27C1024_70, Timing::AT27C1024_70)]
     {
-        let parameters = Parameters::new(part.columns[0].parameters).params(Param::Maximum);
+        let parameters = Parameters::new(part.parameters(&part.columns[0])).params(Param::Maximum);
         assert_eq!(Timing::of(&parameters, &sim), timing);
     }
 }

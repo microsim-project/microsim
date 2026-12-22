@@ -32,17 +32,19 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::check_pulse;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::{HC_BUS, HC_STANDARD};
 use super::supply::HC;
 use crate::bits::Bits;
 use crate::description::{Column, Description};
+use crate::output::Output;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// QH′. Section 6.5 has it at 4 mA, and section 6.1 has one maximum for every
+/// output.
+const SERIAL: Output = HC_STANDARD.at_most(35);
 
 /// The nets the chip's pins are on. Pin names as in the datasheet's table
 /// 5-1. SRCLR and OE are active low.
@@ -226,6 +228,7 @@ pub static SN74HC595: Description = Description {
         "SER", "QA", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_BUS, &SERIAL],
     contents: None,
     columns: &[
         Column {
@@ -266,10 +269,11 @@ const Q: [&str; 8] = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"];
 
 /// Put a 74HC595 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_BUS.of(sim);
     let mut names = Q.into_iter();
     let q = pins.q.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.rclk_to_q, ELECTRICAL).push_pull(sim, name)
+        Out::delayed(sim, net, timing.rclk_to_q, &through).push_pull(sim, name)
     });
     let chip = Hc595 {
         ser: In::new(sim, pins.ser).named("SER"),
@@ -278,7 +282,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         rclk: In::new(sim, pins.rclk).named("RCLK"),
         oe: In::new(sim, pins.oe).named("OE"),
         q,
-        qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial, ELECTRICAL)
+        qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial, SERIAL.of(sim))
             .push_pull(sim, "QH′"),
         timing,
         shift: Bits::UNKNOWN,

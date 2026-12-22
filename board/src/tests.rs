@@ -719,7 +719,7 @@ fn a_parameter_that_a_component_cannot_have_is_an_error() {
     };
     assert_eq!(
         error(|board| board.param("U1", "tpd", "30 ns")),
-        "U1: no parameter tpd, only tpd(SRCLK-QH'), tpd(RCLK-Q), tPHL, ten, tdis"
+        "U1: no parameter tpd, only tpd(SRCLK-QH'), tpd(RCLK-Q), tPHL, ten, tdis, ROL, ROH"
     );
     assert_eq!(
         error(|board| board.param("U1", "ten", "38 ns")),

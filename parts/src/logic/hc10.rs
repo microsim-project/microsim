@@ -11,18 +11,14 @@
 
 use microsim_core::param::{Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
 use super::gates::three_inputs;
+use super::outputs::HC_STANDARD;
 use super::supply::HC;
 use crate::description::{Add, Column, Description};
 use crate::gate::{ThreeInputs, gate};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The propagation delay, from the datasheet's section 6.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +40,10 @@ const Y: [&str; 3] = ["1Y", "2Y", "3Y"];
 
 /// Put a 74HC10 on the board, with its 3 gates on `gates`.
 pub fn add(sim: &mut Builder, gates: [ThreeInputs; 3], timing: Timing) {
+    let through = HC_STANDARD.of(sim);
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [pins.a, pins.b, pins.c].map(|net| In::new(sim, net));
-        let output = Out::delayed(sim, pins.y, timing.propagation, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, pins.y, timing.propagation, &through).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b, c]| !(a && b && c));
     }
 }
@@ -84,6 +81,7 @@ pub static SN74HC10: Description = Description {
     ],
     pins: &["1A", "1B", "2A", "2B", "2C", "2Y", "GND", "3Y", "3A", "3B", "3C", "1Y", "1C", "VCC"],
     supply: HC,
+    outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },

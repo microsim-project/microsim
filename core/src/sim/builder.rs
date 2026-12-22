@@ -5,6 +5,7 @@ use std::ops::{Deref, DerefMut};
 
 use super::net::{DriverId, Electricals, Element, ElementId, NetId, Rails};
 use super::{ComponentId, Cpu, Device, DeviceId, Held, Id, Sim, Task, TaskCx};
+use crate::param::{Limits, Parameters, Params, Quantity};
 
 /// Builds the model of one component in a [`Sim`]: its devices, tasks and
 /// outputs.
@@ -16,6 +17,8 @@ use super::{ComponentId, Cpu, Device, DeviceId, Held, Id, Sim, Task, TaskCx};
 pub struct Builder<'a> {
     pub(super) sim: &'a mut Sim,
     pub(super) component: ComponentId,
+    /// What was chosen for its parameters.
+    pub(super) chosen: Params,
 }
 
 impl Builder<'_> {
@@ -35,8 +38,8 @@ impl Builder<'_> {
         &mut self,
         build: impl FnOnce(&mut Builder, DeviceId) -> T,
     ) -> Id<T> {
-        let component = self.component;
-        let build = |sim: &mut Sim, id| build(&mut Builder { sim, component }, id);
+        let (component, chosen) = (self.component, self.chosen.clone());
+        let build = |sim: &mut Sim, id| build(&mut Builder { sim, component, chosen }, id);
         self.sim.add_device(component, build, |device| Held::Passive(Box::new(device)))
     }
 
@@ -52,6 +55,26 @@ impl Builder<'_> {
     pub fn on(self, rails: Rails) -> Self {
         self.sim.set_rails(self.component, rails);
         self
+    }
+
+    /// Build the component with what was chosen for `parameters`, for
+    /// [`Builder::param`].
+    #[must_use]
+    pub fn choosing(mut self, parameters: &Parameters) -> Self {
+        self.chosen = parameters.chosen.clone();
+        self
+    }
+
+    /// The component's value of the parameter `symbol`, whose datasheet gives
+    /// `limits`: as [`Builder::choosing`] says, or else as the simulation
+    /// chooses. See [`Params::value`].
+    ///
+    /// # Panics
+    ///
+    /// If the limits have no value, or not the one that was chosen.
+    pub fn param<T: Quantity>(&self, symbol: &str, limits: &Limits<T>) -> T {
+        let value = self.chosen.value(symbol, limits, self, self.component);
+        value.unwrap_or_else(|error| panic!("parameter {symbol}: {error}"))
     }
 
     /// Add a driver of `net`, on the component's rails if it has any,

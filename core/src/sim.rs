@@ -80,7 +80,7 @@ use self::net::{
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault, PeripheralFault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
-use crate::param::Param;
+use crate::param::{Param, Params};
 
 /// Why a run returned without a fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,7 +457,7 @@ impl Sim {
     /// Build the model of `component`: what the [`Builder`] makes belongs
     /// to it, and its findings name it.
     pub fn build(&mut self, component: ComponentId) -> Builder<'_> {
-        Builder { sim: self, component }
+        Builder { sim: self, component, chosen: Params::default() }
     }
 
     /// Add a component, as [`Sim::add_component`] does, and build its

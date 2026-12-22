@@ -178,6 +178,7 @@ pub static M27C322_80: Description = Description {
     ],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
         Row::at_most("tAVQV", Timing::M27C322_80.address_to_output),
@@ -203,6 +204,7 @@ pub static M27C322_100: Description = Description {
     ],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
         Row::at_most("tAVQV", Timing::M27C322_100.address_to_output),

@@ -24,14 +24,11 @@
 use microsim_core::Finding;
 use microsim_core::pin::check::{check_frequency, check_pulse};
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 
+use super::outputs::LS_STANDARD;
 use crate::bits::drive;
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets one flip-flop's pins are on.
 #[derive(Clone, Copy, Debug)]
@@ -142,13 +139,14 @@ pub(crate) fn add(
     to_q: Delays,
     required: Requirements,
 ) {
-    let j = In::new(sim, pins.j).named(names.j);
-    let k = In::new(sim, pins.k).named(names.k);
+    let through = LS_STANDARD.of(sim);
+    let [j, k] =
+        [(pins.j, names.j), (pins.k, names.k)].map(|(net, by)| In::new(sim, net).named(by));
     let clk = In::new(sim, pins.clk).named(names.clk);
     let clr = In::new(sim, pins.clr).named(names.clr);
     let pre = pins.pre.map(|net| In::new(sim, net).named(names.pre));
-    let q = Out::delayed(sim, pins.q, Time::ZERO, ELECTRICAL).push_pull(sim, names.q);
-    let q_bar = Out::delayed(sim, pins.q_bar, Time::ZERO, ELECTRICAL).push_pull(sim, names.q_bar);
+    let q = Out::delayed(sim, pins.q, Time::ZERO, &through).push_pull(sim, names.q);
+    let q_bar = Out::delayed(sim, pins.q_bar, Time::ZERO, &through).push_pull(sim, names.q_bar);
 
     sim.spawn_powered(move |cx| {
         let (mut q, mut q_bar) = (q.clone(), q_bar.clone());
@@ -181,13 +179,8 @@ pub(crate) fn add(
                 check_pulse(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
                 check_pulse(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
                 if let Some(pre) = pre {
-                    check_pulse(
-                        cx,
-                        pre,
-                        before[4],
-                        Some((names.pre_low, required.preset_low)),
-                        None,
-                    );
+                    let low = Some((names.pre_low, required.preset_low));
+                    check_pulse(cx, pre, before[4], low, None);
                 }
                 let soon_after = clocked_at.is_some_and(|edge| at - edge < required.data_after_clk);
                 for (input, by, index) in [(j, names.j_after_clk, 2), (k, names.k_after_clk, 3)] {

@@ -39,10 +39,11 @@ Any other element is unsolved: a capacitor on a signal, and every crystal.
 An output connects its net to one of its rails through a resistance too, as
 VOL and VOH at their currents give it. The resistance is that of the
 datasheet's highest supply that the part's own reaches, and changes with it.
-The datasheet has a limit for the voltage and rarely a typical value, so a
-model's output is as weak as the datasheet allows, unless a test sets what it
-measured. A real one is likely stronger, so one that carries slightly too much
-current may not be found.
+Where the datasheet has a typical voltage beside the limit, a part's output is
+between the two, as its other parameters are. Where it has only the limit, an
+output is as weak as that allows, unless a test sets what it measured. A real
+one is likely stronger, so one that carries slightly too much current may not be
+found.
 
 ### Levels
 

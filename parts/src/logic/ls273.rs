@@ -33,17 +33,14 @@ use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::check::check_pulse;
 use microsim_core::pin::{Delays, In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::LS_STANDARD;
 use super::supply::LS;
 use crate::bits::Bits;
 use crate::description::{Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -156,13 +153,14 @@ fn take(input: In) -> Option<bool> {
 
 /// Put a 74LS273 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LS_STANDARD.of(sim);
     let clr = In::new(sim, pins.clr).named("CLR");
     let clk = In::new(sim, pins.clk).named("CLK");
     let mut d = [clk; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
-        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, ELECTRICAL).push_pull(sim, q_name));
+        q.push(Out::delayed(sim, pins.q[index], Time::ZERO, &through).push_pull(sim, q_name));
     }
 
     let required = timing.requirements;
@@ -258,6 +256,7 @@ pub static SN74LS273: Description = Description {
         "6Q", "7Q", "7D", "8D", "8Q", "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),

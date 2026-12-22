@@ -118,28 +118,37 @@ use std::ops::RangeInclusive;
 use std::pin::Pin;
 
 use microsim_core::ComponentFault;
-use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::part::Handle;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
-use microsim_core::units::Voltage;
-
+use microsim_core::units::{Resistance, Voltage};
 use microsim_proto::i2c::registers::{self, Byte, RegisterMap};
 use microsim_proto::i2c::{self, Labels, Requirements, Target};
 
 use crate::description::{Column, Description, Second, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
 mod power;
 
 pub use power::Supplies;
 use power::{Condition, Switch};
 
-/// The electrical characteristics of the model's drivers.
-///
-/// The pull-up is that of RST, nominally 50 kΩ (note 6).
-// TODO: the other values from the datasheet.
-const ELECTRICAL: Electrical = Electrical { pull_up: 50_000.0, ..Electrical::PLACEHOLDER };
+/// 32kHz, INT/SQW and SDA, from Electrical Characteristics. The datasheet gives
+/// no maximum current.
+const OUTPUT: Output = Output::new(&[Voltages::low(2_300, Loaded::limit(400, 3_000))]);
+
+/// RST, from Electrical Characteristics, with its pull-up, nominally 50 kΩ
+/// (note 6).
+const RST: Output = Output {
+    pull_up: Some(Limits {
+        minimum: None,
+        typical: Some(Resistance::from_ohms(50_000)),
+        maximum: None,
+    }),
+    ..Output::new(&[Voltages::low(2_300, Loaded::limit(400, 1_000))])
+};
 
 /// The nets the chip's pins are on, by their names in Pin Description.
 #[derive(Clone, Copy, Debug)]
@@ -765,20 +774,20 @@ pub fn add(
     sim.spawn_powered(move |cx| switch.follow(cx, supplied.clone(), wake));
     let chip = Chip { cx: sim.cx(), registers: registers.clone(), wake, operating, temperature };
     let i2c = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let bus = Target::new(sim, i2c, timing.bus, &LABELS, ELECTRICAL);
+    let bus = Target::new(sim, i2c, timing.bus, &LABELS, OUTPUT.of(sim));
     sim.spawn_powered(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move { registers::serve(cx, &mut bus, &mut chip).await }
     });
-    let int_sqw = Out::new(sim, pins.int_sqw, ELECTRICAL);
+    let int_sqw = Out::new(sim, pins.int_sqw, OUTPUT.of(sim));
     let of_clock = registers.clone();
     sim.spawn_powered(move |cx| clock(cx, of_clock.clone(), wake, int_sqw.clone()));
-    let out_32khz = Out::new(sim, pins.out_32khz, ELECTRICAL);
+    let out_32khz = Out::new(sim, pins.out_32khz, OUTPUT.of(sim));
     let of_32khz = registers.clone();
     sim.spawn_powered(move |cx| oscillator(cx, of_32khz.clone(), wake, out_32khz.clone()));
     let rst = Reset {
         input: In::new(sim, pins.rst).named("RST"),
-        out: Out::new(sim, pins.rst, ELECTRICAL),
+        out: Out::new(sim, pins.rst, RST.of(sim)),
         timing,
         registers: registers.clone(),
         wake,
@@ -818,6 +827,7 @@ macro_rules! ds3231 {
                 }),
                 ..Supply::vcc_to_gnd(2_300, 3_300, 5_500)
             },
+            outputs: &[&OUTPUT, &RST],
             contents: None,
             columns: &[Column {
                 from: Voltage::from_mv(2_300),

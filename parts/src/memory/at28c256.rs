@@ -101,7 +101,7 @@
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
@@ -109,10 +109,11 @@ use microsim_core::{ComponentFault, Finding};
 
 use crate::bits::drive;
 use crate::description::{Column, Contents, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from table 4-2. The datasheet gives no maximum current.
+const OUTPUT: Output =
+    Output::new(&[Voltages::new(4_500, Loaded::limit(450, 2_100), Loaded::limit(2_400, 400))]);
 
 /// How many bytes the chip holds.
 pub const BYTES: usize = 1 << 15;
@@ -340,6 +341,7 @@ fn page_bytes(loads: &[(usize, u8)]) -> &[(usize, u8)] {
 ///
 /// If `bytes` is not [`BYTES`] long.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
+    let through = OUTPUT.of(sim);
     assert_eq!(bytes.len(), BYTES, "an AT28C256 holds {BYTES} bytes");
     let memory = sim.state(Memory { bytes, protected: false, writing: false });
     let chip = At28c256 {
@@ -347,7 +349,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eep
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, DATA[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, &through).push_pull(sim, DATA[bit])
             })
             .collect(),
         ce: In::new(sim, pins.ce).named("CE"),
@@ -762,6 +764,7 @@ pub static AT28C256_15: Description = Description {
     names: &[("AT28C256-15PU", "28P6"), ("AT28C256-15SU", "28S"), ("AT28C256E-15SU", "28S")],
     pins: PINS,
     supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C256_15_COLUMN],
 };
@@ -793,6 +796,7 @@ pub static AT28C256F_15: Description = Description {
     names: &[("AT28C256F-15SU", "28S")],
     pins: PINS,
     supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C256F_15_COLUMN],
 };

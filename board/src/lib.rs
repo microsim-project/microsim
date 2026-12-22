@@ -92,8 +92,8 @@ pub mod catalogue;
 
 pub use microsim_netlist as netlist;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
+/// The electrical characteristics of the bench's drivers, which are no real
+/// part's.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// Adds a part's model to a simulation, given the net on each of its pins and
@@ -170,7 +170,7 @@ impl Part {
             Model::Described(description, _) => {
                 let wiring = description.wiring(|pin| nets[usize::from(pin) - 1]);
                 let column = description.column(reference, &wiring, sim);
-                Ok(column.map_err(Error::Place)?.parameters.into())
+                Ok(description.parameters(column.map_err(Error::Place)?).into())
             }
         }
     }

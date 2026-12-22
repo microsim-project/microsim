@@ -35,15 +35,27 @@ use microsim_core::Finding;
 use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::pin::check::{check_frequency, check_pulse};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
 use crate::description::{Column, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from the datasheet's static electrical characteristics: the
+/// least current at 125 °C, and the typical one at 25 °C.
+///
+/// The datasheet limits the power in an output's transistor, to 100 mW, and not
+/// its current.
+const OUTPUT: Output = Output::new(&[
+    Voltages::new(5_000, Loaded::currents(400, 1_000, 360), Loaded::currents(4_600, 1_000, 360)),
+    Voltages::new(10_000, Loaded::currents(500, 2_600, 900), Loaded::currents(9_500, 2_600, 900)),
+    Voltages::new(
+        15_000,
+        Loaded::currents(1_500, 6_800, 2_400),
+        Loaded::currents(13_500, 6_800, 2_400),
+    ),
+]);
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// terminal diagram.
@@ -208,17 +220,18 @@ const OUTPUTS: [&str; 10] = [
 
 /// Put a CD4017B on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = OUTPUT.of(sim);
     let mut names = OUTPUTS.into_iter();
     let decoded = pins.outputs.map(|net| {
         let name = names.next().expect("a name for each output");
-        Out::delayed(sim, net, timing.clock_to_output, ELECTRICAL).push_pull(sim, name)
+        Out::delayed(sim, net, timing.clock_to_output, &through).push_pull(sim, name)
     });
     let chip = Cd4017 {
         clock: In::new(sim, pins.clock).named("CD4017B CLOCK"),
         inhibit: In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT"),
         reset: In::new(sim, pins.reset).named("CD4017B RESET"),
         decoded,
-        carry: Out::delayed(sim, pins.carry_out, timing.clock_to_carry, ELECTRICAL)
+        carry: Out::delayed(sim, pins.carry_out, timing.clock_to_carry, &through)
             .push_pull(sim, "CD4017B CARRY OUT"),
         timing,
         count: None,
@@ -466,6 +479,7 @@ pub static CD4017B: Description = Description {
         "VDD",
     ],
     supply: SUPPLY,
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[
         Column {

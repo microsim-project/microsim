@@ -73,13 +73,17 @@ use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
 use super::counter::next;
+use super::outputs::LS_BUS;
 use super::supply::LS;
 use crate::bits::drive;
 use crate::description::{Column, Description};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// RCO, from the electrical characteristics on page 7, at 16 mA.
+const RIPPLE_CARRY: Output = Output::new(&[Voltages::low(4_750, Loaded::volts(350, 500, 16_000))]);
+
+/// The pull-up of each of A to H, nominally 25 kΩ (page 2).
+const PULL_UP: Electrical = Electrical { pull_up: 25_000.0, ..Electrical::PLACEHOLDER };
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -368,6 +372,7 @@ fn switch(enable: Enable, disable: Disable, was: Drive, is: Drive) -> Time {
 
 /// Put a 74LS593 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LS_BUS.of(sim);
     let named = |net, name| In::new(sim, net).named(name);
     let cload = named(pins.cload, "CLOAD");
     let cclr = named(pins.cclr, "CCLR");
@@ -383,9 +388,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (index, [name, _, q_name]) in IO.into_iter().enumerate() {
         let net = pins.io[index];
         io[index] = In::new(sim, net).named(name);
-        q.push(Out::delayed(sim, net, Time::ZERO, ELECTRICAL).push_pull(sim, q_name));
-        // Page 2: the 25 kΩ pull-up of each of A to H.
-        let pull_up = sim.add_driver(net, ELECTRICAL);
+        q.push(Out::delayed(sim, net, Time::ZERO, &through).push_pull(sim, q_name));
+        let pull_up = sim.add_driver(net, PULL_UP);
         sim.drive(pull_up, Drive::PullUp);
     }
     let chip = Ls593 {
@@ -400,7 +404,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         g_bar,
         io,
         q,
-        rco: Out::delayed(sim, pins.rco, Time::ZERO, ELECTRICAL).push_pull(sim, "RCO"),
+        rco: Out::delayed(sim, pins.rco, Time::ZERO, RIPPLE_CARRY.of(sim)).push_pull(sim, "RCO"),
         timing,
         register: [None; 8],
         count: [None; 8],
@@ -741,6 +745,7 @@ pub static SN74LS593: Description = Description {
         "VCC",
     ],
     supply: LS,
+    outputs: &[&LS_BUS, &RIPPLE_CARRY],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),

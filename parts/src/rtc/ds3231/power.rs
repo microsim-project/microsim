@@ -1,11 +1,15 @@
 //! Which supply powers a DS3231, by Power Control and table 1.
 
 use microsim_core::ComponentFault;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Rails};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, first};
 use microsim_core::units::Voltage;
 
-use super::{ELECTRICAL, Registers};
+use super::Registers;
+
+/// What the switch connects a supply through. It is inside the chip, and the
+/// datasheet gives no resistance for it.
+const SWITCH: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of the chip's supply pins.
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +54,7 @@ impl Switch {
         let nets = sim.nets_mut();
         nets.set_rails(component, Rails { vcc: active, gnd });
         let from = [vcc, vbat]
-            .map(|vcc| nets.add_driver_on(active, component, Rails { vcc, gnd }, ELECTRICAL));
+            .map(|vcc| nets.add_driver_on(active, component, Rails { vcc, gnd }, SWITCH));
         let power_fail = POWER_FAIL.map(|volts| nets.add_crossing(vcc, gnd, volts.as_volts(), now));
         let above_battery = nets.add_crossing(vcc, vbat, 0.0, now);
         let switch = Switch { supplies, power_fail, above_battery, from };

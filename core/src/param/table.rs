@@ -176,7 +176,7 @@ impl From<Table> for Cow<'static, [Row]> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameters {
     rows: Cow<'static, [Row]>,
-    chosen: Params,
+    pub(crate) chosen: Params,
 }
 
 impl Parameters {
@@ -294,6 +294,19 @@ mod tests {
             assert!((ns(9)..=ns(23)).contains(&tpd) && (ns(15)..=ns(37)).contains(&ten));
         }
         assert_eq!(built(&parameters.params(Param::Maximum), 1), (ns(23), ns(37)));
+    }
+
+    #[test]
+    fn a_builder_has_what_was_chosen_for_a_part_or_else_what_the_seed_gives() {
+        let limits = Limits { minimum: Some(ns(9)), typical: None, maximum: Some(ns(23)) };
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
+        let given = sim.build(u1).param("tpd", &limits);
+        assert_eq!(given, Parameters::new(TABLE).time("tpd", &sim.build(u1)));
+        let slowest = Parameters::new(TABLE).params(Param::Maximum);
+        assert_eq!(sim.build(u1).choosing(&slowest).param("tpd", &limits), ns(23));
+        let measured = Parameters::new(TABLE).param("tpd", "10 ns").unwrap();
+        assert_eq!(sim.build(u1).choosing(&measured).param("tpd", &limits), ns(10));
     }
 
     #[test]

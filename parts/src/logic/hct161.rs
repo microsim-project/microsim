@@ -56,6 +56,7 @@ use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
 use super::counter;
+use super::outputs::CD74_STANDARD;
 use super::supply::HCT;
 use crate::description::{Column, Description};
 
@@ -278,7 +279,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clear_to_q: timing.reset_to_q,
         clear_to_rco: timing.reset_to_tc,
     };
-    counter::add(sim, counter_pins, &NAMES, counter_timing, counter_required);
+    counter::add(sim, counter_pins, &NAMES, counter_timing, counter_required, &CD74_STANDARD);
     check_changes_while_cp_high(sim, pins);
 }
 
@@ -341,6 +342,7 @@ pub static CD74HCT161: Description = Description {
         "VCC",
     ],
     supply: HCT,
+    outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4500),

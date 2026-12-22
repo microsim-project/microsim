@@ -68,4 +68,5 @@ pub mod ls32;
 pub mod ls593;
 pub mod ls76;
 pub mod ls86;
+mod outputs;
 mod supply;

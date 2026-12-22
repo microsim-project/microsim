@@ -10,11 +10,13 @@ use microsim_core::chip::{
     watch_supplies,
 };
 use microsim_core::package::Package;
-use microsim_core::param::{Limits, Parameters, Table};
+use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::part::{Handle, Part};
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::units::Voltage;
+
+use crate::output::{self, Output};
 
 /// A part as its datasheet describes it, with its model.
 #[derive(Debug)]
@@ -29,6 +31,8 @@ pub struct Description {
     /// [`UNCONNECTED`].
     pub pins: &'static [&'static str],
     pub supply: Supply,
+    /// The kinds of output it has. Its model drives through the same.
+    pub outputs: &'static [&'static Output],
     /// What it holds before the board has power for the first time, if it is a
     /// memory that keeps it.
     pub contents: Option<Contents>,
@@ -211,11 +215,20 @@ impl Description {
         Ok(column.expect("a part has a column"))
     }
 
+    /// The parameters of a part with `column`: those of the column, and the
+    /// resistances of its outputs.
+    pub fn parameters(&self, column: &Column) -> Vec<Row> {
+        let mut rows = column.parameters.rows.to_vec();
+        rows.extend(output::parameters(self.outputs));
+        rows
+    }
+
     /// Place the part called `name` in `sim` as the component `reference`,
-    /// such as "U1", wired as `wiring` says, with `parameters`, which are of
-    /// its [`Description::column`]. A pin that is on no net gets one of its
-    /// own. The part holds `contents`, or without them what it holds when it is
-    /// new. It is an error if the datasheet does not say what that is.
+    /// such as "U1", wired as `wiring` says, with `parameters`, which are
+    /// the [`Description::parameters`] of its [`Description::column`]. A pin
+    /// that is on no net gets one of its own. The part holds `contents`, or
+    /// without them what it holds when it is new. It is an error if the
+    /// datasheet does not say what that is.
     ///
     /// While the simulation runs, the supply is checked as a chip's is: see
     /// [`watch_supplies`]. Without power, the part does nothing and forgets
@@ -234,7 +247,7 @@ impl Description {
             return Err(NoSuchPin { chip: name.to_owned(), pin: pin.clone(), pins }.into());
         }
         let column = self.column(reference, wiring, sim)?;
-        assert_eq!(parameters.rows(), column.parameters.rows, "{reference} has another column's");
+        assert_eq!(parameters.rows(), self.parameters(column), "{reference} has another column's");
         let refused = |why| BuildError::Config { chip: name.to_owned(), why };
         let contents = self.contents(contents).map_err(refused)?;
         let power = power(reference, &self.supply_pins(), wiring)?;
@@ -252,7 +265,7 @@ impl Description {
         };
         let io = self.supply.io.and_then(|io| supply(io.name)).unwrap_or(vcc);
         let component = sim.add_component(reference, Some(name));
-        let mut part = sim.build(component).on(Rails { vcc: io, gnd });
+        let mut part = sim.build(component).choosing(parameters).on(Rails { vcc: io, gnd });
         if let Some(Second { name, range }) = self.supply.backup {
             let net = supply(name).unwrap_or(gnd);
             let backup = Supplied {

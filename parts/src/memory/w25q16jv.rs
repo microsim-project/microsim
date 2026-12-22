@@ -79,16 +79,18 @@ use std::sync::Arc;
 use microsim_core::ComponentFault;
 use microsim_core::param::{Identifier, Parameters, Params, Row, Table};
 use microsim_core::pin::In;
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::Voltage;
 use microsim_proto::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
 use crate::description::{Column, Contents, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// The outputs, from section 10.4, which gives VOL and VOH at 100 µA only. The
+/// datasheet gives no maximum current.
+const OUTPUT: Output =
+    Output::new(&[Voltages::new(2_700, Loaded::limit(200, 100), Loaded::limit(2_500, 100))]);
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;
@@ -303,6 +305,7 @@ pub fn add_with_unique_id(
 ) {
     assert_eq!(id.bytes(), 8, "a W25Q16JV's unique ID has 64 bits");
     let id = id.value() as u64;
+    let through = OUTPUT.of(sim);
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
@@ -320,7 +323,7 @@ pub fn add_with_unique_id(
             deselect: required.deselect,
         },
     };
-    let target = Target::new(sim, bus, spi_timing, &LABELS, ELECTRICAL).with_four_lines(
+    let target = Target::new(sim, bus, spi_timing, &LABELS, &through).with_four_lines(
         sim,
         pins.wp,
         pins.hold,
@@ -546,6 +549,7 @@ pub static W25Q16JV_Q: Description = Description {
     ],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[
         Column {
@@ -589,6 +593,7 @@ pub static W25Q16JV_M: Description = Description {
     ],
     pins: PINS,
     supply: SUPPLY,
+    outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[
         Column {

@@ -41,7 +41,7 @@ impl Board {
         let supplies = [("14".to_owned(), battery)].into();
         let wiring = Wiring { rails: Some(rails), supplies, ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        let parameters = Parameters::new(description.parameters(column)).params(Param::Maximum);
         let u1 = description.place(&mut sim, "U1", "DS3231", &wiring, &parameters, None).unwrap();
         let rtc = u1.handle::<Rtc>().unwrap().clone();
         let bench = sim.add_component("bench", None);

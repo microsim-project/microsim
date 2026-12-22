@@ -88,12 +88,24 @@ use microsim_core::{ComponentFault, Finding};
 
 use crate::bits::drive;
 use crate::description::{Column, Description, Second, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-///
-/// The pull-ups are of 200 kΩ (FT245R table 3.4, note 3).
-// TODO: the other values from the datasheet.
-const ELECTRICAL: Electrical = Electrical { pull_up: 200_000.0, ..Electrical::PLACEHOLDER };
+/// The outputs by VIO, from the FT245R's tables 5.3 to 5.6, at its standard
+/// drive level, and the maximum current of its table 5.1. The tables' other
+/// limits are left out: some have no drop at all.
+const OUTPUT: Output = Output::new(&[
+    Voltages::new(1_800, Loaded::volts(100, 180, 500), Loaded::volts(1_620, 1_320, 200)),
+    Voltages::new(2_800, Loaded::volts(400, 500, 2_000), Loaded::volts(2_600, 2_100, 1_000)),
+    Voltages::new(3_300, Loaded::volts(400, 500, 2_000), Loaded::volts(2_700, 2_200, 1_000)),
+    Voltages::new(5_000, Loaded::volts(400, 600, 2_000), Loaded::volts(4_100, 3_200, 2_000)),
+])
+.at_most(24);
+
+/// The pull-ups of the inputs, of 200 kΩ (FT245R table 3.4, note 3).
+const PULL_UP: Electrical = Electrical { pull_up: 200_000.0, ..Electrical::PLACEHOLDER };
+
+/// What the regulator drives 3V3 through. It holds its voltage under load.
+const REGULATOR: Electrical = Electrical::PLACEHOLDER;
 
 /// The voltage of 3V3, typically (FT245R table 5.2).
 const REGULATED: f64 = 3.3;
@@ -224,15 +236,16 @@ struct Read {
 
 /// Put a UM245R on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
+    let through = OUTPUT.of(sim);
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();
     let mut steady: Vec<_> = pins
         .data
         .into_iter()
         .chain([pins.rd, pins.wr])
-        .map(|net| (sim.add_driver(net, ELECTRICAL), Drive::PullUp))
+        .map(|net| (sim.add_driver(net, PULL_UP), Drive::PullUp))
         .collect();
-    let pwe = sim.add_driver(pins.pwe, ELECTRICAL);
+    let pwe = sim.add_driver(pins.pwe, &through);
     sim.push_pull(pwe, "PWE#");
     steady.push((pwe, Drive::Low));
     regulator(sim, pins.regulated);
@@ -240,13 +253,13 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
-                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, DATA[bit])
+                Out::delayed(sim, pins.data[bit], Time::ZERO, &through).push_pull(sim, DATA[bit])
             })
             .collect(),
         rd: In::new(sim, pins.rd).named("RD#"),
         wr: In::new(sim, pins.wr).named("WR"),
-        rxf: Out::delayed(sim, pins.rxf, Time::ZERO, ELECTRICAL).push_pull(sim, "RXF#"),
-        txe: Out::delayed(sim, pins.txe, Time::ZERO, ELECTRICAL).push_pull(sim, "TXE#"),
+        rxf: Out::delayed(sim, pins.rxf, Time::ZERO, &through).push_pull(sim, "RXF#"),
+        txe: Out::delayed(sim, pins.txe, Time::ZERO, &through).push_pull(sim, "TXE#"),
         timing,
         fifo: fifo.clone(),
         sent,
@@ -293,7 +306,7 @@ fn regulator(sim: &mut Builder, net: NetId) {
     let vcc = sim.add_net("UM245R 3V3");
     sim.add_source(vcc, gnd, REGULATED);
     let component = sim.component();
-    let output = sim.nets_mut().add_driver_on(net, component, Rails { vcc, gnd }, ELECTRICAL);
+    let output = sim.nets_mut().add_driver_on(net, component, Rails { vcc, gnd }, REGULATOR);
     // From the start, so that a VIO that is on 3V3 is there with VCC.
     sim.drive(output, Drive::High);
     // This is not one of the tasks that end without power. It takes the output
@@ -535,6 +548,7 @@ pub static UM245R: Description = Description {
         io: Some(Second { name: "VIO", range: Supply::vcc_to_gnd_between(1_800, 5_250).range }),
         ..Supply::vcc_to_gnd_between(4_000, 5_250)
     },
+    outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4_000),

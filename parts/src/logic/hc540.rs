@@ -20,17 +20,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_BUS;
 use super::supply::HC;
 use crate::buffer::{self, inverting_buffer};
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -105,10 +102,11 @@ fn enabled(levels: [Level; 2]) -> Option<bool> {
 
 /// Put a 74HC540 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_BUS.of(sim);
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     let oe = pins.oe.map(|net| In::new(sim, net));
     for ((a, y), name) in pins.a.into_iter().zip(pins.y).zip(Y) {
-        let output = Out::delayed(sim, y, timing.propagation, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, y, timing.propagation, &through).push_pull(sim, name);
         inverting_buffer(sim, In::new(sim, a), oe, enabled, output, delays);
     }
 }
@@ -159,6 +157,7 @@ pub static SN74HC540: Description = Description {
         "Y3", "Y2", "Y1", "OE2", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_BUS],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },

@@ -222,6 +222,12 @@ impl From<Electrical> for Electricals {
     }
 }
 
+impl From<&Electricals> for Electricals {
+    fn from(electricals: &Electricals) -> Electricals {
+        electricals.clone()
+    }
+}
+
 /// The drives that connect a net to a rail, each through a [`Path`].
 const PATHS: [Drive; 4] = [Drive::Low, Drive::High, Drive::PullDown, Drive::PullUp];
 

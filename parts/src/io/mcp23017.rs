@@ -53,18 +53,22 @@
 
 use microsim_core::ComponentFault;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use super::mcp23x17::{self, Expander, Variant, port};
-use crate::description::{Column, Description};
 use microsim_proto::i2c::registers::{self, Byte, RegisterMap};
 use microsim_proto::i2c::{self, Labels, Requirements, Target};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use super::mcp23x17::{self, Expander, Variant, port};
+use crate::description::{Column, Description};
+use crate::output::{Loaded, Output, Voltages};
+
+/// SDA, from section 1.1, D080, and the absolute maximum ratings.
+const SDA: Output = Output::new(&[
+    Voltages::low(1_800, Loaded::limit(600, 3_000)),
+    Voltages::low(4_500, Loaded::limit(800, 3_000)),
+])
+.at_most(mcp23x17::MOST);
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +214,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         i2c::Pins { scl: pins.scl, sda: pins.sda },
         timing.bus,
         &LABELS,
-        ELECTRICAL,
+        SDA.of(sim),
     );
     sim.spawn_powered(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
@@ -285,6 +289,7 @@ pub static MCP23017: Description = Description {
     names: &[("MCP23017-E/SO", "SO"), ("MCP23017-E/SP", "SP"), ("MCP23017-E/SS", "SS")],
     pins: mcp23x17::pins!("NC" "SCL" "SDA" "NC"),
     supply: mcp23x17::SUPPLY,
+    outputs: &[&mcp23x17::GPIO, &mcp23x17::INT, &SDA],
     contents: None,
     columns: &[
         Column {

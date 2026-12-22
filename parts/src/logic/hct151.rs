@@ -27,17 +27,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::CD74_STANDARD;
 use super::supply::HCT;
 use crate::bits::drive;
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -138,11 +135,12 @@ fn select(g: Option<bool>, select: [Option<bool>; 3], d: [Option<bool>; 8]) -> O
 
 /// Put a 74HCT151 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = CD74_STANDARD.of(sim);
     let g = In::new(sim, pins.g);
     let select_inputs = pins.select.map(|net| In::new(sim, net));
     let d = pins.d.map(|net| In::new(sim, net));
-    let y = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, "Y");
-    let w = Out::delayed(sim, pins.w, Time::ZERO, ELECTRICAL).push_pull(sim, "W");
+    let y = Out::delayed(sim, pins.y, Time::ZERO, &through).push_pull(sim, "Y");
+    let w = Out::delayed(sim, pins.w, Time::ZERO, &through).push_pull(sim, "W");
     sim.spawn_powered(move |cx| {
         let (mut y, mut w) = (y.clone(), w.clone());
         async move {
@@ -203,6 +201,7 @@ pub static CD74HCT151: Description = Description {
         "D3", "D2", "D1", "D0", "Y", "W", "G", "GND", "C", "B", "A", "D7", "D6", "D5", "D4", "VCC",
     ],
     supply: HCT,
+    outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
 };

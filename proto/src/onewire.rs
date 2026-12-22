@@ -40,7 +40,7 @@
 use std::ops::Bound;
 
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Electricals, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
 
@@ -203,12 +203,12 @@ impl Target {
         rom: [u8; 8],
         timing: Timing,
         labels: &'static Labels,
-        electrical: Electrical,
+        electricals: impl Into<Electricals>,
     ) -> Target {
         Target {
             cx: sim.cx(),
             dq: In::new(sim, dq).named(labels.dq),
-            out: Out::new(sim, dq, electrical),
+            out: Out::new(sim, dq, electricals),
             rom,
             timing,
             labels,

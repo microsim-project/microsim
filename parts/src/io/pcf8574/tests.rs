@@ -623,7 +623,8 @@ fn the_pinout_follows_the_datasheet() {
 fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
-    let parameters = Parameters::new(PCF8574.columns[0].parameters).params(Param::Maximum);
+    let parameters =
+        Parameters::new(PCF8574.parameters(&PCF8574.columns[0])).params(Param::Maximum);
     let timing = Timing::of(&parameters, &sim.build(u1));
     assert_eq!(timing, Timing::MAX);
     assert_eq!(timing.bus.output_valid, Time::from_ns(3400));

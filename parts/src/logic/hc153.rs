@@ -26,17 +26,14 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
+use super::outputs::HC_BUS;
 use super::supply::HC;
 use crate::bits::drive;
 use crate::description::{Add, Column, Description};
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The nets of one section's pins, by the names of the datasheet's section
 /// 4 without the section's number.
@@ -105,12 +102,13 @@ fn select(g: Option<bool>, b: Option<bool>, a: Option<bool>, c: [Option<bool>; 4
 
 /// Put a 74HC153 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = HC_BUS.of(sim);
     let a = In::new(sim, pins.a);
     let b = In::new(sim, pins.b);
     for (section, name) in pins.sections.into_iter().zip(Y) {
         let g = In::new(sim, section.g);
         let c = section.c.map(|net| In::new(sim, net));
-        let output = Out::delayed(sim, section.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
+        let output = Out::delayed(sim, section.y, Time::ZERO, &through).push_pull(sim, name);
         sim.spawn_powered(move |cx| {
             let mut output = output.clone();
             async move {
@@ -179,6 +177,7 @@ pub static SN74HC153: Description = Description {
         "2G", "VCC",
     ],
     supply: HC,
+    outputs: &[&HC_BUS],
     contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },

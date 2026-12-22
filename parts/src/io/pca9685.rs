@@ -88,19 +88,31 @@
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-
 use microsim_proto::i2c::registers::Byte;
 use microsim_proto::i2c::{self, Condition, Interrupted, Labels, Target};
 
 use crate::description::{Column, Description, Supply};
+use crate::output::{Loaded, Output, Voltages};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// LED0 to LED15, from table 14 and the maximum current of table 13. VOL is
+/// given for 2.3 V to 4.5 V.
+const LED_OUTPUT: Output = Output::new(&[
+    Voltages::new(2_300, LED_LOW, Loaded::limit(1_600, 10_000)),
+    Voltages::new(3_000, LED_LOW, Loaded::limit(2_300, 10_000)),
+    Voltages::new(4_500, LED_LOW, Loaded::limit(4_000, 10_000)),
+])
+.at_most(25);
+const LED_LOW: Loaded = Loaded::currents(500, 25_000, 12_000);
+
+/// SDA, from table 14. The datasheet gives no maximum current for it.
+const SDA: Output = Output::new(&[
+    Voltages::low(2_300, Loaded::currents(400, 28_000, 20_000)),
+    Voltages::low(5_000, Loaded::currents(400, 40_000, 30_000)),
+]);
 
 /// The nets the chip's pins are on, by their names in table 3.
 #[derive(Clone, Copy, Debug)]
@@ -713,6 +725,7 @@ impl Chip {
 
 /// Put a PCA9685 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
+    let through = LED_OUTPUT.of(sim);
     let chip = Chip {
         cx: sim.cx(),
         timing,
@@ -722,14 +735,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         oe: In::new(sim, pins.oe).named("OE"),
         extclk: In::new(sim, pins.extclk).named("EXTCLK"),
         sda: pins.sda,
-        led: pins.led.map(|net| Out::delayed(sim, net, Time::ZERO, ELECTRICAL)),
+        led: pins.led.map(|net| Out::delayed(sim, net, Time::ZERO, &through)),
         registers: sim.state(POWER_ON),
         levels: sim.state([false; 16]),
         driven: sim.state([Drive::HighZ; 16]),
         changed: sim.signal(),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let bus = Target::new(sim, bus_pins, timing.bus, &LABELS, ELECTRICAL);
+    let bus = Target::new(sim, bus_pins, timing.bus, &LABELS, SDA.of(sim));
     let served = chip.clone();
     sim.spawn_powered(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), served.clone());
@@ -1092,6 +1105,7 @@ pub static PCA9685: Description = Description {
         "A5", "EXTCLK", "SCL", "SDA", "VDD",
     ],
     supply: Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_300, 5_500) },
+    outputs: &[&LED_OUTPUT, &SDA],
     contents: None,
     columns: &[Column {
         from: Voltage::from_mv(2_300),

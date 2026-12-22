@@ -273,7 +273,7 @@ fn each_time_has_a_parameter() {
     let u1 = sim.add_component("U1", None);
     let sim = sim.build(u1);
     for (part, timing) in [(&M27C322_80, Timing::M27C322_80), (&M27C322_100, Timing::M27C322_100)] {
-        let parameters = Parameters::new(part.columns[0].parameters).params(Param::Maximum);
+        let parameters = Parameters::new(part.parameters(&part.columns[0])).params(Param::Maximum);
         assert_eq!(Timing::of(&parameters, &sim), timing);
     }
 }

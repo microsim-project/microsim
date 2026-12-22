@@ -13,7 +13,8 @@ use crate::description::Description;
 /// `"SN74HC595N"`.
 pub fn blueprint(description: &'static Description, name: &str) -> Box<dyn Blueprint> {
     let columns = description.columns.iter();
-    let parameters = columns.map(|column| Ok(Parameters::new(column.parameters))).collect();
+    let parameters =
+        columns.map(|column| Ok(Parameters::new(description.parameters(column)))).collect();
     Box::new(Described { description, name: name.to_owned(), parameters, contents: None })
 }
 

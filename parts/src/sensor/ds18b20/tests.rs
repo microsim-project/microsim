@@ -580,7 +580,7 @@ fn described_rom(seed: u64, reference: &str, serial: Option<&str>) -> [u8; 8] {
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
     let column = DS18B20.column(reference, &wiring, &sim).unwrap();
-    let mut parameters = Parameters::new(column.parameters);
+    let mut parameters = Parameters::new(DS18B20.parameters(column));
     if let Some(serial) = serial {
         parameters = parameters.param("serial", serial).unwrap();
     }
