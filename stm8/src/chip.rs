@@ -123,6 +123,7 @@ pub struct Config {
     pub device: &'static Description,
     params: Params,
     skip_start_up: bool,
+    unique_id: Option<Vec<u8>>,
 }
 
 impl Config {
@@ -130,7 +131,7 @@ impl Config {
     /// them.
     pub fn new(device: &'static Description) -> Config {
         let params = Params::default();
-        Config { device, params, skip_start_up: false }
+        Config { device, params, skip_start_up: false, unique_id: None }
     }
 
     /// Run the first instruction at power-on, without the wait of tTEMP,
@@ -140,6 +141,30 @@ impl Config {
     pub fn skip_start_up(mut self) -> Config {
         self.skip_start_up = true;
         self
+    }
+
+    /// Set the chip's unique ID to `id`, its bytes in the order of their
+    /// addresses, the least significant first: the X and Y co-ordinates on
+    /// the wafer in two bytes each, the wafer's number and the lot's in
+    /// seven (DS6120 rev 15 table 15, DS5855 rev 16 and DS5839 rev 13 table
+    /// 14).
+    ///
+    /// Without it the chip has [`UNIQUE_ID`], the same in every run and in
+    /// every chip. Refused if the part has no unique ID, as the STM8S003
+    /// has none, or if `id` is not of its length.
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Config, String> {
+        let name = &self.device.name;
+        let memories = &self.device.memories;
+        let Some(memory) = memories.iter().find(|memory| memory.kind == MemoryKind::UniqueId)
+        else {
+            return Err(format!("the {name} has no unique ID"));
+        };
+        let (length, given) = (memory.size as usize, id.len());
+        if given != length {
+            return Err(format!("the unique ID of the {name} has {length} bytes, not {given}"));
+        }
+        self.unique_id = Some(id.to_vec());
+        Ok(self)
     }
 
     /// Set the parameter `symbol` of the chip's description, such as
@@ -252,6 +277,13 @@ enum Waiting {
     Woken(u32),
 }
 
+/// The unique ID of a chip whose test chooses none.
+///
+/// It has 1 for each co-ordinate on the wafer and the wafer's number, and a
+/// lot that is made up. The datasheets give the fields but not how the
+/// lot's number is written, so it is ASCII here, as on the STM32s.
+pub const UNIQUE_ID: [u8; 12] = *b"\x01\x00\x01\x00\x01SIM0000";
+
 /// A memory the core reaches at once.
 #[derive(Clone, Debug)]
 struct Region {
@@ -271,16 +303,19 @@ pub struct Memory {
 
 impl Memory {
     /// The memories of `device`: RAM that nothing has written, flash and
-    /// EEPROM erased, and the option bytes as shipped.
-    fn new(device: &Description) -> Memory {
-        let regions = device.memories.iter().map(|memory| Region {
-            kind: memory.kind,
-            start: memory.start,
-            bytes: vec![0; memory.size as usize],
-            written: vec![
-                matches!(memory.kind, MemoryKind::Flash | MemoryKind::Eeprom);
-                memory.size as usize
-            ],
+    /// EEPROM erased, the option bytes as shipped and the unique ID `id`.
+    fn new(device: &Description, id: &[u8]) -> Memory {
+        let regions = device.memories.iter().map(|memory| {
+            let size = memory.size as usize;
+            let bytes = match memory.kind {
+                MemoryKind::UniqueId => id.to_vec(),
+                _ => vec![0; size],
+            };
+            let known = matches!(
+                memory.kind,
+                MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::UniqueId
+            );
+            Region { kind: memory.kind, start: memory.start, bytes, written: vec![known; size] }
         });
         let mut memory = Memory { regions: regions.collect() };
         for option in &device.options {
@@ -342,6 +377,10 @@ impl Memory {
 fn reserved(region: &Region, offset: usize) -> bool {
     region.kind == MemoryKind::Option && !region.written[offset]
 }
+
+/// What a write of the unique ID faults with.
+const UNIQUE_ID_WRITE: ComponentFault =
+    ComponentFault::Unmodelled { what: "a write of the unique ID" };
 
 /// What an access to a reserved option byte faults with.
 const RESERVED: ComponentFault =
@@ -418,6 +457,9 @@ impl CoreMemory for Memory {
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         let span = self.span(addr, size)?;
+        if span.clone().any(|addr| self.find(addr).unwrap().0.kind == MemoryKind::UniqueId) {
+            return Some(Err(UNIQUE_ID_WRITE));
+        }
         let last = span.end - 1;
         for addr in span {
             let (region, offset) = self.find_mut(addr).unwrap();
@@ -520,6 +562,9 @@ impl Bus for ChipBus<'_> {
                 })
             }
             MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option => Ok(Answer::Io),
+            // DS6120 rev 15 section 9: "The 96 bits of the identifier can
+            // never be altered by the user". What a write does is not given.
+            MemoryKind::UniqueId => Err(UNIQUE_ID_WRITE),
             MemoryKind::Unmodelled(what) => Err(ComponentFault::Unmodelled { what }),
         }
     }
@@ -1090,7 +1135,7 @@ impl Core for Processor {
     /// put on a net of the board, named like `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, params, skip_start_up } = config;
+        let Config { device, params, skip_start_up, unique_id } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let component = sim.component();
         let delay = match skip_start_up {
@@ -1265,7 +1310,7 @@ impl Core for Processor {
             halted: None,
             lines: 0,
         };
-        let memory = Memory::new(device);
+        let memory = Memory::new(device, unique_id.as_deref().unwrap_or(&UNIQUE_ID));
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
 

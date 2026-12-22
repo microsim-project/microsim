@@ -115,17 +115,92 @@ fn erased_flash_reads_as_0x00() {
     assert_eq!(mcu.mem.peek(0x0000), Some(0x00));
 }
 
-/// DS6120 rev 15 section 6.1: the unique ID at 0x4865. DS7147 rev 10 figure
-/// 6 gives the STM8S003 none.
+/// Firmware that copies the 12 bytes of the STM8S103's unique ID, at
+/// 0x4865, to RAM from 0x0000 on.
+const COPY_S103_ID: &str = stm8_asm!(
+    "
+        clrw x
+    copy:
+        ld a, (0x4865, x)
+        ld (0x0000, x), a
+        incw x
+        cpw x, #12
+        jrne copy
+        jra .
+    "
+);
+
+/// The same for the STM8S105's, at 0x48CD.
+const COPY_S105_ID: &str = stm8_asm!(
+    "
+        clrw x
+    copy:
+        ld a, (0x48CD, x)
+        ld (0x0000, x), a
+        incw x
+        cpw x, #12
+        jrne copy
+        jra .
+    "
+);
+
+/// The unique ID as firmware copied it into RAM.
+fn copied_id(mcu: &mut Standalone) -> Vec<u8> {
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    (0..12).map(|addr| mcu.mem.peek(addr).unwrap()).collect()
+}
+
+/// DS6120 rev 15 section 6.1 and table 15: the STM8S103's 96-bit unique ID
+/// at 0x4865, U_ID\[7:0\] first, and DS5855 rev 16 table 14 the STM8S105's
+/// at 0x48CD. Firmware reads it "in single bytes".
 #[test]
-fn the_unique_id_faults_when_touched() {
-    assert_eq!(
-        fault(stm8_asm!("ld a, 0x4865\n jra .")),
-        ComponentFault::Unmodelled { what: "access to the unique ID" }
-    );
+fn firmware_reads_the_unique_id_that_the_test_chose() {
+    let id: Vec<u8> = (1..=12).collect();
+    for (device, program) in
+        [(stm8s103::device(), COPY_S103_ID), (stm8s105::device(), COPY_S105_ID)]
+    {
+        let config = Config::new(device).skip_start_up().unique_id(&id).unwrap();
+        let mut mcu = Standalone::new(config).unwrap();
+        mcu.load(&parse_ihex(program).unwrap()).unwrap();
+        assert_eq!(copied_id(&mut mcu), id, "{}", device.name);
+    }
+}
+
+/// DS5855 rev 16 table 14: the X and Y co-ordinates on the wafer, the
+/// wafer's number in U_ID\[39:32\] and the lot's above. Without a choice
+/// every chip has the same.
+#[test]
+fn without_a_choice_the_unique_id_is_the_same_in_every_run() {
+    let mut mcu = chip_of(stm8s105::device(), COPY_S105_ID);
+    let id = copied_id(&mut mcu);
+    assert_eq!(id[..5], [1, 0, 1, 0, 1]);
+    assert_eq!(&id[5..], b"SIM0000");
+}
+
+/// DS6120 rev 15 section 9: "The 96 bits of the identifier can never be
+/// altered by the user". What a write does is not given, so it faults, and
+/// a debugger cannot write it either.
+#[test]
+fn writing_the_unique_id_faults() {
+    let what = "a write of the unique ID";
+    let mut mcu = chip(stm8_asm!("ld a, #1\n ld 0x4865, a\n jra ."));
+    assert_eq!(mcu.mem.peek(0x4865), Some(1));
+    assert_eq!(mcu.write(0x4865, Size::Byte, 7), Err(in_u1(ComponentFault::Unmodelled { what })));
+    assert_eq!(of_u1(mcu.run(MAX_CYCLES).unwrap_err()), ComponentFault::Unmodelled { what });
+}
+
+/// DS7147 rev 10 figure 6 gives the STM8S003 no unique ID, so there is no
+/// memory at 0x4865 and a test cannot choose one. One of another length is
+/// refused too.
+#[test]
+fn a_unique_id_the_part_cannot_have_is_refused() {
     let mut s003 = chip_of(stm8s003::device(), stm8_asm!("ld a, 0x4865\n jra ."));
     let fault = ComponentFault::BadDataAddress { addr: 0x4865 };
     assert_eq!(s003.run(MAX_CYCLES), Err(in_chip(stm8s003::PART, fault)));
+    let why = Config::new(stm8s003::device()).unique_id(&[0; 12]).unwrap_err();
+    assert_eq!(why, format!("the {} has no unique ID", stm8s003::device().name));
+    let why = Config::new(stm8s103::device()).unique_id(&[0; 16]).unwrap_err();
+    assert_eq!(why, format!("the unique ID of the {} has 12 bytes, not 16", stm8s103::PART));
 }
 
 /// DS5855 rev 16 table 6: the STM8S105 has 2 Kbytes of RAM from 0x0000.
@@ -198,18 +273,12 @@ fn a_reserved_option_byte_faults_when_touched() {
     }
 }
 
-/// DS5855 rev 16 figure 7 and table 14: the STM8S105's unique ID at 0x48CD
-/// and its boot ROM at 0x6000.
+/// DS5855 rev 16 figure 7: the STM8S105's boot ROM at 0x6000.
 #[test]
-fn the_stm8s105s_boot_rom_and_unique_id_fault_when_touched() {
-    for (program, what) in [
-        (stm8_asm!("ld a, 0x48CD\n jra ."), "access to the unique ID"),
-        (stm8_asm!("ld a, 0x6000\n jra ."), "access to the boot ROM"),
-    ] {
-        let mut mcu = chip_of(stm8s105::device(), program);
-        let fault = ComponentFault::Unmodelled { what };
-        assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, fault)));
-    }
+fn the_stm8s105s_boot_rom_faults_when_touched() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x6000\n jra ."));
+    let fault = ComponentFault::Unmodelled { what: "access to the boot ROM" };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, fault)));
 }
 
 /// DS5855 rev 16 table 9: DM_CR1 at 0x7F96, which has no model, and table

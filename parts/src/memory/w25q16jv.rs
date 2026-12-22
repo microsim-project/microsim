@@ -19,12 +19,17 @@
 //! - Read Data (03h),
 //! - Read Status Register-1 (05h) and Register-2 (35h),
 //! - Read JEDEC ID (9Fh),
+//! - Read Unique ID Number (4Bh),
 //! - Fast Read Quad I/O (EBh), without Set Burst with Wrap.
 //!
 //! Any other instruction of the tables stops the run with
 //! [`ComponentFault::Unmodelled`], which names it. So does a low /HOLD while
 //! the chip is selected and the Quad Enable bit is 0. Nothing can change the
 //! memory or the status registers yet, so the chip is never busy.
+//!
+//! Each chip has a 64-bit unique ID of its own, so it is the parameter `UID`
+//! of a part built by its name. Unless a test sets it, it follows from the
+//! simulation's seed and the part's reference.
 //!
 //! # What the datasheet leaves open
 //!
@@ -72,7 +77,7 @@
 use std::sync::Arc;
 
 use microsim_core::ComponentFault;
-use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::param::{Identifier, Parameters, Params, Row, Table};
 use microsim_core::pin::In;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
@@ -215,7 +220,6 @@ const UNMODELLED: &[(u8, &str)] = &[
     (0x04, "the W25Q16JV's Write Disable (04h)"),
     (0xAB, "the W25Q16JV's Release Power-down / ID (ABh)"),
     (0x90, "the W25Q16JV's Manufacturer/Device ID (90h)"),
-    (0x4B, "the W25Q16JV's Read Unique ID (4Bh)"),
     (0x0B, "the W25Q16JV's Fast Read (0Bh)"),
     (0x02, "the W25Q16JV's Page Program (02h)"),
     (0x20, "the W25Q16JV's Sector Erase (20h)"),
@@ -271,10 +275,34 @@ static READ_CLOCK: ClockLabels =
 /// Put a W25Q16JV on the board. Its memory holds `image` from address 0,
 /// and is erased, all ones, after it.
 ///
+/// Its unique ID follows from the simulation's seed and the component's
+/// reference, as that of a part built by its name without the parameter
+/// `UID` does. See [`add_with_unique_id`].
+///
 /// # Panics
 ///
 /// If the image is larger than the memory.
 pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u8]) {
+    let id = Params::default().identifier("UID", 8, sim, sim.component());
+    add_with_unique_id(sim, pins, part, timing, image, id);
+}
+
+/// Put a W25Q16JV on the board as [`add`] does, with the 64-bit unique ID
+/// `id`, which Read Unique ID Number (4Bh) shifts out.
+///
+/// # Panics
+///
+/// If the image is larger than the memory, or `id` has other than 8 bytes.
+pub fn add_with_unique_id(
+    sim: &mut Builder,
+    pins: Pins,
+    part: Part,
+    timing: Timing,
+    image: &[u8],
+    id: Identifier,
+) {
+    assert_eq!(id.bytes(), 8, "a W25Q16JV's unique ID has 64 bits");
+    let id = id.value() as u64;
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
@@ -310,8 +338,9 @@ pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u
                 if part == Part::Im && hold.sample() == Some(false) {
                     cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
                 }
+                let chip = Chip { part, read_clock, memory: &memory, id };
                 let _: Result<(), Deselected> =
-                    instruction(&cx, &mut target, part, read_clock, &memory, &mut continuous).await;
+                    instruction(&cx, &mut target, chip, &mut continuous).await;
             }
         }
     });
@@ -356,15 +385,25 @@ async fn quad_data(spi: &mut Target, memory: &[u8], mut address: usize) -> Resul
     spi.send_quad_unknown().await
 }
 
+/// What a chip answers instructions with.
+#[derive(Clone, Copy)]
+struct Chip<'a> {
+    part: Part,
+    /// The clock that Read Data (03h) needs.
+    read_clock: Clock,
+    memory: &'a [u8],
+    /// The unique ID.
+    id: u64,
+}
+
 /// Carry out one instruction, until /CS rises.
 async fn instruction(
     cx: &TaskCx,
     spi: &mut Target,
-    part: Part,
-    read_clock: Clock,
-    memory: &[u8],
+    chip: Chip<'_>,
     continuous: &mut bool,
 ) -> Result<(), Deselected> {
+    let Chip { part, read_clock, memory, id } = chip;
     if *continuous {
         let address = match quad_address(cx, spi, continuous).await {
             Ok(address) => address,
@@ -424,6 +463,21 @@ async fn instruction(
             // instruction.
             spi.transmit(0, 0xFF).await?;
         }
+        // "Read Unique ID Number (4Bh)", page 46: "followed by a four bytes
+        // of dummy clocks. After which, the 64-bit ID is shifted out", UID63
+        // first (table 1, page 20), as every answer is the most significant
+        // bit first.
+        0x4B => {
+            for _ in 0..4 {
+                spi.receive().await?;
+            }
+            for byte in id.to_be_bytes() {
+                spi.send(byte).await?;
+            }
+            // As for the JEDEC ID, note 2 on page 21 is not on this
+            // instruction.
+            spi.transmit(0, 0xFF).await?;
+        }
         // Not an instruction, and ignored: see the module's documentation.
         0xFF => {}
         _ => {
@@ -454,6 +508,9 @@ const PARAMETERS: Table = Table {
     rows: &[
         Row::at_most("tCLQV", Timing::MAX_3V0.clock_to_output),
         Row::at_most("tSHQZ", Timing::MAX_3V0.disable),
+        // "Read Unique ID Number (4Bh)", page 46: "a factory-set read-only
+        // 64-bit number that is unique to each W25Q16JV device".
+        Row::identifier("UID", 8),
     ],
 };
 
@@ -496,7 +553,8 @@ pub static W25Q16JV_Q: Description = Description {
             parameters: PARAMETERS,
             add: |sim, pin, parameters, contents| {
                 let timing = Timing::MAX_2V7.with(parameters, sim);
-                add(sim, pinout(pin), Part::Iq, timing, contents);
+                let id = parameters.identifier("UID", sim);
+                add_with_unique_id(sim, pinout(pin), Part::Iq, timing, contents, id);
                 None
             },
         },
@@ -505,7 +563,8 @@ pub static W25Q16JV_Q: Description = Description {
             parameters: PARAMETERS,
             add: |sim, pin, parameters, contents| {
                 let timing = Timing::MAX_3V0.with(parameters, sim);
-                add(sim, pinout(pin), Part::Iq, timing, contents);
+                let id = parameters.identifier("UID", sim);
+                add_with_unique_id(sim, pinout(pin), Part::Iq, timing, contents, id);
                 None
             },
         },
@@ -537,7 +596,8 @@ pub static W25Q16JV_M: Description = Description {
             parameters: PARAMETERS,
             add: |sim, pin, parameters, contents| {
                 let timing = Timing::MAX_2V7.with(parameters, sim);
-                add(sim, pinout(pin), Part::Im, timing, contents);
+                let id = parameters.identifier("UID", sim);
+                add_with_unique_id(sim, pinout(pin), Part::Im, timing, contents, id);
                 None
             },
         },
@@ -546,7 +606,8 @@ pub static W25Q16JV_M: Description = Description {
             parameters: PARAMETERS,
             add: |sim, pin, parameters, contents| {
                 let timing = Timing::MAX_3V0.with(parameters, sim);
-                add(sim, pinout(pin), Part::Im, timing, contents);
+                let id = parameters.identifier("UID", sim);
+                add_with_unique_id(sim, pinout(pin), Part::Im, timing, contents, id);
                 None
             },
         },

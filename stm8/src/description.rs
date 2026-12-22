@@ -127,6 +127,9 @@ pub enum MemoryKind {
     Eeprom,
     /// `option`, the option bytes.
     Option,
+    /// `uid`, the unique ID, which production programs: see
+    /// [`Config::unique_id`](crate::chip::Config::unique_id).
+    UniqueId,
     /// A memory whose contents are not modelled, such as `uid`, the
     /// unique ID: touching it faults with this.
     Unmodelled(&'static str),
@@ -140,7 +143,7 @@ impl MemoryKind {
             "flash" => MemoryKind::Flash,
             "eeprom" => MemoryKind::Eeprom,
             "option" => MemoryKind::Option,
-            "uid" => MemoryKind::Unmodelled("access to the unique ID"),
+            "uid" => MemoryKind::UniqueId,
             "boot" => MemoryKind::Unmodelled("access to the boot ROM"),
             _ => return None,
         })

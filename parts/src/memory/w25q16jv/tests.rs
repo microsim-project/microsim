@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
@@ -386,13 +387,16 @@ fn an_instruction_without_a_model_stops_the_run_and_is_named() {
         ComponentFault::Unmodelled { what: "the W25Q16JV's Fast Read Quad Output (6Bh)" }
     );
     for &(code, what) in UNMODELLED {
-        assert!(![0x03, 0x05, 0x35, 0x9F, 0xEB, 0xFF].contains(&code), "{code:#x} has a model");
+        assert!(
+            ![0x03, 0x05, 0x35, 0x4B, 0x9F, 0xEB, 0xFF].contains(&code),
+            "{code:#x} has a model"
+        );
         assert!(what.contains(&format!("({code:02X}h)")), "{what} is not {code:#x}");
         let bytes: &'static [u8] = vec![code].leak();
         assert_eq!(fault_of(Part::Iq, bytes), ComponentFault::Unmodelled { what });
     }
-    // The tables have 43 codes, and five of them have a model.
-    assert_eq!(UNMODELLED.len(), 43 - 5);
+    // The tables have 43 codes, and six of them have a model.
+    assert_eq!(UNMODELLED.len(), 43 - 6);
 }
 
 /// A code that is not an instruction is undefined.
@@ -951,4 +955,74 @@ fn a_loss_of_power_ends_the_instruction_and_keeps_the_memory() {
     let (lost, kept) = bench.finish(&task);
     assert_eq!(lost, None);
     assert_eq!(kept, image(5, 2));
+}
+
+/// A W25Q16JV-IQ placed from its description as `reference` on a simulation
+/// with `seed`, with the parameter `UID` if one is given, and the unique ID
+/// it shifts out for Read Unique ID Number (4Bh): four dummy bytes after
+/// the code, and then the 64-bit ID, UID63 first (page 46, and table 1 on
+/// page 20).
+fn described_unique_id(seed: u64, reference: &str, id: Option<&str>) -> Vec<Option<u8>> {
+    let mut sim = Sim::with_seed(seed);
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+    let column = W25Q16JV_Q.column(reference, &wiring, &sim).unwrap();
+    let mut parameters = Parameters::new(column.parameters);
+    if let Some(id) = id {
+        parameters = parameters.param("UID", id).unwrap();
+    }
+    let erased = vec![0xFF; SIZE];
+    let part =
+        W25Q16JV_Q.place(&mut sim, reference, "W25Q16JVSNIQ", &wiring, &parameters, Some(&erased));
+    let part = part.unwrap();
+    let [cs, clk, di, r#do] = ["CS", "CLK", "DI", "DO"].map(|name| part.pin(name).unwrap());
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
+    let controller = Controller::on(&mut sim.build(bench), spi::Pins { cs, clk, di, r#do });
+    let hold = part.pin("HOLD").unwrap();
+    let hold = sim.build(bench).add_driver(hold, Electrical::PLACEHOLDER);
+    sim.drive(hold, Drive::High);
+    let task = sim
+        .build(bench)
+        .spawn(move |_| async move { controller.ask(&[0x4B, 0, 0, 0, 0], 8).await });
+    finish(&mut sim, &task)
+}
+
+/// Page 46, "Read Unique ID Number (4Bh)": "a factory-set read-only 64-bit
+/// number that is unique to each W25Q16JV device", here the one the test
+/// gives as the parameter `UID`.
+#[test]
+fn read_unique_id_shifts_out_the_64_bit_id_it_is_given() {
+    let id = described_unique_id(1, "U1", Some("0102030405060708"));
+    assert_eq!(id, (1..=8).map(Some).collect::<Vec<_>>());
+}
+
+/// Without a parameter `UID`, the unique ID follows from the simulation's
+/// seed and the part's reference: the same again with both, and other with
+/// either changed.
+#[test]
+fn unique_ids_without_a_parameter_differ_and_repeat_with_the_seed() {
+    let id = described_unique_id(1, "U1", None);
+    assert!(id.iter().all(Option::is_some));
+    assert_eq!(described_unique_id(1, "U1", None), id);
+    assert_ne!(described_unique_id(1, "U2", None), id);
+    assert_ne!(described_unique_id(2, "U1", None), id);
+}
+
+/// What follows the eight bytes of the unique ID is a level nobody knows, as
+/// after the JEDEC ID.
+#[test]
+fn nobody_knows_what_follows_the_unique_id() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (bench, controller) = bench(&mut sim, Part::Iq, rails);
+    let task = sim.build(bench).spawn(move |_| async move {
+        controller.select().await;
+        controller.send(&[0x4B, 0, 0, 0, 0]).await;
+        for _ in 0..8 {
+            controller.receive().await;
+        }
+        controller.clock(false).await
+    });
+    assert_eq!(finish(&mut sim, &task), Level::Unknown);
 }
