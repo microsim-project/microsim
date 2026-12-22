@@ -8,7 +8,9 @@
 
 use std::ops::RangeBounds;
 
-use super::{Changes, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Time};
+use super::{
+    Change, Changes, Cursor, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Time, reads,
+};
 
 /// Voltages that differ by less than this agree.
 ///
@@ -324,22 +326,20 @@ impl Nets {
     /// What `input` read at `time`. Before it was registered it read
     /// nothing: [`Level::Floating`].
     pub fn reading_at(&self, input: InputId, time: Time) -> Level {
-        let history = &self.inputs[input.0 as usize].history;
-        // Lookups are almost always near the end.
-        history
-            .iter()
-            .rev()
-            .find(|&&(since, _)| since <= time)
-            .map_or(Level::Floating, |&(_, level)| level)
+        reads::level_at(&self.inputs[input.0 as usize].history, time)
     }
 
-    /// The stretch of one reading that `input` is in at `time`: when it began,
-    /// and the reading.
-    ///
-    /// Before the first reading, that one.
+    /// What `input` read just before `time`, leaving out a change at `time`
+    /// itself, as [`Nets::level_before`] gives a net's level.
+    pub fn reading_before(&self, input: InputId, time: Time) -> Level {
+        reads::level_before(&self.inputs[input.0 as usize].history, time)
+    }
+
+    /// The stretch of one reading that `input` is in at `time`: when it
+    /// began, and the reading. Before the input was registered, it read
+    /// [`Level::Floating`] from time zero.
     pub fn reading_stretch_at(&self, input: InputId, time: Time) -> (Time, Level) {
-        let history = &self.inputs[input.0 as usize].history;
-        history[history.partition_point(|&(since, _)| since <= time).saturating_sub(1)]
+        reads::stretch_at(&self.inputs[input.0 as usize].history, time)
     }
 
     /// The changes of what `input` reads at times in `range`, oldest first,
@@ -347,6 +347,27 @@ impl Nets {
     /// registered is not a change.
     pub fn reading_changes_in(&self, input: InputId, range: impl RangeBounds<Time>) -> Changes<'_> {
         Changes::of(&self.inputs[input.0 as usize].history, range)
+    }
+
+    /// A cursor that has read the changes of what `input` reads up to `time`.
+    pub fn reading_cursor(&self, input: InputId, time: Time) -> Cursor {
+        Cursor { time, level: self.reading_at(input, time) }
+    }
+
+    /// The changes of what `input` reads after `cursor` and up to `now`,
+    /// oldest first, with `cursor` moved on to `now`, as
+    /// [`Nets::changes_since`] gives a net's.
+    ///
+    /// A cursor from before the input was registered, such as
+    /// [`Cursor::START`], has what it read then as a change from
+    /// [`Level::Floating`].
+    pub fn reading_changes_since(
+        &self,
+        input: InputId,
+        cursor: &mut Cursor,
+        now: Time,
+    ) -> impl DoubleEndedIterator<Item = Change> + use<'_> {
+        reads::changes_since(&self.inputs[input.0 as usize].history, cursor, now)
     }
 
     /// Read the inputs that [`Nets::reread`](Reread) names again, at `time`,
@@ -813,8 +834,8 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Drive, DriverId, Electrical, Level, NetId, Nets, Overcurrent, Rails, SourceId, Threshold,
-        Thresholds, Unpowered,
+        Change, Cursor, Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Overcurrent,
+        Rails, SourceId, Threshold, Thresholds, Unpowered,
     };
     use super::Potentials;
     use crate::finding::ComponentId;
@@ -1185,6 +1206,81 @@ mod tests {
         assert_eq!(all, [(rose, Level::Low, Level::High), (fell, Level::High, Level::Low)]);
         let after = changes((Bound::Excluded(rose), Bound::Unbounded));
         assert_eq!(after, [(fell, Level::High, Level::Low)]);
+    }
+
+    /// An input on a net that is driven low at time zero, high at 5 ns and
+    /// low again at 10 ns, registered at `registered`.
+    fn rising_and_falling(registered: Time) -> (Nets, InputId) {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let net = nets.add("NET");
+        let driver = nets.add_driver_on(net, BENCH, board, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::Low, Time::ZERO);
+        let input = nets.add_input(net, board, CMOS.to_vec(), registered);
+        nets.drive(driver, Drive::High, Time::from_ns(5));
+        nets.drive(driver, Drive::Low, Time::from_ns(10));
+        (nets, input)
+    }
+
+    #[test]
+    fn the_reading_before_a_time_leaves_out_a_change_at_it() {
+        let (nets, input) = rising_and_falling(Time::ZERO);
+        let before = [0, 5, 6, 10, 11].map(|ns| nets.reading_before(input, Time::from_ns(ns)));
+        assert_eq!(before, [Level::Low, Level::Low, Level::High, Level::High, Level::Low]);
+    }
+
+    #[test]
+    fn a_reading_s_stretch_is_what_it_read_and_since_when() {
+        let (nets, input) = rising_and_falling(Time::from_ns(2));
+        let stretch = |ns| nets.reading_stretch_at(input, Time::from_ns(ns));
+        assert_eq!(stretch(7), (Time::from_ns(5), Level::High));
+        assert_eq!(stretch(10), (Time::from_ns(10), Level::Low));
+        assert_eq!(stretch(3), (Time::from_ns(2), Level::Low), "since it was registered");
+        assert_eq!(stretch(1), (Time::ZERO, Level::Floating), "before it was registered");
+    }
+
+    #[test]
+    fn a_cursor_reads_each_change_of_an_input_once() {
+        let (nets, input) = rising_and_falling(Time::ZERO);
+        let mut cursor = nets.reading_cursor(input, Time::from_ns(1));
+        let read = |cursor: &mut Cursor, ns| -> Vec<_> {
+            let changes = nets.reading_changes_since(input, cursor, Time::from_ns(ns));
+            changes.map(|change| (change.time, change.to)).collect()
+        };
+        assert_eq!(read(&mut cursor, 5), [(Time::from_ns(5), Level::High)]);
+        assert_eq!(read(&mut cursor, 9), []);
+        assert_eq!(read(&mut cursor, 20), [(Time::from_ns(10), Level::Low)]);
+    }
+
+    /// A cursor that had read up to an instant reads a change of what the
+    /// input reads that a later round of that instant made.
+    #[test]
+    fn a_cursor_reads_a_reading_that_changed_later_at_its_time() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let net = nets.add("NET");
+        let driver = nets.add_driver_on(net, BENCH, board, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::Low, Time::ZERO);
+        let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let at = Time::from_ns(5);
+        let mut cursor = nets.reading_cursor(input, at);
+        nets.drive(driver, Drive::High, at);
+        let changes: Vec<_> = nets.reading_changes_since(input, &mut cursor, at).collect();
+        assert_eq!(changes, [Change { time: at, from: Level::Low, to: Level::High }]);
+    }
+
+    /// From the start, an input reads nothing until it is registered, and
+    /// then what it reads, which is a change from floating.
+    #[test]
+    fn a_cursor_from_the_start_reads_what_an_input_read_as_it_was_registered() {
+        for registered in [Time::ZERO, Time::from_ns(2)] {
+            let (nets, input) = rising_and_falling(registered);
+            let mut cursor = Cursor::START;
+            let changes = nets.reading_changes_since(input, &mut cursor, Time::from_ns(5));
+            let changes: Vec<_> = changes.map(|change| (change.time, change.to)).collect();
+            let expected = [(registered, Level::Low), (Time::from_ns(5), Level::High)];
+            assert_eq!(changes, expected, "registered at {registered}");
+        }
     }
 
     #[test]

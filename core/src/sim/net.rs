@@ -300,8 +300,9 @@ impl DoubleEndedIterator for Changes<'_> {
     }
 }
 
-/// How far a reader has read a net's changes: up to a time, and the level
-/// it read there. See [`Nets::changes_since`].
+/// How far a reader has read a net's changes, or an input's: up to a time,
+/// and the level it read there. See [`Nets::changes_since`] and
+/// [`Nets::reading_changes_since`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     time: Time,
@@ -313,6 +314,53 @@ impl Cursor {
     /// anything drives it. A net driven at time zero has a change for it
     /// there.
     pub const START: Cursor = Cursor { time: Time::ZERO, level: Level::Floating };
+}
+
+/// The reads of a history, a level from each time on, that nets and inputs
+/// share. Before its first entry, as before an input was registered, it is
+/// floating, as it was from time zero.
+mod reads {
+    use std::ops::Bound;
+
+    use super::{Change, Changes, Cursor, Level, Time};
+
+    pub(super) fn level_at(history: &[(Time, Level)], time: Time) -> Level {
+        // Lookups are almost always near the end.
+        let found = history.iter().rev().find(|&&(since, _)| since <= time);
+        found.map_or(Level::Floating, |&(_, level)| level)
+    }
+
+    pub(super) fn level_before(history: &[(Time, Level)], time: Time) -> Level {
+        match history.partition_point(|&(since, _)| since < time) {
+            // Nothing before time zero: what it starts with there.
+            0 if history[0].0 == Time::ZERO => history[0].1,
+            0 => Level::Floating,
+            index => history[index - 1].1,
+        }
+    }
+
+    pub(super) fn stretch_at(history: &[(Time, Level)], time: Time) -> (Time, Level) {
+        match history.partition_point(|&(since, _)| since <= time) {
+            0 => (Time::ZERO, Level::Floating),
+            index => history[index - 1],
+        }
+    }
+
+    pub(super) fn changes_since<'a>(
+        history: &'a [(Time, Level)],
+        cursor: &mut Cursor,
+        now: Time,
+    ) -> impl DoubleEndedIterator<Item = Change> + use<'a> {
+        // A cursor from before the first entry reads that entry as a change.
+        let Cursor { time, level } = *cursor;
+        let time = time.max(history[0].0);
+        let late = level_at(history, time);
+        let late = (late != level).then_some(Change { time, from: level, to: late });
+        let until = now.max(time);
+        *cursor = Cursor { time: until, level: level_at(history, until) };
+        let after = (Bound::Excluded(time), Bound::Included(now));
+        late.into_iter().chain(Changes::of(history, after))
+    }
 }
 
 impl NetId {
@@ -1270,29 +1318,20 @@ impl Nets {
 
     /// The level at a past time.
     pub fn level_at(&self, net: NetId, time: Time) -> Level {
-        let history = &self.nets[net.0 as usize].history;
-        // Lookups are almost always near the end.
-        history
-            .iter()
-            .rev()
-            .find(|&&(since, _)| since <= time)
-            .map_or(Level::Floating, |&(_, level)| level)
+        reads::level_at(&self.nets[net.0 as usize].history, time)
     }
 
     /// The level just before `time`, leaving out a change at `time` itself,
     /// so that a sample does not depend on what else happens at the same
     /// instant.
     pub fn level_before(&self, net: NetId, time: Time) -> Level {
-        let history = &self.nets[net.0 as usize].history;
-        let index = history.partition_point(|&(since, _)| since < time);
-        history[index.saturating_sub(1)].1
+        reads::level_before(&self.nets[net.0 as usize].history, time)
     }
 
     /// The stretch of one level that `net` is in at `time`: when it began,
     /// time zero if the net had not changed by then, and the level.
     pub fn stretch_at(&self, net: NetId, time: Time) -> (Time, Level) {
-        let history = &self.nets[net.0 as usize].history;
-        history[history.partition_point(|&(since, _)| since <= time).saturating_sub(1)]
+        reads::stretch_at(&self.nets[net.0 as usize].history, time)
     }
 
     /// The changes of `net`'s level at times in `range`, oldest first.
@@ -1319,11 +1358,7 @@ impl Nets {
         cursor: &mut Cursor,
         now: Time,
     ) -> impl DoubleEndedIterator<Item = Change> + use<'_> {
-        let Cursor { time, level } = *cursor;
-        let late = self.level_at(net, time);
-        let late = (late != level).then_some(Change { time, from: level, to: late });
-        *cursor = self.cursor(net, now.max(time));
-        late.into_iter().chain(self.changes_in(net, (Bound::Excluded(time), Bound::Included(now))))
+        reads::changes_since(&self.nets[net.0 as usize].history, cursor, now)
     }
 
     /// Every level the net has had, oldest first, starting at time zero.
