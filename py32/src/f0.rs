@@ -7,9 +7,9 @@ use microsim_core::sim::Time;
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::{NrstMode, Traits};
-use microsim_stm32::{Error, Family, Model};
+use microsim_stm32::{Constructor, Error, Family, Model};
 
-use crate::{flash, gpio, rcc};
+use crate::{flash, gpio, rcc, usart};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
@@ -40,13 +40,14 @@ pub const FAMILY: Family = Family {
 
 /// The model for a kind of peripheral of the series, if there is one.
 fn model(kind: &str) -> Option<Model> {
-    let (add, registers): (microsim_stm32::Constructor, _) = match kind {
-        "flash" => (flash::add, flash::REGISTERS),
-        "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS),
-        "rcc" => (rcc::add, rcc::REGISTERS),
+    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "flash" => (flash::add, flash::REGISTERS, &[]),
+        "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
+        "rcc" => (rcc::add, rcc::REGISTERS, &[]),
+        "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),
         _ => return None,
     };
-    Some(Model { add, registers, signals: &[] })
+    Some(Model { add, registers, signals })
 }
 
 /// What NRST_MODE makes of PF2. Reference manual V1.6 section 4.8.6: "0:
