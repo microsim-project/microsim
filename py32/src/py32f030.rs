@@ -24,11 +24,9 @@ pub fn device() -> &'static Description {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use microsim_asm::thumb_asm;
     use microsim_core::sim::Time;
     use microsim_core::units::Frequency;
     use microsim_desc::Limits;
-    use microsim_loader::{EM_ARM, parse_elf};
 
     /// Every part in the description builds into a chip.
     #[test]
@@ -133,24 +131,5 @@ mod tests {
     #[test]
     fn the_core_starts_at_8_mhz() {
         assert_eq!(device().reset_hz, 8_000_000);
-    }
-
-    /// Reading LED_CR stops the run: the LED controller has no model.
-    #[test]
-    fn a_peripheral_without_a_model_stops_the_run_and_names_its_register() {
-        let program = thumb_asm!(
-            "
-                .word 0x20001000, main
-                .thumb_func
-            main:
-                ldr r0, =0x40002400 @ LED_CR
-                ldr r1, [r0]
-                b .
-            "
-        );
-        let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-        mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
-        let text = mcu.run_to(Time::from_us(20)).unwrap_err().to_string();
-        assert!(text.contains("LED") && text.contains("CR"), "{text}");
     }
 }

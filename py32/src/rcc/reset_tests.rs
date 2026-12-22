@@ -41,7 +41,7 @@ impl Bench {
 
 /// Each reset bit of a peripheral with a model, with a register of the
 /// peripheral's that is not at its reset value once written so.
-const BITS: [(u32, u32, u32, u32); 21] = [
+const BITS: [(u32, u32, u32, u32); 22] = [
     (IOPRSTR, 0, 0x5000_0014, 1),           // GPIOA_ODR
     (IOPRSTR, 1, 0x5000_0414, 1),           // GPIOB_ODR
     (IOPRSTR, 5, 0x5000_1414, 1),           // GPIOF_ODR
@@ -63,6 +63,7 @@ const BITS: [(u32, u32, u32, u32); 21] = [
     (APBRSTR2, 18, 0x4001_4828, 7),         // TIM17_PSC
     (APBRSTR2, 21, 0x4001_0204, 7 << 16),   // COMP1_FR
     (APBRSTR2, 22, 0x4001_0214, 7 << 16),   // COMP2_FR
+    (APBRSTR2, 23, 0x4000_2404, 7),         // LED_PR
 ];
 
 /// "1: The module is reset": the bit puts its peripheral's registers at their

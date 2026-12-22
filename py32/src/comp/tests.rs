@@ -396,7 +396,7 @@ fn polarity_reverses_the_output() {
     assert!(b.out(COMP1));
 }
 
-/// DS table 3-6: PA6 has COMP1_OUT as AF7, and PA7 COMP2_OUT.
+/// DS section 3.1: PA6 has COMP1_OUT as AF7, and PA7 COMP2_OUT.
 #[test]
 fn the_outputs_go_to_the_pins() {
     let mut b = bench();

@@ -10,7 +10,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
 use crate::{
-    adc, comp, crc, dbg, dma, exti, flash, gpio, i2c, iwdg, lptim, pwr, rcc, rtc, spi, syscfg,
+    adc, comp, crc, dbg, dma, exti, flash, gpio, i2c, iwdg, led, lptim, pwr, rcc, rtc, spi, syscfg,
     timer, usart, wwdg,
 };
 
@@ -70,6 +70,7 @@ fn model(kind: &str) -> Option<Model> {
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c" => (i2c::add, i2c::REGISTERS, i2c::SIGNALS),
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
+        "led" => (led::add, led::REGISTERS, led::SIGNALS),
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),

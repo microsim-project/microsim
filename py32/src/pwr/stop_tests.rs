@@ -43,6 +43,7 @@ const GPIOA: u32 = 0x5000_0000;
 const TIM3: u32 = 0x4000_0400;
 const TIM3_CNT: u32 = TIM3 + 0x24;
 const RTC: u32 = 0x4000_2800;
+const LED: u32 = 0x4000_2400;
 const WWDG_CR: u32 = 0x4000_2C00;
 const IWDG_KR: u32 = 0x4000_3000;
 const I2C: u32 = 0x4000_5400;
@@ -747,4 +748,20 @@ fn stop_with_a_comparator_that_cannot_work_in_it_is_refused() {
         let text = b.refused(Time::from_us(10));
         assert!(text.contains("COMP1") && text.contains(what), "{text}");
     }
+}
+
+/// The LED controller counts PCLK (RM section 16.3.2), which Stop mode stops,
+/// so the digit that is lit stays lit.
+#[test]
+fn the_led_controller_holds_its_digit_in_stop() {
+    let mut b = bench();
+    b.modify(RCC_APBENR2, 0, 1 << 23);
+    // LED_PR and LED_TR for digits of 1.6 ms, and LEDON.
+    b.set(LED + 0x04, 255).set(LED + 0x08, 1 << 8 | 50).set(LED, 1);
+    b.stop().after(Time::from_ms(20));
+    b.press();
+    b.after(Time::from_ms(1));
+    assert_eq!(b.read(LED + 0x1C), 0);
+    b.after(Time::from_ms(1));
+    assert_eq!(b.read(LED + 0x1C), 1);
 }
