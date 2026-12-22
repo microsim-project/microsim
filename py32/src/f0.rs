@@ -9,7 +9,7 @@ use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
-use crate::{crc, dbg, dma, exti, flash, gpio, iwdg, lptim, rcc, syscfg, timer, usart, wwdg};
+use crate::{crc, dbg, dma, exti, flash, gpio, iwdg, lptim, rcc, spi, syscfg, timer, usart, wwdg};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
@@ -51,6 +51,7 @@ fn model(kind: &str) -> Option<Model> {
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
+        "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
         "tim1" => (timer::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim3" => (timer::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),

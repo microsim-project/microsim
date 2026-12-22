@@ -419,6 +419,8 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
+ "microsim-logic",
+ "microsim-parts",
  "microsim-stm32",
  "microsim-svd",
 ]

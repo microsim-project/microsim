@@ -19,6 +19,8 @@ microsim-arm.workspace = true
 microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-loader.workspace = true
+microsim-logic.workspace = true
+microsim-parts.workspace = true
 microsim-svd.workspace = true
 
 [lints]
