@@ -653,18 +653,19 @@ impl InstructionBus<'_> {
         Ok(answer)
     }
 
-    /// Show `access` to internal memory, whose access to SRAM is in `cycle`
-    /// of the instruction, on the pins of the external memory interface, if
-    /// the chip has one and it is on. It takes no longer than without.
+    /// Show an access to internal memory at `addr`, which writes the value
+    /// `write` or reads, and whose access to SRAM is in `cycle` of the
+    /// instruction, on the pins of the external memory interface, if the chip
+    /// has one and it is on. It takes no longer than without.
     ///
-    /// The interface answers at once. Only what it was asked counts when
-    /// the instruction is done again, as SRE may have changed since.
-    fn internal(&mut self, access: IoAccess, cycle: Cycles) -> Result<(), Stopped> {
+    /// Only what the interface was told counts when the instruction is done
+    /// again, as SRE may have changed since.
+    fn internal(&mut self, addr: u16, write: Option<u8>, cycle: Cycles) -> Result<(), Stopped> {
         let Some(xmem) = self.mem.xmem else {
             return Ok(());
         };
         let t1 = (self.start + u64::from(cycle)).saturating_sub(1).max(self.external.end);
-        let request = Request::Access(access);
+        let request = Request::Signal(xmem, xmem::internal(addr, write));
         let shown = if self.made < self.answers.len() {
             self.asked[self.made] == Some((t1, request))
         } else {
@@ -721,12 +722,7 @@ impl Bus for InstructionBus<'_> {
         if addr > self.mem.device.ram_end {
             return Ok(());
         }
-        let addr = xmem::INTERNAL + u32::from(addr);
-        let access = match write {
-            None => IoAccess::Read(addr, Size::Byte),
-            Some(value) => IoAccess::Write(addr, Size::Byte, u32::from(value)),
-        };
-        self.internal(access, cycle)
+        self.internal(addr, write, cycle)
     }
 
     fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
@@ -1261,7 +1257,6 @@ fn add_models(
         }
         if let Model::Xmem { external, .. } = planned.model {
             claim(map, external..=0xFFFF, id);
-            map.claim(xmem::INTERNAL, xmem::INTERNAL + 0xFFFF, id);
             reached.xmem = Some(id);
         }
     }

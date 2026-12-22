@@ -66,7 +66,7 @@ use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{first, join};
 use std::pin::Pin;
@@ -91,9 +91,6 @@ pub const REGISTERS: [ModelledRegister; 2] = [
 /// External SRAM/XMEM Enable.
 const SRE: u8 = 1 << 7;
 
-/// Where the chip sends the accesses to internal memory, for the interface
-/// to show them: at this plus their address, outside the data space.
-pub const INTERNAL: u32 = 0x1_0000;
 /// Wait-state Sector Limit, bits 6:4.
 const SRL_SHIFT: u8 = 4;
 /// Wait-state Select Bits for the Upper Sector, bits 3:2.
@@ -107,6 +104,21 @@ const XMBK: u8 = 1 << 7;
 /// External Memory High Mask, bits 2:0. Bits 6:3 are reserved and read as
 /// zero.
 const XMM: u8 = 0b111;
+
+/// The number of the signal that internal memory is read: its data is the
+/// address.
+const INTERNAL_READ: u32 = 0;
+/// The number of the signal that internal memory is written: its data is the
+/// address and the value.
+const INTERNAL_WRITE: u32 = 1;
+
+/// What the core tells the interface about an access to internal memory at
+/// `addr`, which writes the value `write` or reads, so that it shows on the
+/// pins.
+pub fn internal(addr: u16, write: Option<u8>) -> Signal {
+    let number = if write.is_some() { INTERNAL_WRITE } else { INTERNAL_READ };
+    Signal { number, data: [addr.into(), write.unwrap_or(0).into()] }
+}
 
 /// What the interface drives, and what it reads.
 #[derive(Clone, Copy, Debug)]
@@ -138,7 +150,7 @@ pub type Xmem = Async<Regs>;
 /// The interface with its registers where `layout` puts them, and external
 /// memory from `external` to the end of the data space.
 pub fn placed(wires: Wires, layout: Layout, external: u16) -> Xmem {
-    let regs = Regs { wires, layout, external, xmcra: 0, xmcrb: 0, address: 0 };
+    let regs = Regs { wires, layout, external, xmcra: 0, xmcrb: 0, address: 0, shown: None };
     Async::new(regs, behaviour)
 }
 
@@ -147,38 +159,65 @@ async fn behaviour(cx: Cx<Regs>) {
     join(bus(&cx), keeper(&cx)).await;
 }
 
-/// What the bus task races: the next access, or the end of a bus cycle.
-type Race<'a> = Pin<Box<dyn Future<Output = Option<Deferred>> + Send + 'a>>;
+/// An access that the interface runs a bus cycle for.
+enum Access {
+    /// To external memory, which the bus cycle answers.
+    External(Deferred),
+    Internal(Internal),
+}
+
+/// An access to internal memory, as the interface shows it.
+#[derive(Clone, Copy, Debug)]
+struct Internal {
+    addr: u16,
+    /// The value of a write.
+    write: Option<u8>,
+}
+
+/// What the bus task races: the next access of either kind, or the end of a
+/// bus cycle.
+type Race<'a> = Pin<Box<dyn Future<Output = Option<Access>> + Send + 'a>>;
+
+/// The two kinds of access to race for the next one.
+fn next_access(cx: &Cx<Regs>) -> [Race<'_>; 2] {
+    let external = async { Some(Access::External(cx.deferred().await)) };
+    let internal = async {
+        loop {
+            if let Some(internal) = cx.regs(|regs| regs.shown.take()) {
+                return Some(Access::Internal(internal));
+            }
+            cx.written().await;
+        }
+    };
+    [Box::pin(external), Box::pin(internal)]
+}
 
 /// Run a bus cycle for each access, from its T1. One to external memory
-/// is answered at the end of its bus cycle. One to internal memory is
-/// answered at once, and the next access cuts its bus cycle short.
+/// is answered at the end of its bus cycle. The instruction does not wait for
+/// that of one to internal memory, and the next access cuts it short.
 async fn bus(cx: &Cx<Regs>) {
-    let mut next = cx.deferred().await;
+    let mut next = None;
     loop {
-        let access = next;
-        let write = access.write.map(|value| value as u8);
-        if access.addr < INTERNAL {
-            let value = bus_cycle(cx, access.addr as u16, write, true).await;
-            cx.answer(access, Ok(u32::from(value)));
-            next = cx.deferred().await;
-            continue;
-        }
-        let addr = (access.addr - INTERNAL) as u16;
-        cx.answer(access, Ok(0));
-        // The next access comes first, so that a bus cycle cut short does
-        // nothing more at the cycle the next one starts.
-        let racing: [Race; 2] = [
-            Box::pin(async { Some(cx.deferred().await) }),
-            Box::pin(async move {
-                bus_cycle(cx, addr, write, false).await;
-                None
-            }),
-        ];
-        next = match first(racing).await {
-            (_, Some(access)) => access,
-            (_, None) => cx.deferred().await,
+        let access = match next.take() {
+            Some(access) => access,
+            None => first(next_access(cx)).await.1.expect("only accesses race"),
         };
+        match access {
+            Access::External(access) => {
+                let write = access.write.map(|value| value as u8);
+                let value = bus_cycle(cx, access.addr as u16, write, true).await;
+                cx.answer(access, Ok(u32::from(value)));
+            }
+            Access::Internal(Internal { addr, write }) => {
+                let shown: Race = Box::pin(async move {
+                    bus_cycle(cx, addr, write, false).await;
+                    None
+                });
+                // The next access comes first, so that a bus cycle cut short
+                // does nothing more at the cycle the next one starts.
+                next = first(next_access(cx).into_iter().chain([shown])).await.1;
+            }
+        }
     }
 }
 
@@ -253,6 +292,8 @@ pub struct Regs {
     xmcrb: u8,
     /// The last address the interface put out.
     address: u16,
+    /// The access to internal memory to show next, until the bus task takes it.
+    shown: Option<Internal>,
 }
 
 /// The drive of a line at `level`.
@@ -396,10 +437,6 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        if addr >= INTERNAL {
-            cx.defer()?;
-            return Ok(0);
-        }
         let addr = addr as u16;
         if addr >= self.external {
             self.external_access(cx)?;
@@ -420,9 +457,6 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        if addr >= INTERNAL {
-            return cx.defer();
-        }
         let addr = addr as u16;
         if addr >= self.external {
             return self.external_access(cx);
@@ -439,4 +473,15 @@ impl MemoryMapped for Regs {
 }
 
 /// The interface raises no interrupts.
-impl Registers for Regs {}
+impl Registers for Regs {
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        let [addr, value] = signal.data;
+        let write = match signal.number {
+            INTERNAL_READ => None,
+            INTERNAL_WRITE => Some(value as u8),
+            number => unreachable!("the core has no signal {number} for the interface"),
+        };
+        self.shown = Some(Internal { addr: addr as u16, write });
+        Ok(())
+    }
+}
