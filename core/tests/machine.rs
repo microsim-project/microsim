@@ -21,7 +21,7 @@ use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
-use microsim_core::sim::{Builder, Cpu, Id, Sim, Stop, Time, join};
+use microsim_core::sim::{Builder, Cpu, Id, Rate, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
 use toy::{Config, Done, Op, Toy};
 
@@ -168,7 +168,7 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
     });
     let shared = SharedState::default();
     Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops: ops.to_vec(),
         peripherals,
         shared,
@@ -708,13 +708,13 @@ fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
 
 /// A toy at `hz` on a supply of `volts`, which allows 1 MHz from 2 V to
 /// 4 MHz from 5 V.
-fn graded(hz: u64, volts: f64) -> (Sim, SourceId) {
-    let (sim, source, _) = graded_with(&[Op::Run(1); 100], hz, volts);
+fn graded(rate: impl Into<Rate>, volts: f64) -> (Sim, SourceId) {
+    let (sim, source, _) = graded_with(&[Op::Run(1); 100], rate, volts);
     (sim, source)
 }
 
 /// As [`graded`], running `ops`, with the toy.
-fn graded_with(ops: &[Op], hz: u64, volts: f64) -> (Sim, SourceId, Id<Machine<Toy>>) {
+fn graded_with(ops: &[Op], rate: impl Into<Rate>, volts: f64) -> (Sim, SourceId, Id<Machine<Toy>>) {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", volts);
     let range =
@@ -722,7 +722,7 @@ fn graded_with(ops: &[Op], hz: u64, volts: f64) -> (Sim, SourceId, Id<Machine<To
     let points = [(2, 1), (5, 4)].map(|(v, f)| (Voltage::from_volts(v), Frequency::from_mhz(f)));
     let speed = Some(SpeedGrade::new(points.to_vec()).unwrap());
     let mut config = config(ops, &[], None);
-    config.hz = hz;
+    config.rate = rate.into();
     config.supplies = vec![
         SupplyPin { range, speed: speed.clone(), ..pin("1", "VCC", Supply::Positive) },
         SupplyPin { range, speed, ..pin("2", "VCC", Supply::Positive) },
@@ -756,6 +756,16 @@ fn a_clock_faster_than_the_supply_allows_is_a_finding() {
         "U1 (toy): the clock (4.1 MHz, where VCC allows 4 MHz at most) was faster than the \
          supply allows on VCC"
     );
+}
+
+/// An RC oscillator that is a little fast is no reason to report a clock whose
+/// nominal frequency the supply allows.
+#[test]
+fn the_supply_allows_a_clock_by_its_nominal_frequency() {
+    let run = |hz, nominal_hz| graded(Rate { hz, nominal_hz }, 4.0).0.run_to(Time::from_us(5));
+    assert_eq!(run(3_100_000, 3_000_000), Ok(Stop::Deadline));
+    let error = run(3_000_000, 3_100_000).unwrap_err().to_string();
+    assert!(error.contains("the clock (3.1 MHz, which needs VCC at"), "{error}");
 }
 
 /// The supply is what is wrong then, whatever the clock.
@@ -934,7 +944,7 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let mut ops = vec![Op::Run(1); 20];
     ops.push(Op::Read(DEV));
     let config = Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops,
         peripherals,
         shared,
@@ -999,7 +1009,7 @@ fn peripherals_that_keep_changing_the_clock_are_caught() {
     });
     let (shared, pins) = (SharedState::default(), BTreeMap::new());
     let config = Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops: vec![Op::Read(DEV)],
         peripherals,
         shared,

@@ -71,7 +71,7 @@ pub use quantity::Quantity;
 use run::Batch;
 pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
-pub use time::{Clock, ClockChange, ParseTimeError, Time};
+pub use time::{Clock, ClockChange, ParseTimeError, Rate, Time};
 
 use self::net::{
     Contention, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId, Unpowered,

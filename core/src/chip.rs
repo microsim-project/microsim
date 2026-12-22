@@ -38,7 +38,7 @@ use crate::peripheral::{
     BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
 };
 use crate::sim::net::{NetId, Nets};
-use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time, Watch};
+use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time, Watch};
 use crate::units::Frequency;
 
 pub mod domain;
@@ -201,8 +201,8 @@ pub struct Chip {
     /// The core clock, which the peripherals count, and the domains gated
     /// from it.
     domains: Domains,
-    /// The clock's frequency at power-on, which a reset returns to.
-    hz: u64,
+    /// The clock's rate at power-on, which a reset returns to.
+    rate: Rate,
     /// What finds the frequencies that come from the board, each with its
     /// domain, whenever the chip starts.
     find_clocks: Vec<(DomainId, FindClock)>,
@@ -266,14 +266,15 @@ pub struct Chip {
 }
 
 impl Chip {
-    /// Peripherals, counting a clock that starts at `hz`, and sharing
+    /// Peripherals, counting a clock that starts at `rate`, and sharing
     /// nothing.
-    pub fn new(io: Io, hz: u64) -> Chip {
+    pub fn new(io: Io, rate: impl Into<Rate>) -> Chip {
+        let rate = rate.into();
         let shared = SharedState::default();
         Chip {
             io,
-            domains: Domains::new(Clock::new(hz)),
-            hz,
+            domains: Domains::new(Clock::new(rate)),
+            rate,
             find_clocks: Vec::new(),
             clocks_found: true,
             has_run: false,
@@ -315,7 +316,7 @@ impl Chip {
     ) -> Chip {
         // Edge 0 is at the same time whatever the frequency, and nothing
         // counts another edge before the frequency is found.
-        let unknown = 1;
+        let unknown = 1_u64;
         let find: FindClock = Box::new(find);
         Chip {
             find_clocks: vec![(DomainId::CHIP, find)],
@@ -368,8 +369,9 @@ impl Chip {
                 for (domain, clock) in found {
                     if domain == DomainId::CHIP {
                         let BoardClock { hz, phase } = clock;
-                        self.hz = hz;
-                        self.domains.change_chip(ClockChange { from_edge, hz, phase });
+                        self.rate = hz.into();
+                        let rate = self.rate;
+                        self.domains.change_chip(ClockChange { from_edge, rate, phase });
                     } else if self.has_run {
                         self.domains.restart_oscillator(domain, clock, time);
                     } else {
@@ -614,7 +616,7 @@ impl Chip {
 
         // Nothing runs while the chip is held in reset, as by a supervisor
         // until its supply is up, nor in a sleep mode that stops the clock.
-        let hz = if self.held || self.clock_stopped { 0 } else { self.clock().hz() };
+        let hz = if self.held || self.clock_stopped { 0 } else { self.clock().nominal_hz() };
         for speed in &mut self.speeds {
             speed.set_clock(Frequency::from_hz(hz), cx);
         }
@@ -818,8 +820,9 @@ impl Chip {
         self.start_from = None;
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
-        if self.clock().hz() != self.hz {
-            self.domains.change_chip(ClockChange { from_edge: cycle, hz: self.hz, phase: None });
+        let rate = self.rate;
+        if self.clock().rate() != rate {
+            self.domains.change_chip(ClockChange { from_edge: cycle, rate, phase: None });
         }
         let changed = self.domains.reset(cycle);
         self.io.domains_changed(&changed, cycle);

@@ -9,8 +9,8 @@ use microsim_core::chip::{
 };
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Builder, Rate};
 use microsim_loader::{LoadError, Segment};
 
 /// One step of the core.
@@ -54,8 +54,8 @@ pub enum Done {
 
 /// What a chip with this core is built from.
 pub struct Config {
-    /// The chip's clock, in hertz.
-    pub hz: u64,
+    /// The rate of the chip's clock.
+    pub rate: Rate,
     pub ops: Vec<Op>,
     pub peripherals: Build,
     /// What the peripherals share.
@@ -107,7 +107,7 @@ impl Core for Toy {
 
     fn build(sim: &mut Builder, config: Config, _: Wiring) -> Result<Machine<Self>, BuildError> {
         let (peripherals, map) = (config.peripherals)(sim);
-        let mut chip = Chip::new(Io::new(peripherals, map), config.hz).with_shared(config.shared);
+        let mut chip = Chip::new(Io::new(peripherals, map), config.rate).with_shared(config.shared);
         (config.setup)(&mut chip);
         let core = Toy {
             ops: config.ops,

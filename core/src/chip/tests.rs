@@ -654,7 +654,7 @@ fn a_write_that_changes_the_clock_polls_them_all() {
     let mut bench = Bench::new(Probe::default(), Probe::default());
     let access = IoAccess::Write(0x10, Size::Word, CLOCK);
     let Performed { frequency, .. } = bench.performing(7, |io, cx| io.access(access, cx));
-    assert_eq!(frequency, Some(ClockChange { from_edge: 7, hz: 2_000_000, phase: None }));
+    assert_eq!(frequency, Some(ClockChange { from_edge: 7, rate: 2_000_000.into(), phase: None }));
     assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
 }
 
@@ -1220,7 +1220,7 @@ fn a_function_changes_the_clock_from_the_cycle_it_is_polled_at() {
     let Performed { frequency, .. } = bench.performing(5, |_, _| ((), Also::Nothing));
     assert_eq!(frequency, None);
     let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
-    assert_eq!(frequency, Some(ClockChange { from_edge: 6, hz: 2_000_000, phase: None }));
+    assert_eq!(frequency, Some(ClockChange { from_edge: 6, rate: 2_000_000.into(), phase: None }));
 }
 
 /// A function can switch the clock to an oscillator with a phase of its
@@ -1235,7 +1235,7 @@ fn a_function_switches_the_clock_to_an_oscillator_with_its_phase() {
     let mut bench = Bench::with_function(function);
     let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
     let phase = Some(Time::from_us(2));
-    assert_eq!(frequency, Some(ClockChange { from_edge: 7, hz: 128_000, phase }));
+    assert_eq!(frequency, Some(ClockChange { from_edge: 7, rate: 128_000.into(), phase }));
 }
 
 /// The edges before the cycle a peripheral is polled at have gone by, and

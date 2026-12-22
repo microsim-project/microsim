@@ -112,7 +112,7 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
         chip.place(tuned, domain);
     });
     Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops: ops.to_vec(),
         peripherals,
         shared: SharedState::default(),

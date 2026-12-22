@@ -231,7 +231,7 @@ fn chip_with(
         domain.set(crystal).expect("set once");
     });
     let config = Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops: ops.to_vec(),
         peripherals,
         shared: SharedState::default(),

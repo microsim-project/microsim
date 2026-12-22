@@ -17,7 +17,7 @@ use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
-use crate::sim::{Clock, ClockChange, Effect, Time};
+use crate::sim::{Clock, ClockChange, Effect, Rate, Time};
 use crate::units::Voltage;
 
 pub mod task;
@@ -588,21 +588,21 @@ impl<'a> BusCx<'a> {
 
     /// Change the frequency of the chip's clock, as a clock controller does
     /// when a register write switches it: edge `from_edge` keeps its time,
-    /// and the cycles after it are at `hz`. A register write may ask for
+    /// and the cycles after it are at `rate`. A register write may ask for
     /// this, and so may a peripheral as it is polled, such as one that
     /// switches the clock once an oscillator is ready, from that cycle on.
     /// The last request wins.
-    pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
-        self.frequency = Some(ClockChange { from_edge, hz, phase: None });
+    pub fn set_frequency(&mut self, from_edge: u64, rate: impl Into<Rate>) {
+        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: None });
     }
 
-    /// Switch the chip's clock to a running oscillator of `hz` whose edges
+    /// Switch the chip's clock to a running oscillator of `rate` whose edges
     /// fall at `phase` and whole periods from it, as a glitch-free switch
     /// does: edge `from_edge` moves to the first of them at or after its
     /// time, and those after it follow. Asked for as [`Self::set_frequency`]
     /// is.
-    pub fn switch_clock(&mut self, from_edge: u64, hz: u64, phase: Time) {
-        self.frequency = Some(ClockChange { from_edge, hz, phase: Some(phase) });
+    pub fn switch_clock(&mut self, from_edge: u64, rate: impl Into<Rate>, phase: Time) {
+        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: Some(phase) });
     }
 
     /// The change of the chip's clock that was asked for.

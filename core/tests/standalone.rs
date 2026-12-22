@@ -47,7 +47,7 @@ fn chip(ops: &[Op]) -> Standalone<Toy> {
     });
     let shared = SharedState::default();
     let config = Config {
-        hz: 2_000_000,
+        rate: 2_000_000.into(),
         ops: ops.to_vec(),
         peripherals,
         shared,

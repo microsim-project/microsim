@@ -54,7 +54,7 @@ impl Bench {
             .with_shared(&mut self.shared);
         let result = act(&mut self.rcc, &mut cx);
         if let Some(change) = cx.take_frequency() {
-            self.clock.set_frequency(change.from_edge, change.hz);
+            self.clock.set_frequency(change.from_edge, change.rate);
         }
         result
     }

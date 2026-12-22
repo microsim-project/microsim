@@ -162,7 +162,7 @@ fn build(ops: &[Op], supplies: Vec<SupplyPin>, rst: Option<MakeRst>) -> Standalo
     });
     let shared = SharedState::new(0u32);
     let config = Config {
-        hz: HZ,
+        rate: HZ.into(),
         ops: ops.to_vec(),
         peripherals,
         shared,

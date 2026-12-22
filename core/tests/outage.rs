@@ -109,7 +109,7 @@ fn board(ops: &[Op], volts: f64, other: Option<Supply>) -> (Board, Option<Source
     let mut supplies = vec![pin("1", "VCC", Supply::Positive), pin("2", "GND", Supply::Ground)];
     supplies.extend(other.map(|kind| pin("3", "VAUX", kind)));
     let config = Config {
-        hz: 1_000_000,
+        rate: 1_000_000.into(),
         ops: ops.to_vec(),
         peripherals,
         shared: SharedState::default(),
@@ -332,7 +332,7 @@ fn a_chip_finds_the_clock_of_its_board_again_when_its_supply_returns() {
         Ok(BoardClock { hz, phase: None })
     };
     let config = Config {
-        hz: 1,
+        rate: 1.into(),
         ops: vec![Op::Run(20), Op::Sleep(1)],
         peripherals: Box::new(|_: &mut Builder| (Peripherals::new(), AddressMap::new())),
         shared: SharedState::default(),

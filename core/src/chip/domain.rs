@@ -240,7 +240,7 @@ impl Domains {
         );
         assert_eq!(domain.clock.changes(), 0, "the oscillator has not been changed yet");
         domain.clock = Clock::starting(hz, domain.clock.time_of_edge(0));
-        domain.clock.change(ClockChange { from_edge: 0, hz, phase });
+        domain.clock.change(ClockChange { from_edge: 0, rate: hz.into(), phase });
         domain.oscillator = Some(PowerOn::Own(hz));
     }
 
@@ -255,7 +255,7 @@ impl Domains {
             domain.clock.follow(last + 1, &lead, lead.edge_at_or_after(time));
         } else {
             let from_edge = domain.clock.edge_at_or_after(time);
-            domain.clock.change(ClockChange { from_edge, hz, phase });
+            domain.clock.change(ClockChange { from_edge, rate: hz.into(), phase });
         }
         domain.own_edges = true;
     }
@@ -264,12 +264,12 @@ impl Domains {
     pub(super) fn start_at(&mut self, time: Time) {
         let chip = &mut self.domains[0].clock;
         assert_eq!(chip.changes(), 0, "the clock has not been changed yet");
-        *chip = Clock::starting(chip.hz(), time);
+        *chip = Clock::starting(chip.rate(), time);
         let chip = self.domains[0].clock.clone();
         for domain in &mut self.domains[1..] {
             let stopped = domain.clock.stopped().is_some();
             domain.clock = if domain.own_edges {
-                Clock::starting(domain.clock.hz(), time)
+                Clock::starting(domain.clock.rate(), time)
             } else {
                 chip.clone()
             };
@@ -670,11 +670,11 @@ mod tests {
         domains.set(gated, false, 10);
         domains.set(gated, true, 19);
         domains.set(master, false, 30);
-        domains.change_chip(ClockChange { from_edge: 40, hz: 3_000_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 40, rate: 3_000_000.into(), phase: None });
         assert_eq!(domains.clock(gated).stopped(), Some(21));
         assert_eq!(domains.clock(gated).time_of_edge(21), Time::from_us(30));
         domains.set(master, true, 50);
-        domains.change_chip(ClockChange { from_edge: 60, hz: 7_000_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 60, rate: 7_000_000.into(), phase: None });
         let chip = domains.chip().clone();
         for edge in [51, 52, 59, 60, 61, 1000] {
             assert_eq!(domains.clock(master).time_of_edge(edge - 20), chip.time_of_edge(edge));
@@ -689,7 +689,7 @@ mod tests {
         let (mut domains, _, gated) = domains();
         domains.set(gated, false, 10);
         domains.set(gated, true, 20);
-        domains.change_chip(ClockChange { from_edge: 20, hz: 2_000_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 20, rate: 2_000_000.into(), phase: None });
         let chip = domains.chip().clone();
         assert_eq!(domains.clock(gated).time_of_edge(11), chip.time_of_edge(21));
         assert_eq!(domains.clock(gated).time_of_edge(20), chip.time_of_edge(30));
@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn an_oscillator_keeps_its_frequency_when_the_chips_changes() {
         let (mut domains, crystal) = crystal();
-        domains.change_chip(ClockChange { from_edge: 40, hz: 3_000_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 40, rate: 3_000_000.into(), phase: None });
         let clock = Clock::new(1_843_200);
         assert_eq!(domains.clock(crystal).time_of_edge(500), clock.time_of_edge(500));
         assert_eq!(domains.reset(50), []);
@@ -912,7 +912,7 @@ mod tests {
         assert_eq!((domains.cycle_at(lsi, 10), domains.cycle_at(lsi, 11)), (37, 38));
         assert_eq!(domains.chip_cycle(lsi, 40), Some(13));
         assert_eq!(domains.clock(lsi).time_of_edge(38), Time::from_us(11));
-        domains.change_chip(ClockChange { from_edge: 20, hz: 500_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 20, rate: 500_000.into(), phase: None });
         assert_eq!(domains.clock(lsi).time_of_edge(47), Time::from_us(20));
         assert_eq!(domains.clock(lsi).time_of_edge(48), Time::from_us(22));
         assert_eq!(domains.reset(20), [], "it has no gate");
@@ -966,7 +966,7 @@ mod tests {
         assert!(domains.has_oscillators());
         assert_eq!((domains.ticks(clock, 0), domains.cycle_at(clock, 7)), (true, 7));
         assert_eq!(domains.clock(clock).time_of_edge(7), Time::from_us(10));
-        domains.change_chip(ClockChange { from_edge: 20, hz: 500_000, phase: None });
+        domains.change_chip(ClockChange { from_edge: 20, rate: 500_000.into(), phase: None });
         assert_eq!(domains.clock(clock).time_of_edge(21), Time::from_us(25));
     }
 

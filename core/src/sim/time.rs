@@ -213,6 +213,40 @@ impl FromStr for Time {
     }
 }
 
+/// How fast a clock runs, and how fast it is meant to.
+///
+/// The two differ for an RC oscillator, whose frequency is off its nominal one
+/// within the limits of its datasheet, and for the clocks that come from it.
+/// Time passes at the actual frequency. A limit in a datasheet, such as the
+/// fastest clock a flash keeps up with, is for the nominal one: a chip may run
+/// at 16 MHz from its RC oscillator of 16 MHz, whichever side of that it is on.
+///
+/// A number of hertz is a rate that is exact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate {
+    /// The actual frequency.
+    pub hz: u64,
+    /// The nominal frequency.
+    pub nominal_hz: u64,
+}
+
+impl Rate {
+    /// The rate of a clock of nominally `nominal_hz` that comes from this one,
+    /// divided or multiplied: it is off by the same factor, to the hertz.
+    pub fn derived(self, nominal_hz: u64) -> Rate {
+        let (hz, nominal) = (u128::from(self.hz), u128::from(self.nominal_hz));
+        let actual = (u128::from(nominal_hz) * hz + nominal / 2) / nominal;
+        Rate { hz: u64::try_from(actual).expect("a clock's frequency"), nominal_hz }
+    }
+}
+
+impl From<u64> for Rate {
+    /// A clock that runs at exactly its nominal frequency.
+    fn from(hz: u64) -> Rate {
+        Rate { hz, nominal_hz: hz }
+    }
+}
+
 /// A clock: a numbered sequence of edges on the timeline.
 ///
 /// Things that wait "n clock cycles" count edges of a clock rather than
@@ -241,7 +275,7 @@ pub struct Clock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChange {
     pub from_edge: u64,
-    pub hz: u64,
+    pub rate: Rate,
     /// The phase of the clock switched to, if it has its own: its edges
     /// fall at this time and whole periods from it, and edge `from_edge` at
     /// the first of them at or after the time it had, as a glitch-free
@@ -254,6 +288,7 @@ pub struct ClockChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Segment {
     hz: u64,
+    nominal_hz: u64,
     /// The edge and time at which this frequency took effect.
     base_edge: u64,
     base_time: Time,
@@ -268,8 +303,10 @@ struct Segment {
 
 impl Segment {
     /// A segment from `edge` at `time`, whose periods count from there.
-    fn new(hz: u64, edge: u64, time: Time) -> Segment {
-        Segment { hz, base_edge: edge, base_time: time, phase: time, periods: 0, restarted: false }
+    fn new(rate: Rate, edge: u64, time: Time) -> Segment {
+        let Rate { hz, nominal_hz } = rate;
+        let (base_edge, base_time, phase) = (edge, time, time);
+        Segment { hz, nominal_hz, base_edge, base_time, phase, periods: 0, restarted: false }
     }
 
     fn time_of_edge(&self, edge: u64) -> Time {
@@ -292,15 +329,16 @@ impl Segment {
 
 impl Clock {
     /// A clock whose edge 0 is at time zero.
-    pub fn new(hz: u64) -> Clock {
-        Clock::starting(hz, Time::ZERO)
+    pub fn new(rate: impl Into<Rate>) -> Clock {
+        Clock::starting(rate, Time::ZERO)
     }
 
     /// A clock whose edge 0 is at `time`, such as that of a chip added to
     /// a simulation that has already run.
-    pub fn starting(hz: u64, time: Time) -> Clock {
-        Self::check(hz);
-        Clock { segments: vec![Segment::new(hz, 0, time)], stopped: None, changes: 0 }
+    pub fn starting(rate: impl Into<Rate>, time: Time) -> Clock {
+        let rate = rate.into();
+        Self::check(rate.hz);
+        Clock { segments: vec![Segment::new(rate, 0, time)], stopped: None, changes: 0 }
     }
 
     fn check(hz: u64) {
@@ -311,6 +349,17 @@ impl Clock {
     /// has the frequency it ran at.
     pub fn hz(&self) -> u64 {
         self.segments[self.segments.len() - 1].hz
+    }
+
+    /// The frequency that the clock is meant to have now, which limits in a
+    /// datasheet are for: see [`Rate`].
+    pub fn nominal_hz(&self) -> u64 {
+        self.segments[self.segments.len() - 1].nominal_hz
+    }
+
+    /// The clock's current rate.
+    pub fn rate(&self) -> Rate {
+        Rate { hz: self.hz(), nominal_hz: self.nominal_hz() }
     }
 
     /// How often the clock has changed its frequency, stopped or started.
@@ -426,6 +475,7 @@ impl Clock {
         let lead = lead.expect("the first segment starts at edge 0");
         let segment = Segment {
             hz: lead.hz,
+            nominal_hz: lead.nominal_hz,
             base_edge: from_edge,
             base_time: lead.time_of_edge(other_edge),
             phase: lead.phase,
@@ -444,14 +494,15 @@ impl Clock {
 
     /// Change the frequency from the given edge onwards. Edges before it
     /// keep their times.
-    pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
-        self.change(ClockChange { from_edge, hz, phase: None });
+    pub fn set_frequency(&mut self, from_edge: u64, rate: impl Into<Rate>) {
+        self.change(ClockChange { from_edge, rate: rate.into(), phase: None });
     }
 
     /// Change the frequency as `change` says. Edges before its edge keep
     /// their times.
     pub fn change(&mut self, change: ClockChange) {
-        let ClockChange { from_edge, hz, phase } = change;
+        let ClockChange { from_edge, rate, phase } = change;
+        let Rate { hz, nominal_hz } = rate;
         Self::check(hz);
         assert!(self.stopped.is_none(), "a stopped clock has no frequency to change");
         let last = self.segments[self.segments.len() - 1];
@@ -459,12 +510,20 @@ impl Clock {
         let time = last.time_of_edge(from_edge);
         let restarted = last.restarted && from_edge == last.base_edge;
         let segment = match phase {
-            None => Segment { restarted, ..Segment::new(hz, from_edge, time) },
+            None => Segment { restarted, ..Segment::new(rate, from_edge, time) },
             Some(phase) => {
                 let periods =
                     if time < phase { 0 } else { Segment::period_at_or_after(phase, hz, time) };
                 let base_time = Segment::time_of_period(phase, hz, periods);
-                Segment { hz, base_edge: from_edge, base_time, phase, periods, restarted }
+                Segment {
+                    hz,
+                    nominal_hz,
+                    base_edge: from_edge,
+                    base_time,
+                    phase,
+                    periods,
+                    restarted,
+                }
             }
         };
         if segment != last {
@@ -589,6 +648,38 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_of_an_rc_oscillator_runs_at_its_actual_frequency() {
+        let rc = Rate { hz: 16_160_000, nominal_hz: 16_000_000 };
+        let mut clock = Clock::new(rc);
+        assert_eq!(clock.time_of_edge(16_160_000), Time::from_secs(1));
+        assert_eq!((clock.hz(), clock.nominal_hz()), (16_160_000, 16_000_000));
+        clock.set_frequency(16_160_000, 8_000_000);
+        assert_eq!((clock.hz(), clock.nominal_hz()), (8_000_000, 8_000_000), "a crystal's");
+        clock.set_frequency(16_160_000, rc.derived(2_000_000));
+        assert_eq!(clock.rate(), Rate { hz: 2_020_000, nominal_hz: 2_000_000 });
+    }
+
+    #[test]
+    fn a_derived_rate_is_rounded_to_the_nearest_hertz() {
+        let rc = Rate { hz: 16_000_005, nominal_hz: 16_000_000 };
+        assert_eq!(rc.derived(8_000_000).hz, 8_000_003);
+        assert_eq!(rc.derived(4_000_000).hz, 4_000_001);
+        assert_eq!(rc.derived(64_000_000).hz, 64_000_020);
+        assert_eq!(Rate::from(3).derived(1), Rate::from(1));
+    }
+
+    /// A clock that follows one of an RC oscillator has its nominal frequency
+    /// too.
+    #[test]
+    fn a_clock_that_follows_another_takes_its_rate() {
+        let lead = Clock::new(Rate { hz: 1_010_000, nominal_hz: 1_000_000 });
+        let mut clock = Clock::new(1_010_000);
+        clock.stop(0);
+        clock.follow(1, &lead, 5);
+        assert_eq!(clock.rate(), lead.rate());
+    }
+
+    #[test]
     fn a_period_that_is_not_a_whole_picosecond_does_not_drift() {
         // 11.0592 MHz, the classic UART crystal: the period is 90422.45... ps.
         let clock = Clock::new(11_059_200);
@@ -662,7 +753,8 @@ mod tests {
     /// and does not count.
     #[test]
     fn the_same_change_made_again_does_not_count() {
-        let change = ClockChange { from_edge: 5, hz: 120_000, phase: Some(Time::from_us(3)) };
+        let change =
+            ClockChange { from_edge: 5, rate: 120_000.into(), phase: Some(Time::from_us(3)) };
         let mut clock = Clock::new(1_000_000);
         clock.change(change);
         clock.change(change);
@@ -697,7 +789,7 @@ mod tests {
         let mut clock = Clock::new(2_000_000);
         let phase = Time::from_us(3);
         let edge_of = |k: u64| Segment::time_of_period(phase, 120_000, k);
-        clock.change(ClockChange { from_edge: 100, hz: 120_000, phase: Some(phase) });
+        clock.change(ClockChange { from_edge: 100, rate: 120_000.into(), phase: Some(phase) });
         // Edge 100 was at 50 µs, and the next edge of 120 kHz is its 6th,
         // at 53 µs.
         assert_eq!(clock.time_of_edge(99), Time::from_us(49) + Time::from_ns(500));
@@ -714,7 +806,11 @@ mod tests {
         assert_eq!(clock.edge_at_or_after(Time::from_us(51)), 100);
         // A phase still to come puts the edge at it.
         let mut clock = Clock::new(2_000_000);
-        clock.change(ClockChange { from_edge: 4, hz: 120_000, phase: Some(Time::from_us(5)) });
+        clock.change(ClockChange {
+            from_edge: 4,
+            rate: 120_000.into(),
+            phase: Some(Time::from_us(5)),
+        });
         assert_eq!(clock.time_of_edge(4), Time::from_us(5));
     }
 
@@ -804,7 +900,11 @@ mod tests {
     #[test]
     fn a_clock_follows_the_phase_of_the_clock_it_follows() {
         let mut lead = Clock::new(2_000_000);
-        lead.change(ClockChange { from_edge: 100, hz: 120_000, phase: Some(Time::from_us(3)) });
+        lead.change(ClockChange {
+            from_edge: 100,
+            rate: 120_000.into(),
+            phase: Some(Time::from_us(3)),
+        });
         let mut gated = Clock::new(2_000_000);
         gated.follow(40, &lead, 40);
         gated.follow(100, &lead, 100);
