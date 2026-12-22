@@ -54,11 +54,9 @@
 //! SLAZ440K USCI40: a USCI_A slave with UCCKPH set sends each character
 //! after its first shifted by a bit, and is undefined then.
 //!
-//! Not modelled, and a fault: a master clock whose half period is shorter
-//! than MCLK's, as the chip's pins change only on its edges, and a slave's
-//! UCxSTE that turns slave-inactive in the middle of a character, which
-//! "halts" it until when SLAU144K does not say. A UCBRx of 0 is undefined
-//! and faults.
+//! Not modelled, and a fault: a slave's UCxSTE that turns slave-inactive in the
+//! middle of a character, which "halts" it until when SLAU144K does not say. A
+//! UCBRx of 0 is undefined and faults.
 
 // TODO: measure on an MSP430G2553 how many cycles of BRCLK after a write to
 // UCxTXBUF the first edge of UCxCLK comes, when in the last cycle UCxRXIFG is
@@ -302,21 +300,14 @@ impl Spi {
         }
     }
 
-    /// Check what `regs` set up, as UCSWRST is cleared with BRCLK `clock`.
-    pub fn check(regs: &Registers, clock: Option<Tick>, cx: &BusCx) -> Result<(), PeripheralFault> {
+    /// Check what `regs` set up, as UCSWRST is cleared.
+    pub fn check(regs: &Registers) -> Result<(), PeripheralFault> {
         if !regs.master() {
             return Ok(());
         }
         if regs.br == 0 {
             return Err(PeripheralFault::Undefined {
                 what: "a UCBRx of 0, which SLAU144K section 16.3.6 divides BRCLK by",
-            });
-        }
-        let mclk = cx.clock.hz();
-        if clock.is_some_and(|clock| u64::from(regs.br) * mclk < 2 * clock.hz) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an SPI master clock whose half period is shorter than MCLK's, between \
-                       whose edges the pins do not change",
             });
         }
         Ok(())

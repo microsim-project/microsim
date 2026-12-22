@@ -382,7 +382,7 @@ impl Regs {
         }
         match self.i2c_mode() {
             true => self.i2c_view(|i2c, regs| i2c.check(regs, clock, cx)),
-            false => self.spi_view(|_, regs| Spi::check(regs, clock, cx)),
+            false => self.spi_view(|_, regs| Spi::check(regs)),
         }
     }
 

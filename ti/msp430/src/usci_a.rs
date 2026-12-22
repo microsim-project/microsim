@@ -61,6 +61,10 @@
 //! again for the whole chip (sections 15.3.14 and 16.3.7). The basic clock
 //! module faults when BRCLK changes while UCSWRST is clear.
 //!
+//! The module counts BRCLK in a clock domain of its own, so its pins change
+//! at BRCLK's edges, whatever MCLK (see [`crate::bcs::Counting`]). An SPI
+//! slave follows MCLK.
+//!
 //! In SPI mode, UCMODEx = 3, which is I2C on USCI_B only, and a UCAxMCTL
 //! other than 0, which "should be cleared when using SPI mode", are
 //! undefined and fault (sections 16.3.6 and 16.4.1).
@@ -97,7 +101,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
-use crate::bcs::{Line, Tick};
+use crate::bcs::{Counting, Line, Tick};
 use crate::port::{Pin, Pins};
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{self, Drivers, Registers as SpiRegisters, Signal, Signals, Spi};
@@ -277,6 +281,8 @@ pub struct Regs {
     clock: Option<Tick>,
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
+    /// The module's clock domain.
+    counting: Counting,
     /// The pin that carries RXD, if the package bonds one.
     rxd: Option<Pin>,
     /// The net that TXD is driven on.
@@ -330,6 +336,7 @@ pub fn new(
         unread: false,
         clock: None,
         smclk_off: false,
+        counting: Counting::default(),
         rxd,
         txd,
         spi,
@@ -338,7 +345,7 @@ pub fn new(
 }
 
 /// Keep the registers worked out and drive the outputs: again after a
-/// write, after the core sleeps or wakes, after MCLK changes, at the next
+/// write, after the core sleeps or wakes, after its clock changes, at the next
 /// thing that happens, and at a change of an input.
 async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
     let (mut driven, mut spi_driven) = (None, None);
@@ -347,6 +354,8 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
+            let clock = regs.clock.filter(|_| regs.enabled());
+            regs.counting.follow(clock, bus);
             let spi = regs.spi_view(|spi, spi_regs| spi.next(spi_regs, bus));
             let next = [regs.next_tx(), regs.next_rx(bus), spi].into_iter().flatten().min();
             let mut inputs: Vec<NetId> = regs.rx_net().into_iter().collect();
@@ -874,7 +883,7 @@ impl Regs {
                 });
             }
         }
-        self.spi_view(|_, regs| Spi::check(regs, clock, cx))
+        self.spi_view(|_, regs| Spi::check(regs))
     }
 
     /// The line that BRCLK comes from in SPI mode: none in slave mode,

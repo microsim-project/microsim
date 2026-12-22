@@ -283,6 +283,27 @@ fn ucbrs_makes_the_bits_it_selects_a_brclk_longer() {
     assert_eq!(spans(&transitions(&mcu, "P1.2")), [104, 105, 104, 104, 104, 104, 104, 104, 104]);
 }
 
+/// USCI is clocked by BRCLK, SMCLK at 1 MHz here, whatever MCLK: with
+/// MCLK at an eighth of that, a bit of UCBRx = 10 BRCLKs still lasts 10
+/// µs, not a whole number of MCLK's 8 µs. SLAU144K sections 15.3.11.1 and
+/// 5.2.
+#[test]
+fn the_transmitter_times_its_bits_from_brclk_whatever_mclk() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x30, &0x0058
+         bis.b #0x04, &0x0026
+         bis.b #0x04, &0x0041
+         mov.b #0x81, &0x0061
+         mov.b #10, &0x0062
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(2));
+    assert_eq!(spans(&transitions(&mcu, "P1.2")), [10; 9]);
+}
+
 /// In oversampling mode a bit lasts 16 BITCLK16 periods of UCBRx BRCLKs,
 /// and the UCBRFx of them that table 15-3 selects a BRCLK more: with UCBRx
 /// = 6 and UCBRFx = 8, 104 BRCLKs, which table 15-5 gives for 9600 Bd from

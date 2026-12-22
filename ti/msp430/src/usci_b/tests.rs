@@ -356,19 +356,27 @@ fn a_master_with_a_ucbr_of_0_faults() {
     assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
 }
 
-/// The pins change only at edges of MCLK, so a master clock whose half
-/// period is shorter than MCLK's, SMCLK / 1 here, is not modelled.
+/// With UCBRx = 1 the master clock is BRCLK, SMCLK at 1 MHz here: half a
+/// period of BRCLK low and half high, between MCLK's edges. SLAU144K
+/// section 16.3.6.
 #[test]
-fn a_master_clock_faster_than_half_of_mclk_faults() {
-    let fault = usci_fault(msp430_asm!(
+fn a_master_clock_of_brclk_changes_every_half_period() {
+    let mut mcu = chip(msp430_asm!(
         "mov #0x5a80, &0x0120
+         bis.b #0xa0, &0x0026
+         bis.b #0xa0, &0x0041
          mov.b #0x81, &0x0069
-         mov.b #0x29, &0x0068
+         mov.b #0x69, &0x0068
          mov.b #1, &0x006a
          bic.b #0x01, &0x0069
+         mov.b #0x55, &0x006f
          jmp ."
     ));
-    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+    run_to(&mut mcu, Time::from_ms(1));
+    let clk = transitions(&mcu, "P1.5");
+    let halves: Vec<_> = clk.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(halves, [Time::from_ns(500); 15]);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
 
 /// USCI_B has no asynchronous mode for UCSYNC clear. SLAU144K section
