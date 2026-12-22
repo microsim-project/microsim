@@ -7,7 +7,7 @@ use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{in_peripheral, in_u1, load_elf_for, part_between, read_pd2};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
@@ -975,16 +975,22 @@ fn hwb_reads_low_up_to_0v2_of_vcc_less_0v1() {
     assert_eq!(finding(&start(1.0).0), (FindingKind::UnknownInput, "the HWB pin"));
 }
 
-/// Sections 27.5.3 and 10.3.4 do not say whether a power-on reset, with
-/// RESET high, takes a low HWB for the boot loader. The model faults.
+/// Sections 27.5.3 and 10.3.4 do not say whether a reset at power-on or by
+/// the watchdog, with RESET high, takes a low HWB for the boot loader. The
+/// model faults.
 #[test]
-fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
-    let config = powered_hwbe();
-    let (mut mcu, _, hwb) = with_buttons(config);
-    mcu.drive(hwb, Drive::Low);
-    let what = "a low HWB as a power-on reset ends";
+fn a_low_hwb_as_a_reset_without_reset_low_ends_is_not_modelled() {
+    let what = "a low HWB as a reset ends that RESET does not hold";
     let fault = in_atmega32u4(in_peripheral("RESET", PeripheralFault::Unmodelled { what }));
-    assert_eq!(mcu.run_to(us(10)), Err(fault));
+    let (mut mcu, _, hwb) = with_buttons(powered_hwbe());
+    mcu.drive(hwb, Drive::Low);
+    assert_eq!(mcu.run_to(us(10)), Err(fault.clone()));
+
+    let (mut mcu, _, hwb) = with_buttons(hwbe());
+    mcu.drive(hwb, Drive::Low);
+    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert_eq!(mcu.run_to(us(20)), Err(fault));
 }
 
 /// [`board`] with the JTAG interface enabled, as the chip is shipped

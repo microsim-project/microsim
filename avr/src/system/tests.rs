@@ -41,6 +41,20 @@ fn an_external_reset_sets_extrf_and_keeps_the_other_flags() {
     assert_eq!(mcusr(&mut mcu), 0b0010);
 }
 
+/// A reset by the watchdog sets WDRF and keeps the other flags.
+///
+/// DS40002061B section 11.9.1: WDRF "is set if a Watchdog System Reset
+/// occurs", and EXTRF and PORF are not reset by it.
+#[test]
+fn a_watchdog_reset_sets_wdrf_and_keeps_the_other_flags() {
+    let mut mcu = chip();
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert_eq!(mcusr(&mut mcu), 0b1011);
+    assert_eq!(write_mcusr(&mut mcu, 0b0011), Ok(()));
+    assert_eq!(mcusr(&mut mcu), 0b0011);
+}
+
 /// A power-on reset sets PORF and clears the other flags.
 ///
 /// DS40002061B section 11.9.1: EXTRF, BORF and WDRF are each "reset by a
@@ -49,7 +63,8 @@ fn an_external_reset_sets_extrf_and_keeps_the_other_flags() {
 fn a_power_on_reset_sets_porf_and_clears_the_other_flags() {
     let mut mcu = chip();
     assert_eq!(mcu.reset(Reset::External), Ok(()));
-    assert_eq!(write_mcusr(&mut mcu, 0b0010), Ok(()));
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert_eq!(write_mcusr(&mut mcu, 0b1010), Ok(()));
     assert_eq!(mcu.reset(Reset::PowerOn), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }

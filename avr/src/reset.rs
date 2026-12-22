@@ -1,5 +1,5 @@
-//! The chip's reset logic, DS40002061B section 11: the power-on reset and
-//! the RESET pin.
+//! The chip's reset logic, DS40002061B section 11: the power-on reset, the
+//! RESET pin and the reset by the watchdog.
 //!
 //! Section 11.1: "After all reset sources have gone inactive, a delay
 //! counter is invoked, stretching the internal reset." The delay is the
@@ -18,6 +18,10 @@
 //! this model drives from the moment the chip is built: a reset does not
 //! change it.
 //!
+//! When the watchdog resets the chip, "it will generate a short reset pulse
+//! of one CK cycle duration. On the falling edge of this pulse, the delay
+//! timer starts counting" (section 11.6).
+//!
 //! On the ATmega32U4, with the HWBE fuse programmed, the HWB pin chooses
 //! where the chip starts as an external reset ends (Atmel-7766J section
 //! 27.5.3): low, the boot loader reset, whatever BOOTRST says. Table 29-6
@@ -28,11 +32,11 @@
 //!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
-//! of its own: it works out from the time of power-on and the pin's history
-//! what is left to do. A low pulse that rose since the cycle before, or
-//! whose start-up time has not yet passed, is one it has still to see
-//! through. This also catches a pulse that came and went between two of its
-//! polls, which is one shorter than a cycle of the chip.
+//! of its own: it works out from the time of power-on, the chip's last reset
+//! and the pin's history what is left to do. A low pulse that rose since the
+//! cycle before, or whose start-up time has not yet passed, is one it has still
+//! to see through. This also catches a pulse that came and went between two of
+//! its polls, which is one shorter than a cycle of the chip.
 
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
@@ -118,7 +122,8 @@ enum State {
 }
 
 /// What is to be done at cycle `now` of `clock`, with `start_up` after each
-/// reset, after power-on if `power_on`, and `pin` what the RESET pin has
+/// reset, after power-on if `power_on`, `watchdog` when the watchdog's reset
+/// pulse ended if the last reset was its, and `pin` what the RESET pin has
 /// read if the chip has one. Also a level of RESET that nobody knows, with
 /// its time.
 fn state(
@@ -126,6 +131,7 @@ fn state(
     clock: &Clock,
     start_up: Time,
     power_on: bool,
+    watchdog: Option<Time>,
     now: u64,
 ) -> (State, Option<(Level, Time)>) {
     let powered = clock.time_of_edge(0);
@@ -134,7 +140,10 @@ fn state(
         if power_on && fell <= powered { Reset::PowerOn } else { Reset::External }
     };
     // When the last reset source went inactive.
-    let mut since = power_on.then_some((powered, Reset::PowerOn, None, None));
+    let mut since = match watchdog {
+        Some(ended) => Some((ended, Reset::Watchdog, None, None)),
+        None => power_on.then_some((powered, Reset::PowerOn, None, None)),
+    };
     let mut unclear = None;
     if let Some(history) = pin {
         let &(at, level) = history.last().expect("an input's readings are never empty");
@@ -143,7 +152,7 @@ fn state(
             Level::High => {
                 let before = history.len().checked_sub(2).map(|before| history[before]);
                 if let Some((fell, Level::Low)) = before
-                    && since.is_none_or(|(powered, ..)| at > powered)
+                    && since.is_none_or(|(inactive, ..)| at > inactive)
                 {
                     since = Some(match cause(fell) {
                         Reset::External => (at, Reset::External, Some((fell, at)), Some(at)),
@@ -184,8 +193,9 @@ enum Start {
 ///
 /// Atmel-7766J section 27.5.3 says HWB is "sampled during reset rising
 /// edge". Neither it nor section 10.3.4, which has HWB "tied to ground
-/// during external reset pulse", says what a power-on reset that RESET does
-/// not hold does with a low HWB. That is a fault, as it is not modelled.
+/// during external reset pulse", says what a reset that RESET does not hold,
+/// at power-on or by the watchdog, does with a low HWB. That is a fault, as it
+/// is not modelled.
 fn boot(
     nets: &Nets,
     input: InputId,
@@ -196,7 +206,7 @@ fn boot(
     let Some(rose) = rose else {
         let level = nets.reading_at(input, released);
         if level == Level::Low {
-            let what = "a low HWB as a power-on reset ends";
+            let what = "a low HWB as a reset ends that RESET does not hold";
             return (Err(PeripheralFault::Unmodelled { what }), None);
         }
         let finding = Finding::unclear_input(level, net, released, BY_HWB);
@@ -223,14 +233,22 @@ fn boot(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let (pin, start_up, power_on, hwb) =
-        cx.regs(|logic| (logic.pin, logic.delay.time(), logic.power_on, logic.hwb));
+    let (pin, delay, power_on, hwb) =
+        cx.regs(|logic| (logic.pin, logic.delay, logic.power_on, logic.hwb));
+    let start_up = delay.time();
+    let watchdog = match cx.last_reset() {
+        Some((Reset::Watchdog, at)) => {
+            Some(cx.nets(|_, clock| clock.time_of_edge(at)) + delay.clock_period())
+        }
+        _ => None,
+    };
     let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));
+    let mut released = false;
     loop {
         let changed = net.map(|net| cx.changed(net));
         let now = cx.now();
         let (state, unclear) = cx.nets(|nets, clock| {
-            state(pin.map(|input| nets.readings(input)), clock, start_up, power_on, now)
+            state(pin.map(|input| nets.readings(input)), clock, start_up, power_on, watchdog, now)
         });
         if let (Some(net), Some((level, at))) = (net, unclear)
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
@@ -252,7 +270,7 @@ async fn behaviour(cx: Cx<Logic>) {
                     cx.report(Finding::pulse_duration(net, rose, BY));
                 }
                 // Resets the chip at power-on, and if a pulse came and went
-                // unseen.
+                // unseen. The watchdog's reset holds it already.
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 let over = match changed {
                     Some(changed) => first([cx.until(release), changed]).await.0 == 0,
@@ -262,6 +280,7 @@ async fn behaviour(cx: Cx<Logic>) {
                     }
                 };
                 if over {
+                    released = true;
                     let Some(hwb) = hwb else {
                         cx.access(|_, bus| bus.release_reset());
                         continue;
@@ -281,10 +300,17 @@ async fn behaviour(cx: Cx<Logic>) {
                     }
                 }
             }
-            State::Running => match changed {
-                Some(changed) => changed.await,
-                None => std::future::pending().await,
-            },
+            State::Running => {
+                // A reset from outside the chip, such as a test's, ends the
+                // one that held it.
+                if !released && cx.running_since().is_none() {
+                    cx.access(|_, bus| bus.release_reset());
+                }
+                match changed {
+                    Some(changed) => changed.await,
+                    None => std::future::pending().await,
+                }
+            }
         }
     }
 }

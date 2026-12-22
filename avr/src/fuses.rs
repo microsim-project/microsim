@@ -289,6 +289,11 @@ impl Delay {
         };
         ck + time_out
     }
+
+    /// One cycle of the clock source.
+    pub fn clock_period(&self) -> Time {
+        Time::from_ps(1_000_000_000_000 / self.source_hz)
+    }
 }
 
 /// tTOUT, DS40002061B table 9-2: none, 512 or 8K cycles of the watchdog

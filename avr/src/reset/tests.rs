@@ -277,6 +277,69 @@ fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
 }
 
+/// The start-up time follows a reset by the watchdog, from the end of its
+/// pulse.
+///
+/// DS40002061B section 11.6: "it will generate a short reset pulse of one CK
+/// cycle duration. On the falling edge of this pulse, the delay timer starts
+/// counting the Time-out period tTOUT." CK is 62.5 ns at 16 MHz, and then
+/// table 9-6 has 14 CK.
+#[test]
+fn the_start_up_time_follows_a_reset_by_the_watchdog() {
+    for config in [quick(), quick().program("RSTDISBL")] {
+        let mut mcu = load_elf_for(config, PB5_ON);
+        let pb5 = mcu.pin("PB5").unwrap();
+        assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+        assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+        assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+        let changes = since(&mcu, pb5, us(10));
+        assert_eq!(changes[0], (us(20), Level::Floating));
+        // SBI takes two cycles.
+        assert_eq!(changes[1], (us(20) + Time::from_ps(62_500 * (1 + 14 + 2)), Level::Low));
+        assert!(!mcu.chip.held_in_reset());
+    }
+}
+
+/// CK is the clock source, not the divided clock: as shipped, with SUT = 00,
+/// 15 of its cycles at 8 MHz end in the second cycle at 1 MHz.
+#[test]
+fn the_watchdogs_reset_pulse_counts_the_undivided_clock() {
+    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
+    let mut mcu = load_elf_for(config, PB5_ON);
+    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert_eq!(mcu.run_to(us(21)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.run_to(us(23)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.running_since(), Some(22));
+}
+
+/// RESET low during the start-up time after the watchdog's reset holds the
+/// chip, and the start-up time starts over when it rises: section 11.1, "after
+/// all reset sources have gone inactive".
+#[test]
+fn reset_low_after_a_reset_by_the_watchdog_holds_the_chip() {
+    let (mut mcu, _, button, _) = chip(quick());
+    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    press(&mut mcu, button, us(20) + Time::from_ns(500), us(40));
+    assert_eq!(mcu.run_to(us(40)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.running_since(), Some(40 * 16 + 14));
+}
+
+/// A reset from outside the chip, while the start-up time after the
+/// watchdog's holds it, starts it at once.
+#[test]
+fn a_reset_from_outside_ends_the_hold_after_the_watchdogs() {
+    let (mut mcu, ..) = chip(quick());
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert!(!mcu.chip.held_in_reset());
+}
+
 /// A RESET pin at a level nobody knows is a finding.
 ///
 /// It may or may not reset the chip.

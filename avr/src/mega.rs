@@ -1454,10 +1454,8 @@ impl Core for Cpu {
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
-        if reset_net.is_some() || power_on {
-            let input = reset_net.map(|(_, input)| input);
-            peripherals.push("RESET", reset::logic(input, delay, power_on, hwb));
-        }
+        let input = reset_net.map(|(_, input)| input);
+        peripherals.push("RESET", reset::logic(input, delay, power_on, hwb));
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, ELECTRICAL));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
