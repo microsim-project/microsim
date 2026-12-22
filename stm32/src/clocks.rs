@@ -4,7 +4,9 @@
 //!
 //! The chip's clock, which the core and every peripheral count, is HCLK.
 //! An APB peripheral runs on PCLK, HCLK divided by the APB prescaler, so a
-//! PCLK cycle is that many HCLK cycles.
+//! PCLK cycle is that many HCLK cycles. The F3 has two APBs, each with its
+//! own prescaler: APB1 with PCLK1, and APB2 with PCLK2 (RM0316 rev 10
+//! section 9.2).
 // TODO: on hardware, which HCLK edges the PCLK edges fall on after the
 // prescaler changes. The model counts PCLK cycles from wherever a
 // peripheral starts counting.
@@ -16,6 +18,8 @@ use microsim_core::sim::Rate;
 pub struct Clocks {
     hclk: Rate,
     apb_divider: u64,
+    /// APB2's, on a chip with two APBs. It is 1 on the others.
+    apb2_divider: u64,
     /// FLASH_ACR LATENCY: wait states on a flash read.
     flash_latency: u32,
     limits: FlashLimits,
@@ -90,6 +94,7 @@ impl Clocks {
         Clocks {
             hclk,
             apb_divider: 1,
+            apb2_divider: 1,
             flash_latency: 0,
             limits,
             range: 1,
@@ -131,9 +136,14 @@ impl Clocks {
         self.hclk
     }
 
-    /// HCLK cycles per PCLK cycle.
+    /// HCLK cycles per PCLK cycle, PCLK1 on a chip with two APBs.
     pub fn apb_divider(&self) -> u64 {
         self.apb_divider
+    }
+
+    /// HCLK cycles per PCLK2 cycle, on a chip with two APBs.
+    pub fn apb2_divider(&self) -> u64 {
+        self.apb2_divider
     }
 
     pub fn flash_latency(&self) -> u32 {
@@ -159,17 +169,33 @@ impl Clocks {
         Ok(())
     }
 
-    /// Change the APB prescaler, unless a peripheral is counting PCLK
-    /// cycles.
+    /// Change the APB prescaler, PCLK1's on a chip with two APBs, unless a
+    /// peripheral is counting PCLK cycles.
     pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
-        if divider != self.apb_divider && self.on_pclk > 0 {
+        self.check_pclk(divider, self.apb_divider)?;
+        self.apb_divider = divider;
+        Ok(())
+    }
+
+    /// Change PCLK2's prescaler, on a chip with two APBs, unless a peripheral
+    /// is counting PCLK cycles.
+    pub fn set_apb2_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
+        self.check_pclk(divider, self.apb2_divider)?;
+        self.apb2_divider = divider;
+        Ok(())
+    }
+
+    /// Refuse a prescaler's change from `old` to `new` while a peripheral
+    /// counts PCLK cycles. Peripherals do not say which APB they are on, so
+    /// that holds for either.
+    fn check_pclk(&self, new: u64, old: u64) -> Result<(), PeripheralFault> {
+        if new != old && self.on_pclk > 0 {
             // A USART, a timer or the WWDG works out its timing in HCLK cycles
             // from the divider when it starts, so a change would go unnoticed.
             return Err(PeripheralFault::Unmodelled {
                 what: "changing the APB prescaler while a peripheral counts PCLK cycles",
             });
         }
-        self.apb_divider = divider;
         Ok(())
     }
 
@@ -219,6 +245,26 @@ mod tests {
         clocks.hold_pclk(false);
         assert_eq!(clocks.set_apb_divider(2), Ok(()));
         assert_eq!(clocks.apb_divider(), 2);
+    }
+
+    /// On the F3, PCLK1 and PCLK2 have prescalers of their own, and neither may
+    /// change while a peripheral counts PCLK cycles.
+    ///
+    /// RM0316 rev 10 section 9.2: "Several prescalers can be used to configure
+    /// the AHB frequency, the high speed APB (APB2) and the low speed APB
+    /// (APB1) domains."
+    #[test]
+    fn the_f3_has_a_prescaler_for_each_apb() {
+        let mut clocks = Clocks::new(8_000_000, FlashLimits::F3);
+        assert_eq!(clocks.set_apb_divider(2), Ok(()));
+        assert_eq!(clocks.set_apb2_divider(4), Ok(()));
+        assert_eq!((clocks.apb_divider(), clocks.apb2_divider()), (2, 4));
+        clocks.hold_pclk(true);
+        let refusal = PeripheralFault::Unmodelled {
+            what: "changing the APB prescaler while a peripheral counts PCLK cycles",
+        };
+        assert_eq!(clocks.set_apb2_divider(1), Err(refusal));
+        assert_eq!(clocks.set_apb2_divider(4), Ok(()), "keeping it is fine");
     }
 
     /// On the G0, in range 1, up to 24 MHz with no wait state, 48 MHz with
