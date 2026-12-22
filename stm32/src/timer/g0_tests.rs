@@ -482,14 +482,31 @@ fn tim15_has_combined_but_not_asymmetric_pwm() {
     assert_eq!(write(&mut mcu, TIM15 + 0x18, 1 << 7), reserved);
 }
 
-/// RM0444 rev 6 section 25.5.4: TIM15_DIER has CC1DE but no CC2DE. Section
-/// 25.5.3: TIM15_SMCR has SMS, TS and MSM, but no ETR settings.
+/// A compare on TIM15's channel 2 requests the DMA on TIM15_CH2 with CC2DE.
+///
+/// Sources disagree. RM0444 rev 6 section 25.5.4 gives TIM15_DIER CC1DE but
+/// no CC2DE, and table 55 has a TIM15_CH2 request. A revision B STM32G071 on
+/// a NUCLEO-G071RB takes a write of CC2DE, bit 10, as of CC1DE (ENG-1147,
+/// 2026-12-22). The model has the request, as the hardware has its enable.
 #[test]
-fn tim15_has_no_cc2de_and_no_etr() {
+fn tim15_requests_the_dma_at_a_compare_on_channel_2() {
     let mut mcu = chip();
-    let reserved = refused("TIM15", "a reserved bit of TIMx_DIER");
-    assert_eq!(write(&mut mcu, TIM15 + 0x0C, 1 << 10), reserved);
-    assert_eq!(write(&mut mcu, TIM15 + 0x0C, 1 << 9), Ok(()));
+    let request = mcu.nets().find("TIM15_CH2_DMA").unwrap();
+    write(&mut mcu, TIM15 + 0x2C, 9).unwrap(); // ARR
+    write(&mut mcu, TIM15 + 0x38, 5).unwrap(); // CCR2
+    write(&mut mcu, TIM15 + 0x0C, 1 << 10).unwrap(); // DIER: CC2DE
+    write(&mut mcu, TIM15, 1).unwrap(); // CR1: CEN
+    assert_eq!(mcu.nets().level(request), Level::Low);
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.nets().level(request), Level::High);
+}
+
+/// RM0444 rev 6 section 25.5.3: TIM15_SMCR has SMS, TS and MSM, but no ETR
+/// settings.
+#[test]
+fn tim15_has_no_etr() {
+    let mut mcu = chip();
     let reserved = refused("TIM15", "a reserved bit of TIMx_SMCR");
     for bit in [3, 8, 14, 15] {
         assert_eq!(write(&mut mcu, TIM15 + 0x08, 1 << bit), reserved, "{bit}");

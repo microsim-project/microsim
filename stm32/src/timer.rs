@@ -1218,8 +1218,9 @@ pub mod g0 {
         asymmetric: false,
         // Section 25.5.2.
         cr2: CCPC | CCUS | CCDS | MMS | TI1S | ois(1) | oisn(1) | ois(2),
-        // Section 25.5.4: CC1DE, but no CC2DE.
-        dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
+        // Section 25.5.4 gives CC1DE but no CC2DE, and table 55 a TIM15_CH2
+        // request. A revision B STM32G071 takes CC2DE.
+        dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | ccde(2) | COMDE | TDE,
         // Section 25.5.6.
         egr: UG | ccg(1) | ccg(2) | COMG | TG | BG,
         event_requests: &[("TRGI_COM", TDE | COMDE)],
