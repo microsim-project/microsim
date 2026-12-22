@@ -1,9 +1,12 @@
 # The PWR of the STM32F3 series. RM0316 rev 10 chapter 7.
 # The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+# version 1.8, and checked against RM0316 rev 10 section 7.4.
 
 # The PVD's vector is EXTI's.
 
+# Section 7.4: "accessed by half-words (16-bit) or words (32-bit)".
+widths = [16, 32]
+
 [register]
-CR = { offset = 0x00, reset = 0x0000_0000 }
-CSR = { offset = 0x04, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 7.4.1
+CSR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 7.4.2

@@ -244,10 +244,21 @@ fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> 
     Err(Fault::Component { component, fault })
 }
 
-/// RM0316 rev 10 section 7.4.1: PWR_CR is at offset 0.
+/// RM0316 rev 10 section 6.4.1: CRC_DR is at offset 0.
 #[test]
 fn a_peripheral_without_a_model_names_the_register() {
-    assert_eq!(load_from(0x4000_7000), no_model("PWR", "CR", 0));
+    assert_eq!(load_from(0x4002_3000), no_model("CRC", "DR", 0));
+}
+
+/// RM0316 rev 10 section 9.4.8: PWREN, RCC_APB1ENR's bit 28, is clear after
+/// reset, so PWR has no clock.
+#[test]
+fn pwr_without_its_clock_is_refused() {
+    let what = "PWR with its clock disabled in RCC_APB1ENR";
+    let fault = PeripheralFault::Unmodelled { what };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: "PWR".into(), fault };
+    assert_eq!(load_from(0x4000_7000), Err(Fault::Component { component, fault }));
 }
 
 /// RM0316 rev 10 table 3: SYSCFG, COMP and OPAMP share a block. Sections

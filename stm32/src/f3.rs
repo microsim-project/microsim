@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, flash, rcc};
+use crate::{Constructor, Error, Model, flash, pwr, rcc};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f3/family.toml");
@@ -65,6 +65,7 @@ pub fn stm32f303xe() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers): (Constructor, _) = match kind {
         "flash" => (flash::f3::add, flash::f3::REGISTERS),
+        "pwr" => (pwr::f3::add, pwr::f3::REGISTERS),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS),
         _ => return None,
     };
