@@ -576,3 +576,18 @@ fn a_srclr_low_from_power_up_clears_the_shift_register() {
     assert_eq!(sim.nets().level_at(pins.qh_serial, stored), Level::Low);
     assert_eq!(shown(&sim, &pins, stored + ns(17)), Some(0));
 }
+
+/// Section 5: the pins of the 16-pin packages.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.q.map(pin_number), [15, 1, 2, 3, 4, 5, 6, 7]);
+    let inputs = [pins.ser, pins.srclk, pins.srclr, pins.rclk, pins.oe];
+    assert_eq!(inputs.map(pin_number), [14, 11, 10, 12, 13]);
+    assert_eq!(pin_number(pins.qh_serial), 9);
+    check_pinout(PACKAGE, pins.q.into_iter().chain(inputs).chain([pins.qh_serial]));
+}

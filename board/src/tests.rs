@@ -1,6 +1,7 @@
 //! Tests build boards from small netlists of their own, written as KiCad
 //! exports them, with parts from the standard catalogue.
 
+use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
@@ -429,6 +430,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74HC283",
             "74HC32",
             "74HC540",
+            "74HC595",
             "74HC74",
             "74HCT04",
             "74HCT138",
@@ -525,4 +527,111 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
     sim.add_source(rails.vcc, rails.gnd, 5.0);
     assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
     assert_eq!(settled(sim, net), Level::High);
+}
+
+/// A 74HC595 whose inputs are on nets of their own, and a red LED.
+fn shift_register() -> Netlist {
+    netlist(
+        &[("U1", "74HC595"), ("D1", "RED")],
+        &[
+            ("VCC", &[("U1", 16), ("U1", 10)]),
+            ("GND", &[("U1", 8), ("U1", 13), ("U1", 14), ("U1", 11)]),
+            ("/RCLK", &[("U1", 12)]),
+            ("/SRCLR", &[]),
+            ("/QA", &[("U1", 15), ("D1", 2)]),
+        ],
+    )
+}
+
+/// What `choose` makes of the parameter tpd(RCLK-Q) of the shift register's
+/// U1, on a simulation with `seed` that `params` chooses for.
+fn storage_delay(
+    seed: u64,
+    params: Param,
+    choose: impl FnOnce(Builder) -> Builder,
+) -> Result<Time, Error> {
+    let (netlist, catalogue) = (shift_register(), standard());
+    let mut sim = Sim::with_seed(seed);
+    sim.set_params(params);
+    let builder = Builder::new(&netlist, &catalogue, "VCC", "GND").leave_out("D1", "an LED");
+    let board = choose(builder).build(&mut sim)?;
+    let u1 = board.component("U1").unwrap();
+    let delay = board.parameters("U1").unwrap().time("tpd(RCLK-Q)", &sim.build(u1));
+    Ok(delay)
+}
+
+const NS: fn(u64) -> Time = Time::from_ns;
+
+/// SCLS041 rev J section 6.7: 17 ns typical and 37 ns at most.
+#[test]
+fn a_parameter_is_chosen_by_itself_or_for_its_component_or_by_the_simulation() {
+    let delay = |params, choose: fn(Builder) -> Builder| storage_delay(1, params, choose).unwrap();
+    assert_eq!(delay(Param::Maximum, |board| board), NS(37));
+    assert_eq!(delay(Param::Maximum, |board| board.params("U1", Param::Typical)), NS(17));
+    assert_eq!(delay(Param::Maximum, |board| board.param("U1", "tpd(RCLK-Q)", "30 ns")), NS(30));
+    let both = delay(Param::Maximum, |board| {
+        board.param("U1", "tpd(RCLK-Q)", "30 ns").params("U1", Param::Typical)
+    });
+    assert_eq!(both, NS(30));
+    let forced = delay(Param::Maximum, |board| board.param_force("U1", "tpd(RCLK-Q)", NS(50)));
+    assert_eq!(forced, NS(50));
+}
+
+#[test]
+fn a_parameter_that_nothing_chooses_follows_from_the_seed() {
+    let delays: Vec<_> =
+        (0..8).map(|seed| storage_delay(seed, Param::Random, |board| board).unwrap()).collect();
+    assert!(delays.iter().all(|delay| (NS(17)..=NS(37)).contains(delay)), "{delays:?}");
+    assert!(delays.iter().any(|&delay| delay != delays[0]), "{delays:?}");
+}
+
+#[test]
+fn a_parameter_that_a_component_cannot_have_is_an_error() {
+    let error = |choose: fn(Builder) -> Builder| {
+        storage_delay(0, Param::Random, choose).unwrap_err().to_string()
+    };
+    assert_eq!(
+        error(|board| board.param("U1", "tpd", "30 ns")),
+        "U1: no parameter tpd, only tpd(SRCLK-QH'), tpd(RCLK-Q), tPHL, ten, tdis"
+    );
+    assert_eq!(
+        error(|board| board.param("U1", "ten", "38 ns")),
+        "U1: parameter ten: 38 ns is outside the datasheet's limits, at most 37 ns"
+    );
+    assert_eq!(error(|board| board.param("U2", "ten", "30 ns")), "the netlist has no U2");
+    assert_eq!(error(|board| board.params("U2", Param::Typical)), "the netlist has no U2");
+    assert_eq!(
+        error(|board| board.params("D1", Param::Typical)),
+        "D1: it is left out, so it has no parameters"
+    );
+}
+
+/// SCLS041 rev J section 6.7: QA follows RCLK by tpd, here as the board sets
+/// it. What the registers hold after power-up is not known, so SRCLR clears
+/// the shift register first.
+#[test]
+fn a_parameter_that_the_board_sets_moves_the_edge_at_the_pin() {
+    let mut netlist = shift_register();
+    // SRCLR, on pin 10, goes from VCC to a net that the bench drives.
+    let srclr = netlist.nets[0].nodes.pop().unwrap();
+    netlist.nets[3].nodes.push(srclr);
+    let catalogue = standard();
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .leave_out("D1", "an LED")
+        .param("U1", "tpd(RCLK-Q)", "30 ns")
+        .build(&mut sim)
+        .unwrap();
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, board.rails().unwrap());
+    drive(&mut sim, bench, board.net("/SRCLR").unwrap(), Drive::Low);
+    let rclk = sim.build(bench).add_driver(board.net("/RCLK").unwrap(), Electrical::PLACEHOLDER);
+    sim.drive(rclk, Drive::Low);
+    sim.build(bench).spawn(move |cx| async move {
+        cx.delay(NS(100)).await;
+        cx.drive(rclk, Drive::High);
+    });
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    let qa = sim.nets().history(board.net("/QA").unwrap());
+    assert_eq!(qa.last(), Some(&(NS(130), Level::Low)));
 }

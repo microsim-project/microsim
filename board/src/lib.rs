@@ -16,6 +16,12 @@
 //! a memory with contents, or left out, such as an LED or a resistor that
 //! the test reads or drives around.
 //!
+//! The parameters of a part's datasheet, such as its delays, are set by the
+//! component's reference and the datasheet's symbol, with
+//! [`Builder::param`]. What is not set follows from the simulation's seed,
+//! unless [`Builder::params`] or [`Sim::set_params`] chooses otherwise.
+//! Parts whose delays are not parameters yet have the datasheet's maximum.
+//!
 //! What the builder cannot be sure of is an [`Error`], never a guess:
 //!
 //! - A component whose value the catalogue does not know, unless it is placed
@@ -25,6 +31,8 @@
 //! - A chip whose VCC or GND pins are not on the supply nets of those names.
 //! - A name in the builder that the netlist does not have, such as a component
 //!   to leave out that is not on the board.
+//! - A parameter that a component does not have, or a value outside its limits,
+//!   unless [`Builder::param_force`] sets it.
 //! - Two nets of one name, as the board finds nets by their names.
 //!
 //! The supply nets are driven high and low from the start, so an input tied
@@ -64,6 +72,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
+use microsim_core::param::{Param, Parameter, Parameters, Table};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
@@ -77,14 +86,17 @@ pub use microsim_netlist as netlist;
 // TODO: the values from the datasheet.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
-/// Adds a part's model to a simulation, given the net on each of its pins.
-type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId);
+/// Adds a part's model to a simulation, given the net on each of its pins and
+/// its parameters.
+type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters);
 
 /// How to put one kind of part on a board.
 #[derive(Clone)]
 pub struct Part {
     /// Its pins, by number.
     pub package: Package,
+    /// Its datasheet's parameters, which the board can set.
+    parameters: Table,
     add: Rc<Add>,
 }
 
@@ -94,7 +106,18 @@ impl Part {
         package: Package,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId) + 'static,
     ) -> Part {
-        Part { package, add: Rc::new(add) }
+        Part::with_parameters(package, Table { rows: &[] }, move |sim, pin, _| add(sim, pin))
+    }
+
+    /// A part in `package` with the parameters of `table`, added by `add` from
+    /// the net on each of its pins and from what the board chose for its
+    /// parameters.
+    pub fn with_parameters(
+        package: Package,
+        table: Table,
+        add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters) + 'static,
+    ) -> Part {
+        Part { package, parameters: table, add: Rc::new(add) }
     }
 }
 
@@ -151,6 +174,20 @@ pub struct Builder<'a> {
     placed: BTreeMap<String, Part>,
     left_out: BTreeMap<String, String>,
     left_out_values: BTreeMap<String, String>,
+    /// What is chosen for the parameters of whole components.
+    params: BTreeMap<String, Param>,
+    /// The parameters set by themselves, in the order they were set.
+    set: Vec<Set<'a>>,
+}
+
+/// A parameter of a component that the board sets.
+#[derive(Debug)]
+struct Set<'a> {
+    reference: String,
+    symbol: String,
+    value: Box<dyn Parameter + 'a>,
+    /// Whether it may be outside its limits.
+    force: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -171,6 +208,8 @@ impl<'a> Builder<'a> {
             placed: BTreeMap::new(),
             left_out: BTreeMap::new(),
             left_out_values: BTreeMap::new(),
+            params: BTreeMap::new(),
+            set: Vec::new(),
         }
     }
 
@@ -201,11 +240,83 @@ impl<'a> Builder<'a> {
         self
     }
 
-    /// Put the board on `sim`.
-    pub fn build(self, sim: &mut Sim) -> Result<Board, Error> {
-        let netlist = self.netlist;
-        for reference in self.placed.keys().chain(self.left_out.keys()) {
-            if netlist.component(reference).is_none() {
+    /// Set the parameter `symbol` of the component `reference`, such as
+    /// `"tpd(RCLK-Q)"` of `"U3"`, to one of its datasheet's values, as a
+    /// [`Param`], or to a value of its own, such as `"30 ns"`. The board does
+    /// not build if the component has no such parameter, or if the value is
+    /// outside the datasheet's limits.
+    ///
+    /// What is not set, [`Builder::params`] chooses, or else the simulation.
+    pub fn param(
+        self,
+        reference: impl Into<String>,
+        symbol: impl Into<String>,
+        value: impl Parameter + 'a,
+    ) -> Self {
+        self.set(reference.into(), symbol.into(), Box::new(value), false)
+    }
+
+    /// Set a parameter as [`Builder::param`] does, but to a value outside the
+    /// datasheet's limits too, as of a part out of its specification.
+    pub fn param_force(
+        self,
+        reference: impl Into<String>,
+        symbol: impl Into<String>,
+        value: impl Parameter + 'a,
+    ) -> Self {
+        self.set(reference.into(), symbol.into(), Box::new(value), true)
+    }
+
+    /// Choose which of its datasheet's values each parameter of the component
+    /// `reference` takes that is not set by itself, in place of the
+    /// simulation's choice. For the whole board, that is
+    /// [`Sim::set_params`].
+    pub fn params(mut self, reference: impl Into<String>, param: Param) -> Self {
+        self.params.insert(reference.into(), param);
+        self
+    }
+
+    fn set(
+        mut self,
+        reference: String,
+        symbol: String,
+        value: Box<dyn Parameter + 'a>,
+        force: bool,
+    ) -> Self {
+        self.set.push(Set { reference, symbol, value, force });
+        self
+    }
+
+    /// The parameters of the component `reference`, placed as `part`, as the
+    /// board chooses them.
+    fn parameters(&self, reference: &str, part: &Part) -> Result<Parameters, Error> {
+        let mut parameters = Parameters::new(part.parameters);
+        if let Some(&param) = self.params.get(reference) {
+            parameters = parameters.params(param);
+        }
+        for Set { symbol, value, force, .. } in
+            self.set.iter().filter(|set| set.reference == reference)
+        {
+            let set = match force {
+                false => parameters.param(symbol, &**value),
+                true => parameters.param_force(symbol, &**value),
+            };
+            parameters =
+                set.map_err(|why| Error::Parameter { reference: reference.to_owned(), why })?;
+        }
+        Ok(parameters)
+    }
+
+    /// The components that a parameter is chosen for.
+    fn with_parameters(&self) -> impl Iterator<Item = &String> {
+        self.params.keys().chain(self.set.iter().map(|set| &set.reference))
+    }
+
+    /// Check that the netlist has what the builder names.
+    fn check_names(&self) -> Result<(), Error> {
+        let named = self.placed.keys().chain(self.left_out.keys()).chain(self.with_parameters());
+        for reference in named {
+            if self.netlist.component(reference).is_none() {
                 return Err(Error::NotInNetlist { reference: reference.clone() });
             }
             if self.placed.contains_key(reference) && self.left_out.contains_key(reference) {
@@ -213,10 +324,17 @@ impl<'a> Builder<'a> {
             }
         }
         for value in self.left_out_values.keys() {
-            if !netlist.components.iter().any(|component| &component.value == value) {
+            if !self.netlist.components.iter().any(|component| &component.value == value) {
                 return Err(Error::NoSuchValue { value: value.clone() });
             }
         }
+        Ok(())
+    }
+
+    /// Put the board on `sim`.
+    pub fn build(self, sim: &mut Sim) -> Result<Board, Error> {
+        let netlist = self.netlist;
+        self.check_names()?;
 
         let mut board = Board::default();
         let mut codes = BTreeMap::new();
@@ -262,6 +380,10 @@ impl<'a> Builder<'a> {
                         .get(reference)
                         .or_else(|| self.left_out_values.get(&component.value));
                     if let Some(reason) = reason {
+                        if self.with_parameters().any(|other| other == reference) {
+                            let why = "it is left out, so it has no parameters".to_owned();
+                            return Err(Error::Parameter { reference: reference.clone(), why });
+                        }
                         board.left_out.push((reference.clone(), reason.clone()));
                         continue;
                     }
@@ -280,7 +402,9 @@ impl<'a> Builder<'a> {
             let id = sim.add_component(reference, Some(&component.value));
             sim.set_rails(id, rails);
             board.components.insert(reference.clone(), id);
-            (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1]);
+            let parameters = self.parameters(reference, part)?;
+            (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1], &parameters);
+            board.parameters.insert(reference.clone(), parameters);
         }
         Ok(board)
     }
@@ -338,6 +462,7 @@ pub struct Board {
     nets: BTreeMap<String, NetId>,
     pins: BTreeMap<(String, String), NetId>,
     components: BTreeMap<String, ComponentId>,
+    parameters: BTreeMap<String, Parameters>,
     left_out: Vec<(String, String)>,
     rails: Option<Rails>,
 }
@@ -364,6 +489,12 @@ impl Board {
     /// `reference` is, which its findings name.
     pub fn component(&self, reference: &str) -> Option<ComponentId> {
         self.components.get(reference).copied()
+    }
+
+    /// The parameters of the placed component `reference`, with their limits
+    /// and what the board chose for them.
+    pub fn parameters(&self, reference: &str) -> Option<&Parameters> {
+        self.parameters.get(reference)
     }
 
     /// The components left off the board and why, in the netlist's order.
@@ -394,6 +525,9 @@ pub enum Error {
     PlacedAndLeftOut { reference: String },
     /// The netlist has two nets of this name.
     TwoNets { name: String },
+    /// The builder sets a parameter that the component does not have, or to a
+    /// value it cannot have.
+    Parameter { reference: String, why: String },
 }
 
 impl fmt::Display for Error {
@@ -418,6 +552,7 @@ impl fmt::Display for Error {
                 write!(f, "{reference} is both placed and left out")
             }
             Error::TwoNets { name } => write!(f, "two nets are named {name}"),
+            Error::Parameter { reference, why } => write!(f, "{reference}: {why}"),
         }
     }
 }

@@ -35,6 +35,7 @@ use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
 /// The electrical characteristics of the model's drivers.
@@ -176,6 +177,23 @@ pub const SN74_4V5: Table = {
         ],
     }
 };
+
+/// The pins of the D, N, NS, J, DB and PW packages of the datasheet's table
+/// 5-1: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        ser: pin(14),
+        srclk: pin(11),
+        srclr: pin(10),
+        rclk: pin(12),
+        oe: pin(13),
+        q: [15, 1, 2, 3, 4, 5, 6, 7].map(&pin),
+        qh_serial: pin(9),
+    }
+}
 
 /// What contention findings name QA to QH by.
 const Q: [&str; 8] = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"];

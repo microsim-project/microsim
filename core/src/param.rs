@@ -239,7 +239,7 @@ pub fn draw(seed: u64, reference: &str, symbol: &str) -> u64 {
 /// Each method gives it as a setting of one quantity. Which one is called
 /// follows from the parameter's description, so text is read in the
 /// parameter's units, and a time for a voltage is an error.
-pub trait Parameter {
+pub trait Parameter: fmt::Debug {
     fn time(&self) -> Result<Setting<Time>, NotA>;
     fn frequency(&self) -> Result<Setting<Frequency>, NotA>;
     fn voltage(&self) -> Result<Setting<Voltage>, NotA>;

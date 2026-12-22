@@ -1,9 +1,10 @@
 //! The parts of `microsim-parts` that a board can be built from.
 //!
 //! [`standard`] has each part with a package under the part number its
-//! datasheet gives, such as `74LS00`, at the datasheet's maximum delays: a
-//! board that only works with faster parts than those is not one to rely
-//! on. For 74HC and 74HCT parts, those are the maximum over −40 °C to 85 °C at
+//! datasheet gives, such as `74LS00`. The delays of a 74HC595 are parameters,
+//! which the board and the simulation choose: see [`Part::with_parameters`].
+//! The others are at the datasheet's maximum delays: a board that only works
+//! with faster parts than those is not one to rely on. For 74HC and 74HCT parts, those are the maximum over −40 °C to 85 °C at
 //! VCC = 4.5 V, the slowest the datasheets give near 5 V. A
 //! netlist that names a part more loosely, such as `74189` for a
 //! 74F189, says nothing of its family or maker, so the catalogue does not
@@ -19,9 +20,9 @@
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Resistance};
 use microsim_parts::logic::{
-    hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
-    hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
-    ls245, ls273, ls283, ls593,
+    hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hc595, hct04, hct138, hct139, hct151,
+    hct161, hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161,
+    ls173, ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
 use microsim_parts::passive::{capacitor, crystal, resistor};
@@ -51,6 +52,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HC283", part!(hc283, MAX_85C_4V5));
     catalogue.insert("74HC32", part!(hc32, MAX_SN74_4V5));
     catalogue.insert("74HC540", part!(hc540, MAX_SN74_4V5));
+    catalogue.insert("74HC595", hc595());
     catalogue.insert("74HC74", part!(hc74, MAX_SN74_4V5));
     catalogue.insert("74HCT04", part!(hct04, MAX_SN74_4V5));
     catalogue.insert("74HCT138", part!(hct138, MAX_85C_4V5));
@@ -83,6 +85,14 @@ pub fn standard() -> Catalogue {
         }),
     );
     catalogue
+}
+
+/// A 74HC595, as an SN74HC595 at VCC = 4.5 V.
+fn hc595() -> Part {
+    Part::with_parameters(hc595::PACKAGE, hc595::SN74_4V5, |sim, pin, parameters| {
+        let timing = hc595::Timing::of(parameters, hc595::Requirements::SN74_4V5, sim);
+        hc595::add(sim, hc595::pinout(pin), timing);
+    })
 }
 
 /// A resistor of `resistance`, to place on a board. See [`mod@resistor`] for
