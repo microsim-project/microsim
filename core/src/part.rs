@@ -7,7 +7,7 @@ use microsim_loader::Segment;
 use crate::chip::{BuildError, Core, Machine, NoSuchPin, Wiring};
 use crate::finding::ComponentId;
 use crate::param::{Param, Parameter};
-use crate::sim::net::{Crystal, Element, NetId};
+use crate::sim::net::NetId;
 use crate::sim::{Cpu, Id, Sim};
 
 /// A part before it is placed, as its family models it: what a builder
@@ -24,12 +24,6 @@ pub trait Blueprint {
     /// in the bits as the datasheet writes them, as a programmer does.
     /// The error says why not, such as that the part has no such fuse.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), String>;
-
-    /// Put a crystal of `hz` between the pads `pads`, such as PB6 and PB7,
-    /// in either order. The part's settings decide whether it runs from
-    /// it. The error says why not, such as that no oscillator of the part
-    /// is on those pads.
-    fn crystal(&mut self, pads: [&str; 2], hz: u64) -> Result<(), String>;
 
     /// Set the parameter `symbol` of the part's datasheet, such as
     /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, or a value
@@ -69,21 +63,6 @@ pub fn place<C: Core>(
     sim: &mut Sim,
 ) -> Result<Part, BuildError> {
     Machine::<C>::builder(reference, config).wiring(wiring).load(firmware).build_part(sim)
-}
-
-/// Place `crystal` between the pins `pins` of `part`, as a component named
-/// after it, such as "U1's crystal": what a family's blueprint does with a
-/// crystal that [`Blueprint::crystal`] gave it.
-pub fn place_crystal(
-    sim: &mut Sim,
-    part: &Part,
-    pins: [&str; 2],
-    crystal: Crystal,
-) -> Result<(), NoSuchPin> {
-    let ends = [part.pin(pins[0])?, part.pin(pins[1])?];
-    let reference = format!("{}'s crystal", sim.component(part.component()).reference);
-    sim.build_component(reference, None).add_element(Element::Crystal { ends, crystal });
-    Ok(())
 }
 
 /// A part placed in a simulation, whatever it is: a microcontroller, a

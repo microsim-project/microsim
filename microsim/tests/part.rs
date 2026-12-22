@@ -7,7 +7,7 @@ use microsim::loader::{LoadError, Segment};
 use microsim::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
 use microsim::units::Frequency;
-use microsim::{PartBuilder, PartError, part};
+use microsim::{Part, PartBuilder, PartError, part};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
 fn board() -> (Sim, Rails, NetId) {
@@ -26,6 +26,12 @@ fn firmware(path: &str) -> Vec<u8> {
 /// The error of a step that must fail.
 fn refused(built: Result<PartBuilder, PartError>) -> PartError {
     built.err().expect("the step is refused")
+}
+
+/// Put Y1 between the pads `pads` of `part`.
+fn place_crystal(sim: &mut Sim, part: &Part, pads: [&str; 2], crystal: Crystal) {
+    let ends = pads.map(|pad| part.pin(pad).unwrap());
+    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
 }
 
 /// The levels that `net` took after the start, in order.
@@ -150,8 +156,7 @@ fn an_msp430_built_by_name_runs_from_the_crystal_on_its_pins() {
         let u1 = part("MSP430G2553IN20").unwrap().pad("P1.0", led).unwrap();
         let u1 = u1.memory("flash", &flash).unwrap().rails(rails).build("U1", &mut sim).unwrap();
         if let Some(crystal) = crystal {
-            let ends = ["P2.6", "P2.7"].map(|pin| u1.pin(pin).unwrap());
-            sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+            place_crystal(&mut sim, &u1, ["P2.6", "P2.7"], crystal);
         }
         sim.run_until(Time::from_ms(20)).map(|_| levels(&sim, led))
     };
@@ -164,10 +169,9 @@ fn an_msp430_built_by_name_runs_from_the_crystal_on_its_pins() {
     assert!(fault.contains(what), "{fault}");
 }
 
-/// SLAS735J table 2: XIN and XOUT are on P2.6 and P2.7. Its memory map has
-/// flash and information memory to program.
+/// SLAS735J's memory map has flash and information memory to program.
 #[test]
-fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
+fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses() {
     let n20 = || part("MSP430G2553IN20").unwrap();
     assert!(n20().memory("info", &[0xFF; 0x100]).is_ok());
     let error = refused(n20().memory("ram", &[0]));
@@ -177,11 +181,6 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
     let error = refused(n20().fuse("BSLSKEY", 0));
     let PartError::Fuse { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "the MSP430G2553 has no fuse BSLSKEY");
-
-    let error = refused(n20().crystal("P2.6", "P2.7", 32_768));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    let what = "a crystal by its frequency alone, which does not give its start-up time";
-    assert!(why.starts_with(what), "{why}");
 
     let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(n20().firmware(&elf));
@@ -297,20 +296,10 @@ fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
 }
 
 /// The RP2040 runs its boot ROM first, which loads the firmware from the
-/// flash on the board (RP2040 datasheet section 2.8). Section 2.16.1: the
-/// crystal oscillator, on XIN and XOUT (table 638), takes "1 MHz to 15 MHz
-/// crystals".
+/// flash on the board (RP2040 datasheet section 2.8).
 #[test]
-fn an_rp2040_takes_its_boot_rom_and_a_crystal_but_no_firmware_fuses_or_parameters() {
+fn an_rp2040_takes_its_boot_rom_but_no_firmware_fuses_or_parameters() {
     let rp2040 = || part("RP2040").unwrap();
-    assert!(rp2040().crystal("XOUT", "XIN", 12_000_000).is_ok());
-    let error = refused(rp2040().crystal("XIN", "XOUT", 16_000_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "a crystal of 16000000 Hz: the crystal oscillator takes 1 to 15 MHz");
-    let error = refused(rp2040().crystal("GPIO0", "GPIO1", 12_000_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "a crystal between GPIO0 and GPIO1, where no oscillator is");
-
     let error = refused(rp2040().memory("sram", &[0]));
     let PartError::Memory { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "sram is not a memory to program: that is rom, the boot ROM");
@@ -322,23 +311,6 @@ fn an_rp2040_takes_its_boot_rom_and_a_crystal_but_no_firmware_fuses_or_parameter
     assert_eq!(why, "the RP2040 has no parameter tPOR");
     let error = refused(rp2040().firmware(&firmware("stm32/tests/firmware/blink.elf")));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
-}
-
-/// RP2040 datasheet section 1.4.2: XIN and XOUT "Connect a crystal to RP2040's
-/// crystal oscillator". The builder places it with the part.
-#[test]
-fn an_rp2040_built_by_name_has_its_crystal_between_xin_and_xout() {
-    let (mut sim, rails, _) = board();
-    let u1 = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap().rails(rails);
-    let u1 = u1.crystal("XOUT", "XIN", 12_000_000).unwrap().build("U1", &mut sim).unwrap();
-    let ends = ["XIN", "XOUT"].map(|pin| u1.pin(pin).unwrap());
-    let placed = ends.map(|net| sim.nets().elements_on(net).collect::<Vec<_>>());
-    assert_eq!(placed[0].len(), 1);
-    assert_eq!(placed[0], placed[1]);
-    let crystal = Crystal::new(Frequency::from_mhz(12));
-    assert_eq!(sim.nets().element(placed[0][0]), Element::Crystal { ends, crystal });
-    let component = sim.nets().component_of_element(placed[0][0]);
-    assert_eq!(sim.component(component).reference, "U1's crystal");
 }
 
 /// The RP2040's memories are its boot ROM and its SRAM. The firmware is in
@@ -483,110 +455,38 @@ fn firmware_the_memory_does_not_take_fails_the_build() {
     assert!(matches!(error, PartError::Build(BuildError::Load(_))), "{error}");
 }
 
-/// An Arduino Uno's clock: a 16 MHz crystal, and a low fuse of 0xFF, which
-/// selects the low power crystal oscillator for 8 to 16 MHz, undivided
-/// (DS40002061B tables 9-3 and 28-9). `blink.c` then toggles PB5 every
-/// 15990784 cycles, 0.999424 s.
-#[test]
-fn an_avr_runs_from_the_crystal_its_fuses_select() {
-    let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let led = sim.add_net("LED");
-    part("ATmega328P-PU")
-        .and_then(|part| part.pad("PB5", led))
-        .and_then(|part| part.crystal("PB6", "PB7", 16_000_000))
-        .and_then(|part| part.fuse("CKSEL", 0b1111))
-        .and_then(|part| part.fuse("SUT", 0b11))
-        .and_then(|part| part.fuse("CKDIV8", 1))
-        .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
-        .and_then(|part| part.rails(rails).build("U1", &mut sim))
-        .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(sim.run_until(Time::from_ms(900)), Ok(Stop::Deadline));
-    assert_eq!(levels(&sim, led), [Level::Low]);
-    assert_eq!(sim.run_until(Time::from_ms(1100)), Ok(Stop::Deadline));
-    assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
-}
-
-/// The same firmware from a crystal that is a part of the board, placed after
-/// the chip. Without one, the chip that needs it stops the run.
+/// An Arduino Uno's clock: a 16 MHz crystal on PB6 and PB7, which carry XTAL1
+/// and XTAL2 (DS40002061B figure 1-1), and a low fuse of 0xFF, which selects
+/// the low power crystal oscillator for 8 to 16 MHz, undivided (tables 9-3 and
+/// 28-9). `blink.c` then toggles PB5 every 15990784 cycles, 0.999424 s. Without
+/// a crystal there, the chip that needs it stops the run.
 #[test]
 fn an_avr_runs_from_the_crystal_on_its_pins() {
-    let run = |crystal: bool| {
+    let run = |pads: Option<[&str; 2]>, time| {
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 5.0);
         let led = sim.add_net("LED");
-        let u1 = part("ATmega328P-PU").unwrap().pad("PB5", led).unwrap();
-        let u1 = u1.fuse("CKSEL", 0b1111).unwrap().fuse("CKDIV8", 1).unwrap();
-        let u1 = u1.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")).unwrap();
-        let u1 = u1.rails(rails).build("U1", &mut sim).unwrap();
-        if crystal {
-            let ends = ["PB6", "PB7"].map(|pin| u1.pin(pin).unwrap());
-            let crystal = Crystal::new(Frequency::from_mhz(16));
-            sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        let u1 = part("ATmega328P-PU")
+            .and_then(|part| part.pad("PB5", led))
+            .and_then(|part| part.fuse("CKSEL", 0b1111))
+            .and_then(|part| part.fuse("SUT", 0b11))
+            .and_then(|part| part.fuse("CKDIV8", 1))
+            .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
+            .and_then(|part| part.rails(rails).build("U1", &mut sim))
+            .unwrap_or_else(|error| panic!("{error}"));
+        if let Some(pads) = pads {
+            place_crystal(&mut sim, &u1, pads, Crystal::new(Frequency::from_mhz(16)));
         }
-        sim.run_until(Time::from_ms(1100)).map(|_| levels(&sim, led))
+        sim.run_until(Time::from_ms(time)).map(|_| levels(&sim, led))
     };
-    assert_eq!(run(true).unwrap(), [Level::Low, Level::High]);
-    let fault = run(false).unwrap_err().to_string();
-    let what = "running from the low power crystal oscillator (CKSEL) without a crystal";
-    assert!(fault.contains(what), "{fault}");
-}
-
-/// DS40002061B figure 1-1: XTAL1 and XTAL2 are on PB6 and PB7.
-#[test]
-fn a_crystal_goes_only_where_an_oscillator_is() {
-    let error = refused(part("ATmega328P-PU").unwrap().crystal("PB0", "PB1", 16_000_000));
-    assert_eq!(
-        error.to_string(),
-        "the ATmega328P-PU cannot have a crystal between PB0 and PB1: \
-         XTAL1 and XTAL2 are on PB6 and PB7"
-    );
-    let error = refused(part("ATmega328P-PU").unwrap().crystal("PB6", "PB9", 16_000_000));
-    assert!(matches!(error, PartError::NoSuchPad { .. }), "{error}");
-    assert!(part("ATmega328P-PU").unwrap().crystal("PB7", "PB6", 16_000_000).is_ok());
-}
-
-#[test]
-fn a_crystal_takes_its_pads_from_the_board() {
-    let (_, _, net) = board();
-    let builder = part("ATmega328P-PU").unwrap().crystal("PB6", "PB7", 16_000_000).unwrap();
-    let error = refused(builder.pad("PB6", net));
-    assert_eq!(
-        error.to_string(),
-        "the ATmega328P-PU cannot have a board net on PB6, which a crystal takes"
-    );
-    let builder = part("ATmega328P-PU").unwrap().pad("PB7", net).unwrap();
-    let error = refused(builder.crystal("PB6", "PB7", 16_000_000));
-    assert_eq!(
-        error.to_string(),
-        "the ATmega328P-PU cannot have a crystal on PB7, which is on a board net"
-    );
-}
-
-/// DS12232 rev 5 table 12: the STM32G071's HSE is on PF0 and PF1, its LSE on
-/// PC14 and PC15, so a board may have a crystal for each.
-#[test]
-fn an_stm32s_crystal_is_between_the_pins_of_an_oscillator() {
-    let lqfp64 = || part("STM32G071RBT").unwrap();
-    let hse = lqfp64().crystal("PF0", "PF1", 8_000_000).unwrap();
-    assert!(hse.crystal("PC15", "PC14", 32_768).is_ok());
-    let error = refused(lqfp64().crystal("PA0", "PA1", 8_000_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "a crystal between PA0 and PA1, where no oscillator is");
-}
-
-/// A crystal that the builder takes is on the part's pins, named after the
-/// part.
-#[test]
-fn an_stm32s_crystal_is_placed_with_the_part() {
-    let (mut sim, rails, _) = board();
-    let builder = part("STM32G071RBT").unwrap().crystal("PF0", "PF1", 8_000_000).unwrap();
-    let built = builder.rails(rails).build("U1", &mut sim).unwrap();
-    let net = built.pin("PF0").unwrap();
-    let on: Vec<_> = sim.nets().elements_on(net).collect();
-    let [crystal] = on[..] else { panic!("{} elements on PF0", on.len()) };
-    let component = sim.nets().component_of_element(crystal);
-    assert_eq!(sim.component(component).reference, "U1's crystal");
+    let xtal = Some(["PB6", "PB7"]);
+    assert_eq!(run(xtal, 900).unwrap(), [Level::Low]);
+    assert_eq!(run(xtal, 1100).unwrap(), [Level::Low, Level::High]);
+    for pads in [None, Some(["PB0", "PB1"])] {
+        let fault = run(pads, 1100).unwrap_err().to_string();
+        let what = "running from the low power crystal oscillator (CKSEL) without a crystal";
+        assert!(fault.contains(what), "{fault}");
+    }
 }
 
 /// The firmware as a programmer writes it into flash, not as an ELF file.
@@ -665,29 +565,22 @@ fn an_stm8_built_by_name_runs_from_the_crystal_on_its_pins() {
     let run = |hz| {
         let (mut sim, rails, led) = board();
         let u1 = part("STM8S103F3P").unwrap().pad("PD4", led).unwrap().rails(rails);
-        let u1 = u1.crystal("PA1", "PA2", hz).unwrap();
         let segments = [Segment { addr: 0x8000, data: data.clone() }];
-        u1.segments(&segments).build("U1", &mut sim).unwrap();
+        let u1 = u1.segments(&segments).build("U1", &mut sim).unwrap();
+        place_crystal(&mut sim, &u1, ["PA1", "PA2"], Crystal::new(Frequency::from_hz(hz)));
         sim.run_until(Time::from_ms(10)).map(|_| levels(&sim, led))
     };
     assert_eq!(run(8_000_000).unwrap().last(), Some(&Level::High));
     let fault = run(20_000_000).unwrap_err().to_string();
-    let crystal = "CLK: U1's crystal on the board, a crystal outside the 1 to 16 MHz";
+    let crystal = "CLK: Y1 on the board, a crystal outside the 1 to 16 MHz";
     assert!(fault.contains(crystal), "{fault}");
-    let error = refused(part("STM8S103F3P").unwrap().crystal("PA1", "PA2", 0));
-    assert!(matches!(error, PartError::Crystal { .. }), "{error}");
 }
 
-/// DS6120 rev 15 table 6: OSCIN and OSCOUT are on PA1 and PA2. Its memory
-/// map has the data EEPROM, the option bytes and flash to program.
+/// DS6120 rev 15's memory map has the data EEPROM, the option bytes and flash
+/// to program.
 #[test]
-fn an_stm8_takes_a_crystal_and_its_memories_but_no_fuses_or_elf_files() {
+fn an_stm8_takes_its_memories_but_no_fuses_or_elf_files() {
     let tssop20 = || part("STM8S103F3P").unwrap();
-    assert!(tssop20().crystal("PA1", "PA2", 16_000_000).is_ok());
-    let error = refused(tssop20().crystal("PA2", "PA3", 16_000_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "a crystal between PA2 and PA3: OSCIN and OSCOUT are on PA1 and PA2");
-
     assert!(tssop20().memory("option", &[0x00]).is_ok());
     let error = refused(tssop20().memory("ram", &[0]));
     let PartError::Memory { why, .. } = error else { panic!("{error}") };
@@ -859,10 +752,6 @@ fn a_logic_chip_is_refused_what_only_a_microcontroller_has() {
     assert_eq!(
         refused(builder().fuse("CKSEL", 0)).to_string(),
         "cannot set a fuse of the SN74HC595N: it has no fuses"
-    );
-    assert_eq!(
-        refused(builder().crystal("QA", "QB", 16_000_000)).to_string(),
-        "the SN74HC595N cannot have a crystal: it has no oscillator"
     );
     assert_eq!(
         refused(builder().memory("flash", &[0])).to_string(),

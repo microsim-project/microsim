@@ -9,8 +9,9 @@ use microsim::desc::Chip;
 use microsim::devices::serial::{Frame, SerialPort};
 use microsim::loader::parse_ihex;
 use microsim::registry::{self, Family, Listing};
-use microsim::sim::net::{NetId, Rails};
+use microsim::sim::net::{Crystal, Element, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
+use microsim::units::Frequency;
 use microsim::{Part, PartBuilder, PartError};
 
 /// Run firmware on a part with nothing connected to it, until it has
@@ -79,26 +80,29 @@ pub fn run(args: &Args) -> Result<(), String> {
     let volts = if listing.family == Family::Avr { 5.0 } else { 3.3 };
     let rails = sim.add_supply("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
+    if listing.family == Family::Avr {
+        let net = |signal| part.pin(pad(chip, signal)).map_err(|error| error.to_string());
+        let ends = [net("XTAL1")?, net("XTAL2")?];
+        let crystal = Crystal::new(Frequency::from_hz(AVR_CLOCK_HZ));
+        sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    }
     simulate(sim, rails, &part, (listing, chip), args)
 }
 
-/// An AVR as on an Arduino board: on a crystal of [`AVR_CLOCK_HZ`] with an
-/// Arduino Uno's low fuse, 0xFF, the low power crystal oscillator for 8 to
-/// 16 MHz, undivided.
+/// The name of the pad of `chip` that carries `signal`.
+fn pad<'a>(chip: &'a Chip, signal: &'a str) -> &'a str {
+    let pad = chip.pads.iter().find(|pad| pad.functions.iter().any(|f| f.signal == signal));
+    pad.map_or(signal, |pad| &pad.name)
+}
+
+/// An AVR with the fuses it has on an Arduino board: an Arduino Uno's low fuse,
+/// 0xFF, selects the low power crystal oscillator for 8 to 16 MHz, undivided.
 ///
 /// JTAGEN and HWBE are unprogrammed where the chip has them, as on the
 /// Arduino boards, so that port F's pins are the port's and a reset starts
 /// the firmware, not a boot loader. The other fuses are as shipped.
 fn arduino(builder: PartBuilder, chip: &Chip) -> Result<PartBuilder, PartError> {
-    let pad = |signal| {
-        let pad = chip.pads.iter().find(|pad| pad.functions.iter().any(|f| f.signal == signal));
-        pad.map_or(signal, |pad| &pad.name[..])
-    };
-    let mut builder = builder
-        .crystal(pad("XTAL1"), pad("XTAL2"), AVR_CLOCK_HZ)?
-        .fuse("CKSEL", 0b1111)?
-        .fuse("SUT", 0b11)?
-        .fuse("CKDIV8", 1)?;
+    let mut builder = builder.fuse("CKSEL", 0b1111)?.fuse("SUT", 0b11)?.fuse("CKDIV8", 1)?;
     for fuse in ["JTAGEN", "HWBE"] {
         if chip.fuses.iter().any(|byte| byte.fields.iter().any(|field| field.name == fuse)) {
             builder = builder.fuse(fuse, 1)?;

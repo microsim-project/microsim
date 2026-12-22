@@ -55,8 +55,8 @@ use crate::stm32;
 pub fn part(name: &str) -> Result<PartBuilder, PartError> {
     let listing = registry::find(name)?;
     let blueprint = blueprint(listing)?;
-    let (wiring, crystals, firmware) = (Wiring::default(), Vec::new(), Vec::new());
-    Ok(PartBuilder { listing, package: listing.pinout, blueprint, wiring, crystals, firmware })
+    let (wiring, firmware) = (Wiring::default(), Vec::new());
+    Ok(PartBuilder { listing, package: listing.pinout, blueprint, wiring, firmware })
 }
 
 /// The part as its family models it.
@@ -115,8 +115,6 @@ pub struct PartBuilder {
     package: &'static Package,
     blueprint: Box<dyn Blueprint>,
     wiring: Wiring,
-    /// The pads that crystals take.
-    crystals: Vec<String>,
     firmware: Vec<Segment>,
 }
 
@@ -178,36 +176,12 @@ impl PartBuilder {
     }
 
     fn connect(&mut self, pad: &str, net: NetId) -> Result<(), PartError> {
-        if self.crystals.iter().any(|taken| taken == pad) {
-            let why = format!("a board net on {pad}, which a crystal takes");
-            return Err(PartError::Crystal { part: self.name().into(), why });
-        }
         match self.wiring.pins.insert(pad.to_owned(), net) {
             Some(other) if other != net => {
                 Err(PartError::Connected { part: self.name().into(), pad: pad.into() })
             }
             _ => Ok(()),
         }
-    }
-
-    /// Put a crystal, or a ceramic resonator, of `hz` between the pads `a`
-    /// and `b`, such as `"PB6"` and `"PB7"` on an ATmega328P. An oscillator
-    /// of the part must be on them. The part's fuses or its firmware decide
-    /// whether it runs from the crystal.
-    ///
-    /// The crystal takes both pads, so neither goes on a net of the board.
-    // TODO: a crystal as a part on the pins' nets, which replaces this.
-    pub fn crystal(mut self, a: &str, b: &str, hz: u64) -> Result<Self, PartError> {
-        self.has_pad(a)?;
-        self.has_pad(b)?;
-        let part = self.name();
-        let refused = |why| PartError::Crystal { part: part.into(), why };
-        if let Some(pad) = [a, b].into_iter().find(|&pad| self.wiring.pins.contains_key(pad)) {
-            return Err(refused(format!("a crystal on {pad}, which is on a board net")));
-        }
-        self.blueprint.crystal([a, b], hz).map_err(refused)?;
-        self.crystals.extend([a.to_owned(), b.to_owned()]);
-        Ok(self)
     }
 
     /// Power the part from `rails`: each supply pin that [`PartBuilder::pin`]
@@ -336,8 +310,6 @@ pub enum PartError {
     Supplied { part: String, pin: String },
     /// The pad is on another net already.
     Connected { part: String, pad: String },
-    /// The crystal cannot be where it was put.
-    Crystal { part: String, why: String },
     /// The fuse cannot be set.
     Fuse { part: String, why: String },
     /// The parameter cannot be set.
@@ -367,7 +339,6 @@ impl fmt::Display for PartError {
             PartError::Connected { part, pad } => {
                 write!(f, "the {part}'s pad {pad} is on another net already")
             }
-            PartError::Crystal { part, why } => write!(f, "the {part} cannot have {why}"),
             PartError::Fuse { part, why } => write!(f, "cannot set a fuse of the {part}: {why}"),
             PartError::Param { part, why } => {
                 write!(f, "cannot set a parameter of the {part}: {why}")

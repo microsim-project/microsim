@@ -98,20 +98,25 @@ family. A part around the chips is built the same way, such as an
 let rails = sim.add_supply("VCC", "GND", 5.0);
 let u1 = microsim::part("ATmega328P-PU")?
     .pad("PB5", led)?
-    .crystal("PB6", "PB7", 16_000_000)?
     .rails(rails)
     .fuse("CKSEL", 0b1111)?
     .firmware(&elf)?
     .memory("eeprom", &settings)?
     .build("U1", &mut sim)?;
+let ends = [u1.pin("PB6")?, u1.pin("PB7")?];
+let crystal = Crystal::new(Frequency::from_mhz(16));
+sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
 ```
 
 Each step is checked against the part's description, and fails at once: a
 pad must be on a pin of the part's package, and a fuse must be one the chip
 has. A pin is wired by its pad's name, as firmware has it, or by its name in
-the package, such as `"19"`, as a netlist has it. A crystal goes between two
-pads that an oscillator of the part is on, and takes them from the board. A
-memory is programmed by its name in the description.
+the package, such as `"19"`, as a netlist has it. A memory is programmed by its
+name in the description.
+
+A crystal is a part of the board, on the nets of the chip's pins. The chip's
+fuses or its firmware decide whether it runs from it (see
+[Analog parts](analog.md)).
 
 A part is powered through its supply pins. Each is wired by its name in the
 package, as any pin, and `rails` powers those that are left: a supply from the
@@ -145,12 +150,10 @@ not chosen, the simulation chooses: anywhere between the limits, as its seed
 decides, unless `Sim::set_params` says otherwise.
 
 A family takes part through a `Blueprint`: its configuration, with what the
-builder asks of it, such as setting a fuse or taking a crystal. Every family
-has one. A family refuses what it does not model. An MSP430 refuses a crystal
-by its frequency, which does not give the start-up time, and runs from one that
-is a part on the nets of its pins. An RP2040 takes no firmware: it runs its boot
-ROM, whose image is its memory `rom`, and the boot ROM loads the firmware from
-the flash on the board.
+builder asks of it, such as setting a fuse or a parameter. Every family has one.
+A family refuses what it does not model. An RP2040 takes no firmware: it runs
+its boot ROM, whose image is its memory `rom`, and the boot ROM loads the
+firmware from the flash on the board.
 
 ## Faults
 

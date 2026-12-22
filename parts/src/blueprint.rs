@@ -36,10 +36,6 @@ impl Blueprint for Described {
         Err("it has no fuses".to_owned())
     }
 
-    fn crystal(&mut self, _: [&str; 2], _: u64) -> Result<(), String> {
-        Err("a crystal: it has no oscillator".to_owned())
-    }
-
     fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
         for parameters in &mut self.parameters {
             if let Ok(chosen) = parameters.clone() {
