@@ -1002,8 +1002,7 @@ impl Cpu {
         bus: &mut B,
         byte_addr: u32,
     ) -> Result<u8, B::Error> {
-        let word = bus.fetch(byte_addr >> 1)?;
-        Ok(word.to_le_bytes()[(byte_addr & 1) as usize])
+        bus.lpm(byte_addr)
     }
 
     /// The byte address ELPM reads: RAMPZ above Z. DS40002211A section 7.6.1.

@@ -168,6 +168,13 @@ pub trait Bus {
     /// The CPU executed WDR, which starts the watchdog's count again.
     fn restart_watchdog(&mut self) -> Result<(), Self::Error>;
 
+    /// The CPU executed LPM or ELPM, which reads the byte of program memory
+    /// at `byte_addr`, unless self-programming has it read something else.
+    fn lpm(&mut self, byte_addr: u32) -> Result<u8, Self::Error> {
+        let word = self.fetch(byte_addr >> 1)?;
+        Ok(word.to_le_bytes()[(byte_addr & 1) as usize])
+    }
+
     /// The CPU executed SPM at the word address `at`, with RAMPZ:Z the byte
     /// address `z` and R1:R0 the word `data`.
     fn spm(&mut self, at: u32, _z: u32, _data: u16) -> Result<(), Self::Error> {

@@ -17,7 +17,8 @@
 //! was built for, in sections that a programmer writes or checks. The chip
 //! takes its fuses from its [`Config`](crate::mega::Config), so the ELF
 //! file's have to be the same. Its signature has to be the chip's. Its lock
-//! bits are taken where they concern only a programmer.
+//! bits are taken where they concern only a programmer, and the chip keeps
+//! them for software to read.
 
 use crate::device::Device;
 use crate::eeprom::ELF_ADDRESS;

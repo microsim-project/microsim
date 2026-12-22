@@ -33,7 +33,14 @@
 //! - With RWWSRE, it clears RWWSB and erases the buffer (section 29.7.1). While
 //!   an erase or a write is under way that does nothing: "The RWW section
 //!   cannot be re-enabled while the Flash is busy".
-//! - With SIGRD, it does nothing.
+//! - With SIGRD, it does nothing (section 29.7.1).
+//!
+//! An LPM or ELPM within three cycles of a write of SPMCSR with BLBSET or
+//! SIGRD, and SPMEN, reads the fuses and lock bits, or the signature row,
+//! at Z, instead of the flash (sections 29.6.9 and 29.6.10). That clears
+//! SPMEN and the command's bit. The chip's memory has the bytes: the
+//! calibration byte of the RC oscillator faults, as what OSCCAL resets to is
+//! not decided, and so do the reserved addresses.
 //!
 //! A page erase or write takes the parameter tSPM, which the calibrated RC
 //! oscillator times, whatever the system clock (section 29.6.12). SPMEN and
@@ -105,6 +112,11 @@ const COMMANDS: [u8; 6] = [LOAD, ERASE, WRITE, LOCK, ENABLE_RWW, SIGNATURE];
 /// (section 29.6.1). The edge is the first.
 const WINDOW: u64 = 3;
 
+/// The cycles after the edge of the write of SPMCSR in which an LPM still
+/// reads the fuses, lock bits or signature: "within three CPU cycles after
+/// the BLBSET and SPMEN bits are set" (section 29.6.9), one fewer than SPM.
+const READ_WINDOW: u64 = 2;
+
 /// The cycles that SPM takes beyond its four when it acts. See the TODO
 /// above.
 const ACTING: u64 = 2;
@@ -117,6 +129,21 @@ pub const REGISTERS: [ModelledRegister; 1] =
 /// word in R1:R0, and whether it came from the boot loader section.
 pub fn store(z: u32, data: u16, from_boot: bool) -> Signal {
     Signal { number: 0, data: [z, u32::from(data) | u32::from(from_boot) << 16] }
+}
+
+/// What the core tells the model of an LPM that read the fuses, lock bits or
+/// signature, which [`Regs::row_at`] said it would.
+pub fn read() -> Signal {
+    Signal { number: 1, data: [0, 0] }
+}
+
+/// What an LPM reads instead of the flash, after a write of SPMCSR asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// With BLBSET: the fuses and lock bits (section 29.6.9).
+    FusesAndLocks,
+    /// With SIGRD: the signature row (section 29.6.10).
+    Signature,
 }
 
 /// The flash, as self-programming sees it.
@@ -182,6 +209,9 @@ pub struct Regs {
     /// The cycle in which SPMEN last cleared. The interrupt is requested from
     /// the next.
     cleared_at: u64,
+    /// The cycle of the last LPM that read a row, and the row, for when the
+    /// core does the LPM again with the answer.
+    read: Option<(u64, Row)>,
     /// The words of the temporary page buffer that were written.
     buffer: Vec<Option<u16>>,
     /// The operation an SPM started, for the function to see through.
@@ -210,6 +240,7 @@ pub fn placed(layout: Layout, vector: u32, flash: Flash, duration: Time) -> Spm 
         closed: false,
         armed: None,
         cleared_at: 0,
+        read: None,
         buffer: vec![None; flash.page_words as usize],
         started: None,
         busy: None,
@@ -269,6 +300,20 @@ impl Regs {
     /// The command that an SPM at `cycle` takes, if one waits for it.
     fn armed_at(&self, cycle: u64) -> Option<Armed> {
         self.armed.filter(|armed| (armed.from..=armed.until).contains(&cycle))
+    }
+
+    /// What an LPM that starts at `cycle` reads instead of the flash, if a
+    /// write of SPMCSR asked for it.
+    pub fn row_at(&self, cycle: u64) -> Option<Row> {
+        if let Some((_, row)) = self.read.filter(|&(at, _)| at == cycle) {
+            return Some(row);
+        }
+        let armed = self.armed_at(cycle).filter(|armed| cycle <= armed.from + READ_WINDOW)?;
+        match armed.bits {
+            LOCK => Some(Row::FusesAndLocks),
+            SIGNATURE => Some(Row::Signature),
+            _ => None,
+        }
     }
 
     /// Forget a command whose cycles are over by `cycle`.
@@ -435,9 +480,18 @@ impl Registers for Regs {
         u64::from(ready) << self.vector
     }
 
+    /// An SPM, or an LPM that read the fuses, lock bits or signature. That
+    /// clears SPMEN and the command's bit: they "auto-clear upon completion
+    /// of reading" (sections 29.6.9 and 29.6.10).
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let [z, data] = signal.data;
-        debug_assert_eq!(signal.number, 0, "the core has no other signal for SPM");
+        if signal.number == read().number {
+            let row = self.row_at(cx.cycle).expect("the LPM reads a row");
+            self.read = Some((cx.cycle, row));
+            self.armed = None;
+            self.cleared_at = cx.cycle;
+            return Ok(());
+        }
         self.spm(z, data as u16, data >> 16 != 0, cx)
     }
 

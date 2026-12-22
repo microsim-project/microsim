@@ -4,10 +4,11 @@
 
 use super::*;
 use crate::atmega2560::device;
-use crate::mega::{Standalone, Stop};
-use crate::testing::{Board, elf_flash, in_peripheral, in_u1, run_to_halt};
+use crate::mega::{Image, Mega, Standalone, Stop};
+use crate::testing::{Board, elf_flash, in_peripheral, in_u1, load_elf_for, run_to_halt};
 use microsim_asm::avr_asm;
 use microsim_core::{ComponentFault, Fault};
+use microsim_loader::{EM_AVR, parse_elf};
 
 /// The byte address of the boot loader section with BOOTSZ at its default,
 /// 4096 words (table 29-13).
@@ -669,4 +670,202 @@ fn spm_ready_is_requested_while_spmen_is_clear() {
     mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 1);
+}
+
+/// The chip of [`board`], but starting in the application section, with the
+/// program of an ELF file there.
+fn in_application(elf: &[u8]) -> Standalone {
+    load_elf_for(board().unprogram("BOOTRST"), elf)
+}
+
+/// Read the low fuse byte, the lock bits, the extended and the high fuse
+/// byte, with Z from 0 to 3, into r20 to r23.
+const READ_FUSES: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        ldi r31, 0
+        ldi r24, 0x09           ; BLBSET | SPMEN
+        ldi r30, 0
+        out SPMCSR, r24
+        lpm r20, Z
+        ldi r30, 1
+        out SPMCSR, r24
+        lpm r21, Z
+        ldi r30, 2
+        out SPMCSR, r24
+        lpm r22, Z
+        ldi r30, 3
+        out SPMCSR, r24
+        lpm r23, Z
+    done:
+        rjmp done
+    "
+);
+
+/// Section 29.6.9: with BLBSET and SPMEN set, LPM reads the low fuse byte at
+/// Z = 0, the lock bits at 1, the extended fuse byte at 2 and the high fuse
+/// byte at 3. "Fuse and Lock bits that are programmed, will be read as
+/// zero." Here the board's fuses: the low byte all unprogrammed, and in the
+/// high byte SPIEN, BOOTSZ and BOOTRST programmed, table 30-4.
+#[test]
+fn lpm_reads_the_fuses_and_lock_bits_after_blbset() {
+    let mut mcu = in_boot(READ_FUSES);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20..24], [0xFF, 0xFF, 0xFF, 0xD8]);
+}
+
+/// Reading the fuses works from the application section too: section
+/// 29.6.9 confines only SPM to the boot loader section.
+#[test]
+fn the_fuses_can_be_read_from_the_application_section() {
+    let mut mcu = in_application(READ_FUSES);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20..24], [0xFF, 0xFF, 0xFF, 0xD9]);
+}
+
+/// Section 29.6.9: the lock bits read as the program left them, LB here,
+/// which a programmer writes from the ELF file's `.lock` section.
+#[test]
+fn lpm_reads_the_lock_bits_that_the_program_set() {
+    let elf = avr_asm!(
+        mcu = "atmega2560",
+        "
+            .section .lock, \"a\", @progbits
+            .byte 0xFC
+            .text
+            ldi r31, 0
+            ldi r30, 1
+            ldi r24, 0x09
+            out SPMCSR, r24
+            lpm r20, Z
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = in_application(elf);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 0xFC);
+    let image = Image::new(device(), &parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    let mut mcu = board().unprogram("BOOTRST").build().unwrap();
+    mcu.load_image(&image).unwrap();
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 0xFC, "from an image");
+}
+
+/// Section 29.6.10 and table 29-5: with SIGRD and SPMEN set, LPM reads the
+/// signature bytes at Z = 0, 2 and 4. Table 30-6: 0x1E, 0x98 and 0x01.
+#[test]
+fn lpm_reads_the_signature_after_sigrd() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r24, 0x21           ; SIGRD | SPMEN
+            ldi r30, 0
+            out SPMCSR, r24
+            lpm r20, Z
+            ldi r30, 2
+            out SPMCSR, r24
+            lpm r21, Z
+            ldi r30, 4
+            out SPMCSR, r24
+            lpm r22, Z
+        done:
+            rjmp done
+        "
+    ));
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20..23], [0x1E, 0x98, 0x01]);
+}
+
+/// Section 29.6.9: BLBSET and SPMEN "auto-clear upon completion of reading",
+/// and section 29.6.10 says the same of SIGRD.
+#[test]
+fn spmcsr_clears_once_lpm_has_read_the_fuses() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 0
+            ldi r24, 0x09
+            out SPMCSR, r24
+            lpm r20, Z
+            in r21, SPMCSR
+        done:
+            rjmp done
+        "
+    ));
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[21], 0);
+}
+
+/// Section 29.6.9: LPM reads the fuses "within three CPU cycles after the
+/// BLBSET and SPMEN bits are set". OUT sets them at the end of its cycle,
+/// so two NOPs between OUT and LPM are the most. After three, LPM reads the
+/// flash.
+#[test]
+fn lpm_reads_the_fuses_within_three_cycles_of_the_write_of_spmcsr() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 3
+            ldi r24, 0x09
+            out SPMCSR, r24
+            nop
+            nop
+            lpm r20, Z
+            out SPMCSR, r24
+            nop
+            nop
+            nop
+            lpm r21, Z
+        done:
+            rjmp done
+        "
+    ));
+    run_to_halt(&mut mcu);
+    let flash = mcu.mem.flash_word(1).unwrap().to_le_bytes()[1];
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0xD9, flash));
+}
+
+/// Table 29-5: the RC oscillator's calibration byte is at Z = 1 of the
+/// signature row. What OSCCAL resets to is not decided, so reading it faults.
+#[test]
+fn reading_the_calibration_byte_faults() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 1
+            ldi r24, 0x21
+            out SPMCSR, r24
+            lpm r20, Z
+        done:
+            rjmp done
+        "
+    ));
+    let fault =
+        ComponentFault::Unmodelled { what: "a read of the RC oscillator's calibration byte" };
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+}
+
+/// Table 29-5: "All other addresses are reserved for future use", and
+/// section 29.6.9 names only Z = 0 to 3. A read of another faults.
+#[test]
+fn a_read_of_a_reserved_address_of_the_rows_faults() {
+    let mut mcu = in_application(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r31, 0
+            ldi r30, 4
+            ldi r24, 0x09
+            out SPMCSR, r24
+            lpm r20, Z
+        done:
+            rjmp done
+        "
+    ));
+    let what = "a read of a reserved address of the fuses, lock bits or signature";
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
 }

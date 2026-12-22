@@ -410,6 +410,8 @@ pub struct Image {
     /// The segments for the fuses, with addresses relative to them, for each
     /// chip loaded from the image to check against its own.
     fuses: Vec<Segment>,
+    /// The lock bytes, as the segments for them leave them.
+    locks: Vec<u8>,
 }
 
 impl Image {
@@ -421,28 +423,45 @@ impl Image {
     /// fuses have to be those of each chip the image is loaded into, as a
     /// chip takes its fuses from its [`Config`]. The signature has to be
     /// the device's. Lock bits are refused unless they concern only a
-    /// programmer.
+    /// programmer, and kept for software to read. Lock bytes that the
+    /// segments leave out are as shipped, as after a chip erase.
     pub fn new(device: &'static Device, segments: &[Segment]) -> Result<Image, LoadError> {
         // Erased flash reads as all ones.
         let mut flash = vec![0xFFFF; device.flash_words as usize];
         let mut eeprom = Vec::new();
         let mut fuses = Vec::new();
+        let mut locks = shipped_locks(device);
         for segment in segments {
             let data = &segment.data;
             match Place::of(segment.addr, data.len())? {
                 Place::Flash(addr) => write_flash(&mut flash, addr, data)?,
                 Place::Eeprom(addr) => eeprom.push(Segment { addr, data: data.clone() }),
                 Place::Fuses(addr) => fuses.push(Segment { addr, data: data.clone() }),
-                Place::Locks(offset) => fuses::check_locks(device, offset, data)?,
+                Place::Locks(offset) => {
+                    fuses::check_locks(device, offset, data)?;
+                    write_locks(&mut locks, offset, data);
+                }
                 Place::Signature(offset) => fuses::check_signature(device, offset, data)?,
             }
         }
-        Ok(Image { device, flash: flash.into(), eeprom, fuses })
+        Ok(Image { device, flash: flash.into(), eeprom, fuses, locks })
     }
 
     pub fn device(&self) -> &'static Device {
         self.device
     }
+}
+
+/// The lock bytes of `device` as it is shipped: a chip erase leaves them so,
+/// as the programmer's does before it writes a program.
+fn shipped_locks(device: &Device) -> Vec<u8> {
+    device.locks.iter().map(|byte| byte.shipped).collect()
+}
+
+/// Write the lock bytes of an ELF file from the lock byte `offset`, which
+/// [`fuses::check_locks`] has checked.
+fn write_locks(locks: &mut [u8], offset: u32, data: &[u8]) {
+    locks[offset as usize..offset as usize + data.len()].copy_from_slice(data);
 }
 
 /// Write bytes into flash at a byte address.
@@ -483,6 +502,8 @@ pub struct Memory {
     data: Vec<u8>,
     /// The fuse bytes the chip was built with, for checking those of a program.
     fuses: Vec<u8>,
+    /// The lock bytes, as the last program left them.
+    locks: Vec<u8>,
     /// Unmodelled I/O registers as plain memory, by data-space address
     /// from 0x20, for comparing against simulators that model them that
     /// way. `None`, the default, makes them faults.
@@ -518,6 +539,7 @@ impl Memory {
             flash: vec![0xFFFF; device.flash_words as usize].into(),
             data: vec![0; usize::from(device.ram_end) + 1],
             fuses,
+            locks: shipped_locks(device),
             plain_io: None,
             xmem: None,
             watchdog: None,
@@ -560,6 +582,7 @@ impl Memory {
             write_eeprom(io, segment.addr, &segment.data)?;
         }
         self.flash = image.flash.clone();
+        self.locks.clone_from(&image.locks);
         Ok(())
     }
 
@@ -584,6 +607,35 @@ impl Memory {
             });
         }
         self.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })
+    }
+
+    /// The byte at the byte address `z` of `row`, which an LPM reads after a
+    /// write of SPMCSR asks for it.
+    ///
+    /// DS40002211A section 29.6.9 has the fuses and lock bits at 0 to 3: the
+    /// low fuse byte, the lock bits, the extended and the high fuse byte, as
+    /// DS40002061B section 27.8.9 has them on the ATmega328P. Table 29-5 has
+    /// the signature bytes at 0, 2 and 4, and the RC oscillator's calibration
+    /// byte at 1. "All other addresses are reserved".
+    fn row_byte(&self, row: spm::Row, z: u32) -> Result<u8, ComponentFault> {
+        let byte = match (row, z) {
+            (spm::Row::FusesAndLocks, 0) => self.fuses.first(),
+            (spm::Row::FusesAndLocks, 1) => self.locks.first(),
+            (spm::Row::FusesAndLocks, 2) => self.fuses.get(2),
+            (spm::Row::FusesAndLocks, 3) => self.fuses.get(1),
+            (spm::Row::Signature, 0 | 2 | 4) => self.device.signature.get(z as usize / 2),
+            (spm::Row::Signature, 1) => {
+                // TODO: the calibration byte is what OSCCAL resets to, which
+                // the model does not decide yet.
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the RC oscillator's calibration byte",
+                });
+            }
+            _ => None,
+        };
+        byte.copied().ok_or(ComponentFault::Undefined {
+            what: "a read of a reserved address of the fuses, lock bits or signature",
+        })
     }
 
     /// The words of flash from the byte address `addr` for `len` bytes, all
@@ -623,11 +675,13 @@ impl chip::Memory for Memory {
                 Place::Signature(offset) => fuses::check_signature(self.device, offset, data)?,
             }
         }
+        self.locks = shipped_locks(self.device);
         for segment in segments {
             match Place::of(segment.addr, segment.data.len())? {
                 Place::Flash(addr) => self.load_flash(addr, &segment.data)?,
                 Place::Eeprom(offset) => write_eeprom(io, offset, &segment.data)?,
-                Place::Fuses(_) | Place::Locks(_) | Place::Signature(_) => {}
+                Place::Locks(offset) => write_locks(&mut self.locks, offset, &segment.data),
+                Place::Fuses(_) | Place::Signature(_) => {}
             }
         }
         Ok(())
@@ -965,6 +1019,23 @@ impl Bus for InstructionBus<'_> {
         let (_, wake) = modes.iter().find(|&&(of, _)| of == mode).expect("SLEEP faults otherwise");
         self.slept = Some(Asleep::In { mode, wake: *wake });
         Ok(true)
+    }
+
+    /// An LPM within three cycles of a write of SPMCSR that asks for it reads
+    /// the fuses, lock bits or signature, and tells the model, which clears
+    /// SPMEN (DS40002211A sections 29.6.9 and 29.6.10). Any other reads the
+    /// flash.
+    fn lpm(&mut self, byte_addr: u32) -> Result<u8, Stopped> {
+        let row = self.mem.spm.and_then(|spm| {
+            let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
+            regs.regs(|regs| regs.row_at(self.start)).map(|row| (spm.id, row))
+        });
+        let Some((id, row)) = row else {
+            let word = self.fetch(byte_addr >> 1)?;
+            return Ok(word.to_le_bytes()[(byte_addr & 1) as usize]);
+        };
+        self.request(self.start, Request::Signal(id, spm::read()))?;
+        Ok(self.mem.row_byte(row, byte_addr)?)
     }
 
     /// A chip without a model of self-programming faults, as SPM is not
