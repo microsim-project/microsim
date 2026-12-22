@@ -493,8 +493,39 @@ fn tim15_has_no_cc2de_and_no_etr() {
     for bit in [3, 8, 14, 15] {
         assert_eq!(write(&mut mcu, TIM15 + 0x08, 1 << bit), reserved, "{bit}");
     }
-    let slave = refused("TIM15", "the timer slave modes (SMS)");
-    assert_eq!(write(&mut mcu, TIM15 + 0x08, 0b100), slave);
+}
+
+/// RM0444 rev 6 section 25.5.3: TIM15's SMS has the reset, gated, trigger,
+/// external clock and combined modes, and 0001 to 0011, the encoder modes of
+/// other timers, are reserved. Table 130 names its triggers: TIM2, TIM3 and OC1
+/// of TIM16 and TIM17.
+#[test]
+fn tim15_follows_the_triggers_of_table_130_without_encoder_modes() {
+    for (trigger, name, value) in [(0, TIM2, 0x10), (1, TIM3, 0x10)] {
+        let mut mcu = chip();
+        write(&mut mcu, name + 0x04, value).unwrap(); // CR2: MMS = 001, CEN
+        write(&mut mcu, TIM15 + 0x08, trigger << 4 | 0b110).unwrap(); // SMCR
+        assert_eq!(mcu.read(TIM15, Size::Word), Ok(0));
+        write(&mut mcu, name, 1).unwrap(); // CR1: CEN
+        mcu.run_to(Time::from_us(100)).unwrap();
+        assert_eq!(mcu.read(TIM15, Size::Word), Ok(1), "ITR{trigger} starts TIM15");
+    }
+    let mut mcu = chip();
+    let reserved = refused("TIM15", "a reserved TIMx_SMCR SMS value");
+    assert_eq!(write(&mut mcu, TIM15 + 0x08, 0b011), reserved);
+}
+
+/// RM0444 rev 6 tables 119, 123 and 130 name every internal trigger of the
+/// STM32G071's timers.
+#[test]
+fn the_g0s_timers_have_all_four_internal_triggers() {
+    let mut mcu = chip();
+    for base in [TIM1, TIM2, TIM3, TIM15] {
+        for trigger in 0..4 {
+            assert_eq!(write(&mut mcu, base + 0x08, trigger << 4 | 0b100), Ok(()));
+            assert_eq!(write(&mut mcu, base + 0x08, 0), Ok(()));
+        }
+    }
 }
 
 /// RM0444 rev 6 section 25.5.20: TIM15's TI1SEL selects TIM2's or TIM3's

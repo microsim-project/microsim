@@ -88,8 +88,8 @@ pub const TIM1_REGISTERS: &[ModelledRegister] = timer::TIM1_REGISTERS.split_at(1
 
 /// Add TIM1. Sections 14.4.2 and 14.4.4: TIM1_CR2 has no CCDS, and TIM1_DIER no
 /// DMA requests.
-pub fn add_tim1(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    timer::add_tim1(description, chip, cx);
+pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM1_F002A, description, cx);
     let lacks = &[
         (tim::CR2, Lack::Bits(1 << 3)),
         (tim::DIER, Lack::Bits(0x7F << 8)),

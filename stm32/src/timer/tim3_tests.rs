@@ -23,15 +23,15 @@ const TIM3: u32 = 0x4000_0400;
 const IRQ_TIM3: u32 = 16;
 
 /// TIM3 refusing something it does not model.
-fn refused<T>(what: &'static str) -> Result<T, Fault> {
+pub(super) fn refused<T>(what: &'static str) -> Result<T, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::Unmodelled { what },
     }))
 }
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
     /// PA6, PA7, PB0 and PB1: CH1 to CH4.
     pins: [NetId; 4],
     /// Drivers on the four pins from outside, undriven until a test drives
@@ -41,7 +41,7 @@ struct Bench {
 
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM3 clocked and the
 /// four channels on their pins.
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
@@ -72,56 +72,56 @@ fn bench() -> Bench {
 
 impl Bench {
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(TIM3 + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn read(&mut self, offset: u32) -> u32 {
+    pub(super) fn read(&mut self, offset: u32) -> u32 {
         self.mcu.read(TIM3 + offset, Size::Word).unwrap()
     }
 
-    fn cnt(&mut self) -> u32 {
+    pub(super) fn cnt(&mut self) -> u32 {
         self.read(reg::CNT)
     }
 
-    fn sr(&mut self) -> u32 {
+    pub(super) fn sr(&mut self) -> u32 {
         self.read(reg::SR)
     }
 
     /// UIF alone. The channels with CCRx = 0 match whenever CNT is 0.
-    fn uif(&mut self) -> u32 {
+    pub(super) fn uif(&mut self) -> u32 {
         self.sr() & UIF
     }
 
     /// The counter and whether DIR reads as counting down.
-    fn counter(&mut self) -> (u32, bool) {
+    pub(super) fn counter(&mut self) -> (u32, bool) {
         (self.cnt(), self.read(reg::CR1) & DIR != 0)
     }
 
     /// Whether TIM3's interrupt is requested at `cycle`.
-    fn requested(&self, cycle: u64) -> bool {
+    pub(super) fn requested(&self, cycle: u64) -> bool {
         self.mcu.chip.io.interrupts(cycle) >> IRQ_TIM3 & 1 != 0
     }
 
     /// The changes on channel n's pin after reset, in cycles.
-    fn history(&self, n: usize) -> Vec<(u64, Level)> {
+    pub(super) fn history(&self, n: usize) -> Vec<(u64, Level)> {
         history(&self.mcu, self.pins[n - 1])
     }
 
     /// Drive channel n's pin from outside at the edge of `cycle`.
-    fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
+    pub(super) fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
         self
@@ -131,7 +131,7 @@ impl Bench {
     /// channel capturing from it with `ccmr`, its bits of TIMx_CCMRx, and
     /// `ccer`, its CCxP and CCxNP, from cycle 50 on. The counter starts at
     /// cycle 100.
-    fn capture(&mut self, n: usize, ccmr: u32, ccer: u32) -> &mut Self {
+    pub(super) fn capture(&mut self, n: usize, ccmr: u32, ccer: u32) -> &mut Self {
         self.drive(n, Drive::Low, 40).at(50);
         let old = self.read(reg::ccmr(n));
         self.set(reg::ccmr(n), old | ccmr_bit(n, ccmr));
@@ -140,12 +140,12 @@ impl Bench {
     }
 
     /// Channel n's CCRx.
-    fn ccr(&mut self, n: usize) -> u32 {
+    pub(super) fn ccr(&mut self, n: usize) -> u32 {
         self.read(reg::ccr(n))
     }
 
     /// Channel n in `mode` with CCRn and the pin enabled at cycle 50.
-    fn channel(&mut self, n: usize, mode: u32, ccr: u32) -> &mut Self {
+    pub(super) fn channel(&mut self, n: usize, mode: u32, ccr: u32) -> &mut Self {
         self.at(50).set(reg::ccr(n), ccr);
         let ccmr = self.read(reg::ccmr(n));
         self.set(reg::ccmr(n), ccmr | ocm(n, mode));
@@ -155,7 +155,7 @@ impl Bench {
 }
 
 /// The changes on `net` after reset, in cycles.
-fn history(mcu: &Standalone, net: NetId) -> Vec<(u64, Level)> {
+pub(super) fn history(mcu: &Standalone, net: NetId) -> Vec<(u64, Level)> {
     let clock = mcu.chip.clock();
     mcu.nets()
         .history(net)
@@ -535,12 +535,9 @@ fn a_pulse_on_trgo_lasts_a_cycle_of_the_timer_clock() {
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder mode (SMS)"));
-    assert_eq!(b.write(reg::SMCR, 0b100), refused("the timer slave modes (SMS)"));
-    assert_eq!(b.write(reg::SMCR, SMS_3), refused("the timer slave modes (SMS)"));
-    assert_eq!(b.write(reg::SMCR, ECE), refused("timer external clock mode 2 (ECE)"));
     assert_eq!(
-        b.write(reg::SMCR, 0b101 << 4),
-        refused("the timer trigger and ETR settings in TIMx_SMCR")
+        b.write(reg::SMCR, ECE),
+        refused("the timer's external trigger input ETR (TIMx_SMCR ETP, ECE, ETPS, ETF)")
     );
     assert_eq!(b.write(reg::CR2, TI1S), refused("the timer input XOR (TI1S)"));
     assert_eq!(

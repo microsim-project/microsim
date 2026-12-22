@@ -1,0 +1,392 @@
+//! Tests of the slave mode controller, RM0490 rev 6 sections 18.3.18, 18.3.19
+//! and 18.4.3, on TIM3 of the STM32C031, with its other timers as masters.
+//!
+//! The bench is that of `tim3_tests.rs`: a counter enabled at cycle 100 with
+//! PSC = 0 steps at 101, 102 and so on.
+
+use microsim_core::sim::net::{Drive, Level};
+use microsim_core::{ComponentFault, FindingKind};
+
+use super::slave::{sms, ts};
+use super::tim3_tests::{Bench, bench, history, refused};
+use super::*;
+use crate::testing::in_u1;
+
+const TIM1: u32 = 0x4001_2C00;
+const TIM14: u32 = 0x4000_2000;
+/// CC1S or CC2S = 01, the channel's own input, for channels 1 and 2.
+const INPUTS: u32 = 0b01 | 0b01 << 8;
+
+/// TIMx_SMCR with the slave mode `sms` and the trigger `ts`.
+fn smcr(sms: u32, ts: u32) -> u32 {
+    sms & SMS | (sms >> 3) << 16 | (ts & 0b111) << 4
+}
+
+/// TIM3 in slave mode `sms` with the trigger `ts` and TIMx_CCER at `ccer`, and
+/// TI1 and TI2 low from cycle 40 on.
+fn slave(sms: u32, ts: u32, ccer: u32) -> Bench {
+    let mut b = bench();
+    b.drive(1, Drive::Low, 40).drive(2, Drive::Low, 40).at(50);
+    b.set(reg::CCMR1, INPUTS).set(reg::CCER, ccer).set(reg::SMCR, smcr(sms, ts));
+    b
+}
+
+/// Clock TIM1 and TIM14.
+fn with_masters(mut b: Bench) -> Bench {
+    b.mcu.write(0x4002_1040, Size::Word, 1 << 11 | 1 << 15).unwrap(); // RCC_APBENR2
+    b
+}
+
+fn write(b: &mut Bench, addr: u32, value: u32) {
+    b.mcu.write(addr, Size::Word, value).unwrap();
+}
+
+/// RM0490 rev 6 section 18.3.18, figure 156: "When TI1 rises, the counter is
+/// cleared and restarts from 0. In the meantime, the trigger flag is set (TIF
+/// bit in the TIMx_SR register)". The falling edge does nothing.
+#[test]
+fn in_reset_mode_a_rising_edge_restarts_the_counter() {
+    let mut b = slave(sms::RESET, ts::TI1FP1, 0);
+    b.at(100).set(reg::CR1, CEN);
+    b.drive(1, Drive::High, 150).drive(1, Drive::Low, 160);
+    assert_eq!((b.at(149).cnt(), b.sr() & (TIF | UIF)), (49, 0));
+    assert_eq!((b.at(150).cnt(), b.sr() & (TIF | UIF)), (0, TIF | UIF));
+    assert_eq!(b.at(170).cnt(), 20);
+}
+
+/// RM0490 rev 6 section 18.3.18: "The counter and its prescaler can be
+/// reinitialized", and "all the preloaded registers (TIMx_ARR, TIMx_CCRx) are
+/// updated".
+#[test]
+fn in_reset_mode_the_edge_clears_the_prescaler_and_loads_the_preloads() {
+    let mut b = slave(sms::RESET, ts::TI1FP1, 0);
+    b.set(reg::PSC, 9).set(reg::EGR, UG).set(reg::ARR, 500);
+    b.at(100).set(reg::CR1, CEN | ARPE).set(reg::ARR, 2);
+    b.drive(1, Drive::High, 155);
+    assert_eq!(b.at(154).cnt(), 5);
+    assert_eq!((b.at(164).cnt(), b.at(165).cnt()), (0, 1), "a whole period from the edge on");
+    assert_eq!(b.at(185).cnt(), 0, "the counter overflows at the new ARR");
+}
+
+/// RM0490 rev 6 section 18.4.1: with URS set "Only counter
+/// overflow/underflow generates an update interrupt", so not "Update
+/// generation through the slave mode controller". The section's UDIS lets the
+/// counter and the prescaler be "reinitialized if the UG bit is set or if a
+/// hardware reset is received from the slave mode controller".
+#[test]
+fn a_reset_by_the_trigger_follows_urs_and_udis() {
+    for cr1 in [URS, UDIS] {
+        let mut b = slave(sms::RESET, ts::TI1FP1, 0);
+        b.at(100).set(reg::CR1, CEN | cr1).drive(1, Drive::High, 150);
+        assert_eq!((b.at(155).cnt(), b.sr() & (TIF | UIF)), (5, TIF), "{cr1:#X}");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.11: CCxP makes TIxFP1 "inverted/falling edge",
+/// and with CCxNP "non-inverted/both edges", in "reset, external clock or
+/// trigger mode". Section 18.4.3: "TI1F_ED outputs 1 pulse for each transition
+/// on TI1F".
+#[test]
+fn the_polarity_and_the_edge_detector_choose_the_edges() {
+    for (trigger, ccer, at_160, at_180) in [
+        (ts::TI1FP1, 0, 10, 30),
+        (ts::TI1FP1, CC1P, 60, 10),
+        (ts::TI1FP1, CC1P | CC1NP, 10, 10),
+        (ts::TI1F_ED, 0, 10, 10),
+        (ts::TI1F_ED, CC1P, 10, 10),
+    ] {
+        let mut b = slave(sms::RESET, trigger, ccer);
+        b.at(100).set(reg::CR1, CEN);
+        b.drive(1, Drive::High, 150).drive(1, Drive::Low, 170);
+        let counts = (b.at(160).cnt(), b.at(180).cnt());
+        assert_eq!(counts, (at_160, at_180), "TS {trigger:#b}, CCER {ccer:#b}");
+    }
+}
+
+/// RM0490 rev 6 section 18.3.18, figure 157: "The counter starts counting on
+/// the internal clock as long as TI1 is low and stops as soon as TI1 becomes
+/// high. The TIF flag in the TIMx_SR register is set both when the counter
+/// starts or stops."
+#[test]
+fn in_gated_mode_the_counter_counts_while_the_trigger_is_active() {
+    let mut b = slave(sms::GATED, ts::TI1FP1, CC1P);
+    b.at(100).set(reg::CR1, CEN);
+    b.drive(1, Drive::High, 150).drive(1, Drive::Low, 170);
+    assert_eq!((b.at(149).cnt(), b.sr() & TIF), (49, 0));
+    assert_eq!((b.at(150).cnt(), b.sr() & TIF), (50, TIF));
+    b.set(reg::SR, !TIF);
+    assert_eq!((b.at(169).cnt(), b.sr() & TIF), (50, 0));
+    assert_eq!((b.at(180).cnt(), b.sr() & TIF), (60, TIF));
+    assert_eq!(b.read(reg::CR1) & CEN, CEN, "CEN stays set");
+}
+
+/// RM0490 rev 6 section 18.3.18: "in gated mode, the counter doesn't start if
+/// CEN=0, whatever is the trigger input level". The prescaler holds its count
+/// while the gate is closed.
+#[test]
+fn in_gated_mode_cen_and_the_trigger_both_enable_the_counter() {
+    let mut b = slave(sms::GATED, ts::TI1FP1, 0);
+    b.set(reg::PSC, 9).set(reg::EGR, UG).set(reg::SR, 0);
+    b.drive(1, Drive::High, 100);
+    assert_eq!((b.at(150).cnt(), b.sr() & TIF), (0, 0));
+    b.at(200).set(reg::CR1, CEN).drive(1, Drive::Low, 215).drive(1, Drive::High, 300);
+    assert_eq!(b.at(290).cnt(), 1);
+    assert_eq!((b.at(304).cnt(), b.at(305).cnt()), (1, 2), "5 cycles before the gate, 5 after");
+}
+
+/// RM0490 rev 6 section 18.3.18, figure 158: "When a rising edge occurs on
+/// TI2, the counter starts counting on the internal clock and the TIF flag is
+/// set." Section 18.4.3: "The counter starts at a rising edge of the trigger
+/// TRGI (but it is not reset)."
+#[test]
+fn in_trigger_mode_a_rising_edge_starts_the_counter() {
+    let mut b = slave(sms::TRIGGER, ts::TI2FP2, 0);
+    b.set(reg::CNT, 34);
+    b.drive(2, Drive::High, 150).drive(2, Drive::Low, 155).drive(2, Drive::High, 160);
+    assert_eq!((b.at(149).cnt(), b.read(reg::CR1) & CEN, b.sr() & TIF), (34, 0, 0));
+    assert_eq!((b.at(150).cnt(), b.read(reg::CR1) & CEN, b.sr() & TIF), (34, CEN, TIF));
+    assert_eq!(b.at(151).cnt(), 35);
+    assert_eq!(b.at(165).cnt(), 49, "the next edge changes nothing");
+    b.set(reg::CR1, 0);
+    assert_eq!(b.at(180).cnt(), 49, "firmware stops it");
+}
+
+/// RM0490 rev 6 section 18.4.3: in the combined mode a rising edge of TRGI
+/// "reinitializes the counter, generates an update of the registers and starts
+/// the counter".
+#[test]
+fn in_reset_and_trigger_mode_a_rising_edge_restarts_and_starts_the_counter() {
+    let mut b = slave(sms::RESET_TRIGGER, ts::TI1FP1, 0);
+    b.set(reg::CNT, 34).drive(1, Drive::High, 150);
+    assert_eq!(b.at(149).cnt(), 34);
+    assert_eq!((b.at(150).cnt(), b.sr() & (TIF | UIF)), (0, TIF | UIF));
+    assert_eq!(b.at(160).cnt(), 10);
+}
+
+/// RM0490 rev 6 section 18.3.3, figure 134: in external clock mode 1 "The
+/// counter can count at each rising or falling edge on a selected input", and
+/// "When a rising edge occurs on TI2, the counter counts once and the TIF flag
+/// is set."
+#[test]
+fn in_external_clock_mode_1_the_counter_counts_the_edges() {
+    let mut b = slave(sms::EXTERNAL_CLOCK, ts::TI2FP2, 0);
+    b.set(reg::ARR, 2);
+    b.drive(2, Drive::High, 60).drive(2, Drive::Low, 65);
+    b.at(100).set(reg::CR1, CEN).set(reg::SR, 0);
+    for (edge, counted) in [(110, 1), (120, 2), (130, 0), (140, 1)] {
+        b.drive(2, Drive::High, edge).drive(2, Drive::Low, edge + 5);
+        b.at(edge - 1).set(reg::SR, 0);
+        let expected = if counted == 0 { TIF | UIF } else { TIF };
+        assert_eq!((b.at(edge).cnt(), b.sr() & (TIF | UIF)), (counted, expected), "{edge}");
+    }
+}
+
+/// RM0490 rev 6 section 18.3.3, figure 133: the edges are CK_PSC, which the
+/// prescaler divides.
+#[test]
+fn the_prescaler_divides_the_external_clock() {
+    let mut b = slave(sms::EXTERNAL_CLOCK, ts::TI1FP1, 0);
+    b.set(reg::PSC, 2).set(reg::EGR, UG).at(100).set(reg::CR1, CEN);
+    for edge in 1..=7 {
+        let cycle = 100 + 10 * edge;
+        b.drive(1, Drive::High, cycle).drive(1, Drive::Low, cycle + 5);
+        assert_eq!(u64::from(b.at(cycle).cnt()), edge / 3, "after {edge} edges");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.3: with SMS = 000 "the prescaler is clocked
+/// directly by the internal clock" if CEN is set.
+#[test]
+fn leaving_external_clock_mode_1_counts_the_internal_clock_again() {
+    let mut b = slave(sms::EXTERNAL_CLOCK, ts::TI1FP1, 0);
+    b.at(100).set(reg::CR1, CEN);
+    assert_eq!(b.at(200).cnt(), 0);
+    b.set(reg::SMCR, 0);
+    assert_eq!(b.at(210).cnt(), 10);
+    b.set(reg::SMCR, smcr(sms::EXTERNAL_CLOCK, ts::TI1FP1));
+    assert_eq!(b.at(220).cnt(), 10);
+}
+
+/// RM0490 rev 6 section 18.3.6: in PWM input mode TIMx_CCR1 has the period and
+/// TIMx_CCR2 the high time of the signal on TI1, which resets the counter.
+#[test]
+fn pwm_input_mode_measures_the_period_and_the_duty() {
+    let mut b = bench();
+    b.drive(1, Drive::Low, 40).at(50);
+    b.set(reg::CCMR1, 0b01 | 0b10 << 8).set(reg::CCER, cce(1) | cce(2) | ccp(2));
+    b.set(reg::SMCR, smcr(sms::RESET, ts::TI1FP1)).at(100).set(reg::CR1, CEN);
+    for rise in [130, 170, 210] {
+        b.drive(1, Drive::High, rise).drive(1, Drive::Low, rise + 15);
+    }
+    b.at(220);
+    assert_eq!((b.ccr(1), b.ccr(2)), (40, 15));
+}
+
+/// RM0490 rev 6 section 18.3.19, "Using one timer as prescaler for another
+/// timer": the update events of the master clock the slave through its TRGO.
+/// Table 85: TIM1 is TIM3's ITR0.
+#[test]
+fn a_timer_counts_the_update_events_of_another() {
+    let mut b = with_masters(bench());
+    write(&mut b, TIM1 + reg::ARR, 9);
+    write(&mut b, TIM1 + reg::CR2, mms::UPDATE << 4);
+    b.set(reg::SMCR, smcr(sms::EXTERNAL_CLOCK, 0)).set(reg::CR1, CEN);
+    b.at(100);
+    write(&mut b, TIM1 + reg::CR1, CEN);
+    assert_eq!((b.at(109).cnt(), b.at(110).cnt()), (0, 1));
+    assert_eq!((b.at(199).cnt(), b.at(200).cnt()), (9, 10));
+}
+
+/// RM0490 rev 6 section 18.3.19, figure 162, "Using one timer to enable
+/// another timer": the slave in gated mode counts only while OC1REF of the
+/// master is high.
+#[test]
+fn oc1ref_of_a_timer_gates_another() {
+    let mut b = with_masters(bench());
+    write(&mut b, TIM1 + reg::ARR, 99);
+    write(&mut b, TIM1 + reg::CCR1, 30);
+    write(&mut b, TIM1 + reg::CCMR1, ocm(1, mode::PWM1));
+    write(&mut b, TIM1 + reg::CR2, mms::OC1REF << 4);
+    b.at(90).set(reg::SMCR, smcr(sms::GATED, 0));
+    b.at(100).set(reg::CR1, CEN);
+    write(&mut b, TIM1 + reg::CR1, CEN);
+    assert_eq!((b.at(130).cnt(), b.at(199).cnt()), (30, 30));
+    assert_eq!((b.at(230).cnt(), b.at(299).cnt()), (60, 60));
+}
+
+/// RM0490 rev 6 section 18.3.19, "Starting 2 timers synchronously": CEN of the
+/// master starts the slave in trigger mode, each stepping at the same cycles.
+#[test]
+fn cen_of_a_timer_starts_another() {
+    let mut b = with_masters(bench());
+    write(&mut b, TIM1 + reg::CR2, mms::ENABLE << 4);
+    b.set(reg::SMCR, smcr(sms::TRIGGER, 0)).at(100);
+    write(&mut b, TIM1 + reg::CR1, CEN);
+    let master = |b: &mut Bench| b.mcu.read(TIM1 + reg::CNT, Size::Word).unwrap();
+    b.at(150);
+    assert_eq!((master(&mut b), b.cnt()), (50, 50));
+}
+
+/// RM0490 rev 6 section 18.3.19, figure 161, and table 85: OC1 of TIM14, which
+/// has no TRGO, is TIM3's ITR3. While the output is off, the trigger is low.
+#[test]
+fn oc1_of_a_timer_without_trgo_is_a_trigger() {
+    let mut b = with_masters(bench());
+    write(&mut b, TIM14 + reg::ARR, 99);
+    write(&mut b, TIM14 + reg::CCR1, 20);
+    write(&mut b, TIM14 + reg::CCMR1, ocm(1, mode::PWM2));
+    b.set(reg::SMCR, smcr(sms::TRIGGER, 3)).at(80);
+    write(&mut b, TIM14 + reg::CCER, CC1E);
+    b.at(100);
+    write(&mut b, TIM14 + reg::CR1, CEN);
+    assert_eq!((b.at(120).cnt(), b.at(130).cnt()), (0, 10));
+}
+
+/// RM0490 rev 6 section 18.4.2: MMS = 000 is for UG or a "reset [...]
+/// generated by the trigger input (slave mode controller configured in reset
+/// mode)", and with MMS = 001 "The Counter Enable signal is generated by a
+/// logic AND between the CEN control bit and the trigger input when configured
+/// in gated mode".
+#[test]
+fn the_trigger_output_follows_the_slave_mode_controller() {
+    for (mode, trgo, expected) in [
+        (sms::RESET, mms::RESET, [(150, Level::High), (151, Level::Low)]),
+        (sms::GATED, mms::ENABLE, [(150, Level::High), (170, Level::Low)]),
+        (sms::TRIGGER, mms::ENABLE, [(150, Level::High), (200, Level::Low)]),
+    ] {
+        let mut b = slave(mode, ts::TI1FP1, 0);
+        b.set(reg::CR2, trgo << 4).at(100);
+        if mode != sms::TRIGGER {
+            b.set(reg::CR1, CEN);
+        }
+        b.drive(1, Drive::High, 150).drive(1, Drive::Low, 170).at(200).set(reg::CR1, 0).at(201);
+        let net = b.mcu.nets().find("TIM3_TRGO").unwrap();
+        let changes = history(&b.mcu, net);
+        assert_eq!(changes[changes.len() - 2..], expected, "SMS {mode:#b}");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.4: TIE enables the trigger interrupt, which wakes
+/// the core at the edge.
+#[test]
+fn the_trigger_requests_its_interrupt() {
+    let mut b = slave(sms::RESET, ts::TI1FP1, 0);
+    b.set(reg::DIER, TIE).drive(1, Drive::High, 150);
+    assert!(!b.at(150).requested(150));
+    assert!(b.requested(151));
+}
+
+/// A trigger input that floats is a finding: on hardware, it could trigger at
+/// any time.
+#[test]
+fn a_floating_trigger_input_is_a_finding() {
+    let mut b = bench();
+    b.set(reg::CCMR1, INPUTS);
+    let finding = ComponentFault::Finding {
+        kind: FindingKind::FloatingInput,
+        net: Some("TIM3_CH1_IN".into()),
+        time: b.mcu.time_of_cycle(b.mcu.cycles()),
+        by: "a timer's trigger input",
+    };
+    assert_eq!(b.write(reg::SMCR, smcr(sms::RESET, ts::TI1FP1)), Err(in_u1(finding)));
+}
+
+/// RM0490 rev 6 table 85 has no ITR1 and ITR2 on the STM32C031. Section 18.4.3
+/// reserves SMS from 1001 and TS from 01000 on, rules TI1F_ED out in gated
+/// mode, and has TS "changed only when they are not used (e.g. when SMS=000)".
+#[test]
+fn settings_that_cannot_work_are_refused() {
+    let mut b = bench();
+    b.at(50).set(reg::CCMR1, INPUTS);
+    let missing = "an internal trigger that the timer does not have (TIMx_SMCR TS)";
+    let own = smcr(sms::RESET, ts::TI1FP1);
+    for (value, what) in [
+        (smcr(sms::RESET, 1), missing),
+        (smcr(sms::RESET, 2), missing),
+        (smcr(0b1001, 0), "a reserved TIMx_SMCR SMS value"),
+        (smcr(sms::RESET, 0) | 1 << 20, "a reserved TIMx_SMCR TS value"),
+        (smcr(sms::RESET, ts::ETRF), "ETR as the timer's trigger (TIMx_SMCR TS)"),
+        (
+            smcr(sms::GATED, ts::TI1F_ED),
+            "timer gated mode with TI1F_ED as the trigger (TIMx_SMCR SMS, TS)",
+        ),
+    ] {
+        assert_eq!(b.write(reg::SMCR, value), refused(what), "{value:#X}");
+        assert_eq!(b.read(reg::SMCR), 0);
+    }
+    b.drive(1, Drive::Low, 60).drive(2, Drive::Low, 60).at(70);
+    b.set(reg::SMCR, own).set(reg::SMCR, own | MSM);
+    assert_eq!(b.read(reg::SMCR), own | MSM);
+    let changed = refused("changing TIMx_SMCR TS in a slave mode");
+    assert_eq!(b.write(reg::SMCR, smcr(sms::RESET, ts::TI2FP2)), changed);
+    assert_eq!(b.write(reg::SMCR, 0), Ok(()));
+}
+
+/// The input of the trigger has the settings of its channel, which a write of
+/// any register can take from under the slave mode controller.
+#[test]
+fn settings_that_the_trigger_input_cannot_work_with_are_refused() {
+    let output = "a timer's trigger from the input of a channel set up as an output (TIMx_CCMR1)";
+    let mut b = bench();
+    b.at(50).set(reg::CCMR1, ocm(1, mode::PWM1));
+    assert_eq!(b.write(reg::SMCR, smcr(sms::RESET, ts::TI1FP1)), refused(output));
+
+    let mut b = slave(sms::GATED, ts::TI1FP1, 0);
+    assert_eq!(b.write(reg::CCMR1, ocm(1, mode::PWM1)), refused(output));
+    assert_eq!(b.write(reg::CCMR1, ocm(2, mode::PWM1)), Ok(()), "channel 2 is free");
+    b.set(reg::CCMR1, INPUTS);
+    assert_eq!(
+        b.write(reg::CR1, 1 << 8),
+        refused("a timer's trigger from TI1 or TI2 with TIMx_CR1 CKD other than 00")
+    );
+    assert_eq!(
+        b.write(reg::CCER, CC1P | CC1NP),
+        refused("timer gated mode with both edges of its trigger (CCxNP)")
+    );
+    // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is reserved".
+    b.set(reg::CCMR1, 0);
+    assert_eq!(
+        b.write(reg::CCER, CC1NP),
+        refused("TIMx_CCER CCxNP, which only input capture uses")
+    );
+}

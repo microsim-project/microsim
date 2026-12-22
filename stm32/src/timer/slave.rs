@@ -1,0 +1,366 @@
+//! The slave mode controller: what the trigger input TRGI does to the counter
+//! (RM0490 rev 6 sections 18.3.3, 18.3.18, 18.3.19 and 18.4.3).
+//!
+//! TS in TIMx_SMCR selects TRGI: TRGO of another timer, or OC1 of one without a
+//! TRGO, as [`Capabilities::triggers`] names them, or the timer's own TI1 or
+//! TI2, with the polarity of CCxP and CCxNP, or each edge of TI1 (TI1F_ED). SMS
+//! selects what it does. An OC1 whose output is off reads as low (figure 144).
+//!
+//! In reset mode a rising edge of TRGI does what UG does. In trigger mode it
+//! sets CEN, and in the combined reset and trigger mode both. In gated mode the
+//! counter counts while CEN is set and TRGI is high. In external clock mode 1
+//! the rising edges are CK_PSC, which the prescaler counts while CEN is set.
+//! Each such edge sets TIF, except in gated mode, where it is each start and
+//! stop by TRGI. An edge acts after the counter's tick at the same cycle, and
+//! after the capture that it causes, so that a capture takes the count before
+//! the reset.
+//!
+//! The model has no delay between TRGI and its effect. MSM, which delays the
+//! effect so that the slaves of this timer keep in step with it, therefore
+//! changes nothing.
+// TODO: measure on hardware: how many cycles TRGI takes to act, which the
+// manuals put down to "the resynchronization circuit" without a number, how
+// many more with MSM, and whether a capture by the edge that resets the counter
+// takes CNT from before or after the tick at that edge (the model: after);
+// whether TIF is set in gated mode as CEN starts the counter with TRGI high
+// already (the model: no); whether a write of CCxP that changes the level of
+// TRGI is an edge (the model: no); and what an edge does that comes while RCC
+// has the timer's clock off (the model: nothing).
+//!
+//! In reset mode the manuals disagree on URS. Section 18.3.18 has the update
+//! event itself only with URS clear, section 18.4.1 the update interrupt alone.
+//! The model follows the second, as for UG.
+//!
+//! ES0418 rev 6 section 2.8.5, a trigger from TIM1 or TIM15 that a slave with a
+//! slower clock misses, cannot arise, as the model's timers share one clock.
+
+use super::*;
+
+/// SMS values, section 18.4.3.
+pub mod sms {
+    pub const DISABLED: u32 = 0b0000;
+    pub const RESET: u32 = 0b0100;
+    pub const GATED: u32 = 0b0101;
+    pub const TRIGGER: u32 = 0b0110;
+    pub const EXTERNAL_CLOCK: u32 = 0b0111;
+    pub const RESET_TRIGGER: u32 = 0b1000;
+}
+
+/// TS values, section 18.4.3. Those below are ITR0 to ITR3.
+pub mod ts {
+    pub const TI1F_ED: u32 = 0b00100;
+    pub const TI1FP1: u32 = 0b00101;
+    pub const TI2FP2: u32 = 0b00110;
+    pub const ETRF: u32 = 0b00111;
+}
+
+/// The SMS of `smcr`, a TIMx_SMCR.
+pub(super) fn sms_of(smcr: u32) -> u32 {
+    smcr & SMS | (smcr & SMS_3) >> 13
+}
+
+/// The TS of `smcr`.
+pub(super) fn ts_of(smcr: u32) -> u32 {
+    (smcr & TS) >> 4 & 0b111 | (smcr & TS) >> 17
+}
+
+/// An input of the slave mode controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    /// ITRx.
+    Internal(usize),
+    /// TI1 or TI2, by index from 0.
+    Channel(usize),
+}
+
+/// An input of the slave mode controller, and how far its changes are seen.
+#[derive(Clone)]
+pub(super) struct Input {
+    source: Source,
+    pub(super) net: NetId,
+    /// Whether the settings use it, so that the timer follows its changes.
+    pub(super) used: bool,
+    pub(super) seen: Cursor,
+    high: bool,
+}
+
+impl Input {
+    pub(super) fn new(source: Source, net: NetId) -> Self {
+        Input { source, net, used: false, seen: Cursor::START, high: false }
+    }
+
+    /// The finding for `level` at `time`, if it is unclear. An internal trigger
+    /// that nothing drives is one whose output is off.
+    fn unclear(&self, level: Level, time: Time) -> Option<Finding<()>> {
+        match self.source {
+            Source::Internal(_) => None,
+            Source::Channel(_) => {
+                Finding::unclear_input(level, self.net, time, "a timer's trigger input")
+            }
+        }
+    }
+}
+
+impl Regs {
+    pub(super) fn slave_mode(&self) -> u32 {
+        sms_of(self.smcr)
+    }
+
+    /// Where TRGI comes from, if a slave mode uses it.
+    fn trigger_source(&self) -> Option<Source> {
+        if self.slave_mode() == sms::DISABLED {
+            return None;
+        }
+        match ts_of(self.smcr) {
+            ts::TI1F_ED | ts::TI1FP1 => Some(Source::Channel(0)),
+            ts::TI2FP2 => Some(Source::Channel(1)),
+            internal => Some(Source::Internal(internal as usize)),
+        }
+    }
+
+    /// Whether the counter is enabled, CNT_EN: "a logic AND between the CEN
+    /// control bit and the trigger input when configured in Gated mode"
+    /// (section 17.4.2).
+    pub(super) fn counting(&self) -> bool {
+        self.running() && (self.slave_mode() != sms::GATED || self.trigger_level())
+    }
+
+    /// The level of TRGI, for gated mode.
+    fn trigger_level(&self) -> bool {
+        let source = self.trigger_source();
+        let input = self.slave_inputs.iter().find(|input| Some(input.source) == source);
+        input.is_some_and(|input| match input.source {
+            Source::Internal(_) => input.high,
+            Source::Channel(index) => input.high != (self.ccer & ccp(index + 1) != 0),
+        })
+    }
+
+    /// Whether the prescaler counts edges of an input rather than the timer
+    /// clock.
+    fn clocked_externally(&self) -> bool {
+        self.slave_mode() == sms::EXTERNAL_CLOCK
+    }
+
+    /// Start or stop counting the timer clock at `cx`'s cycle, as the settings
+    /// and TRGI have it now.
+    pub(super) fn follow_clock(&mut self, cx: &BusCx) {
+        let cycle = cx.cycle;
+        self.follow_clock_at(cycle, cx);
+    }
+
+    fn follow_clock_at(&mut self, cycle: u64, cx: &BusCx) {
+        match (self.next_tick, self.counting() && !self.clocked_externally()) {
+            (None, true) => {
+                self.ck_psc = self.timer_clock(cx);
+                // Section 18.3.1: "the actual counter enable signal CNT_EN is
+                // set 1 clock cycle after CEN".
+                let left = u64::from(self.psc_now) + 1 - self.prescaled;
+                self.next_tick = Some(cycle + self.ck_psc * left);
+            }
+            (Some(next), false) => {
+                let last = next - self.period();
+                self.prescaled = (cycle - last) / self.ck_psc;
+                self.next_tick = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Set or clear CEN. While it is set, the clock tree keeps the timer's
+    /// clock.
+    pub(super) fn enable(&mut self, on: bool, cx: &mut BusCx) {
+        if on == self.running() {
+            return;
+        }
+        self.cr1 = if on { self.cr1 | CEN } else { self.cr1 & !CEN };
+        let shared = cx.shared_mut::<Shared>();
+        shared.clocks.hold_pclk(on);
+        shared.gates.hold(self.gate, on);
+        // ES0418 rev 6 section 2.8.6: the timer is "fully functional as long as
+        // the SYSCLK-to-PCLK frequency ratio remains smaller than or equal to
+        // four". SYSCLK is HCLK here.
+        if on && self.caps.on_sysclk && shared.clocks.apb_divider() > 4 {
+            cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), TOO_SLOW_A_PCLK));
+        }
+    }
+
+    /// An active edge of the external clock at `cycle`: one cycle of CK_PSC.
+    fn clock_edge(&mut self, cycle: u64) {
+        if !self.counting() {
+            return;
+        }
+        self.prescaled += 1;
+        if self.prescaled > u64::from(self.psc_now) {
+            self.prescaled = 0;
+            self.tick(cycle);
+        }
+    }
+
+    /// Follow the inputs that the settings use now, from `cx`'s cycle on, and
+    /// no others. An unclear input is a finding, and reads as low.
+    pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let trigger = self.trigger_source();
+        for input in &mut self.slave_inputs {
+            let used = trigger == Some(input.source);
+            if used && !input.used {
+                let level = cx.nets.level_at(input.net, now);
+                if let Some(finding) = input.unclear(level, now) {
+                    cx.report(finding);
+                }
+                (input.seen, input.high) = (cx.nets.cursor(input.net, now), level == Level::High);
+            }
+            input.used = used;
+        }
+    }
+
+    /// Input `which` of the slave mode controller changed to `level` at `time`,
+    /// the edge of `cycle`.
+    pub(super) fn slave_input_changed(
+        &mut self,
+        which: usize,
+        level: Level,
+        time: Time,
+        cycle: u64,
+        cx: &mut BusCx,
+    ) {
+        let input = &mut self.slave_inputs[which];
+        if let Some(finding) = input.unclear(level, time) {
+            cx.report(finding);
+        }
+        let high = level == Level::High;
+        let changed = std::mem::replace(&mut input.high, high) != high;
+        let source = input.source;
+        if !changed || !self.gate.is_on(cx) {
+            return;
+        }
+        if self.slave_mode() == sms::GATED {
+            if self.running() {
+                self.raise(TIF, cycle);
+            }
+            self.follow_clock_at(cycle, cx);
+        } else if self.is_trigger_edge(source, high) {
+            self.triggered(cycle, cx);
+        }
+    }
+
+    /// Whether `source`, which TRGI comes from, gives TRGI a rising edge as it
+    /// becomes `high`, or low.
+    fn is_trigger_edge(&self, source: Source, high: bool) -> bool {
+        match source {
+            Source::Internal(_) => high,
+            // Section 18.4.3: "TI1F_ED outputs 1 pulse for each transition on
+            // TI1F".
+            Source::Channel(_) if ts_of(self.smcr) == ts::TI1F_ED => true,
+            Source::Channel(index) => self.is_active_edge(index, high),
+        }
+    }
+
+    /// A rising edge of TRGI at `cycle`, in a slave mode other than gated.
+    fn triggered(&mut self, cycle: u64, cx: &mut BusCx) {
+        self.raise(TIF, cycle);
+        let mode = self.slave_mode();
+        if matches!(mode, sms::RESET | sms::RESET_TRIGGER) {
+            self.generate_update(cycle);
+        }
+        if matches!(mode, sms::TRIGGER | sms::RESET_TRIGGER) {
+            self.enable(true, cx);
+            self.follow_clock_at(cycle, cx);
+        }
+        if mode == sms::EXTERNAL_CLOCK {
+            self.clock_edge(cycle);
+        }
+    }
+
+    /// Take a write of TIMx_SMCR.
+    pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
+        if value & (ETP | ECE | ETPS | ETF) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the timer's external trigger input ETR (TIMx_SMCR ETP, ECE, ETPS, ETF)",
+            });
+        }
+        if value & OCCS != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "ETR as the source of the timer's OCREF clear (TIMx_SMCR OCCS)",
+            });
+        }
+        let modes = [self.smcr, value].map(sms_of);
+        if ts_of(self.smcr) != ts_of(value) && !modes.contains(&sms::DISABLED) {
+            // Section 18.4.3: TS "must be changed only when they are not used
+            // (e.g. when SMS=000)".
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_SMCR TS in a slave mode",
+            });
+        }
+        self.check_slave(self.cr1, value, self.ccmr, self.ccer)?;
+        self.smcr = value;
+        self.follow_triggers(cx);
+        self.follow_clock(cx);
+        Ok(())
+    }
+
+    /// Whether the slave mode controller can work as `cr1`, `smcr`, `ccmr` and
+    /// `ccer` would have it.
+    pub(super) fn check_slave(
+        &self,
+        cr1: u32,
+        smcr: u32,
+        ccmr: [u32; 3],
+        ccer: u32,
+    ) -> Result<(), PeripheralFault> {
+        let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        match mode {
+            sms::DISABLED => return Ok(()),
+            0b0001..=0b0011 if self.caps.up_down => return refuse("timer encoder mode (SMS)"),
+            sms::RESET..=sms::RESET_TRIGGER => {}
+            _ => return refuse("a reserved TIMx_SMCR SMS value"),
+        }
+        match trigger {
+            0..4 if self.caps.triggers[trigger as usize].is_none() => {
+                refuse("an internal trigger that the timer does not have (TIMx_SMCR TS)")
+            }
+            0..4 => Ok(()),
+            // Section 18.4.3: "The gated mode must not be used if TI1F_ED is
+            // selected as the trigger input".
+            ts::TI1F_ED if mode == sms::GATED => {
+                refuse("timer gated mode with TI1F_ED as the trigger (TIMx_SMCR SMS, TS)")
+            }
+            ts::TI1F_ED => check_input(0, cr1, ccmr, 0),
+            ts::TI1FP1 | ts::TI2FP2 => {
+                let index = (trigger - ts::TI1FP1) as usize;
+                check_input(index, cr1, ccmr, ccer)?;
+                // Section 18.3.18: both edges do "not have any effect in gated
+                // mode", which leaves the level open.
+                if mode == sms::GATED && ccer & ccnp(index + 1) != 0 {
+                    return refuse("timer gated mode with both edges of its trigger (CCxNP)");
+                }
+                Ok(())
+            }
+            ts::ETRF if self.caps.smcr & ECE != 0 => {
+                refuse("ETR as the timer's trigger (TIMx_SMCR TS)")
+            }
+            _ => refuse("a reserved TIMx_SMCR TS value"),
+        }
+    }
+}
+
+/// Whether TIx, of channel `index`, can go to the slave mode controller, with
+/// CCxP and CCxNP as in `ccer`. A channel that captures is checked for that too
+/// (see [`Regs::check_channels`]).
+fn check_input(index: usize, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+    let n = index + 1;
+    let channel = ccmr[0] >> ccmr_shift(n);
+    let what = if channel & CC1S == 0 && channel & (0xFF | OC1M_3) != 0 {
+        // The filter of TIx has the bits of OCxM and OCxCE.
+        "a timer's trigger from the input of a channel set up as an output (TIMx_CCMR1)"
+    } else if ccer & ccnp(n) != 0 && ccer & ccp(n) == 0 {
+        "the reserved TIMx_CCER CCxNP, CCxP value 10"
+    } else if cr1 & CKD != 0 {
+        "a timer's trigger from TI1 or TI2 with TIMx_CR1 CKD other than 00"
+    } else {
+        return Ok(());
+    };
+    Err(PeripheralFault::Unmodelled { what })
+}

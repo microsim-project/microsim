@@ -260,3 +260,13 @@ fn exti_has_no_interrupt_for_the_voltage_detector() {
         assert_eq!(mcu.chip.io.interrupts(cycle), 1 << irq, "line {line}");
     }
 }
+
+/// PY32F002A Reference Manual V1.4 table 14-2: all of TIM1's internal triggers
+/// are reserved.
+#[test]
+fn tim1_has_no_internal_triggers() {
+    for trigger in 0..4 {
+        let text = refusal(0x4001_2C08, trigger << 4 | 0b110);
+        assert!(text.contains("internal trigger that the timer does not have"), "{text}");
+    }
+}

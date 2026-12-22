@@ -428,3 +428,32 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         }
     }
 }
+
+/// RM tables 17-2 and 18-2: TIM3's trigger output is TIM1's ITR2, and TIM1's
+/// is TIM3's ITR0. TIM14's and TIM17's OC1 are their ITR3.
+#[test]
+fn the_timers_start_each_other_by_their_internal_triggers() {
+    for (master, slave, trigger) in [(TIM1_BASE, TIM3_BASE, 0), (TIM3_BASE, TIM1_BASE, 2)] {
+        let mut b = bench(slave);
+        b.mcu.write(master + reg::CR2, Size::Word, 0b001 << 4).unwrap(); // MMS: enable
+        b.set(reg::SMCR, trigger << 4 | 0b110).at(100);
+        b.mcu.write(master + reg::CR1, Size::Word, CEN).unwrap();
+        assert_eq!(b.at(150).read(reg::CNT), 50);
+    }
+    let missing = "internal trigger that the timer does not have";
+    for (base, triggers) in [(TIM1_BASE, [0, 1]), (TIM3_BASE, [1, 2])] {
+        for trigger in triggers {
+            let text = bench(base).refused(reg::SMCR, trigger << 4 | 0b110);
+            assert!(text.contains(missing), "{text}");
+        }
+        assert_eq!(bench(base).set(reg::SMCR, 3 << 4 | 0b110).read(reg::SMCR), 3 << 4 | 0b110);
+    }
+}
+
+/// RM section 17.4.3: SMS has three bits, without the STM32C0's combined reset
+/// and trigger mode.
+#[test]
+fn there_is_no_combined_reset_and_trigger_mode() {
+    let text = bench(TIM3_BASE).refused(reg::SMCR, 1 << 16);
+    assert!(text.contains("reserved bit of TIMx_SMCR"), "{text}");
+}

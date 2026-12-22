@@ -33,14 +33,13 @@
 
 use microsim_stm32::timer::{
     self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, DIR, DTG,
-    LOCK, MMS, MOE, MSM, OPM, OSSI, OSSR, SMS, TI1S, Tisel, UDE, UDIS, UG, UIE, URS, c0, ccde, ccg,
-    ccie, ois, oisn, reg,
+    LOCK, MMS, MOE, MSM, OCCS, OPM, OSSI, OSSR, SMS, TI1S, Tisel, UDE, UDIS, UG, UIE, URS, c0,
+    ccde, ccg, ccie, ois, oisn, reg,
 };
 use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
 
 /// `TS[2:0]` in TIMx_SMCR.
 const TS: u32 = 0b111 << 4;
-const OCCS: u32 = 1 << 3;
 /// TIMx_BDTR, sections 17.4.18 and 20.3.13.
 const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
 
@@ -86,6 +85,10 @@ pub const TIM1: Capabilities = Capabilities {
     misses_matches: false,
     ..c0::TIM1
 };
+
+/// The PY32F002A's TIM1: PY32F002A Reference Manual V1.4 table 14-2 has no
+/// internal triggers.
+pub const TIM1_F002A: Capabilities = Capabilities { triggers: [None; 4], ..TIM1 };
 
 /// TIM3 (chapter 18): four channels, counting up, down or centre-aligned.
 pub const TIM3: Capabilities = Capabilities {

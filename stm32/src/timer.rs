@@ -146,6 +146,9 @@
 // TODO: measure on hardware how long TRGO's pulses are, which no manual says,
 // and when it rises after CEN is set (the model: at once).
 //!
+//! TIM1, TIM3, and the G0's TIM2 and TIM15 have the slave mode controller, by
+//! which a trigger resets, gates, starts or clocks the counter (see [`slave`]).
+//!
 //! DMA: every timer but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
 //! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
 //! each event that sets CCnIF, with CCnDE, or at the update event instead
@@ -209,14 +212,14 @@
 //!
 //! Stop mode stops the timer's clock: the counter and the outputs hold until
 //! the chip wakes. Stop mode is a fault while a channel captures, as it would
-//! miss edges, and while BKE or BK2E is set, as the model has no break without
-//! a clock.
+//! miss edges, in a slave mode for the same reason, and while BKE or BK2E is
+//! set, as the model has no break without a clock.
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
-//! one-pulse mode, the slave modes, encoder mode, the external clocks, the
-//! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
-//! and retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
+//! one-pulse mode, encoder mode, ETR with its settings and sources, so external
+//! clock mode 2 as well, OCREF clear, the combined, asymmetric and
+//! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
 //! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
@@ -261,6 +264,8 @@ use crate::gate::Gate;
 use crate::input_signal;
 use crate::{Context, Direction, ModelledRegister, Names, PeripheralDescription};
 use crate::{Shared, dmamux};
+
+pub mod slave;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -372,7 +377,11 @@ pub const fn oisn(n: usize) -> u32 {
 // TIMx_SMCR, section 18.4.3.
 /// `SMS[2:0]`. `SMS[3]` is [`SMS_3`].
 pub const SMS: u32 = 0b111;
+pub const OCCS: u32 = 1 << 3;
 pub const MSM: u32 = 1 << 7;
+pub const ETF: u32 = 0xF << 8;
+pub const ETPS: u32 = 0b11 << 12;
+pub const ETP: u32 = 1 << 15;
 /// TS\[2:0\] and TS\[4:3\].
 pub const TS: u32 = 0b111 << 4 | 0b11 << 20;
 pub const SMS_3: u32 = 1 << 16;
@@ -601,6 +610,9 @@ pub struct Capabilities {
     /// Whether the place of TIMx_SMCR, on a timer without it, reads as 0 and
     /// takes a write of 0.
     pub null_smcr: bool,
+    /// The signals of the internal triggers ITR0 to ITR3, on a timer with the
+    /// slave mode controller: `None` for one that is reserved.
+    pub triggers: [Option<&'static str>; 4],
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
@@ -681,6 +693,8 @@ pub mod c0 {
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
         null_smcr: false,
+        // Table 81. TIM15 and TIM2 are on larger chips than the STM32C031.
+        triggers: [None, None, Some("TIM3_TRGO"), Some("TIM17_CH1")],
         ocref_clear: true,
         retriggerable: true,
         combined: true,
@@ -773,6 +787,8 @@ pub mod c0 {
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
         null_smcr: false,
+        // Table 85. TIM2 and TIM15 are on larger chips than the STM32C031.
+        triggers: [Some("TIM1_TRGO"), None, None, Some("TIM14_CH1")],
         ocref_clear: true,
         retriggerable: true,
         combined: true,
@@ -827,6 +843,7 @@ pub mod c0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        triggers: [None; 4],
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -869,6 +886,7 @@ pub mod c0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        triggers: [None; 4],
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -939,6 +957,8 @@ pub mod g0 {
         break_comparators: BKCMPE,
         or1: true,
         tisel: COMPARATOR_INPUTS,
+        // Table 119.
+        triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
         ..c0::TIM1
     };
 
@@ -950,6 +970,8 @@ pub mod g0 {
         etr_sources: &[(0b0001, COMP1_ETR), (0b0010, COMP2_ETR)],
         or1: true,
         tisel: COMPARATOR_INPUTS,
+        // Table 123.
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
         ..c0::TIM3
     };
 
@@ -957,6 +979,8 @@ pub mod g0 {
     /// ETR can also come from the LSE (section 22.4.25).
     pub const TIM2: Capabilities = Capabilities {
         counter: 0xFFFF_FFFF,
+        // Table 123.
+        triggers: [Some("TIM1_TRGO"), Some("TIM15_TRGO"), Some("TIM3_TRGO"), Some("TIM14_CH1")],
         etr_sources: &[
             (0b0001, COMP1_ETR),
             (0b0010, COMP2_ETR),
@@ -979,6 +1003,7 @@ pub mod g0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        triggers: [None; 4],
         ocref_clear: false,
         retriggerable: false,
         combined: false,
@@ -1027,6 +1052,8 @@ pub mod g0 {
         // Section 25.5.3.
         smcr: SMS | SMS_3 | TS | MSM,
         null_smcr: false,
+        // Table 130.
+        triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
         ocref_clear: false,
         retriggerable: true,
@@ -1432,14 +1459,30 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             }
         })
         .collect();
+    let slave_inputs = slave_inputs(caps, &inputs, cx);
     let trigger = (caps.cr2 & MMS != 0).then(|| {
         let signal = cx.signal(&trigger_output_of(name));
         cx.sim.add_driver(signal, INTERNAL)
     });
-    let pins = Pins { outputs, complements, inputs, breaks, internal_break, trigger };
+    let pins = Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, trigger };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// The inputs of the slave mode controller, for a timer with one, whose
+/// channels read the signals `inputs`.
+fn slave_inputs(caps: &Capabilities, inputs: &[NetId], cx: &mut Context) -> Vec<slave::Input> {
+    if !caps.slave() {
+        return Vec::new();
+    }
+    let internal = caps.triggers.iter().enumerate().filter_map(|(index, signal)| {
+        Some(slave::Input::new(slave::Source::Internal(index), cx.signal((*signal)?)))
+    });
+    let channels = inputs.iter().take(2).enumerate();
+    let channels =
+        channels.map(|(index, &net)| slave::Input::new(slave::Source::Channel(index), net));
+    internal.chain(channels).collect()
 }
 
 /// The signal of the internal break sources of the timer `name`: see
@@ -1484,6 +1527,7 @@ struct Pins {
     /// The break inputs BKIN and BKIN2, for a timer with them.
     breaks: Vec<NetId>,
     internal_break: Option<NetId>,
+    slave_inputs: Vec<slave::Input>,
     /// TRGO, for a timer with MMS.
     trigger: Option<DriverId>,
 }
@@ -1608,6 +1652,9 @@ pub struct Regs {
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
+    smcr: u32,
+    /// The inputs of the slave mode controller.
+    slave_inputs: Vec<slave::Input>,
     dier: u32,
     sr: u32,
     ccmr: [u32; 3],
@@ -1650,7 +1697,8 @@ pub struct Regs {
     ck_psc: u64,
     /// The cycle of the counter's next tick while it runs.
     next_tick: Option<u64>,
-    /// CK_PSC cycles the prescaler had counted when the counter stopped.
+    /// CK_PSC cycles the prescaler had counted when the counter stopped, or has
+    /// counted of an external clock.
     prescaled: u64,
     /// The dead-time in HCLK cycles, as of the last drive of the pins.
     dead_time: u64,
@@ -1681,7 +1729,8 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks, internal_break, trigger } = pins;
+        let Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, trigger } =
+            pins;
         let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
             .chain(internal_break.map(|net| (BreakSource::Internal, net)))
             .map(|(source, net)| Break {
@@ -1725,6 +1774,8 @@ impl Regs {
             burst: 0,
             cr1: 0,
             cr2: 0,
+            smcr: 0,
+            slave_inputs,
             dier: 0,
             sr: 0,
             ccmr: [0; 3],
@@ -1905,7 +1956,7 @@ impl Regs {
         let Some(driver) = self.trigger else { return };
         self.pulse = self.timer_clock(cx);
         let level = match self.master_mode() {
-            mms::ENABLE => self.running(),
+            mms::ENABLE => self.counting(),
             mode @ mms::OC1REF.. => self.channels[(mode - mms::OC1REF) as usize].ocref,
             _ => self.pulse_end().is_some_and(|end| cx.cycle < end),
         };
@@ -2149,13 +2200,15 @@ impl Regs {
         }
     }
 
-    /// The inputs whose changes the channels capture, and the break inputs.
+    /// The inputs whose changes the channels capture or the slave mode
+    /// controller follows, and the break inputs.
     fn watched(&self) -> Vec<NetId> {
         let breaks = self.breaks.iter().map(|brk| brk.net);
         let raised = self.requests.iter().filter(|request| request.raised);
         let acknowledges = raised.map(|request| request.acknowledge);
         let inputs = self.capturing().map(|index| self.input_of(index));
-        inputs.chain(breaks).chain(acknowledges).collect()
+        let slave = self.slave_inputs.iter().filter(|input| input.used).map(|input| input.net);
+        inputs.chain(slave).chain(breaks).chain(acknowledges).collect()
     }
 
     /// Follow every change of the inputs that reached the timer at or before
@@ -2166,6 +2219,7 @@ impl Regs {
     fn follow_inputs(&mut self, cx: &mut BusCx) {
         enum Event {
             Capture(usize, NetId, Level),
+            Slave(usize, Level),
             Break(usize, Level),
             Settle,
         }
@@ -2176,6 +2230,13 @@ impl Regs {
             let net = self.input_of(index);
             for change in nets.changes_since(net, &mut self.channels[index].seen, now) {
                 events.push((change.time, Event::Capture(index, net, change.to)));
+            }
+        }
+        for (which, input) in self.slave_inputs.iter_mut().enumerate() {
+            if input.used {
+                for change in nets.changes_since(input.net, &mut input.seen, now) {
+                    events.push((change.time, Event::Slave(which, change.to)));
+                }
             }
         }
         for (which, brk) in self.breaks.iter_mut().enumerate() {
@@ -2194,6 +2255,9 @@ impl Regs {
             match event {
                 Event::Capture(index, net, level) => {
                     self.input_changed(index, net, time, level, cycle, cx);
+                }
+                Event::Slave(which, level) => {
+                    self.slave_input_changed(which, level, time, cycle, cx);
                 }
                 Event::Break(which, level) => {
                     self.breaks[which].level = level;
@@ -2301,24 +2365,30 @@ impl Regs {
             return;
         }
         channel.high = high;
-        // Section 18.4.11: CCxP alone selects the falling edge, and CCxP with
-        // CCxNP both edges.
-        let active = match (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0) {
-            (false, _) => high,
-            (true, false) => !high,
-            (true, true) => true,
-        };
-        if !active {
+        if !self.is_active_edge(index, high) {
             return;
         }
         // Section 18.4.7: ICxPSC captures "once every 2 events", 4 or 8.
         let psc = self.ccmr[index / 2] >> ccmr_shift(n) >> 2 & 0b11;
+        let channel = &mut self.channels[index];
         channel.events += 1;
         if channel.events < 1 << psc {
             return;
         }
         channel.events = 0;
         self.capture_now(index, cycle);
+    }
+
+    /// Whether an input that becomes `high`, or low, makes an active edge for
+    /// channel `index`. Section 18.4.11: CCxP alone selects the falling edge,
+    /// and CCxP with CCxNP both edges.
+    fn is_active_edge(&self, index: usize, high: bool) -> bool {
+        let n = index + 1;
+        match (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0) {
+            (false, _) => high,
+            (true, false) => !high,
+            (true, true) => true,
+        }
     }
 
     /// Capture CNT into channel `index`'s CCRx at `cycle`, setting CCxIF,
@@ -2468,8 +2538,7 @@ impl Regs {
         Ok(match offset {
             reg::CR1 => self.cr1 | bit(self.down, DIR),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
-            // The model refuses all but the reset value of TIMx_SMCR.
-            reg::SMCR if caps.slave() || caps.null_smcr => 0,
+            reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
             reg::OR1 if caps.or1 || caps.ti1_rmp => self.or1,
@@ -2516,7 +2585,7 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if caps.cr2 != 0 => self.write_cr2(value)?,
-            reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value)?,
+            reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value, cx)?,
             reg::DIER => self.write_dier(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
@@ -2631,28 +2700,6 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings
-    /// are refused.
-    fn write_smcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
-        let sms = value & SMS | (value & SMS_3) >> 13;
-        if (1..=3).contains(&sms) {
-            return Err(PeripheralFault::Unmodelled { what: "timer encoder mode (SMS)" });
-        }
-        if sms != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "the timer slave modes (SMS)" });
-        }
-        if value & ECE != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "timer external clock mode 2 (ECE)" });
-        }
-        if value != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the timer trigger and ETR settings in TIMx_SMCR",
-            });
-        }
-        Ok(())
-    }
-
     /// Take a write of TIMx_DIER, with the interrupt and DMA request enables
     /// this timer has.
     fn write_dier(&mut self, value: u32) -> Result<(), PeripheralFault> {
@@ -2730,6 +2777,7 @@ impl Regs {
             "a reserved bit of TIMx_CCER",
         )?;
         self.check_channels(self.cr1, self.ccmr, value)?;
+        self.check_slave(self.cr1, self.smcr, self.ccmr, value)?;
         self.check_idle(self.cr2, value, self.bdtr)?;
         let old = std::mem::replace(&mut self.ccer, value);
         for index in 0..self.channels.len() {
@@ -2738,6 +2786,8 @@ impl Regs {
                 self.start_capture(index, cx);
             }
         }
+        // CCxP moves the level that gated mode counts at.
+        self.follow_clock(cx);
         Ok(())
     }
 
@@ -2933,6 +2983,7 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
         self.check_channels(value, self.ccmr, self.ccer)?;
+        self.check_slave(value, self.smcr, self.ccmr, self.ccer)?;
         let old = self.cr1;
         let running = old & CEN != 0;
         let cms_changed = (old ^ value) & CMS != 0;
@@ -2970,36 +3021,10 @@ impl Regs {
             });
         }
         self.arr_now = arr_now;
-        self.cr1 = value & !DIR;
+        self.cr1 = value & !(DIR | CEN) | self.cr1 & CEN;
         self.down = down;
-        let cycle = cx.cycle;
-        match (running, value & CEN != 0) {
-            (false, true) => {
-                let shared = cx.shared_mut::<Shared>();
-                shared.clocks.hold_pclk(true);
-                shared.gates.hold(self.gate, true);
-                // ES0418 rev 6 section 2.8.6: the timer is "fully functional as
-                // long as the SYSCLK-to-PCLK frequency ratio remains smaller
-                // than or equal to four". SYSCLK is HCLK here.
-                if self.caps.on_sysclk && shared.clocks.apb_divider() > 4 {
-                    cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), TOO_SLOW_A_PCLK));
-                }
-                self.ck_psc = self.timer_clock(cx);
-                // Section 18.3.1: "the actual counter enable signal CNT_EN is
-                // set 1 clock cycle after CEN".
-                let left = u64::from(self.psc_now) + 1 - self.prescaled;
-                self.next_tick = Some(cycle + self.ck_psc * left);
-            }
-            (true, false) => {
-                let shared = cx.shared_mut::<Shared>();
-                shared.clocks.hold_pclk(false);
-                shared.gates.hold(self.gate, false);
-                let next = self.next_tick.take().expect("a running counter has a next tick");
-                let last = next - self.period();
-                self.prescaled = (cycle - last) / self.ck_psc;
-            }
-            _ => {}
-        }
+        self.enable(value & CEN != 0, cx);
+        self.follow_clock(cx);
         self.compare();
         Ok(())
     }
@@ -3121,6 +3146,7 @@ impl Regs {
         let mut ccmr = self.ccmr;
         ccmr[index] = value;
         self.check_channels(self.cr1, ccmr, self.ccer)?;
+        self.check_slave(self.cr1, self.smcr, ccmr, self.ccer)?;
         for index in channels.clone() {
             let n = index + 1;
             let selection = value & ccmr_bit(n, CC1S);
@@ -3437,6 +3463,11 @@ impl Registers for Regs {
                 what: "Stop mode with a channel that captures, whose clock it stops",
             });
         }
+        if self.slave_mode() != slave::sms::DISABLED {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a timer in a slave mode, whose clock it stops",
+            });
+        }
         if self.bdtr & (BKE | BK2E) != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with a break input enabled (TIMx_BDTR BKE, BK2E)",
@@ -3463,6 +3494,8 @@ impl Registers for Regs {
 mod capabilities_tests;
 #[cfg(test)]
 mod g0_tests;
+#[cfg(test)]
+mod slave_tests;
 #[cfg(test)]
 mod tim14_tests;
 #[cfg(test)]
