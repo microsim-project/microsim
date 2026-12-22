@@ -1,53 +1,772 @@
-//! The flash memory interface of the PY32F030: PY32F030 Reference Manual V1.6
-//! chapter 4.
+//! The flash memory interface: PY32F030 Reference Manual V1.6 ("RM") chapter
+//! 4. It programs and erases the main flash, and the option bytes.
 //!
-//! Only FLASH_ACR is modelled (section 4.8.1). Its one bit, LATENCY, sets the
-//! wait state of a flash read, which limits HCLK: 24 MHz without and 48 MHz
-//! with. RCC refuses to raise HCLK beyond that, and FLASH to clear LATENCY
-//! while HCLK is above 24 MHz.
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
+//! are [`Regs`], which take the writes to the flash too, and the function runs
+//! each operation. It has the flash closed meanwhile: an access of the core
+//! waits until the operation is over (section 4.2.3).
 //!
-//! What the wait state costs in time is not modelled: instructions take the
-//! cycles they take without.
+//! # The wait state
+//!
+//! FLASH_ACR's LATENCY sets the wait state of a flash read, which limits HCLK:
+//! 24 MHz without and 48 MHz with (section 4.8.1). RCC refuses to raise HCLK
+//! beyond that, and FLASH to clear LATENCY while HCLK is above 24 MHz. What the
+//! wait state costs in time is not modelled: instructions take the cycles they
+//! take without.
 // TODO: measure on hardware what the wait state costs, and model it. The
 // manual gives "two system clock cycles" for each read, and no prefetch or
 // cache.
 //!
-//! The other registers, for programming and erasing, are a fault.
+//! # Programming and erasing
+//!
+//! The two keys in FLASH_KEYR unlock FLASH_CR (section 4.2.3.1). With PG set,
+//! 32 words written to a page of 128 bytes, in the order of their addresses and
+//! with PGSTRT set before the last, program the page (section 4.2.3.2). With
+//! PER, SER or MER set, a word written to the flash erases its page, its sector
+//! of 4 KB or all of the flash (sections 4.2.3.3 to 4.2.3.5). BSY is set until
+//! the operation is over, which takes tprog or tERASE, parameters of the chip
+//! (Datasheet V1.8 table 5-18). Then EOP is set if EOPIE is.
+//!
+//! A sector whose bit in FLASH_WRPR is 0 is neither programmed nor erased, and
+//! with any such sector the whole flash is not erased. WRPERR is set instead
+//! (section 4.6.3).
+// TODO: check on hardware when WRPERR is set, and that BSY and EOP are not.
+// The model sets it with the write that would have started the operation.
+//!
+//! The controller counts the operation's phases in cycles of the HSI, which has
+//! to be on. FLASH_TS0 to FLASH_PRETPE hold the counts, which firmware copies
+//! from the factory's configuration for the HSI's frequency: see [`FACTORY`].
+//! With any others "the operation may fail" (section 4.2.3.6), so it is a
+//! fault.
+//!
+//! # Option bytes
+//!
+//! They are in a page of their own, each halfword with its complement, which
+//! firmware can read (section 4.4.1). A power reset loads them into FLASH_OPTR,
+//! FLASH_SDKR and FLASH_WRPR. To change them, firmware unlocks them with two
+//! keys in FLASH_OPTKEYR, writes these registers, sets OPTSTRT and writes to
+//! 0x4002_2080. That programs what the three registers hold. The registers then
+//! show the option bytes in use again, until OBL_LAUNCH resets the chip and
+//! loads the new ones (section 4.4.2).
+// TODO: check on hardware that the registers go back at the operation's end.
+//!
+//! The chip takes a new FLASH_WRPR in this way. Any other option that is loaded
+//! with another value than the chip was built with is a fault.
+// TODO: an NRST_MODE and an IWDG_SW that firmware changes.
+//!
+//! # Not modelled
+//!
+//! A fault: what the manual has raise a HardFault, which is a wrong key and a
+//! write to the flash narrower than a word, a page that is not programmed as
+//! above or that is not erased, a write to the flash through its addresses from
+//! 0, or by anything but the core, or while BSY is set, a reset during an
+//! operation, after which the contents of the flash are not known, reserved
+//! bits, and the flash's sleep (FLASH_STCR).
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
+use microsim_core::sim::{Time, first};
 use microsim_stm32::rcc::lanes;
-use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
+use microsim_stm32::{Context, FlashTimes, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
+use crate::rcc::HSI;
 
-const ACR: u32 = 0x00;
+pub mod reg {
+    pub const ACR: u32 = 0x00;
+    pub const KEYR: u32 = 0x08;
+    pub const OPTKEYR: u32 = 0x0C;
+    pub const SR: u32 = 0x10;
+    pub const CR: u32 = 0x14;
+    pub const OPTR: u32 = 0x20;
+    pub const SDKR: u32 = 0x24;
+    pub const WRPR: u32 = 0x2C;
+    /// Not a register: a write here programs the option bytes (section 4.4.2).
+    pub const OPTION_START: u32 = 0x80;
+    pub const STCR: u32 = 0x90;
+    pub const TS0: u32 = 0x100;
+    pub const TS1: u32 = 0x104;
+    pub const TS2P: u32 = 0x108;
+    pub const TPS3: u32 = 0x10C;
+    pub const TS3: u32 = 0x110;
+    pub const PERTPE: u32 = 0x114;
+    pub const SMERTPE: u32 = 0x118;
+    pub const PRGTPE: u32 = 0x11C;
+    pub const PRETPE: u32 = 0x120;
+}
+
+/// FLASH_ACR, section 4.8.1.
 const LATENCY: u32 = 1;
 
-/// The one register the model implements.
-pub const REGISTERS: &[ModelledRegister] =
-    &[ModelledRegister { name: "ACR", offset: ACR, reset: Some(0) }];
+// Sections 4.8.2 and 4.8.3.
+pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
+pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
 
-pub struct Flash {
+// FLASH_SR, section 4.8.4.
+pub const EOP: u32 = 1 << 0;
+pub const WRPERR: u32 = 1 << 4;
+pub const OPTVERR: u32 = 1 << 15;
+pub const BSY: u32 = 1 << 16;
+
+// FLASH_CR, section 4.8.5.
+pub const PG: u32 = 1 << 0;
+pub const PER: u32 = 1 << 1;
+pub const MER: u32 = 1 << 2;
+pub const SER: u32 = 1 << 11;
+pub const OPTSTRT: u32 = 1 << 17;
+pub const PGSTRT: u32 = 1 << 19;
+pub const EOPIE: u32 = 1 << 24;
+pub const ERRIE: u32 = 1 << 25;
+pub const OBL_LAUNCH: u32 = 1 << 27;
+pub const OPTLOCK: u32 = 1 << 30;
+pub const LOCK: u32 = 1 << 31;
+/// The bits that select an operation.
+const MODES: u32 = PG | PER | MER | SER;
+/// The bits that may change while a page is written.
+const FREE: u32 = PGSTRT | EOPIE | ERRIE;
+const CR_BITS: u32 = MODES | OPTSTRT | FREE | OBL_LAUNCH | OPTLOCK | LOCK;
+
+/// FLASH_STCR after reset, section 4.8.9: SLEEP_TIME, which matters only with
+/// SLEEP_EN, bit 0.
+const STCR_RESET: u32 = 0x6400;
+const SLEEP_TIME: u32 = 0xFF00;
+
+// Section 4.1.
+pub const PAGE: u32 = 128;
+pub const SECTOR: u32 = 4096;
+
+/// The page of the option bytes, section 4.2.1.
+pub const OPTIONS: u32 = 0x1FFF_0E80;
+/// The offsets in it of the user options, the SDK area and WRP, section 4.4.1.
+const OPTION_OFFSETS: [u32; 3] = [0x0, 0x4, 0xC];
+/// The bits of FLASH_OPTR, FLASH_SDKR and FLASH_WRPR, sections 4.8.6 to 4.8.8.
+const OPTION_BITS: [u32; 3] = [0xFFFF, 0x1F1F, 0xFFFF];
+
+/// The registers of the controller's timing, FLASH_TS0 to FLASH_PRETPE, with
+/// the bits each has. Sections 4.8.10 to 4.8.18.
+const TIMING: [(u32, u32); 9] = [
+    (reg::TS0, 0xFF),
+    (reg::TS1, 0x1FF),
+    (reg::TS2P, 0xFF),
+    (reg::TPS3, 0x7FF),
+    (reg::TS3, 0xFF),
+    (reg::PERTPE, 0x1_FFFF),
+    (reg::SMERTPE, 0x1_FFFF),
+    (reg::PRGTPE, 0xFFFF),
+    (reg::PRETPE, 0x3FFF),
+];
+
+/// What the registers of [`TIMING`] hold for an HSI of 24 MHz.
+///
+/// No document gives typical values. Puya's SVD resets FLASH_TS0 to FLASH_TS3
+/// to these, and section 4.8 FLASH_SMERTPE and FLASH_PRETPE. FLASH_PERTPE is
+/// the same here as FLASH_SMERTPE, 3 ms, which is the typical tERASE (Datasheet
+/// V1.8 table 5-18), and FLASH_PRGTPE is 1 ms, the typical tprog.
+const TIMING_24_MHZ: [u32; 9] = [180, 432, 180, 1728, 180, 72_000, 72_000, 24_000, 4_800];
+
+/// The first of the factory's words, HSI_4M_EPPARA0. Section 4.5, table 4-4.
+const EPPARA: u32 = 0x1FFF_0F1C;
+
+/// The factory configuration that the flash uses: the values of FLASH_TS0 to
+/// FLASH_PRETPE for each of the HSI's frequencies, in five words. Sections
+/// 4.5.3 to 4.5.7.
+///
+/// Each chip has its own. These are the reset values of the registers, for 24
+/// MHz, and in proportion for the other frequencies.
+pub const FACTORY: [(u32, u32); 25] = {
+    let mut words = [(0, 0); 25];
+    let mut index = 0;
+    while index < words.len() {
+        let hsi = HSI[index / 5];
+        let mut timing = TIMING_24_MHZ;
+        let mut register = 0;
+        while register < timing.len() {
+            timing[register] = (timing[register] as u64 * hsi / HSI[4]) as u32;
+            register += 1;
+        }
+        let [ts0, ts1, ts2p, tps3, ts3, pertpe, smertpe, prgtpe, pretpe] = timing;
+        let word = match index % 5 {
+            0 => ts1 << 16 | ts3 << 8 | ts0,
+            1 => tps3 << 16 | ts2p,
+            2 => pertpe,
+            3 => smertpe,
+            _ => pretpe << 16 | prgtpe,
+        };
+        words[index] = (EPPARA + 4 * index as u32, word);
+        index += 1;
+    }
+    words
+};
+
+/// What the registers of [`TIMING`] take from five words of the factory's,
+/// each cut to the bits the register has.
+fn timing([one, two, pertpe, smertpe, five]: [u32; 5]) -> [u32; 9] {
+    let (ts0, ts1, ts3) = (one, one >> 16, one >> 8);
+    let (ts2p, tps3, prgtpe, pretpe) = (two, two >> 16, five, five >> 16);
+    let mut values = [ts0, ts1, ts2p, tps3, ts3, pertpe, smertpe, prgtpe, pretpe];
+    for (value, (_, bits)) in values.iter_mut().zip(TIMING) {
+        *value &= bits;
+    }
+    values
+}
+
+/// The registers of the flash memory interface, with their reset values.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "ACR", offset: reg::ACR, reset: Some(0) },
+    ModelledRegister { name: "KEYR", offset: reg::KEYR, reset: Some(0) },
+    ModelledRegister { name: "OPTKEYR", offset: reg::OPTKEYR, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "CR", offset: reg::CR, reset: Some(LOCK | OPTLOCK) },
+    ModelledRegister { name: "OPTR", offset: reg::OPTR, reset: None },
+    ModelledRegister { name: "SDKR", offset: reg::SDKR, reset: None },
+    ModelledRegister { name: "WRPR", offset: reg::WRPR, reset: None },
+    ModelledRegister { name: "STCR", offset: reg::STCR, reset: Some(STCR_RESET) },
+    ModelledRegister { name: "TS0", offset: reg::TS0, reset: Some(TIMING_24_MHZ[0]) },
+    ModelledRegister { name: "TS1", offset: reg::TS1, reset: Some(TIMING_24_MHZ[1]) },
+    ModelledRegister { name: "TS2P", offset: reg::TS2P, reset: Some(TIMING_24_MHZ[2]) },
+    ModelledRegister { name: "TPS3", offset: reg::TPS3, reset: Some(TIMING_24_MHZ[3]) },
+    ModelledRegister { name: "TS3", offset: reg::TS3, reset: Some(TIMING_24_MHZ[4]) },
+    ModelledRegister { name: "PERTPE", offset: reg::PERTPE, reset: Some(TIMING_24_MHZ[5]) },
+    ModelledRegister { name: "SMERTPE", offset: reg::SMERTPE, reset: Some(TIMING_24_MHZ[6]) },
+    ModelledRegister { name: "PRGTPE", offset: reg::PRGTPE, reset: Some(TIMING_24_MHZ[7]) },
+    ModelledRegister { name: "PRETPE", offset: reg::PRETPE, reset: Some(TIMING_24_MHZ[8]) },
+];
+
+/// Add the flash memory interface, which programs the chip's flash.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("FLASH has one interrupt") };
+    let factory = [0, 1, 2, 3, 4].map(|frequency| {
+        timing([0, 1, 2, 3, 4].map(|word| {
+            let address = FACTORY[5 * frequency + word].0;
+            let word = cx.factory.iter().find(|&&(at, _)| at == address);
+            word.expect("the family has the factory's timing").1
+        }))
+    });
+    let &[user] = cx.options.as_slice() else { panic!("the user options are one word") };
+    // Section 4.4.1: the production values. Of the user options, the config
+    // has the lower half, and the upper one is taken to be its complement.
+    let page = [with_complement(user), 0xFF00_00FF, 0x0000_FFFF];
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        irq,
+        flash: chip.flash,
+        times: cx.flash_times.expect("the description has tprog and tERASE"),
+        factory,
+        built: options(page),
+        page,
+        loaded: options(page),
+        options: options(page),
+        cr: LOCK | OPTLOCK,
+        sr: 0,
+        raised_at: 0,
+        first_key: false,
+        first_option_key: false,
+        sleep_time: STCR_RESET,
+        timing: TIMING_24_MHZ,
+        written: None,
+        operation: None,
+        busy: false,
+        waiting: false,
+        interrupted: false,
+    };
+    let last = description.base + description.size - 1;
+    let peripheral = Async::new(regs, behaviour);
+    let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
+    cx.builder.programs(id, "flash");
+    cx.builder.claim(id, OPTIONS, OPTIONS + (PAGE - 1));
+}
+
+/// A word of the option bytes, with the complement of `value` in its upper
+/// half (section 4.4.1).
+fn with_complement(value: u32) -> u32 {
+    !value << 16 | value
+}
+
+/// What the option registers load from the words `page`. The model's always
+/// have their complements.
+fn options(page: [u32; 3]) -> [u32; 3] {
+    [0, 1, 2].map(|word| page[word] & OPTION_BITS[word])
+}
+
+async fn behaviour(cx: Cx<Regs>) {
+    if cx.regs(|regs| regs.interrupted) {
+        cx.fault(PeripheralFault::Undefined {
+            what: "the flash's contents after a reset during a program or erase operation",
+        });
+    }
+    if let Some(what) = cx.regs(|regs| regs.changed_option()) {
+        cx.fault(PeripheralFault::Unmodelled { what });
+    }
+    loop {
+        if let Some(operation) = cx.regs(|regs| regs.operation.take()) {
+            run(&cx, operation).await;
+            continue;
+        }
+        // A flag requests the interrupt from the cycle after it rose.
+        let request = cx.regs(|regs| regs.raised_at + 1);
+        let request = (request > cx.now()).then(|| cx.until(request));
+        first(std::iter::once(cx.written()).chain(request)).await;
+    }
+}
+
+/// See an operation through, and answer the access that waited for its end.
+async fn run(cx: &Cx<Regs>, operation: Operation) {
+    if let Operation::Program { page, .. } = &operation {
+        for addr in (*page..page + PAGE).step_by(4) {
+            // AN1065 V1.6 section 14: a page has to be erased before it is
+            // written.
+            if cx.bus_read(addr, Size::Word).await != Ok(u32::MAX) {
+                return cx.fault(PeripheralFault::Undefined {
+                    what: "programming a page of the flash that is not erased",
+                });
+            }
+        }
+    }
+    let (start, hsi) = cx.access(|regs, bus| {
+        bus.memory(MemoryRequest::Close(regs.flash.0));
+        (bus.clock.time_of_edge(bus.cycle), bus.shared::<Shared>().hsi)
+    });
+    let end = start + cx.regs(|regs| regs.duration(&operation));
+    loop {
+        let cycle = cx.nets(|_, clock| clock.edge_at_or_after(end));
+        if cx.access(|_, bus| bus.shared::<Shared>().hsi) != hsi {
+            return cx.fault(PeripheralFault::Undefined {
+                what: "a program or erase operation while RCC changes the HSI",
+            });
+        }
+        if cx.now() >= cycle {
+            break;
+        }
+        first([cx.until(cycle), cx.clock_changed()]).await;
+    }
+    cx.access(|regs, bus| regs.finish(operation, bus));
+    if !cx.regs(|regs| std::mem::take(&mut regs.waiting)) {
+        return;
+    }
+    let access = cx.deferred().await;
+    let answer = if cx.regs(|regs| regs.is_flash(access.addr)) {
+        Ok(cx.bus_read(access.addr, access.size).await.expect("the flash is open"))
+    } else {
+        cx.access(|regs, bus| regs.perform(&access, bus))
+    };
+    cx.answer(access, answer);
+}
+
+/// What the controller does to a memory.
+#[derive(Clone, Debug)]
+enum Operation {
+    Program {
+        page: u32,
+        words: Vec<u32>,
+    },
+    Erase {
+        first: u32,
+        size: u32,
+    },
+    /// Erase the option bytes, and program them with these words.
+    Options([u32; 3]),
+}
+
+/// The registers.
+#[derive(Clone)]
+pub struct Regs {
     base: u32,
     names: Names,
+    irq: u32,
+    /// Where the main flash is, and its size.
+    flash: (u32, u32),
+    times: FlashTimes<Time>,
+    /// What [`Regs::timing`] has to be for each frequency of the HSI.
+    factory: [[u32; 9]; 5],
+    /// The options that the chip was built with.
+    built: [u32; 3],
+    /// The option bytes in the flash, with their complements.
+    page: [u32; 3],
+    /// The options that were loaded from them last.
+    loaded: [u32; 3],
+    /// FLASH_OPTR, FLASH_SDKR and FLASH_WRPR.
+    options: [u32; 3],
+    cr: u32,
+    /// FLASH_SR without BSY.
+    sr: u32,
+    /// The cycle at which a flag of FLASH_SR last rose.
+    raised_at: u64,
+    first_key: bool,
+    first_option_key: bool,
+    /// FLASH_STCR.
+    sleep_time: u32,
+    /// The registers of [`TIMING`].
+    timing: [u32; 9],
+    /// The page that is being written, and its words so far.
+    written: Option<(u32, Vec<u32>)>,
+    /// The operation that was started, until the function takes it.
+    operation: Option<Operation>,
+    busy: bool,
+    /// An access was deferred until the operation is over.
+    waiting: bool,
+    /// A reset came during an operation.
+    interrupted: bool,
 }
 
-/// Add the flash memory interface.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    let flash = Flash { base: description.base, names: Names::new(description) };
-    let last = description.base + description.size - 1;
-    cx.builder.peripheral(&description.name, description.base, last, flash);
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
 }
 
-impl MemoryMapped for Flash {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = addr - self.base;
-        if offset & !3 != ACR {
-            return Err(self.names.no_model(offset));
+impl Regs {
+    /// Whether `addr` is in the main flash, or where it shows at 0.
+    fn is_flash(&self, addr: u32) -> bool {
+        let (start, size) = self.flash;
+        addr < size || (start..start + size).contains(&addr)
+    }
+
+    /// The option that was loaded with another value than the chip was built
+    /// with, if the model cannot follow it.
+    fn changed_option(&self) -> Option<&'static str> {
+        let [user, sdk, _] = [0, 1, 2].map(|word| self.loaded[word] ^ self.built[word]);
+        // Section 4.8.6. BOR_LEV has no effect while BOR_EN is 0.
+        let fields = [
+            (1 << 15, "an nBOOT1 that firmware changed (FLASH_OPTR)"),
+            (1 << 14, "an NRST_MODE that firmware changed (FLASH_OPTR)"),
+            (1 << 13, "a WWDG_SW that firmware changed (FLASH_OPTR)"),
+            (1 << 12, "an IWDG_SW that firmware changed (FLASH_OPTR)"),
+            (1 << 8, "a BOR_EN that firmware changed (FLASH_OPTR)"),
+            (0xFF, "an RDP that firmware changed (FLASH_OPTR)"),
+        ];
+        let changed = fields.iter().find(|(bits, _)| user & bits != 0).map(|&(_, what)| what);
+        changed.or((sdk != 0).then_some("an SDK area that firmware changed (FLASH_SDKR)"))
+    }
+
+    fn duration(&self, operation: &Operation) -> Time {
+        match operation {
+            Operation::Program { .. } => self.times.program,
+            Operation::Erase { .. } => self.times.erase,
+            // Section 4.4.2: "the hardware will first erase the entire page
+            // to the option byte, and then program".
+            Operation::Options(_) => self.times.erase + self.times.program,
         }
-        let (mask, shift) = lanes(offset, size);
-        Ok((cx.shared::<Shared>().clocks.flash_latency() & mask) >> shift)
+    }
+
+    // ---- operations ----
+
+    /// Start an operation, if the HSI and the timing registers allow it.
+    fn start(&mut self, operation: Operation, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(hsi) = cx.shared::<Shared>().hsi else {
+            return refused("programming or erasing the flash with the HSI off (RCC_CR HSION)");
+        };
+        if self.timing != self.factory[hsi] {
+            return refused(
+                "programming or erasing the flash with a timing in FLASH_TS0 to FLASH_PRETPE \
+                 other than the factory's for the HSI's frequency",
+            );
+        }
+        self.operation = Some(operation);
+        self.busy = true;
+        Ok(())
+    }
+
+    /// An operation is over: change the memory, and open the flash again.
+    fn finish(&mut self, operation: Operation, cx: &mut BusCx) {
+        match operation {
+            Operation::Program { page, words } => {
+                let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                cx.memory(MemoryRequest::Program { addr: page, data });
+            }
+            Operation::Erase { first, size } => {
+                let data = vec![0xFF; size as usize];
+                cx.memory(MemoryRequest::Program { addr: first, data });
+            }
+            Operation::Options(options) => {
+                self.page = options.map(with_complement);
+                self.options = self.loaded;
+            }
+        }
+        cx.memory(MemoryRequest::Open(self.flash.0));
+        self.busy = false;
+        self.cr &= !(PGSTRT | OPTSTRT);
+        if self.cr & EOPIE != 0 {
+            self.raise(EOP, cx);
+        }
+    }
+
+    fn raise(&mut self, flag: u32, cx: &BusCx) {
+        self.sr |= flag;
+        self.raised_at = cx.cycle;
+    }
+
+    /// Whether WRP protects any of `sectors`, a bit each, which sets WRPERR.
+    fn protected(&mut self, sectors: u32, cx: &BusCx) -> bool {
+        let protected = !self.loaded[2] & sectors != 0;
+        if protected {
+            self.raise(WRPERR, cx);
+            self.cr &= !PGSTRT;
+        }
+        protected
+    }
+
+    /// The core writes a word to the flash, which FLASH_CR gives its meaning.
+    fn write_flash(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if cx.outside() {
+            return refused("a write to the flash by a debugger or a DMA");
+        }
+        if self.busy {
+            return refused("a write to the flash while FLASH_SR's BSY is set");
+        }
+        if size != Size::Word {
+            return refused("a write to the flash narrower than a word, which is a HardFault");
+        }
+        let (start, flash_size) = self.flash;
+        let Some(offset) = addr.checked_sub(start) else {
+            return refused("a write to the flash through its addresses from 0");
+        };
+        if self.cr & OPTSTRT != 0 {
+            return refused("a write to the flash with FLASH_CR's OPTSTRT set");
+        }
+        let sector = 1 << (offset / SECTOR);
+        let (first, size, sectors) = match self.cr & MODES {
+            0 => return refused("a write to the flash with no operation selected in FLASH_CR"),
+            PG => return self.write_page(addr, value, sector, cx),
+            PER => (addr & !(PAGE - 1), PAGE, sector),
+            SER => (addr & !(SECTOR - 1), SECTOR, sector),
+            // Section 4.6.3: "the mass erase function does not work even if
+            // only one area is set as write-protected".
+            MER => (start, flash_size, 0xFFFF),
+            _ => return refused("more than one operation selected in FLASH_CR"),
+        };
+        if self.protected(sectors, cx) {
+            return Ok(());
+        }
+        self.start(Operation::Erase { first, size }, cx)
+    }
+
+    /// The core writes a word of a page that is to be programmed. The last one
+    /// starts the operation.
+    fn write_page(
+        &mut self,
+        addr: u32,
+        value: u32,
+        sector: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let page = addr & !(PAGE - 1);
+        let (first, words) = self.written.get_or_insert((page, vec![]));
+        if addr != *first + 4 * words.len() as u32 {
+            return refused(
+                "a page of the flash that is not written as 32 words from its first to its last",
+            );
+        }
+        words.push(value);
+        if words.len() < 32 {
+            return Ok(());
+        }
+        if self.cr & PGSTRT == 0 {
+            return refused("the last word of a page of the flash without FLASH_CR's PGSTRT");
+        }
+        let (page, words) = self.written.take().expect("a word was written");
+        if self.protected(sector, cx) {
+            return Ok(());
+        }
+        self.start(Operation::Program { page, words }, cx)
+    }
+
+    // ---- registers ----
+
+    fn read_register(&self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(match offset {
+            reg::ACR => cx.shared::<Shared>().clocks.flash_latency(),
+            // "All register bits are write-only and read as 0."
+            reg::KEYR | reg::OPTKEYR => 0,
+            reg::SR => self.sr | if self.busy { BSY } else { 0 },
+            reg::CR => self.cr,
+            reg::OPTR => self.options[0],
+            reg::SDKR => self.options[1],
+            reg::WRPR => self.options[2],
+            reg::STCR => self.sleep_time,
+            offset => match TIMING.iter().position(|&(register, _)| register == offset) {
+                Some(index) => self.timing[index],
+                None => return Err(self.names.no_model(offset)),
+            },
+        })
+    }
+
+    fn write_acr(value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !LATENCY != 0 {
+            return refused("setting a reserved bit of FLASH_ACR");
+        }
+        cx.shared_mut::<Shared>().clocks.set_flash_latency(value)
+    }
+
+    /// Take a key of `keys`, of which `first` says whether the first came.
+    /// Returns whether it was the second.
+    fn key(value: u32, keys: [u32; 2], first: &mut bool) -> Result<bool, PeripheralFault> {
+        let second = std::mem::replace(first, true);
+        if value != keys[usize::from(second)] {
+            return refused("a wrong key in FLASH_KEYR or FLASH_OPTKEYR, which is a HardFault");
+        }
+        *first = !second;
+        Ok(second)
+    }
+
+    /// Write FLASH_CR, section 4.8.5. It ignores writes while it is locked, and
+    /// those to OPTSTRT and OBL_LAUNCH while the option bytes are.
+    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.cr & LOCK != 0 {
+            return Ok(());
+        }
+        if value & !CR_BITS != 0 {
+            return refused("setting a reserved bit of FLASH_CR");
+        }
+        let options_locked = self.cr & OPTLOCK != 0;
+        let mut cr = value & (MODES | FREE | LOCK) | (self.cr | value) & OPTLOCK;
+        if value & LOCK != 0 {
+            cr |= OPTLOCK;
+        }
+        if !options_locked {
+            cr |= value & OPTSTRT;
+        }
+        let words = self.written.as_ref().map_or(0, |(_, words)| words.len());
+        if words != 0 && (cr ^ self.cr) & !FREE != 0 {
+            return refused("a change of FLASH_CR's operation or lock with part of a page written");
+        }
+        if cr & !self.cr & PGSTRT != 0 && (words != 31 || cr & PG == 0) {
+            return refused("setting FLASH_CR's PGSTRT other than after 31 words of a page");
+        }
+        self.cr = cr;
+        if value & OBL_LAUNCH != 0 && !options_locked {
+            cx.hold_in_reset(Reset::OptionBytes);
+        }
+        Ok(())
+    }
+
+    /// Program the option bytes with what their registers hold, section 4.4.2.
+    fn write_option_start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.cr & OPTSTRT == 0 {
+            return refused("a write to 0x4002_2080 with FLASH_CR's OPTSTRT clear");
+        }
+        if self.cr & MODES != 0 {
+            return refused("programming the option bytes with another operation in FLASH_CR");
+        }
+        self.start(Operation::Options(self.options), cx)
+    }
+
+    /// Write a register, all of it.
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::ACR => return Regs::write_acr(value, cx),
+            // Only these say what a write during an operation does.
+            reg::SR | reg::CR => {}
+            _ if self.busy => {
+                return refused("a write to a register of FLASH while FLASH_SR's BSY is set");
+            }
+            _ => {}
+        }
+        match offset {
+            reg::KEYR => {
+                if self.cr & LOCK == 0 {
+                    return refused("a key in FLASH_KEYR while FLASH_CR is not locked");
+                }
+                if Regs::key(value, KEYS, &mut self.first_key)? {
+                    self.cr &= !LOCK;
+                }
+            }
+            reg::OPTKEYR => {
+                if self.cr & LOCK != 0 || self.cr & OPTLOCK == 0 {
+                    return refused(
+                        "a key in FLASH_OPTKEYR with FLASH_CR locked or the option bytes unlocked",
+                    );
+                }
+                if Regs::key(value, OPTION_KEYS, &mut self.first_option_key)? {
+                    self.cr &= !OPTLOCK;
+                }
+            }
+            reg::SR if value & !(EOP | WRPERR | OPTVERR | BSY) != 0 => {
+                return refused("setting a reserved bit of FLASH_SR");
+            }
+            reg::SR => self.sr &= !value,
+            reg::CR => return self.write_cr(value, cx),
+            reg::OPTR | reg::SDKR | reg::WRPR => {
+                let word = match offset {
+                    reg::OPTR => 0,
+                    reg::SDKR => 1,
+                    _ => 2,
+                };
+                if value & !OPTION_BITS[word] != 0 {
+                    return refused(
+                        "setting a reserved bit of FLASH_OPTR, FLASH_SDKR or FLASH_WRPR",
+                    );
+                }
+                // Section 4.6.4: the option bytes are write-protected while
+                // OPTLOCK is set.
+                if self.cr & OPTLOCK == 0 {
+                    self.options[word] = value;
+                }
+            }
+            reg::OPTION_START => return self.write_option_start(cx),
+            reg::STCR if value & !SLEEP_TIME != 0 => {
+                return refused("the flash's sleep (FLASH_STCR SLEEP_EN)");
+            }
+            reg::STCR => self.sleep_time = value,
+            offset => {
+                let Some(index) = TIMING.iter().position(|&(register, _)| register == offset)
+                else {
+                    return Err(self.names.no_model(offset));
+                };
+                if value & !TIMING[index].1 != 0 {
+                    return refused("setting a reserved bit of FLASH_TS0 to FLASH_PRETPE");
+                }
+                self.timing[index] = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leave an access of the core until the operation is over.
+    fn defer(&mut self, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        cx.defer()?;
+        self.waiting = true;
+        Ok(0)
+    }
+
+    /// The access that waited, now that the operation is over.
+    fn perform(&mut self, access: &Deferred, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        match access.write {
+            Some(value) => self.write(access.addr, access.size, value, cx).map(|()| 0),
+            None => self.read(access.addr, access.size, cx),
+        }
+    }
+}
+
+impl MemoryMapped for Regs {
+    /// The flash's memory answers itself, but not while an operation has it
+    /// closed.
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.is_flash(addr) {
+            return self.defer(cx);
+        }
+        let (mask, shift) = lanes(addr, size);
+        if (OPTIONS..OPTIONS + PAGE).contains(&addr) {
+            if self.busy {
+                return self.defer(cx);
+            }
+            let offset = (addr - OPTIONS) & !3;
+            let Some(word) = OPTION_OFFSETS.iter().position(|&option| option == offset) else {
+                return refused("reading a reserved word of the option bytes");
+            };
+            return Ok((self.page[word] & mask) >> shift);
+        }
+        Ok((self.read_register((addr - self.base) & !3, cx)? & mask) >> shift)
     }
 
     fn write(
@@ -57,58 +776,48 @@ impl MemoryMapped for Flash {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_flash(addr) {
+            return self.write_flash(addr, size, value, cx);
+        }
+        if (OPTIONS..OPTIONS + PAGE).contains(&addr) {
+            return refused("a write to the option bytes other than through FLASH_OPTR");
+        }
         let offset = addr - self.base;
-        if offset & !3 != ACR {
-            return Err(self.names.no_model(offset));
+        if offset & !3 == reg::ACR {
+            let (mask, shift) = lanes(offset, size);
+            let latency = cx.shared::<Shared>().clocks.flash_latency();
+            return Regs::write_acr(latency & !mask | value << shift & mask, cx);
         }
-        let (mask, shift) = lanes(offset, size);
-        let clocks = &mut cx.shared_mut::<Shared>().clocks;
-        let new = clocks.flash_latency() & !mask | value << shift & mask;
-        if new & !LATENCY != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "setting a reserved bit of FLASH_ACR",
-            });
+        if size != Size::Word {
+            return refused("a write to a register of FLASH narrower than a word");
         }
-        clocks.set_flash_latency(new)
+        // Section 4.2.3.1: "any attempt to write FLASH_CR register will cause
+        // the AHB bus to stall until the BSY1 bit is cleared".
+        if offset == reg::CR && self.busy {
+            return self.defer(cx).map(|_| ());
+        }
+        self.write_register(offset, value, cx)
     }
 }
 
-/// Nothing here changes over time, and the chip resets the wait state with
-/// the clock tree.
-impl Peripheral for Flash {
-    fn poll(&mut self, _: &mut BusCx) {}
+impl Registers for Regs {
+    /// Section 4.7.
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requests = |flag, enable| self.sr & flag != 0 && self.cr & enable != 0;
+        let requested = requests(EOP, EOPIE) || requests(WRPERR, ERRIE);
+        if requested && self.raised_at < cycle { 1 << self.irq } else { 0 }
+    }
 
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        Ok(())
+    /// A power reset and OBL_LAUNCH load the option bytes, section 4.4.2.
+    fn reset(&mut self, initial: &Self, cause: Reset) {
+        let (page, interrupted) = (self.page, self.busy);
+        let loaded = match cause {
+            Reset::PowerOn | Reset::OptionBytes => options(page),
+            _ => self.loaded,
+        };
+        *self = Regs { page, loaded, options: loaded, interrupted, ..initial.clone() };
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use microsim_core::sim::{Clock, Sim};
-
-    use super::*;
-    use crate::py32f030::device;
-
-    /// Section 4.8.1: LATENCY is bit 0, 0 after reset, and the only bit. It is
-    /// needed above 24 MHz. Section 4.8.4: FLASH_SR, which has no model.
-    #[test]
-    fn latency_is_the_wait_state_that_48_mhz_needs() {
-        let description = device().peripheral("FLASH").unwrap();
-        let mut flash = Flash { base: description.base, names: Names::new(description) };
-        let mut shared = Shared::new(8_000_000, device().family, crate::rcc::TEST_LSI);
-        let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
-        let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects).with_shared(&mut shared);
-        let acr = 0x4002_2000;
-        assert_eq!(flash.read(acr, Size::Word, &mut cx), Ok(0));
-        assert!(cx.shared_mut::<Shared>().clocks.set_hclk(48_000_000).is_err());
-        assert_eq!(flash.write(acr, Size::Byte, 1, &mut cx), Ok(()));
-        assert_eq!(flash.read(acr, Size::Word, &mut cx), Ok(1));
-        assert_eq!(cx.shared_mut::<Shared>().clocks.set_hclk(48_000_000), Ok(()));
-        assert!(flash.write(acr, Size::Word, 0, &mut cx).is_err(), "HCLK is 48 MHz");
-        assert!(flash.write(acr, Size::Word, 3, &mut cx).is_err(), "a reserved bit");
-        assert_eq!(flash.read(acr, Size::Word, &mut cx), Ok(1));
-        let fault = PeripheralFault::NoModel { register: Some("SR".into()), offset: 0x10 };
-        assert_eq!(flash.read(acr + 0x10, Size::Word, &mut cx), Err(fault));
-    }
-}
+mod tests;

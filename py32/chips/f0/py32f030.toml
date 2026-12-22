@@ -1141,6 +1141,20 @@ typical = "4.0 ms"
 maximum = "7.5 ms"
 checked = true
 
+# DS table 5-18: the time to program a page, and to erase a page, a sector or
+# the whole flash.
+[parameter.tprog]
+type = "time"
+typical = "1.0 ms"
+maximum = "1.5 ms"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "3.0 ms"
+maximum = "4.5 ms"
+checked = true
+
 # DS table 5-16: the LSI's frequency, 3% either way of its 32.768 kHz (DS
 # section 2.4) at 25 C, and a drift of up to 20% from there between -40 and
 # 105 C. The limits take the two together.

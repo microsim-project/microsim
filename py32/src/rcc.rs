@@ -174,14 +174,14 @@ const RESET_FLAGS: u32 = 0b11_1111 << 25;
 
 /// The HSI's frequencies, by HSI_FS (section 8.6.2). The values above are
 /// 4 MHz too.
-const HSI: [u64; 5] = [4_000_000, 8_000_000, 16_000_000, 22_120_000, 24_000_000];
+pub const HSI: [u64; 5] = [4_000_000, 8_000_000, 16_000_000, 22_120_000, 24_000_000];
 
 /// The factory configuration that RCC uses: the trim of the HSI for each of
 /// its frequencies, with the HSI_FS that selects it. Section 4.5, table 4-4.
 ///
 /// Each chip has its own. No document gives a typical one, so these have the
 /// reset value of HSI_TRIM (section 8.6.2).
-pub const FACTORY: &[(u32, u32)] = &[
+pub const FACTORY: [(u32, u32); 5] = [
     (0x1FFF_0F00, 0x0000_10FF),
     (0x1FFF_0F04, 0x0000_30FF),
     (0x1FFF_0F08, 0x0000_50FF),
@@ -240,6 +240,14 @@ fn hpre(cfgr: u32) -> u64 {
     }
 }
 
+/// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects.
+fn hsi_index(icscr: u32) -> usize {
+    match (icscr & HSI_FS) >> 13 {
+        index @ 0..=4 => index as usize,
+        _ => 0,
+    }
+}
+
 /// The APB prescaler's division factor.
 fn ppre(cfgr: u32) -> u64 {
     match (cfgr & PPRE) >> 12 {
@@ -279,6 +287,13 @@ struct Tree {
     cfgr: u32,
     /// The system clock in use, as SWS shows it.
     sws: u32,
+}
+
+impl Tree {
+    /// The index in [`HSI`] of the HSI's frequency while it is on.
+    fn hsi(self) -> Option<usize> {
+        (self.cr & HSION != 0).then_some(hsi_index(self.icscr))
+    }
 }
 
 pub struct Rcc {
@@ -337,6 +352,7 @@ pub struct Rcc {
 /// Add RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description, chip, cx);
+    cx.shared.hsi = rcc.tree.hsi();
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -419,10 +435,7 @@ impl Rcc {
 
     /// The HSI's frequency with RCC_ICSCR at `icscr`.
     fn hsi(&self, icscr: u32) -> Result<u64, PeripheralFault> {
-        let index = match (icscr & HSI_FS) >> 13 {
-            index @ 0..=4 => index as usize,
-            _ => 0,
-        };
+        let index = hsi_index(icscr);
         let steps = i64::from(icscr & HSI_TRIM) - i64::from(self.trims[index]);
         if steps.abs() > MAX_STEPS {
             return refused(
@@ -544,6 +557,7 @@ impl Rcc {
         if changed {
             cx.set_frequency(cx.cycle, hz);
         }
+        cx.shared_mut::<Shared>().hsi = tree.hsi();
         self.tree = tree;
         Ok(())
     }

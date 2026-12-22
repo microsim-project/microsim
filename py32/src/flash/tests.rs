@@ -1,0 +1,700 @@
+//! Tests of the flash memory interface.
+//!
+//! RM is the PY32F030 Reference Manual V1.6, DS the PY32F030 Datasheet V1.8.
+//! The parameters are typical: programming takes 1 ms and erasing 3 ms (DS
+//! table 5-18).
+
+use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::{Stop, Time};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use super::*;
+use crate::py32f030::{Config, Standalone, device};
+use crate::testing::{RCC_CFGR, RCC_CSR};
+
+const FLASH: u32 = 0x0800_0000;
+const BASE: u32 = 0x4002_2000;
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_ICSCR: u32 = 0x4002_1004;
+/// A page and a sector that the program is not in.
+const TARGET: u32 = FLASH + 0x3000;
+/// The interrupt's bit, RM section 12.1.3.
+const IRQ: u64 = 1 << 3;
+
+/// Writes the value at `r4 + 4` to the address at `r4`, once that is not 0, and
+/// goes on to the next pair.
+const WRITER: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000100
+    1:  ldr r2, [r4]
+        cmp r2, #0
+        beq 1b
+        ldr r3, [r4, #4]
+        str r3, [r2]
+        adds r4, #8
+        b 1b
+    "
+);
+
+/// A PY32F030 whose core runs [`WRITER`] from its flash. The test accesses the
+/// registers as a debugger would, and has the core write to the flash.
+struct Rig {
+    mcu: Standalone,
+    /// Where the next address for [`WRITER`] goes.
+    next: u32,
+}
+
+/// A chip just out of reset.
+fn locked() -> Rig {
+    with(Config::new(device()).params(Param::Typical))
+}
+
+fn with(config: Config) -> Rig {
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    mcu.load(&parse_elf(WRITER, EM_ARM).unwrap()).unwrap();
+    Rig { mcu, next: 0x2000_0100 }
+}
+
+/// A chip whose FLASH_CR is unlocked, with the timing for the 8 MHz HSI.
+fn unlocked() -> Rig {
+    let mut rig = locked();
+    rig.unlock();
+    rig.set_timing(1);
+    rig
+}
+
+impl Rig {
+    #[track_caller]
+    fn get(&mut self, offset: u32) -> u32 {
+        self.mcu.read(BASE + offset, Size::Word).unwrap()
+    }
+
+    #[track_caller]
+    fn set(&mut self, offset: u32, value: u32) {
+        self.mcu.write(BASE + offset, Size::Word, value).unwrap();
+    }
+
+    /// The fault that a write to a register raises.
+    #[track_caller]
+    fn refused(&mut self, offset: u32, value: u32) -> String {
+        self.mcu.write(BASE + offset, Size::Word, value).unwrap_err().to_string()
+    }
+
+    fn unlock(&mut self) {
+        for key in KEYS {
+            self.set(reg::KEYR, key);
+        }
+    }
+
+    fn unlock_options(&mut self) {
+        for key in OPTION_KEYS {
+            self.set(reg::OPTKEYR, key);
+        }
+    }
+
+    /// Copy the factory's timing for the frequency that HSI_FS `index` selects.
+    fn set_timing(&mut self, index: u32) {
+        let words = [0, 1, 2, 3, 4].map(|word| {
+            let address = 0x1FFF_0F1C + 0x14 * index + 4 * word;
+            self.mcu.read(address, Size::Word).unwrap()
+        });
+        // RM sections 4.5.3 to 4.5.7.
+        self.set(reg::TS0, words[0] & 0xFF);
+        self.set(reg::TS1, words[0] >> 16);
+        self.set(reg::TS3, words[0] >> 8 & 0xFF);
+        self.set(reg::TS2P, words[1] & 0xFF);
+        self.set(reg::TPS3, words[1] >> 16);
+        self.set(reg::PERTPE, words[2]);
+        self.set(reg::SMERTPE, words[3]);
+        self.set(reg::PRGTPE, words[4] & 0xFFFF);
+        self.set(reg::PRETPE, words[4] >> 16);
+    }
+
+    fn wait_us(&mut self, us: u64) -> Result<(), String> {
+        let later = self.mcu.now() + Time::from_us(us);
+        self.mcu
+            .run_to(later)
+            .map(|stop| assert_eq!(stop, Stop::Deadline))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Have the core write `value` to `address`, which it does within 10 µs.
+    fn poke(&mut self, address: u32, value: u32) -> Result<(), String> {
+        self.mcu.write(self.next + 4, Size::Word, value).unwrap();
+        self.mcu.write(self.next, Size::Word, address).unwrap();
+        self.next += 8;
+        self.wait_us(10)
+    }
+
+    /// Have the core write the page at `page` as RM section 4.2.3.2 has it,
+    /// with PG set. The operation has started then.
+    #[track_caller]
+    fn write_page(&mut self, page: u32) {
+        for word in 0..32 {
+            if word == 31 {
+                let cr = self.get(reg::CR);
+                self.set(reg::CR, cr | PGSTRT);
+            }
+            self.poke(page + 4 * word, 0x1234_0000 + word).unwrap();
+        }
+    }
+
+    #[track_caller]
+    fn program(&mut self, page: u32) {
+        self.set(reg::CR, PG);
+        self.write_page(page);
+        self.wait_us(1000).unwrap();
+        assert_eq!(self.get(reg::SR), 0);
+        self.set(reg::CR, 0);
+    }
+
+    #[track_caller]
+    fn word(&mut self, address: u32) -> u32 {
+        self.mcu.read(address, Size::Word).unwrap()
+    }
+
+    fn requests(&self) -> bool {
+        self.mcu.chip.io.interrupts(self.mcu.cycles()) & IRQ != 0
+    }
+}
+
+/// RM sections 4.8.1 to 4.8.9 give the reset values, and section 4.4.1 the
+/// production values of the option bytes.
+#[test]
+fn the_registers_start_with_their_reset_values() {
+    let mut rig = locked();
+    assert_eq!((rig.get(reg::ACR), rig.get(reg::SR)), (0, 0));
+    assert_eq!((rig.get(reg::KEYR), rig.get(reg::OPTKEYR)), (0, 0));
+    assert_eq!((rig.get(reg::CR), rig.get(reg::STCR)), (0xC000_0000, 0x6400));
+    assert_eq!((rig.get(reg::OPTR), rig.get(reg::SDKR)), (0xBEAA, 0x001F));
+    assert_eq!(rig.get(reg::WRPR), 0xFFFF);
+    assert_eq!((rig.get(reg::SMERTPE), rig.get(reg::PRETPE)), (0x11940, 0x12C0));
+}
+
+/// RM section 4.8.1: LATENCY is bit 0, and the only bit. It is needed above 24
+/// MHz.
+#[test]
+fn latency_is_the_wait_state_that_48_mhz_needs() {
+    let mut rig = locked();
+    // The HSI at 24 MHz with the factory's trim, and the PLL on it.
+    let trim = rig.word(0x1FFF_0F10);
+    let icscr = rig.word(RCC_ICSCR) & !0xFFFF;
+    rig.mcu.write(RCC_ICSCR, Size::Word, icscr | trim).unwrap();
+    let cr = rig.word(RCC_CR);
+    rig.mcu.write(RCC_CR, Size::Word, cr | 1 << 24).unwrap();
+    rig.wait_us(100).unwrap();
+    assert!(rig.mcu.write(RCC_CFGR, Size::Word, 2).is_err(), "without the wait state");
+    rig.mcu.write(BASE, Size::Byte, 1).unwrap();
+    assert_eq!(rig.get(reg::ACR), 1);
+    rig.mcu.write(RCC_CFGR, Size::Word, 2).unwrap();
+    assert!(rig.mcu.write(BASE, Size::Word, 0).is_err(), "HCLK is 48 MHz");
+    assert!(rig.mcu.write(BASE, Size::Word, 3).is_err(), "a reserved bit");
+    assert_eq!(rig.get(reg::ACR), 1);
+}
+
+/// RM section 4.2.3.1: FLASH_CR takes no writes until KEY1 and KEY2 were
+/// written to FLASH_KEYR. Setting LOCK locks it again.
+#[test]
+fn two_keys_unlock_flash_cr_and_lock_locks_it_again() {
+    let mut rig = locked();
+    rig.set(reg::CR, PG);
+    assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
+    rig.set(reg::KEYR, 0x4567_0123);
+    assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
+    rig.set(reg::KEYR, 0xCDEF_89AB);
+    assert_eq!(rig.get(reg::CR), OPTLOCK);
+    rig.set(reg::CR, PG);
+    assert_eq!(rig.get(reg::CR), OPTLOCK | PG, "OPTLOCK is only set by software");
+    rig.set(reg::CR, LOCK);
+    assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
+    rig.set(reg::CR, PG);
+    assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
+    rig.unlock();
+    assert_eq!(rig.get(reg::CR), OPTLOCK);
+}
+
+/// RM section 4.2.3.1: "This is done after the first write cycle if KEY1 does
+/// not match, or during the second write cycle if KEY1 has been correctly
+/// written but KEY2 does not match."
+#[test]
+fn a_wrong_key_is_a_fault() {
+    let mut rig = locked();
+    let fault = rig.refused(reg::KEYR, KEYS[1]);
+    assert!(fault.contains("a wrong key in FLASH_KEYR or FLASH_OPTKEYR"), "{fault}");
+    let mut rig = locked();
+    rig.set(reg::KEYR, KEYS[0]);
+    assert!(rig.refused(reg::KEYR, KEYS[0]).contains("a wrong key"));
+    let mut rig = unlocked();
+    assert!(rig.refused(reg::OPTKEYR, KEYS[0]).contains("a wrong key"));
+    let mut rig = unlocked();
+    rig.set(reg::OPTKEYR, OPTION_KEYS[0]);
+    assert!(rig.refused(reg::OPTKEYR, 0).contains("a wrong key"));
+}
+
+/// RM section 4.4.2: the option bytes unlock after FLASH_CR, with keys of their
+/// own. "If software sets the Lock bit, the OPTLOCK bit is also automatically
+/// set."
+#[test]
+fn two_more_keys_unlock_the_option_bytes() {
+    let mut rig = locked();
+    assert!(rig.refused(reg::OPTKEYR, OPTION_KEYS[0]).contains("FLASH_CR locked"));
+    let mut rig = unlocked();
+    rig.set(reg::CR, OPTSTRT);
+    assert_eq!(rig.get(reg::CR), OPTLOCK, "OPTSTRT is locked");
+    rig.set(reg::OPTKEYR, 0x0819_2A3B);
+    rig.set(reg::OPTKEYR, 0x4C5D_6E7F);
+    assert_eq!(rig.get(reg::CR), 0);
+    rig.set(reg::CR, OPTLOCK);
+    assert_eq!(rig.get(reg::CR), OPTLOCK);
+    rig.unlock_options();
+    rig.set(reg::CR, LOCK);
+    assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
+}
+
+/// RM section 4.2.3.2, steps 4 to 9, and DS table 5-18: tprog is 1.0 ms. RM
+/// section 4.8.5: the hardware clears PGSTRT, and not PG.
+#[test]
+fn a_page_is_programmed_with_32_words_in_tprog() {
+    let mut rig = unlocked();
+    rig.set(reg::CR, PG | EOPIE);
+    rig.write_page(TARGET);
+    assert_eq!(rig.get(reg::SR), BSY);
+    assert_eq!(rig.get(reg::CR), OPTLOCK | PG | EOPIE | PGSTRT);
+    rig.wait_us(985).unwrap();
+    assert_eq!((rig.get(reg::SR), rig.requests()), (BSY, false));
+    assert_eq!(rig.word(TARGET), u32::MAX);
+    rig.wait_us(10).unwrap();
+    assert_eq!((rig.get(reg::SR), rig.requests()), (EOP, true));
+    assert_eq!(rig.get(reg::CR), OPTLOCK | PG | EOPIE);
+    for word in 0..32 {
+        assert_eq!(rig.word(TARGET + 4 * word), 0x1234_0000 + word);
+    }
+    assert_eq!((rig.word(TARGET - 4), rig.word(TARGET + 128)), (u32::MAX, u32::MAX));
+    rig.set(reg::SR, EOP);
+    assert_eq!((rig.get(reg::SR), rig.requests()), (0, false));
+    // The next page, with PG still set.
+    rig.write_page(TARGET + 128);
+    rig.wait_us(1000).unwrap();
+    assert_eq!(rig.word(TARGET + 252), 0x1234_001F);
+}
+
+/// RM section 4.8.4, EOP: "This bit is only set if the EOPIE bit in the
+/// FLASH_CR register is enabled".
+#[test]
+fn eop_is_not_set_without_eopie() {
+    let mut rig = unlocked();
+    rig.set(reg::CR, PER);
+    rig.poke(TARGET, 0).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY);
+    rig.wait_us(3000).unwrap();
+    assert_eq!(rig.get(reg::SR), 0);
+}
+
+/// RM sections 4.2.3.3 to 4.2.3.5: a word written anywhere in a page, a sector
+/// or the flash erases it. DS table 5-18: tERASE is 3.0 ms for all.
+#[test]
+fn a_word_erases_its_page_its_sector_or_all_of_the_flash() {
+    let pages = [TARGET - 128, TARGET, TARGET + 128, TARGET + 4096];
+    let left = |mode: u32| {
+        let mut rig = unlocked();
+        for page in pages {
+            rig.program(page);
+        }
+        rig.set(reg::CR, mode | EOPIE);
+        rig.poke(TARGET + 0x44, 0x55).unwrap();
+        rig.wait_us(2985).unwrap();
+        assert_eq!(rig.get(reg::SR), BSY);
+        assert_eq!(rig.word(TARGET), 0x1234_0000);
+        // The program is gone too after a mass erase, so the core faults.
+        let _ = rig.wait_us(10);
+        assert_eq!(rig.get(reg::SR), EOP);
+        pages.map(|page| rig.word(page + 124) == 0x1234_001F)
+    };
+    assert_eq!(left(PER), [true, false, true, true]);
+    assert_eq!(left(SER), [true, false, false, true]);
+    assert_eq!(left(MER), [false; 4]);
+}
+
+/// DS table 5-18: at most 1.5 ms to program and 4.5 ms to erase.
+#[test]
+fn a_chip_may_take_the_datasheets_maximum() {
+    let mut rig = with(Config::new(device()).params(Param::Maximum));
+    rig.unlock();
+    rig.set_timing(1);
+    rig.set(reg::CR, PER);
+    rig.poke(TARGET, 0).unwrap();
+    rig.wait_us(4485).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY);
+    rig.wait_us(10).unwrap();
+    assert_eq!(rig.get(reg::SR), 0);
+    rig.set(reg::CR, PG);
+    rig.write_page(TARGET);
+    rig.wait_us(1485).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY);
+    rig.wait_us(10).unwrap();
+    assert_eq!(rig.get(reg::SR), 0);
+    let config = Config::new(device());
+    assert!(config.clone().param("tprog", Time::from_us(1_501)).is_err());
+    assert!(config.param("tERASE", Time::from_us(4_501)).is_err());
+}
+
+/// RM section 4.2.3: "any attempt to read the Flash memory will stall the bus",
+/// and section 4.2.3.1: "any attempt to write FLASH_CR register will cause the
+/// AHB bus to stall until the BSY1 bit is cleared". Code in RAM runs on.
+#[test]
+fn only_accesses_to_the_flash_and_to_flash_cr_wait_for_an_operation() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =copied
+            ldr r1, =0x20000201
+            subs r2, r1, #1
+            movs r3, #end - copied
+        1:  subs r3, #2
+            ldrh r4, [r0, r3]
+            strh r4, [r2, r3]
+            bne 1b
+            ldr r0, =0x08003000
+            ldr r2, =0x40022000
+            ldr r3, =0x1FFF0E80
+            movs r4, #0
+            bx r1
+            .align 2
+        copied:
+            str r0, [r0]        @ starts the erase
+            ldr r5, [r2, #0x10] @ FLASH_SR
+            cmp r6, #1
+            beq 2f
+            cmp r6, #2
+            beq 3f
+            ldr r4, [r0]
+            b 4f
+        2:  str r4, [r2, #0x14] @ FLASH_CR
+            b 4f
+        3:  ldr r4, [r3]
+        4:  ldr r7, [r2, #0x10]
+            b .
+        end:
+        "
+    );
+    // The access that waits: the flash, FLASH_CR, and the option bytes.
+    for access in 0..3 {
+        let mut rig = unlocked();
+        rig.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        rig.set(reg::CR, PER);
+        rig.mcu.cpu.r[6] = access;
+        rig.wait_us(2900).unwrap();
+        assert_eq!((rig.mcu.cpu.r[5], rig.mcu.cpu.r[7]), (BSY, 0), "{access}");
+        assert_eq!(rig.get(reg::SR), BSY);
+        rig.mcu.cpu.r[7] = 99;
+        rig.wait_us(200).unwrap();
+        assert_eq!(rig.mcu.cpu.r[7], 0, "the core went on after {access}");
+        assert_eq!(rig.mcu.cpu.r[4], [u32::MAX, 0, 0x4155_BEAA][access as usize]);
+        assert_eq!(rig.get(reg::CR), OPTLOCK | if access == 1 { 0 } else { PER });
+    }
+}
+
+/// RM section 4.2.3.2: only 32 words, from a page's first to its last, with
+/// PGSTRT set before the last.
+#[test]
+fn a_page_that_is_not_written_as_the_manual_says_is_a_fault() {
+    let fault = |words: &[u32]| {
+        let mut rig = unlocked();
+        rig.set(reg::CR, PG);
+        words.iter().find_map(|word| rig.poke(TARGET + 4 * word, 0).err()).unwrap()
+    };
+    let order = "not written as 32 words from its first to its last";
+    assert!(fault(&[1]).contains(order));
+    assert!(fault(&[0, 2]).contains(order));
+    assert!(fault(&[0, 0]).contains(order));
+    assert!(fault(&[0, 1, 32]).contains(order));
+    let all: Vec<u32> = (0..32).collect();
+    assert!(fault(&all).contains("without FLASH_CR's PGSTRT"));
+
+    let mut rig = unlocked();
+    rig.set(reg::CR, PG);
+    assert!(rig.refused(reg::CR, PG | PGSTRT).contains("other than after 31 words"));
+    let mut rig = unlocked();
+    rig.set(reg::CR, PG);
+    rig.poke(TARGET, 0).unwrap();
+    rig.set(reg::CR, PG | EOPIE);
+    assert!(rig.refused(reg::CR, 0).contains("with part of a page written"));
+}
+
+/// AN1065 V1.6 section 14: a page is erased before it is written.
+#[test]
+fn a_page_that_is_not_erased_cannot_be_programmed() {
+    let mut rig = unlocked();
+    rig.program(TARGET);
+    rig.set(reg::CR, PER);
+    rig.poke(TARGET, 0).unwrap();
+    rig.wait_us(3000).unwrap();
+    rig.program(TARGET);
+    rig.set(reg::CR, PG);
+    let results: Vec<_> = (0..32)
+        .filter_map(|word| {
+            if word == 31 {
+                rig.set(reg::CR, PG | PGSTRT);
+            }
+            rig.poke(TARGET + 4 * word, 0).err()
+        })
+        .collect();
+    let [fault] = &results[..] else { panic!("{results:?}") };
+    assert!(fault.contains("programming a page of the flash that is not erased"), "{fault}");
+}
+
+/// RM section 4.7: a write narrower than a word is a HardFault.
+#[test]
+fn a_write_to_the_flash_that_starts_nothing_is_a_fault() {
+    let fault = |cr: u32, address: u32| {
+        let mut rig = unlocked();
+        rig.set(reg::CR, cr);
+        rig.poke(address, 0).unwrap_err()
+    };
+    assert!(fault(0, TARGET).contains("no operation selected in FLASH_CR"));
+    assert!(fault(PG | PER, TARGET).contains("more than one operation"));
+    assert!(fault(PER, 0x3000).contains("through its addresses from 0"));
+    assert!(fault(PER, 0x1FFF_0E80).contains("a write to the option bytes"));
+    let mut rig = unlocked();
+    rig.set(reg::CR, PER);
+    let outside = rig.mcu.write(TARGET, Size::Word, 0).unwrap_err().to_string();
+    assert!(outside.contains("by a debugger or a DMA"), "{outside}");
+
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x08003000
+            strh r0, [r0]
+            b .
+        "
+    );
+    rig.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let fault = rig.wait_us(10).unwrap_err();
+    assert!(fault.contains("narrower than a word, which is a HardFault"), "{fault}");
+}
+
+/// RM section 4.2.3.6 and AN1065: the timing registers have to hold the
+/// factory's values for the HSI's frequency. RM section 4.2.3: "the HSI must be
+/// turned on".
+#[test]
+fn an_operation_needs_the_hsi_and_the_factorys_timing_for_it() {
+    let mut rig = locked();
+    rig.unlock();
+    rig.set(reg::CR, PER);
+    let fault = rig.poke(TARGET, 0).unwrap_err();
+    assert!(fault.contains("other than the factory's for the HSI's frequency"), "{fault}");
+
+    // The HSI at 16 MHz, first with the timing for 8 MHz.
+    let at_16_mhz = |index: u32| {
+        let mut rig = locked();
+        rig.unlock();
+        let trim = rig.word(0x1FFF_0F08);
+        let icscr = rig.word(RCC_ICSCR) & !0xFFFF;
+        rig.mcu.write(RCC_ICSCR, Size::Word, icscr | trim).unwrap();
+        rig.set_timing(index);
+        rig.set(reg::CR, PER);
+        rig.poke(TARGET, 0)
+    };
+    assert!(at_16_mhz(1).is_err());
+    assert_eq!(at_16_mhz(2), Ok(()));
+
+    // The core on the LSI, with the HSI off.
+    let mut rig = unlocked();
+    rig.mcu.write(RCC_CSR, Size::Word, 1).unwrap();
+    rig.wait_us(200).unwrap();
+    rig.mcu.write(RCC_CFGR, Size::Word, 3).unwrap();
+    rig.mcu.write(RCC_CR, Size::Word, 0).unwrap();
+    rig.set(reg::CR, PER);
+    rig.mcu.write(rig.next, Size::Word, TARGET).unwrap();
+    let fault = rig.wait_us(1000).unwrap_err();
+    assert!(fault.contains("with the HSI off"), "{fault}");
+}
+
+/// RM sections 4.5.3 to 4.5.7: a chip has words of its own.
+#[test]
+fn the_timing_that_an_operation_needs_is_this_chips() {
+    let config = Config::new(device()).params(Param::Typical);
+    let config = config.factory_word(0x1FFF_0F30, 0x0090_3C3D).unwrap();
+    let mut rig = with(config);
+    rig.unlock();
+    rig.set_timing(1);
+    assert_eq!((rig.get(reg::TS0), rig.get(reg::TS1), rig.get(reg::TS3)), (0x3D, 0x90, 0x3C));
+    rig.set(reg::CR, PER);
+    rig.poke(TARGET, 0).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY);
+}
+
+/// RM section 4.4.2: the option bytes are erased and programmed with what the
+/// registers hold and its complement, and the registers go on showing the
+/// values that were loaded. OBL_LAUNCH resets the chip and loads the new ones.
+/// RM section 8.6.19: that sets OBLRSTF, bit 25 of RCC_CSR.
+#[test]
+fn new_option_bytes_are_loaded_by_obl_launch() {
+    let mut rig = unlocked();
+    rig.set(reg::WRPR, 0xFFF7);
+    assert_eq!(rig.get(reg::WRPR), 0xFFFF, "FLASH_WRPR is write-protected");
+    rig.unlock_options();
+    rig.set(reg::WRPR, 0xFFF7);
+    assert_eq!(rig.get(reg::WRPR), 0xFFF7);
+    rig.set(reg::CR, OPTSTRT | EOPIE);
+    rig.set(reg::OPTION_START, 0xFF);
+    assert_eq!(rig.get(reg::SR), BSY);
+    rig.wait_us(3990).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY, "tERASE and tprog are 4 ms");
+    rig.wait_us(20).unwrap();
+    assert_eq!((rig.get(reg::SR), rig.get(reg::CR)), (EOP, EOPIE));
+    assert_eq!(rig.get(reg::WRPR), 0xFFFF);
+    let page = [0x0, 0x4, 0xC].map(|offset| rig.word(0x1FFF_0E80 + offset));
+    assert_eq!(page, [0x4155_BEAA, 0xFFE0_001F, 0x0008_FFF7]);
+
+    // Any other reset loads nothing.
+    rig.mcu.reset(Reset::Software).unwrap();
+    rig.wait_us(10).unwrap();
+    assert_eq!(rig.get(reg::WRPR), 0xFFFF);
+    rig.unlock();
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(10).unwrap();
+    assert_eq!(rig.get(reg::CR), OPTLOCK, "OBL_LAUNCH is locked");
+    rig.unlock_options();
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(10).unwrap();
+    assert_eq!((rig.get(reg::CR), rig.get(reg::WRPR)), (LOCK | OPTLOCK, 0xFFF7));
+    assert_ne!(rig.word(RCC_CSR) & 1 << 25, 0);
+    // The option bytes stay through every reset.
+    rig.mcu.reset(Reset::PowerOn).unwrap();
+    rig.wait_us(10).unwrap();
+    assert_eq!(rig.get(reg::WRPR), 0xFFF7);
+}
+
+/// RM section 4.6.3: a protected sector is neither erased nor programmed, and
+/// the flash is not erased "even if only one area is set as write-protected".
+/// WRPERR is set, and requests the interrupt with ERRIE.
+#[test]
+fn write_protection_leaves_the_flash_as_it_is_and_sets_wrperr() {
+    let mut rig = unlocked();
+    rig.program(TARGET);
+    rig.unlock_options();
+    // Sector 3, which TARGET is in.
+    rig.set(reg::WRPR, 0xFFF7);
+    rig.set(reg::CR, OPTSTRT);
+    rig.set(reg::OPTION_START, 0);
+    rig.wait_us(4010).unwrap();
+    // The writer starts again with the reset, and finds nothing to write.
+    for address in (0x2000_0100..rig.next).step_by(4) {
+        rig.mcu.write(address, Size::Word, 0).unwrap();
+    }
+    rig.next = 0x2000_0100;
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(10).unwrap();
+    rig.unlock();
+    rig.set_timing(1);
+    for (mode, address) in [(PER, TARGET), (SER, TARGET), (MER, FLASH + 0x5000)] {
+        rig.set(reg::CR, mode | ERRIE | EOPIE);
+        rig.poke(address, 0).unwrap();
+        assert_eq!((rig.get(reg::SR), rig.requests()), (WRPERR, true));
+        rig.set(reg::SR, WRPERR);
+        assert_eq!((rig.get(reg::SR), rig.requests()), (0, false));
+        assert_eq!(rig.word(TARGET), 0x1234_0000);
+    }
+    rig.set(reg::CR, PG);
+    rig.write_page(TARGET + 128);
+    assert_eq!((rig.get(reg::SR), rig.requests()), (WRPERR, false));
+    assert_eq!(rig.get(reg::CR), OPTLOCK | PG);
+    assert_eq!(rig.word(TARGET + 128), u32::MAX);
+    rig.set(reg::SR, WRPERR);
+    rig.program(TARGET + 4096);
+    assert_eq!(rig.word(TARGET + 4096), 0x1234_0000);
+}
+
+/// RM section 4.8.6: NRST_MODE, bit 14, IWDG_SW, bit 12, and RDP, bits 7:0, and
+/// section 4.8.7.
+#[test]
+fn an_option_other_than_wrp_that_firmware_changes_is_a_fault_once_loaded() {
+    let fault = |register: u32, value: u32| {
+        let mut rig = unlocked();
+        rig.unlock_options();
+        rig.set(register, value);
+        rig.set(reg::CR, OPTSTRT);
+        rig.set(reg::OPTION_START, 0);
+        rig.wait_us(4010).unwrap();
+        rig.set(reg::CR, OBL_LAUNCH);
+        rig.wait_us(10).unwrap_err()
+    };
+    assert!(fault(reg::OPTR, 0xFEAA).contains("an NRST_MODE that firmware changed"));
+    assert!(fault(reg::OPTR, 0xAEAA).contains("an IWDG_SW that firmware changed"));
+    assert!(fault(reg::OPTR, 0xBEBB).contains("an RDP that firmware changed"));
+    assert!(fault(reg::SDKR, 0x1F00).contains("an SDK area that firmware changed"));
+}
+
+/// RM section 4.4.1: the word at 0x1FFF_0E88 is reserved. The options that the
+/// chip is built with are in the option bytes.
+#[test]
+fn firmware_can_read_the_option_bytes() {
+    let mut rig = with(Config::new(device()).option("NRST_MODE", 1));
+    assert_eq!(rig.get(reg::OPTR), 0xFEAA);
+    assert_eq!(rig.word(0x1FFF_0E80), 0x0155_FEAA);
+    assert_eq!(rig.word(0x1FFF_0E84), 0xFF00_00FF);
+    assert_eq!(rig.word(0x1FFF_0E8C), 0x0000_FFFF);
+    assert_eq!(rig.mcu.read(0x1FFF_0E81, Size::Byte), Ok(0xFE));
+    assert!(rig.mcu.read(0x1FFF_0E88, Size::Word).is_err());
+}
+
+/// RM section 4.2.3: "If a reset occurs during Flash program and erase
+/// operations, the contents of the Flash memory are not protected."
+#[test]
+fn a_reset_during_an_operation_is_a_fault() {
+    let mut rig = unlocked();
+    rig.set(reg::CR, PER);
+    rig.poke(TARGET, 0).unwrap();
+    let reset = rig.mcu.reset(Reset::External).map_err(|error| error.to_string());
+    let fault = reset.and_then(|()| rig.wait_us(10)).unwrap_err();
+    assert!(fault.contains("the flash's contents after a reset"), "{fault}");
+}
+
+/// RM sections 4.8.4 to 4.8.18.
+#[test]
+fn reserved_bits_and_the_flashs_sleep_are_faults() {
+    let mut rig = unlocked();
+    rig.unlock_options();
+    let writes = [
+        (reg::SR, 1 << 1),
+        (reg::CR, 1 << 3),
+        (reg::OPTR, 1 << 16),
+        (reg::SDKR, 1 << 5),
+        (reg::WRPR, 1 << 16),
+        (reg::TS0, 1 << 8),
+        (reg::TS1, 1 << 9),
+        (reg::TPS3, 1 << 11),
+        (reg::PERTPE, 1 << 17),
+        (reg::PRETPE, 1 << 14),
+    ];
+    for (offset, value) in writes {
+        assert!(rig.refused(offset, value).contains("reserved bit"), "{offset:#x}");
+    }
+    rig.set(reg::STCR, 0x2800);
+    assert_eq!(rig.get(reg::STCR), 0x2800);
+    assert!(rig.refused(reg::STCR, 0x2801).contains("the flash's sleep"));
+    assert!(rig.refused(reg::OPTION_START, 0).contains("OPTSTRT clear"));
+}
+
+/// RM section 4.5.3: a word of the factory's has TS1 in bits 24:16, TS3 in 15:8
+/// and TS0 in 7:0. The defaults are the reset values of FLASH_TS0 to
+/// FLASH_PRETPE at 24 MHz, and a third of them at 8 MHz.
+#[test]
+fn the_factorys_timing_is_in_proportion_to_the_hsis_frequency() {
+    let word = |address| FACTORY.iter().find(|&&(at, _)| at == address).unwrap().1;
+    assert_eq!(word(0x1FFF_0F6C), 432 << 16 | 180 << 8 | 180);
+    assert_eq!(word(0x1FFF_0F30), 144 << 16 | 60 << 8 | 60);
+    assert_eq!(word(0x1FFF_0F78), 0x11940);
+    assert_eq!(word(0x1FFF_0F40), 1600 << 16 | 8000);
+    assert_eq!(FACTORY[24].0, 0x1FFF_0F7C);
+}

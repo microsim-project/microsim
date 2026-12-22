@@ -125,6 +125,10 @@ pub struct Shared {
     pub stopped: Option<DomainId>,
     /// EXTI_IMR1: the lines that wake the chip from Stop mode.
     pub exti_lines: u32,
+    /// Which of its frequencies the HSI runs at, for a flash whose timing
+    /// follows it, as the index that RCC selects it by. `None` while it is off,
+    /// or if the chip's RCC does not say.
+    pub hsi: Option<usize>,
 }
 
 impl Shared {
@@ -146,6 +150,7 @@ impl Shared {
             ccipr: 0,
             stopped: None,
             exti_lines: 0,
+            hsi: None,
         }
     }
 }
@@ -259,6 +264,17 @@ pub struct Description {
     /// tVOST, how long the regulator takes from one voltage range to another,
     /// if the chip has such a parameter: see [`pwr`].
     pub voltage_scaling: Option<Limits<Time>>,
+    /// How long the flash takes, if the chip has checked parameters for it.
+    pub flash_times: Option<FlashTimes<Limits<Time>>>,
+}
+
+/// How long the flash takes to program and to erase.
+#[derive(Clone, Copy, Debug)]
+pub struct FlashTimes<T> {
+    /// The chip's parameter tprog.
+    pub program: T,
+    /// The chip's parameter tERASE.
+    pub erase: T,
 }
 
 impl Description {
@@ -526,6 +542,12 @@ fn checked_time(chip: &Chip, symbol: &str) -> Option<Limits<Time>> {
     chip.parameter(symbol).filter(|parameter| parameter.checked).and_then(Parameter::time)
 }
 
+/// How long `chip`'s flash takes: see [`Description::flash_times`].
+fn flash_times(chip: &Chip) -> Option<FlashTimes<Limits<Time>>> {
+    let (program, erase) = (checked_time(chip, "tprog")?, checked_time(chip, "tERASE")?);
+    Some(FlashTimes { program, erase })
+}
+
 /// The GPIOs of `chip`, by port letter: see [`Description::ports`].
 fn ports(chip: &Chip) -> BTreeMap<char, u32> {
     let mut ports = BTreeMap::new();
@@ -637,6 +659,7 @@ impl Description {
             ports: ports(chip),
             wake_up_pins: wake_up_pins(chip)?,
             voltage_scaling: checked_time(chip, "tVOST"),
+            flash_times: flash_times(chip),
             pins,
             bonds,
             peripherals,
@@ -949,6 +972,11 @@ pub struct Context<'a, 'b> {
     /// How long this chip's regulator takes from one voltage range to
     /// another: see [`Description::voltage_scaling`].
     pub voltage_scaling: Option<Time>,
+    /// How long this chip's flash takes: see [`Description::flash_times`].
+    pub flash_times: Option<FlashTimes<Time>>,
+    /// Each word of the option bytes, in the order of
+    /// [`Description::options`].
+    pub options: Vec<u32>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -982,6 +1010,8 @@ impl<'a, 'b> Context<'a, 'b> {
             reserved,
             factory: family.factory.to_vec(),
             voltage_scaling: None,
+            flash_times: None,
+            options: Vec::new(),
         }
     }
 
@@ -1358,23 +1388,27 @@ impl Config {
         if let Some(hse) = self.hse {
             hse.check().map_err(refused)?;
         }
-        let Config { device, params, skip_start_up, lse, hse, factory, .. } = self;
+        let Config { device, params, skip_start_up, lse, hse, factory, options: words } = self;
         let component = sim.component();
+        let time = |symbol: &str, limits: &Limits<Time>| {
+            params
+                .value(symbol, limits, sim, component)
+                .map_err(|error| refused(format!("parameter {symbol}: {error}")))
+        };
         let temporization = match skip_start_up {
             true => None,
-            false => Some(
-                params
-                    .value("tRSTTEMPO", &device.temporization, sim, component)
-                    .map_err(|error| refused(format!("parameter tRSTTEMPO: {error}")))?,
-            ),
+            false => Some(time("tRSTTEMPO", &device.temporization)?),
         };
         let voltage_scaling = match &device.voltage_scaling {
             None => None,
-            Some(limits) => Some(
-                params
-                    .value("tVOST", limits, sim, component)
-                    .map_err(|error| refused(format!("parameter tVOST: {error}")))?,
-            ),
+            Some(limits) => Some(time("tVOST", limits)?),
+        };
+        let flash_times = match &device.flash_times {
+            None => None,
+            Some(limits) => Some(FlashTimes {
+                program: time("tprog", &limits.program)?,
+                erase: time("tERASE", &limits.erase)?,
+            }),
         };
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
@@ -1387,6 +1421,8 @@ impl Config {
             hse,
             factory,
             voltage_scaling,
+            flash_times,
+            words,
         };
         describe(sim, device, core, wiring.pins, temporization, options)
     }
@@ -1486,6 +1522,10 @@ struct Options {
     factory: Vec<(u32, u32)>,
     /// See [`Context::voltage_scaling`].
     voltage_scaling: Option<Time>,
+    /// See [`Context::flash_times`].
+    flash_times: Option<FlashTimes<Time>>,
+    /// See [`Context::options`].
+    words: Vec<u32>,
 }
 
 fn describe<K>(
@@ -1496,8 +1536,18 @@ fn describe<K>(
     temporization: Option<Time>,
     options: Options,
 ) -> Result<Builder<K>, BuildError> {
-    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory, voltage_scaling } =
-        options;
+    let Options {
+        nrst_mode,
+        irhen,
+        hardware_watchdog,
+        lsi,
+        lse,
+        hse,
+        factory,
+        voltage_scaling,
+        flash_times,
+        words,
+    } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -1519,6 +1569,8 @@ fn describe<K>(
     factory::add(&factory, &mut cx);
     cx.factory = factory;
     cx.voltage_scaling = voltage_scaling;
+    cx.flash_times = flash_times;
+    cx.options = words;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {
         cx.reserved.extend(chip.nrst.iter().map(|pad| (pad.clone(), Taken::Nrst)));
@@ -1534,16 +1586,7 @@ fn describe<K>(
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),
-            None => {
-                let [(first, last), others @ ..] = &peripheral.blocks[..] else {
-                    unreachable!("a description has a block");
-                };
-                let unmodelled = Unmodelled::new(peripheral);
-                let id = cx.builder.peripheral(&peripheral.name, *first, *last, unmodelled);
-                for &(first, last) in others {
-                    cx.builder.claim(id, first, last);
-                }
-            }
+            None => Unmodelled::add(peripheral, &mut cx),
         }
     }
     let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
@@ -1636,6 +1679,18 @@ struct Unmodelled {
 impl Unmodelled {
     fn new(description: &PeripheralDescription) -> Self {
         Unmodelled { base: description.base, names: Names::new(description) }
+    }
+
+    /// Add the peripheral `description`, at each of its blocks.
+    fn add(description: &PeripheralDescription, cx: &mut Context) {
+        let [(first, last), others @ ..] = &description.blocks[..] else {
+            unreachable!("a description has a block");
+        };
+        let unmodelled = Unmodelled::new(description);
+        let id = cx.builder.peripheral(&description.name, *first, *last, unmodelled);
+        for &(first, last) in others {
+            cx.builder.claim(id, first, last);
+        }
     }
 
     fn fault(&self, address: u32) -> PeripheralFault {

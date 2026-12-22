@@ -39,7 +39,22 @@ pub const FAMILY: Family = Family {
     reset: Traits { load_cycles: 0, min_pulse: Time::from_us(20), shows_power_on: false },
     remaps: &[],
     stops: None,
-    factory: rcc::FACTORY,
+    factory: &FACTORY,
+};
+
+/// The factory configuration bytes that have a model: [`rcc::FACTORY`] and
+/// [`flash::FACTORY`].
+const FACTORY: [(u32, u32); 30] = {
+    let mut words = [(0, 0); 30];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0..5 => rcc::FACTORY[index],
+            _ => flash::FACTORY[index - 5],
+        };
+        index += 1;
+    }
+    words
 };
 
 /// The model for a kind of peripheral of the series, if there is one.
