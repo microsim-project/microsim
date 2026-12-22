@@ -468,14 +468,13 @@ fn tim15_drives_pwm_on_both_channels_and_the_complementary_output() {
 }
 
 /// RM0444 rev 6 section 25.5.8: TIM15's OCxM has the combined PWM modes,
-/// 1100 and 1101, which the model refuses, and no asymmetric ones: 1110 and
+/// 1100 and 1101, and no asymmetric ones: 1110 and
 /// 1111 are reserved. Nor has it OCxCE: bit 7 is reserved.
 #[test]
 fn tim15_has_combined_but_not_asymmetric_pwm() {
     let mut mcu = chip();
     let ocm = |mode: u32| (mode & 0b111) << 4 | (mode >> 3) << 16;
-    let combined = refused("TIM15", "timer combined PWM (OCxM)");
-    assert_eq!(write(&mut mcu, TIM15 + 0x18, ocm(0b1100)), combined);
+    assert_eq!(write(&mut mcu, TIM15 + 0x18, ocm(0b1100)), Ok(()));
     let reserved = refused("TIM15", "a reserved TIMx_CCMRx OCxM value");
     assert_eq!(write(&mut mcu, TIM15 + 0x18, ocm(0b1110)), reserved);
     let reserved = refused("TIM15", "a reserved bit of TIMx_CCMRx");

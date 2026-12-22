@@ -543,8 +543,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         b.write(reg::CCMR1, ocm(2, 0b1000)),
         refused("timer retriggerable one-pulse mode (OCxM)")
     );
-    assert_eq!(b.write(reg::CCMR2, ocm(4, 0b1110)), refused("timer asymmetric PWM (OCxM)"));
-    assert_eq!(b.write(reg::CCMR2, ocm(4, 0b1100)), refused("timer combined PWM (OCxM)"));
     assert_eq!(b.write(reg::CCMR2, ocm(3, 0b1010)), refused("a reserved TIMx_CCMRx OCxM value"));
     assert_eq!(b.read(reg::CCMR2), 0, "a refused mode is not taken");
     assert_eq!(

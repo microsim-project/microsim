@@ -567,10 +567,15 @@ impl Regs {
     /// up.
     fn match_fast_outputs(&mut self) {
         for index in self.outputs() {
-            if fast(self.ccmr, index + 1)
-                && let Some(pwm2) = self.pwm2(index)
-            {
-                self.channels[index].ocref = self.down != pwm2;
+            let level = match self.mode(index) {
+                mode::PWM1 => self.down,
+                mode::PWM2 => !self.down,
+                // Section 17.4.8: OCxFE "acts only if the channel is configured
+                // in PWM1 or PWM2 mode".
+                _ => continue,
+            };
+            if fast(self.ccmr, index + 1) {
+                self.channels[index].ocref = level;
             }
         }
         self.clear_outputs();

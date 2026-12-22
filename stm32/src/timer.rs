@@ -79,6 +79,12 @@
 //! and when the mode switches from frozen to PWM. The pin is OCxREF, inverted
 //! by CCxP, while CCxE is set, and not driven otherwise (table 86).
 //!
+//! The pin and the trigger outputs have OCxREFC, which is OCxREF but for three
+//! modes. A combined mode makes it the OR or the AND of the OCxREF of the two
+//! channels of a pair, 1 and 2, 3 and 4 or 5 and 6. An asymmetric mode makes it
+//! the channel's own OCxREF counting up and the other's counting down. GC5Cx in
+//! TIM1_CCR5 ANDs OC5REF with that of channel x (sections 17.3.12 to 17.3.14).
+//!
 //! TIM1's channels 1 to 3, and TIM16's and TIM17's channel, have a
 //! complementary output OCxN, which drives the signal `<TIMx>_CHnN` and is
 //! enabled by CCxNE. The two outputs follow tables 82 and 94. With MOE set in
@@ -263,7 +269,8 @@
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture,
 //! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
-//! comparator, the combined, asymmetric and retriggerable one-pulse PWM modes,
+//! comparator, the retriggerable one-pulse modes, a combined PWM mode whose
+//! neighbour is not in the opposite PWM mode,
 //! the core's accesses to TIMx_DMAR, which the
 //! manual describes only for the DMA, a burst that reaches TIMx_DCR or
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
@@ -274,17 +281,16 @@
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
 //! the G0 the PVD and the flash memory's ECC errors break only through
 //! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2), COMG without
-//! CCPC and a change of CCxS with it, register locking (LOCK), TIM1's channel 5
-//! grouped with channels 1 to 3 (GC5Cx), TIM16's and TIM17's inputs other than
-//! the pin (TISEL), an idle level OISx or OISxN other than the inactive level
-//! CCxP or CCxNP, which the output reaches through that level after a dead-time
-//! (tables 82 and 94), CNT written above ARR, ARR written below CNT without
-//! preload, ARR = 0, which blocks the counter, CCxNP on an output without a
-//! complementary output, changing CCxS while CCxE is set, changing the
-//! direction or the counting mode while the counter runs, writing CNT while
-//! centre-aligned counting runs, which the hints under figure 148 advise
-//! against, reserved settings, and the accesses sections 17.4, 18.4, 19.4 and
-//! 20.6 rule out.
+//! CCPC and a change of CCxS with it, register locking (LOCK), TIM16's and
+//! TIM17's inputs other than the pin (TISEL), an idle level OISx or OISxN other
+//! than the inactive level CCxP or CCxNP, which the output reaches through that
+//! level after a dead-time (tables 82 and 94), CNT written above ARR, ARR
+//! written below CNT without preload, ARR = 0, which blocks the counter, CCxNP
+//! on an output without a complementary output, changing CCxS while CCxE is
+//! set, changing the direction or the counting mode while the counter runs,
+//! writing CNT while centre-aligned counting runs, which the hints under figure
+//! 148 advise against, reserved settings, and the accesses sections 17.4, 18.4,
+//! 19.4 and 20.6 rule out.
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
 //! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
@@ -604,6 +610,7 @@ const BREAK_COMPARATORS: &str = "COMP1 or COMP2 as a timer break input (BKCMPxE,
 
 /// GC5C1 to GC5C3 in TIM1_CCR5, section 17.4.24.
 pub const GC5C: u32 = 0b111 << 29;
+pub const GC5C1: u32 = 1 << 29;
 
 /// OCxM values, section 18.4.8.
 pub mod mode {
@@ -615,6 +622,10 @@ pub mod mode {
     pub const FORCE_ACTIVE: u32 = 0b0101;
     pub const PWM1: u32 = 0b0110;
     pub const PWM2: u32 = 0b0111;
+    pub const COMBINED_1: u32 = 0b1100;
+    pub const COMBINED_2: u32 = 0b1101;
+    pub const ASYMMETRIC_1: u32 = 0b1110;
+    pub const ASYMMETRIC_2: u32 = 0b1111;
 }
 
 /// How TIMx_TISEL selects the inputs.
@@ -1814,7 +1825,7 @@ struct Channel {
     /// What the pin and the complementary output's pin are driven with.
     driven: Drive,
     driven_n: Drive,
-    /// OCxREF as the pins last saw it, and the cycle at which it took that
+    /// OCxREFC as the pins last saw it, and the cycle at which it took that
     /// level, from which the dead-time counts.
     ref_seen: bool,
     ref_at: u64,
@@ -1904,6 +1915,10 @@ pub struct Regs {
     af2: u32,
     /// TIMx_OR1 or TIMx_OR, on a timer with one.
     or1: u32,
+    /// GC5C1 to GC5C3 of TIM1_CCR5, as firmware reads and writes them and as
+    /// they act.
+    grouped: u32,
+    grouped_now: u32,
     /// The repetition counter, REP_CNT, which counts the overflows down to
     /// the next update event.
     repetitions: u32,
@@ -1945,7 +1960,7 @@ pub struct Regs {
     /// pulses last.
     triggers: Vec<TriggerOutput>,
     pulse: u64,
-    /// The OCxREF as the trigger outputs last saw them, by channel.
+    /// The OCxREFC as the trigger outputs last saw them, by channel.
     refs_seen: [bool; 6],
 }
 
@@ -2010,6 +2025,8 @@ impl Regs {
             af1: if caps.break_inputs > 0 { BKINE } else { 0 },
             af2: if caps.break_inputs > 1 { BK2INE } else { 0 },
             or1: 0,
+            grouped: 0,
+            grouped_now: 0,
             repetitions: 0,
             bdtr_settled: 0,
             breaks,
@@ -2044,9 +2061,7 @@ impl Regs {
 
     /// The OCxM of channel `index`, from 0.
     fn mode(&self, index: usize) -> u32 {
-        let n = index + 1;
-        let ccmr = self.ccmr[index / 2] >> ccmr_shift(n);
-        (ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13
+        mode_of(self.ccmr, index)
     }
 
     /// The CCxS of channel `index`, from 0: 00 for an output, else the input
@@ -2064,13 +2079,26 @@ impl Regs {
         (0..self.channels.len()).filter(|&index| !self.is_input(index)).collect()
     }
 
-    /// For the PWM modes, whether it is mode 2.
+    /// For the modes in which OCxREF is that of a PWM mode, whether it is
+    /// mode 2's.
     fn pwm2(&self, index: usize) -> Option<bool> {
-        match self.mode(index) {
-            mode::PWM1 => Some(false),
-            mode::PWM2 => Some(true),
-            _ => None,
-        }
+        pwm2_of(self.mode(index))
+    }
+
+    /// OCxREFC of channel `index`, from 0: what its OCxREF and those of other
+    /// channels make (figure 87, sections 17.3.12 to 17.3.14 and 17.4.8).
+    fn combined_reference(&self, index: usize) -> bool {
+        let own = self.channels[index].ocref;
+        let neighbour = self.channels.get(index ^ 1).is_some_and(|channel| channel.ocref);
+        let reference = match self.mode(index) {
+            _ if self.is_input(index) => own,
+            mode::COMBINED_1 => own || neighbour,
+            mode::COMBINED_2 => own && neighbour,
+            mode::ASYMMETRIC_1 | mode::ASYMMETRIC_2 if self.down => neighbour,
+            _ => own,
+        };
+        let grouped = index < 3 && self.grouped_now & GC5C1 << index != 0;
+        reference && (!grouped || self.channels[4].ocref)
     }
 
     /// HCLK cycles per counter tick.
@@ -2174,8 +2202,8 @@ impl Regs {
         self.pulse = self.timer_clock(cx);
         let counting = self.counting();
         let mut refs = [false; 6];
-        for (seen, channel) in iter::zip(&mut refs, &self.channels) {
-            *seen = channel.ocref;
+        for (index, seen) in refs[..self.channels.len()].iter_mut().enumerate() {
+            *seen = self.combined_reference(index);
         }
         let before = std::mem::replace(&mut self.refs_seen, refs);
         for trigger in &mut self.triggers {
@@ -2395,6 +2423,7 @@ impl Regs {
     /// stops.
     fn update(&mut self) {
         (self.psc_now, self.arr_now) = (self.psc, self.arr);
+        self.grouped_now = self.grouped;
         for channel in &mut self.channels {
             channel.ccr_now = channel.ccr;
         }
@@ -2825,7 +2854,7 @@ impl Regs {
         let enabled_n = self.caps.complementary(index) && self.ccer & CC1NE << (4 * index) != 0;
         let (polarity, polarity_n) = (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0);
         let channel = &self.channels[index];
-        let ocref = channel.ocref;
+        let ocref = self.combined_reference(index);
         if self.is_input(index) {
             (None, None)
         } else if !self.caps.breaks() {
@@ -2865,9 +2894,11 @@ impl Regs {
     fn drive_outputs(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
         self.dead_time = self.dead_time_of(self.timer_clock(cx));
-        for channel in &mut self.channels[..self.caps.pins] {
-            if channel.ocref != channel.ref_seen {
-                (channel.ref_seen, channel.ref_at) = (channel.ocref, now);
+        for index in 0..self.caps.pins {
+            let reference = self.combined_reference(index);
+            let channel = &mut self.channels[index];
+            if reference != channel.ref_seen {
+                (channel.ref_seen, channel.ref_at) = (reference, now);
             }
         }
         let drive = |level: Option<bool>| match level {
@@ -2918,7 +2949,8 @@ impl Regs {
             reg::PSC => self.psc,
             reg::ARR => self.arr,
             offset if self.channel_of(offset).is_some() => {
-                self.channels[self.channel_of(offset).unwrap()].ccr
+                let index = self.channel_of(offset).unwrap();
+                self.channels[index].ccr | if index == 4 { self.grouped } else { 0 }
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.tisel,
             offset => return Err(self.names.no_model(offset)),
@@ -3170,11 +3202,8 @@ impl Regs {
 
     /// Take a write of channel `index`'s TIMx_CCRx.
     fn write_ccr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
-        if index == 4 && value & GC5C != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "timer channel 5 grouped with channels 1 to 3 (GC5Cx)",
-            });
-        }
+        let grouped = if index == 4 { value & GC5C } else { 0 };
+        let value = value & !grouped;
         reserved(value, self.caps.counter, "a reserved bit of TIMx_CCRx")?;
         if self.is_input(index) {
             // Section 18.4.16: "The TIMx_CCR1 register is read-only
@@ -3186,12 +3215,28 @@ impl Regs {
             }
             return Ok(());
         }
+        if index == 4 {
+            self.grouped = grouped;
+            self.group_at_once();
+        }
         self.channels[index].ccr = value;
         if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
             self.channels[index].ccr_now = value;
             self.compare();
         }
         Ok(())
+    }
+
+    /// Have the GC5Cx of the channels without preload act. Section 17.4.24:
+    /// "This bit can either have immediate effect or be preloaded", as OCxPE of
+    /// channel x selects.
+    fn group_at_once(&mut self) {
+        for index in 0..self.channels.len().min(3) {
+            if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
+                let bit = GC5C1 << index;
+                self.grouped_now = self.grouped_now & !bit | self.grouped & bit;
+            }
+        }
     }
 
     /// Take a write of TIMx_TISEL, of which only the pins are modelled.
@@ -3489,8 +3534,8 @@ impl Regs {
             0b1000 | 0b1001 if self.caps.retriggerable => {
                 "timer retriggerable one-pulse mode (OCxM)"
             }
-            0b1100 | 0b1101 if self.caps.combined => "timer combined PWM (OCxM)",
-            0b1110 | 0b1111 if self.caps.asymmetric => "timer asymmetric PWM (OCxM)",
+            0b1100 | 0b1101 if self.caps.combined => return Ok(()),
+            0b1110 | 0b1111 if self.caps.asymmetric => return Ok(()),
             _ => "a reserved TIMx_CCMRx OCxM value",
         };
         Err(PeripheralFault::Unmodelled { what })
@@ -3554,8 +3599,7 @@ impl Regs {
             if selection != 0 {
                 continue;
             }
-            let ccmr = value >> ccmr_shift(n);
-            self.check_mode((ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13)?;
+            self.check_mode(mode_of(preload, index))?;
         }
         self.ccmr_preload = preload;
         self.set_ccmr(ccmr, cx);
@@ -3578,8 +3622,10 @@ impl Regs {
                 mode::FORCE_ACTIVE => channel.ocref = true,
                 // Section 18.4.8: OCxREF changes "when the output compare
                 // mode switches from “frozen” mode to “PWM” mode".
-                mode @ (mode::PWM1 | mode::PWM2) if old == mode::FROZEN => {
-                    channel.ocref = channel.compare != (mode == mode::PWM2);
+                mode if old == mode::FROZEN => {
+                    if let Some(pwm2) = pwm2_of(mode) {
+                        channel.ocref = channel.compare != pwm2;
+                    }
                 }
                 _ => {}
             }
@@ -3587,6 +3633,7 @@ impl Regs {
                 channel.ccr_now = channel.ccr;
             }
         }
+        self.group_at_once();
         self.compare();
     }
 
@@ -3645,6 +3692,10 @@ impl Regs {
                 // complementary output takes it as that output's polarity.
                 0b00 if negated && !self.caps.complementary(index) => {
                     "TIMx_CCER CCxNP, which only input capture uses"
+                }
+                0b00 if ccer & (CC1E | CC1NE) << (4 * index) != 0 && !combines(ccmr, index) => {
+                    "timer combined PWM without the opposite PWM mode on the channel's neighbour \
+                     (OCxM)"
                 }
                 0b00 => continue,
                 _ if !self.caps.captures => "timer input capture (CCxS)",
@@ -3720,6 +3771,41 @@ impl Regs {
             _ => 1,
         }
     }
+}
+
+/// The OCxM of channel `index`, from 0, in `ccmr`, the TIMx_CCMRx.
+fn mode_of(ccmr: [u32; 3], index: usize) -> u32 {
+    let ccmr = ccmr[index / 2] >> ccmr_shift(index + 1);
+    (ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13
+}
+
+/// For an OCxM in which OCxREF "has the same behavior as in PWM mode 1" or 2
+/// (section 17.4.8), whether it is 2.
+fn pwm2_of(mode: u32) -> Option<bool> {
+    match mode {
+        mode::PWM1 | mode::COMBINED_1 | mode::ASYMMETRIC_1 => Some(false),
+        mode::PWM2 | mode::COMBINED_2 | mode::ASYMMETRIC_2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether channel `index`, from 0, can be an output with `ccmr`, the
+/// TIMx_CCMRx: in a combined mode, "its complementary channel must be
+/// configured in the opposite PWM mode" (section 17.3.13), which is the other
+/// of its pair.
+fn combines(ccmr: [u32; 3], index: usize) -> bool {
+    let mode = mode_of(ccmr, index);
+    if !matches!(mode, mode::COMBINED_1 | mode::COMBINED_2) {
+        return true;
+    }
+    let other = index ^ 1;
+    let output = ccmr[other / 2] >> ccmr_shift(other + 1) & CC1S == 0;
+    let opposite = match mode_of(ccmr, other) {
+        mode::PWM1 | mode::COMBINED_1 => mode == mode::COMBINED_2,
+        mode::PWM2 | mode::COMBINED_2 => mode == mode::COMBINED_1,
+        _ => false,
+    };
+    output && opposite
 }
 
 /// Whether a rising edge of TRGI is a commutation event with `cr2`, a TIMx_CR2:
@@ -3942,6 +4028,8 @@ impl Registers for Regs {
 mod bidirectional_tests;
 #[cfg(test)]
 mod capabilities_tests;
+#[cfg(test)]
+mod combined_tests;
 #[cfg(test)]
 mod commutation_tests;
 #[cfg(test)]
