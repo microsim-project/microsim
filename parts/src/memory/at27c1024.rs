@@ -30,13 +30,15 @@
 //!
 //! Programming needs 13 V on VPP, and the product identification 12 V on
 //! A9 (table 5-1). The simulation has only logic levels, so neither can
-//! happen, and the model has no pins for VPP and PGM.
+//! happen, and the model does not look at VPP and PGM.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
-use microsim_logic::package::Package;
+use microsim_core::units::Voltage;
 
 use super::eprom;
+use crate::description::{Column, Contents, Description, Supply};
 
 /// How many words the chip holds.
 pub const WORDS: usize = 1 << 16;
@@ -88,9 +90,28 @@ impl Timing {
         output_float: Time::from_ns(25),
         output_hold: Time::from_ns(7),
     };
+
+    /// The times of one part, whose `parameters` are of a description in this
+    /// module, for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            address_to_output: time("tACC"),
+            ce_to_output: time("tCE"),
+            oe_to_output: time("tOE"),
+            output_float: time("tDF"),
+            output_hold: time("tOH"),
+        }
+    }
 }
 
-/// What contention findings name the outputs by.
+/// The names of the address pins.
+const ADDRESS: [&str; 16] = [
+    "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14",
+    "A15",
+];
+
+/// The names of the outputs.
 const DATA: [&str; 16] = [
     "O0", "O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11", "O12", "O13", "O14",
     "O15",
@@ -115,19 +136,66 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, words: Vec<u16>) {
     eprom::add(sim, pins, DATA, timing, words);
 }
 
-/// The pins of the AT27C1024's 40-lead PDIP: VCC on 40, GND on 11 and 30.
-/// The model does not use VPP on 1, NC on 38 and PGM on 39.
-pub const PACKAGE: Package =
-    Package { pins: 40, vcc: Some(40), gnd: Some(11), second_vcc: None, second_gnd: Some(30) };
+/// The pins of its DIP packages, from section 2.
+const PINS: &[&str] = &[
+    "VPP", "CE", "O15", "O14", "O13", "O12", "O11", "O10", "O9", "O8", "GND", "O7", "O6", "O5",
+    "O4", "O3", "O2", "O1", "O0", "OE", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8",
+    "GND", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "NC", "PGM", "VCC",
+];
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
-    Pins {
-        address: [21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37].map(&pin),
-        data: [19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4, 3].map(&pin),
-        ce: pin(2),
-        oe: pin(20),
+/// The supply of table 5-2.
+const SUPPLY: Supply = Supply::vcc_to_gnd(4_500, 5_000, 5_500);
+
+/// What it holds. The datasheet does not say what a new one does.
+const CONTENTS: Option<Contents> = Some(Contents { bytes: 2 * WORDS, new: None });
+
+/// The column of a part with the parameters `rows`.
+const fn column(rows: &'static [Row]) -> Column {
+    Column {
+        from: Voltage::from_mv(4500),
+        parameters: Table { rows },
+        add: |sim, pin, parameters, contents| {
+            add(sim, pinout(pin), Timing::of(parameters, sim), eprom::words(contents));
+            None
+        },
     }
+}
+
+/// Atmel's AT27C1024-45.
+///
+/// Its names are those of section 7 without the PLCC.
+pub static AT27C1024_45: Description = Description {
+    names: &[("AT27C1024-45PU", "40P6")],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[column(&[
+        Row::at_most("tACC", Timing::AT27C1024_45.address_to_output),
+        Row::at_most("tCE", Timing::AT27C1024_45.ce_to_output),
+        Row::at_most("tOE", Timing::AT27C1024_45.oe_to_output),
+        Row::at_most("tDF", Timing::AT27C1024_45.output_float),
+        Row::at_least("tOH", Timing::AT27C1024_45.output_hold),
+    ])],
+};
+
+/// Atmel's AT27C1024-70: a slower [`static@AT27C1024_45`].
+pub static AT27C1024_70: Description = Description {
+    names: &[("AT27C1024-70PU", "40P6")],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[column(&[
+        Row::at_most("tACC", Timing::AT27C1024_70.address_to_output),
+        Row::at_most("tCE", Timing::AT27C1024_70.ce_to_output),
+        Row::at_most("tOE", Timing::AT27C1024_70.oe_to_output),
+        Row::at_most("tDF", Timing::AT27C1024_70.output_float),
+        Row::at_least("tOH", Timing::AT27C1024_70.output_hold),
+    ])],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins { address: ADDRESS.map(pin), data: DATA.map(pin), ce: pin("CE"), oe: pin("OE") }
 }
 
 #[cfg(test)]

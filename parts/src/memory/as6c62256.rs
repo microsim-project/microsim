@@ -6,7 +6,9 @@
 //!
 //! The datasheet does not say what the RAM holds at power-up, so every bit
 //! is at a level nobody knows until it is written. [`Ram::memory`] shows
-//! what it holds.
+//! what it holds. Page 7 has the chip keep its data on a supply of 1.5 V to
+//! 2.7 V while CE# is high. That is not modelled: a supply below 2.7 V is a
+//! finding.
 //!
 //! # Reads
 //!
@@ -68,12 +70,16 @@
 use std::collections::VecDeque;
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Handle;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 use microsim_logic::bits::drive;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -177,6 +183,25 @@ impl Timing {
         output_hold: Time::from_ns(10),
         requirements: Requirements::AS6C62256_55,
     };
+
+    /// The delays of one part, whose `parameters` are those of
+    /// [`static@AS6C62256_55`], for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            address_to_output: time("tAA"),
+            ce_to_output: time("tACE"),
+            oe_to_output: time("tOE"),
+            ce_to_low_z: time("tCLZ"),
+            oe_to_low_z: time("tOLZ"),
+            ce_to_high_z: time("tCHZ"),
+            oe_to_high_z: time("tOHZ"),
+            output_hold: time("tOH"),
+            we_to_low_z: time("tOW"),
+            we_to_high_z: time("tWHZ"),
+            requirements: Requirements::AS6C62256_55,
+        }
+    }
 }
 
 /// What findings name the address inputs by.
@@ -245,7 +270,7 @@ struct Write {
 /// Put an AS6C62256 on the board, holding nothing written yet.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
     let memory = sim.state(vec![[None; 8]; BYTES]);
-    let mut chip = As6c62256 {
+    let chip = As6c62256 {
         address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
@@ -262,7 +287,8 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
         shown: Outputs::Off,
         write: None,
         ended_at: None,
-        address_since: Time::ZERO,
+        powered_at: sim.now(),
+        address_since: sim.now(),
         wrote: false,
         before: Levels {
             address: [Level::Unknown; 15],
@@ -270,11 +296,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
             controls: [Level::Unknown; 3],
         },
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up(cx);
-        loop {
-            first(chip.waits(cx)).await;
-            chip.step(cx, false);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up(cx);
+            loop {
+                first(chip.waits(cx)).await;
+                chip.step(cx, false);
+            }
         }
     });
     Ram { memory }
@@ -301,6 +330,7 @@ fn changed(inputs: &[In], was: &[Level], is: &[Level]) -> Vec<In> {
 
 /// An AS6C62256 on the board: its pins, its memory and what its task has
 /// seen of its inputs.
+#[derive(Clone)]
 struct As6c62256 {
     address: [In; 15],
     data: [In; 8],
@@ -317,7 +347,9 @@ struct As6c62256 {
     write: Option<Write>,
     /// When the last write ended.
     ended_at: Option<Time>,
-    /// When the address last changed.
+    /// When the power came.
+    powered_at: Time,
+    /// When the address last changed, or the power came.
     address_since: Time,
     /// Whether a write ended since the address last changed.
     wrote: bool,
@@ -350,8 +382,12 @@ impl As6c62256 {
         waits
     }
 
-    /// Take the inputs as they are from power-up, and drive the outputs.
+    /// Forget what the memory held, take the inputs as they are, and drive the
+    /// outputs.
     fn power_up(&mut self, cx: TaskCx) {
+        self.stored.with(|memory| memory.fill([None; 8]));
+        self.powered_at = cx.now();
+        self.address_since = cx.now();
         self.before = self.levels();
         self.step(cx, true);
     }
@@ -500,12 +536,14 @@ impl As6c62256 {
                     Some(address) => self.stored.get(|memory| memory[address]),
                     None => [None; 8],
                 };
+                // The return of the power is a change of every input.
+                let since = |input: In| input.changed_at().max(self.powered_at);
                 let valid_at = (self.address_since + timing.address_to_output)
-                    .max(ce.changed_at() + timing.ce_to_output)
-                    .max(oe.changed_at() + timing.oe_to_output);
-                let low_z = (ce.changed_at() + timing.ce_to_low_z)
-                    .max(oe.changed_at() + timing.oe_to_low_z)
-                    .max(we.changed_at() + timing.we_to_low_z);
+                    .max(since(ce) + timing.ce_to_output)
+                    .max(since(oe) + timing.oe_to_output);
+                let low_z = (since(ce) + timing.ce_to_low_z)
+                    .max(since(oe) + timing.oe_to_low_z)
+                    .max(since(we) + timing.we_to_low_z);
                 // Outputs that drive already hold what they show for tOH.
                 let starts_at = if self.shown == Outputs::On && low_z <= at {
                     at + timing.output_hold
@@ -559,18 +597,60 @@ fn read_address(address: &[In; 15]) -> Option<usize> {
         .try_fold(0, |latched, (bit, input)| Some(latched | usize::from(input.bit()?) << bit))
 }
 
-/// The pins of the AS6C62256's 28-pin PDIP and SOP: VCC on 28 and VSS on
-/// 14.
-pub const PACKAGE: Package = Package::dip(28);
+/// The delays of page 4.
+const DELAYS: Table = {
+    const TIMING: Timing = Timing::AS6C62256_55;
+    Table {
+        rows: &[
+            Row::at_most("tAA", TIMING.address_to_output),
+            Row::at_most("tACE", TIMING.ce_to_output),
+            Row::at_most("tOE", TIMING.oe_to_output),
+            Row::at_least("tCLZ", TIMING.ce_to_low_z),
+            Row::at_least("tOLZ", TIMING.oe_to_low_z),
+            Row::at_most("tCHZ", TIMING.ce_to_high_z),
+            Row::at_most("tOHZ", TIMING.oe_to_high_z),
+            Row::at_least("tOH", TIMING.output_hold),
+            Row::at_least("tOW", TIMING.we_to_low_z),
+            Row::at_most("tWHZ", TIMING.we_to_high_z),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Alliance Memory's AS6C62256-55.
+///
+/// Its names are those of page 11 without the sTSOP, which has other pins. Its
+/// pins are those of page 2, and its supply that of page 3.
+pub static AS6C62256_55: Description = Description {
+    names: &[
+        ("AS6C62256-55PCN", "28-pin PDIP"),
+        ("AS6C62256-55SCN", "28-pin SOP"),
+        ("AS6C62256-55SIN", "28-pin SOP"),
+    ],
+    pins: &[
+        "A14", "A12", "A7", "A6", "A5", "A4", "A3", "A2", "A1", "A0", "DQ0", "DQ1", "DQ2", "VSS",
+        "DQ3", "DQ4", "DQ5", "DQ6", "DQ7", "CE#", "A10", "OE#", "A11", "A9", "A8", "A13", "WE#",
+        "VCC",
+    ],
+    supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd(2_700, 3_300, 5_500) },
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(2700),
+        parameters: DELAYS,
+        add: |sim, pin, parameters, _| {
+            Some(Handle::new(add(sim, pinout(pin), Timing::of(parameters, sim))))
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`AS6C62256_55`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        address: [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1].map(&pin),
-        data: [11, 12, 13, 15, 16, 17, 18, 19].map(&pin),
-        ce: pin(20),
-        oe: pin(22),
-        we: pin(27),
+        address: ADDRESS.map(pin),
+        data: DATA.map(pin),
+        ce: pin("CE#"),
+        oe: pin("OE#"),
+        we: pin("WE#"),
     }
 }
 

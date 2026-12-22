@@ -78,6 +78,20 @@ impl Row {
         Row { symbol, values: Values::Time(limits) }
     }
 
+    /// A time with a minimum, a typical value and a maximum.
+    pub const fn within(symbol: &'static str, minimum: Time, typical: Time, maximum: Time) -> Row {
+        let limits =
+            Limits { minimum: Some(minimum), typical: Some(typical), maximum: Some(maximum) };
+        Row { symbol, values: Values::Time(limits) }
+    }
+
+    /// A time of which the datasheet has only the minimum, such as how long an
+    /// output holds its level.
+    pub const fn at_least(symbol: &'static str, minimum: Time) -> Row {
+        let limits = Limits { minimum: Some(minimum), typical: None, maximum: None };
+        Row { symbol, values: Values::Time(limits) }
+    }
+
     /// A time of which the datasheet has only the maximum.
     pub const fn at_most(symbol: &'static str, maximum: Time) -> Row {
         let limits = Limits { minimum: None, typical: None, maximum: Some(maximum) };

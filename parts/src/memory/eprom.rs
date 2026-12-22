@@ -23,9 +23,11 @@
 //!   address input floats or is at a level nobody knows, so is the word that
 //!   the outputs show.
 
+use std::sync::Arc;
+
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Builder, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
@@ -62,6 +64,11 @@ pub(crate) struct Timing {
     pub hold_after_disable: bool,
 }
 
+/// The words that `contents` are, the low byte of each first.
+pub(crate) fn words(contents: &[u8]) -> Vec<u16> {
+    contents.as_chunks().0.iter().map(|&bytes| u16::from_le_bytes(bytes)).collect()
+}
+
 /// What the outputs do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outputs {
@@ -95,16 +102,37 @@ pub(crate) fn add<const A: usize>(
     words: Vec<u16>,
 ) {
     assert_eq!(words.len(), 1 << A, "a word for each address");
-    let address = pins.address.map(|net| In::new(sim, net));
-    let ce = In::new(sim, pins.ce);
-    let oe = In::new(sim, pins.oe);
-    let mut data: Vec<Out> = (0..16)
-        .map(|bit| {
-            Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, names[bit])
-        })
-        .collect();
+    let chip = Eprom {
+        address: pins.address.map(|net| In::new(sim, net)),
+        ce: In::new(sim, pins.ce),
+        oe: In::new(sim, pins.oe),
+        data: (0..16)
+            .map(|bit| {
+                Out::delayed(sim, pins.data[bit], Time::ZERO, ELECTRICAL).push_pull(sim, names[bit])
+            })
+            .collect(),
+        timing,
+        words: words.into(),
+    };
+    sim.spawn_powered(move |cx| chip.clone().run(cx));
+}
 
-    sim.spawn(move |cx| async move {
+/// The chip on the board: its pins and its words.
+#[derive(Clone)]
+struct Eprom<const A: usize> {
+    address: [In; A],
+    ce: In,
+    oe: In,
+    data: Vec<Out>,
+    timing: Timing,
+    words: Arc<[u16]>,
+}
+
+impl<const A: usize> Eprom<A> {
+    /// Show the words, from when the power comes.
+    async fn run(self, cx: TaskCx) {
+        let Eprom { address, ce, oe, mut data, timing, words } = self;
+        let powered_at = cx.now();
         // What the outputs are to show next, and when.
         let mut pending: Option<(Time, [Drive; 16])> = None;
         let mut shown = Outputs::Off;
@@ -151,10 +179,12 @@ pub(crate) fn add<const A: usize>(
                         .map(|index| words[index]);
                     let drives =
                         std::array::from_fn(|bit| drive(word.map(|word| word >> bit & 1 != 0)));
-                    let changed = address.iter().map(|input| input.changed_at()).max();
+                    // The return of the power is a change of every input.
+                    let since = |input: &In| input.changed_at().max(powered_at);
+                    let changed = address.iter().map(since).max();
                     let valid_at = (changed.expect("an address") + timing.address_to_output)
-                        .max(ce.changed_at() + timing.ce_to_output)
-                        .max(oe.changed_at() + timing.oe_to_output);
+                        .max(since(&ce) + timing.ce_to_output)
+                        .max(since(&oe) + timing.oe_to_output);
                     // Something changed now, so the word is valid only later.
                     pending = Some((valid_at, drives));
                 }
@@ -175,5 +205,5 @@ pub(crate) fn add<const A: usize>(
             }
             shown = showing;
         }
-    });
+    }
 }

@@ -536,12 +536,57 @@ fn a_write_pulse_must_last_6_ns() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{F189, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let package = F189.package();
+    let wiring = F189.wiring(package_nets(package.pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(pins.a.map(pin_number), [1, 15, 14, 13]);
     assert_eq!([pins.cs, pins.we].map(pin_number), [2, 3]);
     assert_eq!(pins.d.map(pin_number), [4, 6, 10, 12]);
     assert_eq!(pins.o.map(pin_number), [5, 7, 9, 11]);
-    check_pinout(PACKAGE, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
+    check_pinout(package, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
+}
+
+/// Page 4: each delay, typical at 25 °C and at most over 0 °C to 70 °C, and the
+/// least of the first over the same range, 10 ns and 8 ns.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters};
+
+    use super::F189;
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let parameters = Parameters::new(F189.columns[0].parameters);
+    let of = |param| Timing::of(&parameters.clone().params(param), &sim);
+    assert_eq!(of(Param::Typical), Timing::TYPICAL_5V);
+    assert_eq!(of(Param::Maximum), Timing::MAX_0_TO_70C);
+    let least = of(Param::Minimum).access;
+    assert_eq!((least.rise, least.fall), (ns(10), ns(8)));
+}
+
+/// The datasheet does not say what the memory holds after power-up.
+#[test]
+fn the_memory_forgets_its_words_without_power() {
+    use crate::description::testing::Bench;
+
+    let outputs = ["O0", "O1", "O2", "O3"];
+    let mut bench = Bench::new(&super::F189, None);
+    bench.set(&super::A, false);
+    bench.set(&super::D, false);
+    bench.set(&["CS", "WE"], true);
+    for (pin, high) in [("CS", false), ("WE", false), ("WE", true)] {
+        bench.run(ns(50));
+        bench.set(&[pin], high);
+    }
+    bench.run(ns(50));
+    assert_eq!(bench.shown(&outputs), Some(0b1111));
+    bench.power(false);
+    bench.run(ns(50));
+    assert_eq!(outputs.map(|pin| bench.level(pin)), [Level::Floating; 4]);
+    bench.power(true);
+    bench.run(ns(50));
+    assert_eq!(outputs.map(|pin| bench.level(pin)), [Level::Unknown; 4]);
 }

@@ -246,10 +246,12 @@ fn the_contents_must_be_65536_words() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{AT27C1024_45, pinout};
 
-    let pin = package_nets(PACKAGE.pins);
-    let pins = pinout(&pin);
+    let package = AT27C1024_45.package();
+    let pin = package_nets(package.pins);
+    let wiring = AT27C1024_45.wiring(&pin);
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(
         pins.address.map(pin_number),
         [21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37]
@@ -259,11 +261,57 @@ fn the_pinout_follows_the_datasheet() {
         [19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4, 3]
     );
     assert_eq!([pins.ce, pins.oe].map(pin_number), [2, 20]);
-    assert_eq!(PACKAGE.gnd_pins().collect::<Vec<_>>(), [11, 30]);
+    assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [11, 30]);
     // VPP, NC and PGM, which the model does not use.
+    let named = [1, 38, 39].map(|pin| AT27C1024_45.pins[pin - 1]);
+    assert_eq!(named, ["VPP", "NC", "PGM"]);
     let unused = [1, 38, 39].map(&pin);
     check_pinout(
-        PACKAGE,
+        package,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe]).chain(unused),
     );
+}
+
+/// Table 5-4: each time, of both speeds.
+#[test]
+fn each_time_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters};
+
+    use super::{AT27C1024_45, AT27C1024_70};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    for (part, timing) in
+        [(&AT27C1024_45, Timing::AT27C1024_45), (&AT27C1024_70, Timing::AT27C1024_70)]
+    {
+        let parameters = Parameters::new(part.columns[0].parameters).params(Param::Maximum);
+        assert_eq!(Timing::of(&parameters, &sim), timing);
+    }
+}
+
+/// The contents have the low byte of each word first. They stay without power,
+/// and when it returns the outputs show them as after a change of the address.
+///
+/// Table 5-4: tACC and tCE, 45 ns at most.
+#[test]
+fn the_memory_keeps_its_words_without_power() {
+    use super::{ADDRESS, AT27C1024_45, DATA};
+    use crate::description::testing::Bench;
+
+    let mut contents = vec![0; 2 * WORDS];
+    contents[..2].copy_from_slice(&[0x34, 0x12]);
+    let mut bench = Bench::new(&AT27C1024_45, Some(&contents));
+    bench.set(&ADDRESS, false);
+    bench.set(&["CE", "OE"], false);
+    bench.run(ns(100));
+    assert_eq!(bench.shown(&DATA), Some(0x1234));
+    bench.power(false);
+    bench.run(ns(100));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Floating; 16]);
+    bench.power(true);
+    bench.run(ns(44));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Unknown; 16]);
+    bench.run(ns(1));
+    assert_eq!(bench.shown(&DATA), Some(0x1234));
 }

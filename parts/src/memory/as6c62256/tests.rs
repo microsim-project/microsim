@@ -470,15 +470,65 @@ fn another_driver_on_an_output_is_a_contention() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{AS6C62256_55, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let package = AS6C62256_55.package();
+    let wiring = AS6C62256_55.wiring(package_nets(package.pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
-    assert_eq!((PACKAGE.vcc, PACKAGE.gnd), (Some(28), Some(14)));
+    assert_eq!((package.vcc, package.gnd), (Some(28), Some(14)));
     check_pinout(
-        PACKAGE,
+        package,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
+}
+
+/// Page 4: each of the delays, which has either a minimum or a maximum.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters};
+
+    use super::AS6C62256_55;
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let parameters = Parameters::new(AS6C62256_55.columns[0].parameters);
+    for param in [Param::Minimum, Param::Maximum] {
+        let timing = Timing::of(&parameters.clone().params(param), &sim);
+        assert_eq!(timing, Timing::AS6C62256_55);
+    }
+}
+
+/// The datasheet does not say what the memory holds at power-up. Page 4: tAA
+/// and tACE, 55 ns at most.
+#[test]
+fn the_memory_forgets_its_bytes_without_power() {
+    use super::{ADDRESS, AS6C62256_55, DATA, Ram};
+    use crate::description::testing::Bench;
+
+    let mut bench = Bench::new(&AS6C62256_55, None);
+    bench.set(&ADDRESS, false);
+    bench.set(&["CE#", "OE#", "WE#"], true);
+    bench.set(&DATA, true);
+    for (pin, high) in [("CE#", false), ("WE#", false), ("WE#", true)] {
+        bench.run(ns(100));
+        bench.set(&[pin], high);
+    }
+    bench.run(ns(10));
+    bench.release(&DATA);
+    bench.set(&["OE#"], false);
+    bench.run(ns(100));
+    assert_eq!(bench.shown(&DATA), Some(0xff));
+    let ram = bench.part.handle::<Ram>().unwrap().clone();
+    assert_eq!(ram.memory(&mut bench.sim)[0], Some(0xff));
+    bench.power(false);
+    bench.run(ns(100));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Floating; 8]);
+    bench.power(true);
+    bench.run(ns(100));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Unknown; 8]);
+    assert_eq!(ram.memory(&mut bench.sim)[0], None);
 }

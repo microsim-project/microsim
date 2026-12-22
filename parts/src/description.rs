@@ -24,7 +24,8 @@ pub struct Description {
     /// The name of each pin, from pin 1 on, in ASCII. A bar over a name is
     /// left out, unless another pin has the name without it: next to 1Q, 1Q̄ is
     /// `1Q_BAR`. A name that is a number, which would be taken for that of a
-    /// pin, gets the letter Q.
+    /// pin, gets the letter Q. A pin without a connection inside is
+    /// [`UNCONNECTED`].
     pub pins: &'static [&'static str],
     pub supply: Supply,
     /// What it holds before the board has power for the first time, if it is a
@@ -88,6 +89,10 @@ pub struct Supply {
     pub range: Limits<Voltage>,
 }
 
+/// The name of a pin that is connected to nothing in the part. A part can have
+/// several.
+pub const UNCONNECTED: &str = "NC";
+
 /// The smallest voltage that is one.
 const ON: Voltage = Voltage::from_uv(1);
 
@@ -111,12 +116,13 @@ impl Description {
         }
     }
 
-    /// Whether `name` is of a pin that is no supply.
+    /// Whether `name` is of a pin that is connected, and is no supply.
     fn is_signal(&self, name: &str) -> bool {
-        self.pins.contains(&name) && name != self.supply.vcc && name != self.supply.gnd
+        let others = [self.supply.vcc, self.supply.gnd, UNCONNECTED];
+        self.pins.contains(&name) && !others.contains(&name)
     }
 
-    /// Its pins that are no supply, by name.
+    /// Its pins that are connected, and are no supply, by name.
     pub fn signals(&self) -> impl Iterator<Item = &'static str> {
         self.pins.iter().copied().filter(|name| self.is_signal(name))
     }
@@ -126,10 +132,11 @@ impl Description {
     pub fn wiring(&self, net: impl Fn(u8) -> NetId) -> Wiring {
         let mut wiring = Wiring::default();
         for (number, &name) in (1..).zip(self.pins) {
-            match self.is_signal(name) {
-                true => wiring.pins.insert(name.to_owned(), net(number)),
-                false => wiring.supplies.insert(number.to_string(), net(number)),
-            };
+            if self.is_signal(name) {
+                wiring.pins.insert(name.to_owned(), net(number));
+            } else if name != UNCONNECTED {
+                wiring.supplies.insert(number.to_string(), net(number));
+            }
         }
         wiring
     }
@@ -277,5 +284,7 @@ impl Supply {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(all(test, feature = "logic"))]
 mod tests;

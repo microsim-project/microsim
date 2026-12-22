@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use microsim_desc::{Chip, Package};
 
 #[cfg(feature = "parts")]
-use crate::parts::description::Description;
+use crate::parts::description::{Description, UNCONNECTED};
 
 /// A family of chips, which one crate models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,14 +127,17 @@ fn list_parts(parts: &mut Vec<Listing>) {
 #[cfg(feature = "parts")]
 fn pinout(description: &Description, name: &str) -> Package {
     let numbered = (1..).zip(description.pins);
+    let (unconnected, numbered): (Vec<_>, Vec<_>) =
+        numbered.partition(|(_, pin)| **pin == UNCONNECTED);
     let on = |(number, pin): (usize, &&str)| (number.to_string(), vec![(*pin).to_owned()]);
-    let (pins, supplies): (Vec<_>, Vec<_>) =
-        numbered.partition(|(_, pin)| description.signals().any(|signal| signal == **pin));
+    let (pins, supplies): (Vec<_>, Vec<_>) = numbered
+        .into_iter()
+        .partition(|(_, pin)| description.signals().any(|signal| signal == **pin));
     Package {
         name: name.to_owned(),
         pins: pins.into_iter().map(on).collect(),
         supplies: supplies.into_iter().map(on).collect(),
-        unconnected: Vec::new(),
+        unconnected: unconnected.iter().map(|(number, _)| number.to_string()).collect(),
         count: description.pins.len(),
         checked: true,
     }
@@ -280,6 +283,18 @@ mod tests {
     fn a_name_one_letter_off_lists_the_part_it_is_close_to() {
         let error = find("STM32C031F4T").expect_err("no part has that name");
         assert_eq!(error.close, [("STM32C031F4P".to_owned(), "TSSOP20".to_owned())]);
+    }
+
+    /// 0019N section 2: pin 38 of the PDIP is NC, pins 11 and 30 GND and pin 40
+    /// VCC.
+    #[cfg(feature = "parts")]
+    #[test]
+    fn a_pin_without_a_connection_is_listed_as_such() {
+        let listing = super::find("AT27C1024-45PU").unwrap();
+        assert_eq!(listing.pinout.unconnected, ["38"]);
+        let supplies: Vec<_> = listing.pinout.supplies.iter().map(|(pin, _)| &pin[..]).collect();
+        assert_eq!(supplies, ["11", "30", "40"]);
+        assert_eq!(listing.pinout.pins.len(), 36);
     }
 
     /// A longer ordering code, with a temperature grade, is not accepted

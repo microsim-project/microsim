@@ -316,7 +316,7 @@ fn a_second_gnd_pin_off_gnd_is_an_error() {
     );
     let catalogue = standard();
     let mut sim = Sim::new();
-    let eprom = catalogue::at27c1024(at27c1024::Timing::AT27C1024_45, vec![0; at27c1024::WORDS]);
+    let eprom = Part::with_contents(&at27c1024::AT27C1024_45, vec![0; 2 * at27c1024::WORDS]);
     let error = Builder::new(&netlist, &catalogue, "VCC", "GND")
         .place("U1", eprom)
         .build(&mut sim)

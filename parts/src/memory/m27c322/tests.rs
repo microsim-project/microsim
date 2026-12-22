@@ -244,9 +244,11 @@ fn the_contents_must_be_2097152_words() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{M27C322_80, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let package = M27C322_80.package();
+    let wiring = M27C322_80.wiring(package_nets(package.pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(
         pins.address.map(pin_number),
         [10, 9, 8, 7, 6, 5, 4, 3, 41, 40, 39, 38, 37, 36, 35, 34, 33, 2, 1, 42, 32]
@@ -256,6 +258,62 @@ fn the_pinout_follows_the_datasheet() {
         [14, 16, 18, 20, 23, 25, 27, 29, 15, 17, 19, 21, 24, 26, 28, 30]
     );
     assert_eq!([pins.e, pins.g].map(pin_number), [11, 13]);
-    assert_eq!(PACKAGE.gnd_pins().collect::<Vec<_>>(), [12, 31]);
-    check_pinout(PACKAGE, pins.address.into_iter().chain(pins.data).chain([pins.e, pins.g]));
+    assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [12, 31]);
+    check_pinout(package, pins.address.into_iter().chain(pins.data).chain([pins.e, pins.g]));
+}
+
+/// Table 9: each time, of both speeds.
+#[test]
+fn each_time_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters};
+
+    use super::{M27C322_80, M27C322_100};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    for (part, timing) in [(&M27C322_80, Timing::M27C322_80), (&M27C322_100, Timing::M27C322_100)] {
+        let parameters = Parameters::new(part.columns[0].parameters).params(Param::Maximum);
+        assert_eq!(Timing::of(&parameters, &sim), timing);
+    }
+}
+
+/// The contents have the low byte of each word first. They stay without power,
+/// and when it returns the outputs show them as after a change of the address.
+///
+/// Table 9: tAVQV and tELQV, 80 ns at most.
+#[test]
+fn the_memory_keeps_its_words_without_power() {
+    use super::{ADDRESS, DATA, M27C322_80};
+    use crate::description::testing::Bench;
+
+    let mut contents = vec![0; 2 * WORDS];
+    contents[..2].copy_from_slice(&[0x34, 0x12]);
+    let mut bench = Bench::new(&M27C322_80, Some(&contents));
+    bench.set(&ADDRESS, false);
+    bench.set(&["E", "GVPP"], false);
+    bench.run(ns(100));
+    assert_eq!(bench.shown(&DATA), Some(0x1234));
+    bench.power(false);
+    bench.run(ns(100));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Floating; 16]);
+    bench.power(true);
+    bench.run(ns(79));
+    assert_eq!(DATA.map(|pin| bench.level(pin)), [Level::Unknown; 16]);
+    bench.run(ns(1));
+    assert_eq!(bench.shown(&DATA), Some(0x1234));
+}
+
+/// Section 2.5: "When delivered (and after each erasure for UV EPROM), all bits
+/// of the M27C322 are in the '1' state."
+#[test]
+fn a_new_memory_reads_as_all_ones() {
+    use super::{ADDRESS, DATA, M27C322_80};
+    use crate::description::testing::Bench;
+
+    let mut bench = Bench::new(&M27C322_80, None);
+    bench.set(&ADDRESS, true);
+    bench.set(&["E", "GVPP"], false);
+    bench.run(ns(100));
+    assert_eq!(bench.shown(&DATA), Some(0xffff));
 }

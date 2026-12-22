@@ -137,6 +137,12 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::ls86::SN74LS86A,
     #[cfg(feature = "memory")]
+    &memory::as6c62256::AS6C62256_55,
+    #[cfg(feature = "memory")]
+    &memory::at27c1024::AT27C1024_45,
+    #[cfg(feature = "memory")]
+    &memory::at27c1024::AT27C1024_70,
+    #[cfg(feature = "memory")]
     &memory::at28c16::AT28C16_15,
     #[cfg(feature = "memory")]
     &memory::at28c16::AT28C16E_15,
@@ -144,4 +150,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::at28c256::AT28C256_15,
     #[cfg(feature = "memory")]
     &memory::at28c256::AT28C256F_15,
+    #[cfg(feature = "memory")]
+    &memory::f189::F189,
+    #[cfg(feature = "memory")]
+    &memory::m27c322::M27C322_80,
+    #[cfg(feature = "memory")]
+    &memory::m27c322::M27C322_100,
 ];

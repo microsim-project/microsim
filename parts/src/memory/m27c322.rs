@@ -30,11 +30,13 @@
 //! (sections 2.5 and 2.9). The simulation has only logic levels, so neither
 //! can happen.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
-use microsim_logic::package::Package;
+use microsim_core::units::Voltage;
 
 use super::eprom;
+use crate::description::{Column, Contents, Description, Supply};
 
 /// How many words the chip holds.
 pub const WORDS: usize = 1 << 21;
@@ -86,9 +88,28 @@ impl Timing {
         output_float: Time::from_ns(40),
         output_hold: Time::from_ns(5),
     };
+
+    /// The times of one part, whose `parameters` are of a description in this
+    /// module, for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            address_to_output: time("tAVQV"),
+            e_to_output: time("tELQV"),
+            g_to_output: time("tGLQV"),
+            output_float: time("tEHQZ,tGHQZ"),
+            output_hold: time("tAXQX"),
+        }
+    }
 }
 
-/// What contention findings name the outputs by.
+/// The names of the address pins.
+const ADDRESS: [&str; 21] = [
+    "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14",
+    "A15", "A16", "A17", "A18", "A19", "A20",
+];
+
+/// The names of the outputs.
 const DATA: [&str; 16] = [
     "Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14",
     "Q15",
@@ -113,20 +134,88 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, words: Vec<u16>) {
     eprom::add(sim, pins, DATA, timing, words);
 }
 
-/// The pins of the M27C322's FDIP42W, PDIP42 and SDIP42 packages: VCC on
-/// 22, VSS on 12 and 31.
-pub const PACKAGE: Package =
-    Package { pins: 42, vcc: Some(22), gnd: Some(12), second_vcc: None, second_gnd: Some(31) };
+/// The pins of its DIP packages, from figure 2.
+const PINS: &[&str] = &[
+    "A18", "A17", "A7", "A6", "A5", "A4", "A3", "A2", "A1", "A0", "E", "VSS", "GVPP", "Q0", "Q8",
+    "Q1", "Q9", "Q2", "Q10", "Q3", "Q11", "VCC", "Q4", "Q12", "Q5", "Q13", "Q6", "Q14", "Q7",
+    "Q15", "VSS", "A20", "A16", "A15", "A14", "A13", "A12", "A11", "A10", "A9", "A8", "A19",
+];
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
-    Pins {
-        address: [10, 9, 8, 7, 6, 5, 4, 3, 41, 40, 39, 38, 37, 36, 35, 34, 33, 2, 1, 42, 32]
-            .map(&pin),
-        data: [14, 16, 18, 20, 23, 25, 27, 29, 15, 17, 19, 21, 24, 26, 28, 30].map(&pin),
-        e: pin(11),
-        g: pin(13),
+/// The supply of table 9, note 1.
+const SUPPLY: Supply = Supply { gnd: "VSS", ..Supply::vcc_to_gnd(4_500, 5_000, 5_500) };
+
+/// What it holds. Section 2.5: "When delivered (and after each erasure for UV
+/// EPROM), all bits of the M27C322 are in the '1' state."
+const CONTENTS: Option<Contents> = Some(Contents { bytes: 2 * WORDS, new: Some(0xff) });
+
+/// The column of a part with the parameters `rows`.
+const fn column(rows: &'static [Row]) -> Column {
+    Column {
+        from: Voltage::from_mv(4500),
+        parameters: Table { rows },
+        add: |sim, pin, parameters, contents| {
+            add(sim, pinout(pin), Timing::of(parameters, sim), eprom::words(contents));
+            None
+        },
     }
+}
+
+/// ST's M27C322-80.
+///
+/// Its names follow the scheme of table 15. The datasheet does not say which of
+/// them were sold.
+pub static M27C322_80: Description = Description {
+    names: &[
+        ("M27C322-80F1", "FDIP42W"),
+        ("M27C322-80F3", "FDIP42W"),
+        ("M27C322-80F6", "FDIP42W"),
+        ("M27C322-80B1", "PDIP42"),
+        ("M27C322-80B3", "PDIP42"),
+        ("M27C322-80B6", "PDIP42"),
+        ("M27C322-80S1", "SDIP42"),
+        ("M27C322-80S3", "SDIP42"),
+        ("M27C322-80S6", "SDIP42"),
+    ],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[column(&[
+        Row::at_most("tAVQV", Timing::M27C322_80.address_to_output),
+        Row::at_most("tELQV", Timing::M27C322_80.e_to_output),
+        Row::at_most("tGLQV", Timing::M27C322_80.g_to_output),
+        Row::between("tEHQZ,tGHQZ", Time::ZERO, Timing::M27C322_80.output_float),
+        Row::at_least("tAXQX", Timing::M27C322_80.output_hold),
+    ])],
+};
+
+/// ST's M27C322-100: a slower [`static@M27C322_80`].
+pub static M27C322_100: Description = Description {
+    names: &[
+        ("M27C322-100F1", "FDIP42W"),
+        ("M27C322-100F3", "FDIP42W"),
+        ("M27C322-100F6", "FDIP42W"),
+        ("M27C322-100B1", "PDIP42"),
+        ("M27C322-100B3", "PDIP42"),
+        ("M27C322-100B6", "PDIP42"),
+        ("M27C322-100S1", "SDIP42"),
+        ("M27C322-100S3", "SDIP42"),
+        ("M27C322-100S6", "SDIP42"),
+    ],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: CONTENTS,
+    columns: &[column(&[
+        Row::at_most("tAVQV", Timing::M27C322_100.address_to_output),
+        Row::at_most("tELQV", Timing::M27C322_100.e_to_output),
+        Row::at_most("tGLQV", Timing::M27C322_100.g_to_output),
+        Row::between("tEHQZ,tGHQZ", Time::ZERO, Timing::M27C322_100.output_float),
+        Row::at_least("tAXQX", Timing::M27C322_100.output_hold),
+    ])],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins { address: ADDRESS.map(pin), data: DATA.map(pin), e: pin("E"), g: pin("GVPP") }
 }
 
 #[cfg(test)]

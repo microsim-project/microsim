@@ -44,12 +44,15 @@
 //! shows once that is done, if its own delay is shorter.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::Disable;
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -153,6 +156,33 @@ impl Timing {
         we_disable: disable(10_000, 13_000),
         requirements: Requirements::F189_25C,
     };
+
+    /// The maximum over 0 °C to 70 °C, with the minimum requirements, which are
+    /// the same there as at 25 °C.
+    pub const MAX_0_TO_70C: Timing = Timing {
+        access: delays(27_000, 20_000),
+        cs_enable: delays(9_500, 14_000),
+        cs_disable: disable(7_000, 9_000),
+        we_enable: delays(29_000, 16_500),
+        we_disable: disable(11_000, 14_000),
+        requirements: Requirements::F189_25C,
+    };
+
+    /// The delays of one part, whose `parameters` are those of [`static@F189`],
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        let enable = |rise, fall| Delays { rise: time(rise), fall: time(fall) };
+        let disable = |high, low| Disable { from_high: time(high), from_low: time(low) };
+        Timing {
+            access: enable("tPLH(A-O)", "tPHL(A-O)"),
+            cs_enable: enable("tPZH(CS-O)", "tPZL(CS-O)"),
+            cs_disable: disable("tPHZ(CS-O)", "tPLZ(CS-O)"),
+            we_enable: enable("tPZH(WE-O)", "tPZL(WE-O)"),
+            we_disable: disable("tPHZ(WE-O)", "tPLZ(WE-O)"),
+            requirements: Requirements::F189_25C,
+        }
+    }
 }
 
 /// What findings name the inputs and outputs by.
@@ -203,7 +233,7 @@ fn shows(enabled: Option<bool>, inside: Word) -> [Drive; 4] {
 
 /// Put a 74F189 on the board.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
-    let mut chip = F189 {
+    let chip = F189 {
         a: std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit])),
         d: std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit])),
         cs: In::new(sim, pins.cs).named("CS"),
@@ -227,11 +257,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
             we: Level::Unknown,
         },
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up();
-        loop {
-            first(chip.inputs().map(In::changed)).await;
-            chip.step(cx);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up();
+            loop {
+                first(chip.inputs().map(In::changed)).await;
+                chip.step(cx);
+            }
         }
     });
 }
@@ -255,6 +288,7 @@ struct Write {
 
 /// A 74F189 on the board: its pins, its memory and what its task has seen
 /// of its inputs.
+#[derive(Clone)]
 struct F189 {
     a: [In; 4],
     d: [In; 4],
@@ -441,18 +475,62 @@ impl F189 {
     }
 }
 
-/// The pins of the 74F189's SOIC, SOP and PDIP packages: 16, with VCC on 16 and
-/// GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The delays at VCC = 5 V and a 50 pF load: typical at 25 °C, and the least
+/// and the most over 0 °C to 70 °C.
+const DELAYS: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_0_TO_70C;
+    const fn row(symbol: &'static str, minimum: u64, typical: Time, maximum: Time) -> Row {
+        Row::within(symbol, Time::from_ps(minimum), typical, maximum)
+    }
+    Table {
+        rows: &[
+            row("tPLH(A-O)", 10000, TYPICAL.access.rise, MAX.access.rise),
+            row("tPHL(A-O)", 8000, TYPICAL.access.fall, MAX.access.fall),
+            row("tPZH(CS-O)", 3500, TYPICAL.cs_enable.rise, MAX.cs_enable.rise),
+            row("tPZL(CS-O)", 5000, TYPICAL.cs_enable.fall, MAX.cs_enable.fall),
+            row("tPHZ(CS-O)", 2000, TYPICAL.cs_disable.from_high, MAX.cs_disable.from_high),
+            row("tPLZ(CS-O)", 3000, TYPICAL.cs_disable.from_low, MAX.cs_disable.from_low),
+            row("tPZH(WE-O)", 6500, TYPICAL.we_enable.rise, MAX.we_enable.rise),
+            row("tPZL(WE-O)", 6500, TYPICAL.we_enable.fall, MAX.we_enable.fall),
+            row("tPHZ(WE-O)", 4000, TYPICAL.we_disable.from_high, MAX.we_disable.from_high),
+            row("tPLZ(WE-O)", 5000, TYPICAL.we_disable.from_low, MAX.we_disable.from_low),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Fairchild's 74F189.
+///
+/// Its names are those of the ordering code on page 1, its pins those of the
+/// connection diagram there, and its supply that of page 3. The datasheet gives
+/// its timing for 5 V alone.
+pub static F189: Description = Description {
+    names: &[("74F189SC", "M16B"), ("74F189SJ", "M16D"), ("74F189PC", "N16E")],
+    pins: &[
+        "A0", "CS", "WE", "D0", "O0", "D1", "O1", "GND", "O2", "D2", "O3", "D3", "A3", "A2", "A1",
+        "VCC",
+    ],
+    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(4500),
+        parameters: DELAYS,
+        add: |sim, pin, parameters, _| {
+            add(sim, pinout(pin), Timing::of(parameters, sim));
+            None
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of
+/// [`static@F189`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        a: [1, 15, 14, 13].map(&pin),
-        cs: pin(2),
-        we: pin(3),
-        d: [4, 6, 10, 12].map(&pin),
-        o: [5, 7, 9, 11].map(&pin),
+        a: A.map(pin),
+        cs: pin("CS"),
+        we: pin("WE"),
+        d: D.map(pin),
+        o: ["O0", "O1", "O2", "O3"].map(pin),
     }
 }
 

@@ -1,23 +1,17 @@
 //! The parts of `microsim-parts` that a board can be built from.
 //!
 //! [`standard`] has each part with a package under the part number its
-//! datasheet gives, such as `74LS00`. The delays of a part with a
-//! [`Description`](microsim_parts::description::Description) are parameters,
-//! which the board and the simulation choose, and its supply is checked: see
-//! [`Part::described`].
-//! The others are at the datasheet's maximum delays: a board that only works
-//! with faster parts than those is not one to rely on. For 74HC and 74HCT
-//! parts, those are the maximum over −40 °C to 85 °C at VCC = 4.5 V, the
-//! slowest the datasheets give near 5 V. A netlist that names a part more
-//! loosely, such as `74189` for a 74F189, says nothing of its family or maker,
+//! datasheet gives, such as `74LS00`. Their delays are parameters, which the
+//! board and the simulation choose, and their supplies are checked: see
+//! [`Part::described`]. A netlist that names a part more loosely, such as `74189` for a 74F189, says nothing of its family or maker,
 //! so the catalogue does not guess. [`Catalogue::alias`] says which part it is.
 //!
 //! Memories with contents are not in it, as their contents are the board's.
-//! [`Part::with_contents`] makes one of a memory that has a description, and
-//! [`at27c1024()`] and [`m27c322()`] make one to place. Nor are resistors, capacitors and crystals, whose
-//! values are quantities, not part numbers: [`resistor()`], [`capacitor()`]
-//! and [`crystal()`] make one, to insert under the value the netlist gives it,
-//! such as `10K`, `100nF` or `16MHz`.
+//! [`Part::with_contents`] makes one to place from the memory's description.
+//! Nor are resistors, capacitors and crystals, whose values are quantities,
+//! not part numbers: [`resistor()`], [`capacitor()`] and [`crystal()`] make
+//! one, to insert under the value the netlist gives it, such as `10K`, `100nF`
+//! or `16MHz`.
 
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Resistance};
@@ -27,23 +21,10 @@ use microsim_parts::logic::{
     ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283,
     ls593,
 };
-use microsim_parts::memory::{as6c62256, at27c1024, f189, m27c322};
+use microsim_parts::memory::{as6c62256, f189};
 use microsim_parts::passive::{capacitor, crystal, resistor};
 
 use crate::{Catalogue, Part};
-
-/// The part of module `$module`, at its timing `$timing`, or `MAX_5V` if
-/// none is given.
-macro_rules! part {
-    ($module:ident) => {
-        part!($module, MAX_5V)
-    };
-    ($module:ident, $timing:ident) => {
-        Part::new($module::PACKAGE, |sim, pin| {
-            $module::add(sim, $module::pinout(pin), $module::Timing::$timing)
-        })
-    };
-}
 
 /// Each part of `microsim-parts` that has a package, by its part number.
 pub fn standard() -> Catalogue {
@@ -90,13 +71,8 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74LS283", Part::described(&ls283::SN74LS283));
     catalogue.insert("74LS593", Part::described(&ls593::SN74LS593));
     catalogue.insert("CD4017B", Part::described(&cd4017::CD4017B));
-    catalogue.insert("74F189", part!(f189));
-    catalogue.insert(
-        "AS6C62256",
-        Part::new(as6c62256::PACKAGE, |sim, pin| {
-            as6c62256::add(sim, as6c62256::pinout(pin), as6c62256::Timing::AS6C62256_55);
-        }),
-    );
+    catalogue.insert("74F189", Part::described(&f189::F189));
+    catalogue.insert("AS6C62256", Part::described(&as6c62256::AS6C62256_55));
     catalogue
 }
 
@@ -118,18 +94,4 @@ pub fn capacitor(capacitance: Capacitance) -> Part {
 /// [`mod@crystal`] for what of it is modelled.
 pub fn crystal(crystal: Crystal) -> Part {
     Part::new(crystal::PACKAGE, move |sim, pin| crystal::add(sim, [pin(1), pin(2)], crystal))
-}
-
-/// An AT27C1024 of `timing`, holding `words`, to place on a board.
-pub fn at27c1024(timing: at27c1024::Timing, words: Vec<u16>) -> Part {
-    Part::new(at27c1024::PACKAGE, move |sim, pin| {
-        at27c1024::add(sim, at27c1024::pinout(pin), timing, words.clone());
-    })
-}
-
-/// An M27C322 of `timing`, holding `words`, to place on a board.
-pub fn m27c322(timing: m27c322::Timing, words: Vec<u16>) -> Part {
-    Part::new(m27c322::PACKAGE, move |sim, pin| {
-        m27c322::add(sim, m27c322::pinout(pin), timing, words.clone());
-    })
 }
