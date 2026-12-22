@@ -1,5 +1,5 @@
-//! Frequencies and voltages, as datasheets give them: exact, in whole
-//! hertz and microvolts.
+//! Frequencies, voltages, resistances and capacitances, as datasheets give
+//! them: exact, in whole hertz, microvolts, microohms and attofarads.
 //!
 //! They are integers, as [`Time`](crate::sim::Time) is, so that a value a
 //! description gives as a decimal is that value, comparisons with a
@@ -145,9 +145,168 @@ impl FromStr for Voltage {
     }
 }
 
+/// A resistance, in microohms.
+///
+/// It shows in the unit that suits it, exactly, and parses from a number
+/// and a unit, as it shows:
+///
+/// ```
+/// # use microsim_core::units::Resistance;
+/// let pull_up = Resistance::from_ohms(4_700);
+/// assert_eq!(pull_up.to_string(), "4.7 kΩ");
+/// assert_eq!("4.7kΩ".parse(), Ok(pull_up));
+/// assert_eq!("4.7 kohm".parse(), Ok(pull_up));
+/// assert_eq!(pull_up.as_ohms(), 4_700.0);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Resistance(u64);
+
+impl Resistance {
+    pub const fn from_uohms(uohms: u64) -> Resistance {
+        Resistance(uohms)
+    }
+    pub const fn from_mohms(mohms: u64) -> Resistance {
+        Resistance::checked(mohms.checked_mul(1_000))
+    }
+    pub const fn from_ohms(ohms: u64) -> Resistance {
+        Resistance::checked(ohms.checked_mul(1_000_000))
+    }
+    pub const fn as_uohms(self) -> u64 {
+        self.0
+    }
+
+    /// In ohms, for arithmetic on the board's nets, which is in floating
+    /// point.
+    #[expect(clippy::cast_precision_loss, reason = "exact below 2^53 µΩ, 9 GΩ")]
+    pub const fn as_ohms(self) -> f64 {
+        self.0 as f64 / 1e6
+    }
+
+    /// Panics on `None`: a resistance out of range is a bug in the caller.
+    const fn checked(uohms: Option<u64>) -> Resistance {
+        match uohms {
+            Some(uohms) => Resistance(uohms),
+            None => panic!("resistance overflowed"),
+        }
+    }
+}
+
+/// The units a resistance shows and parses in, with the microohms in each
+/// and the decimal places of a microohm.
+const RESISTANCE_UNITS: [(&str, u64, usize); 6] = [
+    ("µΩ", 1, 0),
+    ("mΩ", 1_000, 3),
+    ("Ω", 1_000_000, 6),
+    ("kΩ", 1_000_000_000, 9),
+    ("MΩ", 1_000_000_000_000, 12),
+    ("GΩ", 1_000_000_000_000_000, 15),
+];
+
+/// In the largest unit of which it is at least one, or in ohms if it is
+/// zero, exactly, with no trailing zeros.
+impl fmt::Display for Resistance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(f, false, self.0, &RESISTANCE_UNITS)
+    }
+}
+
+/// A number and a unit, such as `10kΩ` or `4.7 kohm`: uΩ or µΩ, mΩ, Ω, kΩ,
+/// MΩ or GΩ. "ohm" stands for "Ω", and so does the ohm sign, U+2126. A
+/// space between them is allowed.
+impl FromStr for Resistance {
+    type Err = ParseUnitError;
+
+    fn from_str(text: &str) -> Result<Resistance, ParseUnitError> {
+        let spelled = text.replace("ohm", "Ω").replace('\u{2126}', "Ω");
+        match parse(&spelled, "resistance", &RESISTANCE_UNITS)? {
+            (false, uohms) => Ok(Resistance(uohms)),
+            (true, 0) => Ok(Resistance(0)),
+            (true, _) => Err(ParseUnitError::Negative(text.into())),
+        }
+    }
+}
+
+/// A capacitance, in attofarads, as a crystal's motional capacitance is a
+/// few thousand of them.
+///
+/// It shows in the unit that suits it, exactly, and parses from a number
+/// and a unit, as it shows:
+///
+/// ```
+/// # use microsim_core::units::Capacitance;
+/// let load = Capacitance::from_pf(22);
+/// assert_eq!(load.to_string(), "22 pF");
+/// assert_eq!("22pF".parse(), Ok(load));
+/// assert_eq!("0.1 uF".parse(), Ok(Capacitance::from_nf(100)));
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Capacitance(u64);
+
+impl Capacitance {
+    pub const fn from_af(af: u64) -> Capacitance {
+        Capacitance(af)
+    }
+    pub const fn from_pf(pf: u64) -> Capacitance {
+        Capacitance::checked(pf.checked_mul(1_000_000))
+    }
+    pub const fn from_nf(nf: u64) -> Capacitance {
+        Capacitance::checked(nf.checked_mul(1_000_000_000))
+    }
+    pub const fn from_uf(uf: u64) -> Capacitance {
+        Capacitance::checked(uf.checked_mul(1_000_000_000_000))
+    }
+    pub const fn as_af(self) -> u64 {
+        self.0
+    }
+
+    /// Panics on `None`: a capacitance out of range is a bug in the caller.
+    const fn checked(af: Option<u64>) -> Capacitance {
+        match af {
+            Some(af) => Capacitance(af),
+            None => panic!("capacitance overflowed"),
+        }
+    }
+}
+
+/// The units a capacitance shows and parses in, with the attofarads in each
+/// and the decimal places of an attofarad.
+const CAPACITANCE_UNITS: [(&str, u64, usize); 7] = [
+    ("aF", 1, 0),
+    ("fF", 1_000, 3),
+    ("pF", 1_000_000, 6),
+    ("nF", 1_000_000_000, 9),
+    ("µF", 1_000_000_000_000, 12),
+    ("mF", 1_000_000_000_000_000, 15),
+    ("F", 1_000_000_000_000_000_000, 18),
+];
+
+/// In the largest unit of which it is at least one, or in farads if it is
+/// zero, exactly, with no trailing zeros.
+impl fmt::Display for Capacitance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(f, false, self.0, &CAPACITANCE_UNITS)
+    }
+}
+
+/// A number and a unit, such as `22pF` or `4.7 uF`: aF, fF, pF, nF, uF or
+/// µF, mF or F. A space between them is allowed.
+impl FromStr for Capacitance {
+    type Err = ParseUnitError;
+
+    fn from_str(text: &str) -> Result<Capacitance, ParseUnitError> {
+        match parse(text, "capacitance", &CAPACITANCE_UNITS)? {
+            (false, af) => Ok(Capacitance(af)),
+            (true, 0) => Ok(Capacitance(0)),
+            (true, _) => Err(ParseUnitError::Negative(text.into())),
+        }
+    }
+}
+
+/// The units without a prefix, in which zero shows.
+const BASE_UNITS: [&str; 4] = ["Hz", "V", "Ω", "F"];
+
 /// Show `amount` of the smallest unit of `units`, in the largest of which
-/// it is at least one, or in the base unit, the first without decimal
-/// places that is at least 1 Hz or 1 V, if it is zero.
+/// it is at least one, or in the one without a prefix if it is zero.
 fn show(
     f: &mut fmt::Formatter<'_>,
     negative: bool,
@@ -155,7 +314,7 @@ fn show(
     units: &[(&str, u64, usize)],
 ) -> fmt::Result {
     let (unit, per_unit, places) = match amount {
-        0 => *units.iter().find(|&&(name, ..)| name == "Hz" || name == "V").unwrap_or(&units[0]),
+        0 => *units.iter().find(|&&(name, ..)| BASE_UNITS.contains(&name)).unwrap_or(&units[0]),
         _ => *units.iter().rev().find(|&&(_, per_unit, _)| amount >= per_unit).unwrap_or(&units[0]),
     };
     let sign = if negative { "-" } else { "" };
@@ -167,7 +326,7 @@ fn show(
     }
 }
 
-/// Why text is not a frequency or a voltage.
+/// Why text is not a quantity, such as a frequency or a voltage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseUnitError {
     /// It does not start with a number.
@@ -176,11 +335,11 @@ pub enum ParseUnitError {
     NoUnit { text: String, units: String },
     /// Its unit is not one of the quantity's.
     Unit { unit: String, what: &'static str, units: String },
-    /// It has a part of the smallest unit: of a hertz, or of a microvolt.
+    /// It has a part of the smallest unit, such as of a hertz or a microvolt.
     TooFine(String),
     /// It does not fit.
     TooLarge(String),
-    /// It is a frequency below zero.
+    /// It is below zero, and only a voltage may be.
     Negative(String),
 }
 
@@ -292,6 +451,37 @@ mod tests {
         assert_eq!("20uV".parse(), Ok(Voltage::from_uv(20)));
         assert_eq!("20 µV".parse(), Ok(Voltage::from_uv(20)));
         assert_eq!(Voltage::from_volts(5), Voltage::from_mv(5_000));
+    }
+
+    #[test]
+    fn a_resistance_shows_and_parses_in_the_units_of_resistors() {
+        let shown = |uohms| Resistance::from_uohms(uohms).to_string();
+        assert_eq!(shown(0), "0 Ω");
+        assert_eq!(Resistance::from_mohms(50).to_string(), "50 mΩ");
+        assert_eq!(Resistance::from_ohms(10_000).to_string(), "10 kΩ");
+        assert_eq!(Resistance::from_ohms(2_200_000).to_string(), "2.2 MΩ");
+        assert_eq!("10kohm".parse(), Ok(Resistance::from_ohms(10_000)));
+        assert_eq!("330 \u{2126}".parse(), Ok(Resistance::from_ohms(330)));
+        assert_eq!("50mΩ".parse(), Ok(Resistance::from_mohms(50)));
+        assert_eq!("-1Ω".parse::<Resistance>(), Err(ParseUnitError::Negative("-1Ω".into())));
+        for uohms in [0, 1, 999, 4_700_000_000, u64::MAX] {
+            assert_eq!(shown(uohms).parse(), Ok(Resistance::from_uohms(uohms)));
+        }
+    }
+
+    #[test]
+    fn a_capacitance_shows_and_parses_in_the_units_of_capacitors() {
+        let shown = |af| Capacitance::from_af(af).to_string();
+        assert_eq!(shown(0), "0 F");
+        assert_eq!(shown(3_400), "3.4 fF");
+        assert_eq!(Capacitance::from_nf(100).to_string(), "100 nF");
+        assert_eq!(Capacitance::from_uf(470).to_string(), "470 µF");
+        assert_eq!("12.5pF".parse(), Ok(Capacitance::from_af(12_500_000)));
+        assert_eq!("4.7 uF".parse(), Ok(Capacitance::from_nf(4_700)));
+        assert_eq!("-1pF".parse::<Capacitance>(), Err(ParseUnitError::Negative("-1pF".into())));
+        for af in [0, 1, 999, 22_000_000, u64::MAX] {
+            assert_eq!(shown(af).parse(), Ok(Capacitance::from_af(af)));
+        }
     }
 
     #[test]

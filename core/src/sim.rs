@@ -253,7 +253,9 @@ impl Sim {
         &self.findings
     }
 
-    /// Record a finding, and stop the run with it unless it is allowed.
+    /// Record a finding, and stop the run with it unless it is allowed. That a
+    /// level is unknown because the simulation cannot solve it says nothing
+    /// about the board, so reading one always stops the run.
     fn record(&mut self, finding: Finding) {
         // The same finding again at one instant is one finding, as from a
         // peripheral that starts over after a reset it set off. Whatever
@@ -266,8 +268,17 @@ impl Sim {
         self.findings.push(finding);
         let allowed = self.allowed.contains(&finding.kind)
             || finding.net.is_some_and(|net| self.allowed_on.contains(&(finding.kind, net)));
-        if !allowed {
+        if !allowed || !self.unsolved(&finding).is_empty() {
             self.disallowed.get_or_insert(finding);
+        }
+    }
+
+    /// The components that keep the level that `finding` is about from being
+    /// known, as their elements are not solved.
+    fn unsolved(&self, finding: &Finding) -> Vec<ComponentId> {
+        match (finding.kind, finding.net) {
+            (FindingKind::UnknownInput, Some(net)) => self.nets.unsolved(net),
+            _ => Vec::new(),
         }
     }
 
@@ -296,8 +307,15 @@ impl Sim {
         if let Some((fault, component)) = self.scope.fault.take() {
             return Err(self.in_component(component, fault));
         }
-        if let Some(Finding { kind, net, time, by, component }) = self.disallowed.take() {
+        if let Some(finding) = self.disallowed.take() {
+            let Finding { kind, net, time, by, component } = finding;
             let net = net.map(|net| self.nets.name(net).to_owned());
+            let parts = self.unsolved(&finding);
+            if let (Some(net), false) = (&net, parts.is_empty()) {
+                let parts = parts.into_iter().map(|part| self.component(part).clone()).collect();
+                let fault = ComponentFault::Unsolved { net: net.clone(), time, by, parts };
+                return Err(self.in_component(component, fault));
+            }
             return Err(
                 self.in_component(component, ComponentFault::Finding { kind, net, time, by })
             );

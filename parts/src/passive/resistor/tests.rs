@@ -2,7 +2,9 @@
 
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, Fault};
+use microsim_logic::In;
 
 use super::add;
 
@@ -16,8 +18,9 @@ fn bench() -> (Sim, Rails, NetId) {
 }
 
 /// Put a resistor of `ohms` between `ends`, as R1 on `rails`.
-fn resistor(sim: &mut Sim, rails: Rails, ends: [NetId; 2], ohms: f64) {
-    add(&mut sim.build_component("R1", Some("resistor")).on(rails), ends, ohms);
+fn resistor(sim: &mut Sim, rails: Rails, ends: [NetId; 2], ohms: u64) {
+    let mut r1 = sim.build_component("R1", Some("resistor")).on(rails);
+    add(&mut r1, ends, Resistance::from_ohms(ohms));
 }
 
 /// Drive `net` low through `ohms`, from a part of its own on `rails`.
@@ -37,7 +40,7 @@ fn near(volts: Option<f64>, expected: f64) -> bool {
 #[test]
 fn a_resistor_to_vcc_pulls_its_other_end_up_through_its_resistance() {
     let (mut sim, rails, net) = bench();
-    resistor(&mut sim, rails, [rails.vcc, net], 10_000.0);
+    resistor(&mut sim, rails, [rails.vcc, net], 10_000);
     assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
     low_through(&mut sim, rails, net, 2_500.0);
     assert!(near(sim.voltage(net, rails.gnd), 5.0 * 2_500.0 / 12_500.0));
@@ -47,7 +50,7 @@ fn a_resistor_to_vcc_pulls_its_other_end_up_through_its_resistance() {
 #[test]
 fn a_resistor_to_gnd_pulls_its_other_end_down_through_its_resistance() {
     let (mut sim, rails, net) = bench();
-    resistor(&mut sim, rails, [net, rails.gnd], 10_000.0);
+    resistor(&mut sim, rails, [net, rails.gnd], 10_000);
     assert_eq!(sim.voltage(net, rails.gnd), Some(0.0));
     let mut part = sim.build_component("U1", None).on(rails);
     let driver = part.add_driver(net, Electrical { high: 40_000.0, ..Electrical::PLACEHOLDER });
@@ -60,45 +63,56 @@ fn a_resistor_to_gnd_pulls_its_other_end_down_through_its_resistance() {
 #[test]
 fn a_resistor_across_the_rails_or_on_one_net_changes_no_voltage() {
     let (mut sim, rails, net) = bench();
-    resistor(&mut sim, rails, [rails.vcc, rails.gnd], 1_000.0);
-    resistor(&mut sim, rails, [rails.gnd, rails.vcc], 1_000.0);
-    resistor(&mut sim, rails, [net, net], 1_000.0);
+    resistor(&mut sim, rails, [rails.vcc, rails.gnd], 1_000);
+    resistor(&mut sim, rails, [rails.gnd, rails.vcc], 1_000);
+    resistor(&mut sim, rails, [net, net], 1_000);
     assert_eq!(sim.voltage(rails.vcc, rails.gnd), Some(5.0));
     assert_eq!(sim.voltage(net, rails.gnd), None, "nothing drives NET");
     assert_eq!(sim.nets().driver_count(net), 0);
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
 }
 
+/// Have U2 read `net`, and give the fault that stops the run.
+fn fault_of_reading(mut sim: Sim, net: NetId) -> Fault {
+    let mut u2 = sim.build_component("U2", None);
+    let input = In::new(&u2, net);
+    u2.spawn(move |_| async move {
+        input.sample();
+    });
+    sim.run_until(Time::from_us(1)).expect_err("the run goes on")
+}
+
 /// The voltages of a network of resistors between nets that are not rails
-/// take solving it, which is not modelled, so the run stops.
+/// take solving it, which is not modelled, so reading one stops the run.
 #[test]
-fn a_resistor_between_two_nets_that_are_not_its_rails_stops_the_run() {
+fn reading_a_net_with_a_resistor_to_another_that_is_no_rail_stops_the_run() {
     let (mut sim, rails, net) = bench();
     let other = sim.add_net("OTHER");
-    resistor(&mut sim, rails, [net, other], 1_000.0);
-    let Err(Fault::Component { component, fault }) = sim.run_until(Time::from_us(1)) else {
-        panic!("the run goes on");
-    };
-    assert_eq!(component.reference, "R1");
-    let what = "a resistor between two nets that are neither of its rails";
-    assert_eq!(fault, ComponentFault::Unmodelled { what });
+    resistor(&mut sim, rails, [net, other], 1_000);
+    assert_eq!(sim.run_until(Time::from_ns(1)), Ok(Stop::Deadline), "nobody reads it");
+    assert_unsolved(&fault_of_reading(sim, net));
 }
 
 /// Without rails, nothing says which end of a resistor is a rail.
 #[test]
-fn a_resistor_on_a_component_without_rails_stops_the_run() {
+fn reading_a_net_with_a_resistor_without_rails_stops_the_run() {
     let (mut sim, rails, net) = bench();
-    add(&mut sim.build_component("R1", Some("resistor")), [rails.vcc, net], 1_000.0);
-    let what = "a resistor on a component without rails";
-    assert!(matches!(
-        sim.run_until(Time::from_us(1)),
-        Err(Fault::Component { fault: ComponentFault::Unmodelled { what: got }, .. }) if got == what
-    ));
+    let mut r1 = sim.build_component("R1", Some("resistor"));
+    add(&mut r1, [rails.vcc, net], Resistance::from_ohms(1_000));
+    assert_unsolved(&fault_of_reading(sim, net));
+}
+
+/// `fault` is that NET depends on R1.
+fn assert_unsolved(fault: &Fault) {
+    let Fault::Component { fault: ComponentFault::Unsolved { net, parts, .. }, .. } = fault else {
+        panic!("{fault}");
+    };
+    assert_eq!((&net[..], &parts[0].reference[..], parts.len()), ("NET", "R1", 1));
 }
 
 #[test]
 #[should_panic(expected = "a resistor of 0 Ω")]
 fn a_resistor_without_resistance_is_refused() {
     let (mut sim, rails, net) = bench();
-    resistor(&mut sim, rails, [rails.vcc, net], 0.0);
+    resistor(&mut sim, rails, [rails.vcc, net], 0);
 }

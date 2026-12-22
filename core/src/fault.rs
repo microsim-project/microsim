@@ -87,6 +87,10 @@ pub enum ComponentFault {
     /// it any, as for a part on a board whose supply pins are left open.
     /// See [`Sim::set_rails`](crate::sim::Sim::set_rails).
     NoRails { net: String, time: Time },
+    /// `by` read `net`, whose voltage depends on the elements of `parts` in a
+    /// way that is not modelled, such as a capacitor's. See
+    /// [`Nets::add_element`](crate::sim::net::Nets::add_element).
+    Unsolved { net: String, time: Time, by: &'static str, parts: Vec<Component> },
     /// A finding of a kind the simulation was not told to allow, with the
     /// name of its net, if it has one. See [`crate::finding`].
     Finding { kind: FindingKind, net: Option<String>, time: Time, by: &'static str },
@@ -124,6 +128,15 @@ impl fmt::Display for ComponentFault {
             }
             ComponentFault::NoRails { ref net, time } => {
                 write!(f, "drives {net} at {time} without rails")
+            }
+            ComponentFault::Unsolved { ref net, time, by, ref parts } => {
+                let parts = parts.iter().map(Component::to_string).collect::<Vec<_>>();
+                write!(
+                    f,
+                    "{by} read {net} at {time}, whose voltage depends on {}: that is not modelled \
+                     yet",
+                    parts.join(", ")
+                )
             }
             ComponentFault::Finding { kind, ref net, time, by } => {
                 write!(f, "{by} {kind}")?;

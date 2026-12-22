@@ -11,17 +11,18 @@
 //!
 //! Memories with contents are not in it, as their contents are the board's.
 //! [`at27c1024()`], [`at28c16()`], [`at28c256()`] and [`m27c322()`] make
-//! one to place. Nor are resistors, whose values are resistances, not part
-//! numbers: [`resistor()`] makes one, to insert under the value the netlist
-//! gives it, such as `10K`.
+//! one to place. Nor are resistors and capacitors, whose values are
+//! quantities, not part numbers: [`resistor()`] and [`capacitor()`] make one,
+//! to insert under the value the netlist gives it, such as `10K` or `100nF`.
 
+use microsim_core::units::{Capacitance, Resistance};
 use microsim_parts::logic::{
     hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
     hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
     ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
-use microsim_parts::passive::resistor;
+use microsim_parts::passive::{capacitor, resistor};
 
 use crate::{Catalogue, Part};
 
@@ -82,10 +83,18 @@ pub fn standard() -> Catalogue {
     catalogue
 }
 
-/// A resistor of `ohms`, to place on a board. See [`resistor::add`] for the
-/// resistors it models.
-pub fn resistor(ohms: f64) -> Part {
-    Part::new(resistor::PACKAGE, move |sim, pin| resistor::add(sim, [pin(1), pin(2)], ohms))
+/// A resistor of `resistance`, to place on a board. See [`mod@resistor`] for
+/// what of it is modelled.
+pub fn resistor(resistance: Resistance) -> Part {
+    Part::new(resistor::PACKAGE, move |sim, pin| resistor::add(sim, [pin(1), pin(2)], resistance))
+}
+
+/// A capacitor of `capacitance`, to place on a board. See [`mod@capacitor`]
+/// for what of it is modelled.
+pub fn capacitor(capacitance: Capacitance) -> Part {
+    Part::new(capacitor::PACKAGE, move |sim, pin| {
+        capacitor::add(sim, [pin(1), pin(2)], capacitance);
+    })
 }
 
 /// An AT27C1024 of `timing`, holding `words`, to place on a board.

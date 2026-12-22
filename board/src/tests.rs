@@ -3,6 +3,7 @@
 
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
 use microsim_netlist::{Netlist, read_kicad};
 use microsim_parts::io::um245r;
@@ -517,7 +518,7 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
         [("VCC", &[("R1", 1)]), ("GND", &[]), ("/A", &[("R1", 2)])];
     let netlist = netlist(&[("R1", "10K")], &nets);
     let mut catalogue = standard();
-    catalogue.insert("10K", catalogue::resistor(10_000.0));
+    catalogue.insert("10K", catalogue::resistor(Resistance::from_ohms(10_000)));
     let mut sim = Sim::new();
     let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
     let (rails, net) = (board.rails().unwrap(), board.net("/A").unwrap());

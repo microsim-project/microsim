@@ -33,6 +33,7 @@ use microsim_board::{Board, Builder, catalogue, netlist};
 use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time, first};
+use microsim_core::units::Resistance;
 use microsim_logic::In;
 
 /// The clock's period: far longer than the path from the PC through the ROM,
@@ -64,7 +65,7 @@ fn td4(sim: &mut Sim) -> Board {
     ] {
         catalogue.alias(value, part);
     }
-    catalogue.insert("10K", catalogue::resistor(10_000.0));
+    catalogue.insert("10K", catalogue::resistor(Resistance::from_ohms(10_000)));
     let passives = "the bench drives the nets of the clock, reset, ROM and input port";
     let mut builder = Builder::new(&netlist, &catalogue, "VCC", "GND")
         .leave_out_value(

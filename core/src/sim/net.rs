@@ -22,6 +22,11 @@
 //! Nothing has rails unless it is given them, as on a board. A driver
 //! without them that drives is reported by [`Nets::take_unpowered`].
 //!
+//! Analog parts are on nets as [elements](Element), which say what they are
+//! and leave it to the nets to work out what that does. A net whose voltage
+//! they decide in a way that is not modelled is at an unknown level: see
+//! [`Nets::add_element`].
+//!
 //! Two levels stand for what is not a plain 0 or 1, and they are not the
 //! same. A floating net is one that nothing drives: on hardware it picks up
 //! noise, and that is usually a mistake on the board. An unknown net is
@@ -36,8 +41,11 @@ use std::sync::OnceLock;
 use super::Time;
 use crate::finding::ComponentId;
 
+mod element;
 mod voltage;
 
+use element::Placed;
+pub use element::{Element, ElementId};
 use voltage::{Input, Potentials, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
 
@@ -184,8 +192,9 @@ pub enum Level {
     /// Nothing drives the net, or opposing pulls cancel out.
     Floating,
     /// Something drives the net, but nobody knows to which level: a driver
-    /// drives [`Drive::Unknown`]. That is no short, even with another driver
-    /// driving 0 or 1, because nobody knows whether they oppose.
+    /// drives [`Drive::Unknown`], or the level depends on an element that is
+    /// not solved (see [`Nets::add_element`]). That is no short, even with
+    /// another driver driving 0 or 1, because nobody knows whether they oppose.
     Unknown,
     /// Two drivers force opposite levels: a short circuit. A simulation
     /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when an instant ends
@@ -379,6 +388,11 @@ struct Net {
     inputs: Vec<u32>,
     /// The nets its drivers connect it to.
     tied: Ties,
+    /// The elements on it, each once.
+    elements: Vec<ElementId>,
+    /// How many of them would decide its voltage in a way that is not
+    /// modelled, while it is a leaf: see [`Net::is_unsolved`].
+    unsolved: u32,
 }
 
 impl Driver {
@@ -424,10 +438,36 @@ impl Net {
             return Level::Conflict;
         }
         match (resolve(&self.counts), self.own_rail) {
+            (Level::Conflict, _) => Level::Conflict,
+            _ if self.is_unsolved() => Level::Unknown,
             (Level::Floating, OwnRail { vcc: 1.., gnd: 0, .. }) => Level::High,
             (Level::Floating, OwnRail { vcc: 0, gnd: 1.., .. }) => Level::Low,
             (level, _) => level,
         }
+    }
+
+    /// Whether its voltage depends on elements that are not solved.
+    ///
+    /// Only a leaf's does. Any other net is taken to be held by its sources
+    /// and drivers whatever is on it, as a supply is.
+    fn is_unsolved(&self) -> bool {
+        self.unsolved > 0 && self.joined == 0
+    }
+
+    /// Note in the history that the level is `level` from `time` on.
+    fn note(&mut self, level: Level, time: Time) {
+        let &(last_time, last_level) = self.history.last().unwrap();
+        if level == last_level {
+            return;
+        }
+        if time == last_time {
+            // Several changes at the same instant leave one entry.
+            self.history.pop();
+            if self.history.last().is_some_and(|&(_, before)| before == level) {
+                return;
+            }
+        }
+        self.history.push((time, level));
     }
 
     /// The push-pull driver that forces the net while another driver forces
@@ -520,6 +560,8 @@ pub struct Nets {
     /// The inputs that [`Nets::add_input`] and [`Nets::add_crossing`]
     /// registered, by id.
     inputs: Vec<Input>,
+    /// The elements on the nets, by id.
+    elements: Vec<Placed>,
     /// The inputs that must read again after the batch being applied.
     reread: Reread,
 }
@@ -542,8 +584,8 @@ impl Nets {
     /// Add a source that holds `positive` at `volts` above `negative`.
     pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
         self.sources.push(Source { positive, negative, volts });
-        self.nets[positive.0 as usize].joined += 1;
-        self.nets[negative.0 as usize].joined += 1;
+        self.hold(positive);
+        self.hold(negative);
         self.potentials.take();
         SourceId(self.sources.len() as u32 - 1)
     }
@@ -597,6 +639,8 @@ impl Nets {
             joined: 0,
             inputs: Vec::new(),
             tied: Ties::default(),
+            elements: Vec::new(),
+            unsolved: 0,
         });
         if let Some(potentials) = self.potentials.get_mut() {
             potentials.push();
@@ -655,6 +699,21 @@ impl Nets {
         self.attach(net, component, Some(rails), electrical)
     }
 
+    /// Count one more source or driver that has `net` as a rail, so that it
+    /// is no leaf.
+    fn hold(&mut self, net: NetId) {
+        let state = &mut self.nets[net.0 as usize];
+        let was_unsolved = state.is_unsolved();
+        state.joined += 1;
+        if was_unsolved {
+            // Its elements never decided its voltage: its last level is put
+            // right, rather than changed.
+            state.history.last_mut().expect("never empty").1 = state.resolve();
+            self.potentials.take();
+            self.reread = Reread::All;
+        }
+    }
+
     fn attach(
         &mut self,
         net: NetId,
@@ -672,8 +731,8 @@ impl Nets {
             "a driver's maximum current is a positive number of amperes: {electrical:?}"
         );
         if let Some(Rails { vcc, gnd }) = rails {
-            self.nets[vcc.0 as usize].joined += 1;
-            self.nets[gnd.0 as usize].joined += 1;
+            self.hold(vcc);
+            self.hold(gnd);
         }
         let on_rail = rails.and_then(|rails| match net {
             net if net == rails.vcc => Some(Rail::Vcc),
@@ -821,17 +880,7 @@ impl Nets {
         }
         let level = net.resolve();
         let has_inputs = !net.inputs.is_empty();
-        if level != last_level {
-            if time == last_time {
-                // Several drivers changing at the same instant leave one entry.
-                net.history.pop();
-                if net.history.last().is_none_or(|&(_, before)| before != level) {
-                    net.history.push((time, level));
-                }
-            } else {
-                net.history.push((time, level));
-            }
-        }
+        net.note(level, time);
         if before == drive {
             return;
         }

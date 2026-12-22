@@ -112,10 +112,13 @@ impl Nets {
     /// Without a source between the rails, nothing says what the supply
     /// is. A net at GND still reads low and one at VCC high, as the
     /// thresholds lie between the rails. Anything else is unknown, and so
-    /// is a net among sources and drivers that disagree.
+    /// is a net among sources and drivers that disagree, and one whose
+    /// voltage depends on elements that are not solved: see
+    /// [`Nets::add_element`].
     pub fn read(&self, net: NetId, rails: Rails, thresholds: &[(f64, Thresholds)]) -> Level {
         let level = self.level(net);
-        if level == Level::Conflict || self.nets[net.0 as usize].counts.has(Drive::Unknown) {
+        let state = &self.nets[net.0 as usize];
+        if level == Level::Conflict || state.counts.has(Drive::Unknown) || state.is_unsolved() {
             return level;
         }
         if net == rails.vcc {
@@ -178,14 +181,17 @@ impl Nets {
     /// of the divider they form, and reads by that. With no voltage between
     /// the two nets it is [`Level::Floating`] if nothing connects them, as
     /// when nothing drives `net`, and [`Level::Unknown`] if what connects
-    /// them is not known, as with a driver driving [`Drive::Unknown`] or
-    /// sources that disagree.
+    /// them is not known, as with a driver driving [`Drive::Unknown`],
+    /// sources that disagree or elements that are not solved.
     pub fn crossing(&self, net: NetId, against: NetId, volts: f64) -> Level {
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
         match potentials.between(net, against) {
             Some(above) if above >= volts - AGREE => Level::High,
             Some(_) => Level::Low,
             None if self.nets[net.0 as usize].counts.has(Drive::Unknown) => Level::Unknown,
+            None if [net, against].iter().any(|net| self.nets[net.0 as usize].is_unsolved()) => {
+                Level::Unknown
+            }
             None if potentials.apart(net, against) => Level::Floating,
             None => Level::Unknown,
         }
@@ -528,7 +534,10 @@ impl Potentials {
         // one to another through a single connection.
         for &leaf in &leaves {
             let state = &nets.nets[leaf.0 as usize];
-            if state.counts.has(Drive::Unknown) || !state.tied.forces_several() {
+            if state.counts.has(Drive::Unknown)
+                || state.is_unsolved()
+                || !state.tied.forces_several()
+            {
                 continue;
             }
             // Each domain, and the divider of the drivers into it.
@@ -587,11 +596,11 @@ impl Potentials {
     ///   is still at its GND.
     /// - Drivers that force it to several nets are taken without the pulls, as
     ///   [`Potentials::of`] joined the domains they force it into by them.
-    /// - Otherwise, and with a driver driving [`Drive::Unknown`], it is in a
-    ///   domain of its own.
+    /// - Otherwise, and with a driver driving [`Drive::Unknown`] or an element
+    ///   that is not solved, it is in a domain of its own.
     pub(super) fn place(&mut self, net: NetId, state: &Net) {
         let tied = &state.tied;
-        let at = if state.counts.has(Drive::Unknown) {
+        let at = if state.counts.has(Drive::Unknown) || state.is_unsolved() {
             None
         } else if tied.forces_several() {
             // As the domains were joined, without the pulls.

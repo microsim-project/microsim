@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 
-use super::net::{DriverId, Electrical, NetId, Rails};
+use super::net::{DriverId, Electrical, Element, ElementId, NetId, Rails};
 use super::{ComponentId, Cpu, Device, DeviceId, Held, Id, Sim, Task, TaskCx};
 
 /// Builds the model of one component in a [`Sim`]: its devices, tasks and
@@ -59,6 +59,15 @@ impl Builder<'_> {
     /// [`Nets::add_driver`](super::net::Nets::add_driver).
     pub fn add_driver(&mut self, net: NetId, electrical: Electrical) -> DriverId {
         self.sim.nets.add_driver(net, self.component, electrical)
+    }
+
+    /// Add an analog element, which is the component or a part of it. A model
+    /// that reads a net whose voltage depends on one that is not solved stops
+    /// the run with [`ComponentFault::Unsolved`](crate::ComponentFault::Unsolved).
+    /// See [`Nets::add_element`](super::net::Nets::add_element).
+    pub fn add_element(&mut self, element: Element) -> ElementId {
+        let now = self.sim.now();
+        self.sim.nets.add_element(self.component, element, now)
     }
 
     /// Mark a driver as a push-pull output, named `by`: while it drives its

@@ -1,0 +1,302 @@
+//! Elements: the analog parts of a board, as data.
+//!
+//! A digital part does something by itself, so it is a task. An analog part
+//! does not: what a resistor does follows from the whole network it is in.
+//! So an [`Element`] only says what it is and which nets it is on. The nets
+//! solve those they can, and whoever else understands a circuit, such as a
+//! chip's oscillator, finds it with [`Nets::elements_on`].
+
+use super::{ComponentId, Drive, Electrical, NetId, Nets, Rails, Reread, Time};
+use crate::units::{Capacitance, Resistance};
+
+/// An analog part between nets.
+///
+/// The kinds are a closed list, so that whoever reads a circuit has to say
+/// what it does with each of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Element {
+    /// A resistance between two nets.
+    Resistor { ends: [NetId; 2], resistance: Resistance },
+    /// A capacitance between two nets. For a polarised one, the first is the
+    /// positive.
+    Capacitor { ends: [NetId; 2], capacitance: Capacitance },
+}
+
+impl Element {
+    /// The net on each of its terminals. One that is on several is given as
+    /// often.
+    pub fn nets(&self) -> impl Iterator<Item = NetId> + use<> {
+        match *self {
+            Element::Resistor { ends, .. } | Element::Capacitor { ends, .. } => ends.into_iter(),
+        }
+    }
+}
+
+/// An element that [`Nets::add_element`] added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ElementId(u32);
+
+/// An element on the nets.
+pub(super) struct Placed {
+    element: Element,
+    /// The component it is, or is a part of.
+    component: ComponentId,
+    /// Whether what it does is not modelled.
+    unsolved: bool,
+}
+
+impl Nets {
+    /// Put `element` on its nets, as `component` or a part of it, from `time`
+    /// on.
+    ///
+    /// Any element can be placed. What it does is modelled where:
+    ///
+    /// - it is between its component's [rails](Nets::set_rails), or has every
+    ///   terminal on one net: it does nothing to a voltage that a supply holds;
+    /// - it is a resistor from one of its component's rails to another net: it
+    ///   pulls that net to the rail, as a driver that pulls does.
+    ///
+    /// Any other is unsolved, and so is each leaf it is on, a net that is no
+    /// source's and no driver's or component's rail. That net is at
+    /// [`Level::Unknown`](super::Level::Unknown) and has no voltage, whatever
+    /// drives it, until something models the element: see [`Nets::unsolved`].
+    /// The other nets are taken to be held, so an unsolved element changes
+    /// nothing on them. One between two supplies that nothing else connects
+    /// leaves them unconnected.
+    ///
+    /// # Panics
+    ///
+    /// If its resistance or capacitance is zero.
+    pub fn add_element(
+        &mut self,
+        component: ComponentId,
+        element: Element,
+        time: Time,
+    ) -> ElementId {
+        match element {
+            Element::Resistor { resistance, .. } => {
+                assert!(resistance.as_uohms() > 0, "a resistor of {resistance}");
+            }
+            Element::Capacitor { capacitance, .. } => {
+                assert!(capacitance.as_af() > 0, "a capacitor of {capacitance}");
+            }
+        }
+        let id = ElementId(self.elements.len() as u32);
+        let rails = self.rails(component);
+        let mut nets: Vec<NetId> = element.nets().collect();
+        nets.sort_unstable();
+        nets.dedup();
+        for net in &nets {
+            self.nets[net.index()].elements.push(id);
+        }
+
+        let is_rail = |net: &NetId| rails.is_some_and(|rails| [rails.vcc, rails.gnd].contains(net));
+        let without_effect = nets.len() == 1 || nets.iter().all(is_rail);
+        let pull = rails.and_then(|rails| pull(element, rails)).filter(|_| !without_effect);
+        let unsolved = !without_effect && pull.is_none();
+        self.elements.push(Placed { element, component, unsolved });
+
+        if let Some((net, drive, electrical)) = pull {
+            let driver = self.add_driver(net, component, electrical);
+            self.drive(driver, drive, time);
+        }
+        if unsolved {
+            for net in nets.into_iter().filter(|net| !is_rail(net)) {
+                self.leave_unsolved(net, time);
+            }
+            self.potentials.take();
+            self.reread = Reread::All;
+            self.reread(time);
+        }
+        id
+    }
+
+    /// Count one more unsolved element on `net`, from `time` on.
+    fn leave_unsolved(&mut self, net: NetId, time: Time) {
+        let state = &mut self.nets[net.index()];
+        state.unsolved += 1;
+        let (before, level) = (state.history.last().expect("never empty").1, state.resolve());
+        state.note(level, time);
+        if level != before {
+            state.changes += 1;
+            if state.watched {
+                self.changed.push_back(net);
+            }
+        }
+    }
+
+    /// The elements on `net`, each once, in the order they were added.
+    pub fn elements_on(&self, net: NetId) -> impl Iterator<Item = ElementId> {
+        self.nets[net.index()].elements.iter().copied()
+    }
+
+    /// What an element is.
+    pub fn element(&self, element: ElementId) -> Element {
+        self.elements[element.0 as usize].element
+    }
+
+    /// The component that an element is, or is a part of.
+    pub fn component_of_element(&self, element: ElementId) -> ComponentId {
+        self.elements[element.0 as usize].component
+    }
+
+    /// The components whose elements decide the voltage of `net` in a way
+    /// that is not modelled, each once, in the order they were added. None if
+    /// the net's voltage does not depend on any.
+    pub fn unsolved(&self, net: NetId) -> Vec<ComponentId> {
+        let state = &self.nets[net.index()];
+        let mut components = Vec::new();
+        if state.is_unsolved() {
+            for element in &state.elements {
+                let placed = &self.elements[element.0 as usize];
+                if placed.unsolved && !components.contains(&placed.component) {
+                    components.push(placed.component);
+                }
+            }
+        }
+        components
+    }
+}
+
+/// The net that `element` pulls to one of `rails`, and the driver that does
+/// the same, if it is a resistor from a rail to another net.
+fn pull(element: Element, rails: Rails) -> Option<(NetId, Drive, Electrical)> {
+    let Element::Resistor { ends: [a, b], resistance } = element else { return None };
+    let (net, drive) = match (a, b) {
+        (rail, net) | (net, rail) if rail == rails.vcc => (net, Drive::PullUp),
+        (rail, net) | (net, rail) if rail == rails.gnd => (net, Drive::PullDown),
+        _ => return None,
+    };
+    let ohms = resistance.as_ohms();
+    // The current a resistor may carry follows from its power rating, which
+    // an element does not have.
+    let electrical = Electrical {
+        low: ohms,
+        high: ohms,
+        pull_down: ohms,
+        pull_up: ohms,
+        max_current: f64::INFINITY,
+    };
+    Some((net, drive, electrical))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Level, Threshold, Thresholds};
+    use super::*;
+
+    const BENCH: ComponentId = ComponentId(0);
+    const R1: ComponentId = ComponentId(1);
+    const C1: ComponentId = ComponentId(2);
+
+    /// Nets with rails 5 V apart, which every component is on, and a net.
+    fn bench() -> (Nets, Rails, NetId) {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        nets.add_source(rails.vcc, rails.gnd, 5.0);
+        for component in [BENCH, R1, C1] {
+            nets.set_rails(component, rails);
+        }
+        let net = nets.add("NET");
+        (nets, rails, net)
+    }
+
+    fn capacitor(ends: [NetId; 2]) -> Element {
+        Element::Capacitor { ends, capacitance: Capacitance::from_nf(100) }
+    }
+
+    fn resistor(ends: [NetId; 2]) -> Element {
+        Element::Resistor { ends, resistance: Resistance::from_ohms(1_000) }
+    }
+
+    #[test]
+    fn an_element_is_found_on_each_of_its_nets_once() {
+        let (mut nets, rails, net) = bench();
+        let c1 = nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        let r1 = nets.add_element(R1, resistor([net, net]), Time::ZERO);
+        assert_eq!(nets.elements_on(net).collect::<Vec<_>>(), [c1, r1]);
+        assert_eq!(nets.elements_on(rails.gnd).collect::<Vec<_>>(), [c1]);
+        assert_eq!(nets.elements_on(rails.vcc).count(), 0);
+        assert_eq!(nets.element(c1), capacitor([net, rails.gnd]));
+        assert_eq!(nets.component_of_element(c1), C1);
+    }
+
+    #[test]
+    fn a_net_with_an_unsolved_element_is_unknown_whatever_drives_it() {
+        let (mut nets, rails, net) = bench();
+        let thresholds =
+            Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::High, Time::ZERO);
+        let input = nets.add_input(net, rails, thresholds.always().to_vec(), Time::ZERO);
+        let crossing = nets.add_crossing(net, rails.gnd, 2.5, Time::ZERO);
+        assert_eq!((nets.reading(input), nets.reading(crossing)), (Level::High, Level::High));
+
+        let later = Time::from_ns(5);
+        nets.add_element(C1, capacitor([net, rails.gnd]), later);
+        assert_eq!(nets.level(net), Level::Unknown);
+        assert_eq!(nets.level_at(net, Time::from_ns(4)), Level::High);
+        assert_eq!((nets.reading(input), nets.reading(crossing)), (Level::Unknown, Level::Unknown));
+        assert_eq!(nets.voltage(net, rails.gnd), None);
+        assert_eq!(nets.unsolved(net), [C1]);
+        nets.drive(driver, Drive::Low, Time::from_ns(6));
+        assert_eq!((nets.level(net), nets.reading(input)), (Level::Unknown, Level::Unknown));
+    }
+
+    #[test]
+    fn a_short_on_a_net_with_an_unsolved_element_is_still_a_short() {
+        let (mut nets, rails, net) = bench();
+        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        for drive in [Drive::Low, Drive::High] {
+            let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+            nets.drive(driver, drive, Time::ZERO);
+        }
+        nets.settle();
+        assert_eq!(nets.take_short(), Some((net, Time::ZERO)));
+    }
+
+    #[test]
+    fn a_capacitor_between_supplies_changes_nothing() {
+        let (mut nets, rails, _) = bench();
+        let other = nets.add("3V3");
+        nets.add_source(other, rails.gnd, 3.3);
+        nets.add_element(C1, capacitor([rails.vcc, rails.gnd]), Time::ZERO);
+        nets.add_element(C1, capacitor([other, rails.gnd]), Time::ZERO);
+        assert_eq!(nets.voltage(rails.vcc, rails.gnd), Some(5.0));
+        assert_eq!(nets.voltage(other, rails.gnd), Some(3.3));
+        assert_eq!((nets.unsolved(rails.vcc), nets.unsolved(other)), (vec![], vec![]));
+    }
+
+    /// A board may place a decoupling capacitor before the supply it is on.
+    #[test]
+    fn a_net_that_becomes_a_supply_no_longer_depends_on_its_elements() {
+        let (mut nets, rails, net) = bench();
+        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        assert_eq!(nets.unsolved(net), [C1]);
+        nets.add_source(net, rails.gnd, 3.3);
+        assert_eq!(nets.unsolved(net), []);
+        assert_eq!(nets.level(net), Level::Floating, "as any net with only a source");
+        assert_eq!(nets.voltage(net, rails.gnd), Some(3.3));
+    }
+
+    /// The pull of R1 would be solved by itself, but not with C1 on the net.
+    #[test]
+    fn a_resistor_to_a_rail_is_solved_unless_the_net_has_an_unsolved_element() {
+        let (mut nets, rails, net) = bench();
+        nets.add_element(R1, resistor([rails.vcc, net]), Time::ZERO);
+        assert_eq!(nets.voltage(net, rails.gnd), Some(5.0));
+        assert_eq!(nets.unsolved(net), []);
+        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        assert_eq!(nets.voltage(net, rails.gnd), None);
+        assert_eq!(nets.unsolved(net), [C1], "R1 is solved");
+    }
+
+    #[test]
+    #[should_panic(expected = "a capacitor of 0 F")]
+    fn a_capacitor_without_capacitance_is_refused() {
+        let (mut nets, rails, net) = bench();
+        let element =
+            Element::Capacitor { ends: [net, rails.gnd], capacitance: Capacitance::from_pf(0) };
+        nets.add_element(C1, element, Time::ZERO);
+    }
+}

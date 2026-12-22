@@ -208,6 +208,8 @@ not depend on them.
 
 - [Time](time.md): one timeline, instants and their rounds, clocks, and CPUs
   that run ahead of everything else.
+- [Analog parts](analog.md): parts as data on the nets, and what happens where
+  their effect is not modelled.
 - [Chips](chips.md): chips built from descriptions, a model per kind of
   peripheral, and faults on everything else.
 - [Chip descriptions](chipdesc.md): where the descriptions are, how one is
