@@ -352,7 +352,6 @@ QSPI_SD0 = { port = false, functions = [] }
 QSPI_SD1 = { port = false, functions = [] }
 QSPI_SD2 = { port = false, functions = [] }
 QSPI_SD3 = { port = false, functions = [] }
-XIN = { port = false, functions = [] }
 XOUT = { port = false, functions = [] }
 SWCLK = { port = false, functions = [] }
 SWD = { port = false, functions = [] }
@@ -360,6 +359,18 @@ RUN = { port = false, functions = [] }
 TESTEN = { port = false, functions = [] }
 USB_DP = { port = false, functions = [] }
 USB_DM = { port = false, functions = [] }
+
+[pad.XIN]
+port = false
+functions = []
+
+# Table 649: VIL and VIH of XIN "when using a Square Wave input", over the range
+# of IOVDD in table 655.
+[[pad.XIN.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.35 }
+high = { of_vcc = 0.65 }
+checked = true
 
 # VIL and VIH of the digital pins, RUN, TESTEN and the debug pins included.
 # Table 646, which gives them at an IOVDD of 2.5 V and of 3.3 V: 0.7 V and

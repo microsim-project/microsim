@@ -43,7 +43,7 @@ mod xosc;
 
 use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{InputId, NetId};
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error};
 
@@ -70,6 +70,8 @@ struct Shared {
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT.
     crystal: oscillator::Pins,
+    /// What XIN reads, for a clock that is driven into it.
+    xin: InputId,
     /// The clock domain of `clk_peri`, which the UARTs and the SPIs are in.
     /// The clock generators run it.
     clk_peri: DomainId,
@@ -176,12 +178,14 @@ impl Shared {
             let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
             pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
         });
+        let xin = pad::add_input(sim, crystal.input, &characteristics.xin_thresholds);
         Shared {
             held: resets::ALL,
             qspi,
             bank0,
             clocks: clocks::Tree::new(rosc_hz),
             crystal,
+            xin,
             clk_peri: DomainId::CHIP,
             timer_zero: 0,
             timer_armed: false,

@@ -122,7 +122,10 @@ XOSC from the one on XIN and XOUT. The chip looks for the crystal when the
 firmware starts the oscillator, and faults over a circuit that it does not know,
 or a crystal outside its datasheet's range, naming the part. An STM8S whose OPT4
 has EXTCLK set runs its HSE from a clock on OSCIN instead, as the STM32s below
-do.
+do. An RP2040 takes a clock on XIN in place of the crystal, with XOUT left open.
+While the firmware leaves the XOSC disabled, the clock is there at once and may
+have up to 50 MHz. With the XOSC enabled, it has to be one that a crystal could
+give, and STABLE is set after the start-up delay.
 
 An MSP430G2553 runs LFXT1 from the one on XIN and XOUT. LFXT1 is on from
 power-on, so the chip looks for the crystal then, and again whenever LFXT1 gets

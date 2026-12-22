@@ -125,7 +125,7 @@ its edge 0 and start-up time count from when the clock comes. A clock that does
 not come in the instant of the chip's power is a `NoClock` finding, which a test
 of such a board allows. An AVR does this for XTAL1. An oscillator that the
 firmware switches on, such as the HSE of an STM32, looks for its clock then. So
-does an RP2040 when a clock generator starts to run from GPIN0 or GPIN1. Its
+does an RP2040 when a clock generator starts to run from GPIN0, GPIN1 or XIN. Its
 system clock and its RTC then have the edges on the pin.
 
 A timer that counts a pin that carries a clock need not see its edges either.

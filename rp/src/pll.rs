@@ -82,20 +82,19 @@ impl Pll {
     }
 
     /// What the PLL gives with these registers and a reference of
-    /// `fref` hertz, if the crystal oscillator is stable, or what about
-    /// them has no model.
+    /// `fref` hertz, or why it has none, or what about them has no model.
     ///
     /// The limits are those of section 2.18.2 and table 275: a reference
     /// of at least 5 MHz after its divider, a feedback divider of 16 to
     /// 320, and a VCO at 750 MHz to 1600 MHz.
-    fn gives(&self, fref: Option<u64>) -> Result<clocks::Pll, &'static str> {
+    fn gives(&self, fref: Result<u64, &'static str>) -> Result<clocks::Pll, &'static str> {
         if self.cs & BYPASS != 0 {
             return Err("the bypass of a PLL");
         }
         if self.pwr & (PD | VCOPD) != 0 {
             return Ok(clocks::Pll::Off);
         }
-        let fref = fref.ok_or("a PLL started before the crystal oscillator is stable")?;
+        let fref = fref?;
         let (refdiv, fbdiv) = (u64::from(self.cs & REFDIV), u64::from(self.fbdiv));
         if refdiv == 0 {
             return Err("a REFDIV of 0, for which the behaviour is undefined");
@@ -150,7 +149,7 @@ impl Block for Pll {
         if running && (new.cs, new.fbdiv) != (self.cs, self.fbdiv) {
             return Err(Refused::Unmodelled("a change of REFDIV or FBDIV while the VCO runs"));
         }
-        let gives = new.gives(tree.xosc_hz(cx.clock.time_of_edge(cx.cycle)));
+        let gives = new.gives(tree.pll_reference(cx));
         let gives = gives.map_err(Refused::Unmodelled)?;
         if tree.runs_from_pll(self.index) && gives != was {
             return Err(Refused::Unmodelled("a change of the PLL that clk_sys runs from"));
@@ -319,7 +318,7 @@ mod tests {
         let mut chip = crate::tests::chip_with_crystal();
         crate::tests::release(&mut chip, "PLL_SYS");
         chip.write(PLL_SYS + FBDIV_INT, Size::Word, 100).unwrap();
-        let what = "a PLL started before the crystal oscillator is stable";
+        let what = "a clock from a crystal oscillator that is not stable";
         assert_eq!(chip.write(PLL_SYS + PWR, Size::Word, VCO_ON), unmodelled("PLL_SYS", what));
     }
 

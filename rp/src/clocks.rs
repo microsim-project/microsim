@@ -33,7 +33,8 @@
 //! of `clk_ref` for the timer.
 //!
 //! A clock that comes in on a pin, GPIN0 or GPIN1, can be the auxiliary source
-//! of every generator: see [`inputs`].
+//! of every generator, and one on XIN stands in for the crystal oscillator's:
+//! see [`inputs`].
 //!
 //! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
 //! the 133 MHz that the chip is made for, a fractional divisor, a change of an
@@ -309,13 +310,18 @@ pub(crate) enum Pll {
     Out(u64),
 }
 
+/// Why nothing can run from the crystal oscillator.
+pub(crate) const UNSTABLE: &str = "a clock from a crystal oscillator that is not stable";
+
 /// The crystal oscillator, while it is enabled.
 #[derive(Clone, Copy)]
 pub(crate) struct Xosc {
     /// When it is stable.
     pub(crate) stable_at: Time,
-    /// The frequency of its crystal, in hertz.
+    /// The frequency of its crystal or of the clock on XIN, in hertz.
     pub(crate) hz: u64,
+    /// It runs from a clock on XIN, and not from a crystal.
+    pub(crate) on_clock: bool,
 }
 
 /// The chip's clocks: the frequencies of the oscillators and the PLLs,
@@ -332,8 +338,8 @@ pub(crate) struct Tree {
     pub(crate) xosc: Option<Xosc>,
     /// The system PLL and the USB PLL.
     pub(crate) plls: [Pll; 2],
-    /// The clocks on GPIN0 and GPIN1, of those that something runs from.
-    pins: [Option<Square>; 2],
+    /// The clocks on GPIN0, GPIN1 and XIN, of those that something runs from.
+    pins: [Option<Square>; 3],
     ref_ctrl: u32,
     ref_div: u32,
     sys_ctrl: u32,
@@ -359,7 +365,7 @@ impl Tree {
             rosc_hz,
             xosc: None,
             plls: [Pll::Off; 2],
-            pins: [None; 2],
+            pins: [None; 3],
             ref_ctrl: 0,
             ref_div: 1 << 8,
             sys_ctrl: 0,
@@ -399,12 +405,18 @@ impl Tree {
         self
     }
 
-    /// The frequency of the crystal oscillator at `now`, in hertz, if its
-    /// output can be used: "software must wait for the XOSC_STABLE flag
-    /// to be set before starting the PLLs and before changing any clock
-    /// generators to use it" (section 2.15.2.2).
-    pub(crate) fn xosc_hz(&self, now: Time) -> Option<u64> {
-        self.xosc.filter(|xosc| now >= xosc.stable_at).map(|xosc| xosc.hz)
+    /// The crystal oscillator's output at `now`, if it can be used: "software
+    /// must wait for the XOSC_STABLE flag to be set before starting the PLLs
+    /// and before changing any clock generators to use it" (section 2.15.2.2).
+    ///
+    /// While it is disabled, that is the clock on XIN.
+    fn xosc_rate(&self, now: Time) -> Result<Rate, &'static str> {
+        let on_pin = self.pins[inputs::XIN];
+        let hz = match self.xosc {
+            Some(xosc) => (now >= xosc.stable_at).then_some(xosc.hz),
+            None => on_pin.and_then(Square::hz),
+        };
+        Ok(Rate { hz: hz.ok_or(UNSTABLE)?, divider: 1, even: true, on_pin })
     }
 
     /// Whether `clk_sys` runs from the PLL `index`, by way of `clk_ref` or not.
@@ -438,12 +450,16 @@ impl Tree {
         }
     }
 
-    /// Whether a generator that runs has GPIN `index` as its source.
-    fn runs_from_pin(&self, index: usize) -> bool {
-        let is_pin = |source| matches!(source, Ok(Source::Pin(pin)) if pin == index);
-        is_pin(self.ref_source())
-            || is_pin(self.sys_source())
-            || (0..GENERATORS.len()).any(|at| self.ctrl[at] & ENABLE != 0 && is_pin(self.aux(at)))
+    /// Whether a generator that runs has a source that `is` it.
+    fn runs_from(&self, is: impl Fn(Source) -> bool) -> bool {
+        let enabled = (0..GENERATORS.len()).filter(|&index| self.ctrl[index] & ENABLE != 0);
+        let sources = [self.ref_source(), self.sys_source()].into_iter();
+        sources.chain(enabled.map(|index| self.aux(index))).flatten().any(is)
+    }
+
+    /// Whether a generator that runs has the crystal oscillator as its source.
+    pub(crate) fn runs_from_xosc(&self) -> bool {
+        self.runs_from(|source| matches!(source, Source::Xosc))
     }
 
     /// The frequency of a source at `now`, or why it gives no clock that the
@@ -461,10 +477,7 @@ impl Tree {
             Source::PllSys => pll(0),
             Source::PllUsb => pll(1),
             Source::Rosc => own(self.rosc_hz),
-            Source::Xosc => {
-                let hz = self.xosc_hz(now);
-                own(hz.ok_or("a clock from a crystal oscillator that is not stable")?)
-            }
+            Source::Xosc => self.xosc_rate(now),
             Source::Pin(index) => {
                 let clock = self.pins[index].ok_or(inputs::NO_CLOCK)?;
                 let hz = clock.hz().ok_or(inputs::NOT_WHOLE)?;
@@ -576,6 +589,7 @@ impl Tree {
         Some(match self.aux(0) {
             Ok(Source::Sys) => Peri::Sys,
             Ok(Source::Pin(index)) => Peri::Own(hz, self.pins[index]),
+            Ok(Source::Xosc) => Peri::Own(hz, self.pins[inputs::XIN]),
             _ => Peri::Own(hz, None),
         })
     }
@@ -1225,13 +1239,14 @@ mod tests {
         // A source can be chosen while the generator is disabled.
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 5 << 5), Ok(()));
         // The crystal oscillator cannot be disabled under the generator.
+        let under = "disabling the crystal oscillator while a clock generator runs from it";
         let mut chip = crate::tests::chip_with_xosc();
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 4 << 5).unwrap();
         assert_eq!(
             chip.write(0x4002_4000, Size::Word, 0xD1E_AA0),
             Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "XOSC".into(),
-                fault: PeripheralFault::Unmodelled { what: unstable }
+                fault: PeripheralFault::Unmodelled { what: under }
             }))
         );
     }

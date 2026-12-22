@@ -173,8 +173,7 @@ pub const RUN: &str = "RUN";
 pub const USB: [&str; 2] = ["USB_DP", "USB_DM"];
 
 /// The pins of the crystal oscillator, its input and its output. Firmware that
-/// enables it needs a crystal between them. A clock driven into XIN has no
-/// model, so firmware that uses it stops the run.
+/// uses it needs a crystal between them, or a clock on XIN and nothing on XOUT.
 pub const CRYSTAL: [&str; 2] = ["XIN", "XOUT"];
 
 /// Every pin of the model, by name.
@@ -281,8 +280,14 @@ fn characteristics(
         sim,
         component,
     )?;
+    let xin = chip.pads.iter().find(|pad| pad.name == CRYSTAL[0]);
+    let xin = xin.map_or(&[][..], |pad| &pad.thresholds);
+    if xin.is_empty() || xin.iter().any(|given| !given.checked) {
+        return Err("its description needs checked thresholds of XIN".into());
+    }
+    let xin_thresholds = xin.iter().map(Thresholds::by_supply).collect();
     let thresholds = chip.thresholds.iter().map(Thresholds::by_supply).collect();
-    Ok(Characteristics { thresholds, pad_drivers })
+    Ok(Characteristics { thresholds, xin_thresholds, pad_drivers })
 }
 
 /// The frequency in Hz of the ring oscillator after reset, for the chip being
@@ -988,6 +993,18 @@ mod tests {
             assert!(given.checked);
         }
         assert_eq!(chip.thresholds[0].vcc, 2.5);
+    }
+
+    /// Table 649: VIL and VIH of XIN are 0.35 and 0.65 of IOVDD, which table
+    /// 655 has from 1.62 V on.
+    #[test]
+    fn the_thresholds_of_xin_are_those_of_table_649() {
+        let chip = description().unwrap();
+        let xin = chip.pads.iter().find(|pad| pad.name == "XIN").unwrap();
+        let [given] = &xin.thresholds[..] else { panic!("one range of supplies") };
+        assert_eq!(given.vcc, 1.62);
+        assert!((given.low.at(3.3) - 1.155).abs() < 1e-9);
+        assert!((given.high.at(3.3) - 2.145).abs() < 1e-9);
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f table 655, without the two typical

@@ -432,8 +432,11 @@ mod tests {
             let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c, clocks };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
-            let pins =
-                Characteristics { thresholds: Vec::new(), pad_drivers: PadDrivers::default() };
+            let pins = Characteristics {
+                thresholds: Vec::new(),
+                xin_thresholds: Vec::new(),
+                pad_drivers: PadDrivers::default(),
+            };
             let mut shared = Shared::new(sim, nets, gpios, &pins, outputs, 6_500_000, crystal);
             shared.held = u32::from(self.held);
             builder.shared(shared);

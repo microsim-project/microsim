@@ -15,13 +15,21 @@
 //!
 //! The load capacitors and the damping resistor are not checked.
 //!
+//! A clock on XIN takes the place of the crystal: "XIN can also be used as a
+//! single-ended CMOS clock input, with XOUT disconnected" (section 1.4.2).
+//! While the oscillator is disabled, the clock is its output, up to 50 MHz, and
+//! STATUS stays 0. If the firmware enables the oscillator all the same, STABLE
+//! is set once the clock has made the periods of the delay. The clock has to be
+//! in [`CRYSTAL_HZ`] then, the range that CTRL selects. See
+//! [`crate::clocks::inputs`].
+//!
 //! The reset values of CTRL and STARTUP are not defined, so reading one
 //! before the firmware has written it is a fault, as is enabling the
 //! oscillator before STARTUP is written.
 //!
 //! Not modelled, and faults: enabling the oscillator on a board without a
-//! crystal, a clock driven into XIN, invalid values, which set BADWRITE,
-//! the dormant mode and the counter.
+//! crystal or a clock, enabling or disabling it while something runs from it,
+//! invalid values, which set BADWRITE, the dormant mode and the counter.
 
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
@@ -29,7 +37,7 @@ use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::{self, Pll};
+use crate::clocks::{self, Pll, inputs};
 use crate::rp2040::CRYSTAL_HZ;
 
 const CTRL: u32 = 0x000;
@@ -95,6 +103,11 @@ impl Block for Xosc {
                 if tree.plls != [Pll::Off; 2] {
                     return unmodelled("disabling the crystal oscillator while a PLL runs from it");
                 }
+                if tree.runs_from_xosc() {
+                    return unmodelled(
+                        "disabling the crystal oscillator while a clock generator runs from it",
+                    );
+                }
                 tree.with_xosc(None).set(cx)?;
                 self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
@@ -105,6 +118,11 @@ impl Block for Xosc {
                     return unmodelled("the start-up delay before STARTUP is written");
                 };
                 if tree.xosc.is_none() {
+                    if tree.plls != [Pll::Off; 2] || tree.runs_from_xosc() {
+                        return unmodelled(
+                            "enabling the crystal oscillator while the chip runs from XIN",
+                        );
+                    }
                     tree.with_xosc(Some(start(startup, cx)?)).set(cx)?;
                 }
                 self.ctrl = Some(value & 0x00FF_FFFF);
@@ -133,7 +151,7 @@ impl Block for Xosc {
 }
 
 /// The oscillator, enabled now with `startup` in STARTUP, on the crystal
-/// between XIN and XOUT.
+/// between XIN and XOUT or on the clock on XIN.
 ///
 /// A crystal without its load capacitors is a finding. Table 258 gives the
 /// recommended crystal a load capacitance of 10 pF, and the chip's datasheet
@@ -141,27 +159,45 @@ impl Block for Xosc {
 /// its datasheet, has 15 pF at either end.
 fn start(startup: u32, cx: &mut BusCx) -> Result<clocks::Xosc, Refused> {
     let pins = cx.shared::<Shared>().crystal;
+    let times = if startup & X4 != 0 { 4 } else { 1 };
+    let periods = u64::from(startup & DELAY) * 256 * times;
+    let now = cx.clock.time_of_edge(cx.cycle);
     let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
-        return Err(Refused::Unmodelled("the crystal oscillator on a board without a crystal"));
+        if cx.nets.reading_wave(cx.shared::<Shared>().xin).clock().is_none() {
+            return Err(Refused::Unmodelled("the crystal oscillator on a board without a crystal"));
+        }
+        return on_clock(periods, now, cx).map_err(Refused::Unmodelled);
     };
     let refused = |what| Err(Refused::Circuit { part: circuit.component, what });
     let hz = circuit.crystal.frequency.as_hz();
     if !CRYSTAL_HZ.contains(&hz) {
         return refused("a crystal outside the 1 to 15 MHz of the chip's datasheet");
     }
-    let times = if startup & X4 != 0 { 4 } else { 1 };
-    let periods = u64::from(startup & DELAY) * 256 * times;
     // At most 2^24 periods, so the product fits.
     let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
     if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
         return refused("a crystal that takes longer to start than the delay of STARTUP");
     }
-    let now = cx.clock.time_of_edge(cx.cycle);
     for finding in circuit.missing_capacitors(pins, now, "the crystal oscillator") {
         cx.report(finding);
     }
-    Ok(clocks::Xosc { stable_at: now + delay, hz })
+    Ok(clocks::Xosc { stable_at: now + delay, hz, on_clock: false })
 }
+
+/// The oscillator, enabled at `now` on the clock on XIN, with a start-up delay
+/// of `periods`: it "specifies how many clock cycles must be seen" (section
+/// 2.16.3).
+fn on_clock(periods: u64, now: Time, cx: &BusCx) -> Result<clocks::Xosc, &'static str> {
+    let clock = inputs::on_xin(cx.shared::<Shared>(), cx.nets)?.clock;
+    let hz = clock.hz().filter(|hz| CRYSTAL_HZ.contains(hz));
+    let hz = hz.ok_or("a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled")?;
+    let seen = clock.rises().nth_after(now, periods.max(1));
+    let stable_at = seen.ok_or("a clock on XIN whose edges are after all time")?;
+    Ok(clocks::Xosc { stable_at, hz, on_clock: true })
+}
+
+#[cfg(test)]
+mod clock_tests;
 
 #[cfg(test)]
 mod tests {
@@ -292,7 +328,9 @@ mod tests {
         chip.write(0x4000_8030, Size::Word, 2).unwrap();
         assert_eq!(
             chip.write(CTRL, Size::Word, DISABLE),
-            Err(unmodelled("a clock from a crystal oscillator that is not stable"))
+            Err(unmodelled(
+                "disabling the crystal oscillator while a clock generator runs from it"
+            ))
         );
         chip.write(0x4000_8030, Size::Word, 0).unwrap();
         // The system PLL, with a feedback divider of 125, locks.
