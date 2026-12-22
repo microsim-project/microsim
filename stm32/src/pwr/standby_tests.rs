@@ -269,6 +269,66 @@ fn the_pins_are_let_go_in_standby() {
     assert_eq!(levels(&b), [Level::High, Level::High, Level::Low]);
 }
 
+/// PWR's pulls hold the pins in Standby, and as the chip runs again, without a
+/// gap. The other pins float in Standby.
+///
+/// RM0490 rev 6 section 5.3, note 10 of table 27: "This configuration is kept
+/// when exiting Standby mode". Table 39: a pull "can individually be enabled
+/// through the PWR_PUCRx and PWR_PDCRx registers [...] to keep the I/Os at
+/// defined levels".
+#[test]
+fn the_pulls_of_pwr_hold_the_pins_through_standby() {
+    let mut b = bench();
+    b.set(PWR + reg::PUCRA, 1 << 6).set(PWR + reg::PDCRB, 1 << 7);
+    b.set(PWR + reg::CR3, APC | EIWUL | 1).after(Time::from_us(1));
+    let set = b.mcu.sim.now();
+    let levels = |b: &Bench| ["PA6", "PB7", "PA7"].map(|pin| b.level(pin));
+    b.standby();
+    assert_eq!(levels(&b), [Level::High, Level::Low, Level::Floating]);
+    b.press();
+    b.after(Time::from_us(50));
+    assert!(!b.off());
+    assert_eq!(levels(&b), [Level::High, Level::Low, Level::Floating]);
+    assert!(b.went("PA6", Level::High) < set && b.went("PB7", Level::Low) < set);
+    let cr3 = b.pwr(reg::CR3);
+    assert_eq!(cr3, APC | EIWUL | 1);
+    b.set(PWR + reg::CR3, cr3 & !APC);
+    assert_eq!(levels(&b), [Level::Floating; 3]);
+}
+
+/// NRST ends the pulls with Standby.
+///
+/// RM0490 rev 6 section 6.1.2: "System reset sets all registers to their reset
+/// values".
+#[test]
+fn nrst_ends_the_pulls_of_pwr() {
+    let mut b = bench();
+    b.set(PWR + reg::PUCRA, 1 << 6).set(PWR + reg::CR3, APC | EIWUL).standby();
+    assert_eq!(b.level("PA6"), Level::High);
+    b.mcu.drive(b.nrst, Drive::Low);
+    b.after(Time::from_us(5));
+    assert_eq!(b.level("PA6"), Level::Floating);
+}
+
+/// A button to ground wakes the chip with no other pull-up than PWR's: the pin
+/// does not float as the chip goes into Standby.
+///
+/// RM0490 rev 6 sections 5.4.3, 5.4.4 and 5.4.8.
+#[test]
+fn a_button_wakes_the_chip_through_the_pull_up_of_pwr() {
+    let mut b = bench();
+    b.set(PWR + reg::CR3, 0);
+    b.mcu.drive(b.pa0, Drive::HighZ);
+    b.set(PWR + reg::PUCRA, 1).set(PWR + reg::CR3, APC).set(PWR + reg::CR4, 1);
+    b.after(Time::from_us(1)).set(PWR + reg::CR3, APC | 1);
+    b.standby().after(Time::from_ms(1));
+    assert!(b.off());
+    b.mcu.drive(b.pa0, Drive::Low);
+    b.after(Time::from_us(50));
+    assert!(!b.off());
+    assert_eq!(b.pwr(reg::SR1), SBF | 1);
+}
+
 /// NRST keeps its pull-up in Standby. The chip drives it low as it wakes, and
 /// lets it go as it starts.
 ///

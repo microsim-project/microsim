@@ -7,7 +7,7 @@ use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 use microsim_desc::Parameter;
 
-use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071};
+use crate::{Config, Description, Standalone, pwr, stm32c031, stm32f303, stm32g071};
 
 /// GPIOA of the STM32C031 and the STM32G071, and its registers.
 const GPIOA: u32 = 0x5000_0000;
@@ -53,6 +53,26 @@ fn a_pad_pulls_through_the_resistance_of_the_datasheet() {
                 assert_eq!(pa0(Config::new(device).params(param), pull), ohms, "{}", device.name);
             }
         }
+    }
+}
+
+/// PWR pulls a pad through the same resistances as the port does.
+///
+/// RM0490 rev 6 sections 5.4.8 and 5.4.9 give the pulls no values of their own,
+/// and neither does DS13867 rev 4.
+#[test]
+fn pwr_pulls_a_pad_through_the_resistance_of_the_pad() {
+    const PWR: u32 = 0x4000_7000;
+    for (pull, ohms) in [(PULL_UP, 30e3), (PULL_DOWN, 50e3)] {
+        let config = Config::new(stm32c031::device()).params(Param::Typical);
+        let config = config.param("RPU(PA0)", "30 kohm").unwrap();
+        let config = config.param("RPD(PA0)", "50 kohm").unwrap();
+        let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+        mcu.write(0x4002_103C, Size::Word, 1 << 28).unwrap(); // APBENR1: PWR
+        let register = if pull == PULL_UP { pwr::reg::PUCRA } else { pwr::reg::PDCRA };
+        mcu.write(PWR + register, Size::Word, 1).unwrap();
+        mcu.write(PWR + pwr::reg::CR3, Size::Word, pwr::APC).unwrap();
+        assert_eq!(measured(&mut mcu, "PA0", pull == PULL_UP), ohms);
     }
 }
 

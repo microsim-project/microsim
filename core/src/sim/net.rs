@@ -1454,6 +1454,16 @@ impl Nets {
         self.nets[net.0 as usize].drivers.len()
     }
 
+    /// How many components have a driver attached to the net, driving or not.
+    /// One component can have several.
+    pub fn component_count(&self, net: NetId) -> usize {
+        let drivers = &self.nets[net.0 as usize].drivers;
+        let first = |&(index, driver): &(usize, &Driver)| {
+            drivers[..index].iter().all(|other| other.component != driver.component)
+        };
+        drivers.iter().enumerate().filter(first).count()
+    }
+
     /// Whether anything is on `net` besides one driver, such as that of the pin
     /// that asks: another driver, or an element.
     pub fn is_shared(&self, net: NetId) -> bool {
@@ -1816,6 +1826,17 @@ mod tests {
         nets.drive(pulling, Drive::PullUp, Time::ZERO);
         nets.add_driver(other, BENCH, Electrical::PLACEHOLDER);
         assert_eq!(nets.driver_count(net), 2);
+    }
+
+    #[test]
+    fn a_component_counts_once_however_many_drivers_it_has() {
+        let mut nets = Nets::new();
+        let net = nets.add("BUS");
+        assert_eq!(nets.component_count(net), 0);
+        for (component, count) in [(BENCH, 1), (BENCH, 1), (ComponentId(1), 2), (BENCH, 2)] {
+            nets.add_driver(net, component, Electrical::PLACEHOLDER);
+            assert_eq!(nets.component_count(net), count);
+        }
     }
 
     #[test]

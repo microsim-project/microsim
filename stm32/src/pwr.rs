@@ -6,9 +6,8 @@
 //! PWR selects the low-power mode that deep sleep enters, the wake-up pins
 //! that end Standby and Shutdown, and the pulls that hold the pins there.
 //! Standby is modelled on the C0 alone, and Shutdown on neither. The internal
-//! wake-up line (EIWUL) and the pulls of PWR_PUCRx and PWR_PDCRx while APC is
-//! clear are kept, and change nothing. The backup registers PWR_BKPxR keep what
-//! is written to them.
+//! wake-up line (EIWUL) is kept, and changes nothing. The backup registers
+//! PWR_BKPxR keep what is written to them.
 //!
 //! A wake-up pin that PWR_CR3 enables sets its flag in PWR_SR1 when it goes
 //! to the level that PWR_CR4 selects, whatever mode the chip is in, and
@@ -78,6 +77,20 @@
 // chip from Standby (the model: as long as they take to reset a running one),
 // and how long after the pin's edge the wake-up time starts.
 //!
+//! While PWR_CR3's APC is set, the pads have the pulls of PWR_PUCRx and
+//! PWR_PDCRx beside those of GPIOx_PUPDR, with the pull-down for a pad that is
+//! set in both. They hold the pads through Standby and after it, until
+//! firmware clears APC or a system reset does. Opposite pulls from PWR and the
+//! port, which section 8.5.4 rules out, leave the pin at an unknown level.
+//!
+//! The model has them act in every mode. Sections 5.4.8 to 5.4.17 have a bit
+//! "activate" a pull while APC is set, without naming a mode, section 8.5.4
+//! warns of the opposite pull in GPIOx_PUPDR, which acts only while the chip
+//! runs, and note 10 of table 27 has the configuration "kept when exiting
+//! Standby mode". But that note, table 39 and RM0444 rev 6 section 7.3.4 write
+//! of the pulls for Standby and Shutdown alone.
+// TODO: measure on hardware: whether the pulls act in Run and Stop mode.
+//!
 //! WUFI, the flag of the internal wake-up line, reads 0. PWR_SR2's
 //! FLASH_RDY reads 1, as the flash memory is powered down only in Stop mode,
 //! when nothing reads it. Section 5.4.6 gives the register the reset value 0,
@@ -96,8 +109,7 @@
 //! and accesses with the clock disabled in RCC. So are the reserved values of
 //! LPMS, the flash power-down in Sleep (FPD_SLP), which the core enters and
 //! whose wake-up the model does not delay, and a wake-up pin that the part's
-//! package has no pin for. So is APC with a pull set, as sections 5.4.8 to
-//! 5.4.17 do not say whether the pulls act outside Standby and Shutdown.
+//! package has no pin for.
 //!
 //! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
 //! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
@@ -490,6 +502,15 @@ pub fn add(
         WakeUpPin { bit: number - 1, pin, seen: None }
     });
     let wake_up_pins = wake_up_pins.collect();
+    let mut pads = Vec::new();
+    for (port, letter) in ('A'..='F').enumerate() {
+        for pin in (0..16).filter(|pin| ports[port] >> pin & 1 != 0) {
+            let net = cx.shared.inputs[&letter].pads[pin].net;
+            let electrical = cx.pulls.of(&format!("P{letter}{pin}"));
+            let driver = cx.sim.add_driver(net, electrical);
+            pads.push(Pull { port, pin, driver, driven: Drive::HighZ });
+        }
+    }
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.add_driver(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -509,6 +530,7 @@ pub fn add(
         sram: chip.ram.0,
         woken: (woken, false),
         pulls: [0; 12],
+        pads,
         bkp: [0; 4],
         waker: None,
         entered: Time::ZERO,
@@ -540,6 +562,16 @@ enum Standby {
     Entering,
     /// It waits for something to wake it.
     Asleep,
+}
+
+/// PWR's own pull on a pad.
+#[derive(Clone, Debug)]
+struct Pull {
+    /// The port, from 0 for A, and the pin.
+    port: usize,
+    pin: usize,
+    driver: DriverId,
+    driven: Drive,
 }
 
 /// The bits of `pins`.
@@ -575,6 +607,8 @@ pub struct Pwr {
     /// PWR_PUCRx and PWR_PDCRx, by `(offset - PUCRA) / 4`, with those of a
     /// port the chip lacks unused.
     pulls: [u32; 12],
+    /// The pads that have pulls.
+    pads: Vec<Pull>,
     bkp: [u32; 4],
     waker: Option<Waker>,
     /// When the chip last went into Stop mode.
@@ -638,9 +672,26 @@ impl Pwr {
         })
     }
 
-    /// Whether a pull is set in any of PWR_PUCRx and PWR_PDCRx.
-    fn any_pull(&self) -> bool {
-        self.pulls.iter().any(|&pulls| pulls != 0)
+    /// Pull the pads as PWR_PUCRx, PWR_PDCRx and APC say.
+    ///
+    /// Sections 5.4.8 to 5.4.17: a pull-up acts only "while the corresponding
+    /// PDi bit is zero", and a pull-down whatever PUi is.
+    fn apply_pulls(&mut self, cx: &mut BusCx) {
+        let applied = self.cr3 & APC != 0;
+        for Pull { port, pin, driver, driven } in &mut self.pads {
+            let set = |register: usize| applied && self.pulls[register] >> *pin & 1 != 0;
+            let drive = if set(2 * *port + 1) {
+                Drive::PullDown
+            } else if set(2 * *port) {
+                Drive::PullUp
+            } else {
+                Drive::HighZ
+            };
+            if drive != *driven {
+                *driven = drive;
+                cx.drive(*driver, drive);
+            }
+        }
     }
 
     /// Refuse a register's `value` with a bit set that is neither one of
@@ -668,10 +719,6 @@ impl Pwr {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        const APPLIED: PeripheralFault = PeripheralFault::Unmodelled {
-            what: "PWR_CR3's APC with a pull set in PWR_PUCRx or PWR_PDCRx, which the manual \
-                   does not say acts outside Standby and Shutdown",
-        };
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if self.layout.voltage_scaling => {
@@ -698,10 +745,8 @@ impl Pwr {
                         "a wake-up pin enabled in PWR_CR3 that the package has no pin for",
                     )],
                 )?;
-                if value & APC != 0 && self.any_pull() {
-                    return Err(APPLIED);
-                }
                 self.configure_pins(value, self.cr4, cx);
+                self.apply_pulls(cx);
             }
             reg::CR4 => {
                 self.check_pins(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
@@ -728,10 +773,8 @@ impl Pwr {
                     "a reserved bit of PWR_PDCRx"
                 };
                 refuse(value, &[(!bits, what)])?;
-                if value != 0 && self.cr3 & APC != 0 {
-                    return Err(APPLIED);
-                }
                 self.pulls[((offset - reg::PUCRA) / 4) as usize] = value;
+                self.apply_pulls(cx);
             }
         }
         Ok(())
@@ -1036,7 +1079,7 @@ impl Peripheral for Pwr {
     ///
     /// Only a power-on reset clears SBF (RM0490 rev 6 section 5.4.5). Standby
     /// sets it, and resets PWR_CR1 only (sections 5.4.1 to 5.4.18).
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.cr1 = CR1_RESET;
         self.cr2 = CR2_RESET;
         self.starts = None;
@@ -1054,6 +1097,7 @@ impl Peripheral for Pwr {
             pin.seen = None;
         }
         self.pulls = [0; 12];
+        self.apply_pulls(cx);
         self.bkp = [0; 4];
         Ok(())
     }

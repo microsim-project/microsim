@@ -37,8 +37,10 @@
 //! The pulls have the resistances of the parameters RPU and RPD: see
 //! [`microsim_desc::Pulls`].
 //!
-//! In Standby, the pins are in analog mode (table 39), and drive nothing until
-//! the chip leaves it.
+//! PWR can pull the pads too, with drivers of its own (see [`crate::pwr`]).
+//!
+//! In Standby, the pins are in analog mode (table 39), and the port drives
+//! nothing until the chip leaves it.
 //!
 //! Not modelled: output speed, and locking the configuration (LCKR, a
 //! fault).
@@ -517,7 +519,7 @@ impl Regs {
             let Pin { net, input } = pins[pin];
             match cx.nets.reading_at(input, time) {
                 Level::High => value |= 1 << pin,
-                Level::Floating if cx.nets.driver_count(net) > 1 => {
+                Level::Floating if cx.nets.component_count(net) > 1 => {
                     cx.report(Finding::floating_input(net, time, "a GPIO input data register"));
                 }
                 Level::Unknown | Level::Conflict => {

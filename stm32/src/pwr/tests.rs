@@ -3,14 +3,18 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::stm32c031::device;
+use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const PWR: u32 = 0x4000_7000;
+const GPIOA: u32 = 0x5000_0000;
+const GPIOF: u32 = 0x5000_1400;
+const RCC_IOPENR: u32 = 0x4002_1034;
 const RCC_APBENR1: u32 = 0x4002_103C;
 /// RCC_APBENR1's PWREN. RM0490 rev 6 section 6.4.14.
 const PWREN: u32 = 1 << 28;
@@ -56,6 +60,15 @@ const SLEEP: &[u8] = thumb_asm!(
 /// A C031 sleeping in a WFI loop, with PWR's clock enabled.
 fn bench() -> Standalone {
     let mut mcu = Standalone::new(device()).unwrap();
+    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    clock(&mut mcu);
+    mcu
+}
+
+/// The chip of [`bench`], past its power-on reset and with PF2 a GPIO pin.
+fn started_with_pf2() -> Standalone {
+    let config = Config::new(device()).option("NRST_MODE", 0b10).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     clock(&mut mcu);
     mcu
@@ -272,24 +285,109 @@ fn absent_registers_are_not_modelled() {
     }
 }
 
-/// APC applies the pulls of the pull registers. Sections 5.4.8 to 5.4.17
-/// do not limit that to Standby and Shutdown, while note 10 of table 27
-/// does, so the model refuses APC with a pull set, in either order.
+/// The level of every pad that has pulls in PWR.
+fn pads(mcu: &Standalone) -> Vec<(String, Level)> {
+    let pads = PULLS.iter().zip(['A', 'B', 'C', 'D', 'F']).flat_map(|(&(_, bits), port)| {
+        let pins = (0..16).filter(move |pin| bits >> pin & 1 != 0);
+        pins.map(move |pin| format!("P{port}{pin}"))
+    });
+    pads.map(|pad| (pad.clone(), mcu.nets().level(mcu.pin(&pad).unwrap()))).collect()
+}
+
+/// While APC is set, each bit of PWR_PUCRx and PWR_PDCRx pulls its own pad, in
+/// Run mode too, in whichever order they are set. Without it, none does.
 ///
-/// RM0490 rev 6 sections 5.4.3 and 5.4.8 to 5.4.17, and table 27.
+/// Sources disagree. RM0490 rev 6 sections 5.4.8 to 5.4.17: a bit set while APC
+/// is set "activates" a pull, with no mode named, and section 8.5.4 rules out
+/// the opposite pull in GPIOx_PUPDR, which only a chip that runs has. RM0444
+/// rev 6 section 7.3.4 has PWR control the pins "instead" of the ports in
+/// Standby and Shutdown mode, and names no other mode.
 #[test]
-fn applied_pulls_are_refused() {
-    let refusal = refused(
-        "PWR_CR3's APC with a pull set in PWR_PUCRx or PWR_PDCRx, which the manual does not \
-         say acts outside Standby and Shutdown",
-    );
+fn each_pull_bit_pulls_its_pad_while_apc_is_set() {
+    let mut mcu = started_with_pf2();
+    // The debug pins let go: PA13 and PA14 in analog mode.
+    mcu.write(RCC_IOPENR, Size::Word, 1).unwrap();
+    mcu.write(GPIOA, Size::Word, 0xFFFF_FFFF).unwrap();
+    let idle = pads(&mcu);
+    assert_eq!(idle.len(), 16 + 16 + 5 + 4 + 3);
+    assert!(idle.iter().all(|(_, level)| *level == Level::Floating), "{idle:?}");
+    for (pucr, bits) in PULLS {
+        for (offset, pulled) in [(pucr, Level::High), (pucr + 4, Level::Low)] {
+            for bit in (0..16).filter(|bit| bits >> bit & 1 != 0) {
+                write(&mut mcu, reg::CR3, EIWUL).unwrap();
+                write(&mut mcu, offset, 1 << bit).unwrap();
+                assert_eq!(pads(&mcu), idle, "{offset:#x} bit {bit} without APC");
+                write(&mut mcu, reg::CR3, EIWUL | APC).unwrap();
+                let port = char::from(b'A' + u8::try_from((pucr - reg::PUCRA) / 8).unwrap());
+                let mut set = pads(&mcu);
+                set.retain(|(_, level)| *level != Level::Floating);
+                assert_eq!(set, [(format!("P{port}{bit}"), pulled)]);
+                write(&mut mcu, offset, 0).unwrap();
+                assert_eq!(pads(&mcu), idle, "{offset:#x} bit {bit} cleared");
+            }
+        }
+    }
+}
+
+/// A pad with both bits set is pulled down.
+///
+/// RM0490 rev 6 section 5.4.8: PUi acts "while the corresponding PDi bit is
+/// zero". Section 5.4.9 has no such condition for PDi.
+#[test]
+fn the_pull_down_wins_over_the_pull_up() {
     let mut mcu = bench();
-    write(&mut mcu, reg::PDCRB, 1).unwrap();
-    assert_eq!(write(&mut mcu, reg::CR3, EIWUL | APC), refusal);
+    write(&mut mcu, reg::CR3, APC).unwrap();
+    let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PB3").unwrap());
+    write(&mut mcu, reg::PUCRB, 1 << 3).unwrap();
+    assert_eq!(level(&mcu), Level::High);
+    write(&mut mcu, reg::PDCRB, 1 << 3).unwrap();
+    assert_eq!(level(&mcu), Level::Low);
+    write(&mut mcu, reg::PDCRB, 0).unwrap();
+    assert_eq!(level(&mcu), Level::High);
+}
+
+/// Opposite pulls from PWR and the port leave a pin at a level nobody knows.
+///
+/// RM0490 rev 6 section 8.5.4: "On the same pin, this pull up/down must not be
+/// activated when a pull down/up is set through the PWR_PDCRx/PWR_PUCRx
+/// registers." PA13 has the port's pull-up after a reset (section 8.3.2).
+#[test]
+fn opposite_pulls_of_pwr_and_the_port_cancel_out() {
     let mut mcu = bench();
-    write(&mut mcu, reg::CR3, EIWUL | APC).unwrap();
-    assert_eq!(write(&mut mcu, reg::PUCRA, 1 << 5), refusal);
-    write(&mut mcu, reg::PUCRA, 0).unwrap();
+    write(&mut mcu, reg::CR3, APC).unwrap();
+    let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PA13").unwrap());
+    assert_eq!(level(&mcu), Level::High);
+    write(&mut mcu, reg::PDCRA, 1 << 13).unwrap();
+    assert_eq!(level(&mcu), Level::Unknown);
+}
+
+/// A port's IDR reads as 0 for a pin that floats with nothing on the board
+/// connected to it, without a finding, although the chip has more than one
+/// driver on the pad: PWR's pulls and NRST's.
+#[test]
+fn an_unconnected_pin_that_floats_is_no_finding() {
+    let mut mcu = started_with_pf2();
+    mcu.write(RCC_IOPENR, Size::Word, 1 << 5 | 1).unwrap();
+    for port in [GPIOA, GPIOF] {
+        mcu.write(port, Size::Word, 0).unwrap();
+        assert_eq!(mcu.read(port + 0x10, Size::Word).map(|idr| idr & 0xFF), Ok(0), "{port:#x}");
+    }
+}
+
+/// Every reset ends the pulls, as it clears the registers.
+///
+/// RM0490 rev 6 section 6.1.2.
+#[test]
+fn every_reset_ends_the_pulls() {
+    for cause in [Reset::PowerOn, Reset::External, Reset::Software, Reset::Watchdog] {
+        let mut mcu = bench();
+        write(&mut mcu, reg::PUCRB, 1).unwrap();
+        write(&mut mcu, reg::CR3, APC).unwrap();
+        let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PB0").unwrap());
+        assert_eq!(level(&mcu), Level::High);
+        mcu.reset(cause).unwrap();
+        assert_eq!(level(&mcu), Level::Floating, "{cause:?}");
+    }
 }
 
 /// The backup registers keep 16 bits each.
