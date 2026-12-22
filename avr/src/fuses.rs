@@ -17,10 +17,11 @@
 //! was built for, in sections that a programmer writes or checks. The chip
 //! takes its fuses from its [`Config`](crate::mega::Config), so the ELF
 //! file's have to be the same. Its signature has to be the chip's. Its lock
-//! bits are taken where they concern only a programmer, and the chip keeps
-//! them for software to read.
+//! bits are taken where they concern only a programmer, or where
+//! self-programming, which the boot lock bits restrict, is modelled. The chip
+//! keeps them for software to read.
 
-use crate::device::Device;
+use crate::device::{Device, Model};
 use crate::eeprom::ELF_ADDRESS;
 use microsim_core::chip::oscillator::{CrystalCircuit, Pins, crystal_circuit};
 use microsim_core::sim::Time;
@@ -537,12 +538,16 @@ pub(crate) fn check_fuses(
 /// Check the lock bit bytes `data` of an ELF file, from the lock byte `offset`.
 /// The lock bits LB concern only a programmer, DS40002061B section 27.5: they
 /// do "not control reading nor writing by LPM/SPM". The boot lock bits restrict
-/// LPM, SPM and interrupts, tables 27-2 and 27-3, which is not modelled.
+/// LPM, SPM and interrupts, tables 27-2 and 27-3, which is modelled only with
+/// self-programming, as on the ATmega2560.
 pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     let Some(bytes) = device.locks.get(start..start + data.len()) else {
         return Err(LoadError::OutOfRange { addr: LOCK_ADDRESS + offset, len: data.len() });
     };
+    if device.models.iter().any(|planned| matches!(planned.model, Model::Spm { .. })) {
+        return Ok(());
+    }
     for (byte, value) in bytes.iter().zip(data) {
         for field in byte.fields.iter().filter(|field| field.name != "LB") {
             let bits = (value & field.mask()) >> field.bit;
@@ -582,8 +587,9 @@ pub(crate) fn check_signature(device: &Device, offset: u32, data: &[u8]) -> Resu
 
 /// Where avr-gcc links the `.fuse` section.
 const FUSE_ADDRESS: u32 = 0x82_0000;
-/// Where avr-gcc links the `.lock` section.
-const LOCK_ADDRESS: u32 = 0x83_0000;
+/// Where avr-gcc links the `.lock` section, and where the chip's memory has
+/// the lock bits for self-programming to write.
+pub(crate) const LOCK_ADDRESS: u32 = 0x83_0000;
 /// Where avr-gcc links the `.signature` section.
 const SIGNATURE_ADDRESS: u32 = 0x84_0000;
 /// Where the region of the signature ends, and that of the user signatures

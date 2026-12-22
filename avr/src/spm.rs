@@ -33,7 +33,17 @@
 //! - With RWWSRE, it clears RWWSB and erases the buffer (section 29.7.1). While
 //!   an erase or a write is under way that does nothing: "The RWW section
 //!   cannot be re-enabled while the Flash is busy".
+//! - With BLBSET, it programs the lock bits that are clear in R0 (section
+//!   29.6.7). The chip's memory keeps them.
 //! - With SIGRD, it does nothing (section 29.7.1).
+//!
+//! The boot lock bits protect the application section, BLB0, and the boot
+//! loader section, BLB1 (tables 29-2 and 29-3). The chip checks them: an
+//! erase or write of a section whose BLBx1 is programmed faults, as does an
+//! (E)LPM from the other section of one whose BLBx2 is, as the datasheet
+//! does not say what either does. With BLB12 programmed, interrupts are
+//! disabled while the CPU runs from the boot loader section, as the vectors
+//! are in the application section.
 //!
 //! An LPM or ELPM within three cycles of a write of SPMCSR with BLBSET or
 //! SIGRD, and SPMEN, reads the fuses and lock bits, or the signature row,
@@ -42,9 +52,11 @@
 //! calibration byte of the RC oscillator faults, as what OSCCAL resets to is
 //! not decided, and so do the reserved addresses.
 //!
-//! A page erase or write takes the parameter tSPM, which the calibrated RC
-//! oscillator times, whatever the system clock (section 29.6.12). SPMEN and
-//! PGERS or PGWRT stay set until it is over. In the Read-While-Write section
+//! A page erase or write, or a write of the lock bits, takes the parameter
+//! tSPM, which the calibrated RC oscillator times, whatever the system clock
+//! (section 29.6.12 and table 29-6). SPMEN and PGERS, PGWRT or BLBSET stay set
+//! until it is over. While the lock bits are written, all of the flash can be
+//! read. In the Read-While-Write section
 //! it sets RWWSB, and while RWWSB is set that section cannot be read: a fetch
 //! or LPM from it faults (section 29.3.1), until RWWSRE or a page load clears
 //! RWWSB. Another SPM while the flash is busy faults: "only one SPM
@@ -58,9 +70,8 @@
 //!
 //! # Not modelled
 //!
-//! A fault: setting the lock bits with BLBSET (section 29.6.7), and a reset
-//! while the flash is busy, which "will be completed provided that the power
-//! supply voltage is sufficient" (section 29.6.11).
+//! A fault: a reset while the flash is busy, which "will be completed
+//! provided that the power supply voltage is sufficient" (section 29.6.11).
 //!
 //! The EEPROM has no writes, so none blocks SPM (section 29.6.8).
 // TODO: measure on hardware how many cycles SPM takes. DS40002198B section
@@ -69,6 +80,7 @@
 // and 6 when it stores a word, starts an erase or a write, or clears RWWSB.
 // An erase or write in the NRWW section adds the time until it is over.
 
+use crate::fuses::LOCK_ADDRESS;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -157,17 +169,29 @@ pub struct Flash {
     pub rww_words: u32,
 }
 
-/// What a page erase or write does to the flash.
+/// What a page erase or write does to the flash, or a write of the lock
+/// bits to them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Operation {
-    Erase { page: u32 },
-    Write { page: u32, words: Vec<u16> },
+    Erase {
+        page: u32,
+    },
+    Write {
+        page: u32,
+        words: Vec<u16>,
+    },
+    /// The lock bits to program, those that are clear.
+    Lock {
+        bits: u8,
+    },
 }
 
 impl Operation {
-    fn page(&self) -> u32 {
+    /// The page it changes, if it changes the flash.
+    fn page(&self) -> Option<u32> {
         match self {
-            Operation::Erase { page } | Operation::Write { page, .. } => *page,
+            Operation::Erase { page } | Operation::Write { page, .. } => Some(*page),
+            Operation::Lock { .. } => None,
         }
     }
 
@@ -176,6 +200,7 @@ impl Operation {
         match self {
             Operation::Erase { .. } => PGERS,
             Operation::Write { .. } => PGWRT,
+            Operation::Lock { .. } => BLBSET,
         }
     }
 }
@@ -316,6 +341,12 @@ impl Regs {
         }
     }
 
+    /// Whether an SPM at `cycle` from the boot loader section would erase or
+    /// write a page, for the chip to check the boot lock bits first.
+    pub fn writes_at(&self, cycle: u64) -> bool {
+        self.armed_at(cycle).is_some_and(|armed| matches!(armed.bits, ERASE | WRITE))
+    }
+
     /// Forget a command whose cycles are over by `cycle`.
     fn expire(&mut self, cycle: u64) {
         if let Some(armed) = self.armed.filter(|armed| cycle > armed.until) {
@@ -402,11 +433,7 @@ impl Regs {
                 self.start(Operation::Write { page, words }, cx)?;
                 self.buffer.fill(None);
             }
-            LOCK => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "setting the lock bits by SPM (SPMCSR BLBSET)",
-                });
-            }
+            LOCK => self.start(Operation::Lock { bits: data as u8 }, cx)?,
             bits => unreachable!("not a command: {bits:#04x}"),
         }
         cx.halt_core(ACTING);
@@ -421,29 +448,35 @@ impl Regs {
     /// Start an erase or a write of a page. One in the No Read-While-Write
     /// section halts the CPU until it is over: the SPM waits for it.
     /// Otherwise RWWSB is set.
+    ///
+    /// A write of the lock bits does neither: "When programming the Lock bits
+    /// the entire Flash can be read during the operation" (section 29.6.7).
     fn start(&mut self, operation: Operation, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.in_nrww(operation.page()) {
-            cx.defer()?;
-        } else {
-            self.rwwsb = true;
+        match operation.page() {
+            Some(page) if self.in_nrww(page) => cx.defer()?,
+            Some(_) => self.rwwsb = true,
+            None => {}
         }
         self.busy = Some(operation.clone());
         self.started = Some(operation);
         Ok(())
     }
 
-    /// An erase or a write is over: change the flash.
+    /// An operation is over: change the flash, or the lock bits, which the
+    /// chip's memory has at [`LOCK_ADDRESS`].
     fn finish(&mut self, operation: &Operation, cx: &mut BusCx) {
         let bytes = self.flash.page_words * 2;
-        let addr = operation.page() * bytes;
         cx.memory(match operation {
-            Operation::Erase { .. } => MemoryRequest::Erase { addr, len: bytes },
-            Operation::Write { words, .. } => {
+            Operation::Erase { page } => MemoryRequest::Erase { addr: page * bytes, len: bytes },
+            Operation::Write { page, words } => {
                 let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-                MemoryRequest::Program { addr, data }
+                MemoryRequest::Program { addr: page * bytes, data }
+            }
+            Operation::Lock { bits } => {
+                MemoryRequest::Program { addr: LOCK_ADDRESS, data: vec![*bits] }
             }
         });
-        if self.in_nrww(operation.page()) {
+        if operation.page().is_some_and(|page| self.in_nrww(page)) {
             cx.answer(Ok(0));
         }
         self.busy = None;

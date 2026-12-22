@@ -8,7 +8,7 @@ use crate::mega::{Image, Mega, Standalone, Stop};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, load_elf_for, run_to_halt};
 use microsim_asm::avr_asm;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, Segment, parse_elf};
 
 /// The byte address of the boot loader section with BOOTSZ at its default,
 /// 4096 words (table 29-13).
@@ -579,24 +579,6 @@ fn spm_ready_after_an_nrww_erase_comes_once_the_cpu_runs_again() {
     assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
 }
 
-/// Section 29.6.7: setting the boot lock bits is not modelled.
-#[test]
-fn setting_the_lock_bits_faults() {
-    let mut mcu = in_boot(avr_asm!(
-        mcu = "atmega2560",
-        "
-            ldi r24, 0x09       ; BLBSET | SPMEN
-            out SPMCSR, r24
-            spm
-        done:
-            rjmp done
-        "
-    ));
-    let fault =
-        PeripheralFault::Unmodelled { what: "setting the lock bits by SPM (SPMCSR BLBSET)" };
-    assert_eq!(mcu.run(1000), Err(in_spm(fault)));
-}
-
 /// Section 29.6.4: the SPM Ready interrupt is requested while SPMIE is set
 /// and SPMEN clear, here once an RWWSRE after an erase is over. Table 14-1
 /// has its vector at word 0x50, in the RWW section, which can be read again,
@@ -867,5 +849,253 @@ fn a_read_of_a_reserved_address_of_the_rows_faults() {
         "
     ));
     let what = "a read of a reserved address of the fuses, lock bits or signature";
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
+}
+
+/// The chip of [`board`] with the program of an ELF file in the boot loader
+/// section, and the lock byte `lock`, as a programmer writes them.
+fn in_boot_locked(elf: &[u8], lock: u8) -> Standalone {
+    let mut mcu = board().build().unwrap();
+    let segments = [
+        Segment { addr: BOOT, data: elf_flash(elf) },
+        Segment { addr: 0x83_0000, data: vec![lock] },
+    ];
+    mcu.load(&segments).unwrap();
+    mcu
+}
+
+/// Program the lock bits with R0 = `r16`, then read them into r20, with
+/// SPMCSR during the write in r21.
+const SET_LOCKS: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        ldi r31, 0
+        ldi r30, 1
+        mov r0, r16
+        ldi r24, 0x09           ; BLBSET | SPMEN
+        out SPMCSR, r24
+        spm
+        in r21, SPMCSR
+    wait:
+        in r17, SPMCSR
+        sbrc r17, 0
+        rjmp wait
+        out SPMCSR, r24
+        lpm r20, Z
+    done:
+        rjmp done
+    "
+);
+
+/// Section 29.6.7: with BLBSET and SPMEN, SPM programs the lock bits that
+/// are clear in R0, here BLB11. Table 29-6: that takes tSPM, with SPMEN and
+/// BLBSET set and RWWSB clear meanwhile.
+#[test]
+fn spm_with_blbset_programs_the_lock_bits() {
+    let mut mcu = in_boot(SET_LOCKS);
+    mcu.cpu.r[16] = 0xEF;
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0xEF, 0x09));
+    assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
+}
+
+/// Section 29.4: the boot lock bits "can be cleared by a Chip Erase command
+/// only". A one in R0 leaves a programmed bit programmed.
+#[test]
+fn spm_with_blbset_does_not_unprogram_a_lock_bit() {
+    let mut mcu = in_boot_locked(SET_LOCKS, 0xEF);
+    mcu.cpu.r[16] = 0xFB;
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 0xEB);
+}
+
+/// Section 29.6.7: "When programming the Lock bits the entire Flash can be
+/// read during the operation", the RWW section too.
+#[test]
+fn the_flash_can_be_read_while_the_lock_bits_are_written() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 0xFF
+            mov r0, r16
+            ldi r24, 0x09
+            out SPMCSR, r24
+            spm
+            ldi r31, hi8(0x200)
+            ldi r30, lo8(0x200)
+            lpm r20, Z
+            in r21, SPMCSR
+        done:
+            rjmp done
+        "
+    ));
+    mcu.mem.load_flash(0x200, &[0x5A]).unwrap();
+    run_to_halt(&mut mcu);
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x5A, 0x09));
+}
+
+/// Erase the page at RAMPZ:Z = r18:r31:r30.
+const ERASE: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        out RAMPZ, r18
+        ldi r24, 0x03
+        out SPMCSR, r24
+        spm
+    done:
+        rjmp done
+    "
+);
+
+/// An SPM erase of `addr`, a byte address, from the boot loader section with
+/// the lock byte `lock`.
+fn erase_locked(addr: u32, lock: u8) -> Result<Stop, Fault> {
+    let mut mcu = in_boot_locked(ERASE, lock);
+    let [z_low, z_high, rampz, _] = addr.to_le_bytes();
+    (mcu.cpu.r[30], mcu.cpu.r[31], mcu.cpu.r[18]) = (z_low, z_high, rampz);
+    mcu.run(1_000_000)
+}
+
+/// Table 29-2: in BLB0 modes 2 and 3, "SPM is not allowed to write to the
+/// Application section", and table 29-3 says the same of BLB1 and the boot
+/// loader section. What it does instead is not said, so it faults. In mode 4
+/// and in the other section, SPM writes.
+#[test]
+fn spm_does_not_write_a_section_that_the_boot_lock_bits_protect() {
+    let what = "an SPM erase or write of a section that the boot lock bits protect";
+    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    for blb0 in [0b10, 0b00] {
+        assert_eq!(erase_locked(0x200, 0xF3 | blb0 << 2), locked, "BLB0 = {blb0:02b}");
+    }
+    assert_eq!(erase_locked(0x200, 0xF7), Ok(Stop::Halted), "BLB0 = 01");
+    assert_eq!(erase_locked(LAST_PAGE, 0xF3), Ok(Stop::Halted), "the boot loader section");
+    for blb1 in [0b10, 0b00] {
+        assert_eq!(erase_locked(LAST_PAGE, 0xCF | blb1 << 4), locked, "BLB1 = {blb1:02b}");
+    }
+}
+
+/// Read the byte at 0x200, in the application section, into r20.
+const READ_APPLICATION: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        ldi r31, hi8(0x200)
+        ldi r30, lo8(0x200)
+        lpm r20, Z
+    done:
+        rjmp done
+    "
+);
+
+/// Table 29-2: in BLB0 modes 3 and 4, "(E)LPM executing from the Boot Loader
+/// section is not allowed to read from the Application section". What it
+/// reads is not said, so it faults. From the application section it reads.
+#[test]
+fn lpm_from_the_boot_loader_section_does_not_read_a_protected_application_section() {
+    let what = "an (E)LPM of a section that the boot lock bits protect";
+    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    for lock in [0xF3, 0xF7] {
+        assert_eq!(in_boot_locked(READ_APPLICATION, lock).run(1000), locked, "{lock:#04x}");
+    }
+    let mut mcu = in_boot_locked(READ_APPLICATION, 0xFB);
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted), "mode 2");
+    let mut mcu = board().unprogram("BOOTRST").build().unwrap();
+    let segments = [
+        Segment { addr: 0, data: elf_flash(READ_APPLICATION) },
+        Segment { addr: 0x83_0000, data: vec![0xF3] },
+    ];
+    mcu.load(&segments).unwrap();
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted), "from the application section");
+}
+
+/// Table 29-3: in BLB1 modes 3 and 4, "(E)LPM executing from the Application
+/// section is not allowed to read from the Boot Loader section".
+#[test]
+fn lpm_from_the_application_section_does_not_read_a_protected_boot_loader_section() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 3
+            out RAMPZ, r16
+            ldi r31, 0xE0
+            ldi r30, 0
+            elpm r20, Z
+        done:
+            rjmp done
+        "
+    );
+    let read = |lock: u8| {
+        let mut mcu = board().unprogram("BOOTRST").build().unwrap();
+        let segments = [
+            Segment { addr: 0, data: elf_flash(program) },
+            Segment { addr: 0x83_0000, data: vec![lock] },
+        ];
+        mcu.load(&segments).unwrap();
+        mcu.run(1000)
+    };
+    let what = "an (E)LPM of a section that the boot lock bits protect";
+    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    assert_eq!(read(0xCF), locked, "mode 3");
+    assert_eq!(read(0xDF), locked, "mode 4");
+    assert_eq!(read(0xEF), Ok(Stop::Halted), "mode 2");
+}
+
+/// Table 29-3: in BLB1 modes 3 and 4, "If Interrupt Vectors are placed in
+/// the Application section, interrupts are disabled while executing from
+/// the Boot Loader section". They are there with IVSEL clear. SPM Ready,
+/// requested at once, waits until the program jumps to the application
+/// section.
+#[test]
+fn the_boot_lock_bits_disable_interrupts_in_the_boot_loader_section() {
+    let mut mcu = in_boot_locked(
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+                rjmp main
+            handler:
+                ldi r16, 0
+                out SPMCSR, r16
+                inc r21
+                reti
+            main:
+                ldi r16, 0x80       ; SPMIE
+                out SPMCSR, r16
+                sei
+                nop
+                nop
+                mov r22, r21
+                jmp 0x200
+            "
+        ),
+        0xDF,
+    );
+    let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
+    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    let application = avr_asm!(mcu = "atmega2560", "nop\n nop\n done: rjmp done");
+    mcu.mem.load_flash(0x200, &elf_flash(application)).unwrap();
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[22], mcu.cpu.r[21]), (0, 1));
+}
+
+/// Table 29-3 does not say whether an interrupt wakes the chip from sleep
+/// while the boot lock bits disable interrupts. It faults.
+#[test]
+fn an_interrupt_in_sleep_in_a_locked_boot_loader_section_faults() {
+    let mut mcu = in_boot_locked(
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+                ldi r16, 0x80       ; SPMIE
+                out SPMCSR, r16
+                sei
+                ldi r16, 1          ; SE, idle
+                out SMCR, r16
+                sleep
+            done:
+                rjmp done
+            "
+        ),
+        0xDF,
+    );
+    let what = "an interrupt in sleep while the boot lock bits disable interrupts";
     assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
 }

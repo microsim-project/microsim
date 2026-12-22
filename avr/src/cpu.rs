@@ -489,13 +489,13 @@ impl Cpu {
                     0x2 => self.r[d] = self.load_pre_dec(bus, Z)?,
                     0x4 => {
                         // LPM Rd, Z
-                        self.r[d] = self.read_program_byte(bus, self.reg16(Z))?;
+                        self.r[d] = self.read_program_byte(bus, at, self.reg16(Z))?;
                         return Ok(3);
                     }
                     0x5 => {
                         // LPM Rd, Z+
                         let z = self.reg16(Z);
-                        self.r[d] = self.read_program_byte(bus, z)?;
+                        self.r[d] = self.read_program_byte(bus, at, z)?;
                         self.set_reg16(Z, z.wrapping_add(1));
                         return Ok(3);
                     }
@@ -503,7 +503,7 @@ impl Cpu {
                     // cycles. DS40002198B section 6.53 and table 6-53. A
                     // chip without RAMPZ has neither.
                     0x6 if self.config.rampz_mask != 0 => {
-                        self.r[d] = self.read_far_program_byte(bus, self.extended_z_byte())?;
+                        self.r[d] = self.read_far_program_byte(bus, at, self.extended_z_byte())?;
                         return Ok(3);
                     }
                     0x7 if self.config.rampz_mask != 0 => {
@@ -514,7 +514,7 @@ impl Cpu {
                             return Err(ComponentFault::Unpredictable { pc: at, what }.into());
                         }
                         let address = self.extended_z_byte();
-                        self.r[d] = self.read_far_program_byte(bus, address)?;
+                        self.r[d] = self.read_far_program_byte(bus, at, address)?;
                         self.set_extended_z_byte(address.wrapping_add(1));
                         return Ok(3);
                     }
@@ -626,12 +626,12 @@ impl Cpu {
                     }
                     0x95C8 => {
                         // LPM (implied r0)
-                        self.r[0] = self.read_program_byte(bus, self.reg16(Z))?;
+                        self.r[0] = self.read_program_byte(bus, at, self.reg16(Z))?;
                         Ok(3)
                     }
                     0x95D8 if self.config.rampz_mask != 0 => {
                         // ELPM (implied r0)
-                        self.r[0] = self.read_far_program_byte(bus, self.extended_z_byte())?;
+                        self.r[0] = self.read_far_program_byte(bus, at, self.extended_z_byte())?;
                         Ok(3)
                     }
                     0x95A8 => {
@@ -992,17 +992,23 @@ impl Cpu {
         Ok(word)
     }
 
-    fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, B::Error> {
-        self.read_far_program_byte(bus, u32::from(byte_addr))
+    fn read_program_byte<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        at: u32,
+        byte_addr: u16,
+    ) -> Result<u8, B::Error> {
+        self.read_far_program_byte(bus, at, u32::from(byte_addr))
     }
 
     /// Read the byte of program memory at a byte address of up to 24 bits.
     fn read_far_program_byte<B: Bus>(
         &mut self,
         bus: &mut B,
+        at: u32,
         byte_addr: u32,
     ) -> Result<u8, B::Error> {
-        bus.lpm(byte_addr)
+        bus.lpm(at, byte_addr)
     }
 
     /// The byte address ELPM reads: RAMPZ above Z. DS40002211A section 7.6.1.

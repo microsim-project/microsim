@@ -609,6 +609,45 @@ impl Memory {
         self.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })
     }
 
+    /// The boot lock bits `name`, BLB0 for the application section and BLB1
+    /// for the boot loader section: whether SPM may not write the section,
+    /// with BLBx1 programmed, and whether (E)LPM from the other section may
+    /// not read it, with BLBx2 programmed (DS40002211A tables 29-2 and 29-3).
+    fn boot_lock(&self, name: &str) -> (bool, bool) {
+        let byte = self.device.locks.first();
+        let Some(field) = byte.and_then(|byte| byte.fields.iter().find(|f| f.name == name)) else {
+            return (false, false);
+        };
+        let bits = (self.locks[0] & field.mask()) >> field.bit;
+        (bits & 1 == 0, bits & 2 == 0)
+    }
+
+    /// Whether the word address `word` is in the boot loader section.
+    fn in_boot(&self, word: u32) -> bool {
+        self.spm.is_some_and(|spm| word >= spm.boot)
+    }
+
+    /// The boot lock bits of the section of the word address `word`.
+    fn boot_lock_of(&self, word: u32) -> (bool, bool) {
+        self.boot_lock(if self.in_boot(word) { "BLB1" } else { "BLB0" })
+    }
+
+    /// Whether the boot lock bits keep an (E)LPM at the word address `pc`
+    /// from reading the word address `word`: one in the other section.
+    fn lpm_locked(&self, pc: u32, word: u32) -> bool {
+        self.in_boot(pc) != self.in_boot(word) && self.boot_lock_of(word).1
+    }
+
+    /// Whether the boot lock bits disable interrupts at the word address
+    /// `pc`. DS40002211A table 29-3: with BLB12 programmed, "If Interrupt
+    /// Vectors are placed in the Application section, interrupts are
+    /// disabled while executing from the Boot Loader section". They are
+    /// there, as moving them (IVSEL) faults. Table 29-2 does the same for the
+    /// application section only with the vectors in the boot loader section.
+    fn interrupts_locked(&self, pc: u32) -> bool {
+        self.in_boot(pc) && self.boot_lock("BLB1").1
+    }
+
     /// The byte at the byte address `z` of `row`, which an LPM reads after a
     /// write of SPMCSR asks for it.
     ///
@@ -722,6 +761,12 @@ impl chip::Memory for Memory {
                 return Err(refused());
             }
             MemoryRequest::Erase { addr, len } => self.page(addr, len as usize)?.fill(0xFFFF),
+            // DS40002211A section 29.6.7: "If bits 5:0 in R0 are cleared
+            // (zero), the corresponding Lock bit will be programmed". None is
+            // unprogrammed but by a chip erase (section 29.4).
+            MemoryRequest::Program { addr: fuses::LOCK_ADDRESS, data } => {
+                self.locks[0] &= data[0] | 0xC0;
+            }
             MemoryRequest::Program { addr, data } => {
                 let page = self.page(addr, data.len())?;
                 if page.iter().any(|&word| word != 0xFFFF) {
@@ -1025,12 +1070,21 @@ impl Bus for InstructionBus<'_> {
     /// the fuses, lock bits or signature, and tells the model, which clears
     /// SPMEN (DS40002211A sections 29.6.9 and 29.6.10). Any other reads the
     /// flash.
-    fn lpm(&mut self, byte_addr: u32) -> Result<u8, Stopped> {
+    ///
+    /// One that the boot lock bits keep from reading the other section
+    /// faults, as the datasheet does not say what it reads.
+    fn lpm(&mut self, at: u32, byte_addr: u32) -> Result<u8, Stopped> {
         let row = self.mem.spm.and_then(|spm| {
             let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
             regs.regs(|regs| regs.row_at(self.start)).map(|row| (spm.id, row))
         });
         let Some((id, row)) = row else {
+            if self.mem.lpm_locked(at, byte_addr >> 1) {
+                return Err(ComponentFault::Undefined {
+                    what: "an (E)LPM of a section that the boot lock bits protect",
+                }
+                .into());
+            }
             let word = self.fetch(byte_addr >> 1)?;
             return Ok(word.to_le_bytes()[(byte_addr & 1) as usize]);
         };
@@ -1046,7 +1100,19 @@ impl Bus for InstructionBus<'_> {
         let Some(spm) = self.mem.spm else {
             return Err(ComponentFault::Unsupported { pc: at, what: "SPM" }.into());
         };
-        let signal = spm::store(z, data, at >= spm.boot);
+        let from_boot = at >= spm.boot;
+        let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
+        let word = z / 2 % self.mem.device.flash_words;
+        if from_boot
+            && regs.regs(|regs| regs.writes_at(self.start))
+            && self.mem.boot_lock_of(word).0
+        {
+            return Err(ComponentFault::Undefined {
+                what: "an SPM erase or write of a section that the boot lock bits protect",
+            }
+            .into());
+        }
+        let signal = spm::store(z, data, from_boot);
         self.request(self.start, Request::Signal(spm.id, signal))?;
         self.halted += self.waited[self.made - 1];
         Ok(())
@@ -1999,6 +2065,19 @@ impl Core for Cpu {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
+        let lines = if mem.interrupts_locked(self.pc) {
+            // Whether an interrupt still wakes the chip, the datasheet does
+            // not say.
+            let asleep = self.sleeping || matches!(self.asleep, Some(Asleep::In { .. }));
+            if lines != 0 && asleep {
+                return Err(ComponentFault::Undefined {
+                    what: "an interrupt in sleep while the boot lock bits disable interrupts",
+                });
+            }
+            0
+        } else {
+            lines
+        };
         if let Some(asleep) = self.asleep
             && let Some(step) = self.sleep_on(asleep, lines, chip)?
         {
