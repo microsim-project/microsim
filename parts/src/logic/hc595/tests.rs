@@ -556,3 +556,23 @@ fn each_delay_has_a_parameter() {
     assert_eq!(of(Param::Typical), Timing { requirements, ..Timing::TYPICAL_4V5 });
     assert_eq!(of(Param::Maximum), Timing::MAX_SN74_4V5);
 }
+
+/// Table 8-1: "Shift register is cleared" while SRCLR is low, whatever the
+/// clocks do, so also if it has been low since power-up.
+#[test]
+fn a_srclr_low_from_power_up_clears_the_shift_register() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (controls, pins) = bench(&mut sim, false, rails);
+    sim.drive(controls.srclr, Drive::Low);
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
+        cx.delay(HALF).await;
+        let stored = cx.now();
+        pulse(cx, controls.rclk).await;
+        stored
+    });
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let stored = sim.take_result(&task).unwrap();
+    assert_eq!(sim.nets().level_at(pins.qh_serial, stored), Level::Low);
+    assert_eq!(shown(&sim, &pins, stored + ns(17)), Some(0));
+}

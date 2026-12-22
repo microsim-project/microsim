@@ -250,10 +250,13 @@ impl Hc595 {
     /// Drive the outputs as they are from power-up.
     ///
     /// QH′ is driven, and so are QA – QH if OE is low, to levels nobody
-    /// knows.
+    /// knows, but for QH′ if SRCLR is low: that clears the shift register.
     fn power_up(&mut self) {
         self.before = self.controls().map(In::level);
-        self.qh_serial.drive_after(Drive::Unknown, Time::ZERO);
+        if self.srclr.level() == Level::Low {
+            self.shift = Bits::CLEAR;
+        }
+        self.qh_serial.drive_after(self.shift.drive(7), Time::ZERO);
         if self.oe.level() == Level::Low {
             for output in &mut self.q {
                 output.drive_after(Drive::Unknown, Time::ZERO);
