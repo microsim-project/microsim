@@ -1176,8 +1176,8 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     assert_eq!(mcu.supply("8"), None);
 }
 
-/// Each peripheral of `mcu` and its clock: `"chip"`, `"fMASTER"`, or the
-/// gate under fMASTER, such as `"PCKENR1.7"`.
+/// Each peripheral of `mcu` and its clock: `"chip"`, `"LSI"`, `"fMASTER"`, or
+/// the gate under fMASTER, such as `"PCKENR1.7"`.
 fn clocks(mcu: &Standalone) -> Vec<(String, String)> {
     let chip = &mcu.chip;
     let domains = chip.shared::<Shared>().domains;
@@ -1185,6 +1185,9 @@ fn clocks(mcu: &Standalone) -> Vec<(String, String)> {
     let clock = |domain: DomainId| {
         if domain == DomainId::CHIP {
             return "chip".to_owned();
+        }
+        if domain == domains.lsi {
+            return "LSI".to_owned();
         }
         if Some(domain) == domains.master {
             return "fMASTER".to_owned();
@@ -1223,8 +1226,8 @@ fn domain_of(mcu: &Standalone, name: &str) -> DomainId {
 /// registers but not its counter. Section 10.2.2: Halt mode stops fMASTER,
 /// and "all the peripherals clocked by fMASTER or by derived clocks". The
 /// ports, EXTI and the ITC wake the chip from it, CLK starts fMASTER again,
-/// and the AWU, the IWDG and the beeper count the LSI or the HSE (section
-/// 10.2.3), so they stay on the chip's clock, as does the reset logic.
+/// and the reset logic needs no fMASTER, so they stay on the chip's clock.
+/// Section 9.1.3: the LSI clocks the IWDG, the AWU and the beeper.
 #[test]
 fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
     let mcu = Standalone::new(Config::new(stm8s207::device()).skip_start_up()).unwrap();
@@ -1239,8 +1242,8 @@ fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
         ("PH", "chip"),
         ("PI", "chip"),
         ("ADC2", "PCKENR2.3"),
-        ("AWU", "chip"),
-        ("BEEP", "chip"),
+        ("AWU", "LSI"),
+        ("BEEP", "LSI"),
         ("CFG", "fMASTER"),
         ("CLK", "chip"),
         ("CPU", "fMASTER"),
@@ -1249,7 +1252,7 @@ fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
         ("FLASH", "fMASTER"),
         ("I2C", "PCKENR1.0"),
         ("ITC", "chip"),
-        ("IWDG", "chip"),
+        ("IWDG", "LSI"),
         ("RST", "fMASTER"),
         ("SPI", "PCKENR1.1"),
         ("SWIM", "fMASTER"),

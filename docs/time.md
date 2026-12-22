@@ -67,10 +67,19 @@ A domain can instead be an oscillator of its own, such as the crystal that a
 UART times its bits from, whose edges need not fall on the chip's. A
 peripheral in it counts the oscillator's edges and is polled at those it waits
 for, between the chip's edges, so that what it drives changes at their times.
+A path with no clock, such as a port's alternate function output, passes such a
+change on at its time too, with `pass_on`.
 The chip sees its interrupt requests at the chip's next edge. A register access
 comes at an edge of the chip, and the peripheral sees it at its own last edge.
 A synchroniser's delay between the two clocks is up to the model, where its
 datasheet gives one.
+
+A peripheral can start and stop an oscillator, as an RC oscillator runs only
+while something needs it. Each start gives the time of its first edge, such as
+once the oscillator is ready, and its edges' numbers carry on from where it
+stopped. While it is stopped, the count and the waits for cycles of a peripheral
+in it hold. The STM8's LSI is one, with its watchdog, auto-wakeup unit and
+beeper.
 
 A clock that several chips share would be a device of its own that drives a
 net.

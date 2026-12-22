@@ -122,6 +122,20 @@ fn the_iwdg_resets_the_chip_unless_refreshed() {
     assert_eq!(runs(&mcu), Some(2), "the reset stopped the watchdog");
 }
 
+/// RM0016 rev 14 section 14.2: with the LSI ready 7 µs after the watchdog
+/// starts it, and D counted from its first edge, the reset comes at the
+/// first edge of fMASTER, at 2 MHz, at or after the LSI edge that ends D.
+/// That is 2054 periods of 128 kHz, 16.046875 ms.
+#[test]
+fn the_reset_comes_at_the_first_edge_of_fmaster_after_the_lsis() {
+    let mut mcu = chip();
+    let started = key(&mut mcu, 0xCC);
+    run_to(&mut mcu, started + Time::from_ms(17));
+    let ends = Time::from_us(7) + Time::from_ns(16_046_875);
+    assert_eq!(ends, Time::from_ns(16_053_875), "between two edges of fMASTER");
+    assert_eq!(reset_at(&mcu, started), Some(started + Time::from_us(16_054)));
+}
+
 /// DS6120 rev 15 table 12: IWDG_HW in OPT3 has the IWDG "activated by
 /// hardware", and RM0016 rev 14 section 14.2: it "is automatically enabled
 /// at power-on, and generates a reset unless the key register is written by

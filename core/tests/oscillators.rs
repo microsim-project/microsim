@@ -9,10 +9,12 @@ mod toy;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use microsim_core::chip::{SharedState, Standalone};
+use microsim_core::chip::{DomainId, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Size};
+use microsim_core::peripheral::{
+    AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Reset, Size,
+};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, join};
 use toy::{Config, Done, Op, Toy};
@@ -74,10 +76,81 @@ async fn toggle(cx: Cx<Toggler>) {
     join(toggles, heard).await;
 }
 
-/// The net of the toggler's output, and the bench's driver of its input.
+/// A port on the chip's clock that passes the toggler's output on to a
+/// pin, with no clock.
+#[derive(Clone)]
+struct Port {
+    input: NetId,
+    pin: DriverId,
+}
+
+impl MemoryMapped for Port {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Registers for Port {}
+
+async fn pass(cx: Cx<Port>) {
+    let (input, pin) = cx.regs(|regs| (regs.input, regs.pin));
+    loop {
+        let drive = match cx.level(input) {
+            Level::High => Drive::High,
+            Level::Low => Drive::Low,
+            _ => Drive::HighZ,
+        };
+        cx.pass_on(pin, drive);
+        cx.changed(input).await;
+    }
+}
+
+/// A peripheral on the chip's clock that starts the oscillator at the
+/// chip's cycles of its plan, with its first edge at the time given, or
+/// stops it. It does nothing after a reset.
+#[derive(Clone)]
+struct Keeper {
+    domain: Arc<OnceLock<DomainId>>,
+    plan: Vec<(u64, Option<Time>)>,
+}
+
+impl MemoryMapped for Keeper {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Registers for Keeper {}
+
+async fn keep(cx: Cx<Keeper>) {
+    if cx.last_reset().is_some() {
+        return;
+    }
+    let (domain, plan) = cx.regs(|regs| (regs.domain.clone(), regs.plan.clone()));
+    let domain = *domain.get().expect("the chip has the oscillator");
+    for (at, first) in plan {
+        cx.until(at).await;
+        cx.access(|_, bus| match first {
+            Some(first) => bus.start_oscillator(domain, first),
+            None => bus.stop_oscillator(domain),
+        });
+    }
+}
+
+/// The nets of the toggler's output and of the port's pin, and the bench's
+/// driver of the toggler's input.
 #[derive(Clone, Copy)]
 struct Pins {
     output: NetId,
+    pin: NetId,
     bench: DriverId,
 }
 
@@ -85,12 +158,26 @@ struct Pins {
 /// toggler in an oscillator of 400 kHz that requests its interrupt from its
 /// cycle `irq_from` on.
 fn chip(ops: &[Op], irq_from: u64) -> (Standalone<Toy>, Pins) {
+    chip_planned(ops, irq_from, true, Vec::new())
+}
+
+/// [`chip`], with the oscillator running at power-on or not, and started
+/// and stopped as `plan` says.
+fn chip_planned(
+    ops: &[Op],
+    irq_from: u64,
+    running: bool,
+    plan: Vec<(u64, Option<Time>)>,
+) -> (Standalone<Toy>, Pins) {
     let pins = Arc::new(OnceLock::new());
     let built = pins.clone();
+    let domain = Arc::new(OnceLock::new());
+    let keeper_domain = domain.clone();
     let peripherals = Box::new(move |b: &mut Builder| {
         let output = b.add_net("OUTPUT");
         let input = b.add_net("INPUT");
-        let pins = Pins { output, bench: b.add_driver(input, Electrical::PLACEHOLDER) };
+        let pin = b.add_net("PIN");
+        let pins = Pins { output, pin, bench: b.add_driver(input, Electrical::PLACEHOLDER) };
         built.set(pins).unwrap_or_else(|_| unreachable!("built once"));
         let toggler = Toggler {
             output: b.add_driver(output, Electrical::PLACEHOLDER),
@@ -98,15 +185,20 @@ fn chip(ops: &[Op], irq_from: u64) -> (Standalone<Toy>, Pins) {
             irq_from,
             heard: Vec::new(),
         };
+        let port = Port { input: output, pin: b.add_driver(pin, Electrical::PLACEHOLDER) };
+        let keeper = Keeper { domain: keeper_domain, plan };
         let mut peripherals = Peripherals::new();
         let id = peripherals.push("TOGGLER", Async::new(toggler, toggle));
+        peripherals.push("PORT", Async::new(port, pass));
+        peripherals.push("KEEPER", Async::new(keeper, keep));
         let mut map = AddressMap::new();
         map.claim(TOGGLER, TOGGLER + 0xff, id);
         (peripherals, map)
     });
-    let setup = Box::new(|chip: &mut microsim_core::chip::Chip| {
-        let crystal = chip.add_oscillator(HZ);
+    let setup = Box::new(move |chip: &mut microsim_core::chip::Chip| {
+        let crystal = chip.add_oscillator(HZ, running);
         chip.place(PeripheralId::from_index(0), crystal);
+        domain.set(crystal).expect("set once");
     });
     let config = Config {
         hz: 1_000_000,
@@ -177,4 +269,105 @@ fn a_peripheral_in_an_oscillator_hears_a_change_when_it_comes() {
     chip.schedule_drive(pins.bench, Drive::High, ns(41_300));
     let _ = chip.run_until(ns(50_000));
     assert_eq!(heard(&chip), [(16, ns(41_300))]);
+}
+
+/// The changes of `net` from its first low on.
+fn changes(chip: &Standalone<Toy>, net: NetId) -> Vec<(Time, Level)> {
+    let history = chip.nets().history(net);
+    history.iter().copied().skip_while(|&(_, level)| level != Level::Low).collect()
+}
+
+/// A port on the chip's clock that passes the output on with no clock
+/// changes its pin at the output's times, between the chip's edges.
+#[test]
+fn a_path_with_no_clock_passes_a_change_on_at_its_time() {
+    let (mut chip, pins) = chip(&[], u64::MAX);
+    let _ = chip.run_until(ns(31_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(7_500), Level::High),
+        (ns(15_000), Level::Low),
+        (ns(22_500), Level::High),
+        (ns(30_000), Level::Low),
+    ];
+    assert_eq!(changes(&chip, pins.pin), expected);
+}
+
+/// An oscillator stopped at power-on has the toggler wait for its edge 3.
+/// Started at the chip's cycle 10 with its first edge at 10.3 µs, its edge
+/// 1, the toggler toggles at its edges 3 and 6, at 15.3 and 22.8 µs.
+#[test]
+fn a_peripheral_in_an_oscillator_waits_for_it_to_start() {
+    let plan = vec![(10, Some(ns(10_300)))];
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
+    let _ = chip.run_until(ns(26_000));
+    let expected = [(ns(0), Level::Low), (ns(15_300), Level::High), (ns(22_800), Level::Low)];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// Stopped at the chip's cycle 20, after its edge 4 at 17.8 µs, the
+/// oscillator holds the toggler, which waits for its edge 6. Started again
+/// at the chip's 30 with its edge 5 at 40.1 µs, the toggler toggles at its
+/// edges 6 and 9, at 42.6 and 50.1 µs.
+#[test]
+fn a_peripheral_in_a_stopped_oscillator_carries_on_when_it_starts_again() {
+    let plan = vec![(10, Some(ns(10_300))), (20, None), (30, Some(ns(40_100)))];
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
+    let _ = chip.run_until(ns(53_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(15_300), Level::High),
+        (ns(42_600), Level::Low),
+        (ns(50_100), Level::High),
+    ];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// A register read while the oscillator is stopped sees the edge it
+/// stopped at.
+#[test]
+fn a_register_read_sees_the_edge_a_stopped_oscillator_stopped_at() {
+    let plan = vec![(10, Some(ns(10_300))), (20, None)];
+    let ops = [Op::Run(25), Op::Read(TOGGLER)];
+    let (mut chip, _) = chip_planned(&ops, u64::MAX, false, plan);
+    let _ = chip.run_until(ns(40_000));
+    assert_eq!(chip.cpu.done, [(25, Done::Read(4))]);
+}
+
+/// A reset stops an oscillator that is stopped at power-on: the toggler,
+/// started at 10.3 µs, drives its output low with the reset at 20 µs, as at
+/// power-on, and toggles it no more.
+#[test]
+fn a_reset_stops_an_oscillator_stopped_at_power_on() {
+    let plan = vec![(10, Some(ns(10_300)))];
+    let (mut chip, pins) = chip_planned(&[Op::Sleep(1_000)], u64::MAX, false, plan);
+    let _ = chip.run_until(ns(20_000));
+    chip.reset(Reset::External).expect("the chip resets");
+    let _ = chip.run_until(ns(60_000));
+    let expected = [(ns(0), Level::Low), (ns(15_300), Level::High), (ns(20_000), Level::Low)];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// A change of the input while the oscillator is stopped reaches the
+/// toggler at once, at the edge the oscillator stopped at: only its count
+/// and its waits for cycles hold.
+#[test]
+fn a_peripheral_in_a_stopped_oscillator_still_hears_a_change() {
+    let plan = vec![(10, Some(ns(10_300))), (20, None)];
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
+    chip.schedule_drive(pins.bench, Drive::High, ns(41_300));
+    let _ = chip.run_until(ns(50_000));
+    assert_eq!(heard(&chip), [(4, ns(41_300))]);
+}
+
+/// The toggler, polled at its cycle 3, requests its interrupt from its cycle
+/// 4 on. The oscillator stops at the chip's cycle 17, before that edge, so it
+/// comes only as the oscillator starts again, at 40.1 µs: the chip sees it at
+/// 41.
+#[test]
+fn a_stopped_oscillator_holds_an_interrupt_request_back() {
+    let plan = vec![(10, Some(ns(10_300))), (17, None), (30, Some(ns(40_100)))];
+    let (mut chip, _) = chip_planned(&[Op::Spin(1)], 4, false, plan);
+    let _ = chip.run_until(ns(60_000));
+    assert_eq!(chip.cpu.done, [(41, Done::Spun(1))]);
 }

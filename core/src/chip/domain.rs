@@ -14,8 +14,15 @@
 //! is set is the last one that the domain has, or the last one it lacks.
 //!
 //! An oscillator domain has edges of its own, such as those of a crystal,
-//! which need not fall on the chip's. It starts with the chip's clock, and
-//! runs from then on.
+//! which need not fall on the chip's. It runs from the chip's start, or is
+//! stopped until a peripheral starts it, as an RC oscillator that runs only
+//! while something needs it. Each start has a phase of its own: its first
+//! edge falls when the peripheral says, such as once the oscillator is
+//! ready. Its edges' numbers carry on from where it stopped.
+//!
+//! The registers of a peripheral in an oscillator are on the chip's bus, so
+//! while the oscillator is stopped only its count and its waits for cycles
+//! hold. An access or a net still has the chip poll it.
 // TODO: measure on hardware how many cycles a peripheral clock takes to
 // stop and start once its enable bit is written.
 
@@ -67,6 +74,18 @@ struct Domain {
     oscillator: bool,
 }
 
+/// What a peripheral asked of an oscillator. See [`BusCx::start_oscillator`].
+///
+/// [`BusCx::start_oscillator`]: crate::peripheral::BusCx::start_oscillator
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Oscillate {
+    /// Start it, unless it runs, with its first edge at this time.
+    Start(Time),
+    /// Stop it after its last edge at or before this time, unless it is
+    /// stopped.
+    Stop(Time),
+}
+
 impl Domains {
     /// The chip's clock, and no other domain.
     pub(super) fn new(clock: Clock) -> Domains {
@@ -111,17 +130,21 @@ impl Domains {
         id
     }
 
-    /// Add an oscillator domain of `hz`, whose edge 0 falls on the chip's.
-    /// Only before the chip's clock has counted a cycle.
-    pub(super) fn add_oscillator(&mut self, hz: u64) -> DomainId {
+    /// Add an oscillator domain of `hz`, whose edge 0 falls on the chip's,
+    /// running from then on, or stopped after it until it is started. Only
+    /// before the chip's clock has counted a cycle.
+    pub(super) fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
         let id = DomainId(self.domains.len());
         self.oscillators = true;
-        let start = self.domains[0].clock.time_of_edge(0);
+        let mut clock = Clock::starting(hz, self.domains[0].clock.time_of_edge(0));
+        if !running {
+            clock.stop(0);
+        }
         self.domains.push(Domain {
             parent: DomainId::CHIP,
-            open: true,
-            initial: true,
-            clock: Clock::starting(hz, start),
+            open: running,
+            initial: running,
+            clock,
             lag: 0,
             since: 0,
             start: 0,
@@ -139,12 +162,12 @@ impl Domains {
         *chip = Clock::starting(chip.hz(), time);
         let chip = self.domains[0].clock.clone();
         for domain in &mut self.domains[1..] {
-            if domain.oscillator {
-                domain.clock = Clock::starting(domain.clock.hz(), time);
-                continue;
-            }
             let stopped = domain.clock.stopped().is_some();
-            domain.clock = chip.clone();
+            domain.clock = if domain.oscillator {
+                Clock::starting(domain.clock.hz(), time)
+            } else {
+                chip.clone()
+            };
             if stopped {
                 domain.clock.stop(0);
             }
@@ -194,8 +217,8 @@ impl Domains {
 
     /// Whether the domain has an edge at the chip's edge `cycle`, which is
     /// not before its latest start or stop: it started by then, and has not
-    /// stopped before. An oscillator runs, so a peripheral in it is polled
-    /// whenever the chip is, at the oscillator's last edge.
+    /// stopped before. A peripheral in an oscillator is polled whenever it
+    /// is due, at the oscillator's last edge, so for one it always has.
     pub fn ticks(&self, id: DomainId, cycle: u64) -> bool {
         let domain = &self.domains[id.0];
         domain.oscillator
@@ -228,6 +251,11 @@ impl Domains {
     pub fn cycle_at_time(&self, id: DomainId, time: Time) -> u64 {
         assert!(self.is_oscillator(id), "only an oscillator has edges off the chip's");
         let clock = &self.domains[id.0].clock;
+        if let Some(last) = clock.stopped()
+            && clock.time_of_edge(last) <= time
+        {
+            return last;
+        }
         let edge = clock.edge_at_or_after(time);
         if edge == 0 || clock.time_of_edge(edge) == time { edge } else { edge - 1 }
     }
@@ -237,9 +265,61 @@ impl Domains {
     pub(crate) fn chip_cycle(&self, id: DomainId, cycle: u64) -> Option<u64> {
         let domain = &self.domains[id.0];
         if domain.oscillator {
-            return Some(self.chip().edge_at_or_after(domain.clock.time_of_edge(cycle)));
+            let time = self.time_of(id, cycle)?;
+            return Some(self.chip().edge_at_or_after(time));
         }
         self.running(id).then(|| cycle + domain.lag)
+    }
+
+    /// The time of an oscillator's edge `cycle`, while it runs.
+    pub(crate) fn time_of(&self, id: DomainId, cycle: u64) -> Option<Time> {
+        let clock = &self.domains[id.0].clock;
+        clock.stopped().is_none().then(|| clock.time_of_edge(cycle))
+    }
+
+    /// Start or stop an oscillator as `oscillate` says. Returns whether it
+    /// started or stopped: it started with its edge after its last, or
+    /// stopped after its edge then.
+    pub(super) fn oscillate(&mut self, id: DomainId, oscillate: Oscillate) -> bool {
+        assert!(self.is_oscillator(id), "only an oscillator starts and stops of its own");
+        match oscillate {
+            Oscillate::Start(first) => {
+                let domain = &mut self.domains[id.0];
+                let Some(last) = domain.clock.stopped() else { return false };
+                let lead = Clock::starting(domain.clock.hz(), first);
+                domain.clock.follow(last + 1, &lead, 0);
+                domain.open = true;
+            }
+            Oscillate::Stop(at) => {
+                if !self.running(id) {
+                    return false;
+                }
+                // Before the first edge of a start, that is the edge before.
+                let last = self.cycle_at_time(id, at);
+                let domain = &mut self.domains[id.0];
+                domain.clock.stop(last);
+                domain.open = false;
+            }
+        }
+        true
+    }
+
+    /// The oscillators that a reset at the chip's edge `cycle` starts or
+    /// stops, to run as at power-on: each with what to do to it.
+    pub(super) fn oscillators_to_reset(&self, cycle: u64) -> Vec<(DomainId, Oscillate)> {
+        let ids = (1..self.domains.len()).map(DomainId);
+        ids.filter_map(|id| {
+            let domain = &self.domains[id.0];
+            (domain.oscillator && domain.initial != self.running(id)).then(|| {
+                let oscillate = if domain.initial {
+                    Oscillate::Start(self.chip().time_of_edge(cycle + 1))
+                } else {
+                    Oscillate::Stop(self.chip().time_of_edge(cycle))
+                };
+                (id, oscillate)
+            })
+        })
+        .collect()
     }
 
     /// The chip's last reset, its cause and its cycle in the domain.
@@ -501,7 +581,7 @@ mod tests {
     /// A chip at 1 MHz with a crystal of 1.8432 MHz.
     fn crystal() -> (Domains, DomainId) {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let crystal = domains.add_oscillator(1_843_200);
+        let crystal = domains.add_oscillator(1_843_200, true);
         (domains, crystal)
     }
 
@@ -545,6 +625,84 @@ mod tests {
         domains.start_at(Time::from_us(3));
         let clock = Clock::starting(1_843_200, Time::from_us(3));
         assert_eq!(domains.clock(crystal).time_of_edge(7), clock.time_of_edge(7));
+    }
+
+    /// A chip at 1 MHz with an oscillator of 400 kHz, an edge every 2.5 µs,
+    /// stopped at power-on.
+    fn stopped() -> (Domains, DomainId) {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let lsi = domains.add_oscillator(400_000, false);
+        (domains, lsi)
+    }
+
+    #[test]
+    fn an_oscillator_stopped_at_power_on_has_only_its_edge_0() {
+        let (domains, lsi) = stopped();
+        assert!(!domains.running(lsi));
+        assert_eq!(domains.cycle_at_time(lsi, Time::from_us(30)), 0);
+        assert_eq!(domains.time_of(lsi, 1), None);
+        assert_eq!(domains.chip_cycle(lsi, 1), None);
+    }
+
+    /// A start has the edge after the last at the time it gives, and the
+    /// others a period apart from it. Until that edge, the oscillator stays
+    /// at the one it stopped at.
+    #[test]
+    fn an_oscillator_starts_with_its_next_edge_where_it_is_told() {
+        let (mut domains, lsi) = stopped();
+        assert!(domains.oscillate(lsi, Oscillate::Start(Time::from_ns(10_300))));
+        assert!(!domains.oscillate(lsi, Oscillate::Start(Time::from_us(20))), "it runs");
+        assert!(domains.running(lsi));
+        assert_eq!(domains.cycle_at_time(lsi, Time::from_us(10)), 0);
+        assert_eq!(domains.time_of(lsi, 1), Some(Time::from_ns(10_300)));
+        assert_eq!(domains.time_of(lsi, 3), Some(Time::from_ns(15_300)));
+        assert_eq!(domains.cycle_at_time(lsi, Time::from_us(16)), 3);
+        assert_eq!(domains.chip_cycle(lsi, 3), Some(16));
+    }
+
+    /// A stop keeps the last edge at or before its time, and a later start
+    /// carries on from the edge after it, with a phase of its own.
+    #[test]
+    fn an_oscillator_stops_after_its_last_edge_and_carries_on_from_it() {
+        let (mut domains, lsi) = stopped();
+        domains.oscillate(lsi, Oscillate::Start(Time::from_us(10)));
+        assert!(domains.oscillate(lsi, Oscillate::Stop(Time::from_us(16))));
+        assert!(!domains.oscillate(lsi, Oscillate::Stop(Time::from_us(17))), "it is stopped");
+        assert_eq!(domains.clock(lsi).stopped(), Some(3));
+        assert_eq!(domains.cycle_at_time(lsi, Time::from_us(40)), 3);
+        assert_eq!(domains.cycle_at(lsi, 40), 3);
+        domains.oscillate(lsi, Oscillate::Start(Time::from_ns(50_100)));
+        assert_eq!(domains.time_of(lsi, 4), Some(Time::from_ns(50_100)));
+        assert_eq!(domains.time_of(lsi, 2), Some(Time::from_us(12) + Time::from_ns(500)));
+    }
+
+    /// A stop before the first edge of a start takes the start back.
+    #[test]
+    fn an_oscillator_stopped_before_its_first_edge_never_had_it() {
+        let (mut domains, lsi) = stopped();
+        domains.oscillate(lsi, Oscillate::Start(Time::from_us(10)));
+        domains.oscillate(lsi, Oscillate::Stop(Time::from_us(8)));
+        assert_eq!(domains.clock(lsi).stopped(), Some(0));
+        domains.oscillate(lsi, Oscillate::Start(Time::from_us(30)));
+        assert_eq!(domains.time_of(lsi, 1), Some(Time::from_us(30)));
+    }
+
+    /// A reset stops an oscillator that is stopped at power-on, and starts
+    /// one that runs then from the chip's next edge.
+    #[test]
+    fn a_reset_runs_each_oscillator_as_at_power_on() {
+        let (mut domains, lsi) = stopped();
+        let crystal = domains.add_oscillator(1_843_200, true);
+        assert_eq!(domains.oscillators_to_reset(5), []);
+        domains.oscillate(lsi, Oscillate::Start(Time::from_us(10)));
+        domains.oscillate(crystal, Oscillate::Stop(Time::from_us(20)));
+        assert_eq!(
+            domains.oscillators_to_reset(30),
+            [
+                (lsi, Oscillate::Stop(Time::from_us(30))),
+                (crystal, Oscillate::Start(Time::from_us(31)))
+            ]
+        );
     }
 
     #[test]

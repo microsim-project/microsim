@@ -15,8 +15,8 @@ pub struct Shared {
     pub gates: [u8; 2],
     /// What stopping its clock does to the peripheral behind each gate.
     pub holds: [[Hold; 8]; 2],
-    /// The clock domains of fMASTER and of the gates, which a reset leaves
-    /// as they are.
+    /// The clock domains of the LSI, of fMASTER and of the gates, which a
+    /// reset leaves as they are.
     pub domains: ClockDomains,
     /// The LSI, see [`crate::lsi`].
     pub lsi: Oscillator,

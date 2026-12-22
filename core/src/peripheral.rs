@@ -12,6 +12,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::task::Waker;
 
+use crate::chip::domain::Oscillate;
 use crate::chip::{DomainId, Domains, IoAccess};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
@@ -52,6 +53,8 @@ pub struct BusCx<'a> {
     domain: DomainId,
     /// The gates the peripherals asked to open or close.
     gates: Vec<(DomainId, bool)>,
+    /// What the peripherals asked of oscillators, in order.
+    oscillators: Vec<(DomainId, Oscillate)>,
     /// What the chip's peripherals share. See [`BusCx::shared`].
     shared: Option<&'a mut (dyn Any + Send)>,
     /// A register access borrowed what is shared to change it.
@@ -151,6 +154,7 @@ impl<'a> BusCx<'a> {
             domains: None,
             domain: DomainId::CHIP,
             gates: Vec::new(),
+            oscillators: Vec::new(),
             shared: None,
             shared_changed: false,
             woken: None,
@@ -258,10 +262,9 @@ impl<'a> BusCx<'a> {
         self.clock = domains.clock(id);
     }
 
-    /// The time of the edge `cycle` of the oscillator `id`.
-    pub(crate) fn time_of(&self, id: DomainId, cycle: u64) -> Time {
-        let domains = self.domains.expect("a chip with an oscillator has domains");
-        domains.clock(id).time_of_edge(cycle)
+    /// The time of the edge `cycle` of the oscillator `id`, while it runs.
+    pub(crate) fn time_of(&self, id: DomainId, cycle: u64) -> Option<Time> {
+        self.domains.and_then(|domains| domains.time_of(id, cycle))
     }
 
     /// Whether the domain `id` is an oscillator of its own.
@@ -280,9 +283,13 @@ impl<'a> BusCx<'a> {
         if self.own_time { self.last_chip_edge_of_own_cycle() } else { self.chip_cycle }
     }
 
-    /// [`BusCx::last_chip_edge_of_cycle`] in an oscillator.
+    /// [`BusCx::last_chip_edge_of_cycle`] in an oscillator. One that has
+    /// stopped has no next edge.
     #[cold]
     fn last_chip_edge_of_own_cycle(&self) -> u64 {
+        if self.clock.stopped().is_some() {
+            return self.chip_cycle;
+        }
         self.chip_clock.edge_at_or_after(self.clock.time_of_edge(self.cycle + 1)) - 1
     }
 
@@ -337,6 +344,28 @@ impl<'a> BusCx<'a> {
     /// every peripheral if a domain starts.
     pub fn gate(&mut self, id: DomainId, open: bool) {
         self.gates.push((id, open));
+    }
+
+    /// Start the oscillator `id`, unless it runs, with its first edge at
+    /// `first`, as an oscillator is ready once it has started up. The
+    /// chip does it once the access or poll is over. Its edges carry on
+    /// from where it stopped, and a peripheral in it is polled at its first.
+    pub fn start_oscillator(&mut self, id: DomainId, first: Time) {
+        self.oscillators.push((id, Oscillate::Start(first)));
+    }
+
+    /// Stop the oscillator `id` after its last edge at or before the time
+    /// being processed, unless it is stopped. The chip does it once the
+    /// access or poll is over. A peripheral in it holds its count and its
+    /// waits for cycles until it starts again.
+    pub fn stop_oscillator(&mut self, id: DomainId) {
+        let at = self.time();
+        self.oscillators.push((id, Oscillate::Stop(at)));
+    }
+
+    /// What was asked of oscillators, in order.
+    pub(crate) fn take_oscillators(&mut self) -> Vec<(DomainId, Oscillate)> {
+        if self.oscillators.is_empty() { Vec::new() } else { std::mem::take(&mut self.oscillators) }
     }
 
     /// The gates that were asked to open or close, in order.
@@ -567,6 +596,15 @@ impl<'a> BusCx<'a> {
     /// Change a driver at the time being processed, [`BusCx::time`].
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         let time = self.time();
+        self.effects.push(Effect::Drive { driver, drive, time });
+    }
+
+    /// Change a driver at the time being processed, even for a peripheral
+    /// on the chip's clock polled between its edges: for a path that passes
+    /// a level on with no clock, such as a port's alternate function output
+    /// from a peripheral in an oscillator.
+    pub fn pass_on(&mut self, driver: DriverId, drive: Drive) {
+        let time = self.moment();
         self.effects.push(Effect::Drive { driver, drive, time });
     }
 

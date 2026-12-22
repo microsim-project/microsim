@@ -587,9 +587,9 @@ impl Processor {
                     clk.is_some_and(|clk| clk.regs(clk::Regs::regulator_off_in_active_halt));
                 let operating = flash(flash::Regs::operating_in_active_halt);
                 let typical = now + halt::active_wakeup_time(regulator_off, operating);
-                let lsi = &chip.shared::<Shared>().lsi;
-                let edge = lsi.edge_at_or_after(typical).expect("the LSI runs in Active-halt mode");
-                lsi.edge(edge).expect("the LSI runs in Active-halt mode")
+                let lsi = chip.domains().clock(chip.shared::<Shared>().domains.lsi);
+                assert!(lsi.stopped().is_none(), "the LSI runs in Active-halt mode");
+                lsi.time_of_edge(lsi.edge_at_or_after(typical))
             }
         };
         clock.edge_at_or_after(at)
@@ -756,19 +756,27 @@ fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetI
 type Routes<'a> = &'a dyn Fn(&str) -> Result<Route, String>;
 
 /// Put each peripheral of `clocked` in its clock domain, and return the
-/// domains of fMASTER and of the gates, with `clk` if the chip has a CLK to
-/// open and close them. RM0016 rev 14, section 9.5 and figure 20.
+/// domains of the LSI, of `lsi_hz`, of fMASTER and of the gates, with `clk` if
+/// the chip has a CLK to open and close them. RM0016 rev 14, section 9.5 and
+/// figure 20.
+///
+/// The LSI is an oscillator of its own, stopped until a peripheral needs it.
 ///
 /// fMASTER is a domain under the chip's clock, which goes on through Halt
 /// and Active-halt mode, and each gate that a peripheral has is one under
 /// fMASTER's. Without a CLK, nothing stops fMASTER, which HALT then faults
-/// for, and every peripheral is on the chip's clock.
+/// for, and every peripheral but the LSI's is on the chip's clock.
 fn place(
     chip: &mut Chip,
     clocked: &[(PeripheralId, &PeripheralDescription)],
+    lsi_hz: u64,
     clk: bool,
 ) -> ClockDomains {
-    let mut domains = ClockDomains::default();
+    let lsi = chip.add_oscillator(lsi_hz, false);
+    for &(id, _) in clocked.iter().filter(|(_, peripheral)| on_lsi(&peripheral.kind)) {
+        chip.place(id, lsi);
+    }
+    let mut domains = ClockDomains { lsi, master: None, gates: Default::default() };
     if !clk {
         return domains;
     }
@@ -792,14 +800,17 @@ fn place(
 /// Active-halt mode stop. RM0016 rev 14, section 10.2.2: "the CPU and all
 /// the peripherals clocked by fMASTER or by derived clocks are disabled".
 ///
-/// The others stay on the chip's clock. EXTI and the ITC wake the chip, and
-/// the ports pass their pins on to EXTI. CLK starts fMASTER again. The AWU,
-/// the IWDG and the beeper count the LSI or the HSE, which run on in
-/// Active-halt mode (section 10.2.3).
-// TODO: put the AWU, the IWDG and the beeper on a clock of the oscillator
-// that they count, once a chip can have one.
+/// The others, but for those of [`on_lsi`], stay on the chip's clock. EXTI
+/// and the ITC wake the chip, and the ports pass their pins on to EXTI. CLK
+/// starts fMASTER again.
 fn on_master(kind: &str) -> bool {
-    !matches!(kind, "exti" | "itc" | "gpio" | "clk" | "awu" | "iwdg" | "beep")
+    !matches!(kind, "exti" | "itc" | "gpio" | "clk") && !on_lsi(kind)
+}
+
+/// Whether a peripheral of `kind` counts the LSI, which runs on in
+/// Active-halt mode. RM0016 rev 14, sections 9.1.3 and 10.2.3.
+fn on_lsi(kind: &str) -> bool {
+    matches!(kind, "awu" | "iwdg" | "beep")
 }
 
 /// TIM1, TIM2 or TIM3, as `kind` says.
@@ -1140,7 +1151,7 @@ impl Core for Processor {
         }
 
         let mut chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
-        let domains = place(&mut chip, &clocked, clk.is_some());
+        let domains = place(&mut chip, &clocked, lsi.hz, clk.is_some());
         let chip = chip.with_shared(SharedState::new(Shared::new(lsi, domains)));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor {

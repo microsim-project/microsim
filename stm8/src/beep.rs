@@ -12,9 +12,8 @@
 //! BEEPEN starts the beeper, and forces the LSI on: "If activated, BEEP or
 //! IWDG stay switched on. In this case, the LSI clock is forced to run"
 //! (table 20 note 2), in Halt mode too. The output starts low as BEEPEN is
-//! set, and steps at the LSI's edges from the first after the write. The
-//! chip's peripherals take a net's changes at fMASTER's edges, so the model
-//! moves each step to the first edge of fMASTER at or after its LSI edge.
+//! set, and steps at the LSI's edges from the first after the write, which
+//! need not fall on fMASTER's: the beeper is in the LSI's clock domain.
 //! A write of BEEPSEL or BEEPDIV while the beeper runs takes effect from
 //! the next LSI edge, the output keeping its level. Clearing BEEPEN stops
 //! the beeper and leaves the pin to the port, and lets the LSI go.
@@ -36,6 +35,8 @@
 //! OPT4.CKAWUSEL set (see [`crate::flash`]), BEEPEN with BEEP on no pin, as
 //! the AFR bits of OPT2 have it, and accesses wider than a byte.
 
+use std::iter;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
@@ -43,9 +44,8 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId};
 
 use crate::description::ModelledRegister;
-use crate::lsi::User;
+use crate::lsi::{self, User};
 use crate::remap::Route;
-use crate::shared::Shared;
 
 const CSR: u32 = 0x00;
 
@@ -82,9 +82,8 @@ pub fn new(base: u32, driver: DriverId, route: Route) -> Beep {
     Async::new(regs, move |cx| behaviour(cx, driver))
 }
 
-/// Drive the output, and step it at its LSI edges. Wake for that, after a
-/// write, and when the chip's clock changes, which moves the cycle at which
-/// an LSI edge falls.
+/// Drive the output, and step it at its LSI edges. Wake for that and after
+/// a write.
 async fn behaviour(cx: Cx<Regs>, driver: DriverId) {
     let mut driven = Drive::HighZ;
     loop {
@@ -93,8 +92,7 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId) {
             driven = drive;
             cx.drive(driver, drive);
         }
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        first(iter::once(cx.written()).chain(wake.map(|edge| cx.until(edge)))).await;
     }
 }
 
@@ -111,26 +109,16 @@ impl Regs {
         half * beepdiv
     }
 
-    /// The first LSI edge after the cycle being processed.
-    fn next_edge(cx: &BusCx) -> u64 {
-        let now = cx.clock.time_of_edge(cx.cycle);
-        cx.shared::<Shared>().lsi.edge_after(now).expect("the beeper holds the LSI")
-    }
-
-    /// Take every step of the output due by the cycle being processed.
-    /// The output's drive, and the cycle of its next step.
+    /// Take every step of the output due by the LSI edge being processed.
+    /// The output's drive, and the edge of its next step.
     fn step(&mut self, cx: &mut BusCx) -> (Drive, Option<u64>) {
         let Some((mut edge, mut high)) = self.output else { return (Drive::HighZ, None) };
-        let lsi = &cx.shared::<Shared>().lsi;
-        let now = cx.clock.time_of_edge(cx.cycle);
-        let at = |edge| lsi.edge(edge).expect("the beeper holds the LSI");
-        while at(edge) <= now {
+        while edge <= cx.cycle {
             high = !high;
             edge += self.half_period();
         }
-        let next = cx.clock.edge_at_or_after(at(edge));
         self.output = Some((edge, high));
-        (if high { Drive::High } else { Drive::Low }, Some(next))
+        (if high { Drive::High } else { Drive::Low }, Some(edge))
     }
 
     fn write_csr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -149,19 +137,19 @@ impl Regs {
         self.csr = value;
         if !enable {
             if self.output.take().is_some() {
-                cx.shared_mut::<Shared>().lsi.release(User::Beep);
+                lsi::release(cx, User::Beep);
             }
             return Ok(());
         }
         let high = match self.output {
             Some((_, high)) => high,
             None => {
-                let now = cx.clock.time_of_edge(cx.cycle);
-                cx.shared_mut::<Shared>().lsi.start(now, User::Beep);
+                lsi::hold(cx, User::Beep);
                 false
             }
         };
-        self.output = Some((Regs::next_edge(cx) + self.half_period(), high));
+        // Counted from the first LSI edge after the write.
+        self.output = Some((cx.cycle + 1 + self.half_period(), high));
         Ok(())
     }
 }

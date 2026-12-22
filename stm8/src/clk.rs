@@ -116,7 +116,7 @@ use microsim_core::sim::{Time, first};
 use crate::description::{ModelledRegister, OptionBit};
 use crate::gate::{Gate, Hold};
 use crate::halt;
-use crate::lsi::User;
+use crate::lsi::{self, User};
 use crate::shared::Shared;
 
 /// The registers the model implements. RM0016 rev 14, table 19. CLK_SWCR
@@ -548,11 +548,9 @@ impl Regs {
         let needed = self.lsien;
         if needed != self.lsi_held {
             self.lsi_held = needed;
-            let now = cx.clock.time_of_edge(cx.cycle);
-            let lsi = &mut cx.shared_mut::<Shared>().lsi;
             match needed {
-                true => lsi.start(now, User::Clk),
-                false => lsi.release(User::Clk),
+                true => lsi::hold(cx, User::Clk),
+                false => lsi::release(cx, User::Clk),
             }
         }
     }
@@ -778,7 +776,7 @@ impl Regs {
         // Active-halt mode (section 10.2.3), and the AWU on the HSE faults.
         self.hse = None;
         if mode == halt::HALT && std::mem::take(&mut self.lsi_held) {
-            cx.shared_mut::<Shared>().lsi.release(User::Clk);
+            lsi::release(cx, User::Clk);
         }
         Ok(())
     }

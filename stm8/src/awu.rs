@@ -18,7 +18,8 @@
 //! 12.3.1), and figure 25 gates the interrupt with "AWUEN & HALT/WAIT".
 //! The model stops them as the chip wakes, by the AWU or another interrupt,
 //! and reloads them each time it enters Active-halt mode, by HALT or by an
-//! IRET with CFG_GCR.AL set.
+//! IRET with CFG_GCR.AL set. The AWU is in the LSI's clock domain, so that
+//! its cycles are the LSI's edges.
 // TODO: measure on hardware whether the counters run on in Run mode after
 // the chip wakes, and whether they reload as an IRET with AL set goes back
 // to Active-halt mode, where no HALT executes. Also where the interval
@@ -39,6 +40,8 @@
 //! the AWU wake the chip from too (see [`crate::chip`]), reserved bits and
 //! accesses wider than a byte.
 
+use std::iter;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
@@ -47,8 +50,7 @@ use microsim_core::sim::first;
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
 use crate::halt;
-use crate::lsi::User;
-use crate::shared::Shared;
+use crate::lsi::{self, User};
 
 const CSR: u32 = 0x00;
 const APR: u32 = 0x01;
@@ -109,14 +111,12 @@ pub fn new(base: u32, gate: Gate, irq: u32) -> Awu {
     Async::new(regs, behaviour)
 }
 
-/// Set AWUF at the end of each interval. Wake for that, as the chip enters
-/// Active-halt mode, and when the chip's clock changes, which moves the
-/// cycle at which an LSI edge falls.
+/// Set AWUF at the end of each interval. Wake for that and as the chip
+/// enters Active-halt mode.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(Regs::count);
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        first(iter::once(cx.written()).chain(wake.map(|edge| cx.until(edge)))).await;
     }
 }
 
@@ -138,21 +138,18 @@ impl Regs {
         Some(multiple * (u64::from(self.apr) + 2))
     }
 
-    /// Set AWUF if the interval has ended by the cycle being processed, or
-    /// give the cycle at which it ends.
+    /// Set AWUF if the interval has ended by the LSI edge being processed,
+    /// or give the edge at which it ends.
     fn count(&mut self, cx: &mut BusCx) -> Option<u64> {
-        let edge = self.until?;
-        let lsi = &cx.shared::<Shared>().lsi;
-        let end = lsi.edge(edge).expect("the LSI runs while the AWU counts");
-        if end <= cx.clock.time_of_edge(cx.cycle) {
+        if self.until? <= cx.cycle {
             self.awuf = true;
             self.until = None;
-            return None;
         }
-        Some(cx.clock.edge_at_or_after(end))
+        self.until
     }
 
-    /// Enter Active-halt mode: hold the LSI and reload the counters.
+    /// Enter Active-halt mode: hold the LSI and reload the counters, which
+    /// count from its next edge.
     fn enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
@@ -165,19 +162,16 @@ impl Regs {
                        kept\" (RM0016 rev 14 section 12.4.2)",
             });
         }
-        let now = cx.clock.time_of_edge(cx.cycle);
-        let lsi = &mut cx.shared_mut::<Shared>().lsi;
-        lsi.start(now, User::Awu);
-        let from = lsi.edge_after(now).expect("the LSI runs");
+        lsi::hold(cx, User::Awu);
         self.active = true;
-        self.until = self.periods().map(|periods| from + periods);
+        self.until = self.periods().map(|periods| cx.cycle + 1 + periods);
         Ok(())
     }
 
     /// Leave Active-halt mode: stop the counters and let the LSI go.
     fn leave(&mut self, cx: &mut BusCx) {
         if std::mem::take(&mut self.active) {
-            cx.shared_mut::<Shared>().lsi.release(User::Awu);
+            lsi::release(cx, User::Awu);
         }
         self.until = None;
     }

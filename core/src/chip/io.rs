@@ -62,6 +62,9 @@ pub struct Io {
     /// The domains that are to start, each with the chip's edge it starts
     /// at, when every peripheral in it is polled.
     starts: Vec<(DomainId, u64)>,
+    /// The oscillators that are to start, each with the time of its first
+    /// edge, when every peripheral in it is polled.
+    oscillator_starts: Vec<(DomainId, Time)>,
     /// The nets that waits are for.
     pub(super) watched: Vec<Watched>,
     /// The waits for a change of the clock, each with the waker it left.
@@ -227,6 +230,7 @@ impl Io {
             oscillator_wake: None,
             later: None,
             starts: Vec::new(),
+            oscillator_starts: Vec::new(),
             watched: Vec::new(),
             started: false,
             requests: vec![Requests::default(); peripherals.len()],
@@ -281,6 +285,29 @@ impl Io {
         for (index, requests) in self.requests.iter_mut().enumerate() {
             let stopped = changed.contains(&(self.domains[index], false));
             if stopped && requests.polled >= cycle && requests.next != requests.now {
+                requests.next = requests.now;
+                self.requests_changed = true;
+            }
+        }
+    }
+
+    /// The oscillator `domain` was started, with its first edge at
+    /// `first`, when every peripheral in it is polled.
+    pub(super) fn oscillator_started(&mut self, domain: DomainId, first: Time) {
+        self.timers_changed = true;
+        self.oscillator_starts.retain(|&(starting, _)| starting != domain);
+        self.oscillator_starts.push((domain, first));
+    }
+
+    /// The oscillator `domain` stopped after its edge `last`. A peripheral
+    /// in it polled at that edge requests from then on what it requested
+    /// at it.
+    pub(super) fn oscillator_stopped(&mut self, domain: DomainId, last: u64) {
+        self.timers_changed = true;
+        self.oscillator_starts.retain(|&(starting, _)| starting != domain);
+        for (index, requests) in self.requests.iter_mut().enumerate() {
+            let stopped = self.domains[index] == domain && requests.own >= last;
+            if stopped && requests.next != requests.now {
                 requests.next = requests.now;
                 self.requests_changed = true;
             }
@@ -401,6 +428,23 @@ impl Io {
                 }
             }
         }
+        // The peripherals of the oscillators that start.
+        let mut index = 0;
+        while index < self.oscillator_starts.len() {
+            let (domain, first) = self.oscillator_starts[index];
+            if first > cx.moment() {
+                index += 1;
+                continue;
+            }
+            self.oscillator_starts.swap_remove(index);
+            self.timers_changed = true;
+            for (peripheral, &its) in self.domains.iter().enumerate() {
+                if its == domain {
+                    let word = &self.wakes_through.woken[peripheral / 64];
+                    word.fetch_or(1 << (peripheral % 64), Ordering::AcqRel);
+                }
+            }
+        }
         // The peripherals of the domains that start.
         let mut index = 0;
         while index < self.starts.len() {
@@ -486,7 +530,9 @@ impl Io {
                 let own = |timer: &&Timer| cx.is_oscillator(timer.domain);
                 self.wake = self.timers.iter().filter(|timer| !own(timer)).filter_map(at).min();
                 let time = |timer: &Timer| cx.time_of(timer.domain, timer.cycle);
-                self.oscillator_wake = self.timers.iter().filter(own).map(time).min();
+                let timers = self.timers.iter().filter(own).filter_map(time);
+                let starts = self.oscillator_starts.iter().map(|&(_, first)| first);
+                self.oscillator_wake = timers.chain(starts).min();
             } else {
                 self.wake = self.timers.iter().filter_map(at).min();
             }
@@ -682,7 +728,9 @@ impl Io {
         let ids = self.peripherals.ids();
         ids.fold(0, |lines, id| {
             let domain = self.domains[id.index()];
-            if self.starts.iter().any(|&(starting, _)| starting == domain) {
+            let starting = self.starts.iter().any(|&(starting, _)| starting == domain)
+                || self.oscillator_starts.iter().any(|&(starting, _)| starting == domain);
+            if starting {
                 return lines | self.requests[id.index()].at(cycle);
             }
             let own = cx.cycle_in_at(domain, cycle);

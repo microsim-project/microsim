@@ -63,10 +63,12 @@ pub enum Hold {
     Unstoppable(&'static str),
 }
 
-/// The clock domains of fMASTER and of the gates, which the chip has from
-/// the moment it is built.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The clock domains of the LSI, of fMASTER and of the gates, which the chip
+/// has from the moment it is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockDomains {
+    /// The LSI's, an oscillator of its own. See [`crate::lsi`].
+    pub lsi: DomainId,
     /// fMASTER's, if the chip has a CLK to stop it.
     pub master: Option<DomainId>,
     /// Each gate's, by register and bit, if a peripheral has it.

@@ -44,6 +44,7 @@ mod power;
 mod speed;
 mod standalone;
 
+use domain::Oscillate;
 pub use domain::{DomainId, Domains};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
@@ -187,17 +188,19 @@ impl Chip {
     }
 
     /// Add an oscillator of `hz` as a clock domain, such as a crystal that a
-    /// peripheral times its bits from. It starts with the chip's clock, its
-    /// edge 0 on the chip's, and runs from then on.
+    /// peripheral times its bits from. Its edge 0 is on the chip's, and it
+    /// runs from then on if `running`, as at power-on and after a reset.
+    /// Otherwise it waits for a peripheral to start it, with
+    /// [`BusCx::start_oscillator`], and a peripheral may stop it again.
     ///
     /// A peripheral in it counts its edges, and is polled at those it waits
     /// for, between the chip's edges: what it drives then changes at that
     /// time. The chip sees its interrupt requests at its own next edge. An
     /// access to its registers comes at an edge of the chip, which it sees
     /// at its own last edge: a synchroniser's delay is the model's to add.
-    pub fn add_oscillator(&mut self, hz: u64) -> DomainId {
+    pub fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
         assert_eq!(self.clock().changes(), 0, "domains are added before the clock runs");
-        self.domains.add_oscillator(hz)
+        self.domains.add_oscillator(hz, running)
     }
 
     /// Put a peripheral in a clock domain: it counts that domain's cycles,
@@ -241,16 +244,19 @@ impl Chip {
         let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
             self.io.perform(&mut bus, &mut watch, mem, act);
         let gates = bus.take_gates();
+        let oscillators = bus.take_oscillators();
         if let Some(fault) = fault {
             self.fault.get_or_insert(fault);
         }
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
-        let (mut frequency, mut gates, mut changes) = (frequency, gates, 0);
-        while frequency.is_some() || !gates.is_empty() {
+        let (mut frequency, mut gates, mut oscillators, mut changes) =
+            (frequency, gates, oscillators, 0);
+        while frequency.is_some() || !gates.is_empty() || !oscillators.is_empty() {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
             let started = self.change_clocks(frequency.take(), &gates, cycle);
+            self.oscillate(&oscillators);
             // The peripherals were polled with the clocks as they were.
             // Poll those that wait for a clock to change, so that one that
             // counts another clock sees at which cycles that clock's edges
@@ -274,7 +280,8 @@ impl Chip {
             if let Some(fault) = again.fault {
                 self.fault.get_or_insert(fault);
             }
-            (frequency, gates) = (again.frequency, bus.take_gates());
+            (frequency, gates, oscillators) =
+                (again.frequency, bus.take_gates(), bus.take_oscillators());
         }
         self.halt += halt;
         self.deferred |= deferred;
@@ -345,6 +352,22 @@ impl Chip {
         started
     }
 
+    /// Start and stop oscillators as `oscillators` says, in order.
+    fn oscillate(&mut self, oscillators: &[(DomainId, Oscillate)]) {
+        for &(domain, oscillate) in oscillators {
+            if !self.domains.oscillate(domain, oscillate) {
+                continue;
+            }
+            match oscillate {
+                Oscillate::Start(first) => self.io.oscillator_started(domain, first),
+                Oscillate::Stop(_) => {
+                    let last = self.domains.clock(domain).stopped();
+                    self.io.oscillator_stopped(domain, last.expect("the oscillator stopped"));
+                }
+            }
+        }
+    }
+
     /// Let the chip out of reset at `cycle`, its core starting from
     /// `start_from` if given, and poll the peripherals that wait for that.
     fn release(
@@ -407,6 +430,8 @@ impl Chip {
         }
         let changed = self.domains.reset(cycle);
         self.io.domains_changed(&changed, cycle);
+        let oscillators = self.domains.oscillators_to_reset(cycle);
+        self.oscillate(&oscillators);
         self.domains.note_reset(cause, cycle, self.held);
         self.shared.reset();
         self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))

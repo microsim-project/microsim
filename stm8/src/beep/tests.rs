@@ -17,9 +17,6 @@ use crate::{stm8s103, stm8s105};
 /// the test writes.
 const BEEPS: &str = stm8_asm!("mov 0x5012, #0x10\n ld a, 0x0010\n ld 0x50F3, a\n loop: jra loop");
 
-/// A cycle at 2 MHz, by which the model moves each step of the output.
-const CYCLE: Time = Time::from_ns(500);
-
 /// A chip from `config`, starting at once, running `hex`.
 fn chip_with(config: Config, hex: &str) -> Standalone {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
@@ -42,14 +39,15 @@ fn times(mcu: &Standalone, name: &str, level: Level) -> Vec<Time> {
 }
 
 /// Whether every period from one rise of PD4 to the next is `period`, and
-/// PD4 high for half of it, give or take a cycle, from when the beeper
-/// first drives it low, after the pull-up.
+/// PD4 high for half of it, from when the beeper first drives it low, after
+/// the pull-up. The LSI's edges are at whole picoseconds, so each time may be
+/// one off.
 fn beeps_at(mcu: &Standalone, period: Time) -> bool {
     let falls = times(mcu, "PD4", Level::Low);
     let Some(&start) = falls.first() else { return false };
     let rises = times(mcu, "PD4", Level::High);
     let rises: Vec<_> = rises.into_iter().filter(|&rise| rise > start).collect();
-    let near = |time: Time, expected: Time| time + CYCLE >= expected && time <= expected + CYCLE;
+    let near = |time: Time, expected: Time| time.as_ps().abs_diff(expected.as_ps()) <= 1;
     let periods = rises.windows(2).all(|pair| near(pair[1] - pair[0], period));
     let half = Time::from_ps(period.as_ps() / 2);
     let highs = rises.iter().filter_map(|&rise| Some(*falls.iter().find(|&&f| f > rise)? - rise));
@@ -66,6 +64,26 @@ fn the_beeper_drives_1_2_and_4_khz_from_a_128_khz_lsi() {
         run(&mut mcu, Time::from_ms(10));
         assert!(beeps_at(&mcu, Time::from_us(us)), "BEEP_CSR {csr:#x}");
     }
+}
+
+/// RM0016 rev 14 section 13.3.1 and figure 26: the beeper counts the LSI, not
+/// fMASTER, so PD4 changes at the LSI's edges, between the cycles of 500 ns.
+/// BEEPSEL 11 and BEEPDIV 2 change it every 2 periods of 128 kHz, 15.625 µs,
+/// from the LSI's first edge, 7 µs after BEEPEN starts it. Section 11.8.1:
+/// the port passes the output on by "a direct path".
+#[test]
+fn the_output_changes_at_the_lsis_edges_between_those_of_fmaster() {
+    let mut mcu = beeping(stm8s103::device(), 0xE0);
+    run(&mut mcu, Time::from_us(200));
+    let history = mcu.nets().history(mcu.pin("PD4").unwrap());
+    let changes: Vec<_> = history.iter().skip_while(|&&(_, at)| at != Level::Low).collect();
+    let (started, _) = *changes[0];
+    let ready = started + Lsi::MAX_START_UP;
+    for (k, &&(time, level)) in (1..).zip(&changes[1..]) {
+        assert_eq!(time, ready + Time::from_ns(k * 15_625), "change {k}");
+        assert_eq!(level, if k % 2 == 1 { Level::High } else { Level::Low }, "change {k}");
+    }
+    assert!(changes.len() > 10);
 }
 
 /// RM0016 rev 14 section 13.2.2: with A and x the integer and fractional
@@ -114,9 +132,8 @@ fn a_new_beepsel_changes_the_frequency() {
     run(&mut mcu, Time::from_ms(10));
     // The first rise is the pull-up's.
     let rises = &times(&mcu, "PD4", Level::High)[1..];
-    let near = |time: Time, expected: Time| time + CYCLE >= expected && time <= expected + CYCLE;
     let (first, last) = (rises[1] - rises[0], rises[rises.len() - 1] - rises[rises.len() - 2]);
-    assert!(near(first, Time::from_ms(1)) && near(last, Time::from_us(500)), "{first}, {last}");
+    assert_eq!((first, last), (Time::from_ms(1), Time::from_us(500)));
 }
 
 /// RM0016 rev 14 table 20 note 2: "If activated, BEEP or IWDG stay switched

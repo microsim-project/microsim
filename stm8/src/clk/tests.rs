@@ -479,11 +479,10 @@ fn the_lsi_becomes_the_master_clock_with_lsi_en() {
     assert_eq!(read(&mut mcu, 0x50C0), 0x1B);
     assert_eq!(sixteen_cycles(&mcu), Time::from_us(125));
     let cycle = mcu.cycles();
-    let lsi = &mcu.chip.shared::<Shared>().lsi;
+    let lsi = mcu.chip.domains().clock(mcu.chip.shared::<Shared>().domains.lsi);
     for cycle in cycle..cycle + 3 {
         let time = mcu.time_of_cycle(cycle);
-        let edge = lsi.edge_at_or_after(time).unwrap();
-        assert_eq!(lsi.edge(edge), Some(time), "cycle {cycle}");
+        assert_eq!(lsi.time_of_edge(lsi.edge_at_or_after(time)), time, "cycle {cycle}");
     }
 }
 

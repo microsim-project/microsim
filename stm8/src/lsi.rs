@@ -13,11 +13,18 @@
 //! Active-halt mode, in which "Only the LSI RC or HSE oscillators are
 //! running to drive the AWU counters" (section 10.2.3), and while the clock
 //! controller needs it: for CLK_ICKR.LSIEN, or as the master clock, see
-//! [`crate::clk`]. It is ready after its start-up time, and its edges count
-//! from then. It stops once no user needs it, and a reset stops it, as it
+//! [`crate::clk`]. It is ready after its start-up time, and has its first
+//! edge then. It stops once no user needs it, and a reset stops it, as it
 //! stops the watchdog.
+//!
+//! It is a clock domain of the chip (see [`microsim_core::chip::Domains`]),
+//! which the watchdog, the auto-wakeup unit and the beeper are in, so that
+//! they count its edges. [`hold`] and [`release`] start and stop it.
 
+use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
+
+use crate::shared::Shared;
 
 /// The LSI's frequency and start-up time, as a test chooses them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +105,8 @@ impl User {
     }
 }
 
-/// The oscillator, in what an STM8's peripherals share.
+/// Who needs the oscillator, in what an STM8's peripherals share. Its edges
+/// are its clock domain's.
 #[derive(Clone, Debug)]
 pub struct Oscillator {
     lsi: Lsi,
@@ -115,18 +123,20 @@ impl Oscillator {
     }
 
     /// `user` needs the oscillator from `now`: start it, unless it runs.
-    pub fn start(&mut self, now: Time, user: User) {
+    /// Returns when it is ready.
+    fn start(&mut self, now: Time, user: User) -> Time {
         self.users |= user.bit();
-        self.started.get_or_insert(now);
+        *self.started.get_or_insert(now) + self.lsi.start_up
     }
 
     /// `user` no longer needs the oscillator: stop it if no other user
-    /// does.
-    pub fn release(&mut self, user: User) {
+    /// does. Returns whether it is stopped.
+    fn release(&mut self, user: User) -> bool {
         self.users &= !user.bit();
         if self.users == 0 {
             self.started = None;
         }
+        self.users == 0
     }
 
     /// Its frequency.
@@ -138,40 +148,23 @@ impl Oscillator {
     pub fn ready_at(&self) -> Option<Time> {
         self.started.map(|started| started + self.lsi.start_up)
     }
+}
 
-    /// The time of edge `k`, counting from the edge at which the oscillator
-    /// became ready, while it runs.
-    pub fn edge(&self, k: u64) -> Option<Time> {
-        let ps = u128::from(k) * 1_000_000_000_000 / u128::from(self.lsi.hz);
-        Some(self.ready_at()? + Time::from_ps(u64::try_from(ps).ok()?))
-    }
+/// Have the LSI run for `user` from the time being processed: it starts,
+/// unless it runs, and has its first edge once it is ready.
+pub fn hold(cx: &mut BusCx, user: User) {
+    let now = cx.time();
+    let shared = cx.shared_mut::<Shared>();
+    let (domain, ready) = (shared.domains.lsi, shared.lsi.start(now, user));
+    cx.start_oscillator(domain, ready);
+}
 
-    /// The last edge at or before `time`, if one is, while it runs.
-    pub fn edge_at_or_before(&self, time: Time) -> Option<u64> {
-        let ready = self.ready_at()?;
-        if time < ready {
-            return None;
-        }
-        let ps = u128::from((time - ready).as_ps());
-        let mut k = u64::try_from(ps * u128::from(self.lsi.hz) / 1_000_000_000_000).ok()?;
-        // The edges are rounded down to a picosecond, so k may be one short.
-        while self.edge(k + 1).is_some_and(|edge| edge <= time) {
-            k += 1;
-        }
-        Some(k)
-    }
-
-    /// The first edge after `time`, while it runs: edge 0 while it starts.
-    pub fn edge_after(&self, time: Time) -> Option<u64> {
-        self.ready_at()?;
-        Some(self.edge_at_or_before(time).map_or(0, |k| k + 1))
-    }
-
-    /// The first edge at or after `time`, while it runs: edge 0 while it
-    /// starts.
-    pub fn edge_at_or_after(&self, time: Time) -> Option<u64> {
-        let k = self.edge_after(time)?;
-        Some(if k > 0 && self.edge(k - 1) == Some(time) { k - 1 } else { k })
+/// Let the LSI go for `user`: it stops if no other user needs it.
+pub fn release(cx: &mut BusCx, user: User) {
+    let shared = cx.shared_mut::<Shared>();
+    let domain = shared.domains.lsi;
+    if shared.lsi.release(user) {
+        cx.stop_oscillator(domain);
     }
 }
 
@@ -194,41 +187,18 @@ mod tests {
         assert!(slow.check().unwrap_err().contains("start-up"));
     }
 
-    /// Edges are a period apart from the edge at which the oscillator was
-    /// ready, even when a period is no whole number of picoseconds.
-    #[test]
-    fn edges_count_from_ready() {
-        let mut lsi = Oscillator::new(Lsi { hz: 120_000, ..Lsi::TYPICAL });
-        assert_eq!(lsi.edge(0), None, "not running");
-        lsi.start(Time::from_us(3), User::Iwdg);
-        lsi.start(Time::from_us(5), User::Awu);
-        let ready = Time::from_us(10);
-        assert_eq!(lsi.ready_at(), Some(ready), "started once");
-        assert_eq!(lsi.edge(0), Some(ready));
-        assert_eq!(lsi.edge(3), Some(ready + Time::from_us(25)));
-        assert_eq!(lsi.edge(1), Some(ready + Time::from_ps(8_333_333)));
-        assert_eq!(lsi.edge_at_or_before(ready + Time::from_ps(8_333_333)), Some(1));
-        assert_eq!(lsi.edge_at_or_before(ready + Time::from_ps(8_333_332)), Some(0));
-        assert_eq!(lsi.edge_after(ready + Time::from_ps(8_333_333)), Some(2));
-        assert_eq!(lsi.edge_after(Time::ZERO), Some(0));
-        assert_eq!(lsi.edge_at_or_before(Time::ZERO), None);
-        assert_eq!(lsi.edge_at_or_after(ready + Time::from_ps(8_333_333)), Some(1));
-        assert_eq!(lsi.edge_at_or_after(ready + Time::from_ps(8_333_334)), Some(2));
-        assert_eq!(lsi.edge_at_or_after(Time::ZERO), Some(0));
-    }
-
     /// The oscillator runs while any user needs it, and starts again, with
     /// its start-up time, once one needs it after it stopped.
     #[test]
     fn it_runs_while_a_user_needs_it() {
         let mut lsi = Oscillator::new(Lsi::TYPICAL);
-        lsi.start(Time::ZERO, User::Iwdg);
-        lsi.start(Time::from_us(20), User::Awu);
-        lsi.release(User::Awu);
-        assert_eq!(lsi.ready_at(), Some(Time::from_us(7)), "the IWDG needs it");
-        lsi.release(User::Iwdg);
+        assert_eq!(lsi.start(Time::ZERO, User::Iwdg), Time::from_us(7));
+        assert_eq!(lsi.start(Time::from_us(20), User::Awu), Time::from_us(7), "it runs");
+        assert!(!lsi.release(User::Awu), "the IWDG needs it");
+        assert_eq!(lsi.ready_at(), Some(Time::from_us(7)));
+        assert!(lsi.release(User::Iwdg));
         assert_eq!(lsi.ready_at(), None);
-        lsi.start(Time::from_us(30), User::Awu);
+        assert_eq!(lsi.start(Time::from_us(30), User::Awu), Time::from_us(37));
         assert_eq!(lsi.ready_at(), Some(Time::from_us(37)));
     }
 }

@@ -220,6 +220,11 @@ pub fn new(
 /// Drive the pins as the registers and the peripheral outputs say, and the
 /// line to EXTI as the pin whose interrupt is enabled does: again after
 /// each write, and when that pin or a peripheral output changes.
+///
+/// A peripheral output reaches its pin when it changes, even between the
+/// chip's edges, as the beeper's does: "Alternate function outputs provide a
+/// direct path from a peripheral to an output or to an I/O pad" (RM0016 rev
+/// 14 section 11.8.1).
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         // The outputs that their peripheral drives, which take their pins.
@@ -240,7 +245,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let Some(driver) = pins.drivers[pin] else { continue };
             if drive != pins.driven[pin] {
                 pins.driven[pin] = drive;
-                cx.drive(driver, drive);
+                cx.pass_on(driver, drive);
             }
         }
         let outputs = taken.iter().enumerate().filter(|(_, level)| level.is_some());

@@ -4,8 +4,9 @@
 //! prescaler, that resets the chip unless firmware refreshes it in time.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], which work out the counter from the LSI's edges
-//! (see [`crate::lsi`]), and the function wakes when the counter runs out.
+//! registers are [`Regs`], which work out the counter from the LSI's edges,
+//! whose clock domain the watchdog is in (see [`crate::lsi`]), and the
+//! function wakes when the counter runs out.
 //!
 //! Writing 0xCC to IWDG_KR starts the watchdog and forces the LSI on, and
 //! the counter "starts counting down from the reset value of 0xFF" (section
@@ -43,14 +44,15 @@
 //! wider than a byte. The watchdog runs on in Halt mode, on the LSI (see
 //! [`crate::halt`]).
 
+use std::iter;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::first;
 
 use crate::description::{ModelledRegister, OptionBit};
-use crate::lsi::{Oscillator, User};
-use crate::shared::Shared;
+use crate::lsi::{self, User};
 
 const KR: u32 = 0x00;
 const PR: u32 = 0x01;
@@ -104,9 +106,7 @@ pub fn new(base: u32, hardware: Option<OptionBit>) -> Iwdg {
 }
 
 /// Start the watchdog as the chip leaves reset if IWDG_HW is set, and reset
-/// the chip when the counter runs out. Wake for that, after a write, and
-/// when the chip's clock changes, which moves the cycle at which an LSI
-/// edge falls.
+/// the chip when the counter runs out. Wake for that and after a write.
 async fn behaviour(cx: Cx<Regs>) {
     if let Some(bit) = cx.regs(|regs| regs.hardware) {
         let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
@@ -117,14 +117,14 @@ async fn behaviour(cx: Cx<Regs>) {
     }
     loop {
         let wake = cx.access(|regs, bus| {
-            if regs.expired(bus) {
+            let timeout = regs.timeout()?;
+            if timeout <= bus.cycle {
                 bus.hold_in_reset(Reset::Watchdog);
                 return None;
             }
-            regs.next_wake(bus)
+            Some(timeout)
         });
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        first(iter::once(cx.written()).chain(wake.map(|edge| cx.until(edge)))).await;
     }
 }
 
@@ -133,19 +133,6 @@ impl Regs {
     /// 256 for 6. Section 14.2 and 14.3.2.
     fn step(&self) -> u64 {
         2 * (4 << self.pr)
-    }
-
-    fn lsi<'a>(cx: &'a BusCx) -> &'a Oscillator {
-        &cx.shared::<Shared>().lsi
-    }
-
-    fn now(cx: &BusCx) -> Time {
-        cx.clock.time_of_edge(cx.cycle)
-    }
-
-    /// The first LSI edge after the cycle being processed.
-    fn next_edge(cx: &BusCx) -> u64 {
-        Regs::lsi(cx).edge_after(Regs::now(cx)).expect("a started watchdog has the LSI")
     }
 
     /// The counter at LSI edge `edge`, while the watchdog runs.
@@ -161,24 +148,12 @@ impl Regs {
         Some(from + (u64::from(count) + 1) * self.step() + LATENCY)
     }
 
-    /// Whether the counter has run out by the cycle being processed.
-    fn expired(&self, cx: &BusCx) -> bool {
-        let timeout = self.timeout().and_then(|edge| Regs::lsi(cx).edge(edge));
-        timeout.is_some_and(|timeout| timeout <= Regs::now(cx))
-    }
-
-    /// The cycle at which the counter runs out.
-    fn next_wake(&self, cx: &BusCx) -> Option<u64> {
-        let time = Regs::lsi(cx).edge(self.timeout()?)?;
-        Some(cx.clock.edge_at_or_after(time))
-    }
-
-    /// Start the watchdog, and the LSI with it.
+    /// Start the watchdog, and the LSI with it. The counter counts from the
+    /// LSI's next edge.
     fn start(&mut self, cx: &mut BusCx) {
         self.started = true;
-        let now = Regs::now(cx);
-        cx.shared_mut::<Shared>().lsi.start(now, User::Iwdg);
-        self.from = Some((Regs::next_edge(cx), START));
+        lsi::hold(cx, User::Iwdg);
+        self.from = Some((cx.cycle + 1, START));
     }
 
     fn write_kr(&mut self, key: u8, cx: &mut BusCx) {
@@ -187,7 +162,7 @@ impl Regs {
             REFRESH => {
                 self.unlocked = false;
                 if self.started {
-                    self.from = Some((Regs::next_edge(cx), self.rlr.into()));
+                    self.from = Some((cx.cycle + 1, self.rlr.into()));
                 }
             }
             ACCESS => self.unlocked = true,
@@ -220,7 +195,7 @@ impl Regs {
                     });
                 }
                 if self.writable()? {
-                    let edge = Regs::next_edge(cx);
+                    let edge = cx.cycle + 1;
                     let count = self.count_at(edge).expect("a started watchdog counts");
                     self.from = Some((edge, count));
                     self.pr = value;

@@ -269,6 +269,12 @@ impl<R> Cx<R> {
         self.with_bus(|bus| bus.drive(driver, drive));
     }
 
+    /// Change a driver at the time being processed, for a path with no
+    /// clock. See [`BusCx::pass_on`].
+    pub fn pass_on(&self, driver: DriverId, drive: Drive) {
+        self.with_bus(|bus| bus.pass_on(driver, drive));
+    }
+
     /// Report something probably wrong. See [`crate::finding`].
     pub fn report(&self, finding: Finding<()>) {
         self.with_bus(|bus| bus.report(finding));

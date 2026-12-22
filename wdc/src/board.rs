@@ -426,7 +426,7 @@ impl Core for Processor {
 
         let mut chip = Chip::new(Io::new(peripherals, map), hz);
         for (id, hz) in crystals {
-            let crystal = chip.add_oscillator(hz);
+            let crystal = chip.add_oscillator(hz, true);
             chip.place(id, crystal);
         }
         Ok(Machine::new(name, Processor::default(), memory, chip, pins))
