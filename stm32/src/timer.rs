@@ -122,7 +122,8 @@
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
 //! (section 18.4.7). While CCxE is set, each active edge, rising, falling or
 //! both as CCxP and CCxNP choose (section 18.4.11), counts in the prescaler,
-//! and each edge, or every second, fourth or eighth as ICxPSC says, captures. A
+//! and each edge, or every second, fourth or eighth as ICxPSC says, captures.
+//! ICxF filters TIx (see `timer/filter.rs`). A
 //! capture copies CNT, as it is after the tick at the edge where the GPIO port
 //! passes the change, into CCRx, sets CCxIF, and sets CCxOF if CCxIF was set
 //! already (section 18.3.5). Reading CCRx clears CCxIF. An input that floats or
@@ -217,8 +218,8 @@
 //! set, as the model has no break without a clock.
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
-//! TRC, the input filters, capture with CKD dividing the sampling clock,
-//! one-pulse mode, encoder modes 1 and 2, ETR's filter and its sources on the
+//! TRC,
+//! one-pulse mode, encoder modes 1 and 2, ETR's sources on the
 //! chip, OCREF clear by a comparator, the combined, asymmetric and
 //! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
@@ -265,7 +266,10 @@ use crate::input_signal;
 use crate::{Context, Direction, ModelledRegister, Names, PeripheralDescription};
 use crate::{Shared, dmamux};
 
+mod filter;
 pub mod slave;
+
+use filter::{Filter, Sampling};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -1659,6 +1663,7 @@ struct Channel {
     /// cursor rather than a time, as a change can reach the input at the edge
     /// being processed after the timer saw it.
     seen: Cursor,
+    filter: Filter,
     high: bool,
     events: u32,
 }
@@ -1800,6 +1805,7 @@ impl Regs {
                 ref_seen: false,
                 ref_at: 0,
                 seen: Cursor::START,
+                filter: Filter::new(Level::Low),
                 high: false,
                 events: 0,
             })
@@ -2241,11 +2247,29 @@ impl Regs {
     /// The signal channel `index`, an input, captures from: its own TIx with
     /// CCxS = 01, its neighbour's with 10 (section 18.4.7).
     fn input_of(&self, index: usize) -> NetId {
+        self.inputs[self.ti_of(index)]
+    }
+
+    /// The TIx that channel `index` captures from, by index from 0.
+    fn ti_of(&self, index: usize) -> usize {
         match self.selection(index) {
-            0b01 => self.inputs[index],
-            0b10 => self.inputs[index ^ 1],
+            0b01 => index,
+            0b10 => index ^ 1,
             _ => unreachable!("the model refuses TRC"),
         }
+    }
+
+    /// How the filter of TIx, by `index` from 0, samples, with `unit` HCLK
+    /// cycles per timer clock cycle. ICxF of the channel with the same number
+    /// sets it, also for the neighbour that captures from TIx (figure 142). An
+    /// output channel has no ICxF.
+    fn sampling_of(&self, index: usize, unit: u64) -> Sampling {
+        let bits = if index < self.channels.len() && self.is_input(index) {
+            self.ccmr[index / 2] >> ccmr_shift(index + 1) >> 4 & 0xF
+        } else {
+            0
+        };
+        Sampling::new(bits, self.cr1, unit)
     }
 
     /// The inputs whose changes the channels capture or the slave mode
@@ -2274,16 +2298,23 @@ impl Regs {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut events = Vec::new();
         let nets = cx.nets;
+        let (clock, unit) = (cx.clock, self.timer_clock(cx));
+        let ti = [0, 1, 2, 3].map(|index| self.sampling_of(index, unit));
         for index in self.capturing().collect::<Vec<_>>() {
             let net = self.input_of(index);
-            for change in nets.changes_since(net, &mut self.channels[index].seen, now) {
-                events.push((change.time, Event::Capture(index, net, change.to)));
+            let filter = ti[self.ti_of(index)];
+            let channel = &mut self.channels[index];
+            let changes = nets.changes_since(net, &mut channel.seen, now);
+            let changes = changes.map(|change| (clock.edge_at_or_after(change.time), change.to));
+            for (cycle, level) in channel.filter.follow(changes, cx.cycle, filter) {
+                events.push((clock.time_of_edge(cycle), Event::Capture(index, net, level)));
             }
         }
+        let etr = Sampling::new((self.smcr & ETF) >> 8, self.cr1, unit);
         for (which, input) in self.slave.inputs.iter_mut().enumerate() {
             if input.used {
-                for change in nets.changes_since(input.net, &mut input.seen, now) {
-                    events.push((change.time, Event::Slave(which, change.to)));
+                for (cycle, level) in input.changes(ti, etr, cx.cycle, cx) {
+                    events.push((clock.time_of_edge(cycle), Event::Slave(which, level)));
                 }
             }
         }
@@ -2463,6 +2494,7 @@ impl Regs {
         let seen = cx.nets.cursor(net, now);
         let channel = &mut self.channels[index];
         (channel.seen, channel.high, channel.events) = (seen, level == Level::High, 0);
+        channel.filter = Filter::new(level);
     }
 
     /// The cycle of the next tick that does more than count, or after
@@ -2485,6 +2517,11 @@ impl Regs {
             .min();
         let breaks = self.breaks_pending.then_some(self.breaks_at);
         let pulse = self.pulse_end().filter(|&end| end > cycle);
+        let captures = self.capturing().map(|index| &self.channels[index].filter);
+        let triggers = self.slave.inputs.iter().filter(|input| input.used);
+        let filters = captures.chain(triggers.map(|input| &input.filter));
+        let filtered = filters.filter_map(|filter| filter.due).min();
+        let event = event.into_iter().chain(filtered).min();
         event.into_iter().chain(pending).chain(settled).chain(breaks).chain(pulse).min()
     }
 
@@ -2824,7 +2861,7 @@ impl Regs {
             self.per_channel(CC1E | CC1P, 4) | negated | complementary | internal,
             "a reserved bit of TIMx_CCER",
         )?;
-        self.check_channels(self.cr1, self.ccmr, value)?;
+        self.check_channels(self.ccmr, value)?;
         self.check_slave(self.cr1, self.smcr, self.ccmr, value)?;
         self.check_idle(self.cr2, value, self.bdtr)?;
         let old = std::mem::replace(&mut self.ccer, value);
@@ -3030,7 +3067,7 @@ impl Regs {
         if value & CKD == CKD {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
-        self.check_channels(value, self.ccmr, self.ccer)?;
+        self.check_channels(self.ccmr, self.ccer)?;
         self.check_slave(value, self.smcr, self.ccmr, self.ccer)?;
         let old = self.cr1;
         let running = old & CEN != 0;
@@ -3198,7 +3235,7 @@ impl Regs {
         }
         let mut ccmr = self.ccmr;
         ccmr[index] = value;
-        self.check_channels(self.cr1, ccmr, self.ccer)?;
+        self.check_channels(ccmr, self.ccer)?;
         self.check_slave(self.cr1, self.smcr, ccmr, self.ccer)?;
         for index in channels.clone() {
             let n = index + 1;
@@ -3245,7 +3282,7 @@ impl Regs {
 
     /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
     /// have them.
-    fn check_channels(&self, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+    fn check_channels(&self, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
         for index in 0..self.channels.len() {
             let n = index + 1;
             let bits = ccmr[index / 2] >> ccmr_shift(n);
@@ -3270,11 +3307,13 @@ impl Regs {
                 // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is
                 // reserved".
                 _ if negated && !polarity => "the reserved TIMx_CCER CCxNP, CCxP value 10",
-                _ if bits >> 4 & 0xF != 0 => "timer input filters (ICxF)",
-                // Section 18.4.7: with no filter, "sampling is done at fDTS",
-                // which CKD divides.
-                _ if ccer & cce(n) != 0 && cr1 & CKD != 0 => {
-                    "timer input capture with TIMx_CR1 CKD other than 00"
+                // The filter of TIx has the bits of OCxM and OCxCE.
+                0b10 if ccer & cce(n) != 0 && {
+                    let other = ccmr[index / 2] >> ccmr_shift((index ^ 1) + 1);
+                    other & CC1S == 0 && other & 0xF0 != 0
+                } =>
+                {
+                    "timer input capture from the input of a channel with an output mode (CCxS = 10)"
                 }
                 _ => continue,
             };
@@ -3543,6 +3582,8 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod capabilities_tests;
+#[cfg(test)]
+mod filter_tests;
 #[cfg(test)]
 mod g0_tests;
 #[cfg(test)]

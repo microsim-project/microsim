@@ -535,10 +535,6 @@ fn a_pulse_on_trgo_lasts_a_cycle_of_the_timer_clock() {
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder modes 1 and 2 (TIMx_SMCR SMS)"));
-    assert_eq!(
-        b.write(reg::SMCR, 1 << 8),
-        refused("the timer's external trigger filter (TIMx_SMCR ETF)")
-    );
     assert_eq!(b.write(reg::CR2, TI1S), refused("the timer input XOR (TI1S)"));
     assert_eq!(
         b.write(reg::DIER, TDE),
@@ -901,7 +897,6 @@ fn a_floating_input_is_a_finding() {
 fn unmodelled_capture_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::CCMR1, 0b11), refused("timer input capture from TRC (CCxS = 11)"));
-    assert_eq!(b.write(reg::CCMR2, 0b0001_0001), refused("timer input filters (ICxF)"));
     b.set(reg::CCMR1, TI_OWN | TI_NEIGHBOUR << 8);
     assert_eq!(b.write(reg::CCER, ccnp(2)), refused("the reserved TIMx_CCER CCxNP, CCxP value 10"));
     assert_eq!(
@@ -914,10 +909,6 @@ fn unmodelled_capture_settings_and_misuse_are_faults() {
     assert_eq!(
         b.write(reg::CCMR1, TI_NEIGHBOUR | TI_NEIGHBOUR << 8),
         refused("changing TIMx_CCMRx CCxS while CCxE is set")
-    );
-    assert_eq!(
-        b.write(reg::CR1, 0b01 << 8),
-        refused("timer input capture with TIMx_CR1 CKD other than 00")
     );
     assert_eq!(b.write(reg::CCR1, 5), refused("writing TIMx_CCRx of a channel that captures"));
     assert_eq!(b.write(reg::CCR1, 0), Ok(()), "the value it has");

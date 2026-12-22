@@ -17,6 +17,8 @@
 //! acts after the counter's tick at the same cycle, and after the capture that
 //! it causes, so that a capture takes the count before the reset.
 //!
+//! TI1, TI2 and ETR go through their filters (see `timer/filter.rs`).
+//!
 //! ETR is the signal `<TIMx>_ETR`, or the source that the chip selects (see
 //! [`external_trigger_of`]), inverted by ETP. ETPS lets every rising edge
 //! through, or every second, fourth or eighth, as ETRF, whose edges are TRGI's
@@ -66,6 +68,7 @@
 //! ES0418 rev 6 section 2.8.5, a trigger from TIM1 or TIM15 that a slave with a
 //! slower clock misses, cannot arise, as the model's timers share one clock.
 
+use super::filter::{Filter, Sampling};
 use super::*;
 
 /// SMS values, section 18.4.3.
@@ -119,12 +122,32 @@ pub(super) struct Input {
     /// Whether the settings use it, so that the timer follows its changes.
     pub(super) used: bool,
     pub(super) seen: Cursor,
+    pub(super) filter: Filter,
     high: bool,
 }
 
 impl Input {
     pub(super) fn new(source: Source, net: NetId) -> Self {
-        Input { source, net, used: false, seen: Cursor::START, high: false }
+        let filter = Filter::new(Level::Low);
+        Input { source, net, used: false, seen: Cursor::START, filter, high: false }
+    }
+
+    /// Its changes up to cycle `now` that pass its filter, by cycle.
+    pub(super) fn changes(
+        &mut self,
+        ti: [Sampling; 4],
+        etr: Sampling,
+        now: u64,
+        cx: &BusCx,
+    ) -> Vec<(u64, Level)> {
+        let sampling = match self.source {
+            Source::Internal(_) => Sampling::DIRECT,
+            Source::Channel(index) => ti[index],
+            Source::External => etr,
+        };
+        let changes = cx.nets.changes_since(self.net, &mut self.seen, cx.clock.time_of_edge(now));
+        let changes = changes.map(|change| (cx.clock.edge_at_or_after(change.time), change.to));
+        self.filter.follow(changes, now, sampling)
     }
 
     /// The finding for `level` at `time`, if it is unclear. An internal trigger
@@ -334,6 +357,7 @@ impl Regs {
                     cx.report(finding);
                 }
                 (input.seen, input.high) = (cx.nets.cursor(input.net, now), level == Level::High);
+                input.filter = Filter::new(level);
             }
             input.used = used;
         }
@@ -460,11 +484,6 @@ impl Regs {
     /// Take a write of TIMx_SMCR.
     pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
-        if value & ETF != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the timer's external trigger filter (TIMx_SMCR ETF)",
-            });
-        }
         let modes = [self.smcr, value].map(sms_of);
         if ts_of(self.smcr) != ts_of(value) && !modes.contains(&sms::DISABLED) {
             // Section 18.4.3: TS "must be changed only when they are not used
@@ -484,9 +503,9 @@ impl Regs {
         Ok(())
     }
 
-    /// Whether the channels with OCxCE can be cleared as `cr1`, `smcr` and
-    /// `ccmr` would have it.
-    fn check_clear(&self, cr1: u32, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
+    /// Whether the channels with OCxCE can be cleared as `smcr` and `ccmr`
+    /// would have it.
+    fn check_clear(&self, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
         if !(1..=6).any(|n| clearable(ccmr, n)) {
             return Ok(());
         }
@@ -501,8 +520,6 @@ impl Regs {
             // Section 18.3.12: "The external trigger prescaler should be kept
             // off", and "The external clock mode 2 must be disabled".
             "OCREF clear by ETR with its prescaler or external clock mode 2 (TIMx_SMCR ETPS, ECE)"
-        } else if cr1 & CKD != 0 {
-            "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00"
         } else {
             return Ok(());
         };
@@ -520,7 +537,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        self.check_clear(cr1, smcr, ccmr)?;
+        self.check_clear(smcr, ccmr)?;
         if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }
@@ -549,10 +566,10 @@ impl Regs {
             ts::TI1F_ED if mode == sms::GATED => {
                 refuse("timer gated mode with TI1F_ED as the trigger (TIMx_SMCR SMS, TS)")
             }
-            ts::TI1F_ED => check_input(0, cr1, ccmr, 0),
+            ts::TI1F_ED => check_input(0, ccmr, 0),
             ts::TI1FP1 | ts::TI2FP2 => {
                 let index = (trigger - ts::TI1FP1) as usize;
-                check_input(index, cr1, ccmr, ccer)?;
+                check_input(index, ccmr, ccer)?;
                 // Section 18.3.18: both edges do "not have any effect in gated
                 // mode", which leaves the level open.
                 if mode == sms::GATED && ccer & ccnp(index + 1) != 0 {
@@ -575,9 +592,10 @@ fn clearable(ccmr: [u32; 3], n: usize) -> bool {
 /// Whether ETR can clock or trigger the counter with `cr1` and `smcr`.
 fn check_external(cr1: u32, smcr: u32) -> Result<(), PeripheralFault> {
     let (mode, triggers) = (sms_of(smcr), ts_of(smcr) == ts::ETRF);
-    let what = if cr1 & CKD != 0 {
-        // Section 18.4.3: with no filter, "sampling is done at fDTS".
-        "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00"
+    let what = if smcr & ETPS != 0 && (smcr & ETF != 0 || cr1 & CKD != 0) {
+        // The filter comes after the prescaler, whose output's level is
+        // unknown.
+        "the timer's ETR with its prescaler and a filter or CKD (TIMx_SMCR ETPS, ETF)"
     } else if smcr & ECE != 0
         && (matches!(mode, sms::EXTERNAL_CLOCK | sms::ENCODER_3)
             || mode != sms::DISABLED && triggers)
@@ -596,8 +614,8 @@ fn check_external(cr1: u32, smcr: u32) -> Result<(), PeripheralFault> {
 
 /// Whether TI1 and TI2 can go to an encoder with `cr1`, `ccmr` and `ccer`.
 fn check_encoder(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
-    check_input(0, cr1, ccmr, ccer)?;
-    check_input(1, cr1, ccmr, ccer)?;
+    check_input(0, ccmr, ccer)?;
+    check_input(1, ccmr, ccer)?;
     // Section 18.3.15: "CC1NP and CC2NP must be kept cleared", and "the counter
     // just counts continuously between 0 and the auto-reload value".
     let what = if ccer & (ccnp(1) | ccnp(2)) != 0 {
@@ -613,7 +631,7 @@ fn check_encoder(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFa
 /// Whether TIx, of channel `index`, can go to the slave mode controller, with
 /// CCxP and CCxNP as in `ccer`. A channel that captures is checked for that too
 /// (see [`Regs::check_channels`]).
-fn check_input(index: usize, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+fn check_input(index: usize, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
     let n = index + 1;
     let channel = ccmr[0] >> ccmr_shift(n);
     let what = if channel & CC1S == 0 && channel & (0xFF | OC1M_3) != 0 {
@@ -621,8 +639,6 @@ fn check_input(index: usize, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), 
         "a timer's trigger from the input of a channel set up as an output (TIMx_CCMR1)"
     } else if ccer & ccnp(n) != 0 && ccer & ccp(n) == 0 {
         "the reserved TIMx_CCER CCxNP, CCxP value 10"
-    } else if cr1 & CKD != 0 {
-        "a timer's trigger from TI1 or TI2 with TIMx_CR1 CKD other than 00"
     } else {
         return Ok(());
     };

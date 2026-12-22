@@ -19,7 +19,7 @@ const TIM14: u32 = 0x4000_2000;
 const INPUTS: u32 = 0b01 | 0b01 << 8;
 
 /// TIMx_SMCR with the slave mode `sms` and the trigger `ts`.
-fn smcr(sms: u32, ts: u32) -> u32 {
+pub(super) fn smcr(sms: u32, ts: u32) -> u32 {
     sms & SMS | (sms >> 3) << 16 | (ts & 0b111) << 4
 }
 
@@ -376,10 +376,6 @@ fn settings_that_the_trigger_input_cannot_work_with_are_refused() {
     assert_eq!(b.write(reg::CCMR1, ocm(2, mode::PWM1)), Ok(()), "channel 2 is free");
     b.set(reg::CCMR1, INPUTS);
     assert_eq!(
-        b.write(reg::CR1, 1 << 8),
-        refused("a timer's trigger from TI1 or TI2 with TIMx_CR1 CKD other than 00")
-    );
-    assert_eq!(
         b.write(reg::CCER, CC1P | CC1NP),
         refused("timer gated mode with both edges of its trigger (CCxNP)")
     );
@@ -500,7 +496,7 @@ fn an_encoder_sets_tif_at_the_edges_of_its_trigger() {
 
 /// TIM3 with ETR on PA2 (AF3), low from cycle 40 on, and TI1 and TI2 low too,
 /// with TIMx_SMCR at `smcr`. It starts at cycle 100 if `start`.
-fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
+pub(super) fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
     let mut b = bench();
     write(&mut b, 0x5000_0020, 3 << 8 | 1 << 24 | 1 << 28); // GPIOA_AFRL: PA2, PA6, PA7
     let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
@@ -519,7 +515,7 @@ fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
 }
 
 /// Drive ETR at the edge of `cycle`.
-fn drive(b: &mut Bench, etr: DriverId, drive: Drive, cycle: u64) {
+pub(super) fn drive(b: &mut Bench, etr: DriverId, drive: Drive, cycle: u64) {
     let time = b.mcu.time_of_cycle(cycle);
     b.mcu.schedule_drive(etr, drive, time);
 }
@@ -630,9 +626,10 @@ fn settings_that_etr_cannot_work_with_are_refused() {
         let (mut b, _) = external(0, false);
         assert_eq!(b.write(reg::SMCR, value), refused(what), "{value:#X}");
     }
-    let (mut b, _) = external(ECE, false);
-    let what = "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00";
+    let what = "the timer's ETR with its prescaler and a filter or CKD (TIMx_SMCR ETPS, ETF)";
+    let (mut b, _) = external(ECE | 1 << 12, false);
     assert_eq!(b.write(reg::CR1, 1 << 8), refused(what));
+    assert_eq!(b.write(reg::SMCR, ECE | 1 << 12 | 1 << 8), refused(what));
 }
 
 /// TIM3 with channel 3, on PB0, in `mode` with OCxCE as `clear`, CCR3 at
