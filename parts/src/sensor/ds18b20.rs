@@ -31,6 +31,14 @@
 //! at least TH (Operation—Alarm Signaling). Before the first conversion
 //! the data sheet gives it no value.
 //!
+//! # The ROM code
+//!
+//! Each chip has a serial number of its own (64-Bit Lasered ROM Code), so it is
+//! the parameter `serial` of a part built by its name. Unless a test sets it,
+//! it follows from the simulation's seed, and differs between the chips of a
+//! board. [`Ds18b20::rom`] gives the code with it. As text it has the most
+//! significant byte first, such as `00000A1B2C3D`.
+//!
 //! # Memory
 //!
 //! The test gives what the EEPROM holds, which the scratchpad's TH, TL and
@@ -129,9 +137,6 @@ pub struct Memory {
 /// What a test gives a DS18B20 that the data sheet does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
-    /// The 48-bit serial number of the ROM code, least significant byte
-    /// first.
-    pub serial: [u8; 6],
     /// What the EEPROM holds at power-up.
     pub eeprom: Memory,
     /// Byte 6 of the scratchpad, which is reserved.
@@ -140,25 +145,24 @@ pub struct Setup {
 
 impl Setup {
     /// How many bytes [`Setup::contents`] is.
-    const BYTES: usize = 10;
+    const BYTES: usize = 4;
 
-    /// As the contents that a part built by its name takes: the serial number,
-    /// TH, TL, the configuration register and the reserved byte.
+    /// As the contents that a part built by its name takes: TH, TL, the
+    /// configuration register and the reserved byte.
     pub fn contents(&self) -> [u8; Setup::BYTES] {
-        let [a, b, c, d, e, f] = self.serial;
         let Memory { th, tl, config } = self.eeprom;
-        [a, b, c, d, e, f, th, tl, config, self.reserved]
+        [th, tl, config, self.reserved]
     }
 
     /// What [`Setup::contents`] gives as `contents`. The bits of the
     /// configuration register that "cannot be overwritten" (figure 10) are as
     /// they are in every chip.
     fn of(contents: &[u8]) -> Setup {
-        let &[a, b, c, d, e, f, th, tl, config, reserved] = contents else {
+        let &[th, tl, config, reserved] = contents else {
             panic!("a DS18B20 holds {} bytes, not {}", Setup::BYTES, contents.len());
         };
         let config = config & CONFIG_RESOLUTION | CONFIG_FIXED;
-        Setup { serial: [a, b, c, d, e, f], eeprom: Memory { th, tl, config }, reserved }
+        Setup { eeprom: Memory { th, tl, config }, reserved }
     }
 }
 
@@ -293,7 +297,8 @@ impl Ds18b20 {
     }
 }
 
-/// Put a DS18B20 on the bus on `dq`, which measures `temperature`, in °C.
+/// Put a DS18B20 on the bus on `dq`, which measures `temperature`, in °C, and
+/// whose ROM code has the serial number `serial`, least significant byte first.
 ///
 /// # Panics
 ///
@@ -303,12 +308,13 @@ pub fn add(
     sim: &mut Builder,
     dq: NetId,
     timing: Timing,
+    serial: [u8; 6],
     setup: Setup,
     temperature: Quantity<f64>,
 ) -> Ds18b20 {
     let config = setup.eeprom.config;
     assert_eq!(config & !CONFIG_RESOLUTION, CONFIG_FIXED, "{config:#04x} is no configuration");
-    let rom = onewire::rom(FAMILY, setup.serial);
+    let rom = onewire::rom(FAMILY, serial);
     let chip = sim.state(Chip::new(setup.eeprom, setup.reserved));
     let copies = sim.signal();
     let bus = Target::new(sim, dq, rom, timing.bus, &LABELS, ELECTRICAL);
@@ -365,6 +371,7 @@ macro_rules! ds18b20 {
                 from: Voltage::from_mv(3_000),
                 parameters: Table {
                     rows: &[
+                        Row::identifier("serial", 6),
                         Row::delay("tWR", Time::from_ms(2), Timing::LONGEST.copy),
                         Row::at_most("tCONV", Timing::LONGEST.conversion),
                     ],
@@ -407,8 +414,10 @@ fn place(
 ) -> Option<Handle> {
     let conversion = parameters.time("tCONV", sim);
     let timing = Timing { conversion, copy: parameters.time("tWR", sim), ..Timing::LONGEST };
+    let [a, b, c, d, e, f, ..] = parameters.identifier("serial", sim).value().to_le_bytes();
+    let serial = [a, b, c, d, e, f];
     let temperature = Quantity::unset(sim);
-    Some(Handle::new(add(sim, pin("DQ"), timing, Setup::of(contents), temperature)))
+    Some(Handle::new(add(sim, pin("DQ"), timing, serial, Setup::of(contents), temperature)))
 }
 
 /// The chip as its task sees it.

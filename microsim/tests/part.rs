@@ -839,20 +839,16 @@ fn a_memory_whose_datasheet_does_not_say_what_a_new_one_holds_needs_contents() {
 }
 
 /// 19-7487 rev 6: each chip has a serial number of its own, which no document
-/// can give (64-Bit Lasered ROM Code).
+/// can give (64-Bit Lasered ROM Code). Nor does one give what the EEPROM holds.
 #[test]
 fn a_thermometer_takes_its_serial_number_and_a_temperature() {
     use microsim::parts::sensor::ds18b20::{Ds18b20, Memory, Setup};
 
     let mut sim = Sim::new();
     let rails = sim.add_supply("VDD", "GND", 5.0);
-    let setup = Setup {
-        serial: [1, 2, 3, 4, 5, 6],
-        eeprom: Memory { th: 0x4B, tl: 0x46, config: 0x7F },
-        reserved: 0x0C,
-    };
+    let setup = Setup { eeprom: Memory { th: 0x4B, tl: 0x46, config: 0x7F }, reserved: 0x0C };
     let build = |contents: Option<&[u8]>, sim: &mut Sim| {
-        let part = part("DS18B20").unwrap().rails(rails);
+        let part = part("DS18B20").unwrap().rails(rails).param("serial", "060504030201")?;
         let part = match contents {
             Some(contents) => part.contents(contents)?,
             None => part,

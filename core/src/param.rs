@@ -18,6 +18,9 @@
 //! [`Params`], and for the simulation, with [`Sim::set_params`]. A
 //! parameter can also be given a value of its own, as any [`Parameter`].
 //!
+//! What tells one chip from another, such as its serial number, is a parameter
+//! too, as an [`Identifier`]. It is always random unless a test sets it.
+//!
 //! A chip's parameters are in its description. Those of a part around it are
 //! in a [`Table`] next to its model, and [`Parameters`] are what a test chose
 //! for them.
@@ -29,8 +32,10 @@ use crate::ComponentId;
 use crate::sim::{Sim, Time};
 use crate::units::{Frequency, ParseUnitError, Resistance, Voltage};
 
+mod identifier;
 mod table;
 
+pub use identifier::Identifier;
 pub use table::{Parameters, Row, Table, Values};
 
 /// Which of a datasheet's values a parameter takes.
@@ -261,7 +266,8 @@ pub fn draw(seed: u64, reference: &str, symbol: &str) -> u64 {
 
 /// What a test gives for a parameter: one of the datasheet's values, as a
 /// [`Param`], or a value of its own, as a [`Time`], a [`Frequency`], a
-/// [`Voltage`] or a [`Resistance`], or as text such as `"4 ms"`.
+/// [`Voltage`], a [`Resistance`] or an [`Identifier`], or as text such as
+/// `"4 ms"`.
 ///
 /// Each method gives it as a setting of one quantity. Which one is called
 /// follows from the parameter's description, so text is read in the
@@ -271,6 +277,7 @@ pub trait Parameter: fmt::Debug {
     fn frequency(&self) -> Result<Setting<Frequency>, NotA>;
     fn voltage(&self) -> Result<Setting<Voltage>, NotA>;
     fn resistance(&self) -> Result<Setting<Resistance>, NotA>;
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA>;
 }
 
 /// A value is not of the quantity that a parameter is.
@@ -288,7 +295,9 @@ impl fmt::Display for NotA {
 impl std::error::Error for NotA {}
 
 fn not_a<T>(value: impl fmt::Display, is: &str, wanted: &str) -> Result<T, NotA> {
-    Err(NotA { message: format!("{value} is a {is}, not a {wanted}") })
+    let article = |noun: &str| if noun.starts_with('i') { "an" } else { "a" };
+    let (one, other) = (article(is), article(wanted));
+    Err(NotA { message: format!("{value} is {one} {is}, not {other} {wanted}") })
 }
 
 impl Parameter for Param {
@@ -305,6 +314,10 @@ impl Parameter for Param {
     }
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        Ok(Setting::Preset(*self))
+    }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
         Ok(Setting::Preset(*self))
     }
 }
@@ -325,6 +338,10 @@ impl Parameter for Time {
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "time", "resistance")
     }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        not_a(self, "time", "identifier")
+    }
 }
 
 impl Parameter for Frequency {
@@ -342,6 +359,10 @@ impl Parameter for Frequency {
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "frequency", "resistance")
+    }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        not_a(self, "frequency", "identifier")
     }
 }
 
@@ -361,6 +382,10 @@ impl Parameter for Voltage {
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "voltage", "resistance")
     }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        not_a(self, "voltage", "identifier")
+    }
 }
 
 impl Parameter for Resistance {
@@ -379,10 +404,36 @@ impl Parameter for Resistance {
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         Ok(Setting::Explicit(*self))
     }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        not_a(self, "resistance", "identifier")
+    }
+}
+
+impl Parameter for Identifier {
+    fn time(&self) -> Result<Setting<Time>, NotA> {
+        not_a(self, "identifier", "time")
+    }
+
+    fn frequency(&self) -> Result<Setting<Frequency>, NotA> {
+        not_a(self, "identifier", "frequency")
+    }
+
+    fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
+        not_a(self, "identifier", "voltage")
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        not_a(self, "identifier", "resistance")
+    }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        Ok(Setting::Explicit(*self))
+    }
 }
 
 /// Text is a number and a unit of the parameter's quantity, such as
-/// `"4 ms"` for a time.
+/// `"4 ms"` for a time, or the digits of an [`Identifier`].
 impl Parameter for str {
     fn time(&self) -> Result<Setting<Time>, NotA> {
         let time = self.parse().map_err(|error: crate::sim::ParseTimeError| error.to_string());
@@ -403,6 +454,10 @@ impl Parameter for str {
         let resistance = self.parse().map_err(|error: ParseUnitError| error.to_string());
         resistance.map(Setting::Explicit).map_err(|message| NotA { message })
     }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        self.parse().map(Setting::Explicit).map_err(|message| NotA { message })
+    }
 }
 
 impl<P: Parameter + ?Sized> Parameter for &P {
@@ -421,6 +476,10 @@ impl<P: Parameter + ?Sized> Parameter for &P {
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         (**self).resistance()
     }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        (**self).identifier()
+    }
 }
 
 /// The parameters of one part, as a test sets them: a choice for all of
@@ -437,6 +496,7 @@ pub struct Params {
 enum Chosen {
     Preset(Param),
     Explicit(i128),
+    Identifier(Identifier),
 }
 
 impl Params {
@@ -480,6 +540,44 @@ impl Params {
         Ok(())
     }
 
+    /// Set the parameter `symbol`, an identifier of `bytes` bytes. It has no
+    /// minimum, typical value or maximum to be set to.
+    pub fn set_identifier(
+        &mut self,
+        symbol: &str,
+        bytes: u8,
+        setting: Setting<Identifier>,
+    ) -> Result<(), SetError> {
+        let chosen = match setting {
+            Setting::Preset(Param::Random) => Chosen::Preset(Param::Random),
+            Setting::Preset(param) => return Err(SetError::Identifier(param)),
+            Setting::Explicit(value) if value.bytes() == bytes => Chosen::Identifier(value),
+            Setting::Explicit(value) => return Err(SetError::Bytes { value, bytes }),
+        };
+        self.each.insert(symbol.to_owned(), chosen);
+        Ok(())
+    }
+
+    /// The parameter `symbol`, an identifier of `bytes` bytes, of `component`
+    /// in `sim`. Unless it is set, it follows from the simulation's seed, the
+    /// component's reference and the symbol, whatever is chosen for the other
+    /// parameters.
+    pub fn identifier(
+        &self,
+        symbol: &str,
+        bytes: u8,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Identifier {
+        if let Some(&Chosen::Identifier(value)) = self.each.get(symbol) {
+            return value;
+        }
+        let reference = &sim.component(component).reference;
+        let draw = |symbol: &str| u128::from(draw(sim.seed(), reference, symbol));
+        let high = if bytes > 8 { draw(&format!("{symbol}, high")) } else { 0 };
+        Identifier::low(bytes, high << 64 | draw(symbol))
+    }
+
     /// Whether the parameter `symbol` has a setting of its own.
     pub fn is_set(&self, symbol: &str) -> bool {
         self.each.contains_key(symbol)
@@ -504,6 +602,7 @@ impl Params {
         match self.each.get(symbol) {
             Some(&Chosen::Explicit(amount)) => Ok(T::of(amount)),
             Some(&Chosen::Preset(param)) => limits.exactly(param, draw),
+            Some(Chosen::Identifier(_)) => unreachable!("{symbol} was set as an identifier"),
             None => limits.nearest(self.all.unwrap_or(sim.params()), draw),
         }
     }
@@ -516,6 +615,11 @@ pub enum SetError {
     NotGiven(NotGiven),
     /// The value is not within the datasheet's limits.
     Outside { value: String, limits: String },
+    /// An identifier was set to one of a datasheet's values, which it has none
+    /// of.
+    Identifier(Param),
+    /// An identifier is not of the size of the parameter, in bytes.
+    Bytes { value: Identifier, bytes: u8 },
 }
 
 impl fmt::Display for SetError {
@@ -524,6 +628,14 @@ impl fmt::Display for SetError {
             SetError::NotGiven(error) => error.fmt(f),
             SetError::Outside { value, limits } => {
                 write!(f, "{value} is outside the datasheet's limits, {limits}")
+            }
+            SetError::Identifier(param) => write!(
+                f,
+                "an identifier has no {}, only a random value or one of its own",
+                param.name()
+            ),
+            SetError::Bytes { value, bytes } => {
+                write!(f, "{value} has {} bytes, not {bytes}", value.bytes())
             }
         }
     }

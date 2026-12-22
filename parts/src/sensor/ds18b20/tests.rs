@@ -3,6 +3,8 @@
 //! They cite Maxim's DS18B20 data sheet, 19-7487 rev 6, by its section
 //! headings.
 
+use microsim_core::chip::Wiring;
+use microsim_core::param::Parameters;
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault};
@@ -27,11 +29,11 @@ const READ_POWER_SUPPLY: u8 = 0xB4;
 const BITS_12: u8 = 0x7F;
 const BITS_9: u8 = 0x1F;
 
-const SETUP: Setup = Setup {
-    serial: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
-    eeprom: Memory { th: 0x4B, tl: 0x46, config: BITS_12 },
-    reserved: 0x0C,
-};
+/// The serial number of the chip under test, least significant byte first.
+const SERIAL: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+
+const SETUP: Setup =
+    Setup { eeprom: Memory { th: 0x4B, tl: 0x46, config: BITS_12 }, reserved: 0x0C };
 
 struct Bench {
     /// The bench's component, which holds its drivers and tasks.
@@ -51,7 +53,7 @@ fn bench(sim: &mut Sim, setup: Setup, rails: Rails) -> Bench {
     let temperature = Quantity::new(sim, 25.0);
     let u1 = sim.add_component("U1", Some("DS18B20"));
     sim.set_rails(u1, rails);
-    let chip = add(&mut sim.build(u1), dq, Timing::LONGEST, setup, temperature.clone());
+    let chip = add(&mut sim.build(u1), dq, Timing::LONGEST, SERIAL, setup, temperature.clone());
     Bench { bench, controller, dq, chip, temperature }
 }
 
@@ -380,15 +382,12 @@ fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
     let chips: Vec<_> = [(1, 20.0), (2, 30.9), (3, 31.0), (4, 10.0), (5, 9.5)]
         .into_iter()
         .map(|(serial, celsius)| {
-            let setup = Setup {
-                serial: [serial, 0, 0, 0, 0, 0],
-                eeprom: Memory { th: 31, tl: 10, config: BITS_12 },
-                ..SETUP
-            };
+            let setup = Setup { eeprom: Memory { th: 31, tl: 10, config: BITS_12 }, ..SETUP };
+            let rom_serial = [serial, 0, 0, 0, 0, 0];
             let temperature = Quantity::new(&sim, celsius);
             let chip = sim.add_component(format!("U{serial}"), Some("DS18B20"));
             sim.set_rails(chip, rails);
-            add(&mut sim.build(chip), dq, Timing::LONGEST, setup, temperature).rom()
+            add(&mut sim.build(chip), dq, Timing::LONGEST, rom_serial, setup, temperature).rom()
         })
         .collect();
     let task = sim.build(bench).spawn(move |_| async move {
@@ -422,11 +421,10 @@ fn chips_convert_together_and_match_rom_reads_one() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let Bench { bench, controller, dq, .. } = bench(&mut sim, SETUP, rails);
-    let other = Setup { serial: [9, 9, 9, 9, 9, 9], ..SETUP };
     let temperature = Quantity::new(&sim, -10.125);
     let u2 = sim.add_component("U2", Some("DS18B20"));
     sim.set_rails(u2, rails);
-    let rom = add(&mut sim.build(u2), dq, Timing::LONGEST, other, temperature).rom();
+    let rom = add(&mut sim.build(u2), dq, Timing::LONGEST, [9; 6], SETUP, temperature).rom();
     let task = sim.build(bench).spawn(move |_| async move {
         convert(controller, ms(800)).await;
         controller.reset().await;
@@ -564,17 +562,50 @@ fn described(description: &'static Description) -> (testing::Bench, Controller, 
     (bench, controller, chip)
 }
 
-/// The contents have the serial number and the EEPROM, so that the ROM code and
-/// the scratchpad are as with [`add`].
+/// The scratchpad is as with [`add`].
 #[test]
-fn a_described_part_has_the_serial_number_and_the_eeprom_of_its_contents() {
+fn a_described_part_has_the_eeprom_of_its_contents() {
     for description in [&DS18B20, &DS18B20Z, &DS18B20U] {
         let (mut bench, controller, chip) = described(description);
         let task = bench.sim.build(bench.component).spawn(move |_| scratchpad(controller));
         assert_eq!(bench.finish(&task)[2..7], [0x4B, 0x46, BITS_12, 0xFF, 0x0C]);
-        assert_eq!(chip.rom(), onewire::rom(0x28, SETUP.serial));
         assert_eq!(chip.eeprom(&mut bench.sim), SETUP.eeprom);
     }
+}
+
+/// The ROM code of the described part `reference` on a simulation with `seed`,
+/// with the parameter `serial` if one is given.
+fn described_rom(seed: u64, reference: &str, serial: Option<&str>) -> [u8; 8] {
+    let mut sim = Sim::with_seed(seed);
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+    let column = DS18B20.column(reference, &wiring, &sim).unwrap();
+    let mut parameters = Parameters::new(column.parameters);
+    if let Some(serial) = serial {
+        parameters = parameters.param("serial", serial).unwrap();
+    }
+    let contents = SETUP.contents();
+    let part = DS18B20
+        .place(&mut sim, reference, "DS18B20", &wiring, &parameters, Some(&contents))
+        .unwrap();
+    part.handle::<Ds18b20>().unwrap().rom()
+}
+
+/// 64-Bit Lasered ROM Code: "The next 48 bits contain a unique serial number",
+/// after the family code 28h.
+#[test]
+fn a_described_part_has_the_serial_number_it_is_given() {
+    assert_eq!(described_rom(1, "U1", Some("060504030201")), onewire::rom(0x28, SERIAL));
+}
+
+/// 64-Bit Lasered ROM Code: "Each DS18B20 contains a unique 64–bit code".
+#[test]
+fn described_parts_without_a_serial_number_differ_and_repeat_with_the_seed() {
+    let rom = described_rom(1, "U1", None);
+    assert_eq!(rom[0], 0x28);
+    assert_eq!(described_rom(1, "U1", None), rom);
+    assert_ne!(described_rom(1, "U2", None), rom);
+    assert_ne!(described_rom(2, "U1", None), rom);
 }
 
 /// Figure 10: bit 7 of the configuration register is 0 and bits 4 to 0 are 1,
@@ -582,7 +613,7 @@ fn a_described_part_has_the_serial_number_and_the_eeprom_of_its_contents() {
 #[test]
 fn contents_do_not_change_the_fixed_bits_of_the_configuration_register() {
     let mut contents = SETUP.contents();
-    contents[8] = 0xA0;
+    contents[2] = 0xA0;
     assert_eq!(Setup::of(&contents).eeprom.config, 0x3F);
 }
 

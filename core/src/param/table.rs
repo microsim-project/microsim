@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use super::{Limits, NotA, Param, Parameter, Params, Quantity, Setting};
+use super::{Identifier, Limits, NotA, Param, Parameter, Params, Quantity, Setting};
 use crate::sim::{Builder, Time};
 use crate::units::{Frequency, Resistance, Voltage};
 
@@ -14,16 +14,20 @@ pub enum Values {
     Frequency(Limits<Frequency>),
     Voltage(Limits<Voltage>),
     Resistance(Limits<Resistance>),
+    /// An [`Identifier`] of this many bytes, which has no limits.
+    Identifier(u8),
 }
 
 impl Values {
-    /// Its quantity: `"time"`, `"frequency"`, `"voltage"` or `"resistance"`.
+    /// Its quantity: `"time"`, `"frequency"`, `"voltage"` or `"resistance"`, or
+    /// else `"identifier"`.
     pub fn quantity(&self) -> &'static str {
         match self {
             Values::Time(_) => "time",
             Values::Frequency(_) => "frequency",
             Values::Voltage(_) => "voltage",
             Values::Resistance(_) => "resistance",
+            Values::Identifier(_) => "identifier",
         }
     }
 
@@ -50,6 +54,13 @@ impl Values {
                 }
                 set_as(params, symbol, limits, resistance, force)
             }
+            Values::Identifier(bytes) => match value.identifier() {
+                Ok(setting) => {
+                    let set = params.set_identifier(symbol, *bytes, setting);
+                    set.map_err(|error| error.to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            },
         };
         result.map_err(|why| format!("parameter {symbol}: {why}"))
     }
@@ -115,6 +126,11 @@ impl Row {
     pub const fn at_most(symbol: &'static str, maximum: Time) -> Row {
         let limits = Limits { minimum: None, typical: None, maximum: Some(maximum) };
         Row { symbol, values: Values::Time(limits) }
+    }
+
+    /// An [`Identifier`] of `bytes` bytes.
+    pub const fn identifier(symbol: &'static str, bytes: u8) -> Row {
+        Row { symbol, values: Values::Identifier(bytes) }
     }
 }
 
@@ -230,6 +246,17 @@ impl Parameters {
         }
     }
 
+    /// The identifier `symbol` of the component that `sim` builds, as
+    /// [`Parameters::time`] gives a time. See [`Params::identifier`].
+    pub fn identifier(&self, symbol: &str, sim: &Builder) -> Identifier {
+        match self.row(symbol).map(|row| row.values) {
+            Some(Values::Identifier(bytes)) => {
+                self.chosen.identifier(symbol, bytes, sim, sim.component())
+            }
+            _ => panic!("the table has no identifier {symbol}"),
+        }
+    }
+
     fn value<T: Quantity>(&self, symbol: &str, limits: &Limits<T>, sim: &Builder) -> T {
         let value = self.chosen.value(symbol, limits, sim, sim.component());
         value.unwrap_or_else(|error| panic!("parameter {symbol}: {error}"))
@@ -332,6 +359,57 @@ mod tests {
         assert_eq!(
             parameters.param_force("R", "0R").unwrap_err(),
             "parameter R: a resistance of zero is not modelled"
+        );
+    }
+
+    /// The identifier of `bytes` bytes of the component `reference` on a
+    /// simulation with `seed`.
+    fn identifier(parameters: &Parameters, seed: u64, reference: &str) -> Identifier {
+        let mut sim = Sim::with_seed(seed);
+        let part = sim.add_component(reference, None);
+        parameters.identifier("serial", &sim.build(part))
+    }
+
+    #[test]
+    fn an_identifier_follows_from_the_seed_and_the_reference_whatever_the_part_is_set_to() {
+        for bytes in [6, 12] {
+            let parameters = Parameters::new(vec![Row::identifier("serial", bytes)]);
+            let first = identifier(&parameters, 1, "U1");
+            assert_eq!(first.bytes(), bytes);
+            assert!(first.value() >> (8 * bytes - 16) != 0, "its highest bytes are drawn too");
+            assert_ne!(identifier(&parameters, 1, "U2"), first);
+            assert_ne!(identifier(&parameters, 2, "U1"), first);
+            for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Corner] {
+                assert_eq!(identifier(&parameters.clone().params(param), 1, "U1"), first);
+            }
+            let random = parameters.param("serial", Param::Random).unwrap();
+            assert_eq!(identifier(&random, 1, "U1"), first);
+        }
+    }
+
+    #[test]
+    fn an_identifier_is_set_to_a_value_of_its_size_and_to_no_other() {
+        let parameters = Parameters::new(vec![Row::identifier("serial", 2)]);
+        let value = Identifier::new(2, 0x0A1B);
+        for set in
+            [parameters.clone().param("serial", "0A1B"), parameters.clone().param("serial", value)]
+        {
+            assert_eq!(identifier(&set.unwrap(), 1, "U1"), value);
+        }
+        let refused =
+            |value: &dyn Parameter| parameters.clone().param("serial", value).unwrap_err();
+        assert_eq!(refused(&"0A1B2C"), "parameter serial: 0A1B2C has 3 bytes, not 2");
+        assert_eq!(
+            refused(&Param::Maximum),
+            "parameter serial: an identifier has no maximum, only a random value or one of its own"
+        );
+        assert_eq!(
+            refused(&Time::from_ms(1)),
+            "parameter serial: 1 ms is a time, not an identifier"
+        );
+        assert_eq!(
+            Parameters::new(TABLE).param("tpd", value).unwrap_err(),
+            "parameter tpd: 0A1B is an identifier, not a time"
         );
     }
 

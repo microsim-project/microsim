@@ -151,6 +151,11 @@ not chosen, the simulation chooses: anywhere between the limits, as its seed
 decides, unless `Sim::set_params` says otherwise. `Param::Corner` keeps it to
 the limits themselves.
 
+A number that tells one chip from another, such as the DS18B20's serial number,
+is a parameter as well, set by its hexadecimal digits:
+`.param("serial", "00000A1B2C3D")?`. Unless it is set, it follows from the
+seed and the part's reference, whatever is chosen for the other parameters.
+
 A family takes part through a `Blueprint`: its configuration, with what the
 builder asks of it, such as setting a fuse or a parameter. Every family has one.
 A family refuses what it does not model. An RP2040 takes no firmware: it runs
