@@ -860,12 +860,12 @@ fn new_timer(
             sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)], INTERNAL)
         })
         .collect();
-    let bkin = match kind.complementary() {
-        0 => Route::default(),
-        _ => route(&format!("{name}.BKIN"))?,
+    let (bkin, etr) = match kind.complementary() {
+        0 => (Route::default(), Route::default()),
+        _ => (route(&format!("{name}.BKIN"))?, route(&format!("{name}.ETR"))?),
     };
     let irqs = [update, capture_compare];
-    let reads = tim2::Pins { inputs, bkin };
+    let reads = tim2::Pins { inputs, bkin, etr };
     let drivers = [&drivers[..], &drivers_n[..]];
     Ok(tim2::new(kind, peripheral.base, gate, irqs, drivers, reads))
 }

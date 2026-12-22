@@ -119,6 +119,31 @@
 // registers only with URS clear, while section 17.7.1, URS and UDIS, has
 // URS select only whether UIF is set, which the model follows.
 //!
+//! # TIM1's external trigger input
+//!
+//! ETR, with ECE set in TIM1_ETR, clocks the counter in external clock mode
+//! 2, or is TRGI with TS = 111 (sections 17.4.4 and 17.7.4). ETP selects the
+//! active edge, the prescaler ETPS passes on every 2^ETPS-th active edge as
+//! ETRP, and the filter ETF, with the table of IC1F, makes ETRF of it,
+//! sampling as an input capture filter does. A rise of ETRF is a count
+//! pulse in the place of fMASTER while the counter counts: with CEN set, and
+//! in gated mode while TRGI is high, so that trigger mode on TI1 or TI2 can
+//! start a counter that ETR clocks (section 17.4.5). ETRF as TRGI acts as
+//! TI1FP1 does. Active edges of ETRP less than four cycles of fMASTER apart
+//! are a finding, as ETRP "must be, at most, 1/4 of fMASTER frequency"
+//! (section 17.7.4, ETPS).
+//!
+//! Not modelled, and a fault: external clock mode 2 with the encoder modes,
+//! with external clock mode 1, or with ETRF as TRGI, which section 17.7.4,
+//! ECE, rules out, the prescaler with the filter or with gated mode on ETRF,
+//! where ETRP's level after the prescaler would matter, which the manual
+//! does not give, changing TIM1_ETR while the counter runs on it, and
+//! stopping TIM1's clock while ETR is in use.
+// TODO: measure on hardware how many cycles after an edge of ETR the
+// counter steps, which section 17.4.4 puts down to "the resynchronization
+// circuit on the external trigger signal (ETRP)", and the duty of ETRP with
+// the prescaler on.
+//!
 //! With the counter enabled, encoder mode needs CC1S and CC2S at 01, as
 //! figure 80 has them, edge-aligned counting, and the pins of TI1 and TI2,
 //! and external clock mode 1 the CCiS at 01 and the pin of its input, or
@@ -172,9 +197,10 @@
 //! blocks the counter, changing CCiS while CCiE is set, which the hardware does
 //! not take, writing CCRi in capture mode, where it is read-only, a capture
 //! from a channel without a pin, and reserved bits and values. On TIM1 too:
-//! the internal triggers (ITRi), MSM, the external trigger (ETR, and ETRF as
-//! TRGI), TS outside the reset, gated, trigger and external clock modes, a
-//! TRGI whose channel has CCiS at 10, and a capture from TRC, the
+//! the internal triggers (ITRi), MSM, TS outside the reset, gated, trigger
+//! and external clock modes, a TRGI whose channel has CCiS at 10, ETR on a
+//! chip that has it on no pin with the AFR bits the FLASH loaded, and a
+//! capture from TRC, the
 //! preloaded control bits (CCPC and COMS) and COMG, the write protection
 //! that a first write of LOCK other than 0 selects, the break input on a
 //! chip whose BKIN is on no pin without a remap, idle levels that make
@@ -188,7 +214,7 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, Level, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -507,6 +533,11 @@ const CCNP: u8 = 1 << 3;
 const MSM: u8 = 1 << 7;
 const TS: u8 = 0b111 << 4;
 const SMS: u8 = 0b111;
+// TIM1_ETR's bits. Section 17.7.4.
+const ETP: u8 = 1 << 7;
+const ECE: u8 = 1 << 6;
+const ETPS: u8 = 0b11 << 4;
+const ETF: u8 = 0b1111;
 
 // TIM1_CR2's bits. Section 17.7.2. MMS selects TRGO, which nothing modelled
 // takes.
@@ -525,6 +556,8 @@ const LOCK: u8 = 0b11;
 
 /// What a finding of the input capture names as having noticed it.
 const BY: &str = "a timer's input capture";
+/// What reports ETRP faster than ETR's input allows.
+const BY_ETR: &str = "TIM1's external trigger (ETRP)";
 
 /// A capture/compare channel.
 #[derive(Clone, Debug)]
@@ -562,10 +595,16 @@ struct Filtered {
 }
 
 /// fSAMPLING's divider of fMASTER, and the samples N in a row at a new level
-/// that change the filter's output, for ICiF, if it filters. Sections
-/// 17.7.9 and 18.6.8, IC1F.
+/// that change the filter's output, for ICiF in `ccmr`, if it filters.
+/// Sections 17.7.9 and 18.6.8, IC1F.
 fn filter(ccmr: u8) -> Option<(u64, u32)> {
-    let (divider, samples) = match (ccmr & ICF) >> 4 {
+    filter_of((ccmr & ICF) >> 4)
+}
+
+/// As [`filter`], for the four bits of ICiF or of ETF, which share their
+/// table (section 17.7.4, ETF).
+fn filter_of(code: u8) -> Option<(u64, u32)> {
+    let (divider, samples) = match code {
         0b0000 => return None,
         0b0001 => (1, 2),
         0b0010 => (1, 4),
@@ -677,6 +716,23 @@ pub struct Regs {
     seen: u64,
     /// When an input was last found unclear, for a finding once.
     unclear: Option<Time>,
+    /// TIM1_ETR.
+    etr: u8,
+    /// The pin of ETR, with the AFR bits the FLASH loaded.
+    etr_pin: Option<Pin>,
+    /// The output of ETR's filter, while ETR is in use through one.
+    etr_filtered: Option<Filtered>,
+    /// ETRF, after ETP's polarity, high if set, while ETR is in use and
+    /// without its prescaler.
+    etrf: Option<bool>,
+    /// The active edges of ETR that its prescaler has counted.
+    etr_edges: u32,
+    /// The cycle of the last active edge of ETRP, and whether it came too
+    /// soon after the one before it.
+    etrp_at: Option<u64>,
+    etrp_fast: bool,
+    /// Findings to report.
+    findings: Vec<Finding<()>>,
 }
 
 pub type Timer = Async<Regs>;
@@ -688,6 +744,8 @@ pub struct Pins {
     pub inputs: [Route; 4],
     /// That of TIM1's BKIN.
     pub bkin: Route,
+    /// That of TIM1's ETR.
+    pub etr: Route,
 }
 
 /// The timer `kind` at `base`, behind `gate`, requesting the update and
@@ -757,6 +815,14 @@ pub fn new(
         levels: None,
         seen: 0,
         unclear: None,
+        etr: 0,
+        etr_pin: None,
+        etr_filtered: None,
+        etrf: None,
+        etr_edges: 0,
+        etrp_at: None,
+        etrp_fast: false,
+        findings: Vec::new(),
     };
     Async::new(regs, behaviour)
 }
@@ -772,6 +838,9 @@ async fn behaviour(cx: Cx<Regs>) {
         });
         for (driver, drive) in drives {
             cx.drive(driver, drive);
+        }
+        for finding in cx.regs(|regs| std::mem::take(&mut regs.findings)) {
+            cx.report(finding);
         }
         let cycle = cx.now();
         for &pin in &inputs {
@@ -870,10 +939,11 @@ impl Regs {
             let event = self.next_event().filter(|&(at, _)| at <= cycle);
             let brake = self.next_break(nets, clock, cycle);
             let edges = self.next_edges(nets, clock, cycle);
+            let etr = self.next_etr(nets, clock, cycle);
             // The inputs' changes at the same cycle go together, as the
             // cycle they come at is all that is seen of them.
-            let change =
-                brake.map(|(at, ..)| at).into_iter().chain(edges.as_ref().map(|e| e.0)).min();
+            let brake_at = brake.map(|(at, ..)| at);
+            let change = brake_at.into_iter().chain(edges.as_ref().map(|e| e.0)).chain(etr).min();
             match (event, change) {
                 (Some((at, ticks)), _) if change.is_none_or(|change| at <= change) => {
                     self.tick(at, ticks);
@@ -891,6 +961,9 @@ impl Regs {
                         }
                         self.change_filters(at, nets, clock);
                         self.encode(at, nets, clock);
+                    }
+                    if etr == Some(at) {
+                        self.change_etr(at, nets, clock);
                     }
                     self.seen = at;
                 }
@@ -1020,6 +1093,8 @@ impl Regs {
     fn hold(&self) -> Hold {
         if self.break_input().is_some() {
             Hold::Unstoppable("stopping TIM1's clock with its break enabled (BKE)")
+        } else if self.etr_used() {
+            Hold::Unstoppable("stopping TIM1's clock with its external trigger (ETR) in use")
         } else if self.encoder_mode() {
             Hold::Unstoppable("stopping TIM1's clock in encoder mode")
         } else if self.external_clock() {
@@ -1087,10 +1162,35 @@ impl Regs {
         (self.encoder_mode() && index < 2) || self.trigger() == Some(index)
     }
 
-    /// TRGI's level, TI1FP1 or TI2FP2 as TS selects it, high if set.
+    /// TRGI's level, TI1FP1, TI2FP2 or ETRF as TS selects it, high if set.
     fn trgi(&self) -> bool {
+        if self.etr_trgi() {
+            return self.etrf == Some(true);
+        }
         let (Some(index), Some(levels)) = (self.trigger(), self.levels) else { return false };
         levels[index] != (self.channels[index].ccer & CCP != 0)
+    }
+
+    /// Whether TRGI is ETRF, TS = 111, in a mode that reads TRGI.
+    fn etr_trgi(&self) -> bool {
+        (self.smcr & SMS) >= 0b100 && (self.smcr & TS) >> 4 == 0b111
+    }
+
+    /// Whether ETR is in use: in external clock mode 2, with ECE set, or as
+    /// TRGI. Section 17.7.4.
+    fn etr_used(&self) -> bool {
+        self.etr & ECE != 0 || self.etr_trgi()
+    }
+
+    /// The pin of ETR, while ETR is in use.
+    fn etr_input(&self) -> Option<Pin> {
+        self.etr_pin.filter(|_| self.etr_used())
+    }
+
+    /// Whether the counter counts the pulses it is given: with CEN set, and
+    /// in gated mode while TRGI is high.
+    fn counting(&self) -> bool {
+        self.cr1 & CEN != 0 && (self.smcr & SMS != 0b101 || self.trgi())
     }
 
     /// The pin channel `index`'s input stage reads, while the channel
@@ -1112,6 +1212,7 @@ impl Regs {
         // other.
         pins.dedup();
         pins.extend(self.break_input());
+        pins.extend(self.etr_input());
         pins
     }
 
@@ -1287,11 +1388,116 @@ impl Regs {
                 _ => channel.filtered = None,
             }
         }
+        self.start_etr(nets, clock);
         let clocked = self.encoder_mode() || self.trigger().is_some();
         self.levels = match clocked {
             true => Some(self.levels.unwrap_or_else(|| self.encoded(seen + 1, nets, clock))),
             false => None,
         };
+    }
+
+    /// Start ETR's filter and ETRF, while ETR is in use, from the cycle after
+    /// the changes seen, or stop them.
+    fn start_etr(&mut self, nets: &Nets, clock: &Clock) {
+        let Some(pin) = self.etr_input() else {
+            (self.etr_filtered, self.etrf, self.etr_edges, self.etrp_at) = (None, None, 0, None);
+            return;
+        };
+        let from = self.seen + 1;
+        let read = || nets.reading_before(pin.input, clock.time_of_edge(from));
+        if filter_of(self.etr & ETF).is_some() && self.etr_filtered.is_none() {
+            self.etr_filtered = Some(Filtered { level: read(), from });
+        }
+        // Without the prescaler, ETRF is ETR through the filter and ETP. With
+        // it, only its active edges are known.
+        if self.etr & ETPS == 0 && self.etrf.is_none() {
+            let level = self.etr_filtered.map_or_else(read, |filtered| filtered.level);
+            self.etrf = Some((level == Level::High) != (self.etr & ETP != 0));
+        }
+    }
+
+    /// The first cycle after the changes seen and at or before `cycle` at
+    /// which ETR, while it is in use, changes, or its filter's output does.
+    fn next_etr(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<u64> {
+        let input = self.etr_input()?.input;
+        let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let change = nets.reading_changes_in(input, from..to).next();
+        let change = change.map(|change| clock.edge_at_or_after(change.time + Time::from_ps(1)));
+        let flip = self.next_etr_flip(nets, clock).map(|(at, _)| at);
+        let flip = flip.filter(|&at| at > self.seen && at <= cycle);
+        change.into_iter().chain(flip).min()
+    }
+
+    /// Act on the changes of ETR seen at `cycle`, the first after those seen
+    /// before. Section 17.4.4, figure 47.
+    ///
+    /// ETP selects the active edge, and the prescaler, ETPS, makes ETRP of
+    /// every 2^ETPS-th. ETRP's active edges must come at most at a quarter
+    /// of fMASTER (section 17.7.4, ETPS), or it is a finding. Without a
+    /// filter, ETRF is ETRP, and with one, which ETR's prescaler must be off
+    /// for, ETRF takes a new level as an input capture filter does.
+    fn change_etr(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+        let Some(pin) = self.etr_input() else { return };
+        let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let inverted = self.etr & ETP != 0;
+        let active = if inverted { Level::Low } else { Level::High };
+        let changes: Vec<Change> = nets.reading_changes_in(pin.input, from..to).collect();
+        for change in changes {
+            let rise = change.to == active && change.from != active;
+            if rise {
+                self.etr_edges += 1;
+                if !self.etr_edges.is_multiple_of(1 << ((self.etr & ETPS) >> 4)) {
+                    continue;
+                }
+                self.etrp(cycle, pin.net, clock);
+            }
+            if self.etr_filtered.is_some() {
+                continue;
+            }
+            match self.etrf {
+                Some(_) => self.change_etrf(cycle, change.to == active),
+                None if rise => self.etrf_edge(cycle, true),
+                None => {}
+            }
+        }
+        if let Some((at, level)) = self.next_etr_flip(nets, clock)
+            && at == cycle
+        {
+            self.etr_filtered = Some(Filtered { level, from: cycle + 1 });
+            self.change_etrf(cycle, (level == Level::High) != inverted);
+        }
+    }
+
+    /// An active edge of ETRP at `cycle`, a finding if it comes less than
+    /// four cycles of fMASTER after the one before it.
+    fn etrp(&mut self, cycle: u64, net: NetId, clock: &Clock) {
+        let fast = self.etrp_at.is_some_and(|last| cycle - last < 4);
+        if fast && !self.etrp_fast {
+            let time = clock.time_of_edge(cycle);
+            self.findings.push(Finding::clock_frequency(net, time, BY_ETR));
+        }
+        self.etrp_fast = fast;
+        self.etrp_at = Some(cycle);
+    }
+
+    /// ETRF at `cycle`, high if `high`, acting if it changed.
+    fn change_etrf(&mut self, cycle: u64, high: bool) {
+        if self.etrf != Some(high) {
+            self.etrf = Some(high);
+            self.etrf_edge(cycle, high);
+        }
+    }
+
+    /// An edge of ETRF at `cycle`, a rise, its active edge, if `rise`. As
+    /// TRGI, it is a trigger as an edge of TI1 or TI2 would be. In external
+    /// clock mode 2 a rise is a count pulse, while the counter counts.
+    fn etrf_edge(&mut self, cycle: u64, rise: bool) {
+        if self.etr_trgi() && (rise || self.smcr & SMS == 0b101) {
+            self.trigger_edge(cycle);
+        }
+        if self.etr & ECE != 0 && rise && self.counting() {
+            self.pulse(cycle);
+        }
     }
 
     /// The levels of TI1F and TI2F at `cycle`, the filters' outputs, or
@@ -1389,10 +1595,11 @@ impl Regs {
         }
     }
 
-    /// Start the counter at `cycle`, if it is stopped: it steps a CK_PSC
-    /// cycle later, less what the prescaler had counted. Section 17.3.
+    /// Start the counter at `cycle` on fMASTER, if it is stopped: it steps a
+    /// CK_PSC cycle later, less what the prescaler had counted. Section 17.3.
     fn start_counter(&mut self, cycle: u64) {
-        if self.next_tick.is_none() {
+        // In external clock mode 2, ETRF clocks the counter.
+        if self.next_tick.is_none() && self.etr & ECE == 0 {
             self.next_tick = Some(cycle + self.period() - self.prescaled);
         }
     }
@@ -1434,30 +1641,50 @@ impl Regs {
     /// at the cycle after it.
     fn next_flip(&self, index: usize, nets: &Nets, clock: &Clock) -> Option<(u64, Level)> {
         let channel = &self.channels[index];
-        let Filtered { level, from } = channel.filtered?;
-        let (divider, samples) = filter(channel.ccmr)?;
         let input = self.listened(index).flatten()?.input;
-        let align = |cycle: u64| cycle.div_ceil(divider) * divider;
-        let read = |sample: u64| nets.reading_before(input, clock.time_of_edge(sample));
-        let mut sample = align(from);
-        loop {
-            let new = read(sample);
-            if new == level {
-                // The first sample that can read otherwise is the first
-                // after the input's next change.
-                let time = clock.time_of_edge(sample);
-                let change = nets.reading_changes_in(input, time..).next()?;
-                sample = align(clock.edge_at_or_after(change.time + Time::from_ps(1)));
-                continue;
-            }
-            let run = (1..samples).map(|k| sample + u64::from(k) * divider);
-            match run.clone().find(|&at| read(at) != new) {
-                None => return Some((sample + u64::from(samples - 1) * divider, new)),
-                Some(broken) => sample = broken,
-            }
-        }
+        flip(channel.filtered?, filter(channel.ccmr)?, input, nets, clock)
     }
 
+    /// As [`Self::next_flip`], for ETR's filter.
+    fn next_etr_flip(&self, nets: &Nets, clock: &Clock) -> Option<(u64, Level)> {
+        let input = self.etr_input()?.input;
+        flip(self.etr_filtered?, filter_of(self.etr & ETF)?, input, nets, clock)
+    }
+}
+
+/// The next cycle at which the output of a filter that is at `filtered` and
+/// samples every `divider` cycles, `samples` in a row, changes, with its new
+/// level, as `input` reads so far and stays. See [`Regs::next_flip`].
+fn flip(
+    filtered: Filtered,
+    (divider, samples): (u64, u32),
+    input: InputId,
+    nets: &Nets,
+    clock: &Clock,
+) -> Option<(u64, Level)> {
+    let Filtered { level, from } = filtered;
+    let align = |cycle: u64| cycle.div_ceil(divider) * divider;
+    let read = |sample: u64| nets.reading_before(input, clock.time_of_edge(sample));
+    let mut sample = align(from);
+    loop {
+        let new = read(sample);
+        if new == level {
+            // The first sample that can read otherwise is the first
+            // after the input's next change.
+            let time = clock.time_of_edge(sample);
+            let change = nets.reading_changes_in(input, time..).next()?;
+            sample = align(clock.edge_at_or_after(change.time + Time::from_ps(1)));
+            continue;
+        }
+        let run = (1..samples).map(|k| sample + u64::from(k) * divider);
+        match run.clone().find(|&at| read(at) != new) {
+            None => return Some((sample + u64::from(samples - 1) * divider, new)),
+            Some(broken) => sample = broken,
+        }
+    }
+}
+
+impl Regs {
     /// An edge of channel `index`'s input at `cycle`, which the input
     /// prescaler counts.
     fn edge(&mut self, index: usize, cycle: u64) {
@@ -1499,6 +1726,7 @@ impl Regs {
         let flips = (0..self.channels.len())
             .filter_map(|index| self.next_flip(index, nets, clock))
             .map(|(at, _)| at)
+            .chain(self.next_etr_flip(nets, clock).map(|(at, _)| at))
             .filter(|&at| at > cycle);
         let enabled = self.sr1 & self.ier;
         let pending = (0..8)
@@ -1577,8 +1805,7 @@ impl Regs {
                 self.cr2 = value;
             }
             Smcr => self.write_smcr(value)?,
-            Etr if value != 0 => return self.unmodelled("TIM1's external trigger (ETR)"),
-            Etr => {}
+            Etr => self.write_etr(value)?,
             Ier => {
                 self.reserved(value, self.event_bits())?;
                 self.ier = value;
@@ -1775,9 +2002,6 @@ impl Regs {
             return self.unmodelled("TIM1's master/slave mode (MSM)");
         }
         match (value & SMS, (value & TS) >> 4) {
-            (0b100..=0b111, 0b111) => {
-                return self.unmodelled("TIM1's external trigger (ETRF) as TRGI");
-            }
             (0b100..=0b111, 0b000..=0b011) => {
                 return self.unmodelled("TIM1's internal triggers (ITRi)");
             }
@@ -1794,6 +2018,46 @@ impl Regs {
         }
         self.smcr = value;
         Ok(())
+    }
+
+    /// TIM1_ETR. The model starts ETR's filter and prescaler again, so a
+    /// change while the counter runs on ETR faults.
+    fn write_etr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        if value != self.etr && self.etr_used() && self.cr1 & CEN != 0 {
+            return self.unmodelled("changing TIM1's ETR while the counter runs");
+        }
+        self.etr = value;
+        (self.etr_filtered, self.etrf, self.etr_edges) = (None, None, 0);
+        Ok(())
+    }
+
+    /// What ETR needs, in use: its pin, external clock mode 2 without the
+    /// encoder modes and external clock mode 1 (section 17.7.4, ECE) and
+    /// without ETRF as TRGI, which section 17.7.4 rules out, and ETRF's
+    /// level where it matters, which is not known with ETR's prescaler: for
+    /// a filter, and for gated mode on ETRF.
+    fn check_etr(&self) -> Result<(), PeripheralFault> {
+        if !self.etr_used() {
+            return Ok(());
+        }
+        let ece = self.etr & ECE != 0;
+        let prescaled = self.etr & ETPS != 0;
+        let what = if self.etr_pin.is_none() {
+            "TIM1's external trigger (ETR) without a pin"
+        } else if ece && self.encoder_mode() {
+            "TIM1's external clock mode 2 in encoder mode"
+        } else if ece && self.external_clock() {
+            "TIM1's external clock modes 1 and 2 at once"
+        } else if ece && self.etr_trgi() {
+            "TIM1's external clock mode 2 with ETRF as TRGI"
+        } else if prescaled && self.etr & ETF != 0 {
+            "TIM1's ETR prescaler and filter at once"
+        } else if prescaled && self.etr_trgi() && self.smcr & SMS == 0b101 {
+            "TIM1's gated mode on ETRF with ETR's prescaler"
+        } else {
+            return Ok(());
+        };
+        self.unmodelled(what)
     }
 
     /// That encoder mode and external clock mode 1 with the counter enabled
@@ -1975,7 +2239,7 @@ impl Regs {
             Cr1 => self.cr1 | if self.down { DIR } else { 0 },
             Cr2 => self.cr2,
             Smcr => self.smcr,
-            Etr => 0,
+            Etr => self.etr,
             Ier => self.ier,
             Sr1 => self.sr1,
             Sr2 => self.sr2,
@@ -2081,11 +2345,13 @@ impl MemoryMapped for Regs {
         self.sync(cx.cycle, cx.nets, cx.clock);
         self.pins = self.routes.inputs.each_ref().map(|route| route.now(cx));
         self.bkin = self.routes.bkin.now(cx);
+        self.etr_pin = self.routes.etr.now(cx);
         self.write_register(register, value as u8, cx)?;
         self.gate.hold(cx, self.hold());
         self.refresh(cx.cycle);
         self.check_pins()?;
         self.check_slave_mode()?;
+        self.check_etr()?;
         self.check_idle_states()
     }
 }

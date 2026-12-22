@@ -11,7 +11,7 @@ use microsim_loader::parse_ihex;
 use super::Remap;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_u1, named};
-use crate::{Description, stm8s103, stm8s105};
+use crate::{Description, stm8s103, stm8s105, stm8s207};
 
 /// OPT2 and NOPT2. DS6120 rev 15 table 11.
 const OPT2: u32 = 0x4803;
@@ -40,6 +40,19 @@ fn an_afr_bit_moves_a_function_to_its_remapped_pad() {
     assert_eq!(carried(device, "PA3", 1 << 1), ["EXTI.PA", "SPI.NSS"]);
     assert_eq!(carried(device, "PD2", 1 << 1), ["EXTI.PD", "TIM2.CH3"]);
     assert_eq!(carried(device, "PC5", 1 << 1), ["SPI.SCK", "EXTI.PC"], "AFR1 leaves PC5 be");
+}
+
+/// DS5839 rev 13 table 6: on the STM8S207 in LQFP80, TIM1_ETR is PH4's, and
+/// PB3's with AFR5 (table 13). As the same function is shown twice, AFR5
+/// moves it from PH4 to PB3, so that one pin carries it at a time.
+// TODO: check on hardware whether PH4 keeps TIM1_ETR with AFR5 set, which
+// the datasheet does not say.
+#[test]
+fn afr5_moves_the_stm8s207s_tim1_etr_from_ph4_to_pb3() {
+    let device = stm8s207::part("STM8S207MBT").unwrap();
+    let etr = |name, afr| carried(&device, name, afr).contains(&"TIM1.ETR".to_owned());
+    assert_eq!((etr("PH4", 0), etr("PB3", 0)), (true, false));
+    assert_eq!((etr("PH4", 1 << 5), etr("PB3", 1 << 5)), (false, true));
 }
 
 /// DS6120 rev 15 table 14 reserves AFR2, AFR5 and AFR6 on the STM8S103F3,

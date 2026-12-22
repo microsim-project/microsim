@@ -5,10 +5,10 @@
 //! channels at the pins.
 
 use microsim_asm::stm8_asm;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
@@ -415,13 +415,16 @@ fn what_is_not_modelled_faults() {
     assert_eq!(fault(SMCR, 0x50), unmodelled(outside));
     assert_eq!(fault(SMCR, 0x51), unmodelled(outside), "in encoder mode 1");
     assert_eq!(fault(SMCR, 0x08), unmodelled("setting a reserved bit of TIM1"));
+    // Without AFR5, ETR is on no pin of the STM8S105 (DS5855 rev 16 table
+    // 5).
+    let unpinned = "TIM1's external trigger (ETR) without a pin";
     for sms in 0b100..=0b111 {
-        let etrf = "TIM1's external trigger (ETRF) as TRGI";
-        assert_eq!(fault(SMCR, 0x70 | sms), unmodelled(etrf));
+        assert_eq!(fault(SMCR, 0x70 | sms), unmodelled(unpinned));
         assert_eq!(fault(SMCR, 0x30 | sms), unmodelled("TIM1's internal triggers (ITRi)"));
     }
     assert_eq!(fault(SMCR, 0), Ok(()));
-    assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
+    assert_eq!(fault(ETR, 0x40), unmodelled(unpinned));
+    assert_eq!(fault(ETR, 0), Ok(()));
     assert_eq!(fault(CR2, 0x01), unmodelled("TIM1's preloaded control bits (CCPC and COMS)"));
     assert_eq!(fault(CR2, 0x20), Ok(()), "MMS selects TRGO, which nothing takes");
     assert_eq!(fault(EGR, 0x20), unmodelled("TIM1's commutation event (COMG)"));
@@ -863,5 +866,197 @@ fn the_trigger_modes_without_what_they_need_fault() {
     assert_eq!(fault(CCMR1, 0x02), unmodelled(mapped, "TIM1"));
     assert_eq!(fault(CCMR1, 0x01), Ok(()));
     let stopped = "stopping TIM1's clock in its reset, gated or trigger mode";
+    assert_eq!(fault(0x50C7, 0x7F), unmodelled(stopped, "CLK"));
+}
+
+// ---- external trigger input ----
+
+/// OPT2 and NOPT2. DS5855 rev 16 table 12.
+const OPT2: u32 = 0x4803;
+const NOPT2: u32 = 0x4804;
+/// TIM1_ETR's bits. RM0016 rev 14 section 17.7.4.
+const ETP: u32 = 1 << 7;
+const ECE: u32 = 1 << 6;
+/// ETPS = 01, ETRP at half ETR's frequency.
+const ETPS_2: u32 = 0b01 << 4;
+/// TS = 111, ETRF.
+const ETRF: u32 = 0b111;
+
+/// An STM8S105 with AFR5, which puts TIM1_ETR on PB3 (DS5855 rev 16 table
+/// 13), whose core sleeps in WFI, with PC1 to PC4 push-pull and the board's
+/// drivers on ETR and on TI1, PC1, both low. TIM1 has `etr` in TIM1_ETR and
+/// `smcr` in TIM1_SMCR, and counts from 100 with CEN set.
+fn external_trigger(etr: u32, smcr: u32) -> (Standalone, [DriverId; 2]) {
+    let config = Config::new(stm8s105::device()).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    write(&mut mcu, OPT2, 1 << 5);
+    write(&mut mcu, NOPT2, !(1 << 5) & 0xFF);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    write(&mut mcu, PC_CR1, 0x1E);
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let drivers = ["PB3", "PC1"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
+        driver
+    });
+    step(&mut mcu);
+    write(&mut mcu, CCMR1, 0x01);
+    write(&mut mcu, ETR, etr);
+    write(&mut mcu, SMCR, smcr);
+    write16(&mut mcu, CNTRH, 100);
+    write(&mut mcu, SR1, 0);
+    start(&mut mcu, 0);
+    (mcu, drivers)
+}
+
+/// RM0016 rev 14 section 17.4.4: with ECE set, "The counter can count at
+/// each rising or falling edge on the ETR", here each rise, as ETP is clear
+/// (section 17.7.4). The counter does not count fMASTER then.
+#[test]
+fn external_clock_mode_2_counts_the_rises_of_etr() {
+    let (mut mcu, drivers) = external_trigger(ECE, 0);
+    let counts = turn(&mut mcu, drivers, &[(0, true), (0, false), (0, true)]);
+    assert_eq!(counts, [(101, false), (101, false), (102, false)]);
+}
+
+/// RM0016 rev 14 section 17.7.4, ETP: "1: ETR is inverted, active at low
+/// level or falling edge".
+#[test]
+fn etp_makes_external_clock_mode_2_count_the_falls() {
+    let (mut mcu, drivers) = external_trigger(ECE | ETP, 0);
+    let counts = turn(&mut mcu, drivers, &[(0, true), (0, false), (0, true)]);
+    assert_eq!(counts, [(100, false), (101, false), (101, false)]);
+}
+
+/// RM0016 rev 14 section 17.4.4's procedure: with ETPS = 01 and ECE set,
+/// "The counter counts once every two ETR rising edges".
+#[test]
+fn the_etr_prescaler_counts_every_second_rise() {
+    let (mut mcu, drivers) = external_trigger(ECE | ETPS_2, 0);
+    let steps = [(0, true), (0, false), (0, true), (0, false), (0, true), (0, false), (0, true)];
+    let counts: Vec<u32> = turn(&mut mcu, drivers, &steps).into_iter().map(|(c, _)| c).collect();
+    assert_eq!(counts, [100, 100, 101, 101, 101, 101, 102]);
+}
+
+/// RM0016 rev 14 section 17.7.4, ETF: with 0011, fSAMPLING = fMASTER and
+/// N = 8, so ETR's rise counts at the eighth sample at its new level, and a
+/// pulse that fewer samples catch does not count, as the input capture
+/// filter does.
+#[test]
+fn the_etr_filter_delays_and_drops_its_edges() {
+    let (mut mcu, drivers) = external_trigger(ECE | 0b0011, 0);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    run_to(&mut mcu, from, 17);
+    assert_eq!(read16(&mut mcu, CNTRH), 100, "seven samples");
+    run_to(&mut mcu, from, 19);
+    assert_eq!(read16(&mut mcu, CNTRH), 101);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    run_to(&mut mcu, from, 30);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
+    run_to(&mut mcu, from, 40);
+    assert_eq!(read16(&mut mcu, CNTRH), 101, "five samples");
+}
+
+/// RM0016 rev 14 section 17.7.4, ECE: "Setting the ECE bit has the same
+/// effect as selecting external clock mode 1 with TRGI connected to ETRF
+/// (SMS = 111 and TS = 111", in which each rise also sets TIF (section
+/// 17.7.6, TIF).
+#[test]
+fn external_clock_mode_1_on_etrf_counts_its_rises_and_sets_tif() {
+    let (mut mcu, drivers) = external_trigger(0, slave(0b111, ETRF));
+    let counts = turn(&mut mcu, drivers, &[(0, true), (0, false)]);
+    assert_eq!(counts, [(101, false), (101, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+}
+
+/// RM0016 rev 14 section 17.7.3, TS = 111: ETRF is a TRGI as TI1FP1 is, so
+/// in reset mode its rise clears the counter, which counts fMASTER.
+#[test]
+fn reset_mode_on_etrf_clears_the_counter_at_a_rise_of_etr() {
+    let (mut mcu, drivers) = external_trigger(0, slave(RESET, ETRF));
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(4, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+}
+
+/// RM0016 rev 14 section 17.4.5, combining trigger modes with external
+/// clock mode 2, as its example: "A rising edge on TI1 enables the counter
+/// and sets the TIF flag. Consequently, the counter counts on the ETR
+/// rising edges."
+#[test]
+fn trigger_mode_on_ti1_starts_a_counter_that_etr_clocks() {
+    let (mut mcu, drivers) = external_trigger(ECE, slave(TRIGGERED, TI1FP1));
+    write(&mut mcu, CR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true), (0, false)]), [(100, false); 2]);
+    assert_eq!(turn(&mut mcu, drivers, &[(1, true)]), [(100, false)]);
+    assert_eq!(read(&mut mcu, CR1) & CEN, CEN);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+    let counts = turn(&mut mcu, drivers, &[(0, true), (0, false), (0, true)]);
+    assert_eq!(counts, [(101, false), (101, false), (102, false)]);
+}
+
+/// RM0016 rev 14 section 17.7.4, ETPS: "The ETRP frequency must be, at
+/// most, 1/4 of fMASTER frequency", so rises of ETR four cycles of fMASTER
+/// apart are no finding, and three apart are one.
+#[test]
+fn etrp_faster_than_a_quarter_of_fmaster_is_a_finding() {
+    let (mut mcu, drivers) = external_trigger(ECE, 0);
+    mcu.sim.allow(FindingKind::ClockFrequency);
+    let rises = |mcu: &mut Standalone, period: u64| {
+        let from = mcu.cycles();
+        for k in 0..4 {
+            let at = |offset| mcu.time_of_cycle(from + 10 + period * k + offset);
+            let (high, low) = (at(0) + Time::from_ns(200), at(1) + Time::from_ns(200));
+            mcu.schedule_drive(drivers[0], Drive::High, high);
+            mcu.schedule_drive(drivers[0], Drive::Low, low);
+        }
+        run_to(mcu, from, 30);
+    };
+    rises(&mut mcu, 4);
+    assert_eq!(read16(&mut mcu, CNTRH), 104);
+    assert!(mcu.sim.findings().is_empty());
+    rises(&mut mcu, 3);
+    assert_eq!(read16(&mut mcu, CNTRH), 108);
+    let findings: Vec<_> = mcu.sim.findings().iter().map(|f| (f.kind, f.by)).collect();
+    assert_eq!(findings, [(FindingKind::ClockFrequency, "TIM1's external trigger (ETRP)")]);
+}
+
+/// What ETR needs faults without it: external clock mode 2 with the
+/// encoder modes or external clock mode 1, or with ETRF as TRGI, which
+/// RM0016 rev 14 section 17.7.4, ECE, rules out, and ETRF's level where it
+/// matters with ETR's prescaler on, which the manual does not give. So do
+/// changing TIM1_ETR while the counter runs on it, and closing TIM1's gate.
+#[test]
+fn etr_without_what_it_needs_faults() {
+    let unmodelled = |what, peripheral| {
+        let fault = PeripheralFault::Unmodelled { what };
+        Err(in_chip(stm8s105::PART, named(peripheral, fault)))
+    };
+    let (mut mcu, _) = external_trigger(ECE, 0);
+    let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
+    let running = "changing TIM1's ETR while the counter runs";
+    assert_eq!(fault(ETR, ECE | ETP), unmodelled(running, "TIM1"));
+    assert_eq!(fault(CR1, 0), Ok(()));
+    let both = "TIM1's ETR prescaler and filter at once";
+    assert_eq!(fault(ETR, ECE | ETPS_2 | 1), unmodelled(both, "TIM1"));
+    assert_eq!(fault(ETR, ECE), Ok(()));
+    for (smcr, what) in [
+        (0b011, "TIM1's external clock mode 2 in encoder mode"),
+        (slave(0b111, TI1FP1), "TIM1's external clock modes 1 and 2 at once"),
+        (slave(RESET, ETRF), "TIM1's external clock mode 2 with ETRF as TRGI"),
+    ] {
+        assert_eq!(fault(SMCR, smcr), unmodelled(what, "TIM1"));
+        assert_eq!(fault(SMCR, 0), Ok(()));
+    }
+    assert_eq!(fault(ETR, ETPS_2), Ok(()));
+    let gated = "TIM1's gated mode on ETRF with ETR's prescaler";
+    assert_eq!(fault(SMCR, slave(GATED, ETRF)), unmodelled(gated, "TIM1"));
+    let stopped = "stopping TIM1's clock with its external trigger (ETR) in use";
     assert_eq!(fault(0x50C7, 0x7F), unmodelled(stopped, "CLK"));
 }
