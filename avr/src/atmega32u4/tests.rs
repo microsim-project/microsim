@@ -53,6 +53,7 @@ fn every_part_of_the_atmega32u4_is_built_from_its_description() {
 /// Atmel-7766J table 9-1 has the vectors, counted from 0 here as the core
 /// counts them, and tables 10-3, 10-6, 10-9, 10-10 and 10-12 the pins.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn the_models_have_the_atmega32u4s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
@@ -150,7 +151,13 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Table 9-1: WDT is vector 13, counted from 1.
             Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
-            Model::Spm { .. } => panic!("self-programming on the ATmega32U4 is modelled"),
+            // Table 9-1: SPM READY is vector 38, counted from 1. Tables 28-11
+            // and 27-9: 256 pages of 64 words, 224 of them in the RWW section.
+            Model::Spm { vector, flash, .. } => {
+                assert_eq!(*vector, 37);
+                let (pages, rww) = (flash.words / flash.page_words, flash.rww_words);
+                assert_eq!((flash.page_words, pages, rww), (64, 256, 224 * 64));
+            }
         }
     }
 }
@@ -173,6 +180,7 @@ fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
         "USB_DEVICE",
         "SYSTEM",
         "GPIOR",
+        "SPM",
     ];
     assert_eq!(names, expected);
 }

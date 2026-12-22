@@ -161,6 +161,23 @@ fn the_boot_sizes_are_those_of_table_27_8() {
     assert_eq!(avr_core(&chip).boot_words, atdf_boot_words(&chip, &atdf("ATmega32U4")));
 }
 
+/// Table 28-11: the flash has 256 pages of 64 words. The ATDF gives the page in
+/// bytes.
+#[test]
+fn a_flash_page_has_64_words_as_in_table_28_11() {
+    assert_eq!(avr_core(&atmega32u4()).page_words, Some(64));
+    let atdf = atdf("ATmega32U4");
+    let flash = atdf.address_space("prog").unwrap().segment("FLASH").unwrap();
+    assert_eq!(flash.page_size, Some(128));
+}
+
+/// Table 27-9: the No Read-While-Write section is the last 32 pages, from word
+/// 0x3800 to 0x3FFF. The ATDF does not give it.
+#[test]
+fn the_no_read_while_write_section_is_that_of_table_27_9() {
+    assert_eq!(avr_core(&atmega32u4()).nrww_words, Some(0x3FFF - 0x3800 + 1));
+}
+
 /// Sections 5.1 to 5.3 and figure 5-2: 32K bytes of flash, 2.5K bytes of SRAM
 /// after the registers, and 1K bytes of EEPROM.
 #[test]

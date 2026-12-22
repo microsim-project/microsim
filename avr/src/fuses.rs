@@ -541,7 +541,7 @@ pub(crate) fn check_fuses(
 /// The lock bits LB concern only a programmer, DS40002061B section 27.5: they
 /// do "not control reading nor writing by LPM/SPM". The boot lock bits restrict
 /// LPM, SPM and interrupts, tables 27-2 and 27-3, which is modelled only with
-/// self-programming, as on the ATmega2560 and the ATmega16U2.
+/// self-programming, as on the ATmega2560.
 pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     let Some(bytes) = device.locks.get(start..start + data.len()) else {

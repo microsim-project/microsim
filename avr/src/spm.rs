@@ -1,9 +1,9 @@
 //! Self-programming of the flash with SPM: SPMCSR, the temporary page buffer,
 //! page erase and page write, and the SPM Ready interrupt.
 //!
-//! That is DS40002211A chapter 29, whose sections are those below, and
-//! Atmel-7799E chapter 23. They differ in the sizes of [`Flash`] and in the
-//! lock bits that SPM reaches.
+//! That is DS40002211A chapter 29, whose sections are those below, Atmel-7766J
+//! chapter 27 and Atmel-7799E chapter 23. They differ in the sizes of [`Flash`]
+//! and in the lock bits that SPM reaches.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). The core
 //! tells it of each SPM with [`store`], and it times each operation and then
@@ -38,7 +38,8 @@
 //!   cannot be re-enabled while the Flash is busy".
 //! - With BLBSET, it programs the lock bits that are clear in R0 (section
 //!   29.6.7), all of them on the ATmega2560, and only the boot lock bits on the
-//!   ATmega16U2 (Atmel-7799E section 23.8.7). The chip's memory keeps them.
+//!   ATmega16U2 and ATmega32U4 (Atmel-7799E section 23.8.7, Atmel-7766J section
+//!   27.7.7). The chip's memory keeps them.
 //! - With SIGRD, it does nothing (section 29.7.1).
 //!
 //! The boot lock bits protect the application section, BLB0, and the boot
