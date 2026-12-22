@@ -318,12 +318,12 @@ impl Potentials {
         };
         let mut holds = Vec::new();
         for (place, net) in states().enumerate() {
-            let forced = net.drives(half).1.forced();
+            let forced = net.drives(half).1.forced(self);
             holds.extend(forced.map(|(to, siemens)| hold(place, to, siemens)));
         }
         let forced = holds.len();
         for (place, net) in states().enumerate() {
-            let pulled = net.drives(half).1.pulled();
+            let pulled = net.drives(half).1.pulled(self);
             holds.extend(pulled.map(|(to, siemens)| hold(place, to, siemens)));
         }
         holds.extend(group.ties.iter().map(|tie| hold(tie.from, tie.to, tie.siemens)));

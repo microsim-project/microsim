@@ -131,7 +131,11 @@ fn an_output_that_carries_too_much_through_a_resistor_is_found() {
     let mut b = Bench::new();
     let [weak, strong] = b.nets();
     b.resistor([weak, strong], 50);
-    let limited = |max_current| Electrical { max_current, ..Electrical::PLACEHOLDER };
+    let limited = |max_current| Electrical {
+        max_sink: max_current,
+        max_source: max_current,
+        ..Electrical::PLACEHOLDER
+    };
     let output = b.nets.add_driver(weak, BENCH, limited(0.040));
     b.nets.drive(output, Drive::High, Time::ZERO);
     let other = b.nets.add_driver(strong, BENCH, limited(0.060));

@@ -148,7 +148,13 @@ fn one_clock_from_two_drivers_is_no_short() {
 fn an_overcurrent_in_one_half_of_a_clock_is_found() {
     for (max_current, over) in [(2e-3, true), (3e-3, false)] {
         let (mut nets, rails, net) = bench();
-        let ohms = Electrical { low: 1e-3, high: 1e-3, max_current, ..PLACEHOLDER };
+        let ohms = Electrical {
+            low: 1e-3,
+            high: 1e-3,
+            max_sink: max_current,
+            max_source: max_current,
+            ..PLACEHOLDER
+        };
         let osc = nets.add_driver(net, OSC, ohms);
         resistor(&mut nets, [net, rails.gnd], 2_000);
         nets.drive(osc, Drive::Clock(square(0)), NS(5));
@@ -309,7 +315,7 @@ impl Twins {
             for &net in &leaves {
                 for _ in 0..2 {
                     let rails = [rails, low][choices.next(2) as usize];
-                    let electrical = Electrical { max_current: 5e-3, ..PLACEHOLDER };
+                    let electrical = Electrical { max_sink: 5e-3, max_source: 5e-3, ..PLACEHOLDER };
                     drivers.push(nets.add_driver_on(net, BENCH, rails, electrical));
                 }
                 inputs.push(nets.add_input(net, rails, thresholds(), Time::ZERO));

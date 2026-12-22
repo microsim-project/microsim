@@ -266,7 +266,8 @@ fn pull(element: Element, rails: Rails) -> Option<(NetId, Drive, Electrical)> {
         high: ohms,
         pull_down: ohms,
         pull_up: ohms,
-        max_current: f64::INFINITY,
+        max_sink: f64::INFINITY,
+        max_source: f64::INFINITY,
     };
     Some((net, drive, electrical))
 }

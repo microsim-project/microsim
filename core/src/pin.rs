@@ -62,7 +62,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use crate::Finding;
-use crate::sim::net::{Drive, DriverId, Electrical, Level, NetId, Thresholds};
+use crate::sim::net::{Drive, DriverId, Electricals, Level, NetId, Thresholds};
 use crate::sim::task::Wait;
 use crate::sim::{Builder, Signal, State, TaskCx, Time, first};
 
@@ -244,16 +244,21 @@ impl Schedule {
 
 impl Out {
     /// An output that changes as soon as it is told to, and drives its net
-    /// with `electrical`.
-    pub fn new(sim: &mut Builder, net: NetId, electrical: Electrical) -> Out {
-        Out { cx: sim.cx(), driver: sim.add_driver(net, electrical), delayed: None }
+    /// with `electricals`.
+    pub fn new(sim: &mut Builder, net: NetId, electricals: impl Into<Electricals>) -> Out {
+        Out { cx: sim.cx(), driver: sim.add_driver(net, electricals), delayed: None }
     }
 
     /// An output that changes `delay` after it is told to, unless told
     /// otherwise with [`Out::drive_after`]. See the crate's documentation for
     /// how delays work.
-    pub fn delayed(sim: &mut Builder, net: NetId, delay: Time, electrical: Electrical) -> Out {
-        Out::delayed_by_edge(sim, net, delay, delay, electrical)
+    pub fn delayed(
+        sim: &mut Builder,
+        net: NetId,
+        delay: Time,
+        electricals: impl Into<Electricals>,
+    ) -> Out {
+        Out::delayed_by_edge(sim, net, delay, delay, electricals)
     }
 
     /// An output that rises `rise` and falls `fall` after it is told to, as
@@ -264,9 +269,9 @@ impl Out {
         net: NetId,
         rise: Time,
         fall: Time,
-        electrical: Electrical,
+        electricals: impl Into<Electricals>,
     ) -> Out {
-        let mut out = Out::new(sim, net, electrical);
+        let mut out = Out::new(sim, net, electricals);
         let schedule = sim.state(Schedule::RELEASED);
         let wake = sim.signal();
         let (driver, applied) = (out.driver, schedule.clone());

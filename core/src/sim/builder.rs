@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 
-use super::net::{DriverId, Electrical, Element, ElementId, NetId, Rails};
+use super::net::{DriverId, Electricals, Element, ElementId, NetId, Rails};
 use super::{ComponentId, Cpu, Device, DeviceId, Held, Id, Sim, Task, TaskCx};
 
 /// Builds the model of one component in a [`Sim`]: its devices, tasks and
@@ -55,10 +55,10 @@ impl Builder<'_> {
     }
 
     /// Add a driver of `net`, on the component's rails if it has any,
-    /// with `electrical`. See [`Sim::set_rails`] and
+    /// with `electricals`. See [`Sim::set_rails`] and
     /// [`Nets::add_driver`](super::net::Nets::add_driver).
-    pub fn add_driver(&mut self, net: NetId, electrical: Electrical) -> DriverId {
-        self.sim.nets.add_driver(net, self.component, electrical)
+    pub fn add_driver(&mut self, net: NetId, electricals: impl Into<Electricals>) -> DriverId {
+        self.sim.nets.add_driver(net, self.component, electricals)
     }
 
     /// Add an analog element, which is the component or a part of it. A model

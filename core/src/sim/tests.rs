@@ -457,7 +457,12 @@ fn an_overcurrent_is_a_finding() {
         sim.add_source(rails.vcc, rails.gnd, 5.0);
         let mut bench = sim.build_component("bench", None).on(rails);
         let net = bench.add_net("PIN");
-        let rated = Electrical { high: 25.0, max_current: 0.025, ..Electrical::PLACEHOLDER };
+        let rated = Electrical {
+            high: 25.0,
+            max_sink: 0.025,
+            max_source: 0.025,
+            ..Electrical::PLACEHOLDER
+        };
         let output = bench.add_driver(net, rated);
         bench.push_pull(output, "Y");
         let load =

@@ -12,15 +12,15 @@ use std::ops::RangeBounds;
 use super::track::Track;
 use super::wave::Half;
 use super::{
-    Change, Changes, Cursor, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Square,
-    Time, Wave, When,
+    Change, Changes, Connection, Cursor, Drive, Level, Net, NetId, Nets, Path, PathId, Rails,
+    Reread, Square, Through, Time, Wave, When,
 };
 
 /// Voltages that differ by less than this agree.
 ///
 /// Two ways around a loop add up different sources, and each sum is
 /// rounded.
-const AGREE: f64 = 1e-9;
+pub(super) const AGREE: f64 = 1e-9;
 
 /// What the voltage of a net is kept against that is connected to others in a
 /// way that leaves it unknown.
@@ -554,15 +554,14 @@ impl Net {
     }
 }
 
-/// The nets that a net's drivers connect it to, each with the resistance
-/// they connect it through, the most current they may carry, and how many
-/// drivers do: those that force the net, and those that pull it. A net may
-/// have thousands of drivers, so these are kept as they change rather than
-/// counted when asked for.
+/// The nets that a net's drivers connect it to, each with what they connect
+/// it through, and how many drivers do: those that force the net, and those
+/// that pull it. A net may have thousands of drivers, so these are kept as they
+/// change rather than counted when asked for.
 ///
-/// Each list is in the order of the nets, then of the resistances and then
-/// of the currents, by their bits, so that the voltages, which are summed in
-/// that order, do not depend on the order of changes.
+/// Each list is in the order of the nets, and then of the paths, so that
+/// the voltages, which are summed in that order, do not depend on the order of
+/// changes.
 #[derive(Clone, Default)]
 pub(super) struct Ties {
     forced: Vec<Tie>,
@@ -573,22 +572,26 @@ pub(super) struct Ties {
 #[derive(Clone, Copy)]
 struct Tie {
     to: NetId,
-    /// The resistance in ohms, by its bits.
-    ohms: u64,
-    /// The maximum current in amperes, by its bits.
-    max_current: u64,
+    path: PathId,
     count: u32,
 }
 
 impl Tie {
-    /// Positive numbers sort as their bits do.
-    fn key(&self) -> (NetId, u64, u64) {
-        (self.to, self.ohms, self.max_current)
+    fn key(&self) -> (NetId, PathId) {
+        (self.to, self.path)
     }
 
-    /// The conductance of the drivers together.
-    fn siemens(&self) -> f64 {
-        f64::from(self.count) / f64::from_bits(self.ohms)
+    /// The conductance of the drivers together, with what each path is now.
+    fn siemens(&self, paths: &[Through]) -> f64 {
+        f64::from(self.count) / paths[self.path.0 as usize].ohms
+    }
+}
+
+impl Path {
+    /// What it goes through at a supply of `supply` volts, or without one that
+    /// is known, as at none.
+    fn at(&self, supply: Option<f64>) -> Through {
+        self.electricals.at(supply.unwrap_or(0.0)).through(self.drive)
     }
 }
 
@@ -601,26 +604,23 @@ impl Ties {
         nets.any(|net| Some(net) != first)
     }
 
-    /// The nets that drivers force the net to, each with the conductance.
-    pub(super) fn forced(&self) -> impl Iterator<Item = (NetId, f64)> {
-        self.forced.iter().map(|tie| (tie.to, tie.siemens()))
+    /// The nets that drivers force the net to, each with the conductance, as
+    /// the supplies in `potentials` have it.
+    pub(super) fn forced(&self, potentials: &Potentials) -> impl Iterator<Item = (NetId, f64)> {
+        self.forced.iter().map(|tie| (tie.to, tie.siemens(&potentials.paths)))
     }
 
-    /// The nets that drivers pull the net to, each with the conductance.
-    pub(super) fn pulled(&self) -> impl Iterator<Item = (NetId, f64)> {
-        self.pulled.iter().map(|tie| (tie.to, tie.siemens()))
+    /// The same of those that drivers pull the net to.
+    pub(super) fn pulled(&self, potentials: &Potentials) -> impl Iterator<Item = (NetId, f64)> {
+        self.pulled.iter().map(|tie| (tie.to, tie.siemens(&potentials.paths)))
     }
 
     /// Whether any drivers carry more than their maximum current in `half` of a
     /// clock's period, with the net at `potentials`, with id `net`: only then
     /// are its drivers looked at one by one.
     pub(super) fn any_over(&self, net: NetId, half: Half, potentials: &Potentials) -> bool {
-        self.forced.iter().chain(&self.pulled).any(|tie| {
-            let volts = potentials.between(tie.to, net, When::In(half));
-            volts.is_some_and(|volts| {
-                volts.abs() / f64::from_bits(tie.ohms) > f64::from_bits(tie.max_current)
-            })
-        })
+        let mut ties = self.forced.iter().chain(&self.pulled);
+        ties.any(|tie| potentials.overcurrent(net, half, tie.to, tie.path).is_some())
     }
 
     /// Whether the drivers that force the net connect it to more than one
@@ -629,26 +629,12 @@ impl Ties {
         self.forced.first().map(|first| first.to) != self.forced.last().map(|last| last.to)
     }
 
-    /// Count a driver on `rails` with `electrical` that drives `drive`,
-    /// or with `remove`, stop counting it.
-    pub(super) fn count(
-        &mut self,
-        drive: Drive,
-        rails: Option<Rails>,
-        electrical: Electrical,
-        remove: bool,
-    ) {
-        let (Some(rails), Some(ohms)) = (rails, electrical.resistance(drive)) else { return };
-        let (list, to) = match drive {
-            Drive::Low => (&mut self.forced, rails.gnd),
-            Drive::High => (&mut self.forced, rails.vcc),
-            Drive::PullDown => (&mut self.pulled, rails.gnd),
-            Drive::PullUp => (&mut self.pulled, rails.vcc),
-            Drive::HighZ | Drive::Unknown => return,
-            Drive::Clock(_) => unreachable!("a clock is high or low in each half"),
-        };
-        let max_current = electrical.max_current.to_bits();
-        let tie = Tie { to, ohms: ohms.to_bits(), max_current, count: 1 };
+    /// Count a driver with `connection` that drives `drive`, or with `remove`,
+    /// stop counting it.
+    pub(super) fn count(&mut self, drive: Drive, connection: Connection, remove: bool) {
+        let Some((to, path)) = connection.path(drive) else { return };
+        let list = if drive.forces() { &mut self.forced } else { &mut self.pulled };
+        let tie = Tie { to, path, count: 1 };
         let at = list.binary_search_by_key(&tie.key(), Tie::key);
         match (at, remove) {
             (Ok(at), true) if list[at].count == 1 => {
@@ -687,6 +673,8 @@ pub(super) struct Potentials {
     /// sources and ties disagree around a loop, so that it has no
     /// voltages.
     shorted: Vec<bool>,
+    /// What each path goes through at its supply, by its id.
+    paths: Vec<Through>,
 }
 
 impl Potentials {
@@ -718,6 +706,13 @@ impl Potentials {
         for (net, to) in pulls {
             join(&mut above, &mut disagree, net, to, 0.0);
         }
+        // The rails are not leaves, so their voltages do not depend on these.
+        let paths = nets.paths.iter().map(|path| {
+            let Rails { vcc, gnd } = path.rails;
+            let (vcc, gnd) = (base(&mut above, vcc.0), base(&mut above, gnd.0));
+            path.at((vcc.0 == gnd.0).then_some(vcc.1 - gnd.1))
+        });
+        let paths: Vec<Through> = paths.collect();
         // A leaf that forces nets of several domains joins them where the
         // dividers of its drivers into each agree: no current flows from
         // one to another through a single connection.
@@ -732,8 +727,8 @@ impl Potentials {
             }
             // Each domain, and the divider of the drivers into it.
             let mut domains: Vec<(u32, Divider)> = Vec::new();
-            for &Tie { to, ohms, count, .. } in &state.tied.forced {
-                let (domain, volts) = base(&mut above, to.0);
+            for tie in &state.tied.forced {
+                let (domain, volts) = base(&mut above, tie.to.0);
                 let index = match domains.iter().position(|&(other, _)| other == domain) {
                     Some(index) => index,
                     None => {
@@ -741,7 +736,7 @@ impl Potentials {
                         domains.len() - 1
                     }
                 };
-                domains[index].1.add(to, volts, ohms, count);
+                domains[index].1.add(tie.to, volts, tie.siemens(&paths));
             }
             if let [(first, divider), rest @ ..] = &domains[..] {
                 let at = divider.volts();
@@ -758,7 +753,7 @@ impl Potentials {
         for net in disagree {
             shorted[above[net as usize].0 as usize] = true;
         }
-        let mut potentials = Potentials { above, low: BTreeMap::new(), shorted };
+        let mut potentials = Potentials { above, low: BTreeMap::new(), shorted, paths };
         for net in leaves {
             let state = &nets.nets[net.0 as usize];
             if state.group.is_none() {
@@ -777,6 +772,27 @@ impl Potentials {
         let net = self.above.len() as u32;
         self.above.push((net, 0.0));
         self.shorted.push(false);
+    }
+
+    /// Add a path, as one of a driver just added.
+    pub(super) fn push_path(&mut self, path: &Path) {
+        let supply = self.between(path.rails.vcc, path.rails.gnd, When::In(Half::High));
+        self.paths.push(path.at(supply));
+    }
+
+    /// The current in amperes through `path` between `net` and `rail` in `half`
+    /// of a clock's period, if there is a voltage between them and it is more
+    /// than the path may carry.
+    pub(super) fn overcurrent(
+        &self,
+        net: NetId,
+        half: Half,
+        rail: NetId,
+        path: PathId,
+    ) -> Option<f64> {
+        let Through { ohms, max_current } = self.paths[path.0 as usize];
+        let amps = self.between(rail, net, When::In(half))?.abs() / ohms;
+        (amps > max_current).then_some(amps)
     }
 
     /// Where `net` is, which is not a leaf.
@@ -847,14 +863,20 @@ impl Potentials {
     /// and the voltage above what it is kept against, the average of theirs
     /// weighted by their conductances. `None` without ties, or with ties to
     /// several domains.
-    fn divider<'a>(&self, ties: impl Iterator<Item = &'a Tie>) -> Option<Place> {
+    fn divider<'a>(&self, ties: impl Iterator<Item = &'a Tie> + Clone) -> Option<Place> {
+        // Most nets that anything drives are tied to one, where no current
+        // flows and no resistance matters.
+        let one = ties.clone().next()?.to;
+        if ties.clone().all(|tie| tie.to == one) {
+            return Some(self.above[one.0 as usize]);
+        }
         let (mut domain, mut divider) = (None, Divider::default());
-        for &Tie { to, ohms, count, .. } in ties {
-            let (base, volts) = self.above[to.0 as usize];
+        for tie in ties {
+            let (base, volts) = self.above[tie.to.0 as usize];
             if *domain.get_or_insert(base) != base {
                 return None;
             }
-            divider.add(to, volts, ohms, count);
+            divider.add(tie.to, volts, tie.siemens(&self.paths));
         }
         Some((domain?, divider.volts()))
     }
@@ -902,10 +924,9 @@ struct Divider {
 }
 
 impl Divider {
-    /// Add `count` drivers that connect the net through `ohms`, as bits, to
-    /// `to`, which is at `volts`.
-    fn add(&mut self, to: NetId, volts: f64, ohms: u64, count: u32) {
-        let siemens = f64::from(count) / f64::from_bits(ohms);
+    /// Add drivers that connect the net through `siemens` to `to`, which is at
+    /// `volts`.
+    fn add(&mut self, to: NetId, volts: f64, siemens: f64) {
         self.conductance += siemens;
         self.current += siemens * volts;
         match self.one {
@@ -960,8 +981,8 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Change, Cursor, Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Overcurrent,
-        Rails, SourceId, Threshold, Thresholds, Unpowered, When,
+        Change, Cursor, Drive, DriverId, Electrical, Electricals, InputId, Level, NetId, Nets,
+        Overcurrent, Rails, SourceId, Threshold, Thresholds, Unpowered, When,
     };
     use super::Potentials;
     use crate::finding::ComponentId;
@@ -1728,15 +1749,15 @@ mod tests {
         assert_eq!(nets.read(apart.vcc, board, &CMOS), Level::Floating);
     }
 
-    /// A driver of `net` on `rails` with `electrical`, driving `drive`.
+    /// A driver of `net` on `rails` with `electricals`, driving `drive`.
     fn drive_through(
         nets: &mut Nets,
         net: NetId,
         rails: Rails,
-        electrical: Electrical,
+        electricals: impl Into<Electricals>,
         drive: Drive,
     ) -> DriverId {
-        let driver = nets.add_driver_on(net, BENCH, rails, electrical);
+        let driver = nets.add_driver_on(net, BENCH, rails, electricals);
         nets.drive(driver, drive, Time::ZERO);
         driver
     }
@@ -1862,6 +1883,68 @@ mod tests {
         }
         assert_eq!(electrical.resistance(Drive::HighZ), None);
         assert_eq!(electrical.resistance(Drive::Unknown), None);
+    }
+
+    /// 100 Ω below 3 V, 70 Ω from there, and 50 Ω from 5 V.
+    fn stronger_with_supply() -> Electricals {
+        Electricals::by_supply([(2.0, ohms(100.0)), (3.0, ohms(70.0)), (5.0, ohms(50.0))])
+    }
+
+    #[test]
+    fn a_driver_has_the_resistance_of_the_highest_supply_that_its_own_reaches() {
+        let rows = stronger_with_supply();
+        for (supply, low) in [(2.0, 100.0), (2.9, 100.0), (3.0, 70.0), (4.9, 70.0), (5.5, 50.0)] {
+            assert_eq!(rows.at(supply).low, low, "{supply} V");
+        }
+        assert_eq!(rows.at(0.0).low, 100.0, "the lowest applies below its own supply");
+    }
+
+    /// The output, on the net against a pull-up of 1 kΩ, follows its supply
+    /// though it is not driven again, and so do an input that reads it and the
+    /// potentials that a change of the net alone updates.
+    #[test]
+    fn a_driver_follows_its_supply_as_it_changes() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let supply = nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, ohms(1_000.0), Drive::PullUp);
+        let output = drive_through(&mut nets, net, board, stronger_with_supply(), Drive::Low);
+        // The output is at 0.238 V, 0.262 V and 0.164 V in turn.
+        let part = nets.add_crossing(net, board.gnd, 0.24, Time::ZERO);
+        for (at, volts, low, level) in [
+            (10, 5.0, 50.0, Level::Low),
+            (20, 4.0, 70.0, Level::High),
+            (30, 1.8, 100.0, Level::Low),
+            (40, 5.0, 50.0, Level::Low),
+        ] {
+            nets.set_source(supply, volts, Time::from_ns(at));
+            for again in [Drive::Low, Drive::HighZ, Drive::Low] {
+                nets.drive(output, again, Time::from_ns(at));
+            }
+            assert!(near(nets.voltage(net, board.gnd), volts * low / (1_000.0 + low)), "{volts}");
+            assert_eq!(nets.reading(part), level, "{volts}");
+        }
+    }
+
+    /// Without a source nothing says what the supply is, and the row of the
+    /// lowest applies.
+    #[test]
+    fn a_driver_whose_supply_is_not_known_has_the_resistance_of_the_lowest() {
+        let mut nets = Nets::new();
+        let (board, other) = (rails(&mut nets, "board"), rails(&mut nets, "other"));
+        nets.add_source(other.vcc, board.gnd, 5.0);
+        let other = Rails { gnd: board.gnd, ..other };
+        let net = nets.add("NET");
+        drive_through(&mut nets, net, board, stronger_with_supply(), Drive::Low);
+        drive_through(&mut nets, net, other, ohms(900.0), Drive::PullUp);
+        assert!(near(nets.voltage(net, board.gnd), 0.5));
+    }
+
+    #[test]
+    #[should_panic(expected = "characteristics from 3 V after those from 5 V")]
+    fn characteristics_whose_supplies_do_not_rise_are_refused() {
+        let _ = Electricals::by_supply([(5.0, ohms(50.0)), (3.0, ohms(70.0))]);
     }
 
     /// Drivers alike, on the same rails with the same resistances, that
@@ -2103,7 +2186,7 @@ mod tests {
 
     /// Resistances of `ohms` for every drive, and at most `amps`.
     fn rated(ohms: f64, amps: f64) -> Electrical {
-        Electrical { max_current: amps, ..self::ohms(ohms) }
+        Electrical { max_sink: amps, max_source: amps, ..self::ohms(ohms) }
     }
 
     /// An output that drives a net high through 25 Ω from rails 5 V apart,
@@ -2261,6 +2344,30 @@ mod tests {
         nets.settle();
         assert_eq!(nets.take_overcurrent().map(|found| found.by), Some("a driver"));
         assert_eq!(nets.take_overcurrent(), None);
+    }
+
+    /// 5 V over 25 Ω and a load of 100 Ω is 40 mA, either way.
+    #[test]
+    fn a_driver_sinks_and_sources_each_up_to_a_maximum_of_its_own() {
+        for (drive, load, sink, source) in [
+            (Drive::Low, Drive::PullUp, 0.025, 0.060),
+            (Drive::High, Drive::PullDown, 0.060, 0.025),
+        ] {
+            for (max_sink, max_source, over) in [(sink, source, true), (source, sink, false)] {
+                let mut nets = Nets::new();
+                let board = rails(&mut nets, "board");
+                nets.add_source(board.vcc, board.gnd, 5.0);
+                let net = nets.add("NET");
+                let output = Electrical { max_sink, max_source, ..ohms(25.0) };
+                let output = drive_through(&mut nets, net, board, output, drive);
+                nets.push_pull(output, "Y");
+                drive_through(&mut nets, net, board, ohms(100.0), load);
+                nets.settle();
+                let found = nets.take_overcurrent();
+                assert_eq!(found.is_some(), over, "{drive:?}");
+                assert!(!over || overcurrent_of(found, net, Time::ZERO, 0.040), "{drive:?}");
+            }
+        }
     }
 
     /// The drivers of a net that is a rail connect it as if through no

@@ -41,7 +41,7 @@
 //! of a register that has not been loaded since power-up. HDLs call these Z
 //! and X.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::RangeBounds;
 use std::sync::OnceLock;
 
@@ -76,9 +76,11 @@ pub struct Rails {
     pub gnd: NetId,
 }
 
-/// The electrical characteristics of a driver, as its datasheet gives them:
-/// the resistances through which it connects its net to its rails, and the
-/// most current it may carry.
+/// The electrical characteristics of a driver, as its datasheet gives them.
+///
+/// They are the resistances through which it connects its net to its rails, and
+/// the most current it may carry. Those that depend on the supply are
+/// [`Electricals`].
 ///
 /// There is a resistance in ohms for each drive, such as from VOL and VOH at
 /// their currents, and the resistance of a pull-up. Every driver has them.
@@ -95,10 +97,12 @@ pub struct Electrical {
     pub pull_down: f64,
     /// Pulling up, to VCC.
     pub pull_up: f64,
-    /// The most current in amperes that the driver may source or sink: its
-    /// absolute maximum rating, such as a pin's DC current. More is an
-    /// [`Overcurrent`]. It may be infinite.
-    pub max_current: f64,
+    /// The most current in amperes that it may carry while it drives low or
+    /// pulls down: its absolute maximum rating, such as a pin's DC current.
+    /// More is an [`Overcurrent`]. It may be infinite.
+    pub max_sink: f64,
+    /// The same while it drives high or pulls up.
+    pub max_source: f64,
 }
 
 impl Electrical {
@@ -112,7 +116,8 @@ impl Electrical {
         high: 25.0,
         pull_down: 30_000.0,
         pull_up: 30_000.0,
-        max_current: f64::INFINITY,
+        max_sink: f64::INFINITY,
+        max_source: f64::INFINITY,
     };
 
     /// The resistance through which a driver drives `drive`, if it connects
@@ -124,6 +129,132 @@ impl Electrical {
             Drive::High => Some(self.high),
             Drive::PullDown => Some(self.pull_down),
             Drive::PullUp => Some(self.pull_up),
+            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => None,
+        }
+    }
+
+    /// What `drive`, one of [`PATHS`], goes through.
+    fn through(self, drive: Drive) -> Through {
+        let max_current = match drive {
+            Drive::Low | Drive::PullDown => self.max_sink,
+            _ => self.max_source,
+        };
+        let ohms = self.resistance(drive).expect("a path has a resistance");
+        Through { ohms, max_current }
+    }
+}
+
+/// What connects a net to a rail: a resistance, and the most current that may
+/// flow through it, in amperes.
+#[derive(Clone, Copy)]
+struct Through {
+    ohms: f64,
+    max_current: f64,
+}
+
+/// The electrical characteristics of a driver by its supply, the voltage of
+/// its VCC net above its GND net.
+///
+/// Each row applies from its supply voltage up to the next one's, as a
+/// datasheet gives VOL and VOH at a few supplies. The lowest applies below its
+/// own too, and where nothing says what the supply is. The driver follows its
+/// supply as it changes.
+///
+/// ```
+/// # use microsim_core::sim::net::{Electrical, Electricals};
+/// // 70 Ω at 3 V, and 50 Ω at 5 V.
+/// let output = Electricals::by_supply([
+///     (3.0, Electrical { low: 70.0, high: 70.0, ..Electrical::PLACEHOLDER }),
+///     (5.0, Electrical { low: 50.0, high: 50.0, ..Electrical::PLACEHOLDER }),
+/// ]);
+/// assert_eq!(output.at(4.5).low, 70.0);
+/// assert_eq!(output.at(5.5).low, 50.0);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Electricals {
+    lowest: Electrical,
+    /// The others, from the lowest supply up.
+    above: Vec<(f64, Electrical)>,
+}
+
+impl Electricals {
+    /// Characteristics from each supply voltage on.
+    ///
+    /// # Panics
+    ///
+    /// If there are none, or their supplies do not rise.
+    pub fn by_supply(rows: impl IntoIterator<Item = (f64, Electrical)>) -> Electricals {
+        let mut rows = rows.into_iter();
+        let (mut last, lowest) = rows.next().expect("a driver has characteristics");
+        let above: Vec<(f64, Electrical)> = rows.collect();
+        for &(from, _) in &above {
+            assert!(from > last, "characteristics from {from} V after those from {last} V");
+            last = from;
+        }
+        Electricals { lowest, above }
+    }
+
+    /// The characteristics at a supply of `supply` volts.
+    pub fn at(&self, supply: f64) -> Electrical {
+        let applies = self.above.iter().rev().find(|&&(from, _)| from <= supply + voltage::AGREE);
+        applies.map_or(self.lowest, |&(_, electrical)| electrical)
+    }
+
+    fn each(&self) -> impl Iterator<Item = Electrical> {
+        std::iter::once(self.lowest).chain(self.above.iter().map(|&(_, electrical)| electrical))
+    }
+
+    /// The numbers that tell how it drives `drive`, as bits.
+    fn bits(&self, drive: Drive) -> Vec<u64> {
+        let rows = std::iter::once((0.0, self.lowest)).chain(self.above.iter().copied());
+        let bits = rows.flat_map(|(from, electrical)| {
+            let Through { ohms, max_current } = electrical.through(drive);
+            [from, ohms, max_current].map(f64::to_bits)
+        });
+        bits.collect()
+    }
+}
+
+/// The same at every supply.
+impl From<Electrical> for Electricals {
+    fn from(electrical: Electrical) -> Electricals {
+        Electricals { lowest: electrical, above: Vec::new() }
+    }
+}
+
+/// The drives that connect a net to a rail, each through a [`Path`].
+const PATHS: [Drive; 4] = [Drive::Low, Drive::High, Drive::PullDown, Drive::PullUp];
+
+/// What drivers on `rails` go through for one drive. Those of drivers that are
+/// alike for it are one path, however else they differ: a net that thousands of
+/// chips may pull low has a pull-up of another resistance in each.
+struct Path {
+    rails: Rails,
+    electricals: Electricals,
+    drive: Drive,
+}
+
+/// A [`Path`], by its place among those of the nets.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PathId(u32);
+
+/// The rails of a driver, and its path for each of [`PATHS`].
+#[derive(Clone, Copy)]
+struct Connection {
+    rails: Rails,
+    paths: [PathId; 4],
+}
+
+impl Connection {
+    /// The net that `drive` connects a net to, and its path, if it does. For a
+    /// clock it depends on the half of the period.
+    fn path(&self, drive: Drive) -> Option<(NetId, PathId)> {
+        let [low, high, pull_down, pull_up] = self.paths;
+        match drive {
+            Drive::Low => Some((self.rails.gnd, low)),
+            Drive::High => Some((self.rails.vcc, high)),
+            Drive::PullDown => Some((self.rails.gnd, pull_down)),
+            Drive::PullUp => Some((self.rails.vcc, pull_up)),
             Drive::HighZ | Drive::Unknown | Drive::Clock(_) => None,
         }
     }
@@ -156,7 +287,7 @@ pub struct Contention {
 }
 
 /// A driver that carried more than its maximum current: see
-/// [`Electrical::max_current`] and [`Nets::settle`].
+/// [`Electrical::max_sink`] and [`Nets::settle`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Overcurrent {
     pub net: NetId,
@@ -315,12 +446,10 @@ struct Driver {
     drive: Drive,
     /// The component it belongs to.
     component: ComponentId,
-    /// The nets it connects its net to, if it was given any.
-    rails: Option<Rails>,
+    /// What it connects its net to, if it was given rails.
+    connection: Option<Connection>,
     /// The rail its net is, if its net is one of its own rails.
     on_rail: Option<Rail>,
-    /// What it connects its net to them through.
-    electrical: Electrical,
     /// What names it if it is a push-pull output: one that must be the
     /// only driver forcing the net while it forces it.
     push_pull: Option<&'static str>,
@@ -440,19 +569,11 @@ impl Driver {
         )
     }
 
-    /// The current in amperes it carries in `half` of a clock's period, as
-    /// `potentials` place its net `net`, if it connects the net to a rail that
-    /// has a voltage against it.
-    fn current(&self, net: NetId, half: Half, potentials: &Potentials) -> Option<f64> {
-        let rails = self.rails?;
-        let drive = self.drive.in_half(half);
-        let rail = match drive {
-            Drive::Low | Drive::PullDown => rails.gnd,
-            Drive::High | Drive::PullUp => rails.vcc,
-            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => return None,
-        };
-        let ohms = self.electrical.resistance(drive)?;
-        Some(potentials.between(rail, net, When::In(half))?.abs() / ohms)
+    /// The current in amperes that it carries in `half` of a clock's period, as
+    /// `potentials` place its net `net`, if it is more than it may carry.
+    fn overcurrent(&self, net: NetId, half: Half, potentials: &Potentials) -> Option<f64> {
+        let (rail, path) = self.connection?.path(self.drive.in_half(half))?;
+        potentials.overcurrent(net, half, rail, path)
     }
 }
 
@@ -487,9 +608,9 @@ impl Net {
         if self.clock().is_some() { &[Half::High, Half::Low] } else { &[Half::High] }
     }
 
-    /// Count its driver on `rails` with `electrical`, which had the effect
-    /// `was`, as having the effect `is`.
-    fn recount(&mut self, was: Drive, is: Drive, rails: Option<Rails>, electrical: Electrical) {
+    /// Count its driver with `connection`, which had the effect `was`, as
+    /// having the effect `is`.
+    fn recount(&mut self, was: Drive, is: Drive, connection: Option<Connection>) {
         if let Drive::Clock(clock) = is {
             let low = self.clocking.get_or_insert_default();
             if low.drivers.is_empty() {
@@ -501,8 +622,10 @@ impl Net {
             let (was, is) = (was.in_half(half), is.in_half(half));
             counts.remove(was);
             counts.add(is);
-            tied.count(was, rails, electrical, true);
-            tied.count(is, rails, electrical, false);
+            if let Some(connection) = connection {
+                tied.count(was, connection, true);
+                tied.count(is, connection, false);
+            }
         };
         count(&mut self.counts, &mut self.tied, Half::High);
         if let Some(low) = self.clocking.as_mut().filter(|low| !low.drivers.is_empty()) {
@@ -672,6 +795,10 @@ pub struct Nets {
     clocks: u32,
     nets: Vec<Net>,
     sources: Vec<Source>,
+    /// What the drivers connect their nets through, by id, and the id of each,
+    /// by its rails and [`Electricals::bits`].
+    paths: Vec<Path>,
+    path_ids: HashMap<(Rails, Vec<u64>), PathId>,
     /// The voltages that the sources and drivers give, worked out when
     /// first asked for after one of them changed.
     potentials: OnceLock<Potentials>,
@@ -895,7 +1022,7 @@ impl Nets {
     }
 
     /// Attach a new driver to a net, for `component`, on the component's
-    /// rails, with `electrical`. It starts out not driving.
+    /// rails, with `electricals`. It starts out not driving.
     ///
     /// The driver of a component without rails is reported by
     /// [`Nets::take_unpowered`] when it drives.
@@ -907,13 +1034,13 @@ impl Nets {
         &mut self,
         net: NetId,
         component: ComponentId,
-        electrical: Electrical,
+        electricals: impl Into<Electricals>,
     ) -> DriverId {
-        self.attach(net, component, self.rails(component), electrical)
+        self.attach(net, component, self.rails(component), &electricals.into())
     }
 
     /// Attach a new driver to a net, for `component`, that connects the net
-    /// to the nets of `rails` with `electrical`. It starts out not
+    /// to the nets of `rails` with `electricals`. It starts out not
     /// driving. `net` may be one of `rails`: it is at that rail then.
     ///
     /// # Panics
@@ -924,9 +1051,9 @@ impl Nets {
         net: NetId,
         component: ComponentId,
         rails: Rails,
-        electrical: Electrical,
+        electricals: impl Into<Electricals>,
     ) -> DriverId {
-        self.attach(net, component, Some(rails), electrical)
+        self.attach(net, component, Some(rails), &electricals.into())
     }
 
     /// Count one more source or driver that has `net` as a rail, as its `side`,
@@ -960,17 +1087,19 @@ impl Nets {
         net: NetId,
         component: ComponentId,
         rails: Option<Rails>,
-        electrical: Electrical,
+        electricals: &Electricals,
     ) -> DriverId {
-        let Electrical { low, high, pull_down, pull_up, max_current } = electrical;
-        assert!(
-            [low, high, pull_down, pull_up].iter().all(|&ohms| ohms > 0.0 && ohms.is_finite()),
-            "a driver's resistances are positive numbers of ohms: {electrical:?}"
-        );
-        assert!(
-            max_current > 0.0,
-            "a driver's maximum current is a positive number of amperes: {electrical:?}"
-        );
+        for electrical in electricals.each() {
+            let Electrical { low, high, pull_down, pull_up, max_sink, max_source } = electrical;
+            assert!(
+                [low, high, pull_down, pull_up].iter().all(|&ohms| ohms > 0.0 && ohms.is_finite()),
+                "a driver's resistances are positive numbers of ohms: {electrical:?}"
+            );
+            assert!(
+                max_sink > 0.0 && max_source > 0.0,
+                "a driver's maximum current is a positive number of amperes: {electrical:?}"
+            );
+        }
         if let Some(Rails { vcc, gnd }) = rails {
             self.hold(vcc, Side::Vcc);
             self.hold(gnd, Side::Gnd);
@@ -980,13 +1109,13 @@ impl Nets {
             net if net == rails.gnd => Some(Rail::Gnd),
             _ => None,
         });
+        let connection = rails.map(|rails| self.connect(rails, electricals));
         let state = &mut self.nets[net.0 as usize];
         let driver = Driver {
             drive: Drive::HighZ,
             component,
-            rails,
+            connection,
             on_rail,
-            electrical,
             push_pull: None,
             over: false,
         };
@@ -1007,6 +1136,24 @@ impl Nets {
         }
         self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
+    }
+
+    /// The paths of a driver on `rails` with `electricals`: those of the
+    /// drivers alike.
+    fn connect(&mut self, rails: Rails, electricals: &Electricals) -> Connection {
+        let paths = PATHS.map(|drive| {
+            let new = PathId(self.paths.len() as u32);
+            let id = *self.path_ids.entry((rails, electricals.bits(drive))).or_insert(new);
+            if id == new {
+                let path = Path { rails, electricals: electricals.clone(), drive };
+                if let Some(potentials) = self.potentials.get_mut() {
+                    potentials.push_path(&path);
+                }
+                self.paths.push(path);
+            }
+            id
+        });
+        Connection { rails, paths }
     }
 
     /// Mark a driver as a push-pull output, named by `by`: while it forces its
@@ -1165,7 +1312,10 @@ impl Nets {
         let net = &mut self.nets[net_id.0 as usize];
         let joins_before = net.joins();
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
-        if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
+        if before == Drive::HighZ
+            && drive != Drive::HighZ
+            && net.drivers[index].connection.is_none()
+        {
             self.unpowered.push_back(Unpowered {
                 net: net_id,
                 time,
@@ -1174,13 +1324,13 @@ impl Nets {
         }
         if before != drive {
             let driver = &net.drivers[index];
-            let (rails, electrical) = (driver.rails, driver.electrical);
+            let connection = driver.connection;
             let (was, is) = (driver.effect(before), driver.effect(drive));
             if driver.on_rail.is_some() {
                 net.own_rail.shorted -= u32::from(driver.shorts(before));
                 net.own_rail.shorted += u32::from(driver.shorts(drive));
             }
-            net.recount(was, is, rails, electrical);
+            net.recount(was, is, connection);
         }
         if before == drive {
             return;
@@ -1302,12 +1452,11 @@ impl Nets {
             }
             for (index, driver) in net.drivers.iter().enumerate() {
                 let halves = if net.joined == 0 { net.halves() } else { &[] };
-                let amps =
-                    halves.iter().filter_map(|&half| driver.current(net_id, half, potentials));
-                let amps = amps.reduce(f64::max);
-                let over = amps.is_some_and(|amps| amps > driver.electrical.max_current);
-                if over != driver.over {
-                    changes.push((net_id, index, amps.unwrap_or(0.0)));
+                let too_much =
+                    halves.iter().filter_map(|&half| driver.overcurrent(net_id, half, potentials));
+                let too_much = too_much.reduce(f64::max);
+                if too_much.is_some() != driver.over {
+                    changes.push((net_id, index, too_much.unwrap_or(0.0)));
                 }
             }
         }
@@ -1346,7 +1495,7 @@ impl Nets {
 
     /// A driver that an instant ended carrying more than its maximum
     /// current, and none ended so since it last did, oldest first: see
-    /// [`Electrical::max_current`].
+    /// [`Electrical::max_sink`].
     pub fn take_overcurrent(&mut self) -> Option<Overcurrent> {
         self.overcurrents.pop_front()
     }
