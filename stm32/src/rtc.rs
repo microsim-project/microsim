@@ -63,9 +63,17 @@
 //!
 //! The registers that take writes only after the keys 0xCA and 0x53 in
 //! RTC_WPR ignore writes without them, as on the chip (section 24.3.7). The
-//! RTC is in the RTC domain: a system reset leaves the calendar counting and
-//! keeps the registers, but for the shadow registers, INIT, INITF and RSF
-//! (section 24.3.9). Only a power-on reset or RCC_CSR1's RTCRST resets it.
+//! RTC is in the RTC domain, which a power-on reset or RCC_CSR1's RTCRST
+//! resets.
+//!
+//! Sources disagree on what a system reset does to the C0's. Section 24.3.9
+//! keeps the calendar and most registers. ES0568 rev 4 section 2.7.3, of both
+//! revisions: "The system reset unduly resets the RTC registers. As a
+//! consequence, the RTC calendar and the configuration contents are lost." The
+//! model follows the errata sheet, whatever caused the reset. RCC_CSR1 is not
+//! an RTC register, and keeps RTCCLK running.
+// TODO: measure on hardware: whether RCC_CSR1 survives a system reset, and
+// whether the calendar counts on from its reset value after one.
 //!
 //! Not modelled, and a fault: accesses narrower than a word, which section
 //! 24.6 rules out, accesses with RTCAPBEN clear or while RTCRST holds the
@@ -78,8 +86,8 @@
 //! registers while ALRAWF is clear, which the manual rules out, an alarm on
 //! the seconds with PREDIV_S below 3 (section 24.3.6), a system reset in
 //! initialisation mode, and reading the calendar or enabling the alarm while
-//! RTCCLK runs on a calendar not initialised since power-on, whose start the
-//! model does not know.
+//! RTCCLK runs on a calendar not initialised since the RTC's reset, whose start
+//! the model does not know.
 //!
 //! The model counts RTCCLK's edges from its oscillator's start, and cannot
 //! follow RTCCLK stopping or changing while it waits for them: while the
@@ -93,7 +101,9 @@
 //! # The STM32G071
 //!
 //! The G071's RTC has alarm B too, which is as alarm A. ALRBWF and WUTWF in
-//! RTC_ICSR are flags, where the C0 has reserved bits that read 1.
+//! RTC_ICSR are flags, where the C0 has reserved bits that read 1. A system
+//! reset leaves the calendar counting and keeps the registers, but for the
+//! shadow registers, INIT, INITF and RSF (RM0444 section 30.3.10).
 //!
 //! Its registers are in the RTC domain, behind PWR_CR1's DBP (RM0444 sections
 //! 4.1.2 and 30.3.8). A write to any of them while DBP is clear is a fault, as
@@ -262,6 +272,8 @@ pub struct Layout {
     dbp: bool,
     /// Its domain keeps its supply in Standby and Shutdown.
     in_standby: bool,
+    /// A system reset resets it, by an erratum.
+    lost_at_reset: bool,
     cr_bits: u32,
     scr_bits: u32,
     /// What names the erratum of INIT set again too soon.
@@ -273,6 +285,7 @@ pub const C0: Layout = Layout {
     wakeup: false,
     dbp: false,
     in_standby: false,
+    lost_at_reset: true,
     cr_bits: CR_BITS,
     scr_bits: SCR_BITS,
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev \
@@ -284,6 +297,7 @@ pub const G0: Layout = Layout {
     wakeup: true,
     dbp: true,
     in_standby: true,
+    lost_at_reset: false,
     cr_bits: G0_CR_BITS,
     scr_bits: G0_SCR_BITS,
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev \
@@ -588,7 +602,7 @@ pub struct Regs {
     gate: Gate,
     irq: u32,
     protection: Protection,
-    /// The calendar, `None` until it is initialised after power-on.
+    /// The calendar, `None` until it is initialised after a reset of the RTC.
     counter: Option<Counter>,
     prer: u32,
     cr: u32,
@@ -1082,7 +1096,7 @@ impl Regs {
     fn check_placed(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.counter.is_none() && Regs::rtcclk(cx).is_some() {
             return Err(PeripheralFault::Unmodelled {
-                what: "the calendar of an RTC not initialised since power-on, while RTCCLK runs",
+                what: "the calendar of an RTC not initialised since its reset, while RTCCLK runs",
             });
         }
         Ok(())
@@ -1338,7 +1352,7 @@ impl Regs {
     fn enable_alarm(&mut self, i: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.counter.is_none() && Regs::rtcclk(cx).is_some() {
             return Err(PeripheralFault::Unmodelled {
-                what: "the alarm of an RTC not initialised since power-on, while RTCCLK runs",
+                what: "the alarm of an RTC not initialised since its reset, while RTCCLK runs",
             });
         }
         self.check_alarm(i)?;
@@ -1507,14 +1521,17 @@ impl Registers for Regs {
     }
 
     /// The RTC is in the RTC domain, which only a power-on reset resets
-    /// here. A system reset resets the shadow registers, INIT, INITF and
-    /// RSF (section 24.3.9, and section 24.6.4: "not affected, except INIT,
-    /// INITF, and RSF bits which are cleared to 0"). Standby and Shutdown power
-    /// down the C0's, as table 27 and section 24.4 have it. The G0's keeps its
-    /// supply (RM0444 rev 6 sections 5.1.1 and 30.4).
+    /// here. But "The system reset unduly resets the RTC registers" of the C0
+    /// (ES0568 rev 4 section 2.7.3).
+    ///
+    /// A system reset of the G0 resets the shadow registers, INIT, INITF and
+    /// RSF (RM0444 rev 6 sections 30.3.10 and 30.6.4: "not affected, except
+    /// INIT, INITF, and RSF bits which are cleared to 0"). Standby and Shutdown
+    /// power down the C0's, as table 27 and section 24.4 have it. The G0's
+    /// keeps its supply (RM0444 rev 6 sections 5.1.1 and 30.4).
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         let off = matches!(cause, Reset::Standby | Reset::Shutdown);
-        if cause == Reset::PowerOn || off && !self.layout.in_standby {
+        if cause == Reset::PowerOn || off && !self.layout.in_standby || self.layout.lost_at_reset {
             self.clone_from(initial);
             return;
         }

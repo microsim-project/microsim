@@ -235,7 +235,7 @@ fn registers_read_their_reset_values_after_power_on() {
 fn the_calendar_is_refused_until_it_is_initialised_while_rtcclk_runs() {
     let mut b = bench();
     let refusal =
-        refused("the calendar of an RTC not initialised since power-on, while RTCCLK runs");
+        refused("the calendar of an RTC not initialised since its reset, while RTCCLK runs");
     assert_eq!(b.read(reg::TR), refusal);
     assert_eq!(b.read(reg::SSR), refusal);
     assert_eq!(b.read(reg::ICSR), Ok(ICSR_RESET), "the rest reads");
@@ -521,7 +521,8 @@ fn rcc_refuses_to_stop_rtcclk_while_the_calendar_counts() {
     }));
     assert_eq!(b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSI), refusal);
     b.mcu.reset(Reset::External).unwrap();
-    assert_eq!(b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSI), refusal, "after a system reset");
+    // The reset stops the calendar, by an erratum.
+    b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSI).unwrap();
 }
 
 /// Reading RTC_SSR or RTC_TR keeps the higher shadow registers until RTC_DR
@@ -747,64 +748,31 @@ fn init_set_again_too_soon_is_an_erratum() {
     }
 }
 
-/// A system reset leaves the calendar counting, and the registers but for
-/// the shadow registers, INIT, INITF and RSF, which a copy sets again at the
-/// next RTCCLK edge.
+/// A system reset resets the RTC, calendar and all, by an erratum. RTCCLK runs
+/// on, so the calendar's time is not known until it is set again.
 ///
-/// RM0490 rev 6 section 24.3.9, and sections 24.6.1 to 24.6.4: "System reset
-/// value: 0x0000 0000 (when BYPSHAD = 0 ...)".
+/// Sources disagree. RM0490 rev 6 section 24.3.9 has the calendar and the
+/// registers "not affected by a system reset". ES0568 rev 4 section 2.7.3: "The
+/// system reset unduly resets the RTC registers. As a consequence, the RTC
+/// calendar and the configuration contents are lost."
 #[test]
-fn a_system_reset_leaves_the_calendar_counting() {
+fn a_system_reset_resets_the_rtc() {
     let mut b = bench();
-    let date = dr(0x24, 1, 0x01, 0x01);
-    let from = b.start(FAST, 0, tr(0x10, 0, 0), date);
+    b.start(FAST, 0, tr(0x10, 0, 0), dr(0x24, 1, 0x01, 0x01));
     b.set(reg::ALRMAR, MSK4 | tr(0x10, 0, 0x02)).set(reg::CR, ALRAE);
-    b.at(edge(from + 4) + 10);
     b.mcu.reset(Reset::External).unwrap();
     b.enable();
-    assert_eq!(b.icsr() & (INIT | INITF | RSF), 0);
-    assert_eq!(b.time(), (0, DR_RESET), "the shadow registers are reset");
-    assert_eq!(b.read(reg::CR), Ok(ALRAE));
-    assert_eq!(b.read(reg::PRER), Ok(FAST));
-    b.at(edge(from + 5));
-    assert_eq!(b.icsr() & RSF, RSF);
-    assert_eq!(b.time(), (tr(0x10, 0, 1), date));
-    b.at(edge(from + 8));
-    assert_eq!(b.time(), (tr(0x10, 0, 2), date));
-    assert_eq!(b.read(reg::SR), Ok(ALRAF), "the alarm kept its time");
-}
-
-/// With the LSE as RTCCLK, a system reset leaves the calendar counting from
-/// it too.
-///
-/// RM0490 rev 6 section 6.2.10: "When the RTC clock is LSE or LSI, the RTC
-/// remains clocked and functional under system reset."
-#[test]
-fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
-    let mut b = lse_bench();
-    b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
-    b.at(lse_edge(5)).set(reg::PRER, FAST).set(reg::TR, tr(0x10, 0, 0));
-    b.set(reg::DR, DR_RESET).set(reg::ICSR, 0);
-    // Counting from edge 9, so seconds at edges 13 and 17.
-    b.at(lse_edge(14));
-    b.mcu.reset(Reset::External).unwrap();
-    b.enable();
-    b.at(lse_edge(17) - 1);
-    assert_eq!(b.time(), (tr(0x10, 0, 1), DR_RESET));
-    b.at(lse_edge(17));
-    assert_eq!(b.time(), (tr(0x10, 0, 2), DR_RESET));
-}
-
-/// A system reset in initialisation mode is refused: the manual does not say
-/// whether the calendar then counts again.
-#[test]
-fn a_system_reset_in_initialisation_mode_is_refused() {
-    let mut b = bench();
-    b.start(FAST, 0, 0, DR_RESET);
-    b.enter_init();
-    b.mcu.reset(Reset::External).unwrap();
-    b.enable();
-    assert_eq!(b.read(reg::TR), refused("a system reset while the RTC is in initialisation mode"));
+    for register in REGISTERS.iter().filter(|r| r.offset > reg::SSR) {
+        assert_eq!(b.read(register.offset).ok(), register.reset, "{}", register.name);
+    }
+    assert_eq!(
+        b.read(reg::TR),
+        refused("the calendar of an RTC not initialised since its reset, while RTCCLK runs")
+    );
+    assert_eq!(b.mcu.read(RCC_CSR1, Size::Word), Ok(RTCSEL_LSI | RTCEN));
+    let from = b.start(FAST, 0, tr(0x11, 0, 0), DR_RESET);
+    b.at(edge(from + 4));
+    assert_eq!(b.time(), (tr(0x11, 0, 0x01), DR_RESET));
 }
 
 /// A power-on reset, and RCC_CSR1's RTCRST, reset the RTC.

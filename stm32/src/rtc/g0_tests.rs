@@ -10,16 +10,19 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::tests::{Bench, FAST, RCC_APBENR1, SLEEP, dr, tr};
 use super::*;
+use crate::crystal::LSE_HZ;
 use crate::pwr::{CR1_RESET, DBP, reg::CR1 as PWR_CR1};
 use crate::stm32g071::{Config, PART, Standalone, device};
+use crate::testing::place_crystal;
 
 const PWR: u32 = 0x4000_7000;
 const RCC_BDCR: u32 = 0x4002_105C;
 /// RCC_APBENR1's PWREN and RTCAPBEN. RM0444 rev 6 section 5.4.15.
 const CLOCKS: u32 = 1 << 28 | 1 << 10;
-/// RCC_BDCR's RTCEN with RTCSEL at the LSI, and BDRST. RM0444 rev 6 section
-/// 5.4.23.
+/// RCC_BDCR's RTCEN with RTCSEL at the LSI, or at the LSE with LSEON, and
+/// BDRST. RM0444 rev 6 section 5.4.23.
 const FROM_LSI: u32 = 1 << 15 | 0b10 << 8;
+const FROM_LSE: u32 = 1 << 15 | 0b01 << 8 | 1;
 const BDRST: u32 = 1 << 16;
 /// Every field of an alarm masked: it matches at each second.
 const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
@@ -28,10 +31,14 @@ const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
 const READY: u64 = 1280;
 
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
+    refused_by("RTC", what)
+}
+
+fn refused_by<T>(peripheral: &'static str, what: &'static str) -> Result<T, Fault> {
     Err(Fault::Component {
         component: Component { reference: "U1".into(), value: Some(PART.into()) },
         fault: ComponentFault::Peripheral {
-            peripheral: "RTC".into(),
+            peripheral: peripheral.into(),
             fault: PeripheralFault::Unmodelled { what },
         },
     })
@@ -40,13 +47,27 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
 /// A G071 sleeping in a WFI loop, with DBP set and, from cycle 0, the LSI as
 /// RTCCLK.
 fn bench() -> Bench {
+    let mut b = unclocked();
+    b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI).unwrap();
+    b
+}
+
+/// As [`bench`], but without RTCCLK.
+fn unclocked() -> Bench {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu, ready: READY, period: 500 };
     enable(&mut b);
-    b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI).unwrap();
     b
+}
+
+/// The LSE's edge `k`, after its start-up of 1 ms, in cycles: the first at or
+/// after it.
+fn lse_edge(k: u64) -> u64 {
+    let ps = 1_000_000_000 + k * 1_000_000_000_000 / LSE_HZ;
+    // A cycle at 16 MHz is 62 500 ps.
+    ps.div_ceil(62_500)
 }
 
 /// Enable the clocks of the RTC and PWR, and set DBP, all of which a system
@@ -184,22 +205,80 @@ fn the_write_flags_are_clear_in_initialisation_mode() {
     assert_eq!(b.icsr() & (WUTWF | ALRBWF | ALRAWF), WUTWF | ALRBWF | ALRAWF);
 }
 
-/// A system reset leaves the calendar and alarm B.
+/// A system reset leaves the calendar counting, and the registers but for the
+/// shadow registers, INIT, INITF and RSF, which a copy sets again at the next
+/// RTCCLK edge.
 ///
-/// RM0444 rev 6 section 30.3.10.
+/// RM0444 rev 6 section 30.3.10, and sections 30.6.1 to 30.6.4: "System reset
+/// value: 0x0000 0000 (when BYPSHAD = 0 ...)".
 #[test]
-fn a_system_reset_leaves_the_calendar_and_alarm_b() {
+fn a_system_reset_leaves_the_calendar_counting() {
     let mut b = bench();
-    let from = b.start(FAST, 0, 0, DR_RESET);
-    b.set(reg::ALRMBR, MSK4 | tr(0, 0, 0x03)).set(reg::CR, ALRBE);
-    b.at(b.edge(from + 5));
+    let date = dr(0x24, 1, 0x01, 0x01);
+    let from = b.start(FAST, 0, tr(0x10, 0, 0), date);
+    b.set(reg::ALRMAR, MSK4 | tr(0x10, 0, 0x02)).set(reg::ALRMBR, MSK4 | tr(0x10, 0, 0x03));
+    b.set(reg::CR, ALRAE | ALRBE);
+    b.at(b.edge(from + 4) + 10);
     b.mcu.reset(Reset::External).unwrap();
     enable(&mut b);
-    assert_eq!(b.read(reg::CR), Ok(ALRBE));
+    assert_eq!(b.icsr() & (INIT | INITF | RSF), 0);
+    assert_eq!(b.time(), (0, DR_RESET), "the shadow registers are reset");
+    assert_eq!((b.read(reg::CR), b.read(reg::PRER)), (Ok(ALRAE | ALRBE), Ok(FAST)));
+    b.at(b.edge(from + 5));
+    assert_eq!(b.icsr() & RSF, RSF);
+    assert_eq!(b.time(), (tr(0x10, 0, 1), date));
     b.at(b.edge(from + 8));
-    assert_eq!((b.time().0, b.read(reg::SR)), (tr(0, 0, 0x02), Ok(0)));
+    assert_eq!((b.time(), b.read(reg::SR)), ((tr(0x10, 0, 2), date), Ok(ALRAF)));
     b.at(b.edge(from + 12));
-    assert_eq!((b.time().0, b.read(reg::SR)), (tr(0, 0, 0x03), Ok(ALRBF)));
+    assert_eq!((b.time(), b.read(reg::SR)), ((tr(0x10, 0, 3), date), Ok(ALRAF | ALRBF)));
+}
+
+/// With the LSE as RTCCLK, a system reset leaves the calendar counting from it
+/// too.
+///
+/// RM0444 rev 6 section 30.3.10: "when clocked by LSE, the RTC keeps on running
+/// under system reset".
+#[test]
+fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
+    let mut b = unclocked();
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    b.mcu.write(RCC_BDCR, Size::Word, FROM_LSE).unwrap();
+    b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
+    b.at(lse_edge(5)).set(reg::PRER, FAST).set(reg::TR, tr(0x10, 0, 0));
+    b.set(reg::DR, DR_RESET).set(reg::ICSR, 0);
+    // Counting from edge 9, so seconds at edges 13 and 17.
+    b.at(lse_edge(14));
+    b.mcu.reset(Reset::External).unwrap();
+    enable(&mut b);
+    b.at(lse_edge(17) - 1);
+    assert_eq!(b.time(), (tr(0x10, 0, 1), DR_RESET));
+    b.at(lse_edge(17));
+    assert_eq!(b.time(), (tr(0x10, 0, 2), DR_RESET));
+}
+
+/// A system reset in initialisation mode is refused: the manual does not say
+/// whether the calendar then counts again.
+#[test]
+fn a_system_reset_in_initialisation_mode_is_refused() {
+    let mut b = bench();
+    b.start(FAST, 0, 0, DR_RESET);
+    b.enter_init();
+    b.mcu.reset(Reset::External).unwrap();
+    enable(&mut b);
+    assert_eq!(b.read(reg::TR), refused("a system reset while the RTC is in initialisation mode"));
+}
+
+/// RCC still refuses to stop RTCCLK after a system reset, as the calendar
+/// counts on.
+#[test]
+fn rcc_refuses_to_stop_rtcclk_after_a_system_reset() {
+    let mut b = bench();
+    b.start(FAST, 0, 0, DR_RESET);
+    b.mcu.reset(Reset::External).unwrap();
+    enable(&mut b);
+    let stop = b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI & !(1 << 15));
+    let what = "a change of RTCCLK in RCC_BDCR while the RTC needs its edges";
+    assert_eq!(stop, refused_by("RCC", what));
 }
 
 /// Setting INIT again one to two RTCCLK cycles after clearing it is an erratum.
