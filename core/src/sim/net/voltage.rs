@@ -376,12 +376,12 @@ impl Nets {
             );
             if since == time {
                 input.history.pop();
-                if input.history.last().is_some_and(|&(_, earlier)| earlier == reading) {
-                    self.nets[input.net.0 as usize].changes += 1;
-                    continue;
-                }
             }
-            input.history.push((time, reading));
+            // Back within the instant, the history has no change, but someone
+            // may have seen the reading in between.
+            if input.history.last().is_none_or(|&(_, earlier)| earlier != reading) {
+                input.history.push((time, reading));
+            }
             let net = &mut self.nets[input.net.0 as usize];
             net.changes += 1;
             if net.watched {
@@ -972,6 +972,26 @@ mod tests {
         assert_eq!(nets.changes(net), changes + 1, "the reading stays unknown");
         assert_eq!(nets.readings(input).len(), 3);
         assert_eq!(nets.input_net(input), net);
+    }
+
+    /// A reading that changes and goes back within an instant leaves no
+    /// history, but its watchers may have seen it in between, so they hear of
+    /// both changes.
+    #[test]
+    fn a_reading_that_goes_back_within_an_instant_wakes_its_watchers() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let source = nets.add_source(board.vcc, board.gnd, 3.0);
+        nets.watch(board.vcc);
+        let input = nets.add_crossing(board.vcc, board.gnd, 2.0, Time::ZERO);
+        for volts in [1.0, 3.0] {
+            while nets.take_change().is_some() {}
+            let changes = nets.changes(board.vcc);
+            nets.set_source(source, volts, Time::from_ns(10));
+            assert_eq!(nets.changes(board.vcc), changes + 1, "{volts} V");
+            assert_eq!(nets.take_change(), Some(board.vcc), "{volts} V");
+        }
+        assert_eq!(nets.readings(input), [(Time::ZERO, Level::High)]);
     }
 
     /// What a change of a leaf's drive updates in place is what working
