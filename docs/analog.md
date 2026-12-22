@@ -96,4 +96,10 @@ A W65C51N runs its baud rate generator from the one on XTLI and XTLO, while the
 CPU beside it runs from PHI2. It looks for the crystal as the simulation starts
 too. The single-board computer of `wdc/boards/sbc` has the crystal on it.
 
-The other chips take their crystal as a setting.
+The STM32s and the PY32s look for the crystals of their HSE and LSE when the
+firmware sets HSEON or LSEON, and fault as an STM8S does. The crystal's own
+start-up time counts, or else the datasheet's typical one. The pins are GPIO
+pins until then, and again once the oscillator stops. While it runs, a change of
+their setup is a fault, and so is starting it while the port drives or pulls
+one. In the smaller packages of an STM32C031 the HSE and the LSE share their
+pins, so the crystal's frequency decides which of them starts.

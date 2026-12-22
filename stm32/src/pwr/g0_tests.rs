@@ -8,7 +8,8 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32g071::{PART, device};
-use crate::{Config, Param, hse};
+use crate::testing::place_crystal;
+use crate::{Config, Param};
 
 const PWR: u32 = 0x4000_7000;
 const RCC: u32 = 0x4002_1000;
@@ -280,8 +281,8 @@ fn enabling_a_fast_pll_output_rules_out_range_2() {
 #[test]
 fn range_2_is_refused_with_an_hse_above_16_mhz() {
     let run = |hz: u64| {
-        let crystal = hse::Hse { hz, start_up: Time::from_ms(1) };
-        let mut mcu = bench_of(Config::new(device()).hse(crystal));
+        let mut mcu = bench();
+        place_crystal(&mut mcu, ["PF0", "PF1"], hz, Time::from_ms(1));
         latency(&mut mcu, 1).unwrap();
         mcu.write(RCC_CR, Size::Word, 0x0001_0500).unwrap();
         write(&mut mcu, reg::CR1, RANGE_2)

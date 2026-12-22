@@ -8,7 +8,7 @@ use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::hse;
+use crate::testing::place_crystal;
 
 /// DS12232 rev 5 table 2: 64 Kbytes of flash on the x8 parts and 128 on the
 /// xB. RM0444 rev 6 table 7: 36 Kbytes of SRAM with the parity check off.
@@ -97,14 +97,6 @@ fn load_from(addr: u32) -> Result<(), Fault> {
 /// The fault of `peripheral`, which has no model, at `register`.
 fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> {
     let fault = PeripheralFault::NoModel { register: Some(register.into()), offset };
-    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
-    let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
-    Err(Fault::Component { component, fault })
-}
-
-/// `peripheral` refusing something it does not model.
-fn refused_by(peripheral: &str, what: &'static str) -> Result<(), Fault> {
-    let fault = PeripheralFault::Unmodelled { what };
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
     let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
     Err(Fault::Component { component, fault })
@@ -674,12 +666,10 @@ fn the_system_clock_switches_to_the_pll_once_it_locks() {
 /// A G071 with an 8 MHz HSE crystal that starts in 1 ms, sleeping in a WFI
 /// loop.
 fn with_hse() -> Standalone {
-    let crystal = hse::Hse { hz: 8_000_000, start_up: Time::from_ms(1) };
-    sleeping_as(Config::new(device()).hse(crystal))
+    let mut mcu = sleeping_as(Config::new(device()));
+    place_crystal(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_ms(1));
+    mcu
 }
-
-/// GPIOF_MODER, RM0444 rev 6 section 7.5.1.
-const GPIOF_MODER: u32 = 0x5000_1400;
 
 /// The HSE crystal goes on OSC_IN and OSC_OUT, PF0 and PF1, on the parts
 /// that have both. The 25-pin, 28-pin and 32-pin parts have OSC_IN alone,
@@ -696,38 +686,10 @@ fn the_hse_crystal_goes_on_osc_in_and_osc_out() {
     for name in ["STM32G071EBY", "STM32G071GBU", "STM32G071KBTN"] {
         let part: &'static Description = Box::leak(Box::new(part(name).unwrap()));
         assert_eq!(part.hse_pins, None, "{name}");
-        let config = Config::new(part).hse(hse::Hse::TYPICAL);
-        let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
-            panic!("the {name} was built with an HSE crystal");
-        };
-        assert_eq!(why, "an HSE crystal on a part without OSC_IN and OSC_OUT", "{name}");
+        let mut mcu = Standalone::new(Config::new(part).skip_start_up()).unwrap();
+        let fault = mcu.write(RCC_CR, Size::Word, 0x0001_0500).unwrap_err().to_string();
+        assert!(fault.contains("without an HSE crystal (RCC_CR HSEON)"), "{name}: {fault}");
     }
-}
-
-/// The crystal's pins are no GPIO pins, and the board has no nets on them.
-///
-/// RM0444 rev 6 section 7.3.14: while the HSE runs, "the oscillator takes
-/// control of its associated pins and the GPIO configuration of these pins
-/// has no effect". Section 5.4.13: IOPENR's bit 5 clocks port F.
-#[test]
-fn the_hse_crystal_takes_its_pins() {
-    let mut mcu = with_hse();
-    mcu.write(IOPENR, Size::Word, 1 << 5).unwrap();
-    let moder = mcu.read(GPIOF_MODER, Size::Word).unwrap();
-    let what = "a GPIO pin that the HSE crystal takes";
-    for pin in [0, 1] {
-        let write = mcu.write(GPIOF_MODER, Size::Word, moder & !(0b11 << (2 * pin)));
-        assert_eq!(write, refused_by("GPIOF", what), "PF{pin}");
-    }
-    let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("WIRE");
-    let config = Config::new(device()).hse(hse::Hse::TYPICAL);
-    let chip = Mcu::builder("U1", config).connect("PF1", wire).rails(rails);
-    let Err(BuildError::Config { why, .. }) = chip.build(&mut sim) else {
-        panic!("the chip was built with a net on PF1");
-    };
-    assert_eq!(why, "a board net on PF1, which the HSE crystal takes");
 }
 
 /// A switch to the HSE asked for before it is ready happens once it is,

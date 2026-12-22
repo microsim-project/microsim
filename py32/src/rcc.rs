@@ -70,8 +70,8 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
+use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
 use microsim_stm32::gate::Gate;
-use microsim_stm32::lse::Lse;
 use microsim_stm32::oscillator::{Oscillator, Requester};
 use microsim_stm32::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
@@ -263,9 +263,18 @@ struct Traits {
     reserved: &'static [(u32, u32)],
     /// Values that are reserved: the register, the field and its value.
     reserved_values: &'static [(u32, u32, u32)],
+    /// The typical start-up time of an HSE crystal of a frequency.
+    hse_start_up: fn(u64) -> Time,
 }
 
-const F030: Traits = Traits { pll: true, reserved: &[], reserved_values: &[] };
+const F030: Traits = Traits {
+    pll: true,
+    reserved: &[],
+    reserved_values: &[],
+    // Datasheet V1.8 table 5-13. PY32F003 Datasheet V1.9 table 5-12 says the
+    // same.
+    hse_start_up: |hz| hse_start_up(hz, 32_000_000),
+};
 
 /// The PY32F003 has no PLL, no LSE and no HSIDIV: PY32F003 Reference Manual
 /// V1.5 sections 8.6.1 to 8.6.17.
@@ -289,6 +298,7 @@ const F003: Traits = Traits {
         (CCIPR, LPTIMSEL, LPTIM_LSE),
         (BDCR, RTCSEL, RTCSEL_LSE),
     ],
+    ..F030
 };
 
 /// The PY32F002A lacks what the PY32F003 does, the RTC with its clocks and the
@@ -306,6 +316,8 @@ const F002A: Traits = Traits {
         (BDCR, !LSCOEN),
     ],
     reserved_values: &[(CFGR, SW, PLL), (CFGR, SW, LSE), (CCIPR, LPTIMSEL, LPTIM_LSE)],
+    // PY32F002A Datasheet V0.2 table 5-12.
+    hse_start_up: |hz| hse_start_up(hz, 24_000_000),
 };
 
 impl Traits {
@@ -325,6 +337,20 @@ impl Traits {
         Ok(())
     }
 }
+
+/// tSU(HSE), typical, of a crystal of `hz`: 15 ms at 4 MHz and 3 ms at `fast`.
+///
+/// The datasheets give only these two. The model takes the frequencies between
+/// them to be on a line, and has 3 ms above `fast`.
+// TODO: measure on hardware: the start-up time of an 8 MHz crystal.
+fn hse_start_up(hz: u64, fast: u64) -> Time {
+    const SLOW: u64 = 4_000_000;
+    let below = fast.saturating_sub(hz);
+    Time::from_us(3_000 + 12_000 * below / (fast - SLOW))
+}
+
+/// The LSE: tSU(LSE) is 3 s, typical (Datasheet V1.8 table 5-14).
+const LSE_CRYSTAL: Accepts = Accepts { start_up: |_| Time::from_secs(3), ..crystal::LSE };
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
@@ -410,10 +436,10 @@ pub struct Rcc {
     pll_since: Option<Time>,
     /// When the HSI is ready, while HSION is set.
     hsi_ready_at: Option<Time>,
-    /// The HSE, on a board with a crystal.
+    /// The HSE, once HSEON was set, with the crystal found then.
     hse: Option<Oscillator>,
-    /// The LSE, on a board with a crystal. RCC puts it back into what the
-    /// peripherals share after a system reset.
+    /// The LSE, once LSEON was set, with the crystal found then. RCC puts it
+    /// back into what the peripherals share after a system reset.
     lse: Option<Oscillator>,
     /// The LSI's frequency on this chip.
     lsi_hz: u64,
@@ -512,8 +538,8 @@ impl Rcc {
             ecscr: ECSCR_RESET,
             pll_since: None,
             hsi_ready_at: Some(Time::ZERO),
-            hse: cx.shared.hse.clone(),
-            lse: cx.shared.lse.clone(),
+            hse: None,
+            lse: None,
             lsi_hz: cx.shared.lsi.hz(),
             trims,
             // Datasheet V1.8 table 5-17: 24 MHz for the x7 version and the
@@ -612,7 +638,7 @@ impl Rcc {
             HSE => (self.hse_hz(), 1),
             PLL => (2 * self.pll_input(tree.icscr)?, 1),
             LSI => (self.lsi_hz, 1),
-            LSE => (Lse::HZ, 1),
+            LSE => (LSE_HZ, 1),
             _ => (self.hsi(tree.icscr)?, 1 << ((tree.cr & HSIDIV) >> 11)),
         };
         let divider = divider * hpre(tree.cfgr);
@@ -775,6 +801,7 @@ impl Rcc {
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, cx.clock.time_of_edge(cx.cycle));
         }
+        cx.shared_mut::<Shared>().give_hse_pins(false);
         (self.hsi_ready_at, self.pll_since) = (None, None);
         self.update_flags(cx);
         if self.flag_wait.is_some() {
@@ -824,7 +851,7 @@ impl Rcc {
             return refused("clearing HSEON while the HSE clocks SYSCLK");
         }
         if starts & HSEON != 0 {
-            self.check_hse()?;
+            self.hse = Some(self.find_hse(cx)?);
         }
         if starts & PLLON != 0 {
             // Datasheet V1.8 table 5-17.
@@ -841,6 +868,7 @@ impl Rcc {
             && let Some(hse) = &mut self.hse
         {
             hse.request(Requester::Rcc, cr & HSEON != 0, now);
+            cx.shared_mut::<Shared>().give_hse_pins(cr & HSEON != 0);
         }
         if starts & HSION != 0 {
             self.hsi_ready_at = Some(now + HSI_START_UP);
@@ -855,22 +883,40 @@ impl Rcc {
         self.follow_sw(cx)
     }
 
-    /// Refuse an HSE that the board does not have, or that RCC_ECSCR's
-    /// HSE_FREQ is not set for (section 8.6.5).
-    fn check_hse(&self) -> Result<(), PeripheralFault> {
-        if self.hse.is_none() {
-            return refused("the HSE on a board without an HSE crystal (RCC_CR HSEON)");
-        }
-        let range = match (self.ecscr & HSE_FREQ) >> 2 {
+    /// The HSE, off, with its crystal, which has to be in the range that
+    /// RCC_ECSCR's HSE_FREQ is set for (section 8.6.5).
+    fn find_hse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+        let hz = match (self.ecscr & HSE_FREQ) >> 2 {
             0 => return refused("the HSE with RCC_ECSCR's HSE_FREQ at 00, which is off"),
             1 => 4_000_000..=8_000_000,
             2 => 8_000_000..=16_000_000,
             _ => 16_000_000..=32_000_000,
         };
-        if !range.contains(&self.hse_hz()) {
-            return refused("an HSE crystal outside the range that RCC_ECSCR's HSE_FREQ selects");
+        let shared = cx.shared::<Shared>();
+        let pins = shared.hse_pins.as_ref();
+        // Section 9.3.13: with HSEON set, the pins' port "needs to be
+        // configured as an analog port by software".
+        if pins.is_some_and(|pins| !pins.are_analog(&shared.inputs)) {
+            return refused("the HSE with one of its pins not in analog mode (RCC_CR HSEON)");
         }
-        Ok(())
+        let accepts = Accepts {
+            hz,
+            start_up: self.traits.hse_start_up,
+            refused: "a crystal outside the range that RCC_ECSCR's HSE_FREQ selects (RCC_CR HSEON)",
+            ..crystal::HSE
+        };
+        accepts.find(pins, cx.nets)
+    }
+
+    /// The LSE, off, with its crystal.
+    fn find_lse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let pins = shared.lse_pins.as_ref();
+        // Section 9.3.13, as for the HSE.
+        if pins.is_some_and(|pins| !pins.are_analog(&shared.inputs)) {
+            return refused("the LSE with one of its pins not in analog mode (RCC_BDCR LSEON)");
+        }
+        LSE_CRYSTAL.find(pins, cx.nets)
     }
 
     /// Take a new RCC_ICSCR, section 8.6.2.
@@ -975,11 +1021,15 @@ impl Rcc {
             if self.ecscr & LSE_DRIVER == 0 {
                 return refused("the LSE with RCC_ECSCR's LSE_DRIVER at 00, which is off");
             }
-            let Some(lse) = &mut self.lse else {
-                return refused("the LSE on a board without an LSE crystal (RCC_BDCR LSEON)");
-            };
-            lse.request(Requester::Rcc, value & LSEON != 0, cx.clock.time_of_edge(cx.cycle));
-            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
+            if value & LSEON != 0 {
+                self.lse = Some(self.find_lse(cx)?);
+            }
+            if let Some(lse) = &mut self.lse {
+                lse.request(Requester::Rcc, value & LSEON != 0, cx.clock.time_of_edge(cx.cycle));
+            }
+            let shared = cx.shared_mut::<Shared>();
+            shared.lse.clone_from(&self.lse);
+            shared.give_lse_pins(value & LSEON != 0);
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         if changed & value & BDRST != 0 {
@@ -1257,10 +1307,11 @@ impl Peripheral for Rcc {
             self.csr = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
-            self.lse.clone_from(&cx.shared::<Shared>().lse);
+            self.lse = None;
         } else {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
+            shared.give_lse_pins(self.bdcr & LSEON != 0);
             if let Some(started) = self.lsi_since {
                 shared.lsi.resume(Requester::Rtc, started);
             }
@@ -1269,7 +1320,7 @@ impl Peripheral for Rcc {
         shared.rtc = self.rtc_domain();
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
-        self.hse.clone_from(&cx.shared::<Shared>().hse);
+        self.hse = None;
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };
         (self.sw, self.pllcfgr, self.ecscr) = (HSISYS, 0, ECSCR_RESET);
         (self.pll_since, self.hsi_ready_at) = (None, Some(Time::ZERO));
@@ -1284,6 +1335,8 @@ impl Peripheral for Rcc {
     }
 }
 
+#[cfg(test)]
+mod crystal_tests;
 #[cfg(test)]
 mod reset_tests;
 #[cfg(test)]

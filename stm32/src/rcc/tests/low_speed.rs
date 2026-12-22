@@ -2,7 +2,6 @@
 //! STM32C031.
 
 use super::*;
-use crate::lse::Lse;
 use crate::stm32g071;
 
 /// RCC_BDCR's offset, which is RCC_CSR1's on the C0.
@@ -12,7 +11,7 @@ const BDCR: u32 = CSR1;
 /// set so that RCC_BDCR takes writes.
 fn g0() -> Bench {
     let mut b = bench_of(stm32g071::device());
-    b.rcc.lse = Some(Lse { start_up: Time::from_ms(1) }.oscillator());
+    add_crystal(&mut b.sim, b.shared.lse_pins.as_ref(), 32_768, Time::from_ms(1));
     b.shared.dbp = true;
     b
 }

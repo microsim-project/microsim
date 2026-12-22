@@ -12,8 +12,8 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::stop_tests::{FIRMWARE, GO, ISER};
 use super::*;
-use crate::hse::Hse;
 use crate::stm32g071::{Config, PART, Param, device};
+use crate::testing::place_crystal;
 
 const PWR_CR1: u32 = 0x4000_7000;
 const PWR_SR2: u32 = 0x4000_7014;
@@ -64,11 +64,8 @@ struct Bench {
 /// A G071 with the clocks of its peripherals on, PA0 driven low from outside
 /// and under EXTI's line 0 for rising edges, and PA5 an output.
 fn bench() -> Bench {
-    on(Config::new(device()).params(Param::Typical))
-}
-
-fn on(config: Config) -> Bench {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
@@ -85,8 +82,8 @@ fn on(config: Config) -> Bench {
 /// [`bench`] with an 8 MHz HSE crystal, which is SYSCLK, and RCC_CR's HSIDIV
 /// at `hsidiv`.
 fn on_the_hse(hsidiv: u32) -> Bench {
-    let hse = Hse { hz: 8_000_000, start_up: Time::from_us(100) };
-    let mut b = on(Config::new(device()).params(Param::Typical).hse(hse));
+    let mut b = bench();
+    place_crystal(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
     b.modify(RCC_CR, 0, 1 << 16 | hsidiv << 11).set(RCC_CFGR, 0b001).after(Time::from_us(200));
     assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
     b

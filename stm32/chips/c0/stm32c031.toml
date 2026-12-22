@@ -9,8 +9,8 @@ name = "STM32C031"
 # Signals of no peripheral with registers. RM0490 rev 6 section 8.3.2 gives the
 # core's EVENTOUT, chapter 21 the IRTIM's IR_OUT and table 171 the debug port's
 # SWDIO and SWCLK. OSC32_EN is in DS13867 table 17 only. NRST is the reset pin,
-# RM0490 rev 6 section 6.1.2. OSCX_IN and OSCX_OUT are the pins of the HSE and
-# LSE oscillators, DS13867 rev 4 table 12.
+# RM0490 rev 6 section 6.1.2. OSCX_IN and OSCX_OUT are the pins of the LSE, and
+# of the HSE on the packages without OSC_IN and OSC_OUT, DS13867 rev 4 table 12.
 signals = [
   "EVENTOUT",
   "IR_OUT",
@@ -20,6 +20,8 @@ signals = [
   "NRST",
   "OSCX_IN",
   "OSCX_OUT",
+  "OSC_IN",
+  "OSC_OUT",
   "WKUP1",
   "WKUP2",
   "WKUP3",
@@ -396,12 +398,16 @@ af.0 = "USART2.CTS"
 af.2 = "TIM1.CH2N"
 checked = true
 
+# DS13867 rev 4 table 12 gives PF0-OSC_IN the additional function OSC_IN, and
+# PF1-OSC_OUT OSC_OUT.
 [pad.PF0]
 af.2 = "TIM14.CH1"
+functions = ["OSC_IN"]
 checked = true
 
 [pad.PF1]
 af.0 = "RCC.OSC_EN"
+functions = ["OSC_OUT"]
 checked = true
 
 # DS13867 rev 4 table 12 gives PF2-NRST the additional function NRST, which

@@ -3,9 +3,9 @@ use microsim_core::sim::Time;
 use microsim_core::units::Frequency;
 use microsim_desc::Limits;
 use microsim_loader::Segment;
-use microsim_stm32::hse::Hse;
 
 use super::*;
+use crate::testing::{HSE_PADS, add_crystal};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -19,8 +19,10 @@ const TIM16: u32 = 0x4001_4400;
 /// The PY32F002A with an HSE crystal of `hse` hertz, every peripheral's clock
 /// on, and PWR_CR1's DBP set. It runs a loop.
 fn chip_with(hse: u64) -> Standalone {
-    let config = Config::new(device()).skip_start_up().hse(Hse::of(hse));
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
+    let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
+    add_crystal(&mut mcu.sim, ends, hse, None);
     let looping = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = looping.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();

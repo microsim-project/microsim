@@ -75,16 +75,16 @@
 //! The RTC sees its clock and its domain's resets in [`RtcDomain`]. RTCSEL
 //! is kept once set, until the domain is reset (section 6.4.22).
 //!
-//! RCC_CSR1's LSEON runs the LSE, on a board with an LSE crystal, and
-//! LSERDY tells when it is ready: see [`crate::lse`]. The LSE is in the RTC
+//! RCC_CSR1's LSEON runs the LSE from the crystal on its pins, and LSERDY
+//! tells when it is ready: see [`crate::crystal`]. The LSE is in the RTC
 //! domain, so it runs on through other resets. LSEDRV is kept, and may not
 //! be raised while LSEON is set (section 6.2.4).
 // TODO: measure on hardware: whether the RTC asks for the LSI with RTCSEL
 // alone or only with RTCEN too (the model: with both), and what a write that
 // changes RTCSEL once it is set does (the model: a fault).
 //!
-//! RCC_CR's HSEON runs the HSE, on a board with an HSE crystal, and HSERDY
-//! tells when it is ready: see [`crate::hse`]. It can be the system clock,
+//! RCC_CR's HSEON runs the HSE from the crystal on its pins, and HSERDY
+//! tells when it is ready: see [`crate::crystal`]. It can be the system clock,
 //! and on the G0 the PLL's input, and HSEON may not be cleared while it is
 //! either. The PLL locks tLOCK after PLLON, or after HSERDY if that is
 //! later. RM0444 table 36 limits the HSE to 16 MHz in range 2.
@@ -101,18 +101,18 @@
 //! when its clock becomes ready while its enable is set, and RCC requests
 //! its interrupt while a flag is set. RCC_CICR clears them.
 //!
-//! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE on a
-//! board without a crystal, setting HSEON or HSION again before HSERDY or
-//! HSIRDY drops, the PLL running from HSI16 with HSION clear, PLLRCLK as the
-//! system clock with PLLREN clear, the clock security system, the clock outputs
-//! MCO, MCO2 and LSCO, RTCCLK from HSE/32, the LSE on a board without a
-//! crystal, setting LSEON again before LSERDY drops, an RTC domain reset while
-//! the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST
-//! holds the domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock
-//! other than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV
-//! × AHB prescaler above 1024), reserved values, and every register not
-//! mentioned here. HSIKERDIV and the kernel clock selections of I2S1, CEC and
-//! the ADC are kept, for when those have models.
+//! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE or
+//! the LSE without a crystal that it takes on its pins, setting HSEON or HSION
+//! again before HSERDY or HSIRDY drops, the PLL running from HSI16 with HSION
+//! clear, PLLRCLK as the system clock with PLLREN clear, the clock security
+//! system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from HSE/32, setting
+//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
+//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
+//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
+//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
+//! above 1024), reserved values, and every register not mentioned here.
+//! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
+//! for when those have models.
 
 use std::task::Waker;
 
@@ -122,6 +122,7 @@ use microsim_core::peripheral::{
 };
 
 use crate::Shared;
+use crate::crystal::{self, LSE_HZ};
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
@@ -485,7 +486,7 @@ pub struct Rcc {
     pll_since: Option<Time>,
     /// The chip's waker, for a switch of the system clock that waits.
     waker: Option<Waker>,
-    /// The HSE, on a board with a crystal, as RCC_CR runs it. A system reset
+    /// The HSE, once HSEON was set, with the crystal found then. A system reset
     /// stops it.
     hse: Option<Oscillator>,
     /// When the HSI is ready, while HSION is set.
@@ -509,7 +510,7 @@ pub struct Rcc {
     /// RCC_CSR1 but its read-only bits. LSERDY is the LSE's, and LSECSSD
     /// reads 0.
     csr1: u32,
-    /// The LSE, on a board with a crystal, as RCC_CSR1 runs it. RCC puts it
+    /// The LSE, once LSEON was set, with the crystal found then. RCC puts it
     /// back into what the peripherals share after a system reset.
     lse: Option<Oscillator>,
     /// The LSI's frequency on this chip.
@@ -577,8 +578,6 @@ fn add(
     let enables = enables(chip, cx);
     let resets = PeripheralResets::new(chip);
     let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables, resets);
-    rcc.lse.clone_from(&cx.shared.lse);
-    rcc.hse.clone_from(&cx.shared.hse);
     rcc.lsi_hz = cx.shared.lsi.hz();
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
@@ -687,7 +686,7 @@ impl Rcc {
         rcc
     }
 
-    /// The HSE crystal's frequency, or 0 on a board without one.
+    /// The HSE crystal's frequency, or 0 before HSEON was set.
     fn hse_hz(&self) -> u64 {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
@@ -705,7 +704,7 @@ impl Rcc {
         match source {
             SW_HSE => (self.hse_hz(), 1),
             SW_LSI => (self.lsi_hz, 1),
-            SW_LSE => (crate::lse::Lse::HZ, 1),
+            SW_LSE => (LSE_HZ, 1),
             SW_PLLRCLK => pll::r(self.pllcfgr, self.pll_input(self.pllcfgr)),
             _ => (self.layout.hsi, hsidiv(cr)),
         }
@@ -889,6 +888,7 @@ impl Rcc {
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, now);
         }
+        cx.shared_mut::<Shared>().give_hse_pins(false);
         (self.hsi_ready_at, self.hsi_ready_until) = (None, Time::ZERO);
         if (0..6).any(|bit| self.flag_time(bit, cx.shared::<Shared>()).is_some()) {
             return Err(PeripheralFault::Unmodelled {
@@ -967,7 +967,10 @@ impl Rcc {
                 what: "setting RCC_CR's HSION again before HSIRDY drops",
             });
         }
-        self.check_hse(cr, now, cx.shared::<Shared>().clocks.range())?;
+        if cr & !self.cr & HSEON != 0 {
+            self.find_hse(now, cx)?;
+        }
+        self.check_hse(cr, cx.shared::<Shared>().clocks.range())?;
         let (starts, stops) = (cr & !self.cr & PLLON != 0, self.cr & !cr & PLLON != 0);
         let range = cx.shared::<Shared>().clocks.range();
         if starts {
@@ -995,6 +998,7 @@ impl Rcc {
         }
         if hse_changes && let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, cr & HSEON != 0, now);
+            cx.shared_mut::<Shared>().give_hse_pins(cr & HSEON != 0);
         }
         if cr & !old & HSION != 0 {
             self.hsi_ready_at = Some(now + self.layout.hsi_start_up);
@@ -1009,27 +1013,29 @@ impl Rcc {
         self.follow_sw(cx)
     }
 
-    /// Refuse what RCC_CR `cr` asks of the HSE that the model, the board or
-    /// voltage range `range` does not allow, at `now`.
-    ///
-    /// RM0444 rev 6 section 5.4.1, HSEON: "This bit cannot be reset if the
-    /// HSE oscillator is used directly or indirectly as the system clock".
-    /// RM0490 rev 6 section 6.4.1 says the same. Table 36 of RM0444 limits
-    /// the HSE to 16 MHz in range 2.
-    fn check_hse(&self, cr: u32, now: Time, range: usize) -> Result<(), PeripheralFault> {
-        let (starts, stops) = (cr & !self.cr & HSEON != 0, self.cr & !cr & HSEON != 0);
-        if starts && self.hse.is_none() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the HSE on a board without an HSE crystal (RCC_CR HSEON)",
-            });
-        }
-        if starts && self.hse_ready(now) {
+    /// Find the HSE's crystal, for setting HSEON at `now`.
+    fn find_hse(&mut self, now: Time, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.hse_ready(now) {
             // TODO: measure on hardware: whether the oscillator starts again
             // from the beginning when HSEON is set before HSERDY drops.
             return Err(PeripheralFault::Unmodelled {
                 what: "setting RCC_CR's HSEON again before HSERDY drops",
             });
         }
+        let pins = cx.shared::<Shared>().hse_pins.as_ref();
+        self.hse = Some(crystal::HSE.find(pins, cx.nets)?);
+        Ok(())
+    }
+
+    /// Refuse what RCC_CR `cr` asks of the HSE that the model or voltage range
+    /// `range` does not allow.
+    ///
+    /// RM0444 rev 6 section 5.4.1, HSEON: "This bit cannot be reset if the
+    /// HSE oscillator is used directly or indirectly as the system clock".
+    /// RM0490 rev 6 section 6.4.1 says the same. Table 36 of RM0444 limits
+    /// the HSE to 16 MHz in range 2.
+    fn check_hse(&self, cr: u32, range: usize) -> Result<(), PeripheralFault> {
+        let (starts, stops) = (cr & !self.cr & HSEON != 0, self.cr & !cr & HSEON != 0);
         if starts && range == 2 {
             self.check_hse_in_range_2()?;
         }
@@ -1223,6 +1229,10 @@ impl Rcc {
         } else {
             self.check_rtcsel(value)?;
         }
+        let found = match value & !self.csr1 & LSEON {
+            0 => None,
+            _ => Some(self.find_lse(cx)?),
+        };
         let old = self.csr1;
         self.csr1 = value;
         let shared = cx.shared::<Shared>();
@@ -1241,11 +1251,16 @@ impl Rcc {
                 "a change of RTCCLK in RCC_BDCR while the RTC needs its edges",
             ));
         }
+        if found.is_some() {
+            self.lse = found;
+        }
         if (old ^ value) & LSEON != 0
             && let Some(lse) = &mut self.lse
         {
             lse.request(Requester::Rcc, value & LSEON != 0, now);
-            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
+            let shared = cx.shared_mut::<Shared>();
+            shared.lse.clone_from(&self.lse);
+            shared.give_lse_pins(value & LSEON != 0);
         }
         if value & !old & RTCEN != 0 {
             self.rtc_enabled_at = now;
@@ -1269,10 +1284,6 @@ impl Rcc {
             ));
         }
         match value & RTCSEL {
-            RTCSEL_LSE if self.lse.is_none() => Err(self.refused(
-                "the LSE as the RTC clock on a board without an LSE crystal (RCC_CSR1 RTCSEL)",
-                "the LSE as the RTC clock on a board without an LSE crystal (RCC_BDCR RTCSEL)",
-            )),
             RTCSEL => Err(self.refused(
                 "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
                 "HSE/32 as the RTC clock (RCC_BDCR RTCSEL)",
@@ -1281,8 +1292,17 @@ impl Rcc {
         }
     }
 
-    /// Refuse what RCC_CSR1 `value` asks of the LSE that the model or the
-    /// board does not allow, at `now`.
+    /// The LSE, off, with its crystal.
+    fn find_lse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+        let accepts = match self.layout.series {
+            Series::C0 => crystal::C0_LSE,
+            Series::G0 => crystal::LSE,
+        };
+        accepts.find(cx.shared::<Shared>().lse_pins.as_ref(), cx.nets)
+    }
+
+    /// Refuse what RCC_CSR1 `value` asks of the LSE that the model does not
+    /// allow, at `now`.
     ///
     /// RM0490 rev 6 section 6.2.4: the LSE "drive can be decreased to the
     /// lower drive capability (LSEDRV cleared) when the LSE is ON. However,
@@ -1302,12 +1322,6 @@ impl Rcc {
             return Err(self.refused(
                 "clearing RCC_CSR1's LSEON while the LSE clocks SYSCLK",
                 "clearing RCC_BDCR's LSEON while the LSE clocks SYSCLK",
-            ));
-        }
-        if value & LSEON != 0 && self.lse.is_none() {
-            return Err(self.refused(
-                "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
-                "the LSE on a board without an LSE crystal (RCC_BDCR LSEON)",
             ));
         }
         let lsedrv = self.layout.lsedrv;
@@ -1601,7 +1615,7 @@ impl Peripheral for Rcc {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
-            self.lse.clone_from(&cx.shared::<Shared>().lse);
+            self.lse = None;
         } else {
             if let Some(started) = self.lsi_since {
                 cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
@@ -1611,10 +1625,12 @@ impl Peripheral for Rcc {
             if let Some(lse) = &mut self.lse {
                 lse.request(Requester::SysClk, false, cx.clock.time_of_edge(cx.cycle));
             }
-            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
+            let shared = cx.shared_mut::<Shared>();
+            shared.lse.clone_from(&self.lse);
+            shared.give_lse_pins(self.csr1 & LSEON != 0);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
-        self.hse.clone_from(&cx.shared::<Shared>().hse);
+        self.hse = None;
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY, 0, 0);
         (self.sw, self.sws, self.pllcfgr, self.pll_since) =
             (SW_HSISYS, SW_HSISYS, pll::RESET, None);
@@ -1652,6 +1668,7 @@ mod tests {
     use crate::Family;
     use crate::clocks::TOO_FAST;
     use crate::stm32c031::device;
+    use crate::testing::add_crystal;
 
     mod g0;
     mod hse;
@@ -1693,8 +1710,15 @@ mod tests {
         let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         let mut chip = sim.build_component("U1", None).on(rails);
-        let cx =
+        let mut cx =
             Context::new(&mut chip, &mut builder, device.family, &device.gates, crate::lsi::TEST);
+        // In place of the ports, which take the pins on a whole chip.
+        let pads = device.lse_pins.iter().chain(&device.hse_pins).flatten();
+        for pad in pads {
+            cx.pin(pad);
+        }
+        cx.shared.lse_pins = cx.crystal_pins(device, &device.lse_pins, Some(rails.gnd));
+        cx.shared.hse_pins = cx.crystal_pins(device, &device.hse_pins, Some(rails.gnd));
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let description = device.peripheral("RCC").unwrap();

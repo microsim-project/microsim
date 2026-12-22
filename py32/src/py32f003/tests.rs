@@ -1,10 +1,10 @@
 use super::*;
+use crate::testing::{HSE_PADS, add_crystal};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::Limits;
 use microsim_loader::Segment;
-use microsim_stm32::hse::Hse;
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -13,8 +13,10 @@ const ECSCR: u32 = RCC + 0x10;
 
 /// The PY32F003 with a 32 MHz HSE crystal, and PWR_CR1's DBP set.
 fn chip() -> Standalone {
-    let config = Config::new(device()).skip_start_up().hse(Hse::of(32_000_000));
+    let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
+    let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
+    add_crystal(&mut mcu.sim, ends, 32_000_000, None);
     mcu.write(RCC + 0x3C, Size::Word, 1 << 28).unwrap(); // RCC_APBENR1: PWREN
     let cr1 = mcu.read(0x4000_7000, Size::Word).unwrap();
     mcu.write(0x4000_7000, Size::Word, cr1 | 1 << 8).unwrap();

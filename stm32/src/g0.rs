@@ -108,7 +108,7 @@ const TIM16: Constructor = |description, _, cx| {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, Description, Family, Standalone, lse};
+    use crate::{Description, Family, Standalone};
 
     /// A chip of the series with what a test needs: an Arm core, the
     /// memories, the option that building a chip reads, the LSE's pins and
@@ -198,7 +198,6 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     fn the_lse_crystal_goes_on_osc32_in_and_osc32_out() {
         let device = sample();
         assert_eq!(device.lse_pins, Some(["PC14".into(), "PC15".into()]));
-        assert!(Standalone::new(Config::new(device).lse(lse::Lse::TYPICAL)).is_ok());
     }
 
     /// Several peripherals may request one vector, as the STM32G071's

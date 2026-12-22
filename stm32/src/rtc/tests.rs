@@ -15,9 +15,10 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::lse::Lse;
+use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
+use crate::testing::place_crystal;
 
 const RTC: u32 = 0x4000_2800;
 const RCC_APBENR1: u32 = 0x4002_103C;
@@ -96,7 +97,7 @@ fn unclocked() -> Bench {
 /// The LSE's edge `k`, after its start-up of 1 ms, in cycles: the first at or
 /// after it.
 fn lse_edge(k: u64) -> u64 {
-    let ps = 1_000_000_000 + k * 1_000_000_000_000 / Lse::HZ;
+    let ps = 1_000_000_000 + k * 1_000_000_000_000 / LSE_HZ;
     // A cycle at 12 MHz is 250 000 / 3 ps.
     (3 * ps).div_ceil(250_000)
 }
@@ -104,8 +105,8 @@ fn lse_edge(k: u64) -> u64 {
 /// As [`bench`], but on a board with an LSE crystal that starts in 1 ms, and
 /// with the LSE as RTCCLK from cycle 0.
 fn lse_bench() -> Bench {
-    let lse = Lse { start_up: Time::from_ms(1) };
-    let mut b = on(Config::new(device()).params(Param::Typical).skip_start_up().lse(lse));
+    let mut b = unclocked();
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_CSR1, Size::Word, LSEON | RTCSEL_LSE | RTCEN).unwrap();
     b
 }

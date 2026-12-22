@@ -26,7 +26,7 @@ pub const FAMILY: Family = Family {
     // Datasheet V1.8 table 3-2: PA10 and PA9 for the LSE, PF0 and PF1 for the
     // HSE.
     lse_signals: ["OSC32_IN", "OSC32_OUT"],
-    hse_signals: ["OSC_IN", "OSC_OUT"],
+    hse_signals: &[["OSC_IN", "OSC_OUT"]],
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
     // Datasheet V1.8 table 5-16.

@@ -15,10 +15,9 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::hse::Hse;
-use crate::lse::Lse;
+use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
-use crate::testing::in_u1;
+use crate::testing::{in_u1, place_crystal};
 
 const PWR_CR1: u32 = 0x4000_7000;
 const RCC_CR: u32 = 0x4002_1000;
@@ -245,9 +244,9 @@ fn a_masked_line_or_a_disabled_interrupt_does_not_wake_the_chip() {
 /// RM0490 rev 6 section 5.3, "Auto-wake-up from Stop mode".
 #[test]
 fn the_alarm_wakes_the_chip_from_stop() {
-    let lse = Lse { start_up: Time::from_ms(1) };
-    for (source, hz) in [(FROM_LSI, 32_000), (FROM_LSE, Lse::HZ)] {
-        let mut b = on(Config::new(device()).params(Param::Typical).lse(lse));
+    for (source, hz) in [(FROM_LSI, 32_000), (FROM_LSE, LSE_HZ)] {
+        let mut b = bench();
+        place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
         b.rtc(source).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
         let set = b.mcu.sim.now();
         b.stop().after(Time::from_ms(1));
@@ -318,8 +317,8 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
 /// RM0490 rev 6 table 29 and sections 6.4.1, 6.4.3 and 6.4.6.
 #[test]
 fn hsisys_is_the_system_clock_after_stop() {
-    let hse = Hse { hz: 8_000_000, start_up: Time::from_us(100) };
-    let mut b = on(Config::new(device()).params(Param::Typical).hse(hse));
+    let mut b = bench();
+    place_crystal(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
     // HSIRDYIE, HSIDIV 011 for 6 MHz, HSEON, and SW on the HSE.
     b.set(RCC_CIER, 1 << 3).modify(RCC_CR, 0b111 << 11, 0b011 << 11 | 1 << 16);
     b.set(RCC_CFGR, 0b001).after(Time::from_us(200));

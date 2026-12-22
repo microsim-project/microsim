@@ -7,10 +7,10 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::hse::Hse;
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device, part};
+use crate::testing::add_crystal;
 
 const MHZ: u64 = 1_000_000;
 
@@ -31,10 +31,15 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let mut builder = Builder::new("TEST", Core::cortex_m0plus(), chip.reset_hz);
     let mut component = sim.build_component("U1", None).on(rails);
     let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, TEST_LSI);
-    cx.shared.hse = Some(Hse { hz: hse, start_up: Time::from_ms(2) }.oscillator());
-    cx.shared.lse = Some(Lse { start_up: Time::from_ms(5) }.oscillator());
+    // In place of the ports, which take the pins on a whole chip.
+    let mut nets = |pads: &Option<[String; 2]>| pads.clone().unwrap().map(|pad| cx.pin(&pad));
+    let (hse_nets, lse_nets) = (nets(&chip.hse_pins), nets(&chip.lse_pins));
+    cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, Some(rails.gnd));
+    cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, Some(rails.gnd));
     let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
+    add_crystal(&mut sim, hse_nets, hse, Some(Time::from_ms(2)));
+    add_crystal(&mut sim, lse_nets, LSE_HZ, Some(Time::from_ms(5)));
     Bench { sim, clock: Clock::new(chip.reset_hz), rcc, shared, dma, cycle: 1 }
 }
 

@@ -36,9 +36,10 @@
 //! EXTI_EMR2), the edges of lines 16 to 18, whose sources have no model, though
 //! EXTI_SWIER1 can trigger the lines, and lines on a port the chip does not
 //! have, on a reserved port value, or on a pin that the option bytes make
-//! something else. A SYSCFG remap that moves the GPIO of a
-//! line that can set its pending bit to another pin is a fault too (see
-//! [`crate::syscfg`]): neither document says whether the move is an edge.
+//! something else or that a crystal oscillator has. A SYSCFG remap that moves
+//! the GPIO of a line that can set its pending bit to another pin is a fault
+//! too (see [`crate::syscfg`]): neither document says whether the move is an
+//! edge.
 //!
 //! A line that EXTI_IMR1 unmasks wakes the chip from Stop mode with its
 //! interrupt (see [`crate::pwr`]). The direct line 19 is the RTC's, which

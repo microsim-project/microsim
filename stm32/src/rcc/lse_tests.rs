@@ -4,35 +4,24 @@
 //! The board's crystal starts in 1 ms, 12 000 cycles at the 12 MHz HCLK after
 //! reset. One LSE cycle is 30 517.578 ns, 366.2 HCLK cycles.
 
-use microsim_arm::mcu::{Mcu, Standalone};
+use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::chip::BuildError;
-use microsim_core::sim::{Sim, Stop};
+use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::lse::Lse;
 use crate::stm32c031::{Config, device};
-use crate::testing::in_u1;
+use crate::testing::{in_u1, place_crystal};
 
 const RCC: u32 = 0x4002_1000;
-const IOPENR: u32 = 0x4002_1034;
-const GPIOC_MODER: u32 = 0x5000_0800;
-const EXTI: u32 = 0x4002_1800;
 /// The crystal's start-up, in cycles at 12 MHz.
 const START_UP: u64 = 12_000;
 
-/// `peripheral` refusing something it does not model.
-fn refused_by<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
-    Err(in_u1(ComponentFault::Peripheral {
-        peripheral: peripheral.into(),
-        fault: PeripheralFault::Unmodelled { what },
-    }))
-}
-
+/// RCC refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    refused_by("RCC", what)
+    let fault = PeripheralFault::Unmodelled { what };
+    Err(in_u1(ComponentFault::Peripheral { peripheral: "RCC".into(), fault }))
 }
 
 /// Sleeps in a WFI loop.
@@ -46,19 +35,22 @@ const SLEEP: &[u8] = thumb_asm!(
     "
 );
 
-/// A board with an LSE crystal that starts in 1 ms.
-fn crystal() -> Config {
-    Config::new(device()).skip_start_up().lse(Lse { start_up: Time::from_ms(1) })
-}
-
 struct Bench {
     mcu: Standalone,
 }
 
-fn bench(config: Config) -> Bench {
-    let mut mcu = Standalone::new(config).unwrap();
+/// A board without a crystal.
+fn bare() -> Bench {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
+}
+
+/// A board with an LSE crystal that starts in 1 ms.
+fn bench() -> Bench {
+    let mut b = bare();
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b
 }
 
 impl Bench {
@@ -83,20 +75,19 @@ impl Bench {
     }
 }
 
-/// A board without a crystal has no LSE to run, nor to clock the RTC with.
+/// A board without a crystal has no LSE to run. RCC_CSR1 still selects it as
+/// RTCCLK, which then has no edges.
 ///
 /// RM0490 rev 6 section 6.2.4: "The LSE crystal is a 32.768 kHz crystal or
 /// ceramic resonator."
 #[test]
 fn the_lse_is_refused_on_a_board_without_a_crystal() {
-    let mut b = bench(Config::new(device()).skip_start_up());
+    let mut b = bare();
     let refusal = refused("the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)");
     assert_eq!(b.write(LSEON), refusal);
-    assert_eq!(
-        b.write(RTCSEL_LSE | RTCEN),
-        refused("the LSE as the RTC clock on a board without an LSE crystal (RCC_CSR1 RTCSEL)")
-    );
     assert_eq!(b.csr1(), 0);
+    b.write(RTCSEL_LSE | RTCEN).unwrap();
+    assert_eq!(b.csr1(), RTCSEL_LSE | RTCEN);
 }
 
 /// LSERDY rises at the crystal's start-up time after LSEON is set.
@@ -108,7 +99,7 @@ fn the_lse_is_refused_on_a_board_without_a_crystal() {
 /// is reached".
 #[test]
 fn lserdy_rises_at_the_crystals_start_up_time_after_lseon() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.at(100).write(LSEON).unwrap();
     b.at(100 + START_UP - 1);
     assert_eq!(b.csr1(), LSEON);
@@ -123,7 +114,7 @@ fn lserdy_rises_at_the_crystals_start_up_time_after_lseon() {
 /// low after 6 external low-speed oscillator clock cycles."
 #[test]
 fn lserdy_drops_six_lse_cycles_after_lseon_is_cleared() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.write(LSEON).unwrap();
     let stop = START_UP + 1000;
     b.at(stop).write(0).unwrap();
@@ -137,7 +128,7 @@ fn lserdy_drops_six_lse_cycles_after_lseon_is_cleared() {
 /// LSEON is set before LSERDY drops. The model refuses it.
 #[test]
 fn setting_lseon_before_lserdy_drops_is_refused() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.write(LSEON).unwrap();
     b.at(START_UP).write(0).unwrap();
     b.at(START_UP + 100);
@@ -153,7 +144,7 @@ fn setting_lseon_before_lserdy_drops_is_refused() {
 /// set."
 #[test]
 fn lsedrv_may_be_lowered_but_not_raised_while_lseon_is_set() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.write(LSEON | LSEDRV).unwrap();
     assert_eq!(b.csr1(), LSEON | LSEDRV);
     b.write(LSEON).unwrap();
@@ -169,7 +160,7 @@ fn lsedrv_may_be_lowered_but_not_raised_while_lseon_is_set() {
 /// RM0490 rev 6 section 6.2.4: "an external clock source must be provided".
 #[test]
 fn the_lse_bypass_is_refused() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     let refusal = refused("the LSE bypass, a clock on OSCX_IN (RCC_CSR1 LSEBYP)");
     assert_eq!(b.write(LSEBYP), refusal);
     assert_eq!(b.write(LSEON | LSEBYP), refusal);
@@ -184,7 +175,7 @@ fn the_lse_bypass_is_refused() {
 #[test]
 fn the_lse_runs_on_through_a_system_reset_and_stops_at_power_on() {
     for cause in [Reset::External, Reset::Software, Reset::Watchdog] {
-        let mut b = bench(crystal());
+        let mut b = bench();
         b.at(100).write(LSEON).unwrap();
         b.at(500);
         b.mcu.reset(cause).unwrap();
@@ -205,7 +196,7 @@ fn the_lse_runs_on_through_a_system_reset_and_stops_at_power_on() {
 /// oscillator".
 #[test]
 fn an_rtc_domain_reset_while_the_lse_runs_is_refused() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.write(LSEON).unwrap();
     let refusal = refused("an RTC domain reset while the LSE runs or LSERDY is set");
     assert_eq!(b.write(RTCRST), refusal);
@@ -221,76 +212,9 @@ fn an_rtc_domain_reset_while_the_lse_runs_is_refused() {
 /// RM0490 rev 6 section 6.4.22, RTCSEL: "01: LSE".
 #[test]
 fn rtcsel_selects_the_lse() {
-    let mut b = bench(crystal());
+    let mut b = bench();
     b.write(LSEON | RTCSEL_LSE | RTCEN).unwrap();
     assert_eq!(b.csr1(), LSEON | RTCSEL_LSE | RTCEN);
     let domain = b.mcu.chip.shared::<Shared>().rtc;
     assert_eq!((domain.source, domain.enabled), (Some(RtcClock::Lse), true));
-}
-
-/// The crystal takes OSCX_IN and OSCX_OUT, PC14 and PC15, so the board cannot
-/// put them on its nets.
-///
-/// DS13867 rev 4 table 12 and figure 17. RM0490 rev 6 section 8.3.13: "the
-/// oscillator takes control of its associated pins".
-#[test]
-fn a_board_net_on_a_crystal_pin_is_refused() {
-    for pin in ["PC14", "PC15"] {
-        let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
-        let chip = Mcu::builder("U1", crystal()).connect(pin, wire).rails(rails);
-        let Err(BuildError::Config { chip, why }) = chip.build(&mut sim) else {
-            panic!("the chip was built with a net on {pin}");
-        };
-        assert_eq!(chip, "STM32C031C6T");
-        assert_eq!(why, format!("a board net on {pin}, which the LSE crystal takes"));
-    }
-}
-
-/// The C031's HSE and LSE share OSCX_IN and OSCX_OUT, so a board has at
-/// most one of their crystals. An HSE crystal alone takes the pins too.
-///
-/// DS13867 rev 4 table 12: PC14-OSCX_IN and PC15-OSCX_OUT carry both
-/// oscillators.
-#[test]
-fn the_hse_and_the_lse_crystal_share_the_c031s_pins() {
-    let both = crystal().hse(crate::hse::Hse::TYPICAL);
-    let Err(BuildError::Config { why, .. }) = Standalone::new(both) else {
-        panic!("the chip was built with two crystals on PC14");
-    };
-    assert_eq!(why, "an LSE and an HSE crystal both on PC14");
-    assert_eq!(device().hse_pins, Some(["PC14".into(), "PC15".into()]));
-    let hse = Config::new(device()).skip_start_up().hse(crate::hse::Hse::TYPICAL);
-    let mut b = bench(hse);
-    b.mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
-    let moder = b.mcu.read(GPIOC_MODER, Size::Word).unwrap();
-    let write = b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << 28));
-    assert_eq!(write, refused_by("GPIOC", "a GPIO pin that the HSE crystal takes"));
-}
-
-/// The crystal's pins are no GPIO pins: setting them up in GPIOC, or an EXTI
-/// line on them, is a fault. PC13 stays a GPIO pin.
-///
-/// RM0490 rev 6 section 8.3.13: while the LSE runs, "the GPIO configuration
-/// of these pins has no effect". When it is off "the related oscillator pins
-/// can be used as GPIOs", which with a crystal on them reads the crystal.
-#[test]
-fn the_crystal_pins_are_no_gpio_pins() {
-    let mut b = bench(crystal());
-    b.mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
-    let moder = b.mcu.read(GPIOC_MODER, Size::Word).unwrap();
-    b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << 26)).unwrap();
-    let what = "a GPIO pin that the LSE crystal takes";
-    for pin in [14, 15] {
-        let write = b.mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << (2 * pin)));
-        assert_eq!(write, refused_by("GPIOC", what), "PC{pin}");
-    }
-    // EXTI_EXTICR4 puts line 14 on port C, EXTI_RTSR1 has it take rising
-    // edges, and EXTI_IMR1 unmasks it.
-    b.mcu.write(EXTI + 0x6C, Size::Word, 0x02 << 16).unwrap();
-    b.mcu.write(EXTI, Size::Word, 1 << 14).unwrap();
-    let imr = b.mcu.read(EXTI + 0x80, Size::Word).unwrap();
-    let what = "an EXTI line on a pin that the LSE crystal takes";
-    assert_eq!(b.mcu.write(EXTI + 0x80, Size::Word, imr | 1 << 14), refused_by("EXTI", what));
 }

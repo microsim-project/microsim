@@ -563,38 +563,30 @@ fn a_crystal_takes_its_pads_from_the_board() {
     );
 }
 
-/// DS12232 rev 5 table 12: the STM32G071's HSE is on PF0 and PF1, its LSE
-/// on PC14 and PC15. Table 39: fOSC_IN is 4 to 48 MHz. The LSE crystal is
-/// a 32.768 kHz one.
+/// DS12232 rev 5 table 12: the STM32G071's HSE is on PF0 and PF1, its LSE on
+/// PC14 and PC15, so a board may have a crystal for each.
 #[test]
-fn an_stm32s_crystal_is_one_its_oscillator_takes() {
+fn an_stm32s_crystal_is_between_the_pins_of_an_oscillator() {
     let lqfp64 = || part("STM32G071RBT").unwrap();
-    assert!(lqfp64().crystal("PF0", "PF1", 8_000_000).is_ok());
-    let error = refused(lqfp64().crystal("PF0", "PF1", 1_000_000));
-    assert_eq!(
-        error.to_string(),
-        "the STM32G071RBT cannot have an HSE crystal of 1000000 Hz, outside 4 to 48 MHz"
-    );
-    assert!(lqfp64().crystal("PC14", "PC15", 32_768).is_ok());
-    let error = refused(lqfp64().crystal("PC14", "PC15", 32_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "an LSE crystal of 32000 Hz, not 32768 Hz");
+    let hse = lqfp64().crystal("PF0", "PF1", 8_000_000).unwrap();
+    assert!(hse.crystal("PC15", "PC14", 32_768).is_ok());
     let error = refused(lqfp64().crystal("PA0", "PA1", 8_000_000));
     let PartError::Crystal { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "a crystal between PA0 and PA1, where no oscillator is");
 }
 
-/// DS13867 rev 4 table 12: the STM32C031's HSE and LSE share OSCX_IN and
-/// OSCX_OUT, on PC14 and PC15. A crystal of 32.768 kHz there is the LSE's,
-/// and any other the HSE's, which table 39 gives 4 to 48 MHz.
+/// A crystal that the builder takes is on the part's pins, named after the
+/// part.
 #[test]
-fn a_crystal_on_pins_two_oscillators_share_is_told_by_its_frequency() {
-    let lqfp48 = || part("STM32C031C6T").unwrap();
-    assert!(lqfp48().crystal("PC14", "PC15", 32_768).is_ok());
-    assert!(lqfp48().crystal("PC14", "PC15", 8_000_000).is_ok());
-    let error = refused(lqfp48().crystal("PC14", "PC15", 1_000_000));
-    let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "an HSE crystal of 1000000 Hz, outside 4 to 48 MHz");
+fn an_stm32s_crystal_is_placed_with_the_part() {
+    let (mut sim, rails, _) = board();
+    let builder = part("STM32G071RBT").unwrap().crystal("PF0", "PF1", 8_000_000).unwrap();
+    let built = builder.rails(rails).build("U1", &mut sim).unwrap();
+    let net = built.pin("PF0").unwrap();
+    let on: Vec<_> = sim.nets().elements_on(net).collect();
+    let [crystal] = on[..] else { panic!("{} elements on PF0", on.len()) };
+    let component = sim.nets().component_of_element(crystal);
+    assert_eq!(sim.component(component).reference, "U1's crystal");
 }
 
 /// The firmware as a programmer writes it into flash, not as an ELF file.

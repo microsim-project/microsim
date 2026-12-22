@@ -22,7 +22,7 @@ const OTHER: Family = Family {
     model,
     flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000]]),
     lse_signals: ["LSE_IN", "LSE_OUT"],
-    hse_signals: ["HSE_IN", "HSE_OUT"],
+    hse_signals: &[["HSE_IN", "HSE_OUT"]],
     watchdog_option: "DOG_SW",
     lsi_start_up: "tLSI",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),

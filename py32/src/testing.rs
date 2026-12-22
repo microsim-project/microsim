@@ -10,7 +10,9 @@
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::net::{Crystal, Element, NetId};
+use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use crate::py32f030::{Config, Standalone, device};
@@ -20,6 +22,18 @@ pub(crate) const RCC_AHBENR: u32 = 0x4002_1038;
 pub(crate) const RCC_APBENR1: u32 = 0x4002_103C;
 pub(crate) const RCC_CCIPR: u32 = 0x4002_1054;
 pub(crate) const RCC_CSR: u32 = 0x4002_1060;
+
+/// The pads of the HSE's pins, and of the LSE's: PY32F030 Datasheet V1.8 table
+/// 3-2.
+pub(crate) const HSE_PADS: [&str; 2] = ["PF0", "PF1"];
+pub(crate) const LSE_PADS: [&str; 2] = ["PA10", "PA9"];
+
+/// Put Y1 on the nets `ends`: a crystal of `hz`, which may give its start-up
+/// time.
+pub(crate) fn add_crystal(sim: &mut Sim, ends: [NetId; 2], hz: u64, start_up: Option<Time>) {
+    let crystal = Crystal { start_up, ..Crystal::new(Frequency::from_hz(hz)) };
+    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+}
 
 pub(crate) struct Bench {
     pub mcu: Standalone,

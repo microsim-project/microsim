@@ -9,11 +9,11 @@ use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::Frequency;
 use microsim_desc::Chip;
 use microsim_loader::{EM_ARM, Segment};
 
-use crate::hse::Hse;
-use crate::lse::Lse;
 use crate::{Config, Description, Error, Family};
 
 /// The part `part` of `chip`, such as `"STM32C031F4P"`, as it is shipped.
@@ -25,7 +25,8 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
 /// The part `part` of `chip`, a chip of `family`, as it is shipped: for a
 /// crate that defines a family of its own.
 pub fn blueprint_in(family: Family, chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    Ok(Box::new(Stm32(Config::new(description(family, chip, part)?))))
+    let config = Config::new(description(family, chip, part)?);
+    Ok(Box::new(Stm32 { config, crystals: Vec::new() }))
 }
 
 /// What a chip's description files do not give: its family.
@@ -53,7 +54,11 @@ fn description(family: Family, chip: &Chip, part: &str) -> Result<&'static Descr
     Ok(description)
 }
 
-struct Stm32(Config);
+struct Stm32 {
+    config: Config,
+    /// The crystals to place, each between two pads.
+    crystals: Vec<([String; 2], Crystal)>,
+}
 
 impl Blueprint for Stm32 {
     fn elf_machine(&self) -> Option<u16> {
@@ -62,50 +67,42 @@ impl Blueprint for Stm32 {
 
     /// The options are an STM32's fuses.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), String> {
-        self.0.set_option(name, value)
+        self.config.set_option(name, value)
     }
 
-    /// An HSE crystal on the pads of the HSE oscillator's pins, with the
-    /// typical start-up time, or an LSE crystal on those of the LSE's.
-    /// Where both oscillators are on the same pins, as on the STM32C031, a
-    /// crystal of the LSE's frequency is an LSE crystal.
     fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
-        self.0 = match force {
-            false => self.0.clone().param(symbol, value)?,
-            true => self.0.clone().param_force(symbol, value)?,
+        self.config = match force {
+            false => self.config.clone().param(symbol, value)?,
+            true => self.config.clone().param_force(symbol, value)?,
         };
         Ok(())
     }
 
     fn params(&mut self, param: Param) {
-        self.0 = self.0.clone().params(param);
+        self.config = self.config.clone().params(param);
     }
 
+    /// A crystal or a ceramic resonator between the pins of the HSE or of the
+    /// LSE, which is placed with the part.
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {
-        let device = self.0.device;
+        let device = self.config.device;
         let on = |pins: &Option<[String; 2]>| {
             pins.as_ref().is_some_and(|[x, y]| a == x && b == y || a == y && b == x)
         };
-        let (hse, lse) = (on(&device.hse_pins), on(&device.lse_pins));
-        if lse && (hz == Lse::HZ || !hse) {
-            if hz != Lse::HZ {
-                return Err(format!("an LSE crystal of {hz} Hz, not {} Hz", Lse::HZ));
-            }
-            self.0 = self.0.clone().lse(Lse::TYPICAL);
-            Ok(())
-        } else if hse {
-            let hse = Hse::of(hz);
-            hse.check()?;
-            self.0 = self.0.clone().hse(hse);
-            Ok(())
-        } else {
-            Err(format!("a crystal between {a} and {b}, where no oscillator is"))
+        if !on(&device.hse_pins) && !on(&device.lse_pins) {
+            return Err(format!("a crystal between {a} and {b}, where no oscillator is"));
         }
+        if hz == 0 {
+            return Err("a crystal of 0 Hz".into());
+        }
+        let crystal = Crystal::new(Frequency::from_hz(hz));
+        self.crystals.push(([a.into(), b.into()], crystal));
+        Ok(())
     }
 
     fn memory(&self, name: &str) -> Result<u32, String> {
         match name {
-            "flash" => Ok(self.0.device.flash.0),
+            "flash" => Ok(self.config.device.flash.0),
             _ => Err(format!("{name} is not a memory to program: that is flash")),
         }
     }
@@ -117,6 +114,10 @@ impl Blueprint for Stm32 {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        part::place::<Cpu>(self.0, reference, wiring, firmware, sim)
+        let part = part::place::<Cpu>(self.config, reference, wiring, firmware, sim)?;
+        for ([a, b], crystal) in &self.crystals {
+            part::place_crystal(sim, &part, [a, b], *crystal)?;
+        }
+        Ok(part)
     }
 }

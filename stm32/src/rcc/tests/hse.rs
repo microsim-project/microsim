@@ -1,23 +1,20 @@
 //! The HSE in RCC, on the STM32G071 and the STM32C031.
 
 use super::*;
-use crate::hse::Hse;
 use crate::stm32g071;
 
-/// An 8 MHz crystal that starts in 1 ms.
-const CRYSTAL: Hse = Hse { hz: 8_000_000, start_up: Time::from_ms(1) };
+const MHZ: u64 = 1_000_000;
 
-/// RCC of `device`, with `hse` on the board.
-fn with(device: &'static Description, hse: Hse) -> Bench {
+/// RCC of `device`, with an HSE crystal of `hz` that starts in 1 ms.
+fn with(device: &'static Description, hz: u64) -> Bench {
     let mut b = bench_of(device);
-    b.shared.hse = Some(hse.oscillator());
-    b.rcc.hse = Some(hse.oscillator());
+    add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
     b
 }
 
-/// RCC of the STM32G071, with `hse` on the board.
-fn g0(hse: Hse) -> Bench {
-    with(stm32g071::device(), hse)
+/// RCC of the STM32G071, with such a crystal.
+fn g0(hz: u64) -> Bench {
+    with(stm32g071::device(), hz)
 }
 
 /// HCLK cycles at 16 MHz, the G071's after reset, in `us` microseconds.
@@ -39,7 +36,7 @@ const PLL_FROM_HSE: u32 = pll::PLLSRC_HSE | 16 << 8 | 1 << 29 | pll::PLLREN;
 /// HSERDY goes low after 6 HSE clock cycles."
 #[test]
 fn hserdy_rises_once_the_crystal_starts_and_drops_six_cycles_after_hseon_clears() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(CR, Size::Word, cr(HSEON)).unwrap();
     let on = b.cycle;
     b.cycle = on + us(1_000) - 1;
@@ -60,7 +57,7 @@ fn hserdy_rises_once_the_crystal_starts_and_drops_six_cycles_after_hseon_clears(
 /// again.
 #[test]
 fn hseon_may_not_be_set_again_before_hserdy_drops() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(CR, Size::Word, cr(HSEON)).unwrap();
     b.cycle += us(1_000);
     b.write(CR, Size::Word, cr(0)).unwrap();
@@ -76,7 +73,7 @@ fn hseon_may_not_be_set_again_before_hserdy_drops() {
 /// source to another occurs only if the target clock source is ready".
 #[test]
 fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(CR, Size::Word, cr(HSEON)).unwrap();
     b.write(CFGR, Size::Word, 0b001).unwrap();
     assert_eq!(b.switched, None);
@@ -94,7 +91,7 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
 /// oscillator is used directly or indirectly as the system clock".
 #[test]
 fn hseon_stays_set_while_the_hse_is_the_system_clock() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(CR, Size::Word, cr(HSEON)).unwrap();
     b.cycle += us(1_000);
     b.write(CFGR, Size::Word, 0b001).unwrap();
@@ -117,7 +114,7 @@ fn hseon_stays_set_while_the_hse_is_the_system_clock() {
 // rises, and what clearing HSEON does to a PLL that is not the system clock.
 #[test]
 fn the_pll_runs_from_the_hse() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(PLLCFGR, Size::Word, PLL_FROM_HSE).unwrap();
     let refusal = refused("starting the PLL from the HSE while HSEON is clear");
     assert_eq!(b.write(CR, Size::Word, cr(PLLON)), refusal);
@@ -139,7 +136,7 @@ fn the_pll_runs_from_the_hse() {
 /// 16 MHz in range 2.
 #[test]
 fn the_hse_runs_at_up_to_16_mhz_in_range_2() {
-    let mut b = g0(Hse { hz: 16_000_001, ..CRYSTAL });
+    let mut b = g0(16_000_001);
     // Table 13: HSI16 needs a wait state in range 2.
     b.shared.clocks.set_flash_latency(1).unwrap();
     b.shared.clocks.set_range(2).unwrap();
@@ -147,7 +144,7 @@ fn the_hse_runs_at_up_to_16_mhz_in_range_2() {
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), refusal);
     b.shared.clocks.set_range(1).unwrap();
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), Ok(()));
-    let mut b = g0(Hse { hz: 16_000_000, ..CRYSTAL });
+    let mut b = g0(16 * MHZ);
     b.shared.clocks.set_flash_latency(1).unwrap();
     b.shared.clocks.set_range(2).unwrap();
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), Ok(()));
@@ -157,7 +154,7 @@ fn the_hse_runs_at_up_to_16_mhz_in_range_2() {
 /// reset values, among them RCC_CR's HSEON, which stops the HSE.
 #[test]
 fn a_reset_stops_the_hse() {
-    let mut b = g0(CRYSTAL);
+    let mut b = g0(8 * MHZ);
     b.write(CR, Size::Word, cr(HSEON)).unwrap();
     b.cycle += us(1_000);
     assert_eq!(b.read(CR, Size::Word), Ok(cr(HSEON | HSERDY)));
@@ -171,7 +168,7 @@ fn a_reset_stops_the_hse() {
 /// 001 selects the HSE. Table 14: 48 MHz needs a wait state.
 #[test]
 fn the_c031s_system_clock_switches_to_the_hse() {
-    let mut b = with(device(), Hse { hz: 48_000_000, ..CRYSTAL });
+    let mut b = with(device(), 48 * MHZ);
     b.write(CR, Size::Word, 0x0001_1540).unwrap();
     // 1 ms at the C031's 12 MHz after reset.
     b.cycle += 12_000;

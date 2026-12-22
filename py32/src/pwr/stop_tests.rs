@@ -14,11 +14,10 @@ use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::hse::Hse;
-use microsim_stm32::lse::Lse;
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
+use crate::testing::{HSE_PADS, LSE_PADS, add_crystal};
 
 const PWR_CR1: u32 = 0x4000_7000;
 const PWR_CR2: u32 = 0x4000_7004;
@@ -237,9 +236,17 @@ impl Bench {
     }
 }
 
+/// A chip with a crystal of `hz` on `pads` that starts in `start_up`.
+fn with_crystal(pads: [&str; 2], hz: u64, start_up: Time) -> Bench {
+    let mut b = bench();
+    let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+    add_crystal(&mut b.mcu.sim, ends, hz, Some(start_up));
+    b
+}
+
 /// A chip with an LSE that takes 1 ms to start.
 fn with_lse() -> Bench {
-    on(Config::new(device()).lse(Lse { start_up: Time::from_ms(1) }))
+    with_crystal(LSE_PADS, 32_768, Time::from_ms(1))
 }
 
 /// RCC_BDCR with the LSI, or the LSE, as RTCCLK. RM section 8.6.18.
@@ -428,8 +435,7 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
 /// back to its default.
 #[test]
 fn hsisys_is_the_system_clock_after_stop() {
-    let hse = Hse { hz: 24_000_000, start_up: Time::from_us(100) };
-    let mut b = on(Config::new(device()).hse(hse));
+    let mut b = with_crystal(HSE_PADS, 24_000_000, Time::from_us(100));
     // The factory's trim for 24 MHz, HSIDIV 001, and the PLL on the HSE.
     b.set(RCC_ICSCR, 0x00FF_90FF).set(RCC_ECSCR, 0x0001_000C).set(RCC_CIER, 1 << 3);
     b.set(RCC_CR, 1 << 8 | 0b001 << 11 | 1 << 16).after(Time::from_us(200));

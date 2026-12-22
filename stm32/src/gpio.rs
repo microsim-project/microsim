@@ -139,8 +139,6 @@ pub struct Regs {
     gate: Gate,
     setup: Setup,
     ospeedr: u32,
-    /// What takes each pin that is not a GPIO pin.
-    reserved: [Option<Taken>; 16],
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -257,7 +255,6 @@ fn parts(
         gate: cx.gate(&description.name),
         setup,
         ospeedr,
-        reserved,
     };
     (regs, pins)
 }
@@ -595,7 +592,7 @@ impl Regs {
         let shift = 8 * (offset & 3);
         let (setup, ospeedr) = (self.setup, self.ospeedr);
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
-        if let Some(taken) = self.changes_reserved(setup, ospeedr) {
+        if let Some(taken) = self.changes_reserved(setup, ospeedr, &self.inputs(cx).reserved) {
             (self.setup, self.ospeedr) = (setup, ospeedr);
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
@@ -611,14 +608,19 @@ impl Regs {
         inputs.expect("the port is in the shared state").analog = analog(self.setup.moder);
     }
 
-    /// What takes the first reserved pin that the registers set up
+    /// What takes the first pin of `reserved` that the registers set up
     /// otherwise than `setup` and `ospeedr` did, if they do.
     ///
     /// RM0490 rev 6 section 6.1.2: as the reset pin, "The GPIO functionality
     /// (PF2) is not available." Section 8.3.13: while the LSE runs, "the
     /// oscillator takes control of its associated pins and the GPIO
     /// configuration of these pins has no effect".
-    fn changes_reserved(&self, setup: Setup, ospeedr: u32) -> Option<Taken> {
+    fn changes_reserved(
+        &self,
+        setup: Setup,
+        ospeedr: u32,
+        reserved: &[Option<Taken>; 16],
+    ) -> Option<Taken> {
         let new = &self.setup;
         let af = |afr: [u32; 2], pin: usize| afr[pin / 8] >> (4 * (pin % 8)) & 0xF;
         let changed = |pin: usize| {
@@ -631,7 +633,7 @@ impl Regs {
                 || one(new.odr, setup.odr)
                 || af(new.afr, pin) != af(setup.afr, pin)
         };
-        (0..16).find_map(|pin| self.reserved[pin].filter(|_| changed(pin)))
+        (0..16).find_map(|pin| reserved[pin].filter(|_| changed(pin)))
     }
 }
 
