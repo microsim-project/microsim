@@ -764,10 +764,11 @@ impl Chip {
         self.running_since = Some(cycle);
         self.domains.note_running(cycle);
         self.start_from = start_from;
-        // The core reads its reset vector as the reset ends, when the memory
-        // that has it may hold something else than as the reset began.
-        self.core_reset = true;
+        mem.take_remapped();
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
+        // The core has its reset vector from when the reset began. It reads it
+        // again if the chip now boots from another memory.
+        self.core_reset |= mem.take_remapped();
     }
 
     /// What a read at `cycle` will read, if the peripheral there can
@@ -1094,6 +1095,12 @@ pub trait Memory: Send + 'static {
     /// A memory that no peripheral can program faults.
     fn request(&mut self, _: MemoryRequest) -> Result<(), ComponentFault> {
         Err(ComponentFault::Unmodelled { what: "a peripheral's programming of this memory" })
+    }
+
+    /// Whether a [`MemoryRequest::Show`] has had an address range show another
+    /// memory since this was last asked.
+    fn take_remapped(&mut self) -> bool {
+        false
     }
 
     /// An access to an address that neither memory nor a peripheral has,

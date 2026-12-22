@@ -81,6 +81,8 @@ pub struct Memory {
     regions: Vec<Region>,
     /// Another address range that shows a region: base, and the region.
     aliases: Vec<(u32, usize)>,
+    /// Whether an alias has come to show another region.
+    remapped: bool,
     /// The guards of the regions that have one, by the region.
     guards: Vec<(usize, Guard)>,
     /// Where the core last fetched an instruction from.
@@ -233,6 +235,10 @@ impl chip::Memory for Memory {
         self.store(addr, size, value)
     }
 
+    fn take_remapped(&mut self) -> bool {
+        std::mem::take(&mut self.remapped)
+    }
+
     /// Only a region that [`Layout::programs`] gave a peripheral takes
     /// requests, but that a writable one can lose its supply, and any can be
     /// shown where [`Layout::alias`] shows one.
@@ -249,7 +255,9 @@ impl chip::Memory for Memory {
             let found = self.locate(addr, Size::Byte);
             let (region, _) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
             let alias = self.aliases.iter_mut().find(|&&mut (base, _)| base == at);
-            alias.ok_or(ComponentFault::BadDataAddress { addr: at })?.1 = region;
+            let (_, shown) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
+            self.remapped |= *shown != region;
+            *shown = region;
             return Ok(());
         }
         let (MemoryRequest::Close(addr)
