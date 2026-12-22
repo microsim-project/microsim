@@ -1,0 +1,736 @@
+# The PY32F002B. PY32F002B Datasheet V1.8, cited here as DS, and PY32F002B
+# Reference Manual V1.0, cited as RM.
+#
+# It is another die than the PY32F002A's, with a system clock of 24 MHz from
+# reset, 24 KB of flash and other pins. It has TIM14 in place of TIM16, an LSE,
+# and neither a crystal's HSE nor a pin for the boot mode. Kinds that end in
+# "_f002b" are its own. Of these, those with the file of a kind of the PY32F030
+# have its registers, at the same offsets and with the same reset values.
+#
+# Every peripheral's base address is from DS table 4-2, its interrupts from RM
+# section 11.1.3, and its gate from RM sections 8.6.12 to 8.6.15. The manual
+# still names peripherals that DS tables 1-1 and 1-2 do not have, such as SPI2
+# and USART2. They are not here.
+
+name = "PY32F002B"
+
+# Signals of no peripheral with registers. DS tables 3-4 to 3-6 give the core's
+# EVENTOUT and the debug port's SWDIO and SWCLK. The others are additional
+# functions of DS tables 3-2 and 3-3: the reset pin, the pins of the LSE and the
+# input of an external clock.
+signals = [
+  "EVENTOUT",
+  "SWDIO",
+  "SWCLK",
+  "NRST",
+  "OSC32IN",
+  "OSC32OUT",
+  "EXTERNAL_CLOCK_IN",
+]
+
+# Not checked, as for the PY32F030: no document gives the core's revision or
+# says whether it has VTOR.
+#
+# What is cited: RM section 11.1.1 gives "4 programmable priority levels (2 bits
+# of interrupt priority are used)" and 32 interrupts. DS section 2.1 gives
+# "single-cycle multipliers". RM section 11.1.2 gives the SysTick's calibration
+# value. RM section 8.6.2: "After power-on,24 MHz is selected by default."
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 6000 }
+reset_hz = 24_000_000
+
+# DS table 4-1.
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { start = 0x2000_0000, checked = true }
+
+# DS tables 1-1 and 1-2: 24 KB of flash memory and 3 KB of SRAM. DS chapter 7:
+# F1, W1, D1 and L1 are 20, 16, 14 and 8 pins, U is QFN, P TSSOP and S SOP, and 6
+# is -40 to +85 and 7 -40 to +105 degrees Celsius.
+[part]
+PY32F002BD15S6 = { package = "SOP14_D1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BD15S7 = { package = "SOP14_D1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BF15P6 = { package = "TSSOP20_F1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BF15P7 = { package = "TSSOP20_F1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BF15S7 = { package = "SOP20_F1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BF15U6 = { package = "QFN20_F1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BF15U7 = { package = "QFN20_F1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BL15S7 = { package = "SOP8_L1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BW15S6 = { package = "SOP16_W1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BW15S7 = { package = "SOP16_W1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+PY32F002BW15U7 = { package = "QFN16_W1", memory = { flash = 0x6000, sram = 0x0C00 }, checked = true }
+
+# DS tables 3-2 to 3-6: what each pad carries, by alternate function.
+
+[pad.PA0]
+af.0 = "SPI1.MOSI"
+af.2 = "TIM1.CH1"
+checked = true
+
+[pad.PA1]
+af.0 = "SPI1.MISO"
+af.2 = "TIM1.CH2"
+checked = true
+
+[pad.PA2]
+af.0 = "SWCLK"
+af.1 = "USART1.RX"
+af.2 = "TIM1.CH4"
+af.4 = "COMP2.OUT"
+af.6 = "I2C.SCL"
+checked = true
+
+[pad.PA3]
+af.1 = "USART1.TX"
+af.2 = "TIM1.CH2"
+checked = true
+
+[pad.PA4]
+af.1 = "USART1.RX"
+af.2 = "TIM1.CH3"
+af.5 = "TIM14.CH1"
+checked = true
+
+[pad.PA5]
+af.1 = "USART1.CK"
+af.2 = "TIM1.CH1"
+af.5 = "TIM14.CH1"
+checked = true
+
+[pad.PA6]
+af.0 = "SPI1.NSS"
+af.1 = "USART1.TX"
+af.7 = "EVENTOUT"
+functions = ["EXTERNAL_CLOCK_IN"]
+checked = true
+
+[pad.PA7]
+af.0 = "SPI1.MOSI"
+af.1 = "USART1.TX"
+af.2 = "TIM1.CH4"
+af.3 = "USART1.RX"
+af.4 = "RCC.MCO"
+checked = true
+
+[pad.PB0]
+af.0 = "SPI1.SCK"
+af.1 = "USART1.CK"
+af.2 = "TIM1.CH2"
+af.3 = "TIM1.CH3N"
+checked = true
+
+[pad.PB1]
+af.1 = "USART1.RTS"
+af.2 = "TIM1.CH2N"
+af.3 = "TIM1.CH4"
+af.4 = "RCC.MCO"
+checked = true
+
+[pad.PB2]
+af.0 = "SPI1.SCK"
+af.1 = "USART1.CTS"
+af.2 = "TIM1.CH1N"
+af.3 = "TIM1.CH3"
+checked = true
+
+[pad.PB3]
+af.1 = "USART1.CK"
+af.2 = "TIM1.ETR"
+af.4 = "COMP1.OUT"
+af.6 = "I2C.SCL"
+checked = true
+
+[pad.PB4]
+af.1 = "USART1.TX"
+af.2 = "TIM1.BKIN"
+af.6 = "I2C.SDA"
+checked = true
+
+[pad.PB5]
+af.0 = "SPI1.NSS"
+af.1 = "USART1.RX"
+af.2 = "TIM1.CH3"
+af.5 = "TIM14.CH1"
+checked = true
+
+[pad.PB6]
+af.0 = "SWDIO"
+af.1 = "USART1.TX"
+af.2 = "SPI1.MISO"
+af.6 = "I2C.SDA"
+checked = true
+
+[pad.PB7]
+af.0 = "SPI1.MOSI"
+af.5 = "TIM14.CH1"
+functions = ["OSC32OUT"]
+checked = true
+
+[pad.PC0]
+af.0 = "SWDIO"
+af.2 = "TIM1.CH1N"
+af.7 = "EVENTOUT"
+functions = ["NRST"]
+checked = true
+
+[pad.PC1]
+af.0 = "SPI1.MISO"
+functions = ["OSC32IN"]
+checked = true
+
+# DS table 5-4.
+[supply]
+VCC = { role = "positive", minimum = "1.7 V", maximum = "5.5 V", checked = true }
+VSS = { role = "ground", checked = true }
+
+# DS figures 3-1 to 3-7 and tables 3-2 and 3-3: the pads and supplies on each pin
+# of each package. Figure 3-4 marks the exposed pad of the QFN16 VSS, the only
+# ground of that package, and does not number it. It is EP here. Figure 3-1 draws
+# one for the QFN20 without a name, which is left out.
+
+[package.QFN16_W1]
+count = 17
+checked = true
+
+[package.QFN16_W1.pins]
+EP = "VSS"
+1 = "PA3"
+2 = "PA4"
+3 = "PA2"
+4 = "PB6"
+5 = "PA5"
+6 = "PA6"
+7 = "PA7"
+8 = "PC0"
+9 = "PC1"
+10 = "PB5"
+11 = "PB3"
+12 = "PB2"
+13 = "PB1"
+14 = "PB0"
+15 = "VCC"
+16 = "PA1"
+
+[package.QFN20_F1]
+count = 20
+checked = true
+
+[package.QFN20_F1.pins]
+1 = "PC0"
+2 = "PC1"
+3 = "PB7"
+4 = "VSS"
+5 = "PB6"
+6 = "VCC"
+7 = "PB5"
+8 = "PB4"
+9 = "PB3"
+10 = "PB2"
+11 = "PB1"
+12 = "PB0"
+13 = "PA0"
+14 = "PA1"
+15 = "PA2"
+16 = "PA3"
+17 = "PA4"
+18 = "PA5"
+19 = "PA6"
+20 = "PA7"
+
+[package.SOP14_D1]
+count = 14
+checked = true
+
+[package.SOP14_D1.pins]
+1 = "VCC"
+2 = "PB2"
+3 = "PB1"
+4 = "PB0"
+5 = "PA0"
+6 = "PA1"
+7 = "PA2"
+8 = "PB6"
+9 = "PA4"
+10 = "PA6"
+11 = "PA7"
+12 = "PC1"
+13 = ["PB7", "PC0"]
+14 = "VSS"
+
+[package.SOP16_W1]
+count = 16
+checked = true
+
+[package.SOP16_W1.pins]
+1 = "VCC"
+2 = "PB4"
+3 = "PB3"
+4 = "PB2"
+5 = "PB1"
+6 = "PB0"
+7 = "PA0"
+8 = "PA1"
+9 = "PA4"
+10 = "PB6"
+11 = "PA2"
+12 = "PA6"
+13 = ["PA7", "PC0"]
+14 = "PC1"
+15 = "PB7"
+16 = "VSS"
+
+[package.SOP20_F1]
+count = 20
+checked = true
+
+[package.SOP20_F1.pins]
+1 = "VSS"
+2 = "PB6"
+3 = "PA2"
+4 = "PB4"
+5 = "PB3"
+6 = "PB2"
+7 = "PB1"
+8 = "PB0"
+9 = "PA0"
+10 = "PA1"
+11 = "PA4"
+12 = "PA3"
+13 = "PA5"
+14 = "PA6"
+15 = "PA7"
+16 = "PC0"
+17 = "PC1"
+18 = "PB7"
+19 = "PB5"
+20 = "VCC"
+
+[package.SOP8_L1]
+count = 8
+checked = true
+
+[package.SOP8_L1.pins]
+1 = "VCC"
+2 = "PB1"
+3 = "PB0"
+4 = "PA2"
+5 = "PB6"
+6 = ["PA6", "PC0"]
+7 = ["PA7", "PC1"]
+8 = "VSS"
+
+[package.TSSOP20_F1]
+count = 20
+checked = true
+
+[package.TSSOP20_F1.pins]
+1 = "PA5"
+2 = "PA6"
+3 = "PA7"
+4 = "PC0"
+5 = "PC1"
+6 = "PB7"
+7 = "VSS"
+8 = "PB6"
+9 = "VCC"
+10 = "PB5"
+11 = "PB4"
+12 = "PB3"
+13 = "PB2"
+14 = "PB1"
+15 = "PB0"
+16 = "PA0"
+17 = "PA1"
+18 = "PA2"
+19 = "PA3"
+20 = "PA4"
+
+[peripheral.ADC]
+kind = "adc_f002b"
+base = 0x4001_2400
+size = 0x400
+interrupts = { global = 12 }
+gate = { register = "RCC.APBENR2", bit = 20 }
+checked = true
+
+# The comparators interrupt through EXTI lines 17 and 18.
+[peripheral.COMP1]
+kind = "comp_f002b"
+base = 0x4001_0200
+size = 0x10
+gate = { register = "RCC.APBENR2", bit = 21 }
+checked = true
+
+[peripheral.COMP2]
+kind = "comp_f002b"
+base = 0x4001_0210
+size = 0x10
+gate = { register = "RCC.APBENR2", bit = 22 }
+checked = true
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x4002_3000
+size = 0x400
+gate = { register = "RCC.AHBENR", bit = 12 }
+checked = true
+
+[peripheral.DBG]
+kind = "dbg_f002b"
+base = 0x4001_5800
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 27 }
+checked = true
+
+[peripheral.EXTI]
+kind = "exti_f002b"
+base = 0x4002_1800
+size = 0x400
+interrupts = { EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7, COMP = 12 }
+checked = true
+
+# No gate: RM section 8.6.13 says that FLASHEN "only affects the clock enable
+# of this module in sleep mode". SRAMEN is the same for the SRAM.
+[peripheral.FLASH]
+kind = "flash_f002b"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 3 }
+checked = true
+
+# RM sections 9.4.1, 9.4.3 and 9.4.4 give the ports' reset values. Those of ports
+# B and C are the ones with the option bytes as shipped, which have SWDIO on PB6.
+# The manual lists them with the option byte "not configured with SWD", by which
+# it means SWDIO on PC0, as PB6 has its pull-up here.
+[peripheral.GPIOA]
+kind = "gpio_f002b"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 0 }
+reset = { MODER = 0x0000_FFEF, PUPDR = 0x0000_0020 }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio_f002b"
+base = 0x5000_0400
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 1 }
+reset = { MODER = 0x0000_EFFF, OSPEEDR = 0x0000_3000, PUPDR = 0x0000_1000 }
+checked = true
+
+# GPIOCEN is bit 2 in the figure of RM section 8.6.12 and in the register map of
+# 8.6.19, as GPIOCRST is in RCC_IOPRSTR. The table of 8.6.12 has it as bit 5.
+# TODO: check on hardware which it is.
+[peripheral.GPIOC]
+kind = "gpio_f002b"
+base = 0x5000_0800
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 2 }
+reset = { MODER = 0x0000_000F }
+checked = true
+
+[peripheral.I2C]
+kind = "i2c_f002b"
+base = 0x4000_5400
+size = 0x400
+interrupts = { global = 23 }
+gate = { register = "RCC.APBENR1", bit = 21 }
+checked = true
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+checked = true
+
+[peripheral.LPTIM]
+kind = "lptim_f002b"
+base = 0x4000_7C00
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 31 }
+checked = true
+
+[peripheral.PWR]
+kind = "pwr_f002b"
+base = 0x4000_7000
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 28 }
+checked = true
+
+[peripheral.RCC]
+kind = "rcc_f002b"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi_f002b"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 25 }
+gate = { register = "RCC.APBENR2", bit = 12 }
+checked = true
+
+[peripheral.SYSCFG]
+kind = "syscfg_f002b"
+base = 0x4001_0000
+size = 0x200
+gate = { register = "RCC.APBENR2", bit = 0 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1_f002b"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { BRK_UP_TRG_COM = 13, CC = 14 }
+gate = { register = "RCC.APBENR2", bit = 11 }
+checked = true
+
+[peripheral.TIM14]
+kind = "tim14_f002b"
+base = 0x4000_2000
+size = 0x400
+interrupts = { global = 19 }
+gate = { register = "RCC.APBENR2", bit = 15 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart_f002b"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+gate = { register = "RCC.APBENR2", bit = 14 }
+checked = true
+
+# The user option bytes, as FLASH_OPTR shows them: RM section 4.8.6 gives the
+# fields, and section 4.4.1 the production value 0x0155_BEAA, whose upper half
+# should be the complement of the lower and is not. Bits 15 and 7:0, nBOOT1 and
+# RDP on the PY32F030, are reserved.
+[fuse.OPTR]
+at = 0
+shipped = 0x0000_BEAA
+checked = true
+
+[fuse.OPTR.fields]
+NRST_MODE = 14
+SWD_MODE = 13
+IWDG_SW = 12
+BOR_LEV = "11:9"
+BOR_EN = 8
+
+# DS table 5-21: VOL and VOH of the I/Os with OSPEEDR at 11, for VCC of 1.8 V,
+# from 2.7 V and from 5.0 V. DS table 5-2: 30 mA for any I/O.
+[output.standard]
+max_sink = "30 mA"
+max_source = "30 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 0.4, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "18 mA" }
+checked = true
+
+# DS table 5-20: VIL and VIH, for VCC from 1.7 V to 5.5 V.
+[[thresholds]]
+vcc = 1.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# The same table. No table has others for NRST, which is on the I/O PC0.
+[[signal_thresholds.NRST]]
+vcc = 1.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS table 5-6, "Reset temporization".
+[parameter.tRSTTEMPO]
+type = "time"
+typical = "4.0 ms"
+maximum = "7.5 ms"
+checked = true
+
+# The shortest pulse on NRST that is not filtered, for which no document has a
+# symbol: this is the STM32's. Reference manual V1.0 section 7.1.3: "NRST must
+# meet the minimum width of 20 us, and the signal less than this width will be
+# filtered out".
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS table 5-16: the time to program a page, and to erase a page, a sector or
+# the whole flash.
+[parameter.tprog]
+type = "time"
+typical = "1.0 ms"
+maximum = "1.5 ms"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "3.5 ms"
+maximum = "5.0 ms"
+checked = true
+
+# DS table 5-14: the HSI's frequency, 23.83 to 24.17 MHz at 25 C, and a drift of
+# up to 3 % from there between -40 and 105 C. The limits take the two together.
+[parameter.fHSI]
+type = "frequency"
+minimum = "23.1151 MHz"
+typical = "24 MHz"
+maximum = "24.8951 MHz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# DS table 5-14: the HSI's stabilisation time.
+[parameter."tStab(HSI)"]
+type = "time"
+typical = "2 us"
+maximum = "4 us"
+checked = true
+
+# DS table 5-15: the LSI's frequency, 31.6 to 33.6 kHz at 25 C, and a drift of
+# up to 20% from there between -40 and 105 C. The limits take the two together.
+[parameter.fLSI]
+type = "frequency"
+minimum = "25280 Hz"
+typical = "32768 Hz"
+maximum = "40320 Hz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# DS table 5-15: the LSI's stabilisation time.
+[parameter."tStab(LSI)"]
+type = "time"
+typical = "150 us"
+checked = true
+
+# DS table 5-27: the internal reference voltage.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.17 V"
+typical = "1.2 V"
+maximum = "1.23 V"
+checked = true
+
+# DS table 5-20: the pull-up of a pad. No table has another for NRST, which has
+# one too (RM figure 7-1).
+[parameter.RPU]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# DS table 5-20: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# DS table 5-26: the temperature sensor's voltage at 30 C.
+[parameter.V30]
+type = "voltage"
+minimum = "0.74 V"
+typical = "0.76 V"
+maximum = "0.78 V"
+conditions = "TJ = 30 C"
+checked = true
+
+# DS table 5-26: how much that rises for each degree.
+[parameter.Avg_Slope]
+type = "voltage"
+minimum = "2.3 mV"
+typical = "2.5 mV"
+maximum = "2.7 mV"
+conditions = "for each degree C"
+checked = true
+
+# DS table 5-26: the least sampling time of the temperature sensor, which
+# firmware has to keep to.
+[parameter.tS_setup]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS table 5-6: the brown-out reset's thresholds for a rising VCC. Those for a
+# falling one are 0.1 V lower.
+[parameter.VBOR1]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "1.9 V"
+checked = true
+
+[parameter.VBOR2]
+type = "voltage"
+minimum = "1.9 V"
+typical = "2.0 V"
+maximum = "2.1 V"
+checked = true
+
+[parameter.VBOR3]
+type = "voltage"
+minimum = "2.1 V"
+typical = "2.2 V"
+maximum = "2.3 V"
+checked = true
+
+[parameter.VBOR4]
+type = "voltage"
+minimum = "2.3 V"
+typical = "2.4 V"
+maximum = "2.5 V"
+checked = true
+
+[parameter.VBOR5]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.6 V"
+maximum = "2.7 V"
+checked = true
+
+[parameter.VBOR6]
+type = "voltage"
+minimum = "2.7 V"
+typical = "2.8 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter.VBOR7]
+type = "voltage"
+minimum = "2.9 V"
+typical = "3.0 V"
+maximum = "3.1 V"
+checked = true
+
+[parameter.VBOR8]
+type = "voltage"
+minimum = "3.1 V"
+typical = "3.2 V"
+maximum = "3.3 V"
+checked = true

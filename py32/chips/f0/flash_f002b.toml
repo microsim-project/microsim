@@ -1,0 +1,27 @@
+# The flash memory interface of the PY32F002B, which has the PY32F030's registers
+# and FLASH_BTCR. PY32F002B Reference Manual V1.0 section 4.8. The bits that a
+# reset loads from the flash's information block are undefined here.
+
+# RM section 11.1.3.
+interrupts = ["global"]
+
+[register]
+ACR = { offset = 0x00, reset = 0x0000_0000, checked = true }                                  # 4.8.1
+KEYR = { offset = 0x08, reset = 0x0000_0000, checked = true }                                 # 4.8.2
+OPTKEYR = { offset = 0x0C, reset = 0x0000_0000, checked = true }                              # 4.8.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }                                   # 4.8.4
+CR = { offset = 0x14, reset = 0xC000_0000, checked = true }                                   # 4.8.5
+OPTR = { offset = 0x20, reset = "0x0000_XXXX", checked = true }                               # 4.8.6
+SDKR = { offset = 0x24, reset = "0b0000_0000_0000_0000_000X_XXXX_000X_XXXX", checked = true } # 4.8.7
+BTCR = { offset = 0x28, reset = "0b0000_0000_0000_0000_XX00_0000_0000_0XXX", checked = true } # 4.8.8
+WRPR = { offset = 0x2C, reset = "0x0000_XXXX", checked = true }                               # 4.8.9
+STCR = { offset = 0x90, reset = 0x0000_6400, checked = true }                                 # 4.8.10
+TS0 = { offset = 0x100, reset = "0x0000_XXXX", checked = true }                               # 4.8.11
+TS1 = { offset = 0x104, reset = "0x0000_XXXX", checked = true }                               # 4.8.12
+TS2P = { offset = 0x108, reset = "0x0000_XXXX", checked = true }                              # 4.8.13
+TPS3 = { offset = 0x10C, reset = "0x0000_XXXX", checked = true }                              # 4.8.14
+TS3 = { offset = 0x110, reset = "0x0000_XXXX", checked = true }                               # 4.8.15
+PERTPE = { offset = 0x114, reset = "0x0001_XXXX", checked = true }                            # 4.8.16
+SMERTPE = { offset = 0x118, reset = "0x0001_XXXX", checked = true }                           # 4.8.17
+PRGTPE = { offset = 0x11C, reset = "0x0000_XXXX", checked = true }                            # 4.8.18
+PRETPE = { offset = 0x120, reset = "0x0000_XXXX", checked = true }                            # 4.8.19

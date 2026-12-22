@@ -29,6 +29,13 @@
 //! is or by how much, so the model keeps them and they change nothing.
 // TODO: measure on hardware what DMAx_ACKLVL changes.
 //!
+//! The PY32F002B has no DMA. In the place of SYSCFG_CFGR3 is GPIO_ENS, which
+//! switches the noise filters of its pins (PY32F002B Reference Manual V1.0
+//! section 10.1.3). The model keeps its bits as it does the I2Cx_ANF. The Fm+
+//! bits of SYSCFG_CFGR1 are a fault, as no document says what the pins drive
+//! with them.
+// TODO: measure on hardware what the PY32F002B's pins drive in Fast-mode Plus.
+//!
 //! Not modelled, and a fault: the system memory at address 0, reserved bits and
 //! requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set, of which no section
 //! says whether it ends the lock.
@@ -53,12 +60,17 @@ pub mod reg {
     pub const CFGR1: u32 = 0x00;
     pub const CFGR2: u32 = 0x18;
     pub const CFGR3: u32 = 0x1C;
+    /// The PY32F002B's, which has no SYSCFG_CFGR3.
+    pub const GPIO_ENS: u32 = CFGR3;
 }
 
 // SYSCFG_CFGR1.
 const MEM_MODE: u32 = 0b11;
 /// I2C_PA2_ANF to I2C_PF1_ANF.
 const ANF: u32 = 0x1FFF << 18;
+/// I2C_PA2_FMP, I2C_PB3_FMP, I2C_PB4_FMP and I2C_PB6_FMP: PY32F002B Reference
+/// Manual V1.0 section 10.1.1.
+const FMP: u32 = 0b1111 << 16;
 
 // SYSCFG_CFGR2.
 const LOCKUP_LOCK: u32 = 1 << 0;
@@ -79,6 +91,10 @@ const BREAKS: [(&str, [u32; 3]); 3] = [
 const DMA_MAP: u32 = 0x1F;
 const DMA_ACKLVL: u32 = 1 << 5;
 
+/// PA_ENS, PB_ENS and PC_ENS of GPIO_ENS: PY32F002B Reference Manual V1.0
+/// section 10.1.3.
+const ENS: u32 = 0x3_FFFF;
+
 /// The registers of SYSCFG. SYSCFG_CFGR1 resets to the boot mode's MEM_MODE.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
@@ -86,8 +102,27 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
 ];
 
+/// The registers of SYSCFG on the PY32F002B: PY32F002B Reference Manual V1.0
+/// section 10.1.
+pub const F002B_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "GPIO_ENS", offset: reg::GPIO_ENS, reset: Some(0) },
+];
+
+/// What a chip's SYSCFG does for its pins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pins {
+    /// SYSCFG_CFGR1 has [`ANF`], and SYSCFG_CFGR3 is there for the DMA.
+    AnalogFilters,
+    /// The PY32F002B's: SYSCFG_CFGR1 has [`FMP`], and GPIO_ENS is in the place
+    /// of SYSCFG_CFGR3.
+    NoiseFilters,
+}
+
 #[derive(Clone)]
 pub struct Syscfg {
+    pins: Pins,
     base: u32,
     names: Names,
     gate: Gate,
@@ -109,13 +144,24 @@ pub struct Syscfg {
     /// Where the main flash and the SRAM are.
     memories: [u32; 2],
     cfgr2: u32,
+    /// SYSCFG_CFGR3, or GPIO_ENS.
     cfgr3: u32,
 }
 
 /// Add SYSCFG.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(Pins::AnalogFilters, description, chip, cx);
+}
+
+/// Add the PY32F002B's SYSCFG, with the bits that [`crate::f002b`] takes away.
+pub(crate) fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(Pins::NoiseFilters, description, chip, cx);
+}
+
+fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let trigger = cx.signal(&external_trigger_of("TIM1"));
     let syscfg = Syscfg {
+        pins,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -224,7 +270,13 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
-                refuse(value & !(MEM_MODE | ANF) != 0, "a reserved bit of SYSCFG_CFGR1")?;
+                let pins = if self.pins == Pins::AnalogFilters {
+                    ANF
+                } else {
+                    refuse(value & FMP != 0, "I2C Fast-mode Plus (SYSCFG_CFGR1 I2C_Pxy_FMP)")?;
+                    0
+                };
+                refuse(value & !(MEM_MODE | pins) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 // "X0: Main Flash", "01: System Flash", "11: SRAM".
                 refuse(
                     value & MEM_MODE == 0b01,
@@ -241,6 +293,10 @@ impl Syscfg {
                 if locks & PVD_LOCK != 0 {
                     cx.shared_mut::<Shared>().detector_locked = true;
                 }
+            }
+            reg::GPIO_ENS if self.pins == Pins::NoiseFilters => {
+                refuse(value & !ENS != 0, "a reserved bit of GPIO_ENS")?;
+                self.cfgr3 = value;
             }
             reg::CFGR3 => self.write_cfgr3(value, cx)?,
             _ => return Err(self.names.no_model(offset)),
@@ -281,7 +337,7 @@ impl MemoryMapped for Syscfg {
 impl Registers for Syscfg {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(self.cfgr2 & PVD_LOCK != 0, "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set")?;
-        self.write_cfgr3(0, cx)?;
+        self.write_register(reg::CFGR3, 0, cx)?;
         self.show(cx.shared::<Shared>().booted_from, cx);
         self.clone_from(initial);
         Ok(())

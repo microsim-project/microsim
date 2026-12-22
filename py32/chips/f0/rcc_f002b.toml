@@ -1,0 +1,40 @@
+# The reset and clock control of the PY32F002B. PY32F002B Reference Manual V1.0
+# section 8.6, cited here as RM.
+
+# Section 8.6: "The registers of this module can be accessed with word
+# (32-bit), half-word (16-bit) and byte (8-bit)."
+widths = [8, 16, 32]
+
+# RM section 11.1.3.
+interrupts = ["global"]
+
+# PY32F002B Datasheet V1.8 tables 3-4 and 3-5.
+[signals]
+MCO = "out"
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0100, checked = true }   # 8.6.1
+CFGR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 8.6.3
+# Section 8.6.2 gives 0x00FF_10FF, but also that the hardware then writes the
+# factory's trimming values and selects 24 MHz. What a program reads is left to
+# hardware.
+ICSCR = { offset = 0x04, reset = 0x00FF_10FF } # 8.6.2
+# Section 8.6.4 gives 0x0001_0000, but its table of bits gives LSE_DRIVER
+# "0x10". Left to hardware.
+ECSCR = { offset = 0x10, reset = 0x0001_0000 }                    # 8.6.4
+CIER = { offset = 0x18, reset = 0x0000_0000, checked = true }     # 8.6.5
+CIFR = { offset = 0x1C, reset = 0x0000_0000, checked = true }     # 8.6.6
+CICR = { offset = 0x20, reset = 0x0000_0000, checked = true }     # 8.6.7
+IOPRSTR = { offset = 0x24, reset = 0x0000_0000, checked = true }  # 8.6.8
+AHBRSTR = { offset = 0x28, reset = 0x0000_0000, checked = true }  # 8.6.9
+APBRSTR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 8.6.10
+APBRSTR2 = { offset = 0x30, reset = 0x0000_0000, checked = true } # 8.6.11
+IOPENR = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 8.6.12
+AHBENR = { offset = 0x38, reset = 0x0000_0300, checked = true }   # 8.6.13
+APBENR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 8.6.14
+APBENR2 = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 8.6.15
+CCIPR = { offset = 0x54, reset = 0x0000_0000, checked = true }    # 8.6.16
+BDCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }     # 8.6.17
+# Section 8.6.18 gives 0, but the flag of the reset that a program starts from
+# is set in bits 29:25.
+CSR = { offset = 0x60, reset = 0x0000_0000 } # 8.6.18

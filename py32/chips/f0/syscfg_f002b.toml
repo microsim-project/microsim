@@ -1,0 +1,8 @@
+# SYSCFG of the PY32F002B. PY32F002B Reference Manual V1.0 section 10.1.
+
+[register]
+# MEM_MODE, bits 1:0, is "the memory mode selected by the actual boot mode
+# configuration".
+CFGR1 = { offset = 0x00, reset = "0b0000_0000_0000_0000_0000_0000_0000_00XX", checked = true } # 10.1.1
+CFGR2 = { offset = 0x18, reset = 0x0000_0000, checked = true }                                 # 10.1.2
+GPIO_ENS = { offset = 0x1C, reset = 0x0000_0000, checked = true }                              # 10.1.3

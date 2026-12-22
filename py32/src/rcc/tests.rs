@@ -510,7 +510,7 @@ fn what_is_not_modelled_is_refused() {
         assert!(b.refuses(offset, value), "{offset:#x} {value:#x}");
     }
     // RM section 8.6.17: the kernel clock selections are kept.
-    b.write(CCIPR, CCIPR_BITS);
+    b.write(CCIPR, LPTIMSEL | COMPSELS | PVDSEL);
     assert_eq!(b.read(CCIPR), 0x000C_0380);
 }
 

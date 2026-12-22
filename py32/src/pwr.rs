@@ -28,6 +28,9 @@
 // the peripherals as the chip wakes (the model: as the core runs), and whether
 // HSION_CTRL matters without LPR (the model: no).
 //!
+//! The PY32F002B's PWR has no MRRDY_TIME, VOS and DBP, and no voltage detector
+//! (PY32F002B Reference Manual V1.0 section 6.6).
+//!
 //! A peripheral that Stop mode would leave in a state the model does not have
 //! refuses it, by its own name. Table 6-5 has the chip ignore Stop mode
 //! while an EXTI line, the RTC's alarm or a peripheral's interrupt is pending,
@@ -93,6 +96,44 @@ const STOP_BITS: u32 = VOS | MRRDY_TIME | FLS_SLPTIME | LPR | HSION_CTRL;
 const SRAM_RETV: u32 = 0b111 << 16;
 const CR1_RESET: u32 = 0x0003_0000;
 
+/// What PWR of a chip of the series has in PWR_CR1.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// The bits that are not reserved. The others keep their reset values.
+    bits: u32,
+    reset: u32,
+    /// How long the main regulator takes to be ready after the low-power one,
+    /// with PWR_CR1 at a value.
+    regulator: fn(u32) -> Time,
+    /// What the datasheet's wake-up time has beyond the times of the regulator,
+    /// the HSI and the flash.
+    wake_up: Time,
+}
+
+/// Section 6.6.1.
+const F030: Traits = Traits {
+    bits: BIAS_CR | BIAS_CR_SEL | DBP | STOP_BITS | SRAM_RETV,
+    reset: CR1_RESET,
+    regulator: |cr1| Time::from_us(2 + u64::from((cr1 & MRRDY_TIME) >> 10)),
+    wake_up: Time::ZERO,
+};
+
+/// PY32F002B Reference Manual V1.0 section 6.6.1: DBP, VOS and MRRDY_TIME are
+/// reserved, and SRAM_RETV is bit 17 alone. LPR has bit 15 too, which is 1 for
+/// reserved values only.
+///
+/// PY32F002B Datasheet V1.8 table 5-10 has the chip wake in 11 us with the
+/// low-power regulator and in 7.4 us with the main one. The difference is the
+/// regulator's. Of the 7.4 us, 2 us are the HSI's (table 5-14) and 5 us the
+/// flash's (FLS_SLPTIME at 00).
+const F002B: Traits = Traits {
+    bits: BIAS_CR | BIAS_CR_SEL | FLS_SLPTIME | LPR | HSION_CTRL | 1 << 17,
+    reset: F002B_CR1_RESET,
+    regulator: |_| Time::from_ns(3_600),
+    wake_up: Time::from_ns(400),
+};
+const F002B_CR1_RESET: u32 = 0x0007_0000;
+
 /// Section 6.6.2.
 const CR2_RESET: u32 = 0x0000_0500;
 
@@ -106,19 +147,24 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
+/// The registers of PWR on the PY32F002B.
+pub const F002B_REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F002B_CR1_RESET) }];
+
 /// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop mode
 /// freezes it (table 6-2).
 ///
 /// The others stay on the chip's clock, which goes on in Stop mode as a measure
 /// of time.
 pub fn stops(kind: &str) -> bool {
-    let kind = kind.strip_suffix("_f002a").unwrap_or(kind);
+    let kind = kind.strip_suffix("_f002a").or(kind.strip_suffix("_f002b")).unwrap_or(kind);
     kind.starts_with("tim")
         || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }
 
 #[derive(Clone)]
 pub struct Pwr {
+    traits: Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -132,11 +178,22 @@ pub struct Pwr {
 
 /// Add PWR.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F030, description, cx);
+}
+
+/// Add the PY32F002B's PWR, with the registers that [`crate::f002b`] takes
+/// away.
+pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
+    add_with(F002B, description, cx);
+}
+
+fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
     let pwr = Pwr {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
-        cr1: CR1_RESET,
+        cr1: traits.reset,
         pvd: Pvd::new(CR2_RESET, cx),
         hsi_start_up: cx.hsi.start_up,
         starts: None,
@@ -197,7 +254,7 @@ impl Pwr {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(BIAS_CR | BIAS_CR_SEL | DBP | STOP_BITS | SRAM_RETV) != 0 {
+        if (value ^ self.traits.reset) & !self.traits.bits != 0 {
             return refused("a reserved bit of PWR_CR1");
         }
         if value & BIAS_CR_SEL != 0 {
@@ -219,14 +276,14 @@ impl Pwr {
     fn wake_up_time(&self) -> Time {
         let regulator = match self.cr1 & LPR {
             0 => Time::ZERO,
-            _ => Time::from_us(2 + u64::from((self.cr1 & MRRDY_TIME) >> 10)),
+            _ => (self.traits.regulator)(self.cr1),
         };
         let flash = [5, 2, 3, 0][((self.cr1 & FLS_SLPTIME) >> 12) as usize];
         let hsi = match self.cr1 & HSION_CTRL {
             0 => regulator + self.hsi_start_up,
             _ => regulator.max(self.hsi_start_up),
         };
-        hsi + Time::from_us(flash)
+        hsi + Time::from_us(flash) + self.traits.wake_up
     }
 
     /// Go into Stop mode.

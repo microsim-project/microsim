@@ -1,0 +1,92 @@
+//! What the PY32F002B has of its own in the peripherals that it shares with the
+//! PY32F030: PY32F002B Reference Manual V1.0.
+//!
+//! What it lacks of them is a fault (see [`lacking`]). Where it has something
+//! else, the peripheral's own module has that: see [`crate::rcc`],
+//! [`crate::pwr`], [`crate::exti`] and [`crate::syscfg`].
+
+use microsim_stm32::lacking::{self, Lack};
+use microsim_stm32::{Context, PeripheralDescription, gpio};
+
+use crate::{Description, exti, pwr, syscfg};
+
+/// Add EXTI. Section 11.3.6: EXTI_EXTICR2 is the last of its kind, as there are
+/// eight lines on pins.
+pub fn add_exti(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    exti::add_f002b(description, cx);
+    let lacks = &[(exti::reg::EXTICR3, Lack::Register), (exti::reg::EXTICR4, Lack::Register)];
+    lacking::add(description, lacks, cx);
+}
+
+/// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
+pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    pwr::add_f002b(description, cx);
+    let lacks = &[(pwr::reg::CR2, Lack::Register), (pwr::reg::SR, Lack::Register)];
+    lacking::add(description, lacks, cx);
+}
+
+/// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 has no PVD_LOCK, and the
+/// comparators only as TIM1's break inputs.
+pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    syscfg::add_f002b(description, chip, cx);
+    lacking::add(description, &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))], cx);
+}
+
+/// NRST_MODE and SWD_MODE in the user options, section 4.8.6. With both set,
+/// SWDIO is on PC0, and PB6 is a GPIO.
+const SWDIO_ON_PC0: u32 = 1 << 14 | 1 << 13;
+
+/// The registers that reset to something else with SWDIO on PC0, by port:
+/// sections 9.4.1, 9.4.3 and 9.4.4. The description has the values with SWDIO
+/// on PB6.
+///
+/// The manual gives these for a "Flash option byte configured with SWD", which
+/// can only mean PC0: with them, it is PC0 that has the pull-up of SWDIO.
+const WITH_SWDIO_ON_PC0: [(char, &str, u32); 6] = [
+    ('B', "MODER", 0xFFFF),
+    ('B', "OSPEEDR", 0),
+    ('B', "PUPDR", 0),
+    ('C', "MODER", 0xE),
+    ('C', "OSPEEDR", 0b11),
+    ('C', "PUPDR", 0b01),
+];
+
+/// Add a port, with what it lacks of one with sixteen pins.
+///
+/// Ports A and B have eight pins, and port C two (PY32F002B
+/// Datasheet V1.8 table 3-2). Section 9.4 describes the registers for sixteen.
+/// The bits of the pins that are not there are a fault to set, and so are those
+/// of alternate functions above 7 (section 9.4.9).
+pub fn add_gpio(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    const EIGHT: [(u32, Lack); 9] = lacks_of_port(8);
+    const TWO: [(u32, Lack); 9] = lacks_of_port(2);
+    let letter = description.name.chars().last().expect("a port's name ends in its letter");
+    let mut port = description.clone();
+    let &[options] = cx.options.as_slice() else { panic!("the user options are one word") };
+    if options & SWDIO_ON_PC0 == SWDIO_ON_PC0 {
+        for (_, name, value) in WITH_SWDIO_ON_PC0.into_iter().filter(|&(of, ..)| of == letter) {
+            let register = port.registers.iter_mut().find(|register| register.name == name);
+            register.expect("a port has the register").reset.value = value;
+        }
+    }
+    gpio::add(&port, chip, cx);
+    lacking::add(description, if letter == 'C' { &TWO } else { &EIGHT }, cx);
+}
+
+/// What a port of `pins` pins lacks of one with sixteen.
+const fn lacks_of_port(pins: u32) -> [(u32, Lack); 9] {
+    let one = (1 << pins) - 1;
+    let two = (1 << (2 * pins)) - 1;
+    let functions = (0x7777_7777_u64 & ((1 << (4 * pins)) - 1)) as u32;
+    [
+        (0x00, Lack::Bits(!two)),               // MODER
+        (0x04, Lack::Bits(!one)),               // OTYPER
+        (0x08, Lack::Bits(!two)),               // OSPEEDR
+        (0x0C, Lack::Bits(!two)),               // PUPDR
+        (0x14, Lack::Bits(!one)),               // ODR
+        (0x18, Lack::Bits(!(one << 16 | one))), // BSRR
+        (0x20, Lack::Bits(!functions)),         // AFRL
+        (0x24, Lack::Bits(!0)),                 // AFRH
+        (0x28, Lack::Bits(!one)),               // BRR
+    ]
+}
