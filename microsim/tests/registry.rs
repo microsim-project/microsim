@@ -21,9 +21,35 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
     for (asked, name, family, chip, package) in expected {
         let part = find(asked).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!((part.name(), part.family, part.package()), (name, family, package));
-        assert_eq!(part.chip.name, chip);
-        assert!(part.chip.packages.iter().any(|package| package.name == part.package()));
+        let described = part.chip().expect("the part is a chip");
+        assert_eq!(described.name, chip);
+        assert!(described.packages.contains(part.pinout));
     }
+}
+
+/// SCLS041 rev J section 5: the 16 pins of the N package, with VCC on 16 and
+/// GND on 8.
+#[test]
+fn a_part_around_the_chips_is_found_by_name_with_its_pinout() {
+    let part = find("sn74hc595n").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!((part.name(), part.family, part.package()), ("SN74HC595N", Family::Parts, "N16"));
+    assert!(part.chip().is_none());
+    assert_eq!((part.pinout.count, part.pinout.pins.len()), (16, 14));
+    assert_eq!(part.pinout.pin("14"), Some(&["SER".to_owned()][..]));
+    let supplies = [("8", "GND"), ("16", "VCC")]
+        .map(|(number, name)| (number.to_owned(), vec![name.to_owned()]));
+    assert_eq!(part.pinout.supplies, supplies);
+}
+
+/// A 74HC595 has several makers and packages.
+#[test]
+fn a_part_number_without_its_maker_lists_the_parts_it_could_be() {
+    let error = find("74HC595").expect_err("no part has that name");
+    assert_eq!(
+        error.to_string(),
+        "no part is called 74HC595. Close to it: SN74HC595N (N16), SN74HC595D (D16), \
+         SN74HC595DW (DW16), SN74HC595DB (DB16), SN74HC595PW (PW16)"
+    );
 }
 
 /// Names are matched without their case, so no two parts may differ only

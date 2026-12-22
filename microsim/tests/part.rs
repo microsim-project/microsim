@@ -832,3 +832,56 @@ fn a_parameter_that_cannot_be_set_is_refused() {
     );
     assert!(part("ATmega328P-PU").unwrap().param("fWDT", "114 kHz").is_ok());
 }
+
+/// SCLS041 rev J section 6.7: SRCLR low clears QH' by tPHL, here as the builder
+/// sets it, within the 44 ns of the datasheet.
+#[test]
+fn a_logic_chip_built_by_name_runs_with_its_parameters() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let [clear, serial] = ["CLEAR", "SERIAL"].map(|name| sim.add_net(name));
+    let u1 = part("SN74HC595N")
+        .and_then(|part| part.pad("SRCLR", clear))
+        .and_then(|part| part.pin("9", serial))
+        .and_then(|part| part.param("tPHL", "30 ns"))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!((u1.name(), u1.pin("QH'")), ("SN74HC595N", Ok(serial)));
+    assert!(u1.cpu().is_none());
+    let mut bench = sim.build_component("bench", None).on(rails);
+    for (net, drive) in [(clear, Drive::High), (u1.pin("OE").unwrap(), Drive::High)] {
+        let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+        bench.drive(driver, drive);
+        if net == clear {
+            bench.schedule_drive(driver, Drive::Low, Time::from_ns(100));
+        }
+    }
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let cleared = sim.nets().history(serial).last();
+    assert_eq!(cleared, Some(&(Time::from_ns(130), Level::Low)));
+}
+
+#[test]
+fn a_logic_chip_is_refused_what_only_a_microcontroller_has() {
+    let builder = || part("SN74HC595N").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        refused(builder().fuse("CKSEL", 0)).to_string(),
+        "cannot set a fuse of the SN74HC595N: it has no fuses"
+    );
+    assert_eq!(
+        refused(builder().crystal("QA", "QB", 16_000_000)).to_string(),
+        "the SN74HC595N cannot have a crystal: it has no oscillator"
+    );
+    assert_eq!(
+        refused(builder().memory("flash", &[0])).to_string(),
+        "cannot program the SN74HC595N: it has no memory"
+    );
+    assert!(matches!(refused(builder().firmware(&[])), PartError::Firmware { .. }));
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let firmware = [Segment { addr: 0, data: vec![0] }];
+    let built = builder().segments(&firmware).rails(rails).build("U1", &mut sim);
+    assert!(matches!(built, Err(PartError::Build(BuildError::Load(LoadError::Refused(_))))));
+    let built = builder().build("U1", &mut sim);
+    assert!(matches!(built, Err(PartError::Build(BuildError::Power { .. }))));
+}

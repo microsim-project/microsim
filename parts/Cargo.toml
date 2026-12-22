@@ -25,12 +25,12 @@ sensor = []
 
 [dependencies]
 microsim-core.workspace = true
+microsim-loader.workspace = true
 microsim-logic.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
 microsim-avr.workspace = true
-microsim-loader.workspace = true
 
 [[test]]
 name = "avr_24lc256"

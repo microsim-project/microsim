@@ -1,5 +1,6 @@
 //! The registry of parts by name: every part of every chip that the
-//! enabled families describe.
+//! enabled families describe, and the parts around them that have a
+//! description.
 //!
 //! A part's name is its ordering code as the chip's description has it,
 //! such as `"STM32C031F4P"` or `"ATmega328P-AU"`. It fixes the package. A
@@ -11,7 +12,10 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-use microsim_desc::Chip;
+use microsim_desc::{Chip, Package};
+
+#[cfg(feature = "parts")]
+use crate::parts::description::Description;
 
 /// A family of chips, which one crate models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,29 +33,52 @@ pub enum Family {
     Msp430,
     /// Raspberry Pi's RP2040, in [`rp`](crate::rp).
     Rp,
+    /// The parts around the chips, such as logic, in [`parts`](crate::parts).
+    Parts,
 }
 
 /// A part in the registry.
 #[derive(Clone, Copy, Debug)]
 pub struct Listing {
-    /// The family of its chip.
+    /// The family of the part.
     pub family: Family,
-    /// The description of its chip.
-    pub chip: &'static Chip,
-    /// The part in the description, with its name as the description
-    /// spells it, and its package.
-    pub part: &'static microsim_desc::Part,
+    /// The part's name, as its description spells it.
+    name: &'static str,
+    /// The part's package, with what is on each pin.
+    pub pinout: &'static Package,
+    /// What describes the part.
+    pub source: Source,
+}
+
+/// What describes a part.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum Source {
+    /// The description of its chip, which has parts in several packages.
+    Chip(&'static Chip),
+    /// A description of its own, of a part around the chips.
+    #[cfg(feature = "parts")]
+    Part(&'static Description),
 }
 
 impl Listing {
     /// The part's name, such as `"ATmega328P-AU"`.
     pub fn name(&self) -> &'static str {
-        &self.part.name
+        self.name
     }
 
     /// The name of its package, such as `"32A"`.
     pub fn package(&self) -> &'static str {
-        &self.part.package
+        &self.pinout.name
+    }
+
+    /// The description of its chip, if it is a chip that has one.
+    pub fn chip(&self) -> Option<&'static Chip> {
+        match self.source {
+            Source::Chip(chip) => Some(chip),
+            #[cfg(feature = "parts")]
+            Source::Part(_) => None,
+        }
     }
 }
 
@@ -74,12 +101,48 @@ fn list<E: fmt::Display>(
         // The registry lasts as long as the program.
         let chip: &'static Chip = Box::leak(Box::new(chip));
         let checked = chip.parts.iter().filter(|part| part.checked);
-        parts.extend(checked.map(|part| Listing { family, chip, part }));
+        parts.extend(checked.map(|part| {
+            let pinout = chip.packages.iter().find(|package| package.name == part.package);
+            let pinout = pinout.expect("a description's parts come in packages it has");
+            Listing { family, name: &part.name, pinout, source: Source::Chip(chip) }
+        }));
+    }
+}
+
+/// List the parts around the chips.
+#[cfg(feature = "parts")]
+fn list_parts(parts: &mut Vec<Listing>) {
+    for &description in crate::parts::DESCRIBED {
+        for &(name, package) in description.names {
+            // The registry lasts as long as the program.
+            let pinout = &*Box::leak(Box::new(pinout(description, package)));
+            let source = Source::Part(description);
+            parts.push(Listing { family: Family::Parts, name, pinout, source });
+        }
+    }
+}
+
+/// The package called `name` of a part around the chips, whose pads are its
+/// pins by name.
+#[cfg(feature = "parts")]
+fn pinout(description: &Description, name: &str) -> Package {
+    let numbered = (1..).zip(description.pins);
+    let on = |(number, pin): (usize, &&str)| (number.to_string(), vec![(*pin).to_owned()]);
+    let (pins, supplies): (Vec<_>, Vec<_>) =
+        numbered.partition(|(_, pin)| description.signals().any(|signal| signal == **pin));
+    Package {
+        name: name.to_owned(),
+        pins: pins.into_iter().map(on).collect(),
+        supplies: supplies.into_iter().map(on).collect(),
+        unconnected: Vec::new(),
+        count: description.pins.len(),
+        checked: true,
     }
 }
 
 /// Every part of every chip that the enabled families describe, in the
-/// order of the families, their chips and the chips' descriptions.
+/// order of the families, their chips and the chips' descriptions, and then
+/// the parts around them.
 ///
 /// Only parts that someone has checked against the datasheet are listed.
 ///
@@ -97,7 +160,8 @@ pub fn parts() -> &'static [Listing] {
                 feature = "py32",
                 feature = "stm8",
                 feature = "msp430",
-                feature = "rp"
+                feature = "rp",
+                feature = "parts"
             )),
             expect(unused_mut, reason = "nothing is listed with no family enabled")
         )]
@@ -114,6 +178,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Msp430, crate::msp430::CHIPS);
         #[cfg(feature = "rp")]
         list(&mut parts, Family::Rp, crate::rp::CHIPS);
+        #[cfg(feature = "parts")]
+        list_parts(&mut parts);
         parts
     })
 }
@@ -141,9 +207,13 @@ fn find_in<'a, T>(
     // more than half of it. A name that is the start of parts' names, such
     // as "ATmega328P", is shared whole.
     let longest = parts.iter().map(shared).max().unwrap_or(0);
+    // Or those that have the name in theirs, as "74HC595" is in
+    // "SN74HC595N".
+    let within =
+        |part: &'a T| !name.is_empty() && key(part).0.to_lowercase().contains(&name.to_lowercase());
     let close = parts
         .iter()
-        .filter(|&part| longest * 2 > name.len() && shared(part) == longest)
+        .filter(|&part| within(part) || longest * 2 > name.len() && shared(part) == longest)
         .map(|part| (key(part).0.to_owned(), key(part).1.to_owned()))
         .collect();
     Err(NoSuchPart { name: name.to_owned(), close })
@@ -218,6 +288,13 @@ mod tests {
     fn a_longer_ordering_code_is_refused() {
         let error = find("STM32C031F4P6").expect_err("no part has that name");
         assert_eq!(error.close, [("STM32C031F4P".to_owned(), "TSSOP20".to_owned())]);
+    }
+
+    /// A name without its maker's prefix is not a part either.
+    #[test]
+    fn a_name_within_parts_names_lists_them() {
+        let error = find("mega328p-p").expect_err("no part has that name");
+        assert_eq!(error.close, [("ATmega328P-PU".to_owned(), "28P3".to_owned())]);
     }
 
     #[test]

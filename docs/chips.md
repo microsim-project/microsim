@@ -90,7 +90,9 @@ that runs code has its CPU as an `Id<dyn Cpu>`, which `Sim::cpu` hands back
 to ask how far it has run.
 
 `microsim::part` builds one by its name, without the caller knowing its
-family:
+family. A part around the chips is built the same way, such as an
+`SN74HC595N`, if it has a description of its own (see
+[Peripherals](peripherals.md)):
 
 ```rust
 let rails = sim.add_supply("VCC", "GND", 5.0);

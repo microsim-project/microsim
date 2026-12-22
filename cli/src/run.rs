@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use microsim::desc::Chip;
 use microsim::devices::serial::{Frame, SerialPort};
 use microsim::loader::parse_ihex;
 use microsim::registry::{self, Family, Listing};
@@ -67,9 +68,10 @@ const SLICE: Time = Time::from_ms(10);
 pub fn run(args: &Args) -> Result<(), String> {
     let text = |error: PartError| error.to_string();
     let listing = registry::find(&args.chip).map_err(|error| error.to_string())?;
+    let chip = listing.chip().ok_or_else(|| format!("the {} runs no firmware", listing.name()))?;
     let mut builder = microsim::part(&args.chip).map_err(text)?;
     if listing.family == Family::Avr {
-        builder = arduino(builder, listing).map_err(text)?;
+        builder = arduino(builder, chip).map_err(text)?;
     }
     builder = firmware(builder, &args.firmware)?;
     let mut sim = Sim::with_seed(args.seed.unwrap_or_else(new_seed));
@@ -77,7 +79,7 @@ pub fn run(args: &Args) -> Result<(), String> {
     let volts = if listing.family == Family::Avr { 5.0 } else { 3.3 };
     let rails = sim.add_supply("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
-    simulate(sim, rails, &part, listing, args)
+    simulate(sim, rails, &part, (listing, chip), args)
 }
 
 /// An AVR as on an Arduino board: on a crystal of [`AVR_CLOCK_HZ`] with an
@@ -87,8 +89,7 @@ pub fn run(args: &Args) -> Result<(), String> {
 /// JTAGEN and HWBE are unprogrammed where the chip has them, as on the
 /// Arduino boards, so that port F's pins are the port's and a reset starts
 /// the firmware, not a boot loader. The other fuses are as shipped.
-fn arduino(builder: PartBuilder, listing: &Listing) -> Result<PartBuilder, PartError> {
-    let chip = listing.chip;
+fn arduino(builder: PartBuilder, chip: &Chip) -> Result<PartBuilder, PartError> {
     let pad = |signal| {
         let pad = chip.pads.iter().find(|pad| pad.functions.iter().any(|f| f.signal == signal));
         pad.map_or(signal, |pad| &pad.name[..])
@@ -122,16 +123,13 @@ fn firmware(builder: PartBuilder, path: &Path) -> Result<PartBuilder, String> {
 
 /// The pads of the serial port: where the part receives and where it
 /// sends. Those given, or those of the part's first USART.
-fn serial_pads(listing: &Listing, args: &Args) -> Result<(String, String), String> {
+fn serial_pads(listing: &Listing, chip: &Chip, args: &Args) -> Result<(String, String), String> {
     match &args.uart_pins[..] {
         [] => {}
         [rx, tx] => return Ok((rx.clone(), tx.clone())),
         _ => return Err("--uart-pins takes two pins: where the part receives and sends".into()),
     }
-    let chip = listing.chip;
-    let package = chip.packages.iter().find(|package| package.name == listing.package());
-    let pins = package.map_or(&[][..], |package| &package.pins[..]);
-    let bonded = |name: &String| pins.iter().any(|(_, pads)| pads.contains(name));
+    let bonded = |name: &String| listing.pinout.pins.iter().any(|(_, pads)| pads.contains(name));
     let pads = || chip.pads.iter().filter(|pad| bonded(&pad.name));
     // The signals of USARTs that the package's pads carry, by peripheral.
     let usarts = pads().flat_map(|pad| &pad.functions).filter_map(|function| {
@@ -163,7 +161,7 @@ fn simulate(
     mut sim: Sim,
     rails: Rails,
     part: &Part,
-    listing: &Listing,
+    (listing, chip): (&Listing, &Chip),
     args: &Args,
 ) -> Result<(), String> {
     let traced = traced_pins(part, &args.trace)?;
@@ -173,7 +171,7 @@ fn simulate(
     // below prints it.
     let received = sim.state(Vec::<Frame>::new());
     if let Some(baud) = args.uart {
-        let (rxd, txd) = serial_pads(listing, args)?;
+        let (rxd, txd) = serial_pads(listing, chip, args)?;
         let (rxd, txd) = (pin(part, &rxd)?, pin(part, &txd)?);
         let mut adapter = sim.build_component("adapter", None).on(rails);
         let mut port = SerialPort::new(&mut adapter, rxd, txd, baud);

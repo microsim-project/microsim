@@ -14,9 +14,11 @@ use microsim_loader::{LoadError, Segment, parse_elf};
 use crate::avr;
 #[cfg(feature = "msp430")]
 use crate::msp430;
+#[cfg(feature = "parts")]
+use crate::parts;
 #[cfg(feature = "py32")]
 use crate::py32;
-use crate::registry::{self, Listing, NoSuchPart};
+use crate::registry::{self, Listing, NoSuchPart, Source};
 #[cfg(feature = "rp")]
 use crate::rp;
 #[cfg(feature = "stm8")]
@@ -25,8 +27,8 @@ use crate::stm8;
 use crate::stm32;
 
 /// Start building the part called `name`, in any case: its ordering code
-/// as the [`registry`] has it, such as `"ATmega328P-PU"`, which fixes its
-/// package.
+/// as the [`registry`] has it, such as `"ATmega328P-PU"` or `"SN74HC595N"`,
+/// which fixes its package.
 ///
 /// The part is as it is shipped, with every pin on a net of its own, until
 /// the builder says otherwise.
@@ -53,36 +55,42 @@ use crate::stm32;
 pub fn part(name: &str) -> Result<PartBuilder, PartError> {
     let listing = registry::find(name)?;
     let blueprint = blueprint(listing)?;
-    let package = listing.chip.packages.iter().find(|package| package.name == listing.package());
-    let package = package.expect("a description's parts come in packages it has");
     let (wiring, crystals, firmware) = (Wiring::default(), Vec::new(), Vec::new());
-    Ok(PartBuilder { listing, package, blueprint, wiring, crystals, firmware })
+    Ok(PartBuilder { listing, package: listing.pinout, blueprint, wiring, crystals, firmware })
 }
 
 /// The part as its family models it.
 fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
     let not_buildable = |why: String| PartError::NotBuildable { part: listing.name().into(), why };
+    let chip = match listing.source {
+        Source::Chip(chip) => chip,
+        #[cfg(feature = "parts")]
+        Source::Part(description) => {
+            return Ok(parts::blueprint::blueprint(description, listing.name()));
+        }
+    };
     match listing.family {
         #[cfg(feature = "avr")]
-        registry::Family::Avr => avr::blueprint::blueprint(listing.chip, listing.name())
+        registry::Family::Avr => avr::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm32")]
-        registry::Family::Stm32 => stm32::blueprint::blueprint(listing.chip, listing.name())
+        registry::Family::Stm32 => stm32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "py32")]
-        registry::Family::Py32 => py32::blueprint::blueprint(listing.chip, listing.name())
+        registry::Family::Py32 => py32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm8")]
-        registry::Family::Stm8 => stm8::blueprint::blueprint(listing.chip, listing.name())
+        registry::Family::Stm8 => stm8::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "msp430")]
         registry::Family::Msp430 => {
-            msp430::blueprint::blueprint(listing.chip, listing.name()).map_err(not_buildable)
+            msp430::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
         }
         #[cfg(feature = "rp")]
         registry::Family::Rp => {
-            rp::blueprint::blueprint(listing.chip, listing.name()).map_err(not_buildable)
+            rp::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
         }
+        registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
             feature = "avr",
             feature = "stm32",
@@ -91,7 +99,10 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
             feature = "msp430",
             feature = "rp"
         )))]
-        family => Err(not_buildable(format!("{family:?} parts cannot be built by name yet"))),
+        family => Err(not_buildable(format!(
+            "nothing builds a {} ({family:?}) by its name yet",
+            chip.name
+        ))),
     }
 }
 

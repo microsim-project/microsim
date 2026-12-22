@@ -35,6 +35,7 @@
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
 //! for 1-Wire and [`spi`](microsim_logic::spi) for SPI.
 
+pub mod blueprint;
 pub mod description;
 #[cfg(feature = "io")]
 pub mod io;
@@ -48,3 +49,9 @@ pub mod passive;
 pub mod rtc;
 #[cfg(feature = "sensor")]
 pub mod sensor;
+
+/// The description of every part that has one, in the enabled groups.
+pub static DESCRIBED: &[&description::Description] = &[
+    #[cfg(feature = "logic")]
+    &logic::hc595::SN74HC595,
+];
