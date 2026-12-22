@@ -35,12 +35,12 @@ use crate::clock_switch::Fused;
 use microsim_core::chip::oscillator;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request, SharedState,
-    Step,
+    StartCx, Step,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_desc::set_param;
@@ -85,14 +85,16 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// ```
 /// # use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
-/// use microsim_core::sim::net::{Crystal, Element};
-/// use microsim_core::units::Frequency;
+/// use microsim_core::chip::oscillator::{Pins, add_crystal};
+/// use microsim_core::sim::net::Crystal;
+/// use microsim_core::units::{Capacitance, Frequency};
 ///
 /// let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
 /// let mut mcu = Standalone::new(config)?;
-/// let ends = [mcu.pin("PB6")?, mcu.pin("PB7")?];
+/// let (input, output, ground) = (mcu.pin("PB6")?, mcu.pin("PB7")?, mcu.rails.gnd);
 /// let crystal = Crystal::new(Frequency::from_mhz(16));
-/// mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+/// let mut y1 = mcu.sim.build_component("Y1", None);
+/// add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
 /// mcu.start()?;
 /// assert_eq!(mcu.chip.clock().hz(), 16_000_000);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -1451,12 +1453,16 @@ struct FromCrystal {
 impl FromCrystal {
     /// Look for the crystal, as the chip starts, and tell the peripherals. The
     /// frequency of the chip's clock.
-    fn start(&self, io: &mut Io, nets: &Nets) -> Result<u64, ComponentFault> {
-        let peripherals = &mut io.peripherals;
-        let source_hz = self.oscillator.crystal_hz(nets, self.xtal).map_err(|fault| {
-            let peripheral = peripherals.name(self.system).to_owned();
+    fn start(&self, cx: &mut StartCx) -> Result<u64, ComponentFault> {
+        let circuit = self.oscillator.find(cx.nets, self.xtal).map_err(|fault| {
+            let peripheral = cx.io.peripherals.name(self.system).to_owned();
             ComponentFault::Peripheral { peripheral, fault }
         })?;
+        for finding in self.oscillator.check_load(&circuit, self.xtal, cx.time) {
+            cx.report(finding);
+        }
+        let source_hz = circuit.crystal.frequency.as_hz();
+        let peripherals = &mut cx.io.peripherals;
         peripherals.typed_mut::<System>(self.system).run_from(source_hz);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
         reset.rebuild(|logic| logic.run_from(source_hz));
@@ -1679,7 +1685,7 @@ impl Core for Cpu {
             Selected::Hz(_) => Chip::new(io, clock.hz()),
             Selected::Crystal(oscillator) => {
                 let crystal = FromCrystal { oscillator, xtal, system, reset, clkps: clock.clkps };
-                Chip::clocked_by_board(io, move |io, nets| crystal.start(io, nets))
+                Chip::clocked_by_board(io, move |cx| crystal.start(cx))
             }
         });
         let config = core_config(device, reset_vector);

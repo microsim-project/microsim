@@ -216,3 +216,44 @@ fn a_part_that_drives_a_net_of_the_circuit_is_named_and_one_that_listens_is_not(
         }
     }
 }
+
+/// Each end of the crystal needs a capacitor of its own. A series resistor puts
+/// the one at the output on a net of the board's, and the finding is on the
+/// pin.
+#[test]
+fn an_end_of_the_crystal_without_a_capacitor_is_a_finding_on_its_pin() {
+    for (at_input, at_output) in [(true, true), (true, false), (false, true), (false, false)] {
+        for series in [false, true] {
+            let mut bench = Bench::new();
+            let Pins { input, output, ground } = bench.pins;
+            let far = if series { bench.other } else { output };
+            bench.crystal("Y1", [input, far]);
+            if series {
+                bench.resistor("R1", [far, output], OHMS_1K);
+            }
+            for (placed, end) in [(at_input, input), (at_output, far)] {
+                if placed {
+                    bench.capacitor("C", [end, ground]);
+                }
+            }
+            let circuit = bench.circuit().unwrap().unwrap();
+            let missing = circuit.missing_capacitors(bench.pins, Time::ZERO, "XOSC");
+            let expected = [(at_input, input), (at_output, output)]
+                .into_iter()
+                .filter(|(placed, _)| !placed)
+                .map(|(_, pin)| Finding::load_capacitor(pin, Time::ZERO, "XOSC"));
+            assert!(missing.eq(expected), "{at_input} {at_output} {series}");
+        }
+    }
+}
+
+#[test]
+fn a_crystal_added_with_its_capacitors_is_a_whole_circuit() {
+    let mut bench = Bench::new();
+    let mut y1 = bench.sim.build_component("Y1", None);
+    add_crystal(&mut y1, bench.pins, CRYSTAL, PF_15);
+    let circuit = bench.circuit().unwrap().unwrap();
+    assert_eq!(circuit.crystal, CRYSTAL);
+    assert_eq!(circuit.input_capacitance, Some(PF_15));
+    assert_eq!(circuit.output_capacitance, Some(PF_15));
+}

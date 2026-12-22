@@ -8,11 +8,12 @@
 //! and its period 244.14 cycles.
 
 use microsim_asm::thumb_asm;
+use microsim_core::chip::oscillator::{self, Pins};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Crystal, Element, NetId};
+use microsim_core::sim::net::{Crystal, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::units::Frequency;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use crate::py32f030::{Config, Standalone, device};
@@ -29,10 +30,18 @@ pub(crate) const HSE_PADS: [&str; 2] = ["PF0", "PF1"];
 pub(crate) const LSE_PADS: [&str; 2] = ["PA10", "PA9"];
 
 /// Put Y1 on the nets `ends`: a crystal of `hz`, which may give its start-up
-/// time.
-pub(crate) fn add_crystal(sim: &mut Sim, ends: [NetId; 2], hz: u64, start_up: Option<Time>) {
+/// time, with a load capacitor from either end to `ground`.
+pub(crate) fn add_crystal(
+    sim: &mut Sim,
+    [input, output]: [NetId; 2],
+    ground: NetId,
+    hz: u64,
+    start_up: Option<Time>,
+) {
+    let pins = Pins { input, output, ground };
     let crystal = Crystal { start_up, ..Crystal::new(Frequency::from_hz(hz)) };
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let mut y1 = sim.build_component("Y1", None);
+    oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(10));
 }
 
 pub(crate) struct Bench {

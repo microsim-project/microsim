@@ -5,7 +5,8 @@ use crate::atmega32u4;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal_board};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Crystal, Level};
+use microsim_core::units::Frequency;
 
 const CRYSTAL_HZ: u64 = 16_000_000;
 
@@ -407,6 +408,17 @@ fn starting_a_crystal_that_the_board_does_not_have_is_a_fault() {
     assert_eq!(start_crystal(board().crystal(CRYSTAL_HZ), CLKSEL0, |_| ()), Ok(Stop::Halted));
     let fault = start_crystal(board(), CLKSEL0, |_| ()).unwrap_err();
     assert!(fault.contains("a clock that the board does not have (CLKSEL0 EXTE)"), "{fault}");
+}
+
+/// Atmel-7766J figure 6-2: the low power crystal oscillator has a capacitor
+/// from either pin to ground.
+#[test]
+fn starting_a_crystal_without_load_capacitors_is_a_finding() {
+    let crystal = Crystal::new(Frequency::from_hz(CRYSTAL_HZ));
+    let board = Board::new(atmega32u4::device()).crystal_alone(crystal);
+    let fault = start_crystal(board, CLKSEL0, |_| ()).unwrap_err();
+    let what = "the low power crystal oscillator started without a load capacitor on XTAL1";
+    assert!(fault.contains(what), "{fault}");
 }
 
 /// Atmel-7799E section 2.2.14: XTAL2 is PC0 on the ATmega16U2, which port C

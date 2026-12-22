@@ -106,6 +106,10 @@ pub enum FindingKind {
     /// rest of the work goes at the new speed, so the character is probably
     /// garbled.
     ClockChanged,
+    /// A crystal oscillator started without a capacitor to ground at an end of
+    /// its crystal, where its datasheet asks for one. On hardware it may not
+    /// start, or only sometimes, or run off its frequency.
+    LoadCapacitor,
     /// Firmware or the board did what the errata sheet of a part says may
     /// upset it. On hardware it may go well most of the time.
     Erratum,
@@ -135,6 +139,7 @@ impl fmt::Display for FindingKind {
             FindingKind::Protocol => "broke the protocol of its bus",
             FindingKind::ClockStopped => "had its clock stopped while at work",
             FindingKind::ClockChanged => "had its clock changed while at work",
+            FindingKind::LoadCapacitor => "started without a load capacitor",
             FindingKind::Erratum => "met the conditions of an erratum",
         })
     }
@@ -262,6 +267,12 @@ impl Finding<()> {
     /// `time`.
     pub fn clock_changed(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::ClockChanged, net: None, time, by, component: () }
+    }
+
+    /// `by`, a crystal oscillator, started at `time` without a capacitor from
+    /// `net`, one of its pins, to ground.
+    pub fn load_capacitor(net: NetId, time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::LoadCapacitor, net: Some(net), time, by, component: () }
     }
 
     /// `by`, which names the erratum, met its conditions at `time`.

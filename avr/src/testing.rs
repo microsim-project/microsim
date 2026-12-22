@@ -2,11 +2,11 @@
 //! runs to a point in the program.
 
 use microsim_core::chip::BuildError;
-use microsim_core::chip::oscillator::Pins;
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Rails, SourceId};
 use microsim_core::sim::{Id, Sim};
-use microsim_core::units::Frequency;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
@@ -43,13 +43,14 @@ pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault
 #[derive(Clone, Debug)]
 pub struct Board {
     pub config: Config,
-    /// The crystal's frequency in hertz.
-    pub crystal: Option<u64>,
+    pub crystal: Option<Crystal>,
+    /// The crystal has no load capacitors.
+    pub without_load: bool,
 }
 
 impl From<Config> for Board {
     fn from(config: Config) -> Board {
-        Board { config, crystal: None }
+        Board { config, crystal: None, without_load: false }
     }
 }
 
@@ -62,9 +63,14 @@ impl Board {
         Board { config: set(self.config), ..self }
     }
 
-    /// Put a crystal of `hz` between XTAL1 and XTAL2.
+    /// Put a crystal of `hz` between XTAL1 and XTAL2, with its load capacitors.
     pub fn crystal(self, hz: u64) -> Board {
-        Board { crystal: Some(hz), ..self }
+        Board { crystal: Some(Crystal::new(Frequency::from_hz(hz))), ..self }
+    }
+
+    /// Put `crystal` between XTAL1 and XTAL2, without load capacitors.
+    pub fn crystal_alone(self, crystal: Crystal) -> Board {
+        Board { crystal: Some(crystal), without_load: true, ..self }
     }
 
     #[track_caller]
@@ -107,8 +113,14 @@ impl Board {
     pub fn build(self) -> Result<Standalone, BuildError> {
         let device = self.config.device;
         let mut mcu = Standalone::new(self.config)?;
-        if let Some(hz) = self.crystal {
-            place_crystal(&mut mcu.sim, mcu.id, device, hz);
+        if let Some(crystal) = self.crystal {
+            let pins = crystal_pins(&mcu.sim, mcu.id, device);
+            let mut y1 = mcu.sim.build_component("Y1", None);
+            if self.without_load {
+                y1.add_element(Element::Crystal { ends: [pins.input, pins.output], crystal });
+            } else {
+                add_crystal(&mut y1, pins, crystal, LOAD);
+            }
         }
         Ok(mcu)
     }
@@ -130,22 +142,34 @@ impl Board {
 pub fn crystal_board(hz: u64) -> (Sim, Pins) {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
-    let ends = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
-    let crystal = Crystal::new(Frequency::from_hz(hz));
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
-    (sim, Pins { input: ends[0], output: ends[1], ground: rails.gnd })
+    let [input, output] = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
+    let pins = Pins { input, output, ground: rails.gnd };
+    let mut y1 = sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
+    (sim, pins)
 }
 
-/// Put a crystal of `hz` between XTAL1 and XTAL2 of the chip `id`, as the
-/// component Y1.
-pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
+/// The load capacitors of the tests' crystals. DS40002061B table 9-3 recommends
+/// 12 to 22 pF.
+const LOAD: Capacitance = Capacitance::from_pf(22);
+
+/// XTAL1 and XTAL2 of the chip `id`.
+fn crystal_pins(sim: &Sim, id: Id<Mcu>, device: &Device) -> Pins {
     let net = |pin: SignalPin, signal: &str| {
         let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
         sim.get(id).pin(on_port.as_deref().unwrap_or(signal)).unwrap()
     };
-    let ends = [net(device.xtal[0], "XTAL1"), net(device.xtal[1], "XTAL2")];
-    let crystal = Crystal::new(Frequency::from_hz(hz));
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let (input, output) = (net(device.xtal[0], "XTAL1"), net(device.xtal[1], "XTAL2"));
+    let ground = sim.rails(sim.component_of(id.device())).unwrap().gnd;
+    Pins { input, output, ground }
+}
+
+/// Put a crystal of `hz` between XTAL1 and XTAL2 of the chip `id`, with its
+/// load capacitors, as the component Y1.
+pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
+    let pins = crystal_pins(sim, id, device);
+    let mut y1 = sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
 }
 
 /// A `device` on a crystal of `hz`, with the fuses set to run from it

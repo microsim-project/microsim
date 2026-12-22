@@ -3,10 +3,11 @@
 #![cfg(feature = "full")]
 
 use microsim::chip::BuildError;
+use microsim::chip::oscillator::{Pins, add_crystal};
 use microsim::loader::{LoadError, Segment};
-use microsim::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Rails};
+use microsim::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
-use microsim::units::Frequency;
+use microsim::units::{Capacitance, Frequency};
 use microsim::{Part, PartBuilder, PartError, part};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
@@ -28,10 +29,12 @@ fn refused(built: Result<PartBuilder, PartError>) -> PartError {
     built.err().expect("the step is refused")
 }
 
-/// Put Y1 between the pads `pads` of `part`.
+/// Put Y1 between the pads `pads` of `part`, with its load capacitors.
 fn place_crystal(sim: &mut Sim, part: &Part, pads: [&str; 2], crystal: Crystal) {
-    let ends = pads.map(|pad| part.pin(pad).unwrap());
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let [input, output] = pads.map(|pad| part.pin(pad).unwrap());
+    let ground = sim.rails(part.component()).unwrap().gnd;
+    let mut y1 = sim.build_component("Y1", None);
+    add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(20));
 }
 
 /// The levels that `net` took after the start, in order.

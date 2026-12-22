@@ -72,6 +72,15 @@ Anything else on those nets is refused by name: a crystal that is on one pin
 only, a second one, any other element, and a part that drives or pulls one of
 the nets. Inputs that only listen are fine.
 
+A crystal needs its load capacitors, unless the chip has them inside. Where the
+datasheet asks for one that is not on the board, starting the oscillator is a
+finding of the kind `LoadCapacitor`, on the pin at that end. Many a board runs
+without, but not reliably or not at the right frequency, so a test of one allows
+the finding. An MSP430G2553 has the capacitors inside. So has an AVR's
+low-frequency crystal oscillator, for a crystal with a load capacitance of up to
+6 pF. How large the capacitors are is not checked.
+`chip::oscillator::add_crystal` places a crystal together with its capacitors.
+
 An STM8S runs its HSE from the crystal on OSCIN and OSCOUT, and an RP2040 its
 XOSC from the one on XIN and XOUT. The chip looks for the crystal when the
 firmware starts the oscillator, and faults over a circuit that it does not know,

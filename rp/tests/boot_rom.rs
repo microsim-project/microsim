@@ -7,15 +7,15 @@
 
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_asm::thumb_asm;
+use microsim_core::chip::oscillator;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::units::Frequency;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
-use microsim_parts::passive::crystal;
 use microsim_rp::rp2040::{self, Config};
 
 /// The fault `fault` in U1, the RP2040 under test.
@@ -102,7 +102,9 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
     let mut chip = Mcu::builder("U1", Config::new(&boot_rom()));
     let ends = rp2040::CRYSTAL.map(|name| sim.add_net(name));
     let mut y1 = sim.build_component("Y1", None);
-    crystal::add(&mut y1, ends, Crystal::new(Frequency::from_mhz(12)));
+    let on = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
+    let crystal = Crystal::new(Frequency::from_mhz(12));
+    oscillator::add_crystal(&mut y1, on, crystal, Capacitance::from_pf(15));
     let crystal = rp2040::CRYSTAL.into_iter().zip(ends);
     for (name, net) in rp2040::PINS.into_iter().zip(nets).chain(crystal) {
         chip = chip.connect(name, net);

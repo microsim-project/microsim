@@ -103,9 +103,10 @@ let u1 = microsim::part("ATmega328P-PU")?
     .firmware(&elf)?
     .memory("eeprom", &settings)?
     .build("U1", &mut sim)?;
-let ends = [u1.pin("PB6")?, u1.pin("PB7")?];
+let xtal = Pins { input: u1.pin("PB6")?, output: u1.pin("PB7")?, ground: rails.gnd };
 let crystal = Crystal::new(Frequency::from_mhz(16));
-sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+let mut y1 = sim.build_component("Y1", None);
+add_crystal(&mut y1, xtal, crystal, Capacitance::from_pf(22));
 ```
 
 Each step is checked against the part's description, and fails at once: a
@@ -114,9 +115,9 @@ has. A pin is wired by its pad's name, as firmware has it, or by its name in
 the package, such as `"19"`, as a netlist has it. A memory is programmed by its
 name in the description.
 
-A crystal is a part of the board, on the nets of the chip's pins. The chip's
-fuses or its firmware decide whether it runs from it (see
-[Analog parts](analog.md)).
+A crystal is a part of the board, on the nets of the chip's pins, and so are its
+load capacitors. The chip's fuses or its firmware decide whether it runs from
+the crystal (see [Analog parts](analog.md)).
 
 A part is powered through its supply pins. Each is wired by its name in the
 package, as any pin, and `rails` powers those that are left: a supply from the

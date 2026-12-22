@@ -6,15 +6,16 @@
 mod toy;
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
-use microsim_core::chip::{Chip, DomainId, Io, Machine, SharedState, Standalone};
+use microsim_core::chip::{Chip, DomainId, Io, Machine, SharedState, Standalone, StartCx};
 use microsim_core::fault::{ComponentFault, PeripheralFault};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::{Crystal, Element, NetId, Nets};
+use microsim_core::sim::net::{Crystal, Element, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::units::Frequency;
+use microsim_core::{Finding, FindingKind};
 use std::collections::BTreeMap;
 use toy::{Config, Done, Op, Toy};
 
@@ -56,15 +57,18 @@ async fn see(cx: Cx<Tuned>) {
 }
 
 /// The frequency of the crystal between XTAL1 and XTAL2, which `tuned` has to
-/// know.
-fn find(io: &mut Io, nets: &Nets, tuned: PeripheralId, pins: Pins) -> Result<u64, ComponentFault> {
+/// know. A crystal of 1 MHz is a finding.
+fn find(cx: &mut StartCx, tuned: PeripheralId, pins: Pins) -> Result<u64, ComponentFault> {
     let faulted = |fault| ComponentFault::Peripheral { peripheral: "CLOCK".into(), fault };
-    let circuit = crystal_circuit(nets, pins).map_err(|why| faulted(why.into()))?;
+    let circuit = crystal_circuit(cx.nets, pins).map_err(|why| faulted(why.into()))?;
     let Some(circuit) = circuit else {
         return Err(faulted(PeripheralFault::Undefined { what: "no crystal" }));
     };
     let hz = circuit.crystal.frequency.as_hz();
-    io.peripherals.typed_mut::<Async<Tuned>>(tuned).rebuild(|regs| regs.hz = hz);
+    cx.io.peripherals.typed_mut::<Async<Tuned>>(tuned).rebuild(|regs| regs.hz = hz);
+    if hz == 1_000_000 {
+        cx.report(Finding::load_capacitor(pins.input, cx.time, "XTAL"));
+    }
     Ok(hz)
 }
 
@@ -89,7 +93,7 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
     let setup = Box::new(move |chip: &mut Chip| {
         let tuned = chip.io.peripherals.find("TUNED").unwrap();
         let pins = Pins { input: xtal[0], output: xtal[1], ground };
-        let find = move |io: &mut Io, nets: &Nets| find(io, nets, tuned, pins);
+        let find = move |cx: &mut StartCx| find(cx, tuned, pins);
         let domain = match on {
             Crystals::Chip => {
                 let none = Io::new(Peripherals::new(), AddressMap::new());
@@ -230,6 +234,25 @@ fn a_chip_added_later_starts_its_clock_then() {
     assert_eq!(chip.now(), Time::from_us(3));
     assert_eq!(chip.run(100), Ok(Stop::Halted));
     assert_eq!((chip.now(), seen(&chip)), (Time::from_us(5), Some((4_000_000, Time::from_us(3)))));
+}
+
+/// A finding over the board stops the run as any does, once, and the chip runs
+/// if it is allowed.
+#[test]
+fn what_finds_the_clock_may_report_a_finding() {
+    for on in [Crystals::Chip, Crystals::Oscillator] {
+        let (mut stopped, xtal) = chip_with(on, &[Op::Run(8)]);
+        place(&mut stopped.sim, xtal, 1);
+        let fault = stopped.run(100).unwrap_err().to_string();
+        let what = "U1 (toy): XTAL started without a load capacitor on XTAL1 at 0 s";
+        assert!(fault.starts_with(what), "{fault}");
+
+        let (mut allowed, xtal) = chip_with(on, &[Op::Run(8)]);
+        place(&mut allowed.sim, xtal, 1);
+        allowed.sim.allow(FindingKind::LoadCapacitor);
+        assert_eq!(allowed.run(100), Ok(Stop::Halted));
+        assert_eq!(allowed.sim.findings().len(), 1);
+    }
 }
 
 // ---- an oscillator on the board ----

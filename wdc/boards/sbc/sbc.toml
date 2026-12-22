@@ -24,8 +24,8 @@ checked = true
 # A15 low, A14 high and A13 low select the W65C51N, and A0 and A1 are its RS0
 # and RS1: its registers repeat through 0x4000 to 0x5FFF. clock is the crystal
 # between XTLI and XTLO, of the 1.8432 MHz that the W65C51N datasheet of
-# 2024-03-18 asks for. CTSB, DSRB and DCDB are tied low, RxD is pulled up, and RxC is not
-# connected.
+# 2024-03-18 asks for, with 30 pF from XTLI to ground as in its figure 4a. CTSB,
+# DSRB and DCDB are tied low, RxD is pulled up, and RxC is not connected.
 [peripheral.ACIA]
 kind = "w65c51n"
 base = 0x4000

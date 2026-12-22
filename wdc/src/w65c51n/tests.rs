@@ -123,6 +123,13 @@ fn place_crystal(mcu: &mut Board, hz: u64) {
     place(mcu, "Y1", Element::Crystal { ends, crystal });
 }
 
+/// The capacitor of figure 4a, 30 pF from XTLI to ground.
+fn place_capacitor(mcu: &mut Board) {
+    let ends = [xtl(mcu)[0], mcu.rails.gnd];
+    let capacitance = Capacitance::from_pf(30);
+    place(mcu, "C1", Element::Capacitor { ends, capacitance });
+}
+
 /// The fault that keeps the board from running.
 fn start_fault(mcu: &mut Board) -> String {
     let fault = mcu.run(100).unwrap_err().to_string();
@@ -131,18 +138,17 @@ fn start_fault(mcu: &mut Board) -> String {
 }
 
 /// Figure 4a has the crystal with a resistor of 1 MΩ across it and a capacitor
-/// of 30 pF at XTLO. "Test and Crystal Specifications" has it of 1.8432 MHz.
+/// of 30 pF at XTLI. "Test and Crystal Specifications" has it of 1.8432 MHz.
 /// The board's own crystal and one placed after the board time the same bits.
 #[test]
 fn the_baud_rate_comes_from_the_crystal_between_xtli_and_xtlo() {
     let mut own = board(SENDS_A_BYTE, &[]);
     let mut placed = board_without_crystal();
-    let (ends, ground) = (xtl(&placed), placed.rails.gnd);
+    let ends = xtl(&placed);
     place_crystal(&mut placed, XTLI);
     let resistance = Resistance::from_ohms(1_000_000);
     place(&mut placed, "R1", Element::Resistor { ends, resistance });
-    let capacitance = Capacitance::from_pf(30);
-    place(&mut placed, "C1", Element::Capacitor { ends: [ends[1], ground], capacitance });
+    place_capacitor(&mut placed);
     for mcu in [&mut own, &mut placed] {
         run_to(mcu, 2_000).unwrap();
     }
@@ -160,6 +166,16 @@ fn the_board_does_not_run_without_the_crystal() {
         "U1 (W65C02S-SBC): ACIA: running without a crystal on XTLI and XTLO, which the datasheet \
          leaves undefined"
     );
+}
+
+/// Figure 4a has a capacitor at XTLI only.
+#[test]
+fn a_crystal_without_the_capacitor_at_xtli_is_a_finding() {
+    let mut mcu = board_without_crystal();
+    place_crystal(&mut mcu, XTLI);
+    let fault = start_fault(&mut mcu);
+    let what = "the crystal oscillator started without a load capacitor on ACIA.XTLI";
+    assert!(fault.contains(what), "{fault}");
 }
 
 /// "Test and Crystal Specifications": the crystal's frequency is 1.8432 MHz.

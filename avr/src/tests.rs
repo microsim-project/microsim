@@ -1422,8 +1422,10 @@ fn simulation_time_follows_the_cpu_clock() {
 
 // ---- I/O ports and nets ----
 
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Level};
+use microsim_core::units::Capacitance;
 
 /// Time of a CPU cycle at 16 MHz.
 fn cycle(n: u64) -> Time {
@@ -1758,8 +1760,10 @@ fn a_chip_runs_from_a_crystal_that_was_on_the_board_first() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let ends = ["X1", "X2"].map(|name| sim.add_net(name));
+    let pins = Pins { input: ends[1], output: ends[0], ground: rails.gnd };
+    let mut y1 = sim.build_component("Y1", None);
     let crystal_16mhz = Crystal::new(Frequency::from_mhz(16));
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal: crystal_16mhz });
+    add_crystal(&mut y1, pins, crystal_16mhz, Capacitance::from_pf(22));
     let id = Mcu::builder("U1", crystal(16_000_000).config)
         .connect("PB7", ends[0])
         .connect("PB6", ends[1])

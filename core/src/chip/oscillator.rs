@@ -21,13 +21,17 @@
 //!              └───────── ground ────┘
 //! ```
 //!
-//! Only the crystal has to be there. The feedback resistor may be on either
-//! side of the series resistor. Whatever else is on the circuit's nets may
-//! only listen to them.
+//! Only the crystal has to be there. An oscillator whose datasheet asks for the
+//! capacitors reports those that are not, with
+//! [`CrystalCircuit::missing_capacitors`]. The feedback resistor may be on
+//! either side of the series resistor. Whatever else is on the circuit's nets
+//! may only listen to them.
 
 use std::fmt;
 
+use crate::finding::Finding;
 use crate::sim::net::{Crystal, Element, ElementId, NetId, Nets};
+use crate::sim::{Builder, Time};
 use crate::units::{Capacitance, Resistance};
 use crate::{ComponentId, PeripheralFault};
 
@@ -57,6 +61,38 @@ pub struct CrystalCircuit {
     pub series_resistance: Option<Resistance>,
     /// The resistor across the crystal or the amplifier, if there is one.
     pub feedback_resistance: Option<Resistance>,
+}
+
+impl CrystalCircuit {
+    /// A finding for each end of the crystal without a capacitor to ground, for
+    /// an oscillator on `pins`, called `by`, that needs both and starts at
+    /// `time`. Each is on the pin at that end.
+    ///
+    /// How large the capacitors are is not checked.
+    pub fn missing_capacitors(
+        &self,
+        pins: Pins,
+        time: Time,
+        by: &'static str,
+    ) -> impl Iterator<Item = Finding<()>> + use<> {
+        [(self.input_capacitance, pins.input), (self.output_capacitance, pins.output)]
+            .into_iter()
+            .filter(|(capacitance, _)| capacitance.is_none())
+            .map(move |(_, pin)| Finding::load_capacitor(pin, time, by))
+    }
+}
+
+/// Put `crystal` between `pins`, with a capacitor of `capacitance` from either
+/// end of it to ground.
+///
+/// The three are one component, like a resonator with integrated capacitors.
+/// Capacitors that are parts of their own are placed as an [`Element`] each.
+pub fn add_crystal(sim: &mut Builder, pins: Pins, crystal: Crystal, capacitance: Capacitance) {
+    let Pins { input, output, ground } = pins;
+    sim.add_element(Element::Crystal { ends: [input, output], crystal });
+    for end in [input, output] {
+        sim.add_element(Element::Capacitor { ends: [end, ground], capacitance });
+    }
 }
 
 /// Why the circuit between two pins is not one of a crystal: the part that

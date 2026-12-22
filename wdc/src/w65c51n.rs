@@ -27,6 +27,7 @@ use std::iter;
 use std::ops::Bound;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::StartCx;
 use microsim_core::chip::oscillator::{self, crystal_circuit};
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -197,23 +198,24 @@ pub fn new(
 /// the input and output of `pins`, or why the W65C51N does not run from what is
 /// there.
 ///
-/// The resistor and the capacitor that figure 4a has around the crystal are not
-/// asked for.
-pub fn crystal_hz(nets: &Nets, pins: oscillator::Pins) -> Result<u64, PeripheralFault> {
-    let Some(circuit) = crystal_circuit(nets, pins)? else {
-        return Err(if nets.driver_count(pins.input) > 0 {
+/// Figure 4a has a capacitor from XTLI to ground, and none at XTLO. One that is
+/// not there is a finding. The resistor across the crystal is not asked for.
+pub fn crystal_hz(cx: &mut StartCx, pins: oscillator::Pins) -> Result<u64, PeripheralFault> {
+    let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
+        return Err(if cx.nets.driver_count(pins.input) > 0 {
             PeripheralFault::Unmodelled { what: "an external clock on XTLI" }
         } else {
             PeripheralFault::Undefined { what: "running without a crystal on XTLI and XTLO" }
         });
     };
-    match circuit.crystal.frequency.as_hz() {
-        XTLI_HZ => Ok(XTLI_HZ),
-        _ => {
-            let what = "a crystal other than one of 1.8432 MHz on XTLI and XTLO";
-            Err(PeripheralFault::Circuit { part: circuit.component, what })
-        }
+    if circuit.crystal.frequency.as_hz() != XTLI_HZ {
+        let what = "a crystal other than one of 1.8432 MHz on XTLI and XTLO";
+        return Err(PeripheralFault::Circuit { part: circuit.component, what });
     }
+    if circuit.input_capacitance.is_none() {
+        cx.report(Finding::load_capacitor(pins.input, cx.time, "the crystal oscillator"));
+    }
+    Ok(XTLI_HZ)
 }
 
 /// Catch up whenever a register is written, an input changes, or a bit is

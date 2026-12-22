@@ -4,7 +4,7 @@
 //! push-pull output.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::oscillator::Why;
+use microsim_core::chip::oscillator::{Pins, Why, add_crystal};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
@@ -51,11 +51,14 @@ fn place(mcu: &mut Standalone, reference: &str, element: Element) {
     mcu.sim.build_component(reference, None).on(rails).add_element(element);
 }
 
-/// A chip of `device` with `crystal` as Y1 on its pins, running `hex`.
+/// A chip of `device` with `crystal` as Y1 on its pins, with load capacitors of
+/// 20 pF, running `hex`.
 fn chip_on(device: &'static Description, crystal: Crystal, hex: &str) -> Standalone {
     let mut mcu = bare_chip(device, hex);
-    let ends = oscillator_pins(&mcu);
-    place(&mut mcu, "Y1", Element::Crystal { ends, crystal });
+    let [input, output] = oscillator_pins(&mcu);
+    let pins = Pins { input, output, ground: mcu.rails.gnd };
+    let mut y1 = mcu.sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(20));
     mcu
 }
 
@@ -201,17 +204,24 @@ fn a_crystal_that_gives_its_start_up_time_takes_that_long() {
 }
 
 /// DS6120 rev 15 figure 18: a capacitor from either end of the resonator to
-/// ground.
+/// ground. One that is missing stops the run.
 #[test]
 fn the_hse_runs_from_a_crystal_with_its_load_capacitors() {
-    let mut mcu = chip(START);
-    let gnd = mcu.rails.gnd;
-    for (reference, pin) in ["C1", "C2"].into_iter().zip(oscillator_pins(&mcu)) {
-        let capacitance = Capacitance::from_pf(20);
-        place(&mut mcu, reference, Element::Capacitor { ends: [pin, gnd], capacitance });
-    }
-    run(&mut mcu, Time::from_ms(2));
-    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+    let started = |capacitors: &[(&str, &str)]| {
+        let mut mcu = bare_chip(stm8s103::device(), START);
+        let (ends, gnd) = (oscillator_pins(&mcu), mcu.rails.gnd);
+        place(&mut mcu, "Y1", Element::Crystal { ends, crystal: CRYSTAL });
+        for &(reference, pin) in capacitors {
+            let ends = [mcu.pin(pin).unwrap(), gnd];
+            let capacitance = Capacitance::from_pf(20);
+            place(&mut mcu, reference, Element::Capacitor { ends, capacitance });
+        }
+        mcu.run_to(Time::from_ms(2)).map_err(|fault| fault.to_string())?;
+        Ok::<_, String>(read(&mut mcu, ECKR_ADDR))
+    };
+    assert_eq!(started(&[("C1", "PA1"), ("C2", "PA2")]), Ok(0x03));
+    let fault = started(&[("C1", "PA1")]).unwrap_err();
+    assert!(fault.contains("the HSE started without a load capacitor on PA2"), "{fault}");
 }
 
 /// A part that DS6120 rev 15 figure 18 does not have stops the HSE from

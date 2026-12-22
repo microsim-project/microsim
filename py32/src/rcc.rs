@@ -919,7 +919,7 @@ impl Rcc {
 
     /// The HSE, off, with its crystal, which has to be in the range that
     /// RCC_ECSCR's HSE_FREQ is set for (section 8.6.5).
-    fn find_hse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+    fn find_hse(&self, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
         let hz = match (self.ecscr & HSE_FREQ) >> 2 {
             0 => return refused("the HSE with RCC_ECSCR's HSE_FREQ at 00, which is off"),
             1 => 4_000_000..=8_000_000,
@@ -939,18 +939,24 @@ impl Rcc {
             refused: "a crystal outside the range that RCC_ECSCR's HSE_FREQ selects (RCC_CR HSEON)",
             ..crystal::HSE
         };
-        accepts.find(pins, cx.nets)
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let (hse, findings) = accepts.find(pins, cx.nets, now)?;
+        findings.into_iter().for_each(|finding| cx.report(finding));
+        Ok(hse)
     }
 
     /// The LSE, off, with its crystal.
-    fn find_lse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+    fn find_lse(&self, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
         let shared = cx.shared::<Shared>();
         let pins = shared.lse_pins.as_ref();
         // Section 9.3.13, as for the HSE.
         if pins.is_some_and(|pins| !pins.are_analog(&shared.inputs)) {
             return refused("the LSE with one of its pins not in analog mode (RCC_BDCR LSEON)");
         }
-        LSE_CRYSTAL.find(pins, cx.nets)
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let (lse, findings) = LSE_CRYSTAL.find(pins, cx.nets, now)?;
+        findings.into_iter().for_each(|finding| cx.report(finding));
+        Ok(lse)
     }
 
     /// Take a new RCC_ICSCR, section 8.6.2.

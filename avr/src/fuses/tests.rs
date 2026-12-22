@@ -6,7 +6,10 @@ use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::{Board, WATCHDOG_HZ, crystal};
 use crate::{atmega16u2, atmega168p};
+use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 /// A chip with the fuses it is shipped with, which runs its first
@@ -343,6 +346,52 @@ fn cksel0_and_sut_select_the_start_up_time_of_the_crystal_oscillators() {
         assert_eq!(start_ups(config(cksel0)), with_0, "CKSEL = {cksel0:04b}");
         assert_eq!(start_ups(config(cksel1)), with_1, "CKSEL = {cksel1:04b}");
     }
+}
+
+/// The findings of a chip on `crystal` without load capacitors, as it starts:
+/// what each is by, and its net.
+fn findings_without_load(cksel: u8, crystal: Crystal) -> Vec<(&'static str, String)> {
+    let mut mcu = shipped().fuse("CKSEL", cksel).crystal_alone(crystal).build().unwrap();
+    mcu.sim.allow(FindingKind::LoadCapacitor);
+    mcu.start().unwrap();
+    let findings = mcu.sim.findings().iter();
+    findings.map(|found| (found.by, mcu.nets().name(found.net.unwrap()).to_owned())).collect()
+}
+
+/// DS40002061B tables 9-3 and 9-5: the low power and the full swing crystal
+/// oscillator have a capacitor of 12 to 22 pF from either pin to ground.
+#[test]
+fn a_crystal_oscillator_without_load_capacitors_is_a_finding() {
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    for (cksel, by) in [
+        (0b1111, "the low power crystal oscillator"),
+        (0b0111, "the full swing crystal oscillator"),
+    ] {
+        let expected = ["PB6", "PB7"].map(|pin| (by, pin.to_owned()));
+        assert_eq!(findings_without_load(cksel, crystal), expected);
+    }
+}
+
+/// The run stops with it, unless the test allows it.
+#[test]
+fn a_run_stops_where_a_load_capacitor_is_missing() {
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    let fault = shipped().fuse("CKSEL", 0b1111).crystal_alone(crystal).starts_at().unwrap_err();
+    let what = "U1 (ATmega328P): the low power crystal oscillator started without a load capacitor \
+                on PB6 at 0 s";
+    assert!(fault.starts_with(what), "{fault}");
+}
+
+/// DS40002061B section 9.5: the low-frequency crystal oscillator "provides an
+/// internal load capacitance", and "Crystals specifying load capacitance (CL)
+/// higher than 6 pF, require external capacitors".
+#[test]
+fn a_watch_crystal_needs_load_capacitors_above_6_pf() {
+    let watch = Crystal::new(Frequency::from_hz(WATCH_CRYSTAL_HZ));
+    let findings = |load| findings_without_load(0b0100, Crystal { load, ..watch }).len();
+    assert_eq!(findings(None), 0);
+    assert_eq!(findings(Some(Capacitance::from_pf(6))), 0);
+    assert_eq!(findings(Some(Capacitance::from_af(6_500_000))), 2);
 }
 
 /// The time that `ck` cycles of a clock of 8 MHz and `time_out` of a watchdog

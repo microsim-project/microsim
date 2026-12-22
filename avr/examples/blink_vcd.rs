@@ -6,9 +6,10 @@
 #![expect(clippy::print_stdout, reason = "an example is a frontend, and tells what it wrote")]
 
 use microsim_avr::atmega328p::{Config, Standalone, device};
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Element};
-use microsim_core::units::Frequency;
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, parse_elf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,9 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A 16 MHz crystal on the full swing oscillator, undivided.
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = [mcu.pin("PB6")?, mcu.pin("PB7")?];
+    let pins = Pins { input: mcu.pin("PB6")?, output: mcu.pin("PB7")?, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_mhz(16));
-    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let mut y1 = mcu.sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 

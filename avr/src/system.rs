@@ -323,6 +323,7 @@ impl System {
         let pll = self.pll.as_ref().filter(|pll| pll.enabled());
         let input_hz = pll.map(|pll| pll.input_hz(switch));
         switch.write(addr, value, cx.time(), cx.nets)?;
+        switch.take_findings().into_iter().for_each(|finding| cx.report(finding));
         // Section 6.10.1 disables the PLL before switching from the clock
         // it runs on, and 6.10.2 enables it after.
         if pll.map(|pll| pll.input_hz(switch)) != input_hz {

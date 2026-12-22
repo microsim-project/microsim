@@ -241,7 +241,7 @@ impl Bench {
 fn with_crystal(pads: [&str; 2], hz: u64, start_up: Time) -> Bench {
     let mut b = bench();
     let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
-    add_crystal(&mut b.mcu.sim, ends, hz, Some(start_up));
+    add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(start_up));
     b
 }
 

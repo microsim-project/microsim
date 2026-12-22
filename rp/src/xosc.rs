@@ -134,8 +134,14 @@ impl Block for Xosc {
 
 /// The oscillator, enabled now with `startup` in STARTUP, on the crystal
 /// between XIN and XOUT.
-fn start(startup: u32, cx: &BusCx) -> Result<clocks::Xosc, Refused> {
-    let Some(circuit) = crystal_circuit(cx.nets, cx.shared::<Shared>().crystal)? else {
+///
+/// A crystal without its load capacitors is a finding. Table 258 gives the
+/// recommended crystal a load capacitance of 10 pF, and the chip's datasheet
+/// gives the pins none. The schematic of the Raspberry Pi Pico, figure 19 of
+/// its datasheet, has 15 pF at either end.
+fn start(startup: u32, cx: &mut BusCx) -> Result<clocks::Xosc, Refused> {
+    let pins = cx.shared::<Shared>().crystal;
+    let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
         return Err(Refused::Unmodelled("the crystal oscillator on a board without a crystal"));
     };
     let refused = |what| Err(Refused::Circuit { part: circuit.component, what });
@@ -150,7 +156,11 @@ fn start(startup: u32, cx: &BusCx) -> Result<clocks::Xosc, Refused> {
     if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
         return refused("a crystal that takes longer to start than the delay of STARTUP");
     }
-    Ok(clocks::Xosc { stable_at: cx.clock.time_of_edge(cx.cycle) + delay, hz })
+    let now = cx.clock.time_of_edge(cx.cycle);
+    for finding in circuit.missing_capacitors(pins, now, "the crystal oscillator") {
+        cx.report(finding);
+    }
+    Ok(clocks::Xosc { stable_at: now + delay, hz })
 }
 
 #[cfg(test)]
@@ -413,6 +423,22 @@ mod tests {
         place("C2", Element::Capacitor { ends: [far, gnd], capacitance });
         place("R1", Element::Resistor { ends: [far, xout], resistance });
         assert_eq!(enable(&mut chip), Ok(()));
+    }
+
+    /// A crystal without its load capacitors is a finding.
+    ///
+    /// Table 258: the recommended crystal has a load capacitance of 10 pF. The
+    /// Raspberry Pi Pico has C16 and C17 for it, of 15 pF (Pico datasheet build
+    /// d9d02bdfeecd figure 19).
+    #[test]
+    fn a_crystal_without_load_capacitors_is_a_finding() {
+        let mut chip = crate::tests::chip();
+        let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let crystal = Crystal::new(Frequency::from_mhz(12));
+        chip.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        let fault = enable(&mut chip).unwrap_err().to_string();
+        let what = "the crystal oscillator started without a load capacitor on XIN";
+        assert!(fault.contains(what), "{fault}");
     }
 
     /// A part on XIN that a crystal's circuit does not have is a fault that

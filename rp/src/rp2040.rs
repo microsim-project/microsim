@@ -990,16 +990,18 @@ mod tests {
     #[test]
     fn a_crystal_can_be_on_the_board_before_the_chip() {
         use microsim_arm::mcu::Mcu;
+        use microsim_core::chip::oscillator::{Pins, add_crystal};
         use microsim_core::sim::Sim;
         use microsim_core::sim::net::Crystal;
-        use microsim_core::units::Frequency;
-        use microsim_parts::passive::crystal;
+        use microsim_core::units::{Capacitance, Frequency};
 
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let ends = CRYSTAL.map(|name| sim.add_net(name));
+        let pins = Pins { input: ends[0], output: ends[1], ground: rails.gnd };
         let mut y1 = sim.build_component("Y1", None);
-        crystal::add(&mut y1, ends, Crystal::new(Frequency::from_mhz(12)));
+        let crystal = Crystal::new(Frequency::from_mhz(12));
+        add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
         let chip = Mcu::builder("U1", Config::new(&rom())).rails(rails);
         let chip = chip.connect("XIN", ends[0]).connect("XOUT", ends[1]);
         let id = chip.build(&mut sim).unwrap();

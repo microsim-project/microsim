@@ -233,11 +233,11 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
+    use microsim_core::chip::oscillator::{self, Pins};
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::Crystal;
-    use microsim_core::units::Frequency;
+    use microsim_core::units::{Capacitance, Frequency};
     use microsim_core::{Component, ComponentFault, Fault};
-    use microsim_parts::passive::crystal;
 
     /// The fault `fault` in U1, the RP2040 under test.
     pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
@@ -261,10 +261,13 @@ mod tests {
         chip
     }
 
-    /// Put `crystal` on the board as Y1, between XIN and XOUT.
+    /// Put `crystal` on the board as Y1, between XIN and XOUT, with load
+    /// capacitors of 15 pF.
     pub(crate) fn add_crystal(chip: &mut Standalone, crystal: Crystal) {
-        let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
-        crystal::add(&mut chip.sim.build_component("Y1", None), ends, crystal);
+        let [input, output] = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let pins = Pins { input, output, ground: chip.rails.gnd };
+        let mut y1 = chip.sim.build_component("Y1", None);
+        oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
     }
 
     /// [`chip_with_crystal`] with its crystal oscillator stable, after a

@@ -38,8 +38,8 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, Some(rails.gnd));
     let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
-    add_crystal(&mut sim, hse_nets, hse, Some(Time::from_ms(2)));
-    add_crystal(&mut sim, lse_nets, LSE_HZ, Some(Time::from_ms(5)));
+    add_crystal(&mut sim, hse_nets, rails.gnd, hse, Some(Time::from_ms(2)));
+    add_crystal(&mut sim, lse_nets, rails.gnd, LSE_HZ, Some(Time::from_ms(5)));
     Bench { sim, clock: Clock::new(chip.reset_hz), rcc, shared, dma, cycle: 1 }
 }
 

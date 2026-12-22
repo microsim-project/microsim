@@ -6,9 +6,10 @@
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+use microsim_core::chip::oscillator::{self, add_crystal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Element};
-use microsim_core::units::Frequency;
+use microsim_core::sim::net::{Crystal, Drive, Electrical};
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_parts::memory::eeprom_24xx::{self, Eeprom, Pins, Size, Timing};
 
@@ -138,8 +139,10 @@ fn the_twi_writes_the_eeprom_and_reads_it_back() {
 fn crystal_16mhz() -> Standalone {
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
-    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
+    let mut y1 = mcu.sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu
 }

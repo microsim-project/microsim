@@ -2,17 +2,17 @@
 //! test reads and writes, as a debugger would.
 
 use microsim_arm::mcu::Standalone;
-use microsim_core::chip::oscillator::Pins;
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_core::{ComponentFault, Fault};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::Segment;
 
 use super::*;
 use crate::oscillator::Requester;
-use crate::testing::{in_u1, place_crystal};
+use crate::testing::{LOAD, in_u1, place_crystal};
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const RCC_CR: u32 = 0x4002_1000;
@@ -78,9 +78,10 @@ fn try_modify(mcu: &mut Standalone, address: u32, clear: u32, set: u32) -> Resul
 
 /// A crystal of `hz` without a start-up time.
 fn plain(mcu: &mut Standalone, pads: [&str; 2], hz: u64) {
-    let ends = pads.map(|pad| mcu.pin(pad).unwrap());
+    let [input, output] = pads.map(|pad| mcu.pin(pad).unwrap());
+    let pins = Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(hz));
-    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    add_crystal(&mut mcu.sim.build_component("Y1", None), pins, crystal, LOAD);
 }
 
 /// Let `time` pass.
@@ -93,13 +94,14 @@ fn wait(mcu: &mut Standalone, time: Time) {
 fn found(accepts: &Accepts, hz: u64) -> Result<Oscillator, PeripheralFault> {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 3.3);
-    let ends = [sim.add_net("IN"), sim.add_net("OUT")];
+    let nets = Pins { input: sim.add_net("IN"), output: sim.add_net("OUT"), ground: rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(hz));
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    add_crystal(&mut sim.build_component("Y1", None), nets, crystal, LOAD);
     let chip = sim.build_component("U1", None).component();
-    let nets = Pins { input: ends[0], output: ends[1], ground: rails.gnd };
     let pins = CrystalPins { nets, pads: [('F', 0), ('F', 1)], bonded: vec![], chip };
-    accepts.find(Some(&pins), sim.nets())
+    let (oscillator, findings) = accepts.find(Some(&pins), sim.nets(), Time::ZERO)?;
+    assert_eq!(findings, []);
+    Ok(oscillator)
 }
 
 /// DS12232 rev 5 and DS13867 rev 4, table 39: fOSC_IN is 4 to 48 MHz, and
@@ -170,6 +172,26 @@ fn the_hse_starts_in_its_crystals_time_or_the_typical_one() {
     let mut mcu = g071();
     plain(&mut mcu, OSC, 8_000_000);
     ready_after(&mut mcu, 2_000);
+}
+
+/// DS12232 rev 5 figure 18, of the HSE, and DS13867 rev 4 figure 17, of the
+/// LSE, have CL1 and CL2 at the ends of the crystal. The run stops where one is
+/// missing.
+#[test]
+fn an_oscillator_without_load_capacitors_is_a_finding() {
+    let started = |mut mcu: Standalone, pads: [&str; 2], hz, register, on| {
+        let ends = pads.map(|pad| mcu.pin(pad).unwrap());
+        let crystal = Crystal::new(Frequency::from_hz(hz));
+        mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        mcu.sim.allow_on(FindingKind::LoadCapacitor, ends[0]);
+        let fault = try_modify(&mut mcu, register, 0, on).unwrap_err().to_string();
+        assert_eq!(mcu.sim.findings().len(), 2);
+        fault
+    };
+    let fault = started(g071(), OSC, 8_000_000, RCC_CR, HSEON);
+    assert!(fault.contains("the HSE started without a load capacitor on PF1"), "{fault}");
+    let fault = started(c031(), OSCX, 32_768, RCC_CSR1, LSEON);
+    assert!(fault.contains("the LSE started without a load capacitor on PC15"), "{fault}");
 }
 
 /// The crystal's load capacitors belong to its circuit, and any other part on

@@ -1014,7 +1014,7 @@ impl Rcc {
     }
 
     /// Find the HSE's crystal, for setting HSEON at `now`.
-    fn find_hse(&mut self, now: Time, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn find_hse(&mut self, now: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.hse_ready(now) {
             // TODO: measure on hardware: whether the oscillator starts again
             // from the beginning when HSEON is set before HSERDY drops.
@@ -1023,7 +1023,9 @@ impl Rcc {
             });
         }
         let pins = cx.shared::<Shared>().hse_pins.as_ref();
-        self.hse = Some(crystal::HSE.find(pins, cx.nets)?);
+        let (hse, findings) = crystal::HSE.find(pins, cx.nets, now)?;
+        self.hse = Some(hse);
+        findings.into_iter().for_each(|finding| cx.report(finding));
         Ok(())
     }
 
@@ -1293,12 +1295,16 @@ impl Rcc {
     }
 
     /// The LSE, off, with its crystal.
-    fn find_lse(&self, cx: &BusCx) -> Result<Oscillator, PeripheralFault> {
+    fn find_lse(&self, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
         let accepts = match self.layout.series {
             Series::C0 => crystal::C0_LSE,
             Series::G0 => crystal::LSE,
         };
-        accepts.find(cx.shared::<Shared>().lse_pins.as_ref(), cx.nets)
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let pins = cx.shared::<Shared>().lse_pins.as_ref();
+        let (lse, findings) = accepts.find(pins, cx.nets, now)?;
+        findings.into_iter().for_each(|finding| cx.report(finding));
+        Ok(lse)
     }
 
     /// Refuse what RCC_CSR1 `value` asks of the LSE that the model does not

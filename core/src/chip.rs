@@ -31,7 +31,7 @@ use std::fmt;
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::ComponentFault;
-use crate::finding::FindingKind;
+use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
     BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
 };
@@ -102,7 +102,24 @@ impl ClockRequests {
 /// Works out the frequency of a chip's clock, or of an oscillator on it, from
 /// what is on its board, and tells the peripherals that need to know. See
 /// [`Chip::clocked_by_board`] and [`Chip::add_board_oscillator`].
-type FindClock = Box<dyn Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send>;
+type FindClock = Box<dyn Fn(&mut StartCx) -> Result<u64, ComponentFault> + Send>;
+
+/// What finds a chip's clock on its board as the chip starts has to do it with.
+pub struct StartCx<'a> {
+    /// The chip's peripherals, to tell those that need to know the frequency.
+    pub io: &'a mut Io,
+    pub nets: &'a Nets,
+    /// When the chip starts.
+    pub time: Time,
+    findings: Vec<Finding<()>>,
+}
+
+impl StartCx<'_> {
+    /// Report something probably wrong with the board, once the chip starts.
+    pub fn report(&mut self, finding: Finding<()>) {
+        self.findings.push(finding);
+    }
+}
 
 /// Everything on the chip except the core and its memory.
 pub struct Chip {
@@ -194,7 +211,7 @@ impl Chip {
     /// with the fault.
     pub fn clocked_by_board(
         io: Io,
-        find: impl Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send + 'static,
+        find: impl Fn(&mut StartCx) -> Result<u64, ComponentFault> + Send + 'static,
     ) -> Chip {
         // Edge 0 is at the same time whatever the frequency, and nothing
         // counts another edge before the frequency is found.
@@ -210,15 +227,19 @@ impl Chip {
 
     /// Find the clocks that come from the board, unless the chip has started.
     /// If one is not there, the machine stops with the reason.
-    fn start(&mut self, nets: &Nets) {
+    fn start(&mut self, cx: &mut DeviceCx) {
         if self.started() {
             return;
         }
-        let find =
-            |(domain, find): &(DomainId, FindClock)| Ok((*domain, find(&mut self.io, nets)?));
+        let time = cx.time;
+        let mut start = StartCx { io: &mut self.io, nets: cx.nets, time, findings: Vec::new() };
+        let find = |(domain, find): &(DomainId, FindClock)| Ok((*domain, find(&mut start)?));
         let found: Result<Vec<_>, ComponentFault> = self.find_clocks.iter().map(find).collect();
         match found {
             Ok(found) => {
+                for finding in start.findings {
+                    cx.report(finding);
+                }
                 for (domain, hz) in found {
                     if domain == DomainId::CHIP {
                         self.hz = hz;
@@ -321,7 +342,7 @@ impl Chip {
     /// faults. The chip's own clock is known before that.
     pub fn add_board_oscillator(
         &mut self,
-        find: impl Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send + 'static,
+        find: impl Fn(&mut StartCx) -> Result<u64, ComponentFault> + Send + 'static,
     ) -> DomainId {
         // Edge 0 is on the chip's whatever the frequency.
         let unknown = 1;
@@ -596,7 +617,7 @@ impl Chip {
     ///
     /// The first poll starts the chip. One that cannot start is not polled.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
-        self.start(cx.nets);
+        self.start(cx);
         if !self.started() {
             return;
         }

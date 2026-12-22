@@ -40,7 +40,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
-use microsim_core::units::Frequency;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_desc::Chip as Description;
 use microsim_loader::{LoadError, Segment};
@@ -361,19 +361,23 @@ struct Oscillator {
 }
 
 impl Oscillator {
-    /// Place the board's crystal, and have the W65C51N run from what is between
-    /// its pins as the chip starts.
+    /// Place the board's crystal, with the capacitor of 30 pF at XTLI that the
+    /// W65C51N datasheet of 2024-03-18 has in figure 4a, and have the W65C51N
+    /// run from what is between its pins as the chip starts.
     fn add(self, sim: &mut Builder, chip: &mut Chip) {
         let Oscillator { name, id, xtl: ends, hz } = self;
+        let rails = sim.rails(sim.component()).expect("a board is built on its rails");
         if let Some(hz) = hz {
             let crystal = Crystal::new(Frequency::from_hz(hz));
             let reference = format!("{name}'s crystal");
-            sim.build_component(reference, None).add_element(Element::Crystal { ends, crystal });
+            let mut part = sim.build_component(reference, None);
+            part.add_element(Element::Crystal { ends, crystal });
+            let capacitance = Capacitance::from_pf(30);
+            part.add_element(Element::Capacitor { ends: [ends[0], rails.gnd], capacitance });
         }
-        let rails = sim.rails(sim.component()).expect("a board is built on its rails");
         let pins = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
-        let domain = chip.add_board_oscillator(move |_, nets| {
-            w65c51n::crystal_hz(nets, pins)
+        let domain = chip.add_board_oscillator(move |cx| {
+            w65c51n::crystal_hz(cx, pins)
                 .map_err(|fault| ComponentFault::Peripheral { peripheral: name.clone(), fault })
         });
         chip.place(id, domain);

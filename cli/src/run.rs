@@ -5,13 +5,14 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use microsim::chip::oscillator::{Pins, add_crystal};
 use microsim::desc::Chip;
 use microsim::devices::serial::{Frame, SerialPort};
 use microsim::loader::parse_ihex;
 use microsim::registry::{self, Family, Listing};
-use microsim::sim::net::{Crystal, Element, NetId, Rails};
+use microsim::sim::net::{Crystal, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
-use microsim::units::Frequency;
+use microsim::units::{Capacitance, Frequency};
 use microsim::{Part, PartBuilder, PartError};
 
 /// Run firmware on a part with nothing connected to it, until it has
@@ -82,9 +83,10 @@ pub fn run(args: &Args) -> Result<(), String> {
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     if listing.family == Family::Avr {
         let net = |signal| part.pin(pad(chip, signal)).map_err(|error| error.to_string());
-        let ends = [net("XTAL1")?, net("XTAL2")?];
+        let (input, output, ground) = (net("XTAL1")?, net("XTAL2")?, rails.gnd);
         let crystal = Crystal::new(Frequency::from_hz(AVR_CLOCK_HZ));
-        sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        let mut y1 = sim.build_component("Y1", None);
+        add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
     }
     simulate(sim, rails, &part, (listing, chip), args)
 }

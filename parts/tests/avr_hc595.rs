@@ -6,9 +6,10 @@
 //! board holds SRCLR high and OE low.
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+use microsim_core::chip::oscillator::{self, add_crystal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId};
-use microsim_core::units::Frequency;
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId};
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_parts::logic::hc595::{self, Pins, Timing};
 
@@ -102,8 +103,10 @@ fn the_firmware_meets_the_worst_case_timing_requirements() {
 fn crystal_16mhz() -> Standalone {
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
-    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
+    let mut y1 = mcu.sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu
 }

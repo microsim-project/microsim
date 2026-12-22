@@ -32,7 +32,7 @@ use std::ops::RangeInclusive;
 use microsim_core::chip::oscillator::{Pins, Why, crystal_circuit};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
-use microsim_core::{ComponentId, PeripheralFault};
+use microsim_core::{ComponentId, Finding, PeripheralFault};
 
 use crate::oscillator::Oscillator;
 use crate::{PortInputs, Taken};
@@ -88,6 +88,8 @@ impl CrystalPins {
 #[derive(Clone, Debug)]
 pub struct Accepts {
     pub hz: RangeInclusive<u64>,
+    /// What findings call the oscillator, such as "the HSE".
+    pub name: &'static str,
     /// The start-up time of a crystal of a frequency that does not give its
     /// own.
     pub start_up: fn(u64) -> Time,
@@ -106,6 +108,7 @@ const LSE_START_UP: Time = Time::from_secs(2);
 /// and tSU(HSE) 2 ms, typical.
 pub const HSE: Accepts = Accepts {
     hz: 4_000_000..=48_000_000,
+    name: "the HSE",
     start_up: |_| Time::from_ms(2),
     missing: "the HSE on a board without an HSE crystal (RCC_CR HSEON)",
     driven: "the HSE while a GPIO port drives or pulls one of its pins (RCC_CR HSEON)",
@@ -115,6 +118,7 @@ pub const HSE: Accepts = Accepts {
 /// The LSE of the C0.
 pub const C0_LSE: Accepts = Accepts {
     hz: LSE_HZ..=LSE_HZ,
+    name: "the LSE",
     start_up: |_| LSE_START_UP,
     missing: "the LSE on a board without an LSE crystal (RCC_CSR1 LSEON)",
     driven: "the LSE while a GPIO port drives or pulls one of its pins (RCC_CSR1 LSEON)",
@@ -131,12 +135,16 @@ pub const LSE: Accepts = Accepts {
 
 impl Accepts {
     /// The oscillator, off, with the crystal that the board has between `pins`,
-    /// which are `None` if the part's package does not have both.
+    /// which are `None` if the part's package does not have both. With it come
+    /// the findings over the board, for one that starts at `now`: DS12232 rev 5
+    /// figures 18 and 19 and DS13867 rev 4 figures 16 and 17 have the load
+    /// capacitors CL1 and CL2 at the ends of the crystal.
     pub fn find(
         &self,
         pins: Option<&CrystalPins>,
         nets: &Nets,
-    ) -> Result<Oscillator, PeripheralFault> {
+        now: Time,
+    ) -> Result<(Oscillator, Vec<Finding<()>>), PeripheralFault> {
         let missing = PeripheralFault::Unmodelled { what: self.missing };
         let Some(pins) = pins else { return Err(missing) };
         let circuit = match crystal_circuit(nets, pins.nets) {
@@ -151,7 +159,8 @@ impl Accepts {
             return Err(PeripheralFault::Circuit { part: circuit.component, what: self.refused });
         }
         let start_up = circuit.crystal.start_up.unwrap_or_else(|| (self.start_up)(hz));
-        Ok(Oscillator::new(hz, start_up, 6))
+        let findings = circuit.missing_capacitors(pins.nets, now, self.name).collect();
+        Ok((Oscillator::new(hz, start_up, 6), findings))
     }
 }
 

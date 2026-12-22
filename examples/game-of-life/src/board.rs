@@ -11,10 +11,11 @@ use std::fmt;
 
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
 use microsim::avr::mega::{Image, Mega};
+use microsim::chip::oscillator::{Pins, add_crystal};
 use microsim::loader::{EM_AVR, parse_elf};
-use microsim::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
+use microsim::sim::net::{Crystal, Drive, DriverId, Electrical, Level, NetId};
 use microsim::sim::{Id, Sim, Time};
-use microsim::units::Frequency;
+use microsim::units::{Capacitance, Frequency};
 use microsim::{ComponentId, Fault};
 
 use crate::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins};
@@ -32,12 +33,15 @@ pub fn cell_chip() -> Config {
 }
 
 /// Put a 16 MHz crystal, as the component `reference`, between XTAL1 and XTAL2
-/// of the cell's chip `id`.
+/// of the cell's chip `id`, with load capacitors of 22 pF.
 pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, reference: impl Into<String>) {
     let chip = sim.get(id);
-    let ends = ["PB6", "PB7"].map(|pin| chip.pin(pin).expect("the ATmega328P has the pin"));
-    let crystal = Crystal::new(CLOCK);
-    sim.build_component(reference, None).add_element(Element::Crystal { ends, crystal });
+    let [input, output] =
+        ["PB6", "PB7"].map(|pin| chip.pin(pin).expect("the ATmega328P has the pin"));
+    let rails = sim.rails(sim.component_of(id.device())).expect("the chip is on its rails");
+    let pins = Pins { input, output, ground: rails.gnd };
+    let mut part = sim.build_component(reference, None);
+    add_crystal(&mut part, pins, Crystal::new(CLOCK), Capacitance::from_pf(22));
 }
 
 /// How long a cell stays in reset after power-on: 14 CK and, with its fuses,

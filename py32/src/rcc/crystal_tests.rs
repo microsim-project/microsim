@@ -2,6 +2,8 @@
 //!
 //! RM is the PY32F030 Reference Manual V1.6.
 
+use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::units::Frequency;
 use microsim_loader::Segment;
 
 use super::*;
@@ -18,7 +20,7 @@ const GPIOF: u32 = 0x5000_1400;
 fn bench(pads: [&str; 2], hz: u64) -> Bench {
     let mut b = bare();
     let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
-    add_crystal(&mut b.mcu.sim, ends, hz, None);
+    add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, None);
     let freq = if hz > 16_000_000 { 0b11 } else { 0b01 };
     b.set(ECSCR, ECSCR_RESET | freq << 2);
     b
@@ -40,6 +42,24 @@ fn an_oscillator_without_a_crystal_is_refused() {
     assert!(fault.contains("without an HSE crystal (RCC_CR HSEON)"), "{fault}");
     let fault = b.refused(BDCR, LSEON);
     assert!(fault.contains("without an LSE crystal (RCC_BDCR LSEON)"), "{fault}");
+}
+
+/// RM section 8.1.1 has load capacitors CL1 and CL2 at the ends of the HSE's
+/// crystal, and Datasheet V1.8 section 5.3.6.4 mentions the LSE's.
+#[test]
+fn an_oscillator_without_load_capacitors_is_a_finding() {
+    for (pads, hz, register, on, what) in [
+        (HSE_PADS, 8_000_000, CR, HSION | HSEON, "the HSE started without a load capacitor on PF0"),
+        (LSE_PADS, 32_768, BDCR, LSEON, "the LSE started without a load capacitor on PA10"),
+    ] {
+        let mut b = bare();
+        let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+        let crystal = Crystal::new(Frequency::from_hz(hz));
+        b.mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        b.set(ECSCR, ECSCR_RESET | 0b01 << 2);
+        let fault = b.refused(register, on);
+        assert!(fault.contains(what), "{fault}");
+    }
 }
 
 /// RM section 8.6.5: HSE_FREQ 11 is for 16 to 32 MHz. Datasheet V1.8 table 5-14
@@ -84,7 +104,7 @@ fn the_py32f002as_hse_starts_in_3_ms_at_24_mhz() {
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
-    add_crystal(&mut mcu.sim, ends, 24_000_000, None);
+    add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 24_000_000, None);
     mcu.write(BASE + ECSCR, Size::Word, ECSCR_RESET | 0b11 << 2).unwrap();
     mcu.write(BASE + CR, Size::Word, HSION | HSEON).unwrap();
     let on = mcu.now();

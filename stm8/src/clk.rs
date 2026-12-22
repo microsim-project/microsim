@@ -570,7 +570,10 @@ impl Regs {
     }
 
     /// The crystal on the board between OSCIN and OSCOUT.
-    fn find_crystal(&self, cx: &BusCx) -> Result<Crystal, PeripheralFault> {
+    ///
+    /// DS6120 rev 15 figure 18 has a capacitor from either end of it to ground.
+    /// One that is not there is a finding.
+    fn find_crystal(&self, cx: &mut BusCx) -> Result<Crystal, PeripheralFault> {
         let shared = cx.shared::<Shared>();
         if shared.oscillator_pins_driven {
             return Err(PeripheralFault::Unmodelled {
@@ -578,10 +581,10 @@ impl Regs {
             });
         }
         let circuit = match shared.oscillator {
-            Some(pins) => crystal_circuit(cx.nets, pins)?,
+            Some(pins) => crystal_circuit(cx.nets, pins)?.map(|circuit| (pins, circuit)),
             None => None,
         };
-        let Some(circuit) = circuit else {
+        let Some((pins, circuit)) = circuit else {
             return Err(PeripheralFault::Unmodelled {
                 what: "the HSE on a board without a crystal (CLK_ECKR.HSEEN)",
             });
@@ -590,6 +593,9 @@ impl Regs {
         if !allowed.contains(&circuit.crystal.frequency.as_hz()) {
             let what = self.kind.refused_crystal();
             return Err(PeripheralFault::Circuit { part: circuit.component, what });
+        }
+        for finding in circuit.missing_capacitors(pins, cx.time(), "the HSE") {
+            cx.report(finding);
         }
         Ok(circuit.crystal)
     }

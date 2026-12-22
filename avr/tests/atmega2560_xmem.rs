@@ -154,7 +154,7 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
         .build(&mut sim)
         .unwrap();
     let ends = XTAL.map(|name| sim.get(id).pin(name).unwrap());
-    crystal::place_16_mhz(&mut sim, ends);
+    crystal::place_16_mhz(&mut sim, ends, rails.gnd);
     let firmware =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-internal.elf"))
             .unwrap();

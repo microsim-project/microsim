@@ -8,8 +8,9 @@
 use std::path::Path;
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
-use microsim_core::sim::net::{Crystal, Element};
-use microsim_core::units::Frequency;
+use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_mchp::{Model, Space};
 
@@ -57,9 +58,11 @@ fn compare(name: &str) -> u64 {
         .unprogram("JTAGEN")
         .skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = ["XTAL1", "XTAL2"].map(|pin| mcu.pin(pin).unwrap());
+    let [input, output] = ["XTAL1", "XTAL2"].map(|pin| mcu.pin(pin).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
-    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    let pins = Pins { input, output, ground: mcu.rails.gnd };
+    let mut y1 = mcu.sim.build_component("Y1", None);
+    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu.load(&segments).unwrap();
     let mut model = Model::atmega2560().unwrap();
     for segment in &segments {

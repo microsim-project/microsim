@@ -22,7 +22,7 @@ fn chip_with(hse: u64) -> Standalone {
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
-    add_crystal(&mut mcu.sim, ends, hse, None);
+    add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, hse, None);
     let looping = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = looping.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();

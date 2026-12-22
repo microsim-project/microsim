@@ -21,10 +21,11 @@
 
 use crate::device::Device;
 use crate::eeprom::ELF_ADDRESS;
-use microsim_core::chip::oscillator::{Pins, crystal_circuit};
+use microsim_core::chip::oscillator::{CrystalCircuit, Pins, crystal_circuit};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
-use microsim_core::{ComponentId, PeripheralFault};
+use microsim_core::units::Capacitance;
+use microsim_core::{Finding, PeripheralFault};
 use microsim_loader::LoadError;
 
 /// A fuse byte as a description gives it.
@@ -173,8 +174,13 @@ pub(crate) enum Selected {
 /// A crystal oscillator, as the fuses set it up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CrystalOscillator {
+    /// What findings call it.
+    name: &'static str,
     /// The lowest and highest frequency in hertz of a crystal for it.
     pub range: (u64, u64),
+    /// The highest load capacitance of a crystal that the capacitance of the
+    /// pins is enough for, if any is.
+    internal_load: Option<Capacitance>,
     /// What the chip does on a board without a crystal.
     missing: &'static str,
     /// What a crystal is that is outside the range.
@@ -182,28 +188,44 @@ pub(crate) struct CrystalOscillator {
 }
 
 impl CrystalOscillator {
-    /// The frequency in hertz of the crystal between `pins`, or a fault that
-    /// names CKSEL if there is none, or not one for this oscillator.
-    pub fn crystal_hz(&self, nets: &Nets, pins: Pins) -> Result<u64, PeripheralFault> {
-        let Some((part, hz)) = crystal(nets, pins)? else {
+    /// The circuit of the crystal, or ceramic resonator, between `pins`, or a
+    /// fault that names CKSEL if there is none, or not one for this oscillator.
+    pub fn find(&self, nets: &Nets, pins: Pins) -> Result<CrystalCircuit, PeripheralFault> {
+        let Some(circuit) = crystal_circuit(nets, pins)? else {
             return Err(PeripheralFault::Undefined { what: self.missing });
         };
-        if !(self.range.0..=self.range.1).contains(&hz) {
+        if !(self.range.0..=self.range.1).contains(&circuit.crystal.frequency.as_hz()) {
+            let part = circuit.component;
             return Err(PeripheralFault::Circuit { part, what: self.refused });
         }
-        Ok(hz)
+        Ok(circuit)
+    }
+
+    /// The findings over the load capacitors of `circuit`, which is between
+    /// `pins`, as the oscillator starts at `time`.
+    pub fn check_load(
+        &self,
+        circuit: &CrystalCircuit,
+        pins: Pins,
+        time: Time,
+    ) -> impl Iterator<Item = Finding<()>> + use<> {
+        let enough = |most| circuit.crystal.load.is_none_or(|load| load <= most);
+        let needed = !self.internal_load.is_some_and(enough);
+        circuit.missing_capacitors(pins, time, self.name).filter(move |_| needed)
     }
 }
 
-/// The crystal, or ceramic resonator, on the board between `pins`, and its
-/// frequency in hertz. A fault if the circuit is not that of a crystal.
-pub(crate) fn crystal(
-    nets: &Nets,
-    pins: Pins,
-) -> Result<Option<(ComponentId, u64)>, PeripheralFault> {
-    let circuit = crystal_circuit(nets, pins)?;
-    Ok(circuit.map(|circuit| (circuit.component, circuit.crystal.frequency.as_hz())))
-}
+/// CL above which a crystal of the low-frequency crystal oscillator needs
+/// capacitors on the board. DS40002061B section 9.5: "Crystals specifying load
+/// capacitance (CL) higher than 6 pF, require external capacitors".
+///
+/// Other documents are less clear. DS40002211A section 10.6 has it "higher than
+/// the ones given in the Table 10-7", which are 18 pF at XTAL1 and 8 pF at
+/// XTAL2, 5.5 pF in series. Atmel-7766J section 6.4 gives the pins no
+/// capacitance, and the figure it refers to has capacitors.
+// TODO: decide whether the ATmega32U4 needs the capacitors whatever the
+// crystal.
+const INTERNAL_LOAD: Capacitance = Capacitance::from_pf(6);
 
 /// The system clock that the chip runs from as it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,24 +286,23 @@ pub(crate) fn clock_source(
         Source::Rc => Selected::Hz(RC_HZ),
         Source::Rc128k => Selected::Hz(watchdog_hz),
         Source::LowFrequencyCrystal => Selected::Crystal(CrystalOscillator {
+            name: "the low-frequency crystal oscillator",
             range: (WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ),
+            internal_load: Some(INTERNAL_LOAD),
             missing: "running from the low-frequency crystal oscillator (CKSEL) without a crystal on \
                       XTAL1 and XTAL2",
             refused: "a crystal other than the 32.768 kHz one of the low-frequency crystal \
                       oscillator (CKSEL)",
         }),
         Source::FullSwingCrystal => Selected::Crystal(CrystalOscillator {
+            name: "the full swing crystal oscillator",
             range: device.clocks.full_swing_crystal_hz.expect("the planner checks it"),
+            internal_load: None,
             missing: "running from the full swing crystal oscillator (CKSEL) without a crystal on \
                       XTAL1 and XTAL2",
             refused: "a crystal outside the range of the full swing crystal oscillator (CKSEL)",
         }),
-        Source::LowPowerCrystal => Selected::Crystal(CrystalOscillator {
-            range: low_power_crystal_range(cksel),
-            missing: "running from the low power crystal oscillator (CKSEL) without a crystal on \
-                      XTAL1 and XTAL2",
-            refused: "a crystal outside the range of the low power crystal oscillator (CKSEL)",
-        }),
+        Source::LowPowerCrystal => Selected::Crystal(low_power_crystal(cksel)),
     })
 }
 
@@ -304,6 +325,21 @@ pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
         Source::Rc | Source::Rc128k | Source::Reserved => [false, false],
     }
 }
+
+/// The low power crystal oscillator, as `cksel` selects it.
+fn low_power_crystal(cksel: u8) -> CrystalOscillator {
+    CrystalOscillator {
+        name: LOW_POWER_CRYSTAL,
+        range: low_power_crystal_range(cksel),
+        internal_load: None,
+        missing: "running from the low power crystal oscillator (CKSEL) without a crystal on XTAL1 \
+                  and XTAL2",
+        refused: "a crystal outside the range of the low power crystal oscillator (CKSEL)",
+    }
+}
+
+/// What findings call the low power crystal oscillator.
+pub(crate) const LOW_POWER_CRYSTAL: &str = "the low power crystal oscillator";
 
 /// The lowest and highest frequency in hertz of a crystal for the low power
 /// crystal oscillator, as CKSEL3..1 select them: DS40002061B table 9-3,

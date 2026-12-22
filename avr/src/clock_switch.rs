@@ -17,10 +17,10 @@
 
 use crate::fuses::{self, Clocks, RC_HZ, Source, StartUp};
 use crate::layout::ModelledRegister;
-use microsim_core::PeripheralFault;
-use microsim_core::chip::oscillator::Pins;
+use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
+use microsim_core::{Finding, PeripheralFault};
 
 /// Oscillator control register, section 6.5.2.
 pub const RCCTRL: u16 = 0x67;
@@ -98,6 +98,8 @@ pub(crate) struct ClockSwitch {
     /// While the external clock or crystal oscillator is enabled: from when
     /// it runs, and its frequency.
     ext: Option<(Time, u64)>,
+    /// What the last write found wrong with the board, until it is taken.
+    findings: Vec<Finding<()>>,
 }
 
 impl ClockSwitch {
@@ -139,6 +141,7 @@ impl ClockSwitch {
             rc: rc.then_some(Time::ZERO),
             held: false,
             ext: (!rc).then_some((Time::ZERO, fused.source_hz)),
+            findings: Vec::new(),
         }
     }
 
@@ -254,6 +257,11 @@ impl ClockSwitch {
         }
     }
 
+    /// What the last write found wrong with the board.
+    pub fn take_findings(&mut self) -> Vec<Finding<()>> {
+        std::mem::take(&mut self.findings)
+    }
+
     /// Section 6.5.2: bits 7 to 1 are reserved, "Do not set these bits".
     /// The section does not say when a new RCFREQ takes effect. The model
     /// changes the frequency at once, as the clock prescaler does.
@@ -323,7 +331,7 @@ impl ClockSwitch {
     /// Internal RC Oscillator, and External Clock modes are allowed". The
     /// RC oscillator as the external clock is not modelled.
     fn start_ext(
-        &self,
+        &mut self,
         clksel0: u8,
         now: Time,
         nets: &Nets,
@@ -347,13 +355,20 @@ impl ClockSwitch {
             // SUT.
             Source::LowPowerCrystal => {
                 let (low, high) = fuses::low_power_crystal_range(excksel);
-                let (part, hz) = fuses::crystal(nets, self.fused.xtal)?.ok_or(no_clock)?;
+                let xtal = self.fused.xtal;
+                let circuit = crystal_circuit(nets, xtal)?.ok_or(no_clock)?;
+                let hz = circuit.crystal.frequency.as_hz();
                 if !(low..=high).contains(&hz) {
                     return Err(PeripheralFault::Circuit {
-                        part,
+                        part: circuit.component,
                         what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
                     });
                 }
+                self.findings.extend(circuit.missing_capacitors(
+                    xtal,
+                    now,
+                    fuses::LOW_POWER_CRYSTAL,
+                ));
                 (fuses::start_up(&self.fused.clocks, excksel, exsut).ck, hz)
             }
             Source::Rc => {

@@ -12,9 +12,10 @@ use std::path::Path;
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone};
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element};
-use microsim_core::units::Frequency;
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical};
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
 use microsim_mchp::{Model, Space};
 
@@ -147,9 +148,11 @@ impl Pair {
             .unprogram("CKDIV8")
             .skip_start_up();
         let mut ours = Standalone::new(config).unwrap();
-        let ends = ["PB6", "PB7"].map(|pin| ours.pin(pin).unwrap());
+        let [input, output] = ["PB6", "PB7"].map(|pin| ours.pin(pin).unwrap());
         let crystal = Crystal::new(Frequency::from_mhz(16));
-        ours.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        let pins = Pins { input, output, ground: ours.rails.gnd };
+        let mut y1 = ours.sim.build_component("Y1", None);
+        add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);
         theirs.reset();
