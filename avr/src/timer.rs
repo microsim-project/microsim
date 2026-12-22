@@ -750,7 +750,7 @@ impl Timer {
     /// The counter stops with it, but what becomes of Tn's edges meanwhile
     /// the datasheets do not say.
     pub fn sleep(&self, mode: Option<u32>) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.external() {
+        if crate::sleep::stops_io(mode) && self.external() {
             return Err(PeripheralFault::Undefined {
                 what: "a sleep mode that stops clkI/O while a timer counts Tn (TCCRnB CSn)",
             });

@@ -85,6 +85,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
 
 #[cfg(test)]
 mod tests;
@@ -679,7 +680,7 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.mode() == Mode::Slave {
+        if sleep::stops_io(mode) && self.mode() == Mode::Slave {
             return Err(PeripheralFault::Unmodelled {
                 what: "a sleep mode that stops clkI/O with the SPI a slave (SPCR SPE, MSTR)",
             });

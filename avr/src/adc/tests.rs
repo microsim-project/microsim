@@ -12,6 +12,7 @@ use microsim_core::units::Voltage;
 
 use super::*;
 use crate::atmega2560::{Standalone, device};
+use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 const VCC: f64 = 5.0;
@@ -34,6 +35,9 @@ const BY_128: u8 = 0b111;
 
 /// SMCR for ADC noise reduction mode (table 11-2), with SE.
 const NOISE_REDUCTION: u8 = 0b001 << 1 | 1;
+
+/// SMCR for idle mode (table 11-2), with SE.
+const IDLE: u8 = 1;
 
 /// Write ADCSRB, ADMUX and ADCSRA, wait for ADSC to clear, and read the
 /// result.
@@ -567,6 +571,42 @@ fn adc_noise_reduction_mode_in_free_running_mode_faults() {
     hold(&mut mcu, "PF0", 2.5);
     let what = "ADC noise reduction mode with the ADC busy or auto triggered";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Section 26.6: "The noise canceler can be used with ADC Noise Reduction
+/// and Idle mode." In idle mode too the ADC starts a conversion as the CPU
+/// halts, and its interrupt wakes the chip, as an ATmega2560 on an Elegoo
+/// Mega 2560 board does (`tests/firmware/analog.c`).
+#[test]
+fn idle_mode_starts_a_conversion_that_wakes_the_chip() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | ADIE | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = IDLE;
+    hold(&mut mcu, "PF0", 2.5);
+    step_to(&mut mcu, INTERRUPT, "halt");
+    assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512));
+}
+
+/// Section 26.6 asks for the ADC not busy before idle mode too, and does not
+/// say whether the noise canceler starts another conversion after the one
+/// that runs.
+#[test]
+fn idle_mode_during_a_conversion_faults() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | ADSC | ADIE | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = IDLE;
+    hold(&mut mcu, "PF0", 2.5);
+    let what = "idle mode with the ADC busy or auto triggered";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Idle mode with the ADC disabled starts nothing.
+#[test]
+fn idle_mode_with_the_adc_disabled_starts_no_conversion() {
+    let mut mcu = chip(board(), INTERRUPT, ADIE | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = IDLE;
+    hold(&mut mcu, "PF0", 2.5);
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping);
+    assert_eq!((mcu.cpu.r[20], adc(&mcu, |regs| regs.adif)), (0, false));
 }
 
 // ---- findings ----

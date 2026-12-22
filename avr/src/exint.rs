@@ -73,7 +73,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
-use crate::sleep::Mode;
+use crate::sleep::{self, Mode};
 use crate::timer::{changed_since, edge_seeing};
 
 // Data-space addresses on the ATmega328P.
@@ -708,7 +708,7 @@ impl Registers for Exint {
     /// Every sleep mode but idle stops clkI/O.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         self.catch_up(cx.cycle.max(self.done), cx);
-        self.io_stopped = mode.is_some();
+        self.io_stopped = sleep::stops_io(mode);
         self.clamping = mode.and_then(Mode::of).is_some_and(Mode::stops_main_clock);
         // The edge detectors that have stopped look at their pins again.
         Ok(true)

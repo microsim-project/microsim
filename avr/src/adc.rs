@@ -49,13 +49,11 @@
 //! The interrupt is requested while ADIF and ADIE are set. Entering its
 //! handler clears ADIF (section 26.8.3).
 //!
-//! In ADC noise reduction mode the noise canceler starts a conversion as the
-//! CPU halts, with the ADC enabled, in single conversion mode and not busy
-//! (section 26.6). The ADC's interrupt wakes the chip. Section 26.6 asks for
-//! ADIE too, but without it the Arduino Mega converts all the same.
-// TODO: measure on hardware whether entering idle mode starts a conversion as
-// section 26.6 says. The core does not tell the peripherals of idle, so the
-// model does not.
+//! In ADC noise reduction and idle mode the noise canceler starts a conversion
+//! as the CPU halts, with the ADC enabled, in single conversion mode and not
+//! busy (section 26.6). The ADC's interrupt wakes the chip. Section 26.6 asks
+//! for ADIE too, but without it the Arduino Mega converts all the same. In
+//! idle mode it starts one as well.
 //!
 //! An ADC clock faster than the 1000 kHz of table 31-9 is a finding.
 //!
@@ -70,9 +68,9 @@
 //! as clear, and a later write of ADEN starts no conversion.
 //!
 //! What the datasheet leaves open is a fault too: a change of ADPS during a
-//! conversion, a conversion of the reserved channels, ADC noise reduction mode
-//! with the ADC busy or auto triggered, and a sleep mode that stops the chip's
-//! clock during a conversion.
+//! conversion, a conversion of the reserved channels, ADC noise reduction and
+//! idle mode with the ADC busy or auto triggered, and a sleep mode that stops
+//! the chip's clock during a conversion.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -633,14 +631,14 @@ impl Registers for Regs {
         self.comparator.acknowledge(vector)
     }
 
-    /// The noise canceler starts a conversion in ADC noise reduction mode.
-    /// The other modes but idle stop the chip's clock, and with it a
+    /// The noise canceler starts a conversion in ADC noise reduction and
+    /// idle mode. The other modes stop the chip's clock, and with it a
     /// conversion.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let Some(mode) = mode.and_then(Mode::of) else {
             return Ok(false);
         };
-        if mode != Mode::AdcNoiseReduction {
+        if mode.stops_main_clock() {
             if self.busy() {
                 return unmodelled("a sleep mode that stops the ADC's clock during a conversion");
             }
@@ -650,7 +648,11 @@ impl Registers for Regs {
             return Ok(false);
         }
         if self.busy() || self.adate {
-            return undefined("ADC noise reduction mode with the ADC busy or auto triggered");
+            return undefined(if mode == Mode::Idle {
+                "idle mode with the ADC busy or auto triggered"
+            } else {
+                "ADC noise reduction mode with the ADC busy or auto triggered"
+            });
         }
         self.requested = Some(cx.cycle);
         Ok(true)

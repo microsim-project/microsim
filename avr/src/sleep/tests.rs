@@ -635,6 +635,45 @@ fn the_spi_as_a_slave_in_a_sleep_mode_that_stops_clkio_is_unmodelled() {
     }
 }
 
+/// Idle mode stops clkCPU and clkFLASH alone (table 10-1), so what runs on
+/// clkI/O or the PLL goes on: a timer counting Tn, the SPI as a slave and
+/// Timer/Counter4 on the PLL's clock are no fault.
+#[test]
+fn idle_mode_leaves_what_runs_on_clkio_running() {
+    let mut mcu = sleeper(crystal(16_000_000), IDLE, |a| {
+        a.ldi(16, 0b111).sts(timer8::TCCR0B, 16);
+        a.ldi(16, 1 << 6).sts(spi::SPCR, 16);
+    });
+    for pin in ["PD4", "PB2", "PB3", "PB5"] {
+        held_high(&mut mcu, pin);
+    }
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping);
+    let (_, config) = mega32u4();
+    let mut mcu = sleeper(config, IDLE, |a| {
+        a.ldi(16, 0b0001_0100).sts(pll::PLLFRQ, 16);
+        a.ldi(16, 1 << 4 | 1 << 1).sts(pll::PLLCSR, 16);
+        let poll = a.here();
+        a.lds(17, pll::PLLCSR).word(0xFF10).rjmp(poll);
+        a.ldi(16, 1).sts(timer10::TCCR4B, 16);
+    });
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping);
+}
+
+/// An edge of the ATmega168P's INT0, which clkI/O detects, wakes the chip
+/// from idle mode, which leaves clkI/O running (DS40002065A table 10-1).
+#[test]
+fn an_edge_that_needs_clkio_wakes_the_chip_from_idle_mode() {
+    let config = crystal_for(atmega168p::device(), 16_000_000);
+    let mut mcu = sleeper(config, IDLE, |a| int0(a, 2));
+    let pin = held_high(&mut mcu, "PD2");
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    mcu.drive(pin, Drive::Low);
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1));
+}
+
 /// Atmel-7766J table 7-1 has power-down mode stop the main clock source,
 /// which the PLL and the USB controller run from.
 #[test]

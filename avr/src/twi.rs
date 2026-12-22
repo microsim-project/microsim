@@ -122,6 +122,7 @@ use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
 
 #[cfg(test)]
 mod tests;
@@ -1142,7 +1143,7 @@ impl Registers for Regs {
 
     /// See the module's "In the sleep modes other than idle".
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        self.asleep = mode.is_some();
+        self.asleep = sleep::stops_io(mode);
         let at_work = self.busy || self.pending.is_some() || self.addressed && !self.twint;
         if self.enabled() && (at_work || self.shifting) {
             return Err(PeripheralFault::Unmodelled {

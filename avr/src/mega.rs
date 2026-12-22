@@ -1219,12 +1219,17 @@ impl Bus for InstructionBus<'_> {
             ComponentFault::Peripheral { peripheral, fault }
         })?;
         let Slept::In(mode) = slept else {
-            return Ok(slept == Slept::Idle);
+            return Ok(false);
         };
         self.request(self.start + 1, Request::Sleep(Some(mode.code())))?;
-        let modes = &self.mem.device.sleep_modes;
-        let (_, wake) = modes.iter().find(|&&(of, _)| of == mode).expect("SLEEP faults otherwise");
-        self.slept = Some(Asleep::In { mode, wake: *wake });
+        let wake = if mode == Mode::Idle {
+            u64::MAX
+        } else {
+            let modes = &self.mem.device.sleep_modes;
+            let found = modes.iter().find(|&&(of, _)| of == mode);
+            found.expect("SLEEP faults otherwise").1
+        };
+        self.slept = Some(Asleep::In { mode, wake });
         Ok(true)
     }
 
@@ -1350,7 +1355,7 @@ impl Cpu {
         Ok((0, in_boot))
     }
 
-    /// Go on in a sleep mode other than idle, with `lines` requested: the
+    /// Go on in a sleep mode, with `lines` requested: the
     /// step to take, or `None` once the CPU runs again. See
     /// [`crate::sleep`].
     #[cold]
@@ -1369,8 +1374,9 @@ impl Cpu {
                 let clock = chip.clock();
                 let at = clock.edge_at_or_after(clock.time_of_edge(self.cycles) + start_up);
                 // The CPU wakes, and clkI/O runs again a little later.
-                let at = at + CLOCKS_LATER;
-                self.woken_for = CLOCKS_LATER;
+                let later = if mode.stops_io() { CLOCKS_LATER } else { 0 };
+                let at = at + later;
+                self.woken_for = later;
                 self.asleep = Some(Asleep::Waking(at));
                 at
             }

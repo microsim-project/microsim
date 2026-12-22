@@ -59,6 +59,7 @@ use microsim_core::sim::{Clock, first};
 use super::Shared;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::TimerClock;
+use crate::sleep;
 
 // Data-space addresses, of Timer/Counter4 on the ATmega32U4. The ATmega328P
 // has no such timer.
@@ -1079,7 +1080,7 @@ impl Registers for Timer10 {
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         let running = self.tccrb & TCCR4B_CS != 0;
-        if mode.is_some() && running && self.clock != TimerClock::default() {
+        if sleep::stops_io(mode) && running && self.clock != TimerClock::default() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a sleep mode with Timer/Counter4 running from the PLL (PLLFRQ PLLTM)",
             });

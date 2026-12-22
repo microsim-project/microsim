@@ -24,7 +24,7 @@ use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
-use crate::sleep::{Mode, Slept};
+use crate::sleep::{self, Mode, Slept};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -259,7 +259,7 @@ impl System {
             return Ok(Slept::Not);
         }
         if code == 0 {
-            return Ok(Slept::Idle);
+            return Ok(Slept::In(Mode::Idle));
         }
         let mode = Mode::of(code).filter(|mode| self.modes.contains(mode)).ok_or(
             PeripheralFault::Undefined { what: "SLEEP with a reserved sleep mode (SMCR SM2:0)" },
@@ -284,7 +284,7 @@ impl System {
     /// run again.
     pub(crate) fn wake_up_time(&self, mode: Mode) -> Time {
         let ck = match mode {
-            Mode::AdcNoiseReduction => 0,
+            Mode::Idle | Mode::AdcNoiseReduction => 0,
             Mode::PowerDown | Mode::PowerSave => self.start_up().ck,
             Mode::Standby | Mode::ExtendedStandby => STANDBY_CK,
         };
@@ -558,7 +558,7 @@ impl Peripheral for System {
             }
         }
         if let Some(io) = cx.shared::<Shared>().io_clock {
-            cx.gate(io, mode.is_none());
+            cx.gate(io, !sleep::stops_io(mode));
         }
         Ok(())
     }
