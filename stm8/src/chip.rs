@@ -67,7 +67,7 @@ use std::ops::Range;
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
-    Request, SharedState, Step as CoreStep, SupplyPin, Wiring,
+    Request, SharedState, Step as CoreStep, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
@@ -77,10 +77,12 @@ use microsim_core::sim::net::{Electrical, NetId};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
-use crate::clk::{Clk, Crystal};
+use crate::clk::Clk;
 use microsim_desc::set_param;
 
-use crate::description::{Description, MemoryKind, OptionBit, PeripheralDescription, VECTORS};
+use crate::description::{
+    Description, MemoryKind, OptionBit, PadDescription, PeripheralDescription, VECTORS,
+};
 use crate::flag::{I0, I1};
 use crate::gate::ClockDomains;
 use crate::itc::Itc;
@@ -115,29 +117,20 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What an STM8 chip is built from: the part, as its description gives
-/// it, the values of its parameters, and the HSE crystal on the board, if
-/// there is one.
+/// it, and the values of its parameters.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
     params: Params,
     skip_start_up: bool,
-    crystal: Option<Crystal>,
 }
 
 impl Config {
     /// The part `device`, with its parameters as the simulation chooses
-    /// them, on a board without an HSE crystal.
+    /// them.
     pub fn new(device: &'static Description) -> Config {
         let params = Params::default();
-        Config { device, params, skip_start_up: false, crystal: None }
-    }
-
-    /// The HSE crystal on OSCIN and OSCOUT. Building the chip fails if its
-    /// datasheet does not allow its frequency. See [`crate::clk`].
-    pub fn crystal(mut self, crystal: Crystal) -> Config {
-        self.crystal = Some(crystal);
-        self
+        Config { device, params, skip_start_up: false }
     }
 
     /// Run the first instruction at power-on, without the wait of tTEMP,
@@ -897,13 +890,9 @@ fn new_i2c(
 }
 
 /// The clock controller, of the kind its variant names, requesting its
-/// interrupt, with `crystal` on the board, if the kind allows it, and
-/// `lsi_en`, the option bit that lets the LSI be the master clock.
-fn new_clk(
-    peripheral: &PeripheralDescription,
-    crystal: Option<Crystal>,
-    lsi_en: Option<OptionBit>,
-) -> Result<Clk, String> {
+/// interrupt, with `lsi_en`, the option bit that lets the LSI be the master
+/// clock.
+fn new_clk(peripheral: &PeripheralDescription, lsi_en: Option<OptionBit>) -> Result<Clk, String> {
     let name = &peripheral.name;
     let Some(kind) = clk::Kind::of(peripheral.variant.as_deref()) else {
         return Err(format!("{name} names no kind of CLK"));
@@ -911,10 +900,22 @@ fn new_clk(
     let Some(irq) = peripheral.interrupt("global") else {
         return Err(format!("{name} needs an interrupt"));
     };
-    if let Some(crystal) = crystal {
-        crystal.check(kind)?;
-    }
-    Ok(clk::new(peripheral.base, irq, crystal, lsi_en))
+    Ok(clk::new(peripheral.base, irq, kind, lsi_en))
+}
+
+/// The nets of OSCIN and OSCOUT among `pins`, if the package has both, with
+/// the chip's ground.
+fn oscillator_pins(
+    device: &Description,
+    pins: &BTreeMap<String, NetId>,
+    ground: NetId,
+) -> Option<oscillator::Pins> {
+    let net = |signal: &str| {
+        let carries = |pad: &&PadDescription| pad.functions.iter().any(|name| name == signal);
+        pins.get(&device.pads.iter().find(carries)?.name).copied()
+    };
+    let [input, output] = gpio::OSCILLATOR;
+    Some(oscillator::Pins { input: net(input)?, output: net(output)?, ground })
 }
 
 /// The AWU, behind its gate, requesting its interrupt.
@@ -1006,7 +1007,7 @@ impl Core for Processor {
     /// put on a net of the board, named like `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, params, skip_start_up, crystal } = config;
+        let Config { device, params, skip_start_up } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let component = sim.component();
         let delay = match skip_start_up {
@@ -1087,7 +1088,7 @@ impl Core for Processor {
                 }
                 ("clk", _) => {
                     let lsi_en = device.option_bit("LSI_EN");
-                    let new = new_clk(peripheral, crystal, lsi_en).map_err(refuse)?;
+                    let new = new_clk(peripheral, lsi_en).map_err(refuse)?;
                     *clk.insert(peripherals.push(name, new))
                 }
                 ("beep", _) => {
@@ -1139,13 +1140,11 @@ impl Core for Processor {
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };
-        if crystal.is_some() && clk.is_none() {
-            return Err(refuse("it has a crystal and no CLK to run it".to_owned()));
-        }
 
         let mut chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
         let domains = place(&mut chip, &clocked, lsi.hz, clk.is_some());
-        let chip = chip.with_shared(SharedState::new(Shared::new(lsi, domains)));
+        let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
+        let chip = chip.with_shared(SharedState::new(Shared::new(lsi, domains, oscillator)));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor {
             cpu,

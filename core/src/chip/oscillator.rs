@@ -27,9 +27,9 @@
 
 use std::fmt;
 
-use crate::ComponentId;
 use crate::sim::net::{Crystal, Element, ElementId, NetId, Nets};
 use crate::units::{Capacitance, Resistance};
+use crate::{ComponentId, PeripheralFault};
 
 /// The nets of a crystal oscillator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,14 +80,28 @@ pub enum Why {
     Driven,
 }
 
-impl fmt::Display for Why {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Why {
+    /// What the part is, in words.
+    pub fn what(self) -> &'static str {
+        match self {
             Why::CrystalElsewhere => "a crystal that does not join the oscillator's pins",
             Why::SecondCrystal => "a second crystal on the oscillator's pins",
             Why::Element => "a part that a crystal's circuit does not have there",
             Why::Driven => "a driver on a net of a crystal's circuit",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.what())
+    }
+}
+
+/// The fault of an oscillator that is started with such a circuit.
+impl From<Unrecognised> for PeripheralFault {
+    fn from(Unrecognised { component, why }: Unrecognised) -> PeripheralFault {
+        PeripheralFault::Circuit { part: component, what: why.what() }
     }
 }
 

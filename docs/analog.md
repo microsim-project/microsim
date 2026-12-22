@@ -72,4 +72,7 @@ Anything else on those nets is refused by name: a crystal that is on one pin
 only, a second one, any other element, and a part that drives or pulls one of
 the nets. Inputs that only listen are fine.
 
-No chip uses this yet. Each still takes its crystal as a setting.
+An STM8S runs its HSE from the crystal on OSCIN and OSCOUT. It looks for it when
+the firmware starts the HSE, and faults over a circuit that it does not know, or
+a crystal outside its datasheet's range, naming the part. The other chips take
+their crystal as a setting.

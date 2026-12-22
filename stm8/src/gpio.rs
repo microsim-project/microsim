@@ -14,8 +14,10 @@
 //! The SWIM pin is the port's only once CFG_GCR.SWD is set: until then
 //! SWIM has it, and making it an output faults (section 1.3.3). OSCIN
 //! and OSCOUT, the HSE crystal's pins, are the port's while the HSE is off,
-//! and making one an output while it runs faults, as does starting the HSE
-//! with one an output (see [`crate::clk`]).
+//! and making one an output or pulling it up while it runs faults, as does
+//! starting the HSE with one so (see [`crate::clk`]). IDR reads both as 0 while
+//! a crystal is between them and nothing drives them, as it does a floating pin
+//! that nothing is connected to. No document says what it reads there.
 //!
 //! A peripheral's output, such as UART1's TX, reaches its pin over a net
 //! of its own, named like `UART1.TX`. While the peripheral drives that
@@ -49,6 +51,7 @@
 use std::collections::BTreeMap;
 use std::iter;
 
+use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -88,9 +91,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The pad that SWIM uses, as its description names its function.
 const SWIM: &str = "SWIM.SWIM";
 
-/// The pads of the HSE crystal, as their descriptions name their
-/// functions.
-const OSCILLATOR: [&str; 2] = ["CLK.OSCIN", "CLK.OSCOUT"];
+/// The pads of the HSE crystal, OSCIN and OSCOUT, as their descriptions name
+/// their functions.
+pub const OSCILLATOR: [&str; 2] = ["CLK.OSCIN", "CLK.OSCOUT"];
 
 /// The pads whose external interrupt the datasheets except from waking the
 /// chip from Halt or Active-halt mode, by the footnote "Except PA1" to port
@@ -317,8 +320,9 @@ impl Regs {
     /// reads as 0. So does a floating pin, but on hardware it would be
     /// noise: if something on the board is connected to it, that is a
     /// finding. A pin nothing is connected to is usually one the firmware
-    /// does not look at, although it reads the whole register. A pin
-    /// driven to a level nobody knows reads as 0 and is always a finding.
+    /// does not look at, although it reads the whole register. So are OSCIN
+    /// and OSCOUT with a crystal. Any other pin at a level nobody knows reads
+    /// as 0 and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u8 {
         let time = cx.time();
         let mut value = 0;
@@ -329,6 +333,7 @@ impl Regs {
                 Level::Floating if cx.nets.driver_count(net) > 1 => {
                     cx.report(Finding::floating_input(net, time, "a GPIO input register"));
                 }
+                Level::Unknown if self.on_crystal(pin, cx) => {}
                 Level::Unknown | Level::Conflict => {
                     cx.report(Finding::unknown_input(net, time, "a GPIO input register"));
                 }
@@ -366,12 +371,27 @@ impl Regs {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)",
             });
         }
-        if self.ddr & self.oscillator != 0 && cx.shared::<Shared>().hse_on {
+        if self.drives_oscillator() && cx.shared::<Shared>().hse_on {
             return Err(PeripheralFault::Unmodelled {
-                what: "an output on OSCIN or OSCOUT while the HSE runs",
+                what: "an output or a pull-up on OSCIN or OSCOUT while the HSE runs",
             });
         }
         Ok(())
+    }
+
+    /// Whether the port drives OSCIN or OSCOUT as an output, or pulls it up.
+    fn drives_oscillator(&self) -> bool {
+        (self.ddr | self.cr1) & self.oscillator != 0
+    }
+
+    /// Whether pad `pin` is OSCIN or OSCOUT, with a crystal between them and
+    /// nothing that drives them.
+    fn on_crystal(&self, pin: usize, cx: &BusCx) -> bool {
+        self.oscillator & 1 << pin != 0
+            && cx
+                .shared::<Shared>()
+                .oscillator
+                .is_some_and(|pins| matches!(crystal_circuit(cx.nets, pins), Ok(Some(_))))
     }
 }
 
@@ -419,8 +439,8 @@ impl MemoryMapped for Regs {
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         new.check(cx)?;
-        // Tell the HSE whether its pins are outputs, if the port has them.
-        let driven = new.ddr & new.oscillator != 0;
+        // Tell the HSE whether the port drives its pins, if it has them.
+        let driven = new.drives_oscillator();
         if self.oscillator != 0 && cx.shared::<Shared>().oscillator_pins_driven != driven {
             cx.shared_mut::<Shared>().oscillator_pins_driven = driven;
         }

@@ -1,14 +1,16 @@
 //! The HSE and switching the master clock, on an STM8S103F3 with an 8 MHz
-//! crystal of the typical start-up time, 1 ms, unless a test says
-//! otherwise. The programs run from 0x8000, where reset goes, and those
-//! that mark a moment do it on PD4, a push-pull output.
+//! crystal on its pins, unless a test says otherwise. The programs run from
+//! 0x8000, where reset goes, and those that mark a moment do it on PD4, a
+//! push-pull output.
 
 use microsim_asm::stm8_asm;
-use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::Why;
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Element, Level, NetId};
+use microsim_core::units::{Capacitance, Frequency, Resistance};
+use microsim_core::{Component, ComponentFault};
 use microsim_loader::parse_ihex;
 
 use super::*;
@@ -24,22 +26,52 @@ const SWR_ADDR: u32 = 0x50C4;
 const SWCR_ADDR: u32 = 0x50C5;
 
 /// The crystal of the tests.
-const CRYSTAL: Crystal = Crystal { hz: 8_000_000, start_up: Crystal::TYPICAL_START_UP };
+const CRYSTAL: Crystal = Crystal::new(Frequency::from_mhz(8));
 
 /// 2048 cycles of [`CRYSTAL`], HSECNT as shipped.
 const STABILISATION: Time = Time::from_us(256);
 
-/// A chip built from `config`, running `hex`, starting at once.
-fn chip_with(config: Config, hex: &str) -> Standalone {
+/// A chip of `device` with nothing on its pins, running `hex`, starting at
+/// once.
+fn bare_chip(device: &'static Description, hex: &str) -> Standalone {
+    let config = Config::new(device);
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
 }
 
+/// The nets of OSCIN and OSCOUT, PA1 and PA2. DS6120 rev 15 table 6.
+fn oscillator_pins(mcu: &Standalone) -> [NetId; 2] {
+    ["PA1", "PA2"].map(|pin| mcu.pin(pin).unwrap())
+}
+
+/// Put `element` on the board as the part `reference`.
+fn place(mcu: &mut Standalone, reference: &str, element: Element) {
+    let rails = mcu.rails;
+    mcu.sim.build_component(reference, None).on(rails).add_element(element);
+}
+
+/// A chip of `device` with `crystal` as Y1 on its pins, running `hex`.
+fn chip_on(device: &'static Description, crystal: Crystal, hex: &str) -> Standalone {
+    let mut mcu = bare_chip(device, hex);
+    let ends = oscillator_pins(&mcu);
+    place(&mut mcu, "Y1", Element::Crystal { ends, crystal });
+    mcu
+}
+
 /// A chip of `device` with [`CRYSTAL`], running `hex`.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    chip_with(Config::new(device).crystal(CRYSTAL), hex)
+    chip_on(device, CRYSTAL, hex)
 }
+
+/// The CLK's fault over the part `reference` of the board, which is `what`.
+fn over(reference: &str, what: &'static str) -> ComponentFault {
+    let part = Component { reference: reference.into(), value: None };
+    ComponentFault::Circuit { peripheral: "CLK".into(), part: part.into(), what }
+}
+
+/// Firmware that starts the HSE.
+const START: &str = stm8_asm!("mov 0x50C1, #0x01\n jra .");
 
 /// An STM8S103F3 with [`CRYSTAL`], running `hex`.
 fn chip(hex: &str) -> Standalone {
@@ -73,7 +105,7 @@ const OPT5: u32 = 0x4809;
 #[test]
 fn hseen_starts_the_hse_which_is_ready_after_its_start_up_time_and_2048_cycles() {
     let mut mcu = chip(stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra ."));
-    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    let ready = TYPICAL_START_UP + STABILISATION;
     run(&mut mcu, ready);
     assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01);
     run(&mut mcu, ready + Time::from_us(5));
@@ -85,17 +117,17 @@ fn hseen_starts_the_hse_which_is_ready_after_its_start_up_time_and_2048_cycles()
 /// time, 2048, 128, 8 or 0.5 HSE cycles, here of a 1 MHz crystal.
 #[test]
 fn hsecnt_sets_the_stabilisation_time() {
-    let crystal = Crystal { hz: 1_000_000, ..CRYSTAL };
+    let crystal = Crystal::new(Frequency::from_mhz(1));
     for (hsecnt, stabilisation) in [
         (0x00, Time::from_us(2048)),
         (0xB4, Time::from_us(128)),
         (0xD2, Time::from_us(8)),
         (0xE1, Time::from_ns(500)),
     ] {
-        let config = Config::new(stm8s103::device()).crystal(crystal);
-        let mut mcu = chip_with(config, stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra ."));
+        let hex = stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra .");
+        let mut mcu = chip_on(stm8s103::device(), crystal, hex);
         program_option(&mut mcu, OPT5, hsecnt);
-        let ready = Crystal::TYPICAL_START_UP + stabilisation;
+        let ready = TYPICAL_START_UP + stabilisation;
         run(&mut mcu, ready);
         assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01, "HSECNT {hsecnt:#04x}");
         run(&mut mcu, ready + Time::from_us(5));
@@ -131,22 +163,89 @@ fn clearing_hseen_stops_the_hse() {
 /// DS6120 rev 15 table 33: the crystal is of 1 to 16 MHz on the STM8S103,
 /// and DS5839 rev 13 table 32 of 1 to 24 MHz on the STM8S207.
 #[test]
-fn a_crystal_outside_what_the_datasheet_allows_is_refused() {
-    let crystal = Crystal { hz: 20_000_000, ..CRYSTAL };
-    let config = Config::new(stm8s103::device()).crystal(crystal);
-    let error = Standalone::new(config).err().unwrap();
-    assert!(error.to_string().contains("outside the 1000000 to 16000000 Hz"), "{error}");
-    let config = Config::new(stm8s103::device()).crystal(Crystal { hz: 999_999, ..CRYSTAL });
-    assert!(Standalone::new(config).is_err());
-    assert!(Standalone::new(Config::new(stm8s207::device()).crystal(crystal)).is_ok());
+fn the_hse_with_a_crystal_outside_what_the_datasheet_allows_faults() {
+    let (small, large) = (stm8s103::device(), stm8s207::device());
+    for (device, hz, max) in [
+        (small, 999_999, Some(16)),
+        (small, 1_000_000, None),
+        (small, 16_000_000, None),
+        (small, 16_000_001, Some(16)),
+        (large, 999_999, Some(24)),
+        (large, 24_000_000, None),
+        (large, 24_000_001, Some(24)),
+    ] {
+        let mut mcu = chip_on(device, Crystal::new(Frequency::from_hz(hz)), START);
+        let what = match max {
+            None => {
+                run(&mut mcu, Time::from_ms(1));
+                continue;
+            }
+            Some(16) => "a crystal outside the 1 to 16 MHz of the chip's datasheet",
+            Some(_) => "a crystal outside the 1 to 24 MHz of the chip's datasheet",
+        };
+        assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), over("Y1", what), "{hz} Hz");
+    }
+}
+
+/// DS6120 rev 15 table 33 note 4: tSU(HSE) "can vary significantly with the
+/// crystal manufacturer", so a crystal that gives its own has that one.
+#[test]
+fn a_crystal_that_gives_its_start_up_time_takes_that_long() {
+    let start_up = Time::from_ms(3);
+    let crystal = Crystal { start_up: Some(start_up), ..CRYSTAL };
+    let mut mcu = chip_on(stm8s103::device(), crystal, START);
+    run(&mut mcu, start_up + STABILISATION - Time::from_us(5));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01);
+    run(&mut mcu, start_up + STABILISATION + Time::from_us(5));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+}
+
+/// DS6120 rev 15 figure 18: a capacitor from either end of the resonator to
+/// ground.
+#[test]
+fn the_hse_runs_from_a_crystal_with_its_load_capacitors() {
+    let mut mcu = chip(START);
+    let gnd = mcu.rails.gnd;
+    for (reference, pin) in ["C1", "C2"].into_iter().zip(oscillator_pins(&mcu)) {
+        let capacitance = Capacitance::from_pf(20);
+        place(&mut mcu, reference, Element::Capacitor { ends: [pin, gnd], capacitance });
+    }
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
+}
+
+/// A part that DS6120 rev 15 figure 18 does not have stops the HSE from
+/// starting, by its name.
+#[test]
+fn the_hse_with_a_part_that_does_not_belong_on_its_pins_faults() {
+    let mut mcu = chip(START);
+    let ends = oscillator_pins(&mcu);
+    place(&mut mcu, "Y2", Element::Crystal { ends, crystal: CRYSTAL });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), over("Y2", Why::SecondCrystal.what()));
+
+    let mut mcu = chip(START);
+    let ends = [mcu.pin("PA1").unwrap(), mcu.rails.vcc];
+    let resistance = Resistance::from_ohms(10_000);
+    place(&mut mcu, "R1", Element::Resistor { ends, resistance });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), over("R1", Why::Element.what()));
+}
+
+/// The board may have a crystal that the firmware does not use, and then the
+/// chip runs from the HSI as without one.
+#[test]
+fn a_crystal_changes_nothing_while_the_hse_is_off() {
+    let mut mcu = chip(stm8_asm!("jra ."));
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
 }
 
 /// Without a crystal on the board there is nothing for the HSE to run.
 #[test]
 fn the_hse_on_a_board_without_a_crystal_faults() {
     let what = "the HSE on a board without a crystal (CLK_ECKR.HSEEN)";
-    for hex in [stm8_asm!("mov 0x50C1, #0x01\n jra ."), stm8_asm!("mov 0x50C4, #0xB4\n jra .")] {
-        let mut mcu = chip_with(Config::new(stm8s103::device()), hex);
+    for hex in [START, stm8_asm!("mov 0x50C4, #0xB4\n jra .")] {
+        let mut mcu = bare_chip(stm8s103::device(), hex);
         assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
     }
 }
@@ -156,16 +255,61 @@ fn the_hse_on_a_board_without_a_crystal_faults() {
 #[test]
 fn an_output_on_oscin_or_oscout_while_the_hse_runs_faults() {
     let mut mcu = chip(stm8_asm!("mov 0x50C1, #0x01\n mov 0x5002, #0x02\n jra ."));
-    let what = "an output on OSCIN or OSCOUT while the HSE runs";
+    let what = "an output or a pull-up on OSCIN or OSCOUT while the HSE runs";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("PA", what));
 
     let mut mcu = chip(stm8_asm!("mov 0x5002, #0x04\n mov 0x50C1, #0x01\n jra ."));
-    let what = "the HSE while a port drives OSCIN or OSCOUT as an output";
+    let what = "the HSE while a port drives or pulls up OSCIN or OSCOUT";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
 
     // PA3 is no pin of the crystal's.
     let mut mcu = chip(stm8_asm!("mov 0x5002, #0x08\n mov 0x50C1, #0x01\n jra ."));
     run(&mut mcu, Time::from_ms(2));
+}
+
+/// RM0016 rev 14 table 21: CR1 pulls an input up, which neither it nor the
+/// datasheets describe on the pins of a running HSE.
+#[test]
+fn a_pull_up_on_oscin_or_oscout_while_the_hse_runs_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C1, #0x01\n mov 0x5003, #0x02\n jra ."));
+    let what = "an output or a pull-up on OSCIN or OSCOUT while the HSE runs";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("PA", what));
+
+    let mut mcu = chip(stm8_asm!("mov 0x5003, #0x04\n mov 0x50C1, #0x01\n jra ."));
+    let what = "the HSE while a port drives or pulls up OSCIN or OSCOUT";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
+
+    // Let go of just before the HSE starts.
+    let hex = stm8_asm!("mov 0x5003, #0x06\n mov 0x5003, #0x00\n mov 0x50C1, #0x01\n jra .");
+    run(&mut chip(hex), Time::from_ms(2));
+}
+
+/// RM0016 rev 14 section 11.9.2: PA_IDR reads the whole port, so firmware
+/// that looks at PA3 reads the crystal's pins with it. They have no logic
+/// level, and read as 0, as pins that nothing drives do.
+#[test]
+fn reading_a_port_with_a_crystal_on_two_of_its_pins_gives_the_others() {
+    for hex in [
+        stm8_asm!("mov 0x5003, #0x08\n loop: ld a, 0x5001\n ld 0x0000, a\n jra loop"),
+        stm8_asm!(
+            "mov 0x5003, #0x08\n mov 0x50C1, #0x01\n loop: ld a, 0x5001\n ld 0x0000, a\n\
+             jra loop"
+        ),
+    ] {
+        let mut mcu = chip(hex);
+        run(&mut mcu, Time::from_ms(2));
+        assert_eq!(read(&mut mcu, 0x0000), 0x08);
+    }
+}
+
+/// While the port drives a pin of the crystal's, the level that the pin takes
+/// matters, and it is not modelled.
+#[test]
+fn reading_a_pin_that_the_port_pulls_up_against_a_crystal_faults() {
+    let mut mcu = chip(stm8_asm!("mov 0x5003, #0x02\n nop\n ld a, 0x5001\n jra ."));
+    let fault = fault_by(&mut mcu, Time::from_ms(1));
+    let ComponentFault::Unsolved { net, parts, .. } = fault else { panic!("{fault}") };
+    assert_eq!((&net[..], &parts[0].reference[..]), ("PA1", "Y1"));
 }
 
 // ---- switching ----
@@ -187,7 +331,7 @@ const AUTOMATIC: &str = stm8_asm!(
 #[test]
 fn automatic_switching_switches_once_the_hse_is_ready() {
     let mut mcu = chip(AUTOMATIC);
-    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    let ready = TYPICAL_START_UP + STABILISATION;
     run(&mut mcu, Time::from_ms(1));
     assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
     assert_eq!(read(&mut mcu, SWR_ADDR), 0xB4);
@@ -251,7 +395,7 @@ fn swif_with_swien_requests_the_clk_interrupt() {
     run(&mut mcu, Time::from_ms(3));
     assert_eq!(read(&mut mcu, 0x0000), 1);
     assert_eq!(read(&mut mcu, SWCR_ADDR), 0x06);
-    let ready = Crystal::TYPICAL_START_UP + STABILISATION;
+    let ready = TYPICAL_START_UP + STABILISATION;
     let handled = marked(&mcu, "PD4").unwrap();
     assert!(handled >= ready && handled <= ready + Time::from_us(10), "{handled}");
 }
@@ -370,8 +514,8 @@ fn a_value_of_clk_swr_that_selects_no_clock_is_undefined() {
 /// which OPT7 sets, and which the FLASH refuses.
 #[test]
 fn switching_to_a_crystal_above_16_mhz_faults() {
-    let config = Config::new(stm8s207::device()).crystal(Crystal { hz: 24_000_000, ..CRYSTAL });
-    let mut mcu = chip_with(config, AUTOMATIC);
+    let crystal = Crystal::new(Frequency::from_mhz(24));
+    let mut mcu = chip_on(stm8s207::device(), crystal, AUTOMATIC);
     let what = "a master clock above 16 MHz, which needs the flash wait state of OPT7";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("CLK", what));
 }
@@ -694,7 +838,7 @@ fn with_fhwu_the_chip_wakes_from_halt_on_the_hsi_and_the_hse_starts_again() {
     assert_eq!(read(&mut mcu, SWR_ADDR), 0xE1);
     assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
     assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01);
-    run(&mut mcu, EDGE + T_WU_H + Crystal::TYPICAL_START_UP + STABILISATION + SLACK);
+    run(&mut mcu, EDGE + T_WU_H + TYPICAL_START_UP + STABILISATION + SLACK);
     assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);
 }
 

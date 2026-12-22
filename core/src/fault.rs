@@ -7,7 +7,7 @@
 use std::fmt;
 
 use crate::sim::Time;
-use crate::{Component, FindingKind};
+use crate::{Component, ComponentId, FindingKind};
 
 /// What stops a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +73,10 @@ pub enum ComponentFault {
     Unmodelled { what: &'static str },
     /// The peripheral named `peripheral` stopped the run with `fault`.
     Peripheral { peripheral: String, fault: PeripheralFault },
+    /// The peripheral named `peripheral` cannot work with `part` on the board,
+    /// for what it is or where it is. A [`PeripheralFault::Circuit`], with the
+    /// part named.
+    Circuit { peripheral: String, part: Box<Component>, what: &'static str },
     /// Firmware used a value the datasheet leaves undefined, such as a
     /// register's before it was first written. On hardware it could be
     /// anything.
@@ -113,6 +117,9 @@ impl fmt::Display for ComponentFault {
             ComponentFault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
             ComponentFault::Peripheral { ref peripheral, ref fault } => {
                 write!(f, "{peripheral}: {fault}")
+            }
+            ComponentFault::Circuit { ref peripheral, ref part, what } => {
+                write!(f, "{peripheral}: {part} on the board, {what}, is not modelled yet")
             }
             ComponentFault::Undefined { what } => {
                 write!(f, "{what}, which the datasheet leaves undefined")
@@ -167,6 +174,10 @@ pub enum PeripheralFault {
     Undefined { what: &'static str },
     /// An access at an address where the peripheral has nothing.
     BadDataAddress { addr: u32 },
+    /// The component `part` of the board is `what`, which the peripheral
+    /// cannot work with, such as a second crystal on an oscillator's pins. The
+    /// simulation names the part: see [`ComponentFault::Circuit`].
+    Circuit { part: ComponentId, what: &'static str },
 }
 
 impl fmt::Display for PeripheralFault {
@@ -184,6 +195,9 @@ impl fmt::Display for PeripheralFault {
             }
             PeripheralFault::BadDataAddress { addr } => {
                 write!(f, "data access outside memory at {addr:#06x}")
+            }
+            PeripheralFault::Circuit { what, .. } => {
+                write!(f, "a part of the board, {what}, is not modelled yet")
             }
         }
     }
@@ -203,6 +217,20 @@ mod tests {
             fault: PeripheralFault::Unmodelled { what: "USART parity (PCE)" },
         };
         assert_eq!(fault.to_string(), "USART2: USART parity (PCE) is not modelled yet");
+    }
+
+    /// A fault over a part of the board says which part, after the
+    /// peripheral.
+    #[test]
+    fn a_fault_over_a_part_of_the_board_names_the_part() {
+        let part = Component { reference: "Y2".into(), value: Some("8 MHz".into()) };
+        let what = "a second crystal on the oscillator's pins";
+        let fault = ComponentFault::Circuit { peripheral: "CLK".into(), part: part.into(), what };
+        assert_eq!(
+            fault.to_string(),
+            "CLK: Y2 (8 MHz) on the board, a second crystal on the oscillator's pins, is not \
+             modelled yet"
+        );
     }
 
     /// A register without a model is named after its peripheral, or its

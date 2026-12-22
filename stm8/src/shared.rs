@@ -1,5 +1,7 @@
 //! What the peripherals of an STM8 chip share, which a reset puts back.
 
+use microsim_core::chip::oscillator::Pins;
+
 use crate::clk::CpuClock;
 use crate::gate::{ClockDomains, Hold};
 use crate::lsi::{Lsi, Oscillator};
@@ -25,10 +27,13 @@ pub struct Shared {
     pub afr: u8,
     /// HSECNT, OPT5, which the FLASH loads at reset: see [`crate::clk`].
     pub hsecnt: u8,
+    /// The nets of OSCIN and OSCOUT, if the package has them.
+    pub oscillator: Option<Pins>,
     /// The HSE oscillator is on, and has OSCIN and OSCOUT: see
     /// [`crate::clk`].
     pub hse_on: bool,
-    /// A port drives OSCIN or OSCOUT as an output: see [`crate::gpio`].
+    /// A port drives OSCIN or OSCOUT as an output, or pulls it up: see
+    /// [`crate::gpio`].
     pub oscillator_pins_driven: bool,
     /// fCPU, which CLK_CKDIVR's CPUDIV divides: see [`crate::clk`].
     pub cpu_clock: CpuClock,
@@ -37,13 +42,13 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// As after reset, with the LSI `lsi` and the clock domains `domains`:
-    /// SWIM has its pin, every gate is open with its peripheral idle, the LSI
-    /// and the HSE are off, no port drives a pin, fCPU is fMASTER, the WWDG is
-    /// stopped, and no AFR bit is set and HSECNT is 0x00 until the FLASH loads
-    /// them. RM0016 rev 14, sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and
-    /// 15.9.1.
-    pub fn new(lsi: Lsi, domains: ClockDomains) -> Shared {
+    /// As after reset, with the LSI `lsi`, the clock domains `domains` and
+    /// OSCIN and OSCOUT on the nets of `oscillator`: SWIM has its pin, every
+    /// gate is open with its peripheral idle, the LSI and the HSE are off, no
+    /// port drives a pin, fCPU is fMASTER, the WWDG is stopped, and no AFR bit
+    /// is set and HSECNT is 0x00 until the FLASH loads them. RM0016 rev 14,
+    /// sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
+    pub fn new(lsi: Lsi, domains: ClockDomains, oscillator: Option<Pins>) -> Shared {
         Shared {
             swim_disabled: false,
             gates: [0xFF; 2],
@@ -52,6 +57,7 @@ impl Shared {
             lsi: Oscillator::new(lsi),
             afr: 0,
             hsecnt: 0,
+            oscillator,
             hse_on: false,
             oscillator_pins_driven: false,
             cpu_clock: CpuClock::new(),

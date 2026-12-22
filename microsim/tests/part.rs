@@ -577,6 +577,34 @@ fn an_stm8_built_by_name_runs_its_firmware() {
     assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
 }
 
+/// RM0016 rev 14 section 9.2.2: the firmware sets SWEN and selects the HSE,
+/// and then raises PD4 once SWBSY clears. DS6120 rev 15 table 33: the crystal
+/// is of 1 to 16 MHz.
+#[test]
+fn an_stm8_built_by_name_runs_from_the_crystal_on_its_pins() {
+    // mov PD_DDR, #0x10; mov PD_CR1, #0x10; mov CLK_SWCR, #0x02;
+    // mov CLK_SWR, #0xB4; wait: btjt CLK_SWCR, #0, wait; bset PD_ODR, #4;
+    // jra .
+    let data = vec![
+        0x35, 0x10, 0x50, 0x11, 0x35, 0x10, 0x50, 0x12, 0x35, 0x02, 0x50, 0xC5, 0x35, 0xB4, 0x50,
+        0xC4, 0x72, 0x00, 0x50, 0xC5, 0xFB, 0x72, 0x18, 0x50, 0x0F, 0x20, 0xFE,
+    ];
+    let run = |hz| {
+        let (mut sim, rails, led) = board();
+        let u1 = part("STM8S103F3P").unwrap().pad("PD4", led).unwrap().rails(rails);
+        let u1 = u1.crystal("PA1", "PA2", hz).unwrap();
+        let segments = [Segment { addr: 0x8000, data: data.clone() }];
+        u1.segments(&segments).build("U1", &mut sim).unwrap();
+        sim.run_until(Time::from_ms(10)).map(|_| levels(&sim, led))
+    };
+    assert_eq!(run(8_000_000).unwrap().last(), Some(&Level::High));
+    let fault = run(20_000_000).unwrap_err().to_string();
+    let crystal = "CLK: U1's crystal on the board, a crystal outside the 1 to 16 MHz";
+    assert!(fault.contains(crystal), "{fault}");
+    let error = refused(part("STM8S103F3P").unwrap().crystal("PA1", "PA2", 0));
+    assert!(matches!(error, PartError::Crystal { .. }), "{error}");
+}
+
 /// DS6120 rev 15 table 6: OSCIN and OSCOUT are on PA1 and PA2. Its memory
 /// map has the data EEPROM, the option bytes and flash to program.
 #[test]

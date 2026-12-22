@@ -41,19 +41,27 @@
 //!
 //! # The HSE
 //!
-//! The crystal is a part of the board, which says what its frequency is
-//! with [`Config::crystal`](crate::chip::Config::crystal), within what the
-//! chip's [`Kind`] allows. HSEEN in CLK_ECKR starts the oscillator, and so
-//! does a switch to it. HSERDY is set once it is stable: after tSU(HSE),
-//! the crystal's start-up time, and then the HSE cycles that OPT5's HSECNT
-//! gives, which the FLASH loads (see [`crate::flash`]). DS6120 rev 15 table
-//! 33 has tSU(HSE) "measured from the moment it is enabled (by software) to
-//! a stabilized 16 MHz oscillation", and RM0016 rev 14 section 9.1.1 has
-//! the HSECNT cycles "inserted before the clock signal is released", so the
-//! model counts them after it.
+//! The crystal is a part of the board, between the nets of OSCIN and OSCOUT.
+//! HSEEN in CLK_ECKR starts the oscillator, and so does a switch to it: it then
+//! looks for the crystal with [`crystal_circuit`], and takes its frequency from
+//! it. A circuit that is not a crystal's faults, and so does a crystal outside
+//! what the chip's [`Kind`] allows, naming the part. What changes on the board
+//! while the oscillator runs is not looked at.
+//!
+//! HSERDY is set once the oscillator is stable: after tSU(HSE), the crystal's
+//! start-up time or else [`TYPICAL_START_UP`], and then the HSE cycles that
+//! OPT5's HSECNT gives, which the FLASH loads (see [`crate::flash`]). DS6120
+//! rev 15 table 33 has tSU(HSE) "measured from the moment it is enabled (by
+//! software) to a stabilized 16 MHz oscillation", and RM0016 rev 14 section
+//! 9.1.1 has the HSECNT cycles "inserted before the clock signal is released",
+//! so the model counts them after it.
 //!
 //! The crystal takes OSCIN and OSCOUT, which a port has as PA1 and PA2. A
-//! port output on either while the HSE runs faults, see [`crate::gpio`].
+//! port output or pull-up on either while the HSE runs faults, see
+//! [`crate::gpio`]. The documents do not say what a pull-up there does.
+//!
+//! The load capacitors, and whether the amplifier's gm suffices for the crystal
+//! (DS6120 rev 15 figure 18), are not checked.
 //!
 //! # Switching the master clock
 //!
@@ -108,9 +116,11 @@
 //! faults too, and switching to the LSI with LSI_EN clear is undefined.
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
+use microsim_core::sim::net::Crystal;
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
@@ -231,45 +241,25 @@ impl Kind {
             Kind::Hse24Mhz => 24_000_000,
         }
     }
-}
 
-/// The HSE crystal or ceramic resonator on the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Crystal {
-    pub hz: u64,
-    /// tSU(HSE), from HSEEN to a stable oscillation, which "can vary
-    /// significantly with the crystal manufacturer" (DS6120 rev 15 table 33
-    /// note 4).
-    pub start_up: Time,
-}
-
-impl Crystal {
-    /// The slowest crystal, fHSE's minimum in each of the datasheets.
-    pub const MIN_HZ: u64 = 1_000_000;
-
-    /// The typical tSU(HSE), 1 ms in each of the datasheets.
-    pub const TYPICAL_START_UP: Time = Time::from_ms(1);
-
-    /// A crystal of `hz` with the typical start-up time.
-    pub fn new(hz: u64) -> Crystal {
-        Crystal { hz, start_up: Crystal::TYPICAL_START_UP }
-    }
-
-    /// Why a chip of kind `kind` does not take this crystal, if it does
-    /// not.
-    pub fn check(self, kind: Kind) -> Result<(), String> {
-        let max = kind.max_crystal_hz();
-        if !(Crystal::MIN_HZ..=max).contains(&self.hz) {
-            return Err(format!(
-                "an HSE crystal of {} Hz, outside the {} to {} Hz of its datasheet",
-                self.hz,
-                Crystal::MIN_HZ,
-                max
-            ));
+    /// What a crystal that the chip does not take is.
+    fn refused_crystal(self) -> &'static str {
+        match self {
+            Kind::Hse16Mhz => "a crystal outside the 1 to 16 MHz of the chip's datasheet",
+            Kind::Hse24Mhz => "a crystal outside the 1 to 24 MHz of the chip's datasheet",
         }
-        Ok(())
     }
 }
+
+/// The slowest crystal, fHSE's minimum in each of the datasheets.
+pub const MIN_CRYSTAL_HZ: u64 = 1_000_000;
+
+/// The typical tSU(HSE), from HSEEN to a stable oscillation, for a crystal that
+/// does not say its own.
+///
+/// It is 1 ms in each of the datasheets, and "can vary significantly with the
+/// crystal manufacturer" (DS6120 rev 15 table 33 note 4).
+pub const TYPICAL_START_UP: Time = Time::from_ms(1);
 
 /// The HSE cycles of HSECNT, OPT5, in halves of a cycle, if the datasheets
 /// give the value. DS6120 rev 15 table 12, DS7147 rev 10 table 13, DS5855
@@ -382,7 +372,7 @@ impl Source {
 pub struct Regs {
     base: u32,
     irq: u32,
-    crystal: Option<Crystal>,
+    kind: Kind,
     /// OPT3's LSI_EN, which lets the LSI be the master clock, if the chip
     /// has it.
     lsi_en: Option<OptionBit>,
@@ -398,8 +388,8 @@ pub struct Regs {
     lsien: bool,
     /// The clock controller holds the LSI on, for LSIEN.
     lsi_held: bool,
-    /// CLK_ECKR's HSEEN.
-    hseen: bool,
+    /// The crystal that the HSE runs from while CLK_ECKR's HSEEN is set.
+    crystal: Option<Crystal>,
     /// When the HSE is ready, while it runs, which it does not in Halt mode.
     hse: Option<Time>,
     /// The master clock, CLK_CMSR.
@@ -422,21 +412,21 @@ pub struct Regs {
 
 pub type Clk = Async<Regs>;
 
-/// The clock controller at `base`, requesting IRQ `irq`, with `crystal` on
-/// the board and `lsi_en` the option bit that lets the LSI be the master
-/// clock, as after reset.
-pub fn new(base: u32, irq: u32, crystal: Option<Crystal>, lsi_en: Option<OptionBit>) -> Clk {
+/// The clock controller of kind `kind` at `base`, requesting IRQ `irq`, with
+/// `lsi_en` the option bit that lets the LSI be the master clock, as after
+/// reset.
+pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>) -> Clk {
     let regs = Regs {
         base,
         irq,
-        crystal,
+        kind,
         lsi_en,
         lsi_allowed: false,
         ickr: 0,
         hsi: Some(Time::ZERO),
         lsien: false,
         lsi_held: false,
-        hseen: false,
+        crystal: None,
         hse: None,
         master: Source::Hsi,
         target: None,
@@ -495,7 +485,9 @@ impl Regs {
         match source {
             Source::Hsi => HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3),
             Source::Lsi => shared.lsi.hz(),
-            Source::Hse => self.crystal.expect("the HSE runs only with a crystal").hz,
+            Source::Hse => {
+                self.crystal.expect("the HSE runs only with a crystal").frequency.as_hz()
+            }
         }
     }
 
@@ -567,23 +559,39 @@ impl Regs {
     /// Start the HSE, unless it runs: it is ready after the crystal's
     /// start-up time and HSECNT's cycles.
     fn start_hse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let Some(crystal) = self.crystal else {
+        if self.crystal.is_some() {
+            return Ok(());
+        }
+        let crystal = self.find_crystal(cx)?;
+        self.crystal = Some(crystal);
+        self.run_hse(crystal, cx);
+        cx.shared_mut::<Shared>().hse_on = true;
+        Ok(())
+    }
+
+    /// The crystal on the board between OSCIN and OSCOUT.
+    fn find_crystal(&self, cx: &BusCx) -> Result<Crystal, PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        if shared.oscillator_pins_driven {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the HSE while a port drives or pulls up OSCIN or OSCOUT",
+            });
+        }
+        let circuit = match shared.oscillator {
+            Some(pins) => crystal_circuit(cx.nets, pins)?,
+            None => None,
+        };
+        let Some(circuit) = circuit else {
             return Err(PeripheralFault::Unmodelled {
                 what: "the HSE on a board without a crystal (CLK_ECKR.HSEEN)",
             });
         };
-        if self.hseen {
-            return Ok(());
+        let allowed = MIN_CRYSTAL_HZ..=self.kind.max_crystal_hz();
+        if !allowed.contains(&circuit.crystal.frequency.as_hz()) {
+            let what = self.kind.refused_crystal();
+            return Err(PeripheralFault::Circuit { part: circuit.component, what });
         }
-        if cx.shared::<Shared>().oscillator_pins_driven {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the HSE while a port drives OSCIN or OSCOUT as an output",
-            });
-        }
-        self.hseen = true;
-        self.run_hse(crystal, cx);
-        cx.shared_mut::<Shared>().hse_on = true;
-        Ok(())
+        Ok(circuit.crystal)
     }
 
     /// Start the HSE oscillator, which is ready after the crystal's
@@ -591,9 +599,9 @@ impl Regs {
     fn run_hse(&mut self, crystal: Crystal, cx: &BusCx) {
         let hsecnt = cx.shared::<Shared>().hsecnt;
         let halves = stabilisation_halves(hsecnt).expect("the FLASH loads a defined HSECNT");
-        let stabilisation = Time::from_ps(halves * 500_000_000_000 / crystal.hz);
+        let stabilisation = Time::from_ps(halves * 500_000_000_000 / crystal.frequency.as_hz());
         let now = cx.clock.time_of_edge(cx.cycle);
-        self.hse = Some(now + crystal.start_up + stabilisation);
+        self.hse = Some(now + crystal.start_up.unwrap_or(TYPICAL_START_UP) + stabilisation);
     }
 
     /// Stop the HSE, as HSEEN cleared does, unless it cannot be.
@@ -605,7 +613,7 @@ impl Regs {
         }
         // HSEEN "cannot be cleared when HSE is selected as clock master"
         // (section 9.9.2).
-        if self.master != Source::Hse && std::mem::take(&mut self.hseen) {
+        if self.master != Source::Hse && self.crystal.take().is_some() {
             self.hse = None;
             cx.shared_mut::<Shared>().hse_on = false;
         }
@@ -637,7 +645,7 @@ impl Regs {
                     | bit(self.hsi.is_some(), HSIEN)
                     | bit(ready(self.hsi), HSIRDY)
             }
-            ECKR => bit(self.hseen, HSEEN) | bit(ready(self.hse), HSERDY),
+            ECKR => bit(self.crystal.is_some(), HSEEN) | bit(ready(self.hse), HSERDY),
             CMSR => self.master.code(),
             SWR => self.target.unwrap_or(self.master).code(),
             SWCR if !self.swcr_written => {
@@ -791,8 +799,7 @@ impl Regs {
             let hz = self.hz(Source::Hsi, cx.shared::<Shared>());
             cx.set_frequency(cx.cycle, hz);
         }
-        if self.hseen {
-            let crystal = self.crystal.expect("the HSE runs only with a crystal");
+        if let Some(crystal) = self.crystal {
             self.run_hse(crystal, cx);
         }
         self.hold_lsi(cx);

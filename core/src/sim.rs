@@ -76,7 +76,7 @@ use self::net::{
     Contention, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId, Unpowered,
 };
 use self::task::{Request, Scope, WaitId};
-use crate::fault::{ComponentFault, Fault};
+use crate::fault::{ComponentFault, Fault, PeripheralFault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
 use crate::param::Param;
 
@@ -323,8 +323,19 @@ impl Sim {
         Ok(())
     }
 
-    /// `fault`, which the model of `component` stopped the run with, named.
+    /// `fault`, which the model of `component` stopped the run with, named,
+    /// with the part of the board that it is over, if it is over one.
     fn in_component(&self, component: ComponentId, fault: ComponentFault) -> Fault {
+        let fault = match fault {
+            ComponentFault::Peripheral {
+                peripheral,
+                fault: PeripheralFault::Circuit { part, what },
+            } => {
+                let part = Box::new(self.component(part).clone());
+                ComponentFault::Circuit { peripheral, part, what }
+            }
+            fault => fault,
+        };
         Fault::Component { component: self.component(component).clone(), fault }
     }
 
