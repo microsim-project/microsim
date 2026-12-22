@@ -650,12 +650,38 @@ fn some_changes_must_come_while_cp_is_high() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{CD74HCT161, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let wiring = CD74HCT161.wiring(package_nets(CD74HCT161.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     let controls = [pins.mr, pins.cp, pins.spe, pins.pe, pins.te, pins.tc];
     assert_eq!(controls.map(pin_number), [1, 2, 9, 7, 10, 15]);
     assert_eq!(pins.p.map(pin_number), [3, 4, 5, 6]);
     assert_eq!(pins.q.map(pin_number), [14, 13, 12, 11]);
-    check_pinout(PACKAGE, controls.into_iter().chain(pins.p).chain(pins.q));
+    check_pinout(CD74HCT161.package(), controls.into_iter().chain(pins.p).chain(pins.q));
+}
+
+/// Page 8, HCT types: each delay, typical and at most. MR to TC has no typical one.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{CD74_4V5, Requirements, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::AT_85C_4V5;
+    let typical = Timing {
+        clock_to_tc: ns(18),
+        clock_to_q: ns(16),
+        te_to_tc: ns(13),
+        reset_to_q: ns(21),
+        ..Timing::MAX_85C_4V5
+    };
+    assert_eq!(of(CD74_4V5, Param::Typical, requirements), typical);
+    assert_eq!(of(CD74_4V5, Param::Maximum, requirements), Timing::MAX_85C_4V5);
 }

@@ -640,9 +640,10 @@ fn rck_must_rise_before_cload_does() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{SN74LS593, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let wiring = SN74LS593.wiring(package_nets(SN74LS593.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(pins.io.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8]);
     let others = [
         pins.cload,
@@ -657,5 +658,24 @@ fn the_pinout_follows_the_datasheet() {
         pins.g,
     ];
     assert_eq!(others.map(pin_number), [9, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
-    check_pinout(PACKAGE, pins.io.into_iter().chain(others));
+    check_pinout(SN74LS593.package(), pins.io.into_iter().chain(others));
+}
+
+/// SDLS004 page 8: each delay, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, TABLE, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74LS593;
+    let typical = Timing { requirements, ..Timing::TYPICAL_5V };
+    assert_eq!(of(TABLE, Param::Typical, requirements), typical);
+    assert_eq!(of(TABLE, Param::Maximum, requirements), Timing::MAX_5V);
 }

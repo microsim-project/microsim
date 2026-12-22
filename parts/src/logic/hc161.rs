@@ -45,12 +45,16 @@
 //! figure, tpd (page 9, note E), so rising and falling outputs take the
 //! same time.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
+
 use microsim_logic::Delays;
-use microsim_logic::package::Package;
 
 use super::counter;
+use super::supply::HC;
+use crate::description::{Column, Description};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -74,8 +78,8 @@ pub struct Pins {
 }
 
 /// Propagation delays, tpd and tPHL, from the datasheet's switching
-/// characteristics at VCC = 4.5 V and a load of 50 pF (page 8), and what
-/// the chip asks of its inputs.
+/// characteristics at a load of 50 pF (page 8), and what the chip asks of
+/// its inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
     /// From CLK to any Q.
@@ -94,7 +98,7 @@ pub struct Timing {
 }
 
 /// The maximum clock frequency, and minimum pulse durations, setup times
-/// and hold time, from the timing requirements at VCC = 4.5 V (page 7).
+/// and hold time, from the timing requirements (page 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requirements {
     /// fclock, the clock frequency, at most.
@@ -116,7 +120,7 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    /// What the chip asks at 25 °C.
+    /// What the chip asks at 25 °C, at VCC = 4.5 V.
     pub const AT_25C_4V5: Requirements = Requirements {
         max_clock_hz: 31_000_000,
         clock_pulse: Time::from_ns(16),
@@ -128,7 +132,19 @@ impl Requirements {
         after_clk: Time::ZERO,
     };
 
-    /// What the SN74HC161 asks over −40 °C to 85 °C.
+    /// What the SN74HC161 asks over −40 °C to 85 °C, at VCC = 2 V.
+    pub const SN74_2V: Requirements = Requirements {
+        max_clock_hz: 5_000_000,
+        clock_pulse: Time::from_ns(100),
+        clear_pulse: Time::from_ns(100),
+        data_before_clk: Time::from_ns(190),
+        enable_before_clk: Time::from_ns(215),
+        load_before_clk: Time::from_ns(170),
+        clr_before_clk: Time::from_ns(155),
+        after_clk: Time::ZERO,
+    };
+
+    /// What the SN74HC161 asks over −40 °C to 85 °C, at VCC = 4.5 V.
     pub const SN74_4V5: Requirements = Requirements {
         max_clock_hz: 25_000_000,
         clock_pulse: Time::from_ns(20),
@@ -142,7 +158,7 @@ impl Requirements {
 }
 
 impl Timing {
-    /// Typical, at 25 °C, with what the chip asks at 25 °C.
+    /// Typical, at VCC = 4.5 V and 25 °C, with what the chip asks at 25 °C.
     pub const TYPICAL_4V5: Timing = Timing {
         clock_to_q: Time::from_ns(25),
         clock_to_rco: Time::from_ns(24),
@@ -152,7 +168,7 @@ impl Timing {
         requirements: Requirements::AT_25C_4V5,
     };
 
-    /// The maximum at 25 °C, with what the chip asks at 25 °C.
+    /// The maximum at VCC = 4.5 V and 25 °C, with what the chip asks at 25 °C.
     pub const MAX_25C_4V5: Timing = Timing {
         clock_to_q: Time::from_ns(41),
         clock_to_rco: Time::from_ns(43),
@@ -162,8 +178,8 @@ impl Timing {
         requirements: Requirements::AT_25C_4V5,
     };
 
-    /// The SN74HC161's maximum over −40 °C to 85 °C, with what it asks
-    /// there.
+    /// The SN74HC161's maximum over −40 °C to 85 °C, at VCC = 4.5 V, with
+    /// what it asks there.
     pub const MAX_SN74_4V5: Timing = Timing {
         clock_to_q: Time::from_ns(51),
         clock_to_rco: Time::from_ns(54),
@@ -172,6 +188,20 @@ impl Timing {
         clear_to_rco: Time::from_ns(55),
         requirements: Requirements::SN74_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_rco: time("tpd(CLK-RCO)"),
+            clock_to_q: time("tpd(CLK-Q)"),
+            ent_to_rco: time("tpd(ENT-RCO)"),
+            clear_to_q: time("tPHL(CLR-Q)"),
+            clear_to_rco: time("tPHL(CLR-RCO)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name the chip's pins and requirements by.
@@ -236,21 +266,80 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     counter::add(sim, pins, &NAMES, timing, required);
 }
 
-/// The pins of the SN74HC161's D, N, NS and PW packages: 16, with VCC on
-/// 16 and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74HC161's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd(CLK-RCO)", Time::from_ns(83), Time::from_ns(270)),
+        Row::delay("tpd(CLK-Q)", Time::from_ns(80), Time::from_ns(255)),
+        Row::delay("tpd(ENT-RCO)", Time::from_ns(62), Time::from_ns(245)),
+        Row::delay("tPHL(CLR-Q)", Time::from_ns(105), Time::from_ns(265)),
+        Row::delay("tPHL(CLR-RCO)", Time::from_ns(110), Time::from_ns(275)),
+    ],
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// The SN74HC161's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(CLK-RCO)", TYPICAL.clock_to_rco, MAX.clock_to_rco),
+            Row::delay("tpd(CLK-Q)", TYPICAL.clock_to_q, MAX.clock_to_q),
+            Row::delay("tpd(ENT-RCO)", TYPICAL.ent_to_rco, MAX.ent_to_rco),
+            Row::delay("tPHL(CLR-Q)", TYPICAL.clear_to_q, MAX.clear_to_q),
+            Row::delay("tPHL(CLR-RCO)", TYPICAL.clear_to_rco, MAX.clear_to_rco),
+        ],
+    }
+};
+
+/// TI's SN74HC161, from pages 1 and 6 to 8 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC161: Description = Description {
+    names: &[
+        ("SN74HC161D", "D16"),
+        ("SN74HC161N", "N16"),
+        ("SN74HC161NS", "NS16"),
+        ("SN74HC161PW", "PW16"),
+    ],
+    pins: &[
+        "CLR", "CLK", "A", "B", "C", "D", "ENP", "GND", "LOAD", "ENT", "QD", "QC", "QB", "QA",
+        "RCO", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column {
+            from: Voltage::from_volts(2),
+            parameters: SN74_2V,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+            },
+        },
+        Column {
+            from: Voltage::from_mv(4500),
+            parameters: SN74_4V5,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC161`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        clr: pin(1),
-        clk: pin(2),
-        load: pin(9),
-        enp: pin(7),
-        ent: pin(10),
-        data: [3, 4, 5, 6].map(&pin),
-        q: [14, 13, 12, 11].map(&pin),
-        rco: pin(15),
+        clr: pin("CLR"),
+        clk: pin("CLK"),
+        load: pin("LOAD"),
+        enp: pin("ENP"),
+        ent: pin("ENT"),
+        data: ["A", "B", "C", "D"].map(pin),
+        q: ["QA", "QB", "QC", "QD"].map(pin),
+        rco: pin("RCO"),
     }
 }
 

@@ -172,7 +172,7 @@ pub(crate) fn add(
     }
     let enables = [(pins.enp, names.enables[0][0]), (pins.ent, names.enables[1][0])]
         .map(|(net, name)| In::new(sim, net).named(name));
-    let mut counter = Counter {
+    let counter = Counter {
         clr: In::new(sim, pins.clr).named(names.clr),
         clk,
         load: In::new(sim, pins.load).named(names.load),
@@ -189,13 +189,16 @@ pub(crate) fn add(
         loaded_at: None,
         enabled_at: None,
     };
-    sim.spawn(move |cx| async move {
-        counter.power_up();
-        loop {
-            // Changes are found here rather than waited for one by one, so
-            // that changes at the same instant are all seen.
-            first(counter.inputs().map(In::changed)).await;
-            counter.step(cx);
+    sim.spawn_powered(move |cx| {
+        let mut counter = counter.clone();
+        async move {
+            counter.power_up();
+            loop {
+                // Changes are found here rather than waited for one by one, so
+                // that changes at the same instant are all seen.
+                first(counter.inputs().map(In::changed)).await;
+                counter.step(cx);
+            }
         }
     });
 }
@@ -224,6 +227,7 @@ impl Levels {
 
 /// A counter on the board: its pins, its count and what its task has seen
 /// of its inputs.
+#[derive(Clone)]
 struct Counter {
     clr: In,
     clk: In,

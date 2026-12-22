@@ -171,7 +171,7 @@ fn a_supply_that_falls_below_that_of_the_timing_stops_the_run() {
         let Fault::Component { fault: ComponentFault::Unmodelled { what }, .. } = stopped else {
             panic!("{stopped}");
         };
-        assert_eq!(what, "a supply that became lower than the part's timing is for");
+        assert_eq!(what, "a supply lower than the part's timing is for");
     }
     let mut bench = Bench::new(3.3);
     bench.sim.set_source(bench.supply, 5.0);
@@ -179,10 +179,12 @@ fn a_supply_that_falls_below_that_of_the_timing_stops_the_run() {
 }
 
 #[test]
-fn every_description_has_columns_from_its_lowest_supply_on_with_the_same_parameters() {
+fn every_description_has_columns_in_its_supply_range_with_the_same_parameters() {
     for description in crate::DESCRIBED {
         let (name, columns) = (description.names[0].0, description.columns);
-        assert_eq!(Some(columns[0].from), description.supply.range.minimum, "{name}");
+        let range = description.supply.range;
+        assert!(Some(columns[0].from) >= range.minimum, "{name}");
+        assert!(range.maximum >= columns.last().map(|column| column.from), "{name}");
         assert!(columns.is_sorted_by(|one, next| one.from < next.from), "{name}");
         let symbols = |column: &Column| -> Vec<_> {
             column.parameters.rows.iter().map(|row| row.symbol).collect()
@@ -321,4 +323,44 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
         assert!(!shown.is_empty(), "{name}");
         assert!(shown.iter().all(|&at| at > NS(1000)), "{name}: {shown:?}");
     }
+}
+
+/// SCHS027 page 3-51: the CD4017B runs on 3 V to 18 V. Its timing is given for
+/// 5 V, 10 V and 15 V.
+#[test]
+fn a_supply_that_the_datasheet_has_no_timing_for_stops_the_run() {
+    use crate::logic::cd4017::CD4017B;
+
+    let run = |volts| {
+        let mut sim = Sim::new();
+        let wiring =
+            Wiring { rails: Some(sim.add_supply("VDD", "VSS", volts)), ..Wiring::default() };
+        let column = CD4017B.column("U1", &wiring, &sim).unwrap();
+        let parameters = Parameters::new(column.parameters);
+        CD4017B.place(&mut sim, "U1", "CD4017B", &wiring, &parameters).unwrap();
+        (column.from.as_volts(), sim.run_until(NS(10)))
+    };
+    for (volts, column) in [(5.0, 5.0), (9.9, 5.0), (10.0, 10.0), (12.0, 10.0), (18.0, 15.0)] {
+        let (from, result) = run(volts);
+        assert_eq!(from, column);
+        result.unwrap();
+    }
+    for volts in [3.0, 4.9] {
+        let Err(Fault::Component { fault: ComponentFault::Unmodelled { what }, .. }) = run(volts).1
+        else {
+            panic!("{volts} V");
+        };
+        assert_eq!(what, "a supply lower than the part's timing is for");
+    }
+}
+
+/// The CD4017B has no typical supply. Its slowest timing holds for every supply
+/// that may come.
+#[test]
+fn a_part_built_without_power_or_a_typical_supply_has_its_slowest_timing() {
+    use crate::logic::cd4017::CD4017B;
+
+    let mut sim = Sim::new();
+    let wiring = Wiring { rails: Some(sim.add_supply("VDD", "VSS", 0.0)), ..Wiring::default() };
+    assert_eq!(CD4017B.column("U1", &wiring, &sim).unwrap().from.as_volts(), 5.0);
 }

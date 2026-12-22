@@ -22,9 +22,10 @@
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Resistance};
 use microsim_parts::logic::{
-    hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc138, hc153, hc154, hc161, hc244, hc245, hc283,
-    hc540, hc573, hc595, hct04, hct138, hct139, hct151, hct161, hct574, ls00, ls02, ls04, ls08,
-    ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283, ls593,
+    cd4017, hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc138, hc153, hc154, hc161, hc165, hc244,
+    hc245, hc283, hc540, hc573, hc595, hct04, hct138, hct139, hct151, hct161, hct574, ls00, ls02,
+    ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283,
+    ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
 use microsim_parts::passive::{capacitor, crystal, resistor};
@@ -54,7 +55,8 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HC138", Part::described(&hc138::SN74HC138));
     catalogue.insert("74HC153", Part::described(&hc153::SN74HC153));
     catalogue.insert("74HC154", Part::described(&hc154::CD74HC154));
-    catalogue.insert("74HC161", part!(hc161, MAX_SN74_4V5));
+    catalogue.insert("74HC161", Part::described(&hc161::SN74HC161));
+    catalogue.insert("74HC165", Part::described(&hc165::SN74HC165));
     catalogue.insert("74HC244", Part::described(&hc244::SN74HC244));
     catalogue.insert("74HC245", Part::described(&hc245::SN74HC245));
     catalogue.insert("74HC283", Part::described(&hc283::CD74HC283));
@@ -68,7 +70,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HCT138", Part::described(&hct138::CD74HCT138));
     catalogue.insert("74HCT139", Part::described(&hct139::CD74HCT139));
     catalogue.insert("74HCT151", Part::described(&hct151::CD74HCT151));
-    catalogue.insert("74HCT161", part!(hct161, MAX_85C_4V5));
+    catalogue.insert("74HCT161", Part::described(&hct161::CD74HCT161));
     catalogue.insert("74HCT574", Part::described(&hct574::CD74HCT574));
     catalogue.insert("74LS00", Part::described(&ls00::SN74LS00));
     catalogue.insert("74LS02", Part::described(&ls02::SN74LS02));
@@ -81,12 +83,13 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74LS138", Part::described(&ls138::SN74LS138));
     catalogue.insert("74LS139", Part::described(&ls139::SN74LS139A));
     catalogue.insert("74LS157", Part::described(&ls157::SN74LS157));
-    catalogue.insert("74LS161", part!(ls161));
+    catalogue.insert("74LS161", Part::described(&ls161::SN74LS161A));
     catalogue.insert("74LS173", Part::described(&ls173::SN74LS173A));
     catalogue.insert("74LS245", Part::described(&ls245::SN74LS245));
     catalogue.insert("74LS273", Part::described(&ls273::SN74LS273));
     catalogue.insert("74LS283", Part::described(&ls283::SN74LS283));
-    catalogue.insert("74LS593", part!(ls593));
+    catalogue.insert("74LS593", Part::described(&ls593::SN74LS593));
+    catalogue.insert("CD4017B", Part::described(&cd4017::CD4017B));
     catalogue.insert("74F189", part!(f189));
     catalogue.insert(
         "AS6C62256",

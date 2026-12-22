@@ -43,12 +43,16 @@
 //! which is gated from the flip-flops' outputs (page 7): the model takes
 //! the delay from CLR to Q.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
+
 use microsim_logic::Delays;
-use microsim_logic::package::Package;
 
 use super::counter;
+use super::supply::LS;
+use crate::description::{Column, Description};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -143,6 +147,19 @@ impl Timing {
         clear_to_q: Time::from_ns(28),
         requirements: Requirements::SN74LS161A,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_q: Delays { rise: time("tPLH(CLK-Q)"), fall: time("tPHL(CLK-Q)") },
+            clock_to_rco: Delays { rise: time("tPLH(CLK-RCO)"), fall: time("tPHL(CLK-RCO)") },
+            ent_to_rco: Delays { rise: time("tPLH(ENT-RCO)"), fall: time("tPHL(ENT-RCO)") },
+            clear_to_q: time("tPHL(CLR-Q)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name the chip's pins and requirements by.
@@ -206,21 +223,54 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     counter::add(sim, pins, &NAMES, timing, required);
 }
 
-/// The pins of the SN74LS161A's D and N packages: 16, with VCC on 16 and GND on
-/// 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74LS161A's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(CLK-RCO)", TYPICAL.clock_to_rco.rise, MAX.clock_to_rco.rise),
+            Row::delay("tPHL(CLK-RCO)", TYPICAL.clock_to_rco.fall, MAX.clock_to_rco.fall),
+            Row::delay("tPLH(CLK-Q)", TYPICAL.clock_to_q.rise, MAX.clock_to_q.rise),
+            Row::delay("tPHL(CLK-Q)", TYPICAL.clock_to_q.fall, MAX.clock_to_q.fall),
+            Row::delay("tPLH(ENT-RCO)", TYPICAL.ent_to_rco.rise, MAX.ent_to_rco.rise),
+            Row::delay("tPHL(ENT-RCO)", TYPICAL.ent_to_rco.fall, MAX.ent_to_rco.fall),
+            Row::delay("tPHL(CLR-Q)", TYPICAL.clear_to_q, MAX.clear_to_q),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// TI's SN74LS161A, from pages 1, 14 and 15 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS161A: Description = Description {
+    names: &[("SN74LS161AD", "D16"), ("SN74LS161AN", "N16"), ("SN74LS161ANS", "NS16")],
+    pins: &[
+        "CLR", "CLK", "A", "B", "C", "D", "ENP", "GND", "LOAD", "ENT", "QD", "QC", "QB", "QA",
+        "RCO", "VCC",
+    ],
+    supply: LS,
+    columns: &[Column {
+        from: Voltage::from_mv(4750),
+        parameters: TABLE,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS161A, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS161A`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        clr: pin(1),
-        clk: pin(2),
-        load: pin(9),
-        enp: pin(7),
-        ent: pin(10),
-        data: [3, 4, 5, 6].map(&pin),
-        q: [14, 13, 12, 11].map(&pin),
-        rco: pin(15),
+        clr: pin("CLR"),
+        clk: pin("CLK"),
+        load: pin("LOAD"),
+        enp: pin("ENP"),
+        ent: pin("ENT"),
+        data: ["A", "B", "C", "D"].map(pin),
+        q: ["QA", "QB", "QC", "QD"].map(pin),
+        rco: pin("RCO"),
     }
 }
 

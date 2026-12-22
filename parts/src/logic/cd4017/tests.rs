@@ -347,17 +347,23 @@ fn a_floating_reset_loses_the_count() {
     assert_eq!(sim.nets().level_at(pins.outputs[0], HALF * 2 + ns(265)), Level::Unknown);
 }
 
-// ---- timing requirements: page 3-51, at 5 V ----
+// ---- timing requirements: page 3-51, at 5 V, 10 V and 15 V ----
 
-/// Run a script against a bench with typical timing, after a reset that
-/// ends at `HALF`, until 20 us.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+/// The timing at each supply.
+const SUPPLIES: [Timing; 3] = [Timing::TYPICAL_5V, Timing::TYPICAL_10V, Timing::TYPICAL_15V];
+
+/// Run a script against a bench with `timing`, after a reset that ends at
+/// `HALF`, until 20 us.
+fn run_bench<F>(
+    timing: Timing,
+    script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static,
+) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
-    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
+    let (controls, _) = bench(&mut sim, timing, rails);
     sim.drive(controls.reset, Drive::High);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
@@ -371,14 +377,14 @@ where
 /// The bench's first edge in a timing test, after the reset.
 const START: Time = ns(2000);
 
-/// A CLOCK pulse, high or low, shorter than 200 ns is a finding.
+/// A CLOCK pulse, high or low, shorter than the minimum is a finding.
 ///
 /// Page 3-51, recommended operating conditions: tW, clock pulse width, at least
-/// 200 ns at 5 V.
+/// 200 ns at 5 V, 90 ns at 10 V and 60 ns at 15 V.
 #[test]
 fn clock_pulses_must_last() {
-    let clock = |high: Time, low: Time| {
-        run_bench(move |cx, c| async move {
+    let clock = |timing, high: Time, low: Time| {
+        run_bench(timing, move |cx, c| async move {
             cx.drive(c.clock, Drive::High);
             cx.delay(high).await;
             cx.drive(c.clock, Drive::Low);
@@ -387,43 +393,75 @@ fn clock_pulses_must_last() {
         })
     };
     let kind = FindingKind::PulseDuration;
-    assert_eq!(clock(ns(200), ns(200)), OK);
-    let at = START + ns(199);
-    assert_eq!(clock(ns(199), HALF), found(kind, "CLOCK", at, "CD4017B CLOCK high"));
-    let at = START + HALF + ns(199);
-    assert_eq!(clock(HALF, ns(199)), found(kind, "CLOCK", at, "CD4017B CLOCK low"));
+    for (timing, limit) in SUPPLIES.into_iter().zip([200, 90, 60].map(ns)) {
+        assert_eq!(clock(timing, limit, HALF), OK);
+        assert_eq!(clock(timing, HALF, limit), OK);
+        let short = limit - ns(1);
+        let at = START + short;
+        assert_eq!(clock(timing, short, HALF), found(kind, "CLOCK", at, "CD4017B CLOCK high"));
+        let at = START + HALF + short;
+        assert_eq!(clock(timing, HALF, short), found(kind, "CLOCK", at, "CD4017B CLOCK low"));
+    }
 }
 
-/// A RESET pulse shorter than 260 ns is a finding.
+/// CLOCK that rises again sooner than the maximum frequency has it is a finding,
+/// though each pulse lasts long enough.
+///
+/// Page 3-51, recommended operating conditions: fCL, clock input frequency, at
+/// most 5 MHz at 10 V and 5.5 MHz at 15 V, which is every 181.8 ns. At 5 V, two
+/// minimum pulses make its 2.5 MHz.
+#[test]
+fn the_clock_must_not_be_too_fast() {
+    let clock = |timing, period: Time| {
+        run_bench(timing, move |cx, c| async move {
+            cx.drive(c.clock, Drive::High);
+            cx.delay(ns(90)).await;
+            cx.drive(c.clock, Drive::Low);
+            cx.delay(period - ns(90)).await;
+            cx.drive(c.clock, Drive::High);
+        })
+    };
+    let (kind, by) = (FindingKind::ClockFrequency, "CD4017B CLOCK frequency");
+    for (timing, period) in [(Timing::TYPICAL_10V, ns(200)), (Timing::TYPICAL_15V, ns(182))] {
+        assert_eq!(clock(timing, period), OK);
+        let short = period - ns(1);
+        assert_eq!(clock(timing, short), found(kind, "CLOCK", START + short, by));
+    }
+}
+
+/// A RESET pulse shorter than the minimum is a finding.
 ///
 /// Page 3-51, recommended operating conditions: tRW, reset pulse width, at
-/// least 260 ns at 5 V.
+/// least 260 ns at 5 V, 110 ns at 10 V and 60 ns at 15 V.
 #[test]
 fn reset_pulses_must_last() {
-    let reset = |high: Time| {
-        run_bench(move |cx, c| async move {
+    let reset = |timing, high: Time| {
+        run_bench(timing, move |cx, c| async move {
             cx.drive(c.reset, Drive::High);
             cx.delay(high).await;
             cx.drive(c.reset, Drive::Low);
         })
     };
-    assert_eq!(reset(ns(260)), OK);
-    let at = START + ns(259);
-    let by = "CD4017B RESET high";
-    assert_eq!(reset(ns(259)), found(FindingKind::PulseDuration, "RESET", at, by));
+    let (kind, by) = (FindingKind::PulseDuration, "CD4017B RESET high");
+    for (timing, limit) in SUPPLIES.into_iter().zip([260, 110, 60].map(ns)) {
+        assert_eq!(reset(timing, limit), OK);
+        let short = limit - ns(1);
+        assert_eq!(reset(timing, short), found(kind, "RESET", START + short, by));
+    }
 }
 
-/// CLOCK INHIBIT that changes less than 230 ns before CLOCK rises is a finding,
+/// CLOCK INHIBIT that changes too soon before CLOCK rises is a finding,
 /// whichever way it changes.
 ///
 /// Page 3-51, recommended operating conditions: ts, clock inhibit set-up time,
-/// at least 230 ns at 5 V. The datasheet gives one limit for both directions.
+/// at least 230 ns at 5 V, 100 ns at 10 V and 70 ns at 15 V. The datasheet gives
+/// one limit for both directions.
 #[test]
 fn clock_inhibit_must_settle_before_the_clock() {
     // CLOCK INHIBIT starts at the other level, changes to `high` at START +
     // HALF, and CLOCK rises `gap` later.
-    let inhibit = |high: bool, gap: Time| {
-        run_bench(move |cx, c| async move {
+    let inhibit = |timing, high: bool, gap: Time| {
+        run_bench(timing, move |cx, c| async move {
             let level = |high| if high { Drive::High } else { Drive::Low };
             cx.drive(c.inhibit, level(!high));
             cx.delay(HALF).await;
@@ -432,22 +470,25 @@ fn clock_inhibit_must_settle_before_the_clock() {
             cx.drive(c.clock, Drive::High);
         })
     };
-    let by = "CD4017B CLOCK INHIBIT before CLOCK↑";
-    let (kind, at) = (FindingKind::SetupTime, START + HALF + ns(229));
-    for high in [true, false] {
-        assert_eq!(inhibit(high, ns(230)), OK);
-        assert_eq!(inhibit(high, ns(229)), found(kind, "CLOCK_INHIBIT", at, by));
+    let (kind, by) = (FindingKind::SetupTime, "CD4017B CLOCK INHIBIT before CLOCK↑");
+    for (timing, limit) in SUPPLIES.into_iter().zip([230, 100, 70].map(ns)) {
+        let short = limit - ns(1);
+        for high in [true, false] {
+            assert_eq!(inhibit(timing, high, limit), OK);
+            let at = START + HALF + short;
+            assert_eq!(inhibit(timing, high, short), found(kind, "CLOCK_INHIBIT", at, by));
+        }
     }
 }
 
-/// RESET that falls less than 400 ns before CLOCK rises is a finding.
+/// RESET that falls too soon before CLOCK rises is a finding.
 ///
 /// Page 3-51, recommended operating conditions: trem, reset removal time, at
-/// least 400 ns at 5 V.
+/// least 400 ns at 5 V, 280 ns at 10 V and 150 ns at 15 V.
 #[test]
 fn reset_must_be_removed_before_the_clock() {
-    let removal = |gap: Time| {
-        run_bench(move |cx, c| async move {
+    let removal = |timing, gap: Time| {
+        run_bench(timing, move |cx, c| async move {
             cx.drive(c.reset, Drive::High);
             cx.delay(HALF).await;
             cx.drive(c.reset, Drive::Low);
@@ -455,10 +496,12 @@ fn reset_must_be_removed_before_the_clock() {
             cx.drive(c.clock, Drive::High);
         })
     };
-    assert_eq!(removal(ns(400)), OK);
-    let at = START + HALF + ns(399);
-    let by = "CD4017B RESET removal before CLOCK↑";
-    assert_eq!(removal(ns(399)), found(FindingKind::SetupTime, "RESET", at, by));
+    let (kind, by) = (FindingKind::SetupTime, "CD4017B RESET removal before CLOCK↑");
+    for (timing, limit) in SUPPLIES.into_iter().zip([400, 280, 150].map(ns)) {
+        assert_eq!(removal(timing, limit), OK);
+        let short = limit - ns(1);
+        assert_eq!(removal(timing, short), found(kind, "RESET", START + HALF + short, by));
+    }
 }
 
 /// Another driver on a decoded output or CARRY OUT is a contention.
@@ -479,4 +522,42 @@ fn another_driver_on_an_output_is_a_contention() {
         decoded => format!("CD4017B {decoded}"),
     });
     assert_eq!(contenders, names);
+}
+
+/// Page 3-51, the CD4017B's terminal diagram: 0 to 9 on pins 3, 2, 4, 7, 10, 1,
+/// 5, 6, 9 and 11, CARRY OUT on 12, CLOCK INHIBIT on 13, CLOCK on 14 and RESET on
+/// 15, with VSS on 8 and VDD on 16.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{CD4017B, pinout};
+
+    let wiring = CD4017B.wiring(package_nets(CD4017B.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
+    assert_eq!(pins.outputs.map(pin_number), [3, 2, 4, 7, 10, 1, 5, 6, 9, 11]);
+    let others = [pins.carry_out, pins.clock_inhibit, pins.clock, pins.reset];
+    assert_eq!(others.map(pin_number), [12, 13, 14, 15]);
+    check_pinout(CD4017B.package(), others.into_iter().chain(pins.outputs));
+}
+
+/// Page 3-54: each delay at 5 V, 10 V and 15 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{AT_5V, AT_10V, AT_15V, Requirements, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    assert_eq!(of(AT_5V, Param::Typical, Requirements::AT_5V), Timing::TYPICAL_5V);
+    assert_eq!(of(AT_5V, Param::Maximum, Requirements::AT_5V), Timing::MAX_5V);
+    assert_eq!(of(AT_10V, Param::Typical, Requirements::AT_10V), Timing::TYPICAL_10V);
+    assert_eq!(of(AT_10V, Param::Maximum, Requirements::AT_10V), Timing::MAX_10V);
+    assert_eq!(of(AT_15V, Param::Typical, Requirements::AT_15V), Timing::TYPICAL_15V);
+    assert_eq!(of(AT_15V, Param::Maximum, Requirements::AT_15V), Timing::MAX_15V);
 }

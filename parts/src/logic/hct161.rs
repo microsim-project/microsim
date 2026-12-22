@@ -49,12 +49,16 @@
 //! none from MR to TC, so the model offers the maximum delays alone.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
-use microsim_logic::package::Package;
+use microsim_core::units::Voltage;
+
 use microsim_logic::{Delays, In};
 
 use super::counter;
+use super::supply::HCT;
+use crate::description::{Column, Description};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 2.
 #[derive(Clone, Copy, Debug)]
@@ -198,6 +202,20 @@ impl Timing {
         reset_to_tc: Time::from_ns(75),
         requirements: Requirements::AT_125C_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_tc: time("tPHL,tPLH(CP-TC)"),
+            clock_to_q: time("tPHL,tPLH(CP-Q)"),
+            te_to_tc: time("tPHL,tPLH(TE-TC)"),
+            reset_to_q: time("tPHL(MR-Q)"),
+            reset_to_tc: time("tPHL(MR-TC)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name the chip's pins and requirements by.
@@ -273,7 +291,7 @@ fn check_changes_while_cp_high(sim: &mut Builder, pins: Pins) {
     // The level each input leaves when it makes the change the notes ask
     // for while CP is high.
     let from = [Level::High, Level::High, Level::Low];
-    sim.spawn(move |cx| async move {
+    sim.spawn_powered(move |cx| async move {
         let mut before = (cp.level(), inputs.map(In::level));
         let mut pending = [false; 3];
         loop {
@@ -299,21 +317,52 @@ fn check_changes_while_cp_high(sim: &mut Builder, pins: Pins) {
     });
 }
 
-/// The pins of the CD74HCT161's PDIP and SOIC packages: 16, with VCC on 16
-/// and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The CD74HCT161's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C. MR to TC has no typical one.
+pub const CD74_4V5: Table = {
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tPHL,tPLH(CP-TC)", Time::from_ns(18), MAX.clock_to_tc),
+            Row::delay("tPHL,tPLH(CP-Q)", Time::from_ns(16), MAX.clock_to_q),
+            Row::delay("tPHL,tPLH(TE-TC)", Time::from_ns(13), MAX.te_to_tc),
+            Row::delay("tPHL(MR-Q)", Time::from_ns(21), MAX.reset_to_q),
+            Row::at_most("tPHL(MR-TC)", MAX.reset_to_tc),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// TI's CD74HCT161, from pages 1, 2, 5, 7 and 8 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static CD74HCT161: Description = Description {
+    names: &[("CD74HCT161E", "N16"), ("CD74HCT161M", "D16")],
+    pins: &[
+        "MR", "CP", "P0", "P1", "P2", "P3", "PE", "GND", "SPE", "TE", "Q3", "Q2", "Q1", "Q0", "TC",
+        "VCC",
+    ],
+    supply: HCT,
+    columns: &[Column {
+        from: Voltage::from_mv(4500),
+        parameters: CD74_4V5,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_85C_4V5, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HCT161`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        mr: pin(1),
-        cp: pin(2),
-        spe: pin(9),
-        pe: pin(7),
-        te: pin(10),
-        p: [3, 4, 5, 6].map(&pin),
-        q: [14, 13, 12, 11].map(&pin),
-        tc: pin(15),
+        mr: pin("MR"),
+        cp: pin("CP"),
+        spe: pin("SPE"),
+        pe: pin("PE"),
+        te: pin("TE"),
+        p: ["P0", "P1", "P2", "P3"].map(pin),
+        q: ["Q0", "Q1", "Q2", "Q3"].map(pin),
+        tc: pin("TC"),
     }
 }
 

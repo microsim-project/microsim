@@ -648,19 +648,29 @@ fn parallel_data_must_be_steady_around_the_load() {
     assert_eq!(data(EDGE + ns(5)), OK);
 }
 
-/// Over −40 °C to 85 °C at 4.5 V, the SN74HC165 asks for longer pulses and
-/// set-up times.
+/// Over −40 °C to 85 °C, the SN74HC165 asks for longer pulses and set-up times,
+/// and more so at 2 V.
 ///
-/// Section 6.13: tw, CLK or SH/LD, 20 ns. tsu, SH/LD high before CLK↑, 20 ns.
-/// SER before CLK↑, 10 ns. CLK INH low before CLK↑, 25 ns. CLK INH high before
-/// CLK↑, 10 ns. Data before SH/LD↓, 25 ns. The hold times stay 5 ns.
+/// Section 6.13, at 4.5 V and at 2 V: tw, CLK or SH/LD, 20 ns and 100 ns. tsu,
+/// SH/LD high before CLK↑, 20 ns and 100 ns. SER before CLK↑, 10 ns and 50 ns.
+/// CLK INH low before CLK↑, 25 ns and 125 ns. CLK INH high before CLK↑, 10 ns
+/// and 50 ns. Data before SH/LD↓, 25 ns and 125 ns. The hold times stay 5 ns.
 #[test]
 fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
+    let at_2v = Timing { requirements: super::Requirements::SN74_2V, ..Timing::MAX_SN74_4V5 };
+    check_requirements(Timing::MAX_SN74_4V5, [20, 20, 10, 25, 10, 25]);
+    check_requirements(at_2v, [100, 100, 50, 125, 50, 125]);
+}
+
+/// Check that a chip of `timing` asks, in ns, for this pulse on CLK or SH/LD,
+/// and this set-up time of SH/LD, SER, CLK INH low and high, and C.
+fn check_requirements(timing: Timing, limits: [u64; 6]) {
     let run = |events: Vec<(Time, Input, Drive)>| {
-        run_bench(Timing::MAX_SN74_4V5, move |cx, c| {
+        run_bench(timing, move |cx, c| {
             play(cx, events.into_iter().map(|(at, pin, drive)| (at, pin(c), drive)).collect())
         })
     };
+    let (half, edge) = (ns(500), ns(2000));
     let (low, high) = (Drive::Low, Drive::High);
     let clk: Input = |c| c.clk;
     let sh_ld: Input = |c| c.sh_ld;
@@ -668,49 +678,46 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
     let ser: Input = |c| c.ser;
     let c: Input = |c| c.data[2];
     let (setup, pulse) = (FindingKind::SetupTime, FindingKind::PulseDuration);
+    let [width, load_high, ser_before, inh_low, inh_high, data_before] = limits.map(ns);
 
-    let clock_pulse = |width| run(vec![(EDGE, clk, high), (EDGE + width, clk, low)]);
-    assert_eq!(clock_pulse(ns(20)), OK);
-    let by = "CLK high";
-    assert_eq!(clock_pulse(ns(19)), found(pulse, "CLK", EDGE + ns(19), by));
+    let clock_pulse = |width| run(vec![(edge, clk, high), (edge + width, clk, low)]);
+    assert_eq!(clock_pulse(width), OK);
+    let short = width - ns(1);
+    assert_eq!(clock_pulse(short), found(pulse, "CLK", edge + short, "CLK high"));
 
     let load_pulse =
-        |width| run(vec![(HALF, sh_ld, low), (HALF + width, sh_ld, high), (EDGE, clk, high)]);
-    assert_eq!(load_pulse(ns(20)), OK);
-    assert_eq!(load_pulse(ns(19)), found(pulse, "SH/LD", HALF + ns(19), "SH/LD low"));
+        |width| run(vec![(half, sh_ld, low), (half + width, sh_ld, high), (edge, clk, high)]);
+    assert_eq!(load_pulse(width), OK);
+    assert_eq!(load_pulse(short), found(pulse, "SH/LD", half + short, "SH/LD low"));
 
-    let load_high =
-        |gap| run(vec![(HALF, sh_ld, low), (EDGE - gap, sh_ld, high), (EDGE, clk, high)]);
-    assert_eq!(load_high(ns(20)), OK);
-    let by = "SH/LD high before CLK↑";
-    assert_eq!(load_high(ns(19)), found(setup, "SH/LD", EDGE, by));
-
-    let ser_before = |gap| run(vec![(EDGE - gap, ser, high), (EDGE, clk, high)]);
-    assert_eq!(ser_before(ns(10)), OK);
-    assert_eq!(ser_before(ns(9)), found(setup, "SER", EDGE, "SER before CLK↑"));
-
-    let inh_low = |gap| {
+    // Each input's changes before the edge, the last of them `gap` before it.
+    let load_high_for =
+        |gap| run(vec![(half, sh_ld, low), (edge - gap, sh_ld, high), (edge, clk, high)]);
+    let ser_for = |gap| run(vec![(edge - gap, ser, high), (edge, clk, high)]);
+    let inh_low_for = |gap| {
         run(vec![
-            (HALF, clk, high),
-            (HALF + ns(50), clk_inh, high),
-            (HALF * 2, clk, low),
-            (EDGE - gap, clk_inh, low),
-            (EDGE, clk, high),
+            (half, clk, high),
+            (half * 2, clk_inh, high),
+            (half * 3, clk, low),
+            (edge - gap, clk_inh, low),
+            (edge, clk, high),
         ])
     };
-    assert_eq!(inh_low(ns(25)), OK);
-    let by = "CLK INH low before CLK↑";
-    assert_eq!(inh_low(ns(24)), found(setup, "CLK_INH", EDGE, by));
-
-    let inh_high = |gap| run(vec![(EDGE - gap, clk_inh, high), (EDGE, clk, high)]);
-    assert_eq!(inh_high(ns(10)), OK);
-    let by = "CLK INH high before CLK↑";
-    assert_eq!(inh_high(ns(9)), found(setup, "CLK_INH", EDGE, by));
-
-    let data_before =
-        |gap| run(vec![(EDGE - gap, c, high), (EDGE, sh_ld, low), (EDGE + HALF, sh_ld, high)]);
-    assert_eq!(data_before(ns(25)), OK);
-    assert_eq!(data_before(ns(24)), found(setup, "C", EDGE, "C before SH/LD↓"));
+    let inh_high_for = |gap| run(vec![(edge - gap, clk_inh, high), (edge, clk, high)]);
+    let data_for =
+        |gap| run(vec![(edge - gap, c, high), (edge, sh_ld, low), (edge + half, sh_ld, high)]);
+    type Run<'a> = &'a dyn Fn(Time) -> Result<Stop, Fault>;
+    let cases: [(Run, _, _, _); 5] = [
+        (&load_high_for, load_high, "SH/LD", "SH/LD high before CLK↑"),
+        (&ser_for, ser_before, "SER", "SER before CLK↑"),
+        (&inh_low_for, inh_low, "CLK_INH", "CLK INH low before CLK↑"),
+        (&inh_high_for, inh_high, "CLK_INH", "CLK INH high before CLK↑"),
+        (&data_for, data_before, "C", "C before SH/LD↓"),
+    ];
+    for (run, limit, net, by) in cases {
+        assert_eq!(run(limit), OK, "{by}");
+        assert_eq!(run(limit - ns(1)), found(setup, net, edge, by));
+    }
 }
 
 /// Another driver on an output is a contention.
@@ -726,4 +733,46 @@ fn another_driver_on_an_output_is_a_contention() {
         contender(sim, controls.bench, output(&pins))
     });
     assert_eq!(contenders, ["QH", "QH̄"]);
+}
+
+/// Section 5: SH/LD and CLK on pins 1 and 2, E to H on 3 to 6, QH̄ on 7, QH on 9,
+/// SER on 10, A to D on 11 to 14 and CLK INH on 15, with GND on 8 and VCC on 16.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{SN74HC165, pinout};
+
+    let wiring = SN74HC165.wiring(package_nets(SN74HC165.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
+    let others = [pins.sh_ld, pins.clk, pins.clk_inh, pins.ser, pins.qh, pins.qh_bar];
+    assert_eq!(others.map(pin_number), [1, 2, 15, 10, 9, 7]);
+    assert_eq!(pins.data.map(pin_number), [11, 12, 13, 14, 3, 4, 5, 6]);
+    check_pinout(SN74HC165.package(), others.into_iter().chain(pins.data));
+}
+
+/// Sections 6.8 and 6.10: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74_4V5;
+    let typical = Timing { requirements, ..Timing::TYPICAL_4V5 };
+    assert_eq!(of(SN74_4V5, Param::Typical, requirements), typical);
+    assert_eq!(of(SN74_4V5, Param::Maximum, requirements), Timing::MAX_SN74_4V5);
+
+    let requirements = Requirements::SN74_2V;
+    let typical = Timing { load_to_qh: ns(80), clock_to_qh: ns(75), h_to_qh: ns(75), requirements };
+    assert_eq!(of(SN74_2V, Param::Typical, requirements), typical);
+    let maximum =
+        Timing { load_to_qh: ns(190), clock_to_qh: ns(190), h_to_qh: ns(190), requirements };
+    assert_eq!(of(SN74_2V, Param::Maximum, requirements), maximum);
 }

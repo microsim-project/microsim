@@ -575,6 +575,44 @@ fn clr_must_be_inactive_before_the_clock_edge() {
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "CLR", EDGE, by));
 }
 
+/// At 2 V, the SN74HC161 asks for longer pulses and set-up times.
+///
+/// Page 7, the SN74HC161 at VCC = 2 V: tw, CLK high or low and CLR low, 100 ns.
+/// tsu, A to D 190 ns, LOAD low 170 ns, ENP and ENT 215 ns, CLR inactive 155 ns.
+#[test]
+fn at_2_v_the_sn74hc161_asks_for_more() {
+    use Drive::{High, Low};
+    use FindingKind::{PulseDuration, SetupTime};
+
+    let timing = Timing { requirements: super::Requirements::SN74_2V, ..Timing::MAX_SN74_4V5 };
+    let edge = ns(1000);
+    let pulse = |pin, first, then, width| {
+        events_with(timing, vec![(edge, pin, first), (edge + ns(width), pin, then)])
+    };
+    assert_eq!(pulse(Pin::Clk, High, Low, 100), OK);
+    let at = edge + ns(99);
+    assert_eq!(pulse(Pin::Clk, High, Low, 99), found(PulseDuration, "CLK", at, "CLK high"));
+    assert_eq!(pulse(Pin::Clr, Low, High, 100), OK);
+    assert_eq!(pulse(Pin::Clr, Low, High, 99), found(PulseDuration, "CLR", at, "CLR low"));
+
+    let before = |held: Option<Pin>, pin, drive, gap| {
+        let mut events = vec![(edge - ns(gap), pin, drive), (edge, Pin::Clk, High)];
+        events.extend(held.map(|pin| (HALF, pin, Low)));
+        events_with(timing, events)
+    };
+    let cases = [
+        (Some(Pin::Load), Pin::Data(1), High, 190, "B", "B before CLK↑"),
+        (None, Pin::Load, Low, 170, "LOAD", "LOAD before CLK↑"),
+        (None, Pin::Enp, Low, 215, "ENP", "ENP before CLK↑"),
+        (None, Pin::Ent, Low, 215, "ENT", "ENT before CLK↑"),
+        (Some(Pin::Clr), Pin::Clr, High, 155, "CLR", "CLR inactive before CLK↑"),
+    ];
+    for (held, pin, drive, limit, net, by) in cases {
+        assert_eq!(before(held, pin, drive, limit), OK, "{by}");
+        assert_eq!(before(held, pin, drive, limit - 1), found(SetupTime, net, edge, by));
+    }
+}
+
 /// The SN74HC161's D, N, NS and PW packages put CLR and CLK on pins 1 and 2, A
 /// to D on 3 to 6, ENP on 7, LOAD on 9, ENT on 10, QD to QA on 11 to 14 and RCO
 /// on 15, with GND on 8 and VCC on 16.
@@ -584,12 +622,52 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{SN74HC161, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let wiring = SN74HC161.wiring(package_nets(SN74HC161.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     let controls = [pins.clr, pins.clk, pins.load, pins.enp, pins.ent, pins.rco];
     assert_eq!(controls.map(pin_number), [1, 2, 9, 7, 10, 15]);
     assert_eq!(pins.data.map(pin_number), [3, 4, 5, 6]);
     assert_eq!(pins.q.map(pin_number), [14, 13, 12, 11]);
-    check_pinout(PACKAGE, controls.into_iter().chain(pins.data).chain(pins.q));
+    check_pinout(SN74HC161.package(), controls.into_iter().chain(pins.data).chain(pins.q));
+}
+
+/// Page 8: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+
+    use super::{Requirements, SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
+    };
+    let requirements = Requirements::SN74_4V5;
+    let typical = Timing { requirements, ..Timing::TYPICAL_4V5 };
+    assert_eq!(of(SN74_4V5, Param::Typical, requirements), typical);
+    assert_eq!(of(SN74_4V5, Param::Maximum, requirements), Timing::MAX_SN74_4V5);
+
+    let requirements = Requirements::SN74_2V;
+    let typical = Timing {
+        clock_to_rco: ns(83),
+        clock_to_q: ns(80),
+        ent_to_rco: ns(62),
+        clear_to_q: ns(105),
+        clear_to_rco: ns(110),
+        requirements,
+    };
+    assert_eq!(of(SN74_2V, Param::Typical, requirements), typical);
+    let maximum = Timing {
+        clock_to_rco: ns(270),
+        clock_to_q: ns(255),
+        ent_to_rco: ns(245),
+        clear_to_q: ns(265),
+        clear_to_rco: ns(275),
+        requirements,
+    };
+    assert_eq!(of(SN74_2V, Param::Maximum, requirements), maximum);
 }

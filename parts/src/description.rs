@@ -22,11 +22,12 @@ pub struct Description {
     pub names: &'static [(&'static str, &'static str)],
     /// The name of each pin, from pin 1 on, in ASCII. A bar over a name is
     /// left out, unless another pin has the name without it: next to 1Q, 1Q̄ is
-    /// `1Q_BAR`.
+    /// `1Q_BAR`. A name that is a number, which would be taken for that of a
+    /// pin, gets the letter Q.
     pub pins: &'static [&'static str],
     pub supply: Supply,
-    /// What its datasheet gives for each supply voltage, from the lowest on,
-    /// which is that of the lowest supply it runs on.
+    /// What its datasheet gives for each supply voltage, from the lowest on.
+    /// A supply that it runs on, but which is below the first, stops the run.
     pub columns: &'static [Column],
 }
 
@@ -127,9 +128,9 @@ impl Description {
     /// The column for a part wired as `wiring` says, by the supply it has now.
     ///
     /// That is the last one whose voltage the supply reaches. A part whose
-    /// supply is off, or not known, gets the one for its typical supply.
-    /// `reference` names the part in the error if its supply pins are not
-    /// wired.
+    /// supply is off, or not known, gets the one for its typical supply, or the
+    /// first if the datasheet has none. `reference` names the part in the error
+    /// if its supply pins are not wired.
     pub fn column(
         &self,
         reference: &str,
@@ -144,7 +145,7 @@ impl Description {
         let in_use = |column: &&Column| match (on, typical) {
             (true, _) => reaches(column.from),
             (false, Some(typical)) => column.from <= typical,
-            (false, None) => true,
+            (false, None) => false,
         };
         let column = self.columns.iter().rfind(in_use).or(self.columns.first());
         Ok(column.expect("a part has a column"))
@@ -194,7 +195,7 @@ impl Description {
 impl Supply {
     /// Stop the run when the supply is within its range, but below `from`, the
     /// voltage of the column that the part was built with. The part is slower
-    /// then than its model.
+    /// then than its model, by how much the datasheet may not say.
     fn watch_timing(self, from: Voltage, sim: &mut Builder, Rails { vcc, gnd }: Rails) {
         let least = self.range.minimum.unwrap_or(ON);
         if from <= least {
@@ -209,7 +210,7 @@ impl Supply {
                     nets.reading(in_range) == Level::High && nets.reading(in_time) == Level::Low
                 });
                 if slow {
-                    let what = "a supply that became lower than the part's timing is for";
+                    let what = "a supply lower than the part's timing is for";
                     cx.fault(ComponentFault::Unmodelled { what });
                 }
                 cx.changed(vcc).await;

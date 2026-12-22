@@ -53,6 +53,8 @@ pub mod sensor;
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
+    &logic::cd4017::CD4017B,
+    #[cfg(feature = "logic")]
     &logic::hc00::SN74HC00,
     #[cfg(feature = "logic")]
     &logic::hc04::SN74HC04,
@@ -66,6 +68,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::hc153::SN74HC153,
     #[cfg(feature = "logic")]
     &logic::hc154::CD74HC154,
+    #[cfg(feature = "logic")]
+    &logic::hc161::SN74HC161,
+    #[cfg(feature = "logic")]
+    &logic::hc165::SN74HC165,
     #[cfg(feature = "logic")]
     &logic::hc244::SN74HC244,
     #[cfg(feature = "logic")]
@@ -93,6 +99,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::hct151::CD74HCT151,
     #[cfg(feature = "logic")]
+    &logic::hct161::CD74HCT161,
+    #[cfg(feature = "logic")]
     &logic::hct574::CD74HCT574,
     #[cfg(feature = "logic")]
     &logic::ls00::SN74LS00,
@@ -111,6 +119,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::ls157::SN74LS157,
     #[cfg(feature = "logic")]
+    &logic::ls161::SN74LS161A,
+    #[cfg(feature = "logic")]
     &logic::ls173::SN74LS173A,
     #[cfg(feature = "logic")]
     &logic::ls245::SN74LS245,
@@ -120,6 +130,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::ls283::SN74LS283,
     #[cfg(feature = "logic")]
     &logic::ls32::SN74LS32,
+    #[cfg(feature = "logic")]
+    &logic::ls593::SN74LS593,
     #[cfg(feature = "logic")]
     &logic::ls76::SN74LS76A,
     #[cfg(feature = "logic")]

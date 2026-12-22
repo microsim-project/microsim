@@ -99,7 +99,7 @@ A part's `Description` says what a board needs to know of it: its names, its
 pins, its supply and its parameters. A part placed from it is checked against
 its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
 released and its tasks end. They begin anew when the power returns, so what the
-part held is lost. Most logic chips have a description.
+part held is lost. Every logic chip has a description.
 A part without one takes its supply for granted.
 
 A datasheet gives a part's timing for a few supply voltages. The part takes that

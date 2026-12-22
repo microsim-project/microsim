@@ -65,14 +65,18 @@
 //! the pins too.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_core::units::Voltage;
+
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 use super::counter::next;
+use super::supply::LS;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -234,6 +238,26 @@ impl Timing {
         register_to_rco: Delays::ns(63, 50),
         requirements: Requirements::SN74LS593,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            clock_to_q: Delays { rise: time("tPLH(CCK-Q)"), fall: time("tPHL(CCK-Q)") },
+            load_to_q: Delays { rise: time("tPLH(CLOAD-Q)"), fall: time("tPHL(CLOAD-Q)") },
+            clear_to_q: time("tPHL(CCLR-Q)"),
+            g_enable: Enable { zh: time("tPZH(G-Q)"), zl: time("tPZL(G-Q)") },
+            g_bar_enable: Enable { zh: time("tPZH(G_BAR-Q)"), zl: time("tPZL(G_BAR-Q)") },
+            g_disable: Disable { hz: time("tPHZ(G-Q)"), lz: time("tPLZ(G-Q)") },
+            g_bar_disable: Disable { hz: time("tPHZ(G_BAR-Q)"), lz: time("tPLZ(G_BAR-Q)") },
+            clock_to_rco: Delays { rise: time("tPLH(CCK-RCO)"), fall: time("tPHL(CCK-RCO)") },
+            load_to_rco: Delays { rise: time("tPLH(CLOAD-RCO)"), fall: time("tPHL(CLOAD-RCO)") },
+            clear_to_rco: time("tPLH(CCLR-RCO)"),
+            register_to_rco: Delays { rise: time("tPLH(RCK-RCO)"), fall: time("tPHL(RCK-RCO)") },
+            requirements,
+        }
+    }
 }
 
 /// What findings name the pins A/QA to H/QH by: the input, before RCK↑,
@@ -365,7 +389,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         let pull_up = sim.add_driver(net, ELECTRICAL);
         sim.drive(pull_up, Drive::PullUp);
     }
-    let mut chip = Ls593 {
+    let chip = Ls593 {
         cload,
         cclr,
         cck,
@@ -385,11 +409,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         counted_at: None,
         registered_at: None,
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up();
-        loop {
-            first(chip.controls().into_iter().chain(chip.io).map(In::changed)).await;
-            chip.step(cx);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up();
+            loop {
+                first(chip.controls().into_iter().chain(chip.io).map(In::changed)).await;
+                chip.step(cx);
+            }
         }
     });
 }
@@ -404,6 +431,7 @@ const G_BAR: usize = 8;
 
 /// A 74LS593 on the board: its pins, its counter and register, and what
 /// its task has seen of its inputs.
+#[derive(Clone)]
 struct Ls593 {
     cload: In,
     cclr: In,
@@ -656,24 +684,88 @@ impl Ls593 {
     }
 }
 
-/// The pins of the SN74LS593's DW and N packages: 20, with VCC on 20 and
-/// GND on 10.
-pub const PACKAGE: Package = Package::dip(20);
+/// The SN74LS593's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(CCK-Q)", TYPICAL.clock_to_q.rise, MAX.clock_to_q.rise),
+            Row::delay("tPHL(CCK-Q)", TYPICAL.clock_to_q.fall, MAX.clock_to_q.fall),
+            Row::delay("tPLH(CLOAD-Q)", TYPICAL.load_to_q.rise, MAX.load_to_q.rise),
+            Row::delay("tPHL(CLOAD-Q)", TYPICAL.load_to_q.fall, MAX.load_to_q.fall),
+            Row::delay("tPHL(CCLR-Q)", TYPICAL.clear_to_q, MAX.clear_to_q),
+            Row::delay("tPZH(G-Q)", TYPICAL.g_enable.zh, MAX.g_enable.zh),
+            Row::delay("tPZL(G-Q)", TYPICAL.g_enable.zl, MAX.g_enable.zl),
+            Row::delay("tPZH(G_BAR-Q)", TYPICAL.g_bar_enable.zh, MAX.g_bar_enable.zh),
+            Row::delay("tPZL(G_BAR-Q)", TYPICAL.g_bar_enable.zl, MAX.g_bar_enable.zl),
+            Row::delay("tPHZ(G-Q)", TYPICAL.g_disable.hz, MAX.g_disable.hz),
+            Row::delay("tPLZ(G-Q)", TYPICAL.g_disable.lz, MAX.g_disable.lz),
+            Row::delay("tPHZ(G_BAR-Q)", TYPICAL.g_bar_disable.hz, MAX.g_bar_disable.hz),
+            Row::delay("tPLZ(G_BAR-Q)", TYPICAL.g_bar_disable.lz, MAX.g_bar_disable.lz),
+            Row::delay("tPLH(CCK-RCO)", TYPICAL.clock_to_rco.rise, MAX.clock_to_rco.rise),
+            Row::delay("tPHL(CCK-RCO)", TYPICAL.clock_to_rco.fall, MAX.clock_to_rco.fall),
+            Row::delay("tPLH(CLOAD-RCO)", TYPICAL.load_to_rco.rise, MAX.load_to_rco.rise),
+            Row::delay("tPHL(CLOAD-RCO)", TYPICAL.load_to_rco.fall, MAX.load_to_rco.fall),
+            Row::delay("tPLH(CCLR-RCO)", TYPICAL.clear_to_rco, MAX.clear_to_rco),
+            Row::delay("tPLH(RCK-RCO)", TYPICAL.register_to_rco.rise, MAX.register_to_rco.rise),
+            Row::delay("tPHL(RCK-RCO)", TYPICAL.register_to_rco.fall, MAX.register_to_rco.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// TI's SN74LS593, from pages 1, 6 and 8 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS593: Description = Description {
+    names: &[("SN74LS593DW", "DW20"), ("SN74LS593N", "N20")],
+    pins: &[
+        "A/QA",
+        "B/QB",
+        "C/QC",
+        "D/QD",
+        "E/QE",
+        "F/QF",
+        "G/QG",
+        "H/QH",
+        "CLOAD",
+        "GND",
+        "RCO",
+        "CCLR",
+        "CCK",
+        "CCKEN_BAR",
+        "CCKEN",
+        "RCK",
+        "RCKEN",
+        "G_BAR",
+        "G",
+        "VCC",
+    ],
+    supply: LS,
+    columns: &[Column {
+        from: Voltage::from_mv(4750),
+        parameters: TABLE,
+        add: |sim, pin, parameters| {
+            add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS593, sim));
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS593`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        io: [1, 2, 3, 4, 5, 6, 7, 8].map(&pin),
-        cload: pin(9),
-        rco: pin(11),
-        cclr: pin(12),
-        cck: pin(13),
-        ccken_bar: pin(14),
-        ccken: pin(15),
-        rck: pin(16),
-        rcken: pin(17),
-        g_bar: pin(18),
-        g: pin(19),
+        io: IO.map(|[name, ..]| pin(name)),
+        cload: pin("CLOAD"),
+        cclr: pin("CCLR"),
+        cck: pin("CCK"),
+        ccken: pin("CCKEN"),
+        ccken_bar: pin("CCKEN_BAR"),
+        rck: pin("RCK"),
+        rcken: pin("RCKEN"),
+        g: pin("G"),
+        g_bar: pin("G_BAR"),
+        rco: pin("RCO"),
     }
 }
 

@@ -30,12 +30,17 @@
 //! the register takes it: SER at a shift, A to H when SH/LD returns high.
 
 use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::{Bits, drive};
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -113,6 +118,19 @@ impl Requirements {
         data_after_load: Time::from_ns(5),
     };
 
+    /// The SN74HC165's minimum over −40 °C to 85 °C, at VCC = 2 V.
+    pub const SN74_2V: Requirements = Requirements {
+        clock_pulse: Time::from_ns(100),
+        load_pulse: Time::from_ns(100),
+        load_high_before_clk: Time::from_ns(100),
+        ser_before_clk: Time::from_ns(50),
+        inhibit_low_before_clk: Time::from_ns(125),
+        inhibit_high_before_clk: Time::from_ns(50),
+        data_before_load: Time::from_ns(125),
+        ser_after_clk: Time::from_ns(5),
+        data_after_load: Time::from_ns(5),
+    };
+
     /// The SN74HC165's minimum over −40 °C to 85 °C, at VCC = 4.5 V.
     pub const SN74_4V5: Requirements = Requirements {
         clock_pulse: Time::from_ns(20),
@@ -145,6 +163,18 @@ impl Timing {
         h_to_qh: Time::from_ns(38),
         requirements: Requirements::SN74_4V5,
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, requirements: Requirements, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            load_to_qh: time("tpd(SH/LD-QH)"),
+            clock_to_qh: time("tpd(CLK-QH)"),
+            h_to_qh: time("tpd(H-QH)"),
+            requirements,
+        }
+    }
 }
 
 /// What findings name the parallel inputs by, and their timing.
@@ -185,7 +215,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {
         *input = In::new(sim, net).named(name);
     }
-    let mut chip = Hc165 {
+    let chip = Hc165 {
         sh_ld: In::new(sim, pins.sh_ld).named("SH/LD"),
         clk: In::new(sim, pins.clk).named("CLK"),
         clk_inh: In::new(sim, pins.clk_inh).named("CLK INH"),
@@ -199,13 +229,16 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clocked_at: None,
         loaded_at: None,
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up();
-        loop {
-            // Changes are found here rather than waited for one by one, so
-            // that changes at the same instant are all seen.
-            first(chip.inputs().map(In::changed)).await;
-            chip.step(cx);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up();
+            loop {
+                // Changes are found here rather than waited for one by one, so
+                // that changes at the same instant are all seen.
+                first(chip.inputs().map(In::changed)).await;
+                chip.step(cx);
+            }
         }
     });
 }
@@ -221,6 +254,7 @@ struct Levels {
 
 /// A 74HC165 on the board: its pins, its register and what its task has
 /// seen of its inputs.
+#[derive(Clone)]
 struct Hc165 {
     sh_ld: In,
     clk: In,
@@ -395,6 +429,80 @@ impl Hc165 {
         let bit = self.register.bit(7);
         self.qh.drive_after(drive(bit), delay);
         self.qh_bar.drive_after(drive(bit.map(|bit| !bit)), delay);
+    }
+}
+
+/// The SN74HC165's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd(SH/LD-QH)", Time::from_ns(80), Time::from_ns(190)),
+        Row::delay("tpd(CLK-QH)", Time::from_ns(75), Time::from_ns(190)),
+        Row::delay("tpd(H-QH)", Time::from_ns(75), Time::from_ns(190)),
+    ],
+};
+
+/// The SN74HC165's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(SH/LD-QH)", TYPICAL.load_to_qh, MAX.load_to_qh),
+            Row::delay("tpd(CLK-QH)", TYPICAL.clock_to_qh, MAX.clock_to_qh),
+            Row::delay("tpd(H-QH)", TYPICAL.h_to_qh, MAX.h_to_qh),
+        ],
+    }
+};
+
+/// TI's SN74HC165, from sections 5, 6.3, 6.8, 6.10 and 6.13 of its
+/// datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC165: Description = Description {
+    names: &[
+        ("SN74HC165D", "D16"),
+        ("SN74HC165DB", "DB16"),
+        ("SN74HC165N", "N16"),
+        ("SN74HC165NS", "NS16"),
+        ("SN74HC165PW", "PW16"),
+    ],
+    pins: &[
+        "SH/LD", "CLK", "E", "F", "G", "H", "QH_BAR", "GND", "QH", "SER", "A", "B", "C", "D",
+        "CLK INH", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column {
+            from: Voltage::from_volts(2),
+            parameters: SN74_2V,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+            },
+        },
+        Column {
+            from: Voltage::from_mv(4500),
+            parameters: SN74_4V5,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC165`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        sh_ld: pin("SH/LD"),
+        clk: pin("CLK"),
+        clk_inh: pin("CLK INH"),
+        ser: pin("SER"),
+        data: DATA.map(|[name, ..]| pin(name)),
+        qh: pin("QH"),
+        qh_bar: pin("QH_BAR"),
     }
 }
 

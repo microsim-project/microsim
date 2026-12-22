@@ -437,6 +437,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74HC153",
             "74HC154",
             "74HC161",
+            "74HC165",
             "74HC244",
             "74HC245",
             "74HC283",
@@ -470,6 +471,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74LS76",
             "74LS86",
             "AS6C62256",
+            "CD4017B",
         ]
     );
 }
