@@ -448,6 +448,89 @@ fn arr_is_16_bits() {
     assert_eq!(b.write(reg::ARR, 0x1_0000), refused("a reserved bit of TIMx_ARR"));
 }
 
+// ---- the trigger output ----
+
+/// TRGO's changes after reset, in cycles, with `mms` set and TIM3 counting to
+/// 9 from cycle 100 on, until cycle 125.
+fn trigger(mms: u32, set_up: impl FnOnce(&mut Bench)) -> Vec<(u64, Level)> {
+    let mut b = bench();
+    b.set(reg::ARR, 9);
+    set_up(&mut b);
+    b.at(90).set(reg::CR2, mms << 4).at(100).set(reg::CR1, CEN).at(125);
+    let trgo = b.mcu.nets().find("TIM3_TRGO").unwrap();
+    let mut changes = history(&b.mcu, trgo);
+    changes.retain(|&(cycle, _)| cycle >= 90);
+    changes
+}
+
+/// RM0490 rev 6 section 18.4.2, MMS 010: "The update event is selected as
+/// trigger output". The counter goes from 9 to 0 at cycles 110 and 120.
+#[test]
+fn trgo_gives_a_pulse_at_each_update_event() {
+    use Level::{High, Low};
+    let expected = [(110, High), (111, Low), (120, High), (121, Low)];
+    assert_eq!(trigger(0b010, |_| ()), expected);
+}
+
+/// RM0490 rev 6 section 18.4.2, MMS 011: "The trigger output sends a positive
+/// pulse when the CC1IF flag is to be set (even if it was already high)". The
+/// counter is 4 at cycles 104, 114 and 124.
+#[test]
+fn trgo_gives_a_pulse_at_each_match_of_channel_1() {
+    let changes = trigger(0b011, |b| _ = b.set(reg::CCR1, 4));
+    let rises = changes.iter().filter(|(_, level)| *level == Level::High);
+    assert_eq!(rises.map(|&(cycle, _)| cycle).collect::<Vec<_>>(), [104, 114, 124]);
+}
+
+/// RM0490 rev 6 section 18.4.2, MMS 100 to 111: OC1REFC to OC4REFC, here in PWM
+/// mode 1, high while the counter is below CCRx.
+#[test]
+fn trgo_carries_the_ocxref_of_any_channel() {
+    for n in 1..=4 {
+        let changes = trigger(0b011 + n as u32, |b| {
+            b.set(reg::ccmr(n), ocm(n, 0b0110)).set(reg::ccr(n), 3);
+        });
+        let during: Vec<_> = changes.into_iter().filter(|&(cycle, _)| cycle > 100).collect();
+        use Level::{High, Low};
+        let expected = [(103, Low), (110, High), (113, Low), (120, High), (123, Low)];
+        assert_eq!(during, expected, "OC{n}REF");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.2, MMS 001: "The Counter enable signal, CNT_EN, is
+/// used as trigger output". MMS 000: "the UG bit from the TIMx_EGR register",
+/// also with UDIS, which keeps the update event of MMS 010 away.
+#[test]
+fn trgo_follows_cen_or_ug() {
+    use Level::{High, Low};
+    for (mms, expected) in [
+        (0b000, vec![(110, High), (111, Low)]),
+        (0b001, vec![(100, High), (120, Low)]),
+        (0b010, vec![]),
+    ] {
+        let mut b = bench();
+        b.at(90).set(reg::CR2, mms << 4).at(100).set(reg::CR1, CEN | UDIS);
+        b.at(110).set(reg::EGR, UG).at(120).set(reg::CR1, UDIS).at(125);
+        let trgo = b.mcu.nets().find("TIM3_TRGO").unwrap();
+        let mut changes = history(&b.mcu, trgo);
+        changes.retain(|&(cycle, _)| cycle >= 90);
+        assert_eq!(changes, expected, "MMS {mms:03b}");
+    }
+}
+
+/// RM0490 rev 6 section 6.2.11: with the APB prescaler at 4 the timer clock is
+/// twice PCLK, HCLK / 2, of which a pulse lasts one cycle.
+#[test]
+fn a_pulse_on_trgo_lasts_a_cycle_of_the_timer_clock() {
+    let mut b = bench();
+    let cfgr = b.mcu.read(0x4002_1008, Size::Word).unwrap();
+    b.mcu.write(0x4002_1008, Size::Word, cfgr | 0b101 << 12).unwrap(); // RCC_CFGR: PPRE
+    b.at(100).set(reg::EGR, UG).at(120);
+    let trgo = b.mcu.nets().find("TIM3_TRGO").unwrap();
+    let changes = history(&b.mcu, trgo);
+    assert_eq!(changes[changes.len() - 2..], [(100, Level::High), (102, Level::Low)]);
+}
+
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
@@ -459,7 +542,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         b.write(reg::SMCR, 0b101 << 4),
         refused("the timer trigger and ETR settings in TIMx_SMCR")
     );
-    assert_eq!(b.write(reg::CR2, 0b010 << 4), refused("timer master mode (MMS)"));
     assert_eq!(b.write(reg::CR2, TI1S), refused("the timer input XOR (TI1S)"));
     assert_eq!(
         b.write(reg::DIER, TDE),

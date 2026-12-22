@@ -132,6 +132,14 @@
 //! A flag raised at one tick requests the interrupt from the next HCLK edge
 //! on. The interrupt is any flag with its enable bit set in TIMx_DIER.
 //!
+//! A timer with MMS in TIMx_CR2 drives its trigger output on the signal
+//! `<TIMx>_TRGO` (see [`trigger_output_of`]), for other peripherals to start
+//! by. That is a pulse for UG, for an update event or for the event that sets
+//! CC1IF, whether or not it is set already, or the level of CEN or of an OCxREF
+//! (sections 17.4.2 and 18.4.2). A pulse lasts one cycle of the timer clock.
+// TODO: measure on hardware how long TRGO's pulses are, which no manual says,
+// and when it rises after CEN is set (the model: at once).
+//!
 //! DMA: every timer but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
 //! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
 //! each event that sets CCnIF, with CCnDE, or at the update event instead
@@ -202,7 +210,7 @@
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
-//! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA
+//! and retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
 //! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
@@ -329,6 +337,17 @@ pub const CCPC: u32 = 1 << 0;
 pub const CCUS: u32 = 1 << 2;
 pub const CCDS: u32 = 1 << 3;
 pub const MMS: u32 = 0b111 << 4;
+
+/// What TRGO carries, by MMS. Section 18.4.2. From `OC1REF` on it is the OCxREF
+/// of each of the four channels.
+mod mms {
+    pub const RESET: u32 = 0b000;
+    pub const ENABLE: u32 = 0b001;
+    pub const UPDATE: u32 = 0b010;
+    pub const COMPARE_PULSE: u32 = 0b011;
+    pub const OC1REF: u32 = 0b100;
+}
+
 pub const TI1S: u32 = 1 << 7;
 pub const OIS1: u32 = 1 << 8;
 pub const OIS1N: u32 = 1 << 9;
@@ -951,8 +970,7 @@ pub mod g0 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
-        // Section 23.4.2. Its TRGO goes to the DAC and the ADC, which have no
-        // models, so MMS is refused.
+        // Section 23.4.2.
         cr2: MMS,
         // Section 23.4.3.
         dier: UIE | UDE,
@@ -1389,7 +1407,11 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             }
         })
         .collect();
-    let pins = Pins { outputs, complements, inputs, breaks, internal_break };
+    let trigger = (caps.cr2 & MMS != 0).then(|| {
+        let signal = cx.signal(&trigger_output_of(name));
+        cx.sim.add_driver(signal, INTERNAL)
+    });
+    let pins = Pins { outputs, complements, inputs, breaks, internal_break, trigger };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -1399,6 +1421,12 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
 /// [`Capabilities::internal_break`].
 pub fn internal_break_of(name: &str) -> String {
     format!("{name}_BRK_ACTH")
+}
+
+/// The signal of the trigger output TRGO of the timer `name`, which one with
+/// MMS drives.
+pub fn trigger_output_of(name: &str) -> String {
+    format!("{name}_TRGO")
 }
 
 /// Catch up and drive the pins, again at each tick that does more than count,
@@ -1411,6 +1439,7 @@ async fn behaviour(cx: Cx<Regs>) {
             let now = bus.cycle;
             regs.catch_up(bus);
             regs.drive_outputs(bus);
+            regs.drive_trigger(bus);
             regs.drive_requests(bus);
             (regs.next_wake(now), regs.watched())
         });
@@ -1430,6 +1459,8 @@ struct Pins {
     /// The break inputs BKIN and BKIN2, for a timer with them.
     breaks: Vec<NetId>,
     internal_break: Option<NetId>,
+    /// TRGO, for a timer with MMS.
+    trigger: Option<DriverId>,
 }
 
 /// Where a break comes from.
@@ -1598,6 +1629,19 @@ pub struct Regs {
     prescaled: u64,
     /// The dead-time in HCLK cycles, as of the last drive of the pins.
     dead_time: u64,
+    /// The driver of TRGO, and what it last drove: None before the first time.
+    trigger: Option<DriverId>,
+    trigger_driven: Option<bool>,
+    /// The cycle at which TRGO's last pulse began, for an MMS that gives
+    /// pulses, and how many cycles one lasts.
+    pulsed_at: Option<u64>,
+    pulse: u64,
+}
+
+/// HCLK cycles per cycle of the timer clock. RM0490 rev 6 section 6.2.11:
+/// TIMPCLK is PCLK with the APB prescaler at 1, else twice PCLK.
+fn timer_clock(cx: &BusCx) -> u64 {
+    (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1)
 }
 
 /// Refuse a `value` that sets a bit outside `bits`, as `what`.
@@ -1614,7 +1658,7 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks, internal_break } = pins;
+        let Pins { outputs, complements, inputs, breaks, internal_break, trigger } = pins;
         let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
             .chain(internal_break.map(|net| (BreakSource::Internal, net)))
             .map(|(source, net)| Break {
@@ -1685,6 +1729,10 @@ impl Regs {
             next_tick: None,
             prescaled: 0,
             dead_time: 0,
+            trigger,
+            trigger_driven: None,
+            pulsed_at: None,
+            pulse: 1,
         }
     }
 
@@ -1736,6 +1784,9 @@ impl Regs {
     fn raise(&mut self, bit: u32, cycle: u64) {
         self.sr |= bit;
         self.raised_at[bit.trailing_zeros() as usize] = cycle;
+        if bit == ccif(1) {
+            self.pulse_trigger(mms::COMPARE_PULSE, cycle);
+        }
         // Sections 17.4.2, 18.4.2 and 20.6.2: with CCDS, "CCx DMA requests
         // sent when update event occurs" rather than at the CCx event.
         let on_update = self.cr2 & CCDS != 0;
@@ -1792,6 +1843,40 @@ impl Regs {
             if std::mem::take(&mut request.overrun) && waited {
                 cx.report(Finding::overrun(request.net, cx.time(), "a timer's DMA request"));
             }
+        }
+    }
+
+    // ---- the trigger output ----
+
+    /// What TRGO carries: see [`mms`].
+    fn master_mode(&self) -> u32 {
+        (self.cr2 & MMS) >> MMS.trailing_zeros()
+    }
+
+    /// The event of `mode` at `cycle`: a pulse on TRGO if MMS selects it.
+    fn pulse_trigger(&mut self, mode: u32, cycle: u64) {
+        if self.master_mode() == mode {
+            self.pulsed_at = Some(cycle);
+        }
+    }
+
+    /// The cycle at which TRGO's last pulse ends.
+    fn pulse_end(&self) -> Option<u64> {
+        self.pulsed_at.map(|at| at + self.pulse)
+    }
+
+    /// Drive TRGO, if its level changed.
+    fn drive_trigger(&mut self, cx: &mut BusCx) {
+        let Some(driver) = self.trigger else { return };
+        self.pulse = timer_clock(cx);
+        let level = match self.master_mode() {
+            mms::ENABLE => self.running(),
+            mode @ mms::OC1REF.. => self.channels[(mode - mms::OC1REF) as usize].ocref,
+            _ => self.pulse_end().is_some_and(|end| cx.cycle < end),
+        };
+        if self.trigger_driven != Some(level) {
+            self.trigger_driven = Some(level);
+            cx.drive(driver, if level { Drive::High } else { Drive::Low });
         }
     }
 
@@ -1914,6 +1999,7 @@ impl Regs {
         };
         if wrapped && self.repeated() && self.cr1 & UDIS == 0 {
             self.update();
+            self.pulse_trigger(mms::UPDATE, cycle);
             self.raise(UIF, cycle);
         }
         if wrapped && !centre && counting_down {
@@ -2245,7 +2331,8 @@ impl Regs {
             .filter(|&at| at > cycle)
             .min();
         let breaks = self.breaks_pending.then_some(self.breaks_at);
-        event.into_iter().chain(pending).chain(settled).chain(breaks).min()
+        let pulse = self.pulse_end().filter(|&end| end > cycle);
+        event.into_iter().chain(pending).chain(settled).chain(breaks).chain(pulse).min()
     }
 
     /// The dead-time in HCLK cycles, with `ck_int` HCLK cycles per timer
@@ -2310,10 +2397,7 @@ impl Regs {
     /// has it.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
-        // RM0490 rev 6 section 6.2.11: TIMPCLK is PCLK with the APB prescaler
-        // at 1, else twice PCLK.
-        let ck_int = (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1);
-        self.dead_time = self.dead_time_of(ck_int);
+        self.dead_time = self.dead_time_of(timer_clock(cx));
         for channel in &mut self.channels[..self.caps.pins] {
             if channel.ocref != channel.ref_seen {
                 (channel.ref_seen, channel.ref_at) = (channel.ocref, now);
@@ -2698,13 +2782,25 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether the timer has what `mode`, an MMS, puts on TRGO: the event of
+    /// channel 1, or the OCxREF of a channel. RM0444 rev 6 sections 23.4.2 and
+    /// 25.5.2 have the others as reserved.
+    fn has_trigger(&self, mode: u32) -> bool {
+        let channel = match mode {
+            mms::RESET..=mms::UPDATE => return true,
+            mms::COMPARE_PULSE => 0,
+            mode => mode - mms::OC1REF,
+        };
+        (channel as usize) < self.caps.pins
+    }
+
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let what = if value & !self.caps.cr2 != 0 {
             "a reserved bit of TIMx_CR2"
         } else if value & TI1S != 0 {
             "the timer input XOR (TI1S)"
-        } else if value & MMS != 0 {
-            "timer master mode (MMS)"
+        } else if !self.has_trigger((value & MMS) >> MMS.trailing_zeros()) {
+            "a reserved TIMx_CR2 MMS value"
         } else if value & MMS2 != 0 {
             "timer master mode 2 (MMS2)"
         } else if value & CCPC != 0 {
@@ -2713,6 +2809,9 @@ impl Regs {
             self.check_idle(value, self.ccer, self.bdtr)?;
             // CCUS acts only with CCPC, OISxN only on channels with a
             // complementary output, and OIS5 and OIS6 on no pin.
+            if (self.cr2 ^ value) & MMS != 0 {
+                self.pulsed_at = None;
+            }
             self.cr2 = value;
             return Ok(());
         };
@@ -2920,8 +3019,10 @@ impl Regs {
     fn generate_update(&mut self, cycle: u64) {
         // Section 20.4.3: "the repetition counter is reloaded".
         self.repetitions = self.rcr;
+        self.pulse_trigger(mms::RESET, cycle);
         if self.cr1 & UDIS == 0 {
             self.update();
+            self.pulse_trigger(mms::UPDATE, cycle);
             if self.cr1 & URS == 0 {
                 self.raise(UIF, cycle);
             }

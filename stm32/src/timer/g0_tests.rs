@@ -397,13 +397,16 @@ fn the_basic_timers_have_no_channels() {
     }
 }
 
-/// RM0444 rev 6 section 23.4.2: MMS selects what TRGO carries, to the DAC
-/// and the ADC (sections 9.3.2 and 9.3.4), which have no models.
+/// RM0444 rev 6 section 23.4.2: MMS has reset, enable and update alone on the
+/// basic timers, which have no channels.
 #[test]
-fn the_basic_timers_master_mode_is_refused() {
+fn the_basic_timers_have_no_channel_to_put_on_trgo() {
     let mut mcu = chip();
-    let refusal = refused("TIM6", "timer master mode (MMS)");
-    assert_eq!(write(&mut mcu, TIM6 + 0x04, 0b010 << 4), refusal);
+    for mms in 0b000..=0b111 {
+        let refusal = refused("TIM6", "a reserved TIMx_CR2 MMS value");
+        let expected = if mms <= 0b010 { Ok(()) } else { refusal };
+        assert_eq!(write(&mut mcu, TIM6 + 0x04, mms << 4), expected, "MMS {mms:03b}");
+    }
     let reserved = refused("TIM6", "a reserved bit of TIMx_CR2");
     assert_eq!(write(&mut mcu, TIM6 + 0x04, 1 << 7), reserved);
 }
