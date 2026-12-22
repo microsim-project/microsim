@@ -1,6 +1,8 @@
 use microsim_asm::thumb_asm;
 use microsim_core::sim::{Sim, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -106,7 +108,18 @@ fn the_chip_runs_with_vdda_and_vbat_on_nets_of_their_own() {
 fn the_temporization_is_the_stm32f303xbcs() {
     let (minimum, typical, maximum) =
         (Some(Time::from_us(1500)), Some(Time::from_us(2500)), Some(Time::from_us(4500)));
-    assert_eq!(device().temporization, microsim_desc::Limits { minimum, typical, maximum });
+    assert_eq!(device().temporization, Limits { minimum, typical, maximum });
+}
+
+/// DocID026415 rev 5 table 41: fLSI is 30 to 50 kHz, and 40 kHz typical.
+/// tsu(LSI) is 85 µs at most.
+#[test]
+fn the_lsi_is_as_table_41_has_it() {
+    let khz = |khz| Some(Frequency::from_khz(khz));
+    let limits = Limits { minimum: khz(30), typical: khz(40), maximum: khz(50) };
+    assert_eq!(device().lsi_frequency, limits);
+    let maximum = Some(Time::from_us(85));
+    assert_eq!(device().lsi_start_up, Limits { minimum: None, typical: None, maximum });
 }
 
 #[test]

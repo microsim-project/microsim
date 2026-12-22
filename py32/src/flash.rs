@@ -96,7 +96,7 @@ mod tests {
     fn latency_is_the_wait_state_that_48_mhz_needs() {
         let description = device().peripheral("FLASH").unwrap();
         let mut flash = Flash { base: description.base, names: Names::new(description) };
-        let mut shared = Shared::new(8_000_000, device().family);
+        let mut shared = Shared::new(8_000_000, device().family, crate::rcc::TEST_LSI);
         let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
         let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects).with_shared(&mut shared);
         let acr = 0x4002_2000;

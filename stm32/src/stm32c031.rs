@@ -28,6 +28,8 @@ mod tests {
     use microsim_core::peripheral::Reset;
     use microsim_core::sim::Time;
     use microsim_core::sim::net::Level;
+    use microsim_core::units::Frequency;
+    use microsim_desc::Limits;
     use microsim_loader::{EM_ARM, parse_elf};
 
     /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1 but no PB10,
@@ -74,7 +76,19 @@ mod tests {
     fn the_temporization_is_270_us_typical_and_500_us_at_most() {
         let tempo = device().temporization;
         let (typical, maximum) = (Some(Time::from_us(270)), Some(Time::from_us(500)));
-        assert_eq!(tempo, microsim_desc::Limits { minimum: None, typical, maximum });
+        assert_eq!(tempo, Limits { minimum: None, typical, maximum });
+    }
+
+    /// DS13867 rev 4 table 42: fLSI is 29.5 to 34 kHz over voltage and
+    /// temperature, and 32 kHz typical. tSU(LSI) is 80 µs typical and 130 µs at
+    /// most.
+    #[test]
+    fn the_lsi_is_as_table_42_has_it() {
+        let hz = |hz| Some(Frequency::from_hz(hz));
+        let limits = Limits { minimum: hz(29_500), typical: hz(32_000), maximum: hz(34_000) };
+        assert_eq!(device().lsi_frequency, limits);
+        let (typical, maximum) = (Some(Time::from_us(80)), Some(Time::from_us(130)));
+        assert_eq!(device().lsi_start_up, Limits { minimum: None, typical, maximum });
     }
 
     #[test]

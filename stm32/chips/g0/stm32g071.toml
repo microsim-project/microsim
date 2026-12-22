@@ -1540,3 +1540,20 @@ typical = "20 us"
 maximum = "40 us"
 conditions = "HSISYS = HSI16"
 checked = true
+
+# DS12232 rev 5 table 42: the LSI's frequency. The table gives no typical value,
+# and section 3.19 has "typical frequency of 32 kHz".
+[parameter.fLSI]
+type = "frequency"
+minimum = "29.5 kHz"
+typical = "32 kHz"
+maximum = "34 kHz"
+conditions = "VDD = 1.62 V to 3.6 V, TA = -40 to 125 C"
+checked = true
+
+# DS12232 rev 5 table 42: the LSI's start-up time.
+[parameter."tSU(LSI)"]
+type = "time"
+typical = "80 us"
+maximum = "130 us"
+checked = true

@@ -24,11 +24,11 @@ const OTHER: Family = Family {
     lse_signals: ["LSE_IN", "LSE_OUT"],
     hse_signals: ["HSE_IN", "HSE_OUT"],
     watchdog_option: "DOG_SW",
+    lsi_start_up: "tLSI",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     reset: microsim_stm32::reset::Traits::STM32,
     remaps: &[],
     stops: None,
-    lsi: microsim_stm32::lsi::Limits::STM32,
     factory: &[],
 };
 
@@ -161,6 +161,8 @@ PKG2 = { count = 2, pins = { 1 = "PA5", 2 = "PF2" } }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+fLSI = { type = "frequency", typical = "32 kHz", checked = true }
+tLSI = { type = "time", typical = "80 us", checked = true }
 "#;
 
 /// The kind file of the G0's GPIO ports.

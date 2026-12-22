@@ -653,7 +653,7 @@ impl Rcc {
             csr1: 0,
             lse: None,
             // `add` sets the chip's.
-            lsi_hz: crate::lsi::Lsi::TYPICAL.hz,
+            lsi_hz: 0,
             rtc_reset_at: Time::ZERO,
             lsi_since: None,
             enables,
@@ -1650,12 +1650,14 @@ mod tests {
         let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         let mut chip = sim.build_component("U1", None).on(rails);
-        let cx = Context::new(&mut chip, &mut builder, device.family, &device.gates);
+        let cx =
+            Context::new(&mut chip, &mut builder, device.family, &device.gates, crate::lsi::TEST);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let description = device.peripheral("RCC").unwrap();
         let layout = if device.family == Family::C0 { &C0 } else { &G0 };
-        let rcc = Rcc::new(description, layout, hz, enables(device, &cx));
+        let mut rcc = Rcc::new(description, layout, hz, enables(device, &cx));
+        rcc.lsi_hz = cx.shared.lsi.hz();
         let shared = cx.shared;
         let clock = Clock::new(hz);
         Bench { sim, rcc, clock, shared, gates, switched: None, cycle: 1 }

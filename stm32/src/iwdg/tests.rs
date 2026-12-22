@@ -8,13 +8,13 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
+use microsim_core::param::Param;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::lsi::Lsi;
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
@@ -68,7 +68,7 @@ fn bench_with(config: Config) -> Bench {
 }
 
 fn bench() -> Bench {
-    bench_with(Config::new(device()))
+    bench_with(Config::new(device()).params(Param::Typical))
 }
 
 impl Bench {
@@ -316,7 +316,7 @@ fn a_change_of_hclk_leaves_the_timeout_in_time() {
 /// Section 4.7.6, IWDG_SW: "0: Hardware independent watchdog".
 #[test]
 fn a_hardware_watchdog_runs_from_reset() {
-    let mut b = bench_with(Config::new(device()).option("IWDG_SW", 0));
+    let mut b = bench_with(Config::new(device()).params(Param::Typical).option("IWDG_SW", 0));
     assert_eq!(b.at(START_UP).mcu.read(RCC_CSR2, Size::Word).unwrap() & LSIRDY, LSIRDY);
     b.resets_at(edge(0, 4096 * 4));
 }
@@ -391,10 +391,15 @@ fn freezing_the_watchdog_in_low_power_modes_is_refused() {
 /// voltage, and tSU(LSI) at most 130 µs.
 #[test]
 fn an_lsi_outside_the_datasheet_is_refused() {
-    let slow = Lsi { hz: 29_000, ..Lsi::TYPICAL };
-    assert!(Standalone::new(Config::new(device()).lsi(slow)).is_err());
-    let fast = Lsi { hz: 34_000, ..Lsi::TYPICAL };
-    assert!(Standalone::new(Config::new(device()).lsi(fast)).is_ok());
+    let set = |symbol: &str, value: &str| Config::new(device()).param(symbol, value);
+    for (symbol, value) in [("fLSI", "29.499 kHz"), ("fLSI", "34.001 kHz"), ("tSU(LSI)", "131 us")]
+    {
+        let error = set(symbol, value).unwrap_err();
+        assert!(error.contains("outside the datasheet's limits"), "{error}");
+    }
+    for (symbol, value) in [("fLSI", "29.5 kHz"), ("fLSI", "34 kHz"), ("tSU(LSI)", "130 us")] {
+        assert!(set(symbol, value).is_ok(), "{symbol} {value}");
+    }
 }
 
 /// A slower LSI gives a longer timeout.
@@ -403,7 +408,8 @@ fn an_lsi_outside_the_datasheet_is_refused() {
 /// fLSI is 29.5 kHz at its slowest (table 42).
 #[test]
 fn the_timeout_follows_the_lsi() {
-    let mut b = bench_with(Config::new(device()).lsi(Lsi { hz: 30_000, ..Lsi::TYPICAL }));
+    let config = Config::new(device()).params(Param::Typical);
+    let mut b = bench_with(config.param("fLSI", "30 kHz").unwrap());
     b.start();
     // 16384 periods of 33.3 µs: 546.13 ms.
     let timeout = b.mcu.time_of_cycle(START) + Time::from_us(80) + Time::from_ps(546_133_333_333);
@@ -486,4 +492,22 @@ fn firmware_that_starves_the_watchdog_is_reset() {
     };
     let pulse = rose - fell;
     assert!(pulse >= Time::from_us(20) && pulse < Time::from_us(20) + Time::from_ns(100));
+}
+
+/// Unless set, the LSI's parameters are anywhere within the datasheet's
+/// limits, as the simulation's seed chooses. DS13867 rev 4 table 42.
+#[test]
+fn the_lsi_is_as_the_simulation_chooses() {
+    let mcu = Standalone::new(Config::new(device())).unwrap();
+    let draw = |symbol| microsim_core::param::draw(mcu.sim.seed(), "U1", symbol);
+    let hz = device().lsi_frequency.nearest(Param::Random, draw("fLSI")).unwrap().as_hz();
+    let start_up = device().lsi_start_up.nearest(Param::Random, draw("tSU(LSI)")).unwrap();
+    let mut b = bench_with(Config::new(device()));
+    b.start();
+    let timeout = Time::from_ps(4096 * 4 * 1_000_000_000_000 / hz);
+    let reset = b.mcu.time_of_cycle(START) + start_up + timeout;
+    assert_eq!(b.mcu.run_to(reset - Time::from_ns(100)), Ok(Stop::Deadline));
+    assert!(!b.mcu.chip.held_in_reset());
+    assert_eq!(b.mcu.run_to(reset + Time::from_ns(200)), Ok(Stop::Deadline));
+    assert!(b.mcu.chip.held_in_reset());
 }

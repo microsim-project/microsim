@@ -8,6 +8,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault};
@@ -113,7 +114,7 @@ struct Bench {
 /// A C031 with the clocks of its peripherals on, PA0 driven low from outside
 /// and under EXTI's line 0 for rising edges, and PA5 an output.
 fn bench() -> Bench {
-    on(Config::new(device()))
+    on(Config::new(device()).params(Param::Typical))
 }
 
 fn on(config: Config) -> Bench {
@@ -246,7 +247,7 @@ fn a_masked_line_or_a_disabled_interrupt_does_not_wake_the_chip() {
 fn the_alarm_wakes_the_chip_from_stop() {
     let lse = Lse { start_up: Time::from_ms(1) };
     for (source, hz) in [(FROM_LSI, 32_000), (FROM_LSE, Lse::HZ)] {
-        let mut b = on(Config::new(device()).lse(lse));
+        let mut b = on(Config::new(device()).params(Param::Typical).lse(lse));
         b.rtc(source).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
         let set = b.mcu.sim.now();
         b.stop().after(Time::from_ms(1));
@@ -318,7 +319,7 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
 #[test]
 fn hsisys_is_the_system_clock_after_stop() {
     let hse = Hse { hz: 8_000_000, start_up: Time::from_us(100) };
-    let mut b = on(Config::new(device()).hse(hse));
+    let mut b = on(Config::new(device()).params(Param::Typical).hse(hse));
     // HSIRDYIE, HSIDIV 011 for 6 MHz, HSEON, and SW on the HSE.
     b.set(RCC_CIER, 1 << 3).modify(RCC_CR, 0b111 << 11, 0b011 << 11 | 1 << 16);
     b.set(RCC_CFGR, 0b001).after(Time::from_us(200));

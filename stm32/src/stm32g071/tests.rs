@@ -2,8 +2,9 @@ use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Sim, Time};
-use microsim_core::units::Voltage;
+use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -40,7 +41,18 @@ fn every_part_is_described() {
 fn the_temporization_is_250_us_typical_and_400_us_at_most() {
     let tempo = device().temporization;
     let (typical, maximum) = (Some(Time::from_us(250)), Some(Time::from_us(400)));
-    assert_eq!(tempo, microsim_desc::Limits { minimum: None, typical, maximum });
+    assert_eq!(tempo, Limits { minimum: None, typical, maximum });
+}
+
+/// DS12232 rev 5 table 42: fLSI is 29.5 to 34 kHz, and section 3.19 has it
+/// typically 32 kHz. tSU(LSI) is 80 µs typical and 130 µs at most.
+#[test]
+fn the_lsi_is_as_table_42_has_it() {
+    let hz = |hz| Some(Frequency::from_hz(hz));
+    let limits = Limits { minimum: hz(29_500), typical: hz(32_000), maximum: hz(34_000) };
+    assert_eq!(device().lsi_frequency, limits);
+    let (typical, maximum) = (Some(Time::from_us(80)), Some(Time::from_us(130)));
+    assert_eq!(device().lsi_start_up, Limits { minimum: None, typical, maximum });
 }
 
 #[test]
@@ -402,7 +414,7 @@ const WWDGRSTF: u32 = 1 << 30;
 
 /// A G071 that sleeps in a WFI loop.
 fn sleeping() -> Standalone {
-    sleeping_as(Config::new(device()))
+    sleeping_as(Config::new(device()).params(Param::Typical))
 }
 
 /// The chip `config` describes, sleeping in a WFI loop from the end of its

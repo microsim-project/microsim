@@ -139,6 +139,16 @@ type = "time"
 typical = "1 us"
 maximum = "2 us"
 checked = true
+
+[parameter.fLSI]
+type = "frequency"
+typical = "40 kHz"
+checked = true
+
+[parameter."tsu(LSI)"]
+type = "time"
+maximum = "85 us"
+checked = true
 "#;
 
     fn sample() -> &'static Description {

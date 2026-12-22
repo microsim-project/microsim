@@ -24,6 +24,8 @@ pub const FAMILY: Family = Family {
     hse_signals: ["OSC_IN", "OSC_OUT"],
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
+    // Datasheet V1.8 table 5-16.
+    lsi_start_up: "tStab(LSI)",
     nrst_mode,
     // Reference manual V1.6 section 7.1.3: "NRST must meet the minimum width
     // of 20 us, and the signal less than this width will be filtered out", and
@@ -34,7 +36,6 @@ pub const FAMILY: Family = Family {
     reset: Traits { load_cycles: 0, min_pulse: Time::from_us(20), shows_power_on: false },
     remaps: &[],
     stops: None,
-    lsi: rcc::LSI_LIMITS,
     factory: rcc::FACTORY,
 };
 

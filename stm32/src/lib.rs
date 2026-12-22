@@ -38,6 +38,7 @@ use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Time};
+use microsim_core::units::Frequency;
 use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 
 pub mod apb;
@@ -88,6 +89,7 @@ pub use microsim_core::sim::Stop;
 
 use clocks::{Clocks, FlashLimits};
 use gate::{Gate, Gates};
+use lsi::Lsi;
 
 /// What an STM32's peripherals share, owned by the chip and reached
 /// through [`BusCx::shared`].
@@ -124,14 +126,14 @@ pub struct Shared {
 
 impl Shared {
     /// The clock tree as after reset, with HCLK at `hclk` and the flash
-    /// limits of `family`, no gates, no ports, a typical LSI, off, and no
+    /// limits of `family`, no gates, no ports, the LSI `lsi`, off, and no
     /// LSE or HSE.
-    pub fn new(hclk: u64, family: Family) -> Shared {
+    pub fn new(hclk: u64, family: Family, lsi: Lsi) -> Shared {
         Shared {
             clocks: Clocks::new(hclk, family.flash_limits),
             gates: Gates::default(),
             inputs: BTreeMap::new(),
-            lsi: family.lsi.typical.oscillator(),
+            lsi: lsi.oscillator(),
             lse: None,
             hse: None,
             dma: dmamux::Routes::default(),
@@ -233,6 +235,11 @@ pub struct Description {
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
     pub temporization: Limits<Time>,
+    /// fLSI, the chip's parameter of that name: see [`lsi`].
+    pub lsi_frequency: Limits<Frequency>,
+    /// The LSI's start-up time, the chip's parameter that
+    /// [`Family::lsi_start_up`] names: see [`lsi`].
+    pub lsi_start_up: Limits<Time>,
     /// The chip's name, such as `"STM32C031"`.
     pub chip: String,
     /// The parameters of the chip's datasheet that are checked.
@@ -380,6 +387,8 @@ pub struct Family {
     /// The option that selects the independent watchdog's mode, 0 for the
     /// hardware watchdog, which runs from reset.
     pub watchdog_option: &'static str,
+    /// The symbol of the LSI's start-up time, as the datasheets write it.
+    pub lsi_start_up: &'static str,
     /// What a value of the option NRST_MODE makes of the pin that carries
     /// NRST, or why the value is refused.
     pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
@@ -391,8 +400,6 @@ pub struct Family {
     /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
     /// sleep is a fault.
     pub stops: Option<fn(&str) -> bool>,
-    /// What the datasheet gives for the LSI.
-    pub lsi: lsi::Limits,
     /// The words that production programs into each chip, by address, as on a
     /// typical chip: see [`factory`].
     pub factory: &'static [(u32, u32)],
@@ -409,11 +416,11 @@ impl Family {
         hse_signals: ["OSCX_IN", "OSCX_OUT"],
         // RM0490 rev 6 section 4.7.6.
         watchdog_option: "IWDG_SW",
+        lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
-        lsi: lsi::Limits::STM32,
         factory: &[],
     };
 
@@ -427,11 +434,11 @@ impl Family {
         hse_signals: ["OSC_IN", "OSC_OUT"],
         // RM0444 rev 6 section 3.7.8.
         watchdog_option: "IWDG_SW",
+        lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         stops: None,
-        lsi: lsi::Limits::STM32,
         factory: &[],
     };
 
@@ -445,13 +452,14 @@ impl Family {
         // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
         // Software watchdog".
         watchdog_option: "WDG_SW",
+        // DocID026415 rev 5 table 41.
+        lsi_start_up: "tsu(LSI)",
         // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
         // own.
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
         reset: reset::Traits::STM32,
         remaps: &[],
         stops: None,
-        lsi: lsi::Limits::STM32,
         factory: &[],
     };
 }
@@ -488,12 +496,22 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
     Err(Error { message: message.into() })
 }
 
-/// tRSTTEMPO as `chip`'s description gives it: its checked parameter of that
-/// name, a time.
-fn temporization(chip: &Chip) -> Result<Limits<Time>, Error> {
-    match checked_time(chip, "tRSTTEMPO") {
+/// The parameter `symbol` as `chip`'s description gives it, which has to be
+/// checked, and a time.
+fn time(chip: &Chip, symbol: &str) -> Result<Limits<Time>, Error> {
+    match checked_time(chip, symbol) {
         Some(limits) => Ok(limits),
-        None => error(format!("{} needs a checked parameter tRSTTEMPO, a time", chip.name)),
+        None => error(format!("{} needs a checked parameter {symbol}, a time", chip.name)),
+    }
+}
+
+/// The parameter `symbol` as `chip`'s description gives it, which has to be
+/// checked, and a frequency.
+fn frequency(chip: &Chip, symbol: &str) -> Result<Limits<Frequency>, Error> {
+    let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
+    match parameter.and_then(Parameter::frequency) {
+        Some(limits) => Ok(limits),
+        None => error(format!("{} needs a checked parameter {symbol}, a frequency", chip.name)),
     }
 }
 
@@ -603,7 +621,9 @@ impl Description {
             lse_pins: crystal_pins(family.lse_signals, chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
-            temporization: temporization(chip)?,
+            temporization: time(chip, "tRSTTEMPO")?,
+            lsi_frequency: frequency(chip, "fLSI")?,
+            lsi_start_up: time(chip, family.lsi_start_up)?,
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
@@ -927,14 +947,15 @@ pub struct Context<'a, 'b> {
 impl<'a, 'b> Context<'a, 'b> {
     /// A context with the gates of `gates`, each in its reset state, and
     /// the clock tree of `family` as after reset, with HCLK at the
-    /// builder's frequency.
+    /// builder's frequency, and the LSI `lsi`.
     pub fn new(
         sim: &'a mut sim::Builder<'b>,
         builder: &'a mut Layout,
         family: Family,
         gates: &[GateDescription],
+        lsi: Lsi,
     ) -> Self {
-        let mut shared = Shared::new(builder.hz(), family);
+        let mut shared = Shared::new(builder.hz(), family, lsi);
         let gates = gates
             .iter()
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
@@ -1053,7 +1074,6 @@ pub struct Config {
     pub device: &'static Description,
     params: Params,
     skip_start_up: bool,
-    lsi: lsi::Lsi,
     lse: Option<lse::Lse>,
     hse: Option<hse::Hse>,
     /// Each word of the option bytes, in the order of the description's.
@@ -1071,20 +1091,13 @@ const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
     /// of their own and its option bytes as shipped. Its parameters, such
-    /// as tRSTTEMPO, are as the simulation chooses them. It has a typical
-    /// LSI and no LSE or HSE crystal.
+    /// as tRSTTEMPO, are as the simulation chooses them. It has no LSE or HSE
+    /// crystal.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        let (params, lsi) = (Params::default(), device.family.lsi.typical);
         let factory = device.family.factory.to_vec();
-        Config { device, params, skip_start_up: false, lsi, lse: None, hse: None, options, factory }
-    }
-
-    /// The LSI's frequency and start-up time, which differ from chip to chip:
-    /// see [`lsi`]. Building the chip refuses what the datasheet rules out.
-    pub fn lsi(mut self, lsi: lsi::Lsi) -> Self {
-        self.lsi = lsi;
-        self
+        let params = Params::default();
+        Config { device, params, skip_start_up: false, lse: None, hse: None, options, factory }
     }
 
     /// Set the word that production programmed at `address`, such as an
@@ -1307,7 +1320,6 @@ impl Config {
     ) -> Result<Builder<K>, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
-        self.device.family.lsi.check(self.lsi).map_err(refused)?;
         let irhen = self.device.nrst.is_some()
             && self.device.has_option("IRHEN")
             && self.option_value("IRHEN") == 1;
@@ -1339,7 +1351,7 @@ impl Config {
         if let Some(hse) = self.hse {
             hse.check().map_err(refused)?;
         }
-        let Config { device, params, skip_start_up, lsi, lse, hse, factory, .. } = self;
+        let Config { device, params, skip_start_up, lse, hse, factory, .. } = self;
         let component = sim.component();
         let temporization = match skip_start_up {
             true => None,
@@ -1357,6 +1369,7 @@ impl Config {
                     .map_err(|error| refused(format!("parameter tVOST: {error}")))?,
             ),
         };
+        let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
         let options = Options {
             nrst_mode,
@@ -1458,7 +1471,7 @@ struct Options {
     irhen: bool,
     /// IWDG_SW is 0: the watchdog runs from reset.
     hardware_watchdog: bool,
-    lsi: lsi::Lsi,
+    lsi: Lsi,
     /// The LSE crystal, and the pads it takes.
     lse: Option<(lse::Lse, [String; 2])>,
     /// The HSE crystal, and the pads it takes.
@@ -1492,10 +1505,9 @@ fn describe<K>(
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
     let board = bond(chip, board)?;
-    let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates);
+    let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, lsi);
     cx.board = board;
     cx.bonds = chip.bonds.clone();
-    cx.shared.lsi = lsi.oscillator();
     cx.hardware_watchdog = hardware_watchdog;
     factory::add(&factory, &mut cx);
     cx.factory = factory;
@@ -1773,6 +1785,8 @@ TSSOP20 = { count = 0, pins = {} }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+fLSI = { type = "frequency", typical = "32 kHz", checked = true }
+"tSU(LSI)" = { type = "time", typical = "80 us", checked = true }
 "#;
 
     /// The sample chip, with `edit` applied to its files.
@@ -1840,6 +1854,22 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         let error = with("WKUP7", ", checked = true").unwrap_err();
         assert_eq!(error.message, "WKUP7 is not a wake-up pin");
         assert_eq!(with("WKUP1", "").unwrap_err().message, "pad PA0 is not checked");
+    }
+
+    #[test]
+    fn the_lsi_has_the_chips_checked_parameters() {
+        let chip = sample(unchanged).unwrap();
+        assert_eq!(chip.lsi_frequency.typical, Some(Frequency::from_khz(32)));
+        assert_eq!(chip.lsi_start_up.typical, Some(Time::from_us(80)));
+        let error = |from: &str, to: &str| sample(|text| text.replace(from, to)).unwrap_err();
+        assert_eq!(
+            error("\"32 kHz\", checked = true", "\"32 kHz\"").message,
+            "SAMPLE32 needs a checked parameter fLSI, a frequency"
+        );
+        assert_eq!(
+            error("tSU(LSI)", "tsu(LSI)").message,
+            "SAMPLE32 needs a checked parameter tSU(LSI), a time"
+        );
     }
 
     #[test]

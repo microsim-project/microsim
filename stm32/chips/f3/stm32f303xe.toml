@@ -647,3 +647,19 @@ typical = "2500 us"
 maximum = "4500 us"
 conditions = "VDD rising"
 checked = true
+
+# DocID026415 rev 5 table 41: the LSI's frequency.
+[parameter.fLSI]
+type = "frequency"
+minimum = "30 kHz"
+typical = "40 kHz"
+maximum = "50 kHz"
+conditions = "VDDA = 3.3 V, TA = -40 to 105 C"
+checked = true
+
+# DocID026415 rev 5 table 41: the LSI's start-up time.
+[parameter."tsu(LSI)"]
+type = "time"
+maximum = "85 us"
+conditions = "VDDA = 3.3 V, TA = -40 to 105 C"
+checked = true

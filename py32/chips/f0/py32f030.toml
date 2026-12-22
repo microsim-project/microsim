@@ -1140,3 +1140,20 @@ type = "time"
 typical = "4.0 ms"
 maximum = "7.5 ms"
 checked = true
+
+# DS table 5-16: the LSI's frequency, 3% either way of its 32.768 kHz (DS
+# section 2.4) at 25 C, and a drift of up to 20% from there between -40 and
+# 105 C. The limits take the two together.
+[parameter.fLSI]
+type = "frequency"
+minimum = "25428 Hz"
+typical = "32768 Hz"
+maximum = "40501 Hz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# DS table 5-16: the LSI's stabilisation time.
+[parameter."tStab(LSI)"]
+type = "time"
+typical = "150 us"
+checked = true

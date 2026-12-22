@@ -26,6 +26,8 @@ mod tests {
     use super::*;
     use microsim_asm::thumb_asm;
     use microsim_core::sim::Time;
+    use microsim_core::units::Frequency;
+    use microsim_desc::Limits;
     use microsim_loader::{EM_ARM, parse_elf};
 
     /// Every part in the description builds into a chip.
@@ -111,8 +113,19 @@ mod tests {
     #[test]
     fn the_reset_time_is_4_ms_typical_and_7_5_ms_at_most() {
         let (typical, maximum) = (Some(Time::from_us(4000)), Some(Time::from_us(7500)));
-        let expected = microsim_desc::Limits { minimum: None, typical, maximum };
+        let expected = Limits { minimum: None, typical, maximum };
         assert_eq!(device().temporization, expected);
+    }
+
+    /// Datasheet V1.8 table 5-16: fLSI is within 3% of 32.768 kHz at 25 °C, and
+    /// drifts by up to 20% over temperature. tStab(LSI) is 150 µs typical.
+    #[test]
+    fn the_lsi_is_as_table_5_16_has_it() {
+        let hz = |hz| Some(Frequency::from_hz(hz));
+        let expected = Limits { minimum: hz(25_428), typical: hz(32_768), maximum: hz(40_501) };
+        assert_eq!(device().lsi_frequency, expected);
+        let typical = Some(Time::from_us(150));
+        assert_eq!(device().lsi_start_up, Limits { minimum: None, typical, maximum: None });
     }
 
     /// Datasheet V1.8 section 2.4: "After the CPU starts, the default system

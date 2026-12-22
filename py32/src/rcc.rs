@@ -46,7 +46,6 @@ use microsim_core::peripheral::{
 use microsim_core::sim::Time;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::lse::Lse;
-use microsim_stm32::lsi::{self, Lsi};
 use microsim_stm32::oscillator::{Oscillator, Requester};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -182,19 +181,11 @@ const HSI_START_UP: Time = Time::from_us(2);
 /// tLOCK, the PLL's lock time: 15 µs typical (Datasheet V1.8 table 5-17).
 const PLL_LOCK: Time = Time::from_us(15);
 
-/// The LSI: Datasheet V1.8 table 5-16.
-///
-/// The table gives ±3 % at 25 °C and ±20 % over temperature, which the limits
-/// take together, and the start-up
-/// time as 150 µs typical. The reference manual has the frequency, 32.768 kHz
-/// (section 8.1.4).
-pub const LSI_LIMITS: lsi::Limits = lsi::Limits {
-    typical: Lsi { hz: 32_768, start_up: Time::from_us(150) },
-    min_hz: 25_428,
-    max_hz: 40_501,
-    max_start_up: None,
-    source: "PY32F030 Datasheet V1.8 table 5-16",
-};
+/// The typical LSI, for tests of a peripheral on its own: Datasheet V1.8
+/// table 5-16.
+#[cfg(test)]
+pub(crate) const TEST_LSI: microsim_stm32::lsi::Lsi =
+    microsim_stm32::lsi::Lsi { hz: 32_768, start_up: Time::from_us(150) };
 
 /// The registers the model implements. The enable registers are the gates',
 /// but AHBENR has more.

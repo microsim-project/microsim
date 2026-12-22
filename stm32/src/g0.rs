@@ -167,6 +167,8 @@ PKG4 = { count = 2, pins = { 1 = "PC14", 2 = "PC15" } }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+fLSI = { type = "frequency", typical = "32 kHz", checked = true }
+"tSU(LSI)" = { type = "time", typical = "80 us", checked = true }
 "#;
 
     fn sample() -> &'static Description {

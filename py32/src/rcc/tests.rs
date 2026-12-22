@@ -5,6 +5,7 @@ use microsim_arm::Config as Core;
 use microsim_arm::mcu::Builder;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::{Clock, Sim};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::hse::Hse;
 
@@ -29,7 +30,7 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let rails = sim.add_rails("VCC", "GND");
     let mut builder = Builder::new("TEST", Core::cortex_m0plus(), chip.reset_hz);
     let mut component = sim.build_component("U1", None).on(rails);
-    let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates);
+    let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, TEST_LSI);
     cx.shared.hse = Some(Hse { hz: hse, start_up: Time::from_ms(2) }.oscillator());
     cx.shared.lse = Some(Lse { start_up: Time::from_ms(5) }.oscillator());
     let rcc = Rcc::new(chip.peripheral("RCC").unwrap(), chip, &cx);
@@ -502,7 +503,7 @@ fn a_factory_word_that_the_chip_does_not_have_is_refused() {
 /// DS table 5-16: ±3 % at 25 °C, and ±20 % over temperature.
 #[test]
 fn an_lsi_outside_the_datasheet_is_refused() {
-    let built = |hz| Standalone::new(Config::new(device()).lsi(Lsi { hz, ..LSI_LIMITS.typical }));
-    assert!(built(25_428).is_ok() && built(40_501).is_ok());
-    assert!(built(25_427).is_err() && built(40_502).is_err());
+    let set = |hz| Config::new(device()).param("fLSI", Frequency::from_hz(hz));
+    assert!(set(25_428).is_ok() && set(40_501).is_ok());
+    assert!(set(25_427).is_err() && set(40_502).is_err());
 }

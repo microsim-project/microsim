@@ -939,3 +939,20 @@ typical = "270 us"
 maximum = "500 us"
 conditions = "VDD rising"
 checked = true
+
+# DS13867 rev 4 table 42: the LSI's frequency. Its typical value is at 3.3 V and
+# 25 C.
+[parameter.fLSI]
+type = "frequency"
+minimum = "29.5 kHz"
+typical = "32 kHz"
+maximum = "34 kHz"
+conditions = "VDD = 2 V to 3.6 V, TA = -40 to 125 C"
+checked = true
+
+# DS13867 rev 4 table 42: the LSI's start-up time.
+[parameter."tSU(LSI)"]
+type = "time"
+typical = "80 us"
+maximum = "130 us"
+checked = true

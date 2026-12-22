@@ -188,7 +188,7 @@ mod tests {
 
     fn bench() -> Bench {
         let flash = Flash::new(device().peripheral("FLASH").unwrap(), Gate::ALWAYS_ON);
-        let shared = Shared::new(12_000_000, crate::Family::C0);
+        let shared = Shared::new(12_000_000, crate::Family::C0, crate::lsi::TEST);
         Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, shared }
     }
 
