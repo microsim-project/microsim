@@ -174,6 +174,8 @@ pub struct Config {
     calibrated: Vec<(Calibrated, u8, u8, u64)>,
     /// The ADC10's calibration in segment A.
     adc10: Option<Adc10Calibration>,
+    /// The temperature that the ADC10's temperature sensor reads, in °C.
+    temperature: Option<f64>,
 }
 
 impl Config {
@@ -188,6 +190,7 @@ impl Config {
             settings: Vec::new(),
             calibrated: Vec::new(),
             adc10: None,
+            temperature: None,
         }
     }
 
@@ -222,6 +225,14 @@ impl Config {
     /// image that has segment A puts its own there.
     pub fn adc10_calibrated(mut self, calibration: Adc10Calibration) -> Config {
         self.adc10 = Some(calibration);
+        self
+    }
+
+    /// The temperature that the ADC10's temperature sensor reads, in °C,
+    /// its errors included, for the whole run: see [`crate::adc10`].
+    /// Without it, converting the sensor faults.
+    pub fn temperature(mut self, celsius: f64) -> Config {
+        self.temperature = Some(celsius);
         self
     }
 
@@ -501,6 +512,32 @@ fn rst_pin(device: &Description, pins: &Pins) -> Option<Pin> {
     pins.get(&device.pads.iter().find(|pad| is_rst(pad))?.name).copied()
 }
 
+/// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
+/// `pins` and with the functions in `functions`.
+fn push_usci(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    (pins, functions): (&Pins, &Functions),
+    peripherals: &mut Peripherals,
+    sim: &mut Builder,
+) -> Result<PeripheralId, String> {
+    let name = &peripheral.name;
+    let drivers = spi_drivers(name, functions, sim);
+    match &peripheral.kind[..] {
+        "usci_a" => {
+            let txd = functions.outputs[&format!("{name}.TXD")];
+            let driver = sim.add_driver(txd, INTERNAL);
+            let new = usci_a::new(device, peripheral, pins, (txd, driver), drivers)?;
+            Ok(peripherals.push(name, new))
+        }
+        _ => {
+            let i2c = i2c_drivers(name, functions, sim);
+            let new = usci_b::new(device, peripheral, pins, drivers, i2c)?;
+            Ok(peripherals.push(name, new))
+        }
+    }
+}
+
 /// The reset logic of `device`, the component being built in `sim`, with
 /// RST/NMI on `rst`. It holds the chip in reset for td(BOR) after power-on,
 /// as `params` choose it, unless the start-up is skipped.
@@ -588,13 +625,13 @@ fn adc10_channels(device: &Description, name: &str) -> Vec<(String, u16)> {
 /// The ADC10 `peripheral` of `device`, which reads the pins in `pins`
 /// against `rails`, drives the analog enables in `functions` and takes SHI
 /// from Timer0_A3's outputs there, with the parameters that `params`
-/// choose.
+/// choose and its temperature sensor at `temperature`.
 fn new_adc10(
     device: &Description,
     peripheral: &PeripheralDescription,
     pins: &Pins,
     functions: &Functions,
-    (rails, params): (Rails, &Params),
+    (rails, params, temperature): (Rails, &Params, Option<f64>),
     sim: &mut Builder,
 ) -> Result<adc10::Adc10, String> {
     let name = &peripheral.name;
@@ -626,7 +663,7 @@ fn new_adc10(
     let osc_hz = frequency(device, "fADC10OSC", params, sim, component)?;
     let volts = |symbol| voltage(device, symbol, params, sim, component);
     let vref = [volts("VREF+(1.5V)")?, volts("VREF+(2.5V)")?];
-    adc10::new(peripheral, wiring, adc10::Params { osc_hz, vref }, enables)
+    adc10::new(peripheral, wiring, adc10::Params { osc_hz, vref, temperature }, enables)
 }
 
 /// The DCO, which runs at `hz` after reset, with the frequencies of
@@ -1013,7 +1050,16 @@ impl Core for Processor {
     /// or `RST`. RST/NMI has no pull-up of its own, so the board needs one:
     /// see [`crate::reset`].
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, params, skip_start_up, settings, calibrated, adc10 } = config;
+        let Config {
+            device,
+            part,
+            params,
+            skip_start_up,
+            settings,
+            calibrated,
+            adc10,
+            temperature,
+        } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
@@ -1062,22 +1108,13 @@ impl Core for Processor {
                     let new = new_timer(device, peripheral, &pins, &functions, sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
-                "usci_a" if usci(peripheral) => {
-                    let txd = functions.outputs[&format!("{name}.TXD")];
-                    let driver = sim.add_driver(txd, INTERNAL);
-                    let drivers = spi_drivers(name, &functions, sim);
-                    let new = usci_a::new(device, peripheral, &pins, (txd, driver), drivers);
-                    peripherals.push(name, new.map_err(refuse)?)
-                }
-                "usci_b" if usci(peripheral) => {
-                    let drivers = spi_drivers(name, &functions, sim);
-                    let i2c = i2c_drivers(name, &functions, sim);
-                    let new = usci_b::new(device, peripheral, &pins, drivers, i2c);
-                    peripherals.push(name, new.map_err(refuse)?)
+                "usci_a" | "usci_b" if usci(peripheral) => {
+                    let wired = (&pins, &functions);
+                    push_usci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "adc10" => {
-                    let new =
-                        new_adc10(device, peripheral, &pins, &functions, (rails, &params), sim);
+                    let analog = (rails, &params, temperature);
+                    let new = new_adc10(device, peripheral, &pins, &functions, analog, sim);
                     *adc10_id.insert(peripherals.push(name, new.map_err(refuse)?))
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),

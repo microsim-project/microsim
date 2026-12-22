@@ -39,8 +39,9 @@
 //! # Inputs and references
 //!
 //! A0 to A7 are the pins of P1, and INCHx = 8 and 9 are the pins of VeREF+
-//! and VREF-/VeREF-. INCHx = 11 is VMID, half of VCC, as are 12 to 15 on a
-//! chip without A12 to A15 (figure 22-1, note A). The input's voltage is
+//! and VREF-/VeREF-. INCHx = 10 is the temperature sensor, and 11 VMID,
+//! half of VCC, as are 12 to 15 on a chip without A12 to A15 (figure 22-1,
+//! note A). The input's voltage is
 //! that of its net against the chip's ground. A floating input, or one at a
 //! voltage nobody knows, is a finding, and leaves ADC10MEM without a
 //! defined value. The result is the nearest code to
@@ -55,6 +56,20 @@
 //! REFON clear, within SLAS735J's 30 µs tREFON of setting REFON, or with VCC
 //! below its VCC,REF+ of 2.2 V or 2.9 V faults, as does a VR+ not above
 //! VR−, and VMID sampled for less than its 1220 ns.
+//!
+//! The temperature sensor reads the temperature that
+//! [`Config::temperature`](crate::chip::Config::temperature) gives, its
+//! errors included, so that the sensor's voltage is the typical one at it:
+//! 3.55 mV/°C from 0.986 V at 0 °C (SLAU144K figure 22-13, SLAS735J
+//! TCSENSOR). The documents give only typical values, and "The temperature
+//! sensor offset error is large" (section 22.2.8): a test sets the
+//! temperature that the sensor reads, not that of the die. The calibration
+//! in segment A, CAL_ADC_15T30 and the others, is what
+//! [`Config::adc10_calibrated`](crate::chip::Config::adc10_calibrated)
+//! gives, the chip's own readings at 30 °C and 85 °C. Sampling the sensor
+//! for less than SLAS735J's tSensor(sample) of 30 µs faults. Selecting it
+//! "automatically turns on the on-chip reference generator", but leaves
+//! the references as for any channel (section 22.2.8).
 //!
 //! Each bit of ADC10AE0 and ADC10AE1 makes its pin analog (section
 //! 22.2.2.1): the ADC10 drives a net of its own for each, named like
@@ -84,7 +99,9 @@
 //!
 //! # Faults
 //!
-//! Not modelled, and a fault: the temperature sensor, REFOUT, REFBURST,
+//! Not modelled, and a fault: the temperature sensor without a temperature
+//! for it to read, a temperature that changes during the run, REFOUT,
+//! REFBURST,
 //! ISSH with ADC10SC as SHI, a clock source without an oscillator or whose
 //! crystal is starting, a DTC transfer with MCLK stopped in LPM2 to LPM4,
 //! which restarts it, one to anywhere but RAM, such as to flash, which
@@ -203,6 +220,17 @@ const VCC_REF: [f64; 2] = [2.2, 2.9];
 /// Temperature Sensor and Built-In VMID".
 const TVMID: Time = Time::from_ns(1220);
 
+/// tSensor(sample), the least sample time for the temperature sensor.
+/// SLAS735J "10-Bit ADC, Temperature Sensor and Built-In VMID".
+const TSENSOR: Time = Time::from_us(30);
+
+/// The temperature sensor's typical voltage at `celsius`: "VTEMP =
+/// 0.00355(TEMPC) + 0.986", SLAU144K figure 22-13, whose slope is SLAS735J's
+/// TCSENSOR, 3.55 mV/°C typically.
+fn sensor_volts(celsius: f64) -> f64 {
+    0.00355 * celsius + 0.986
+}
+
 /// Who counts ACLK or SMCLK, for the basic clock module.
 const WHO: &str = "the ADC10";
 
@@ -266,6 +294,8 @@ pub struct Params {
     pub osc_hz: u64,
     /// The internal reference with REF2_5V clear and set, in volts.
     pub vref: [f64; 2],
+    /// The temperature that the temperature sensor reads, in °C, if given.
+    pub temperature: Option<f64>,
 }
 
 /// Where a conversion is.
@@ -708,7 +738,7 @@ impl Regs {
             0..=7 => self.pin(wiring.channels[usize::from(channel)], cx),
             8 => self.pin(wiring.veref_plus, cx),
             9 => self.pin(wiring.vref_minus, cx),
-            10 => Err(PeripheralFault::Unmodelled { what: "the ADC10's temperature sensor" }),
+            10 => self.sensor(sample),
             12..=15 if wiring.channels[usize::from(channel)].is_some() => {
                 self.pin(wiring.channels[usize::from(channel)], cx)
             }
@@ -717,6 +747,24 @@ impl Regs {
             }),
             _ => Ok(Some(self.vcc(cx)? / 2.0)),
         }
+    }
+
+    /// The temperature sensor's voltage, sampled for `sample`. SLAU144K
+    /// section 22.2.8: "the sample period must be greater than 30 µs".
+    fn sensor(&self, sample: Time) -> Result<Option<f64>, PeripheralFault> {
+        let Some(celsius) = self.params.temperature else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the ADC10's temperature sensor without a temperature for it to read \
+                       (Config::temperature)",
+            });
+        };
+        if sample < TSENSOR {
+            return Err(PeripheralFault::Undefined {
+                what: "the temperature sensor sampled for less than SLAS735J's \
+                       tSensor(sample), 30 µs",
+            });
+        }
+        Ok(Some(sensor_volts(celsius)))
     }
 
     /// VR+ and VR−, as SREFx selects them. Table 22-4.

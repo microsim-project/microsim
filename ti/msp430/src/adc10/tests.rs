@@ -15,8 +15,8 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::ctl1;
-use crate::chip::Standalone;
 use crate::chip::tests::{config, of_u1, r, standalone};
+use crate::chip::{Config, Standalone};
 
 const ADC10CTL1: u32 = 0x01B2;
 
@@ -25,7 +25,12 @@ const CYCLES: u64 = 20_000;
 
 /// The chip on 3 V with `elf` loaded.
 fn chip(elf: &[u8]) -> Standalone {
-    let mut mcu = standalone(config()).unwrap();
+    built(config(), elf)
+}
+
+/// The chip that `config` builds, on 3 V with `elf` loaded.
+fn built(config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = standalone(config).unwrap();
     mcu.set_volts(3.0);
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
@@ -239,17 +244,63 @@ fn vmid_sampled_for_less_than_tvmid_faults() {
     assert!(undefined(mcu, "tVMID"));
 }
 
-/// The temperature sensor, INCHx = 1010b, has no model.
+/// Converts the temperature sensor, INCHx = 1010b, against the internal
+/// reference at 1.5 V, settled for 60 µs, more than tREFON. ADC10OSC
+/// divided by 4 is 1.25 MHz, and 64 of its cycles sample the sensor for
+/// 51.2 µs, more than tSensor(sample). The result goes to r5.
+const TEMPERATURE: &[u8] = msp430_asm!(
+    "mov #0x5a80, &0x0120
+     mov #0xa060, &0x01b2
+     mov #0x3830, &0x01b0
+     mov #20, r4
+ settle:
+     dec r4
+     jnz settle
+     bis #0x0003, &0x01b0
+ wait:
+     bit #0x0004, &0x01b0
+     jz wait
+     mov &0x01b4, r5
+     jmp ."
+);
+
+/// The temperature sensor's typical transfer function, "VTEMP =
+/// 0.00355(TEMPC) + 0.986", SLAU144K figure 22-13, with SLAS735J's TCSENSOR
+/// of 3.55 mV/°C: 1.07475 V at 25 °C, 1.0925 V at 30 °C and 1.28775 V at
+/// 85 °C, which against 1.5 V are 733, 745 and 878 of 1023.
 #[test]
-fn the_temperature_sensor_is_not_modelled() {
-    let mcu = chip(msp430_asm!(
-        "mov #0x5a80, &0x0120
-         mov #0xa000, &0x01b2
-         mov #0x0010, &0x01b0
-         bis #0x0003, &0x01b0
-         jmp ."
-    ));
-    let what = "the ADC10's temperature sensor";
+fn the_temperature_sensor_reads_its_typical_voltage_at_the_temperature() {
+    for (celsius, code) in [(25.0, 733), (30.0, 745), (85.0, 878)] {
+        let mut mcu = built(config().temperature(celsius), TEMPERATURE);
+        finish(&mut mcu);
+        assert_eq!(r(&mcu, 5), code, "{celsius} °C");
+    }
+}
+
+/// "When using the temperature sensor, the sample period must be greater
+/// than 30 µs", SLAU144K section 22.2.8, SLAS735J tSensor(sample). Four
+/// cycles of ADC10OSC are 0.8 µs.
+#[test]
+fn the_temperature_sensor_sampled_for_less_than_tsensor_faults() {
+    let mcu = built(
+        config().temperature(25.0),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov #0xa000, &0x01b2
+             mov #0x0010, &0x01b0
+             bis #0x0003, &0x01b0
+             jmp ."
+        ),
+    );
+    assert!(undefined(mcu, "tSensor(sample)"));
+}
+
+/// Without a temperature for the sensor to read, converting it faults.
+#[test]
+fn the_temperature_sensor_without_a_temperature_is_not_modelled() {
+    let mcu = chip(TEMPERATURE);
+    let what = "the ADC10's temperature sensor without a temperature for it to read \
+                (Config::temperature)";
     assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
 }
 
