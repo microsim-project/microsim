@@ -15,14 +15,10 @@ use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim;
-use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::pad::add_input;
-
-/// The electrical characteristics of the pulls.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use crate::pad::{Characteristics, add_input};
 
 /// A pin that has to stay at the level of its pull.
 #[derive(Clone, Copy)]
@@ -57,18 +53,19 @@ const fn debug(name: &'static str) -> Fixed {
 }
 
 /// Add the pin `fixed` to the chip being built, on `net`, which it reads
-/// by `thresholds` and pulls from the moment the chip is built.
+/// and pulls by the pins' `characteristics` from the moment the chip is
+/// built.
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     fixed: Fixed,
     net: NetId,
-    thresholds: &[(f64, Thresholds)],
+    characteristics: &Characteristics,
 ) {
-    let driver = sim.add_driver(net, ELECTRICAL);
+    let driver = sim.add_driver(net, characteristics.pulls.of(fixed.name));
     let now = sim.now();
     sim.nets_mut().drive(driver, fixed.pull, now);
-    let reads = add_input(sim, net, thresholds);
+    let reads = add_input(sim, net, &characteristics.thresholds);
     builder.unmapped(fixed.name, Async::new(Pin { fixed, net, reads }, watch));
 }
 
@@ -119,7 +116,7 @@ async fn watch(cx: Cx<Pin>) {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
-    use microsim_core::sim::net::{DriverId, Rails};
+    use microsim_core::sim::net::{DriverId, Electrical, Rails};
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault};
 

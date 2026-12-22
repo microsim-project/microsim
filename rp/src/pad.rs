@@ -47,17 +47,20 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{
-    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Thresholds,
-};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds};
 use microsim_core::sim::{self, Time};
+use microsim_desc::Pulls;
 
 use crate::bus::Refused;
 use crate::spi;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+/// What the datasheet gives for the digital pins, table 646.
+pub(crate) struct Characteristics {
+    /// The input thresholds, each at a voltage of IOVDD.
+    pub thresholds: Vec<(f64, Thresholds)>,
+    /// What each pin pulls through.
+    pub pulls: Pulls,
+}
 
 /// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
 /// (table 20): "SCLK, SSn, SD0, SD1, SD2, SD3". The names are those of
@@ -229,17 +232,18 @@ pub(crate) struct Pad {
 }
 
 impl Pad {
-    /// A pad on `net` that reads it by `thresholds`, with `control` as its
-    /// control register, as after reset, pulling its pin as that says.
+    /// The pad of the pin `name`, on `net`, with the pins' `characteristics`,
+    /// and `control` as its control register, as after reset, pulling its pin
+    /// as that says.
     pub fn new(
         sim: &mut sim::Builder,
-        net: NetId,
-        thresholds: &[(f64, Thresholds)],
+        (name, net): (&str, NetId),
+        characteristics: &Characteristics,
         control: u8,
         signal: Signal,
     ) -> Pad {
-        let driver = sim.add_driver(net, ELECTRICAL);
-        let reads = add_input(sim, net, thresholds);
+        let driver = sim.add_driver(net, characteristics.pulls.of(name));
+        let reads = add_input(sim, net, &characteristics.thresholds);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
         let pad = Pad { net, driver, reads, control, io, out, oe, pio, pwm, spi, i2c, signal };

@@ -54,11 +54,12 @@ use std::ops::RangeInclusive;
 
 use microsim_arm::mcu::{Builder, Describe, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring, oscillator};
+use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
-use microsim_desc::{Chip, Core, Error, Thresholds};
+use microsim_desc::{Chip, Core, Error, Pulls, Thresholds, set_param};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -69,7 +70,7 @@ use crate::fixed::{self, FIXED};
 use crate::i2c::{self, I2c};
 use crate::io_bank0::{self, IoBank0};
 use crate::io_qspi::{self, IoQspi};
-use crate::pad;
+use crate::pad::{self, Characteristics};
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::pio::{self, Pio};
@@ -192,20 +193,88 @@ pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
 /// crystals" (datasheet section 2.16.1).
 pub const CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
 
-/// What an RP2040 is built from: the image of its boot ROM.
+/// What an RP2040 is built from: the image of its boot ROM, and the values of
+/// its parameters.
 ///
 /// The chip comes out of reset as it is built, with
 /// [`Mcu::builder`](microsim_arm::mcu::Mcu::builder) or
 /// [`standalone`]: its boot ROM is its first code.
+#[derive(Clone)]
 pub struct Config {
     rom: Vec<u8>,
+    params: Params,
 }
 
 impl Config {
-    /// An RP2040 with `rom` as its boot ROM.
+    /// An RP2040 with `rom` as its boot ROM, and its parameters as the
+    /// simulation chooses them.
     pub fn new(rom: &[u8]) -> Config {
-        Config { rom: rom.to_vec() }
+        Config { rom: rom.to_vec(), params: Params::default() }
     }
+
+    /// The same chip with `rom` as its boot ROM.
+    pub(crate) fn with_rom(self, rom: &[u8]) -> Config {
+        Config { rom: rom.to_vec(), ..self }
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as `"RPU"`,
+    /// or `"RPU(GPIO4)"` for one pin's, to one of the datasheet's values or to
+    /// a value of its own within the datasheet's limits. See
+    /// [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, String> {
+        let chip = description().map_err(|error| error.to_string())?;
+        let params = &mut self.params;
+        set_param(&chip.name, &chip.parameters, &pulled(), params, symbol, value, force)?;
+        Ok(self)
+    }
+}
+
+/// The names of the pins that have pulls.
+fn pulled() -> Vec<String> {
+    let fixed = FIXED.map(|pin| pin.name);
+    PINS.into_iter().chain(GPIOS).chain([RUN]).chain(fixed).map(Into::into).collect()
+}
+
+/// The characteristics of the digital pins of the chip being built, which
+/// `chip` describes, with the chip's `params`.
+fn characteristics(
+    chip: &Chip,
+    params: &Params,
+    sim: &sim::Builder,
+) -> Result<Characteristics, String> {
+    if chip.thresholds.is_empty() {
+        return Err("its description gives no input thresholds".into());
+    }
+    if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
+        return Err(format!("its thresholds from {} V are not checked", given.vcc));
+    }
+    let component = sim.component();
+    let pulls = Pulls::new(["RPU", "RPD"], &pulled(), &chip.parameters, params, sim, component)?;
+    let thresholds = chip.thresholds.iter().map(Thresholds::by_supply).collect();
+    Ok(Characteristics { thresholds, pulls })
 }
 
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
@@ -482,13 +551,7 @@ impl Describe for Config {
                 self.rom.len()
             ));
         }
-        if chip.thresholds.is_empty() {
-            return error("its description gives no input thresholds");
-        }
-        if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
-            return error(format!("its thresholds from {} V are not checked", given.vcc));
-        }
-        let thresholds: Vec<_> = chip.thresholds.iter().map(Thresholds::by_supply).collect();
+        let characteristics = characteristics(&chip, &self.params, sim).or_else(error)?;
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             irq_count: core.interrupts,
@@ -572,7 +635,8 @@ impl Describe for Config {
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
-        let shared = Shared::new(sim, nets, gpios, &thresholds, outputs, core.reset_hz, crystal);
+        let shared =
+            Shared::new(sim, nets, gpios, &characteristics, outputs, core.reset_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         let hz = core.reset_hz;
         builder.shared_with(move |chip| {
@@ -582,9 +646,9 @@ impl Describe for Config {
             }
             Shared { clk_peri, ..shared }
         });
-        reset::add(sim, &mut builder, run, &thresholds);
+        reset::add(sim, &mut builder, run, &characteristics);
         for (pin, net) in fixed {
-            fixed::add(sim, &mut builder, pin, net, &thresholds);
+            fixed::add(sim, &mut builder, pin, net, &characteristics);
         }
         builder.starts_as_built();
         Ok(builder)

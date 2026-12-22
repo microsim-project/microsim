@@ -301,7 +301,7 @@ fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
 /// The RP2040 runs its boot ROM first, which loads the firmware from the
 /// flash on the board (RP2040 datasheet section 2.8).
 #[test]
-fn an_rp2040_takes_its_boot_rom_but_no_firmware_fuses_or_parameters() {
+fn an_rp2040_takes_its_boot_rom_and_parameters_but_no_firmware_or_fuses() {
     let rp2040 = || part("RP2040").unwrap();
     let error = refused(rp2040().memory("sram", &[0]));
     let PartError::Memory { why, .. } = error else { panic!("{error}") };
@@ -312,6 +312,10 @@ fn an_rp2040_takes_its_boot_rom_but_no_firmware_fuses_or_parameters() {
     let error = refused(rp2040().param("tPOR", microsim::param::Param::Typical));
     let PartError::Param { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "the RP2040 has no parameter tPOR");
+    // Table 646: RPU is from 50 to 80 kΩ.
+    assert!(rp2040().param("RPU", "60 kohm").is_ok());
+    assert!(rp2040().param("RPU", "40 kohm").is_err());
+    assert!(rp2040().param_force("RPU", "40 kohm").is_ok());
     let error = refused(rp2040().firmware(&firmware("stm32/tests/firmware/blink.elf")));
     assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
 }

@@ -382,6 +382,21 @@ low = { volts = 0.8 }
 high = { volts = 2.0 }
 checked = true
 
+# Table 646: the pulls of the digital pins, "Standard and FT". By tables 639
+# and 640 the debug pins, RUN and TESTEN are of these types too. It gives no
+# typical value.
+[parameter.RPU]
+type = "resistance"
+minimum = "50 kohm"
+maximum = "80 kohm"
+checked = true
+
+[parameter.RPD]
+type = "resistance"
+minimum = "50 kohm"
+maximum = "80 kohm"
+checked = true
+
 # The supplies. Tables 1 and 642, and sections 2.9.1 to 2.9.5.
 #
 # VREG_VOUT is the regulator's output, not a supply. On a board it powers

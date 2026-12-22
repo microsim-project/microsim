@@ -24,12 +24,14 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, String> 
     let Some(rom) = chip.memories.iter().find(|memory| memory.name == "rom") else {
         return Err(format!("the {}'s description has no memory rom", chip.name));
     };
-    Ok(Box::new(Rp2040 { rom: rom.start }))
+    Ok(Box::new(Rp2040 { rom: rom.start, config: Config::new(&[]) }))
 }
 
 struct Rp2040 {
     /// The address of the boot ROM.
     rom: u32,
+    /// The chip, without the image of its boot ROM.
+    config: Config,
 }
 
 fn error<T>(why: String) -> Result<T, BuildError> {
@@ -47,13 +49,17 @@ impl Blueprint for Rp2040 {
         Err(format!("the RP2040 has no fuse {name}"))
     }
 
-    /// The RP2040's description has no parameters.
-    fn param(&mut self, symbol: &str, _: &dyn Parameter, _: bool) -> Result<(), String> {
-        Err(format!("the RP2040 has no parameter {symbol}"))
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+        self.config = match force {
+            false => self.config.clone().param(symbol, value)?,
+            true => self.config.clone().param_force(symbol, value)?,
+        };
+        Ok(())
     }
 
-    /// Nothing to choose: the RP2040's description has no parameters.
-    fn params(&mut self, _: Param) {}
+    fn params(&mut self, param: Param) {
+        self.config = self.config.clone().params(param);
+    }
 
     /// The boot ROM, whose image the builder gives.
     fn memory(&self, name: &str) -> Result<u32, String> {
@@ -84,6 +90,7 @@ impl Blueprint for Rp2040 {
             [rom] => &rom.data,
             _ => return error("its boot ROM's image is given more than once".into()),
         };
-        part::place::<microsim_arm::Cpu>(Config::new(rom), reference, wiring, &[], sim)
+        let config = self.config.with_rom(rom);
+        part::place::<microsim_arm::Cpu>(config, reference, wiring, &[], sim)
     }
 }

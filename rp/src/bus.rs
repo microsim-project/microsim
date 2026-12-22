@@ -354,8 +354,10 @@ mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};
     use microsim_core::{Component, ComponentFault, Fault, sim};
+    use microsim_desc::Pulls;
 
     use super::*;
+    use crate::pad::Characteristics;
     use crate::resets::Resets;
 
     const BASE: u32 = 0x4000_0000;
@@ -418,7 +420,8 @@ mod tests {
             let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
-            let mut shared = Shared::new(sim, nets, gpios, &[], outputs, 6_500_000, crystal);
+            let pins = Characteristics { thresholds: Vec::new(), pulls: Pulls::default() };
+            let mut shared = Shared::new(sim, nets, gpios, &pins, outputs, 6_500_000, crystal);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

@@ -18,6 +18,8 @@ mod pads_qspi;
 mod pio;
 mod pll;
 mod psm;
+#[cfg(test)]
+mod pull_tests;
 mod pwm;
 mod reset;
 mod resets;
@@ -39,7 +41,7 @@ mod xosc;
 
 use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{NetId, Thresholds};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error};
 
@@ -137,15 +139,15 @@ struct Outputs {
 
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
-    /// user bank's on `gpios`, pulling as after reset, reading by
-    /// `thresholds` and following `outputs`. The ring oscillator runs at
+    /// user bank's on `gpios`, pulling as after reset, with the pins'
+    /// `characteristics` and following `outputs`. The ring oscillator runs at
     /// `rosc_hz` after reset, and XIN and XOUT are on `crystal`. The clock
     /// domains are for the chip to add.
     fn new(
         sim: &mut sim::Builder,
         nets: [NetId; 6],
         gpios: [NetId; 30],
-        thresholds: &[(f64, Thresholds)],
+        characteristics: &pad::Characteristics,
         outputs: Outputs,
         rosc_hz: u64,
         crystal: oscillator::Pins,
@@ -153,11 +155,13 @@ impl Shared {
         let Outputs { xip, uart_tx, pio, pwm, spi, i2c } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
-            pad::Pad::new(sim, nets[pin], thresholds, pad::QSPI_RESET[pin], signal)
+            let named = (pad::QSPI[pin], nets[pin]);
+            pad::Pad::new(sim, named, characteristics, pad::QSPI_RESET[pin], signal)
         });
         let bank0 = std::array::from_fn(|pin| {
             let signal = pad::Signal::of_gpio(pin, uart_tx);
-            let pad = pad::Pad::new(sim, gpios[pin], thresholds, pad::GPIO_RESET, signal);
+            let named = (pad::GPIOS[pin], gpios[pin]);
+            let pad = pad::Pad::new(sim, named, characteristics, pad::GPIO_RESET, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
             // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0

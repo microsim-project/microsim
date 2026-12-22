@@ -25,15 +25,12 @@
 use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::pad::add_input;
-
-/// The electrical characteristics of the pull-up.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+use crate::pad::{Characteristics, add_input};
+use crate::rp2040::RUN;
 
 /// What a finding of the RUN pin names as having noticed it.
 const BY: &str = "the RUN pin";
@@ -47,18 +44,18 @@ struct Logic {
 }
 
 /// Add the reset logic to the chip being built, with its RUN pin on `run`,
-/// which it reads by `thresholds` and pulls up from the moment the chip is
-/// built.
+/// which it reads and pulls up by the pins' `characteristics` from the moment
+/// the chip is built.
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     run: NetId,
-    thresholds: &[(f64, Thresholds)],
+    characteristics: &Characteristics,
 ) {
-    let driver = sim.add_driver(run, ELECTRICAL);
+    let driver = sim.add_driver(run, characteristics.pulls.of(RUN));
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
-    let reads = add_input(sim, run, thresholds);
+    let reads = add_input(sim, run, &characteristics.thresholds);
     builder.unmapped("RUN", Async::new(Logic { run, reads }, behaviour));
 }
 
@@ -148,7 +145,7 @@ async fn behaviour(cx: Cx<Logic>) {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
-    use microsim_core::sim::net::DriverId;
+    use microsim_core::sim::net::{DriverId, Electrical};
     use microsim_core::sim::{Sim, Stop};
     use microsim_core::{ComponentFault, Fault, FindingKind};
 
