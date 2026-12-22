@@ -535,10 +535,6 @@ fn a_pulse_on_trgo_lasts_a_cycle_of_the_timer_clock() {
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder modes 1 and 2 (TIMx_SMCR SMS)"));
-    assert_eq!(
-        b.write(reg::DIER, TDE),
-        refused("timer DMA requests on the trigger and commutation events (TDE, COMDE)")
-    );
     assert_eq!(b.write(reg::DCR, 18 << 8), refused("a reserved DBL value in TIMx_DCR"));
     assert_eq!(b.write(reg::DCR, 1 << 5), refused("a reserved bit of TIMx_DCR"));
     assert_eq!(b.write(reg::AF1, 1 << 14), refused("a reserved TIMx_AF1 value"));

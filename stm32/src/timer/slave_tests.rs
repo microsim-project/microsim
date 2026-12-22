@@ -357,7 +357,7 @@ fn settings_that_cannot_work_are_refused() {
     b.drive(1, Drive::Low, 60).drive(2, Drive::Low, 60).at(70);
     b.set(reg::SMCR, own).set(reg::SMCR, own | MSM);
     assert_eq!(b.read(reg::SMCR), own | MSM);
-    let changed = refused("changing TIMx_SMCR TS in a slave mode or while a channel captures TRC");
+    let changed = refused("changing TIMx_SMCR TS while the timer uses the trigger");
     assert_eq!(b.write(reg::SMCR, smcr(sms::RESET, ts::TI2FP2)), changed);
     assert_eq!(b.write(reg::SMCR, 0), Ok(()));
 }
@@ -737,5 +737,17 @@ fn ocref_clear_with_the_prescaler_or_the_external_clock_is_refused() {
     for bits in [ECE, 1 << 12] {
         let (mut b, _) = clearing(mode::PWM1, OC1CE, 10);
         assert_eq!(b.write(reg::SMCR, OCCS | bits), refused(what), "{bits:#X}");
+    }
+}
+
+/// RM0490 rev 6 sections 18.4.4 and 18.4.6: with TDE, "Trigger DMA request
+/// enable", an edge of TRGI requests the DMA, on TIM3's own line of table 49.
+#[test]
+fn tde_has_a_trigger_request_the_dma() {
+    for (dier, expected) in [(TDE, Level::High), (TIE, Level::Low)] {
+        let mut b = slave(sms::RESET, ts::TI1FP1, 0);
+        b.set(reg::DIER, dier).drive(1, Drive::High, 150).at(160);
+        let request = b.mcu.nets().find("TIM3_TRGI_DMA").unwrap();
+        assert_eq!(b.mcu.nets().level(request), expected, "DIER {dier:#x}");
     }
 }

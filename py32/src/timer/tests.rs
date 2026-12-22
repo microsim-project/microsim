@@ -541,3 +541,21 @@ fn hall_sensors_are_timed_between_their_changes() {
     let captured = [155, 185, 225].map(|cycle| b.at(cycle).read(reg::CCR1));
     assert_eq!(captured, [50, 30, 40]);
 }
+
+/// RM sections 17.3.14 and 17.4.2: with CCPC and CCUS, the next step's CCxE and
+/// OCxM act at a rising edge of TRGI. Table 17-2: TIM3's TRGO is TIM1's ITR2.
+/// Table 11-3: TIM1_COM and TIM1_TRIG are DMA requests of their own.
+#[test]
+fn a_trigger_commutates_tim1() {
+    let mut b = bench(TIM1_BASE);
+    b.alternate(8, 2).set(reg::BDTR, MOE).set(reg::SMCR, 2 << 4);
+    b.set(reg::CR2, CCPC | timer::CCUS).set(reg::DIER, timer::COMDE);
+    b.set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE)).set(reg::CCER, CC1E).at(100);
+    b.mcu.write(TIM3_BASE + reg::EGR, Size::Word, UG).unwrap();
+    b.at(110);
+    assert_eq!(b.history("PA8"), [(100, Level::High)]);
+    assert_eq!(b.read(reg::SR) & (timer::COMIF | timer::TIF), timer::COMIF);
+    let level = |b: &Bench, name| b.mcu.nets().level(b.mcu.nets().find(name).unwrap());
+    let requests = ["TIM1_COM_DMA", "TIM1_TRGI_DMA"].map(|name| level(&b, name));
+    assert_eq!(requests, [Level::High, Level::Low]);
+}

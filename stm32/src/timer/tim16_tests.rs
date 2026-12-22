@@ -679,6 +679,18 @@ fn af1_resets_with_bkine_set() {
     assert_eq!(b.read(reg::AF1), BKINP);
 }
 
+/// RM0490 rev 6 sections 20.6.2 and 20.6.5: with CCPC, CCxE, CCxNE and OCxM act
+/// once COMG is set, which sets COMIF.
+#[test]
+fn comg_has_the_preloaded_bits_act() {
+    let mut b = bench();
+    b.set(reg::BDTR, MOE).set(reg::CR2, CCPC);
+    b.set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE)).set(reg::CCER, CC1E | CC1NE);
+    assert_eq!((b.levels(), b.read(reg::SR) & COMIF), ((Level::Floating, Level::Floating), 0));
+    b.set(reg::EGR, COMG);
+    assert_eq!((b.levels(), b.read(reg::SR) & COMIF), ((Level::High, Level::Low), COMIF));
+}
+
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
@@ -695,9 +707,13 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::BDTR, 1 << 24), refused("a reserved bit of TIMx_BDTR"), "BK2E");
     assert_eq!(b.write(reg::BDTR, 1 << 8), refused("timer register locking (LOCK)"));
     assert_eq!(b.write(reg::BDTR, 1 << 20), refused("a reserved bit of TIMx_BDTR"));
-    assert_eq!(b.write(reg::EGR, COMG), refused("the timer commutation event (COMG)"));
+    assert_eq!(
+        b.write(reg::EGR, COMG),
+        refused("the timer commutation event (COMG) without CCPC set")
+    );
     assert_eq!(b.write(reg::EGR, TG), refused("a reserved bit of TIMx_EGR"));
-    assert_eq!(b.write(reg::CR2, CCPC), refused("timer preloaded capture/compare control (CCPC)"));
+    let trigger = "timer commutation by the trigger input (CCUS) on a timer without one";
+    assert_eq!(b.write(reg::CR2, CCPC | CCUS), refused(trigger));
     assert_eq!(b.write(reg::CR2, 1 << 4), refused("a reserved bit of TIMx_CR2"));
     assert_eq!(b.write(reg::DIER, TIE), refused("a reserved bit of TIMx_DIER"));
     assert_eq!(b.write(reg::DCR, 18 << 8), refused("a reserved DBL value in TIMx_DCR"));

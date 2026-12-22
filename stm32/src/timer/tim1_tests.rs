@@ -21,19 +21,19 @@ use crate::testing::in_u1;
 
 const TIM1: u32 = 0x4001_2C00;
 /// RM0490 rev 6 table 56.
-const IRQ_TIM1_BRK_UP_TRG_COM: u32 = 13;
+pub(super) const IRQ_TIM1_BRK_UP_TRG_COM: u32 = 13;
 const IRQ_TIM1_CC: u32 = 14;
 
 /// TIM1 refusing something it does not model.
-fn refused<T>(what: &'static str) -> Result<T, Fault> {
+pub(super) fn refused<T>(what: &'static str) -> Result<T, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
         peripheral: "TIM1".into(),
         fault: PeripheralFault::Unmodelled { what },
     }))
 }
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
     /// PA8 to PA11: CH1 to CH4.
     pins: [NetId; 4],
     /// PA7, PB0 and PB1: CH1N to CH3N.
@@ -49,7 +49,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM1 clocked and the
 /// four channels, three complementary outputs and two break inputs on their
 /// pins.
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
@@ -87,23 +87,23 @@ fn bench() -> Bench {
 
 impl Bench {
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(TIM1 + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn read(&mut self, offset: u32) -> u32 {
+    pub(super) fn read(&mut self, offset: u32) -> u32 {
         self.mcu.read(TIM1 + offset, Size::Word).unwrap()
     }
 
@@ -113,18 +113,18 @@ impl Bench {
     }
 
     /// Whether interrupt line `irq` is requested at `cycle`.
-    fn requested(&self, irq: u32, cycle: u64) -> bool {
+    pub(super) fn requested(&self, irq: u32, cycle: u64) -> bool {
         self.mcu.chip.io.interrupts(cycle) >> irq & 1 != 0
     }
 
     /// The level on channel n's pin.
-    fn level(&self, n: usize) -> Level {
+    pub(super) fn level(&self, n: usize) -> Level {
         self.mcu.nets().level(self.pins[n - 1])
     }
 
     /// The levels on the pins of channels 1 to 3 and of their complementary
     /// outputs.
-    fn levels(&self) -> ([Level; 3], [Level; 3]) {
+    pub(super) fn levels(&self) -> ([Level; 3], [Level; 3]) {
         let nets = self.mcu.nets();
         (
             [1, 2, 3].map(|n| self.level(n)),
@@ -133,7 +133,7 @@ impl Bench {
     }
 
     /// The changes on channel n's pin after reset, in cycles.
-    fn history(&self, n: usize) -> Vec<(u64, Level)> {
+    pub(super) fn history(&self, n: usize) -> Vec<(u64, Level)> {
         history(&self.mcu, self.pins[n - 1])
     }
 
@@ -445,10 +445,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::AF1, 0b0001 << 14), refused("a reserved TIMx_AF1 ETRSEL value"));
     assert_eq!(b.write(reg::AF2, 1 << 1), refused("a reserved bit of TIMx_AF2"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
-    assert_eq!(
-        b.write(reg::DIER, COMDE),
-        refused("timer DMA requests on the trigger and commutation events (TDE, COMDE)")
-    );
 
     // Table 82: with MOE clear, the outputs go to CCxP and CCxNP and then,
     // after a dead-time, to OISx and OISxN. OIS4 is bit 14.

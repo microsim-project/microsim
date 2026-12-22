@@ -212,9 +212,10 @@ impl Regs {
         self.slave_mode() == sms::ENCODER_3
     }
 
-    /// Where TRGI comes from, if the slave mode controller is on.
+    /// Where TRGI comes from, if the slave mode controller is on or TRGI is to
+    /// give commutation events.
     fn trigger_source(&self) -> Option<Source> {
-        if self.slave_mode() == sms::DISABLED {
+        if self.slave_mode() == sms::DISABLED && !commutates(self.cr2) {
             return None;
         }
         match ts_of(self.smcr) {
@@ -462,13 +463,20 @@ impl Regs {
             self.clock_edge(cycle);
         }
         if self.trigger_source() != Some(source) {
-        } else if self.slave_mode() == sms::GATED {
+            return;
+        }
+        // The rising edge of TRGI, whose level gated mode follows.
+        let rises = if self.slave_mode() == sms::GATED { self.trigger_level() } else { edge };
+        if self.slave_mode() == sms::GATED {
             if self.running() {
                 self.raise(TIF, cycle);
             }
             self.follow_clock_at(cycle, cx);
-        } else if edge {
+        } else if edge && self.slave_mode() != sms::DISABLED {
             self.triggered(cycle, cx);
+        }
+        if rises && commutates(self.cr2) {
+            self.commute(cycle, cx);
         }
     }
 
@@ -572,15 +580,20 @@ impl Regs {
     pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
         let modes = [self.smcr, value].map(sms_of);
-        let used = !modes.contains(&sms::DISABLED) || captures_trc(self.ccmr, self.ccer);
+        let captures = |(ccmr, ccer)| captures_trc(ccmr, ccer);
+        let used = !modes.contains(&sms::DISABLED)
+            || commutates(self.cr2)
+            || self.compare_controls().into_iter().any(captures);
         if ts_of(self.smcr) != ts_of(value) && used {
             // Section 18.4.3: TS "must be changed only when they are not used
             // (e.g. when SMS=000)".
             return Err(PeripheralFault::Unmodelled {
-                what: "changing TIMx_SMCR TS in a slave mode or while a channel captures TRC",
+                what: "changing TIMx_SMCR TS while the timer uses the trigger",
             });
         }
-        self.check_slave(self.cr1, value, self.ccmr, self.ccer)?;
+        for (ccmr, ccer) in self.compare_controls() {
+            self.check_slave(self.cr1, self.cr2, value, ccmr, ccer)?;
+        }
         if (self.smcr ^ value) & ETPS != 0 {
             self.slave.divider = Divider::default();
         }
@@ -614,11 +627,12 @@ impl Regs {
         Err(PeripheralFault::Unmodelled { what })
     }
 
-    /// Whether the slave mode controller can work as `cr1`, `smcr`, `ccmr` and
-    /// `ccer` would have it.
+    /// Whether the slave mode controller can work as `cr1`, `cr2`, `smcr`,
+    /// `ccmr` and `ccer` would have it.
     pub(super) fn check_slave(
         &self,
         cr1: u32,
+        cr2: u32,
         smcr: u32,
         ccmr: [u32; 3],
         ccer: u32,
@@ -626,7 +640,7 @@ impl Regs {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         self.check_clear(smcr, ccmr)?;
-        if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
+        if smcr & ECE != 0 || (mode != sms::DISABLED || commutates(cr2)) && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }
         if captures_trc(ccmr, ccer) {
@@ -652,14 +666,15 @@ impl Regs {
             );
         }
         match mode {
-            sms::DISABLED => return Ok(()),
+            sms::DISABLED if !commutates(cr2) => return Ok(()),
+            sms::DISABLED => {}
             0b0001 | 0b0010 if self.caps.up_down => {
                 return refuse("timer encoder modes 1 and 2 (TIMx_SMCR SMS)");
             }
             sms::ENCODER_3 if self.caps.up_down => {
                 check_encoder(cr1, ccmr, ccer)?;
                 // An internal trigger that is not there sets no TIF.
-                if trigger < 4 {
+                if trigger < 4 && !commutates(cr2) {
                     return Ok(());
                 }
             }

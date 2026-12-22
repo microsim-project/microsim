@@ -99,6 +99,8 @@ pub const TIM1: Capabilities = Capabilities {
     tisel: Tisel::Absent,
     misses_matches: false,
     clear_input: CLEAR_INPUT,
+    // Table 11-3: TIM1_COM and TIM1_TRIG are requests of their own.
+    event_requests: &[("COM", timer::COMDE), ("TRGI", timer::TDE)],
     ..c0::TIM1
 };
 

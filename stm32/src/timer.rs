@@ -145,6 +145,16 @@
 //! choose different inputs. Every such source is refused by name, as COMP
 //! has no model.
 //!
+//! With CCPC in TIMx_CR2, writes to OCxM, CCxE, CCxP, CCxNE and CCxNP of the
+//! channels with a complementary output wait for the commutation event, COM,
+//! and then act on all of them at once, for 6-step motor control (section
+//! 17.3.19). A read returns what was written. COM is COMG in TIMx_EGR, or with
+//! CCUS also a rising edge of TRGI, which TS selects, in any slave mode and in
+//! none. It sets COMIF.
+// TODO: check on hardware: that COM comes from TRGI with SMS = 000, as ST's
+// HAL_TIMEx_ConfigCommutEvent relies on; and that clearing CCPC has the
+// preloaded bits act at once, as "not preloaded" reads.
+//!
 //! A flag raised at one tick requests the interrupt from the next HCLK edge
 //! on. The interrupt is any flag with its enable bit set in TIMx_DIER.
 //!
@@ -163,7 +173,9 @@
 //! DMA: every timer but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
 //! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
 //! each event that sets CCnIF, with CCnDE, or at the update event instead
-//! with CCDS. The DMAMUX routes them (see [`crate::dmamux`]). A request stays
+//! with CCDS. A timer with TDE or COMDE also requests it at each event that
+//! sets TIF or COMIF, on the signals that [`Capabilities::event_requests`]
+//! names. The DMAMUX routes them (see [`crate::dmamux`]). A request stays
 //! raised until the DMA acknowledges it on `<signal>_ACK`, whose every change
 //! is an acknowledge (RM0490 rev 6 section 11.4.3). An event that comes while
 //! its request is still raised, and a DMA channel waits for it, as
@@ -233,31 +245,30 @@
 //! (section 17.3.25).
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture,
-//! encoder modes 1 and 2, ETR's sources on the
-//! chip, OCREF clear by a comparator, the combined, asymmetric and
-//! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
-//! requests on the trigger and commutation events (TDE, COMDE), the core's
-//! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
-//! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
-//! RM0444 draws TIMx_DMAR too narrow for, writing TIM2's TIMx_CNT with UIFREMAP
-//! set while `CNT[31]` is 1, as UIFCPY hides what happens to it, CCxNE on a
-//! channel that captures, the break input filters (BKF, BK2F) and bidirectional
-//! modes (BKBID, BKDSRM), break 2 without OSSI and OSSR set (BK2E, B2G), the
-//! system break sources, none of which arises (a lockup ends the run, RCC
-//! refuses the clock security system, the option bytes as shipped leave the
-//! SRAM parity check off, and on the G0 the PVD and the flash memory's ECC
-//! errors break only through SYSCFG_CFGR2, which has no model, RM0444 rev 6
-//! section 8.1.2), the commutation event and preloaded control (COMG, CCPC),
-//! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
-//! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
-//! level OISx or OISxN other than the inactive level CCxP or CCxNP, which the
-//! output reaches through that level after a dead-time (tables 82 and 94), CNT
-//! written above ARR, ARR written below CNT without preload, ARR = 0, which
-//! blocks the counter, CCxNP on an output without a complementary output,
-//! changing CCxS while CCxE is set, changing the direction or the counting mode
-//! while the counter runs, writing CNT while centre-aligned counting runs,
-//! which the hints under figure 148 advise against, reserved settings, and the
-//! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
+//! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
+//! comparator, the combined, asymmetric and retriggerable one-pulse PWM modes,
+//! the second trigger output TRGO2, the core's accesses to TIMx_DMAR, which the
+//! manual describes only for the DMA, a burst that reaches TIMx_DCR or
+//! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
+//! narrow for, writing TIM2's TIMx_CNT with UIFREMAP set while `CNT[31]` is 1,
+//! as UIFCPY hides what happens to it, CCxNE on a channel that captures, the
+//! break input filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM),
+//! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
+//! none of which arises (a lockup ends the run, RCC refuses the clock security
+//! system, the option bytes as shipped leave the SRAM parity check off, and on
+//! the G0 the PVD and the flash memory's ECC errors break only through
+//! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2), COMG without
+//! CCPC and a change of CCxS with it, register locking (LOCK), TIM1's channel 5
+//! grouped with channels 1 to 3 (GC5Cx), TIM16's and TIM17's inputs other than
+//! the pin (TISEL), an idle level OISx or OISxN other than the inactive level
+//! CCxP or CCxNP, which the output reaches through that level after a dead-time
+//! (tables 82 and 94), CNT written above ARR, ARR written below CNT without
+//! preload, ARR = 0, which blocks the counter, CCxNP on an output without a
+//! complementary output, changing CCxS while CCxE is set, changing the
+//! direction or the counting mode while the counter runs, writing CNT while
+//! centre-aligned counting runs, which the hints under figure 148 advise
+//! against, reserved settings, and the accesses sections 17.4, 18.4, 19.4 and
+//! 20.6 rule out.
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
 //! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
@@ -658,6 +669,10 @@ pub struct Capabilities {
     /// Whether it requests the DMA, on the update and on each channel on a
     /// pin.
     pub dma: bool,
+    /// Its other DMA requests, those of the trigger and commutation events: the
+    /// name of each, and the bits of TIMx_DIER that enable its events, TDE and
+    /// COMDE.
+    pub event_requests: &'static [(&'static str, u32)],
     /// Whether it has TIMx_DCR and TIMx_DMAR, for DMA bursts.
     pub burst: bool,
     /// TIMx_RCR, the repetition counter.
@@ -764,6 +779,7 @@ pub mod c0 {
             | TDE,
         // Section 17.4.6.
         egr: UG | ccg(1) | ccg(2) | ccg(3) | ccg(4) | COMG | TG | BG | B2G,
+        event_requests: &[("TRGI_COM", TDE | COMDE)],
         dma: true,
         burst: true,
         // Section 17.4.15.
@@ -844,6 +860,7 @@ pub mod c0 {
             | TDE,
         // Section 18.4.6.
         egr: UG | ccg(1) | ccg(2) | ccg(3) | ccg(4) | TG,
+        event_requests: &[("TRGI", TDE)],
         dma: true,
         burst: true,
         rcr: 0,
@@ -889,6 +906,7 @@ pub mod c0 {
         dier: UIE | ccie(1),
         // Section 19.4.4.
         egr: UG | ccg(1),
+        event_requests: &[],
         dma: false,
         burst: false,
         rcr: 0,
@@ -935,6 +953,7 @@ pub mod c0 {
         dier: UIE | ccie(1) | COMIE | BIE | UDE | ccde(1),
         // Section 20.6.5.
         egr: UG | ccg(1) | COMG | BG,
+        event_requests: &[],
         dma: true,
         burst: true,
         // Section 20.6.12.
@@ -1056,6 +1075,7 @@ pub mod g0 {
         dier: UIE | UDE,
         // Section 23.4.5.
         egr: UG,
+        event_requests: &[],
         dma: true,
         // Table 126 has neither TIMx_DCR nor TIMx_DMAR.
         burst: false,
@@ -1109,6 +1129,7 @@ pub mod g0 {
         dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
         // Section 25.5.6.
         egr: UG | ccg(1) | ccg(2) | COMG | TG | BG,
+        event_requests: &[("TRGI_COM", TDE | COMDE)],
         dma: true,
         burst: true,
         // Section 25.5.13.
@@ -1489,11 +1510,16 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     let irqs = description.interrupts.clone();
     let sources = if caps.dma { 1 + caps.pins } else { 0 };
     let requests = (0..sources)
-        .map(|index| {
-            let source = if index == 0 { "UP".to_owned() } else { format!("CH{index}") };
+        .map(|index| match index {
+            0 => ("UP".to_owned(), UDE),
+            n => (format!("CH{n}"), ccde(n)),
+        })
+        .chain(caps.event_requests.iter().map(|&(source, enables)| (source.to_owned(), enables)))
+        .map(|(source, enables)| {
             let signal = dmamux::request_of(name, &source);
             let net = cx.signal(&signal);
             Request {
+                enables,
                 driver: cx.sim.add_driver(net, INTERNAL),
                 net,
                 acknowledge: cx.signal(&dmamux::acknowledge_of(&signal)),
@@ -1632,9 +1658,12 @@ impl Break {
     }
 }
 
-/// A DMA request: the update's, or a channel's.
+/// A DMA request: the update's, a channel's, or that of the trigger and
+/// commutation events.
 #[derive(Clone)]
 struct Request {
+    /// The bits of TIMx_DIER that enable its events.
+    enables: u32,
     driver: DriverId,
     net: NetId,
     /// The signal on which the DMA acknowledges it, and how far its changes
@@ -1734,8 +1763,7 @@ pub struct Regs {
     /// The signals TI1 to TI4 that the channels capture from, for a timer
     /// that captures.
     inputs: Vec<NetId>,
-    /// The DMA requests of a timer with DMA: the update's, and then those of
-    /// the channels on pins.
+    /// The DMA requests of a timer with DMA.
     requests: Vec<Request>,
     /// The request the DMA acknowledged last, by index, which a burst
     /// raises again for its next item.
@@ -1750,8 +1778,13 @@ pub struct Regs {
     slave: slave::Controller,
     dier: u32,
     sr: u32,
+    /// TIMx_CCMRx and TIMx_CCER as they act.
     ccmr: [u32; 3],
     ccer: u32,
+    /// The same as firmware reads and writes them, from which the preloaded
+    /// bits come to act at a commutation event with CCPC set.
+    ccmr_preload: [u32; 3],
+    ccer_preload: u32,
     tisel: u32,
     /// TIMx_BDTR, TIMx_RCR, TIMx_AF1 and TIM1_AF2, for a timer that has
     /// them.
@@ -1860,6 +1893,8 @@ impl Regs {
             sr: 0,
             ccmr: [0; 3],
             ccer: 0,
+            ccmr_preload: [0; 3],
+            ccer_preload: 0,
             tisel: 0,
             bdtr: 0,
             rcr: 0,
@@ -1945,30 +1980,23 @@ impl Regs {
         // Sections 17.4.2, 18.4.2 and 20.6.2: with CCDS, "CCx DMA requests
         // sent when update event occurs" rather than at the CCx event.
         let on_update = self.cr2 & CCDS != 0;
-        for index in 0..self.requests.len() {
-            let event = if index == 0 || on_update { bit == UIF } else { bit == ccif(index) };
-            if event {
-                self.dma_event(index);
+        let channels = (1..=4).filter(|&n| bit == if on_update { UIF } else { ccif(n) });
+        let others = [(UIF, UDE), (TIF, TDE), (COMIF, COMDE)];
+        let others = others.into_iter().filter(|&(flag, _)| flag == bit).map(|(_, enable)| enable);
+        self.dma_events(channels.map(ccde).chain(others).fold(0, |bits, enable| bits | enable));
+    }
+
+    /// The events whose DMA requests `enables`, bits of TIMx_DIER, enable:
+    /// raise each request that TIMx_DIER does enable, or note an overrun if it
+    /// is raised already.
+    fn dma_events(&mut self, enables: u32) {
+        let enabled = self.dier & enables;
+        for request in self.requests.iter_mut().filter(|request| request.enables & enabled != 0) {
+            if request.raised {
+                request.overrun = true;
             }
+            request.raised = true;
         }
-    }
-
-    /// The bit of TIMx_DIER that enables DMA request `index`: UDE, or CCxDE.
-    fn request_enable(index: usize) -> u32 {
-        if index == 0 { UDE } else { ccde(index) }
-    }
-
-    /// The event of DMA request `index`: raise it where TIMx_DIER enables it,
-    /// or note an overrun if it is raised already.
-    fn dma_event(&mut self, index: usize) {
-        if self.dier & Regs::request_enable(index) == 0 {
-            return;
-        }
-        let request = &mut self.requests[index];
-        if request.raised {
-            request.overrun = true;
-        }
-        request.raised = true;
     }
 
     /// Take the DMA's acknowledges that reached the timer at or before the
@@ -1986,8 +2014,8 @@ impl Regs {
 
     /// Drive the DMA requests whose level changed, and report the overruns.
     fn drive_requests(&mut self, cx: &mut BusCx) {
-        for (index, request) in self.requests.iter_mut().enumerate() {
-            let level = request.raised && self.dier & Regs::request_enable(index) != 0;
+        for request in &mut self.requests {
+            let level = request.raised && self.dier & request.enables != 0;
             if request.driven != Some(level) {
                 request.driven = Some(level);
                 cx.drive(request.driver, if level { Drive::High } else { Drive::Low });
@@ -2679,10 +2707,10 @@ impl Regs {
             reg::DIER => self.dier,
             reg::SR => self.sr,
             reg::EGR => 0,
-            reg::CCMR1 if !self.channels.is_empty() => self.ccmr[0],
-            reg::CCMR2 if self.channels.len() > 2 => self.ccmr[1],
-            reg::CCMR3 if self.channels.len() > 4 => self.ccmr[2],
-            reg::CCER if !self.channels.is_empty() => self.ccer,
+            reg::CCMR1 if !self.channels.is_empty() => self.ccmr_preload[0],
+            reg::CCMR2 if self.channels.len() > 2 => self.ccmr_preload[1],
+            reg::CCMR3 if self.channels.len() > 4 => self.ccmr_preload[2],
+            reg::CCER if !self.channels.is_empty() => self.ccer_preload,
             reg::CNT => self.read_cnt(),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
@@ -2715,7 +2743,7 @@ impl Regs {
         let caps = self.caps;
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 if caps.cr2 != 0 => self.write_cr2(value)?,
+            reg::CR2 if caps.cr2 != 0 => self.write_cr2(value, cx)?,
             reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value, cx)?,
             reg::DIER => self.write_dier(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
@@ -2834,14 +2862,7 @@ impl Regs {
     /// Take a write of TIMx_DIER, with the interrupt and DMA request enables
     /// this timer has.
     fn write_dier(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        // COMIF is never set, as COMG is refused.
         reserved(value, self.caps.dier, "a reserved bit of TIMx_DIER")?;
-        if value & (TDE | COMDE) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "timer DMA requests on the trigger and commutation events (TDE, \
-                       COMDE)",
-            });
-        }
         self.dier = value;
         Ok(())
     }
@@ -2849,8 +2870,12 @@ impl Regs {
     /// Generate the events that a write of TIMx_EGR asks for.
     fn write_egr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.egr, "a reserved bit of TIMx_EGR")?;
-        if value & COMG != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "the timer commutation event (COMG)" });
+        if value & COMG != 0 && self.cr2 & CCPC == 0 {
+            // Section 17.4.6: "When CCPC bit is set, it allows CCxE, CCxNE and
+            // OCxM bits to be updated." Whether it sets COMIF without is open.
+            return Err(PeripheralFault::Unmodelled {
+                what: "the timer commutation event (COMG) without CCPC set",
+            });
         }
         // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
         if value & B2G != 0 && self.bdtr & (OSSI | OSSR) != OSSI | OSSR {
@@ -2860,6 +2885,7 @@ impl Regs {
         }
         if value & (BG | B2G) != 0 {
             self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
+            self.check_idle(self.cr2, self.ccer_preload, self.bdtr & !MOE)?;
         }
         if value & UG != 0 {
             self.generate_update(cx.cycle);
@@ -2875,6 +2901,9 @@ impl Regs {
             } else {
                 self.raise(ccif(index + 1), cx.cycle);
             }
+        }
+        if value & COMG != 0 {
+            self.commute(cx.cycle, cx);
         }
         // Section 18.4.6: "The TIF flag is set".
         if value & TG != 0 {
@@ -2908,9 +2937,20 @@ impl Regs {
             self.per_channel(CC1E | CC1P, 4) | negated | complementary | internal,
             "a reserved bit of TIMx_CCER",
         )?;
-        self.check_channels(self.ccmr, value)?;
-        self.check_slave(self.cr1, self.smcr, self.ccmr, value)?;
-        self.check_idle(self.cr2, value, self.bdtr)?;
+        let held = self.preloaded(self.cr2).1;
+        let active = value & !held | self.ccer & held;
+        for (ccmr, ccer) in [(self.ccmr, active), (self.ccmr_preload, value)] {
+            self.check_channels(ccmr, ccer)?;
+            self.check_slave(self.cr1, self.cr2, self.smcr, ccmr, ccer)?;
+            self.check_idle(self.cr2, ccer, self.bdtr)?;
+        }
+        self.ccer_preload = value;
+        self.set_ccer(active, cx);
+        Ok(())
+    }
+
+    /// Have the bits of TIMx_CCER act as `value`, which is checked.
+    fn set_ccer(&mut self, value: u32, cx: &mut BusCx) {
         let old = std::mem::replace(&mut self.ccer, value);
         for index in 0..self.channels.len() {
             let enable = cce(index + 1);
@@ -2921,7 +2961,6 @@ impl Regs {
         self.follow_triggers(cx);
         // CCxP moves the level that gated mode counts at.
         self.follow_clock(cx);
-        Ok(())
     }
 
     /// Take a write of channel `index`'s TIMx_CCRx.
@@ -3012,7 +3051,7 @@ impl Regs {
         (channel as usize) < self.caps.pins
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn write_cr2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let what = if value & !self.caps.cr2 != 0 {
             "a reserved bit of TIMx_CR2"
         } else if (self.cr2 ^ value) & TI1S != 0 && self.follows_ti1() {
@@ -3022,16 +3061,25 @@ impl Regs {
             "a reserved TIMx_CR2 MMS value"
         } else if value & MMS2 != 0 {
             "timer master mode 2 (MMS2)"
-        } else if value & CCPC != 0 {
-            "timer preloaded capture/compare control (CCPC)"
+        } else if commutates(value) && !self.caps.slave() {
+            "timer commutation by the trigger input (CCUS) on a timer without one"
         } else {
-            self.check_idle(value, self.ccer, self.bdtr)?;
+            for (ccmr, ccer) in self.compare_controls() {
+                self.check_slave(self.cr1, value, self.smcr, ccmr, ccer)?;
+                self.check_idle(value, ccer, self.bdtr)?;
+            }
             // CCUS acts only with CCPC, OISxN only on channels with a
             // complementary output, and OIS5 and OIS6 on no pin.
             if (self.cr2 ^ value) & MMS != 0 {
                 self.pulsed_at = None;
             }
             self.cr2 = value;
+            if value & CCPC == 0 {
+                // Section 17.4.2: "CCxE, CCxNE and OCxM bits are not
+                // preloaded".
+                self.take_preload(cx);
+            }
+            self.follow_triggers(cx);
             return Ok(());
         };
         Err(PeripheralFault::Unmodelled { what })
@@ -3061,6 +3109,7 @@ impl Regs {
             });
         }
         self.check_idle(self.cr2, self.ccer, value)?;
+        self.check_idle(self.cr2, self.ccer_preload, value)?;
         // Section 17.3.16: "the MOE cannot be set while the break input is
         // active (neither automatically nor by software)."
         let value = if self.breaking() { value & !MOE } else { value };
@@ -3113,8 +3162,10 @@ impl Regs {
         if value & CKD == CKD {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
-        self.check_channels(self.ccmr, self.ccer)?;
-        self.check_slave(value, self.smcr, self.ccmr, self.ccer)?;
+        for (ccmr, ccer) in self.compare_controls() {
+            self.check_channels(ccmr, ccer)?;
+            self.check_slave(value, self.cr2, self.smcr, ccmr, ccer)?;
+        }
         let old = self.cr1;
         let running = old & CEN != 0;
         let cms_changed = (old ^ value) & CMS != 0;
@@ -3279,14 +3330,26 @@ impl Regs {
         if value & !known != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
         }
-        let mut ccmr = self.ccmr;
-        ccmr[index] = value;
-        self.check_channels(ccmr, self.ccer)?;
-        self.check_slave(self.cr1, self.smcr, ccmr, self.ccer)?;
-        for index in channels.clone() {
+        let held = self.preloaded(self.cr2).0[index];
+        let (mut ccmr, mut preload) = (self.ccmr, self.ccmr_preload);
+        ccmr[index] = value & !held | ccmr[index] & held;
+        preload[index] = value;
+        for (ccmr, ccer) in [(ccmr, self.ccer), (preload, self.ccer_preload)] {
+            self.check_channels(ccmr, ccer)?;
+            self.check_slave(self.cr1, self.cr2, self.smcr, ccmr, ccer)?;
+        }
+        for index in channels {
             let n = index + 1;
             let selection = value & ccmr_bit(n, CC1S);
-            if selection != self.ccmr[index / 2] & ccmr_bit(n, CC1S) && self.ccer & cce(n) != 0 {
+            let changes = selection != self.ccmr[index / 2] & ccmr_bit(n, CC1S);
+            if changes && self.cr2 & CCPC != 0 && caps.complementary(index) {
+                // OCxM is preloaded, and the bits of ICxF and ICxPSC in its
+                // place are not said to be.
+                return Err(PeripheralFault::Unmodelled {
+                    what: "changing TIMx_CCMRx CCxS while CCPC preloads the channel",
+                });
+            }
+            if changes && (self.ccer | self.ccer_preload) & cce(n) != 0 {
                 // Section 18.4.7: "CC1S bits are writable only when the
                 // channel is OFF (CC1E = 0 in TIMx_CCER)."
                 return Err(PeripheralFault::Unmodelled {
@@ -3299,10 +3362,17 @@ impl Regs {
             let ccmr = value >> ccmr_shift(n);
             self.check_mode((ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13)?;
         }
-        let old: Vec<u32> = channels.clone().map(|index| self.mode(index)).collect();
-        self.ccmr[index] = value;
+        self.ccmr_preload = preload;
+        self.set_ccmr(ccmr, cx);
+        Ok(())
+    }
+
+    /// Have the bits of the TIMx_CCMRx act as `ccmr`, which is checked.
+    fn set_ccmr(&mut self, ccmr: [u32; 3], cx: &mut BusCx) {
+        let old: Vec<u32> = (0..self.channels.len()).map(|index| self.mode(index)).collect();
+        self.ccmr = ccmr;
         self.follow_triggers(cx);
-        for (index, old) in channels.zip(old) {
+        for (index, old) in old.into_iter().enumerate() {
             if self.is_input(index) {
                 continue;
             }
@@ -3318,12 +3388,53 @@ impl Regs {
                 }
                 _ => {}
             }
-            if value & ccmr_bit(index + 1, OC1PE) == 0 {
+            if ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
                 channel.ccr_now = channel.ccr;
             }
         }
         self.compare();
-        Ok(())
+    }
+
+    // ---- commutation ----
+
+    /// The bits of the TIMx_CCMRx and of TIMx_CCER that `cr2`, TIMx_CR2, has
+    /// preloaded: with CCPC, OCxM and CCxE, CCxP, CCxNE and CCxNP of the
+    /// channels with a complementary output (sections 17.4.2, 17.4.8 and
+    /// 17.4.11).
+    fn preloaded(&self, cr2: u32) -> ([u32; 3], u32) {
+        let (mut ccmr, mut ccer) = ([0; 3], 0);
+        if cr2 & CCPC != 0 {
+            for index in (0..self.channels.len()).filter(|&index| self.caps.complementary(index)) {
+                ccer |= (CC1E | CC1P | CC1NE | CC1NP) << (4 * index);
+                if !self.is_input(index) {
+                    ccmr[index / 2] |= ccmr_bit(index + 1, OC1M | OC1M_3);
+                }
+            }
+        }
+        (ccmr, ccer)
+    }
+
+    /// The TIMx_CCMRx and TIMx_CCER as they act, and as they will after a
+    /// commutation event.
+    fn compare_controls(&self) -> [([u32; 3], u32); 2] {
+        [(self.ccmr, self.ccer), (self.ccmr_preload, self.ccer_preload)]
+    }
+
+    /// Have the preloaded bits act.
+    fn take_preload(&mut self, cx: &mut BusCx) {
+        if self.ccmr != self.ccmr_preload {
+            self.set_ccmr(self.ccmr_preload, cx);
+        }
+        if self.ccer != self.ccer_preload {
+            self.set_ccer(self.ccer_preload, cx);
+        }
+    }
+
+    /// A commutation event at `cycle`: the preloaded bits act on all channels
+    /// at once, and COMIF is set (section 17.3.19).
+    fn commute(&mut self, cycle: u64, cx: &mut BusCx) {
+        self.take_preload(cx);
+        self.raise(COMIF, cycle);
     }
 
     /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
@@ -3414,6 +3525,12 @@ impl Regs {
             _ => 1,
         }
     }
+}
+
+/// Whether a rising edge of TRGI is a commutation event with `cr2`, a TIMx_CR2:
+/// with CCUS and CCPC set (section 17.4.2).
+fn commutates(cr2: u32) -> bool {
+    cr2 & (CCUS | CCPC) == CCUS | CCPC
 }
 
 /// The bits of a word that an access of `size` covers, before the shift to
@@ -3627,6 +3744,8 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod capabilities_tests;
+#[cfg(test)]
+mod commutation_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]

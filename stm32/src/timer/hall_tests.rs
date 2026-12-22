@@ -174,7 +174,7 @@ fn capture_from_trc_needs_a_trigger_that_reaches_it() {
 fn the_inputs_do_not_switch_while_a_channel_captures() {
     let mut b = sensors();
     b.set(reg::CCMR1, TRC).set(reg::SMCR, smcr(sms::DISABLED, ts::TI1F_ED)).set(reg::CCER, CC1E);
-    let what = "changing TIMx_SMCR TS in a slave mode or while a channel captures TRC";
+    let what = "changing TIMx_SMCR TS while the timer uses the trigger";
     assert_eq!(b.write(reg::SMCR, 0), refused(what));
     let what = "changing TIMx_CR2 TI1S while the timer follows TI1";
     assert_eq!(b.write(reg::CR2, 0), refused(what));
