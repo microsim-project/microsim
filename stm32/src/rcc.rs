@@ -609,7 +609,7 @@ fn flags(cause: Reset) -> u32 {
 
 /// The bits of a register that an access of `size` at byte `offset & 3`
 /// covers, and how far its value is shifted.
-pub(crate) fn lanes(offset: u32, size: Size) -> (u32, u32) {
+pub fn lanes(offset: u32, size: Size) -> (u32, u32) {
     let shift = 8 * (offset & 3);
     let mask = match size {
         Size::Byte => 0xFF,

@@ -27,6 +27,8 @@ const OTHER: Family = Family {
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     remaps: &[],
     stops: None,
+    lsi: microsim_stm32::lsi::Limits::STM32,
+    factory: &[],
 };
 
 fn model(kind: &str) -> Option<Model> {

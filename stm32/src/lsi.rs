@@ -40,30 +40,59 @@ impl Lsi {
     /// DS13867 rev 4 table 42: the longest tSU(LSI).
     pub const MAX_START_UP: Time = Time::from_us(130);
 
-    /// Why the datasheet rules this choice out, if it does.
+    /// Why the STM32's datasheet rules this choice out, if it does.
     pub fn check(self) -> Result<(), String> {
-        if !(Lsi::MIN_HZ..=Lsi::MAX_HZ).contains(&self.hz) {
-            return Err(format!(
-                "an LSI of {} Hz, outside the {} to {} Hz of DS13867 rev 4 table 42",
-                self.hz,
-                Lsi::MIN_HZ,
-                Lsi::MAX_HZ
-            ));
-        }
-        if self.start_up > Lsi::MAX_START_UP {
-            return Err(format!(
-                "an LSI start-up time of {}, above the {} of DS13867 rev 4 table 42",
-                self.start_up,
-                Lsi::MAX_START_UP
-            ));
-        }
-        Ok(())
+        Limits::STM32.check(self)
     }
 
     /// The oscillator, off. LSIRDY "goes low after 3 LSI oscillator clock
     /// cycles" (RM0490 rev 6 section 6.4.23).
     pub fn oscillator(self) -> Oscillator {
         Oscillator::new(self.hz, self.start_up, 3)
+    }
+}
+
+/// What a family's datasheet gives for its LSI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The LSI of a chip that a test chooses none for.
+    pub typical: Lsi,
+    /// The lowest frequency over voltage and temperature.
+    pub min_hz: u64,
+    /// The highest frequency over voltage and temperature.
+    pub max_hz: u64,
+    /// The longest start-up time, if the datasheet gives one.
+    pub max_start_up: Option<Time>,
+    /// The document and table that say so, such as `"DS13867 rev 4 table 42"`.
+    pub source: &'static str,
+}
+
+impl Limits {
+    /// DS13867 rev 4 table 42.
+    pub const STM32: Limits = Limits {
+        typical: Lsi::TYPICAL,
+        min_hz: Lsi::MIN_HZ,
+        max_hz: Lsi::MAX_HZ,
+        max_start_up: Some(Lsi::MAX_START_UP),
+        source: "DS13867 rev 4 table 42",
+    };
+
+    /// Why the datasheet rules `lsi` out, if it does.
+    pub fn check(&self, lsi: Lsi) -> Result<(), String> {
+        let Limits { min_hz, max_hz, source, .. } = self;
+        if !(*min_hz..=*max_hz).contains(&lsi.hz) {
+            return Err(format!(
+                "an LSI of {} Hz, outside the {min_hz} to {max_hz} Hz of {source}",
+                lsi.hz
+            ));
+        }
+        if let Some(longest) = self.max_start_up.filter(|&longest| lsi.start_up > longest) {
+            return Err(format!(
+                "an LSI start-up time of {}, above the {longest} of {source}",
+                lsi.start_up
+            ));
+        }
+        Ok(())
     }
 }
 

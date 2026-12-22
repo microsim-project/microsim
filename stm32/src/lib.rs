@@ -50,6 +50,7 @@ pub mod dma;
 pub mod dmamux;
 pub mod exti;
 pub mod f3;
+pub mod factory;
 pub mod flash;
 pub mod g0;
 pub mod gate;
@@ -130,7 +131,7 @@ impl Shared {
             clocks: Clocks::new(hclk, family.flash_limits),
             gates: Gates::default(),
             inputs: BTreeMap::new(),
-            lsi: lsi::Lsi::TYPICAL.oscillator(),
+            lsi: family.lsi.typical.oscillator(),
             lse: None,
             hse: None,
             dma: dmamux::Routes::default(),
@@ -379,6 +380,11 @@ pub struct Family {
     /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
     /// sleep is a fault.
     pub stops: Option<fn(&str) -> bool>,
+    /// What the datasheet gives for the LSI.
+    pub lsi: lsi::Limits,
+    /// The words that production programs into each chip, by address, as on a
+    /// typical chip: see [`factory`].
+    pub factory: &'static [(u32, u32)],
 }
 
 impl Family {
@@ -395,6 +401,8 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
+        lsi: lsi::Limits::STM32,
+        factory: &[],
     };
 
     pub const G0: Family = Family {
@@ -410,6 +418,8 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         remaps: syscfg::REMAPS,
         stops: None,
+        lsi: lsi::Limits::STM32,
+        factory: &[],
     };
 
     pub const F3: Family = Family {
@@ -427,6 +437,8 @@ impl Family {
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
         remaps: &[],
         stops: None,
+        lsi: lsi::Limits::STM32,
+        factory: &[],
     };
 }
 
@@ -665,12 +677,13 @@ fn gates(
             reset: gate.on_at_reset,
         });
     }
-    // The model's enable registers have only the gates' bits, so the
+    // A model's enable registers have only the gates' bits, so the
     // description's reset values have to be those of the gates. Without a
     // model, only the gates' bits have to be: others may be set, as the F3's
-    // SRAMEN is.
+    // SRAMEN is. So it is for a register that the model lists, as the PY32's
+    // does AHBENR, whose reset value `check` compares.
     if let Some(rcc) = peripherals.iter().find(|rcc| rcc.name == "RCC") {
-        let modelled = model(family, &rcc.kind).is_some();
+        let model = model(family, &rcc.kind);
         for register in &rcc.registers {
             let offset = register.address - rcc.base;
             let ours: Vec<_> = gates.iter().filter(|gate| gate.register == offset).collect();
@@ -683,7 +696,10 @@ fn gates(
             let value = bits(&mut ours.iter().filter(|gate| gate.reset));
             let all = bits(&mut ours.iter());
             let reset = register.reset;
-            let compared = if modelled { reset.defined } else { reset.defined & all };
+            let gates_only = model.is_some_and(|model| {
+                model.registers.iter().all(|modelled| modelled.name != register.name)
+            });
+            let compared = if gates_only { reset.defined } else { reset.defined & all };
             if (value ^ reset.value) & compared != 0 {
                 return error(format!(
                     "RCC.{} resets to {:#010x}, but its gates to {value:#010x}",
@@ -851,6 +867,8 @@ pub struct Context<'a, 'b> {
     /// Pads that are not GPIO pins, as the option bytes or the board make
     /// them something else, such as `"PF2"` as NRST.
     pub reserved: Vec<(String, Taken)>,
+    /// The factory words, by address: see [`factory`].
+    pub factory: Vec<(u32, u32)>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -881,6 +899,7 @@ impl<'a, 'b> Context<'a, 'b> {
             bonds,
             hardware_watchdog,
             reserved,
+            factory: family.factory.to_vec(),
         }
     }
 
@@ -985,6 +1004,8 @@ pub struct Config {
     hse: Option<hse::Hse>,
     /// Each word of the option bytes, in the order of the description's.
     options: Vec<u32>,
+    /// The factory words, by address: see [`factory`].
+    factory: Vec<(u32, u32)>,
 }
 
 /// The options whose effect is modelled, besides the family's
@@ -1000,8 +1021,9 @@ impl Config {
     /// LSI and no LSE or HSE crystal.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        let (params, lsi) = (Params::default(), lsi::Lsi::TYPICAL);
-        Config { device, params, skip_start_up: false, lsi, lse: None, hse: None, options }
+        let (params, lsi) = (Params::default(), device.family.lsi.typical);
+        let factory = device.family.factory.to_vec();
+        Config { device, params, skip_start_up: false, lsi, lse: None, hse: None, options, factory }
     }
 
     /// The LSI's frequency and start-up time, which differ from chip to chip:
@@ -1009,6 +1031,19 @@ impl Config {
     pub fn lsi(mut self, lsi: lsi::Lsi) -> Self {
         self.lsi = lsi;
         self
+    }
+
+    /// Set the word that production programmed at `address`, such as an
+    /// oscillator's calibration, which differs from chip to chip: see
+    /// [`factory`]. Refused if the family has no such word.
+    pub fn factory_word(mut self, address: u32, value: u32) -> Result<Self, String> {
+        match self.factory.iter_mut().find(|(at, _)| *at == address) {
+            Some(word) => word.1 = value,
+            None => {
+                return Err(format!("the {} has no factory word {address:#x}", self.device.name));
+            }
+        }
+        Ok(self)
     }
 
     /// The LSE crystal on its pins, such as OSCX_IN and OSCX_OUT: see [`lse`]
@@ -1218,7 +1253,7 @@ impl Config {
     ) -> Result<Builder<K>, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
-        self.lsi.check().map_err(refused)?;
+        self.device.family.lsi.check(self.lsi).map_err(refused)?;
         let irhen = self.device.nrst.is_some()
             && self.device.has_option("IRHEN")
             && self.option_value("IRHEN") == 1;
@@ -1250,7 +1285,7 @@ impl Config {
         if let Some(hse) = self.hse {
             hse.check().map_err(refused)?;
         }
-        let Config { device, params, skip_start_up, lsi, lse, hse, .. } = self;
+        let Config { device, params, skip_start_up, lsi, lse, hse, factory, .. } = self;
         let component = sim.component();
         let temporization = match skip_start_up {
             true => None,
@@ -1261,7 +1296,7 @@ impl Config {
             ),
         };
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
-        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse };
+        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory };
         describe(sim, device, core, wiring.pins, temporization, options)
     }
 }
@@ -1357,6 +1392,7 @@ struct Options {
     lse: Option<(lse::Lse, [String; 2])>,
     /// The HSE crystal, and the pads it takes.
     hse: Option<(hse::Hse, [String; 2])>,
+    factory: Vec<(u32, u32)>,
 }
 
 fn describe<K>(
@@ -1367,7 +1403,7 @@ fn describe<K>(
     temporization: Option<Time>,
     options: Options,
 ) -> Result<Builder<K>, BuildError> {
-    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse } = options;
+    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -1387,6 +1423,8 @@ fn describe<K>(
     cx.bonds = chip.bonds.clone();
     cx.shared.lsi = lsi.oscillator();
     cx.hardware_watchdog = hardware_watchdog;
+    factory::add(&factory, &mut cx);
+    cx.factory = factory;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {
         cx.reserved.extend(chip.nrst.iter().map(|pad| (pad.clone(), Taken::Nrst)));

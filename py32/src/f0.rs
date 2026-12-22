@@ -6,13 +6,14 @@
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::NrstMode;
-use microsim_stm32::{Error, Family};
+use microsim_stm32::{Error, Family, Model};
+
+use crate::{flash, rcc};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
     name: "PY32F0",
-    // Nothing has a model yet.
-    model: |_| None,
+    model,
     // Reference manual V1.6 section 4.8.1: LATENCY 0 is for a system clock of
     // "24 MHz and below", and 1 for one "at 48 MHz".
     flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000]]),
@@ -25,7 +26,19 @@ pub const FAMILY: Family = Family {
     nrst_mode,
     remaps: &[],
     stops: None,
+    lsi: rcc::LSI_LIMITS,
+    factory: rcc::FACTORY,
 };
+
+/// The model for a kind of peripheral of the series, if there is one.
+fn model(kind: &str) -> Option<Model> {
+    let (add, registers): (microsim_stm32::Constructor, _) = match kind {
+        "flash" => (flash::add, flash::REGISTERS),
+        "rcc" => (rcc::add, rcc::REGISTERS),
+        _ => return None,
+    };
+    Some(Model { add, registers, signals: &[] })
+}
 
 /// What NRST_MODE makes of PF2. Reference manual V1.6 section 4.8.6: "0:
 /// Reset input only, 1: GPIO function".
