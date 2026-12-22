@@ -514,6 +514,17 @@ pub const fn ccof(n: usize) -> u32 {
     1 << (8 + n)
 }
 
+/// The flag of a rising edge that channel n, 1 to 4, captured at, on a timer
+/// with [`Capabilities::shows_edges`].
+pub const fn icir(n: usize) -> u32 {
+    1 << (15 + n)
+}
+
+/// The flag of a falling edge, as [`icir`].
+pub const fn icif(n: usize) -> u32 {
+    1 << (19 + n)
+}
+
 // TIMx_EGR, sections 18.4.6, 19.4.4 and 20.6.5.
 pub const UG: u32 = 1 << 0;
 pub const CC1G: u32 = 1 << 1;
@@ -620,7 +631,7 @@ pub const BKCMPP: u32 = 0b11 << 10;
 /// TIMx_OR1's OCREF_CLR, on the G0.
 pub const OCREF_CLR: u32 = 0b11;
 
-/// TIMx_OR's TI1_RMP, on the PY32F030's TIM14.
+/// TIMx_OR's TI1_RMP.
 pub const TI1_RMP: u32 = 0b11;
 
 /// A source that a selection field can choose other than the pin: its
@@ -762,9 +773,13 @@ pub struct Capabilities {
     pub break_comparators: u32,
     /// Whether it has TIMx_OR1.
     pub or1: bool,
-    /// Whether it has TIMx_OR, with TI1_RMP, whose every value selects TI1.
-    /// Input capture alone uses it.
-    pub ti1_rmp: bool,
+    /// The values of TI1_RMP in TIMx_OR, each of which selects a source of TI1,
+    /// or none if it does not have the register. Input capture alone uses it.
+    pub ti1_rmp: &'static [u32],
+    /// Whether TIMx_SR shows for each channel which edges it captured at:
+    /// ICnIR, a rising one, at bits 16 to 19 and ICnIF, a falling one, at bits
+    /// 20 to 23. It has at most four channels then.
+    pub shows_edges: bool,
     /// TIMx_TISEL, if it has one.
     pub tisel: Tisel,
     /// Whether the second of two matches at consecutive ticks can be missed,
@@ -877,7 +892,8 @@ pub mod c0 {
         etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
         break_comparators: 0,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         // Section 17.4.28.
         tisel: Tisel::Reserved,
         misses_matches: true,
@@ -941,7 +957,8 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         // Section 18.4.25.
         tisel: Tisel::Reserved,
         misses_matches: true,
@@ -987,7 +1004,8 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         // Section 19.4.12: values above 0100 are reserved.
         tisel: Tisel::UpTo(0b0100),
         misses_matches: true,
@@ -1038,7 +1056,8 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         // Sections 20.6.18 and 20.6.20: TI1SEL also selects clocks, which
         // differ between TIM16 and TIM17.
         tisel: Tisel::Sources,
@@ -1160,7 +1179,8 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: 0,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         tisel: Tisel::Absent,
         misses_matches: true,
         misses_breaks: false,
@@ -1217,7 +1237,8 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: BKCMPE,
         or1: false,
-        ti1_rmp: false,
+        ti1_rmp: &[],
+        shows_edges: false,
         misses_matches: true,
         misses_breaks: true,
         on_sysclk: false,
@@ -2832,13 +2853,14 @@ impl Regs {
         }
         channel.high = high;
         if self.is_active_edge(index, high) {
-            self.capture_event(index, cycle);
+            self.capture_event(index, cycle, Some(high));
         }
     }
 
-    /// An event for channel `index` to capture at, which its prescaler counts.
-    /// Section 18.4.7: ICxPSC captures "once every 2 events", 4 or 8.
-    fn capture_event(&mut self, index: usize, cycle: u64) {
+    /// An event for channel `index` to capture at, which its prescaler counts:
+    /// an edge that `rises` or not, or a trigger. Section 18.4.7: ICxPSC
+    /// captures "once every 2 events", 4 or 8.
+    fn capture_event(&mut self, index: usize, cycle: u64, rises: Option<bool>) {
         let psc = self.ccmr[index / 2] >> ccmr_shift(index + 1) >> 2 & 0b11;
         let channel = &mut self.channels[index];
         channel.events += 1;
@@ -2847,6 +2869,12 @@ impl Regs {
         }
         channel.events = 0;
         self.capture_now(index, cycle);
+        if let Some(rises) = rises
+            && self.caps.shows_edges
+        {
+            // They request nothing.
+            self.sr |= if rises { icir(index + 1) } else { icif(index + 1) };
+        }
     }
 
     /// Whether an input that becomes `high`, or low, makes an active edge for
@@ -3036,7 +3064,7 @@ impl Regs {
             reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
-            reg::OR1 if caps.or1 || caps.ti1_rmp => self.or1,
+            reg::OR1 if caps.or1 || !caps.ti1_rmp.is_empty() => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
@@ -3140,8 +3168,13 @@ impl Regs {
             reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
             reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
             reg::OR1 if caps.or1 => self.write_or1(value)?,
-            reg::OR if caps.ti1_rmp => {
+            reg::OR if !caps.ti1_rmp.is_empty() => {
                 reserved(value, TI1_RMP, "a reserved bit of TIMx_OR")?;
+                if !caps.ti1_rmp.contains(&value) {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved TI1_RMP value in TIMx_OR",
+                    });
+                }
                 self.or1 = value;
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
@@ -3774,6 +3807,12 @@ impl Regs {
                     what: "changing TIMx_CCMRx CCxS while CCxE is set",
                 });
             }
+            if caps.shows_edges && selection == ccmr_bit(n, 0b11) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "capturing from TRC (TIMx_CCMRx CCxS = 11), for which the manual does \
+                           not say what edge TIMx_SR shows",
+                });
+            }
             if selection != 0 {
                 continue;
             }
@@ -4064,6 +4103,10 @@ impl Regs {
             && self.is_input(index)
         {
             self.sr &= !ccif(index + 1);
+            if self.caps.shows_edges {
+                // They are cleared as CCxIF is.
+                self.sr &= !(icir(index + 1) | icif(index + 1));
+            }
         }
         Ok(value)
     }

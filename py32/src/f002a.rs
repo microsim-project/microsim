@@ -90,14 +90,16 @@ pub const TIM1_REGISTERS: &[ModelledRegister] = timer::TIM1_REGISTERS.split_at(1
 /// DMA requests.
 pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     microsim_stm32::timer::add(&timer::TIM1_F002A, description, cx);
-    let lacks = &[
-        (tim::CR2, Lack::Bits(1 << 3)),
-        (tim::DIER, Lack::Bits(0x7F << 8)),
-        (tim::DCR, Lack::Register),
-        (tim::DMAR, Lack::Register),
-    ];
-    lacking::add(description, lacks, cx);
+    lacking::add(description, TIM1_LACKS, cx);
 }
+
+/// What TIM1 lacks without a DMA.
+pub(crate) const TIM1_LACKS: &[(u32, Lack)] = &[
+    (tim::CR2, Lack::Bits(1 << 3)),
+    (tim::DIER, Lack::Bits(0x7F << 8)),
+    (tim::DCR, Lack::Register),
+    (tim::DMAR, Lack::Register),
+];
 
 /// The registers of TIM16, with the reset values of section 16.3.
 pub const TIM16_REGISTERS: &[ModelledRegister] = &[

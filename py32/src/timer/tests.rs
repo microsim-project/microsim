@@ -19,6 +19,8 @@ use microsim_stm32::timer::{
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
 
+mod f002b;
+
 const TIM1_BASE: u32 = 0x4001_2C00;
 const TIM3_BASE: u32 = 0x4000_0400;
 const TIM14_BASE: u32 = 0x4000_2000;
@@ -455,6 +457,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         (TIM1, TIM1_REGISTERS),
         (TIM3, TIM3_REGISTERS),
         (TIM14, TIM14_REGISTERS),
+        (TIM14_F002B, TIM14_REGISTERS),
         (TIM16, TIM16_REGISTERS),
     ] {
         let has = |offset| registers.iter().any(|register| register.offset == offset);
@@ -463,7 +466,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         assert_eq!(has(reg::RCR), caps.rcr != 0);
         assert_eq!(has(reg::BDTR), caps.bdtr != 0);
         assert_eq!(has(reg::DCR) && has(reg::DMAR), caps.burst);
-        assert_eq!(has(reg::OR), caps.ti1_rmp);
+        assert_eq!(has(reg::OR), !caps.ti1_rmp.is_empty());
         for channel in 1..=6 {
             assert_eq!(has(reg::ccr(channel)), channel <= caps.channels);
         }

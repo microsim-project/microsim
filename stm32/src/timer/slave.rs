@@ -451,7 +451,7 @@ impl Regs {
         if self.capture_source() == Some(source) && self.is_trigger_edge(source, high) {
             for index in 0..self.channels.len() {
                 if self.selection(index) == 0b11 && self.ccer & cce(index + 1) != 0 {
-                    self.capture_event(index, cycle);
+                    self.capture_event(index, cycle, None);
                 }
             }
         }

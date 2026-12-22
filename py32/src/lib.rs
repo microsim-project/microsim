@@ -24,8 +24,7 @@
 //! PY32F030's peripherals and clocks. What a chip's own documents leave out is
 //! a fault there, even if it is on the die.
 //!
-//! [`py32f002b`] has the PY32F002B's, which is another die. Its TIM1 and TIM14
-//! have no models.
+//! [`py32f002b`] has the PY32F002B's, which is another die.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the

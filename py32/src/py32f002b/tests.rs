@@ -609,12 +609,3 @@ fn usart1_sends_a_frame_on_pa3() {
     let expected = [false, true, true, false, false, true, false, true, false, true];
     assert_eq!(bits, expected);
 }
-
-/// The registers of the peripherals without a model are faults that name them.
-#[test]
-fn a_peripheral_without_a_model_is_a_fault() {
-    for (name, address) in [("TIM1", 0x4001_2C00), ("TIM14", 0x4000_2000)] {
-        let fault = chip().read(address, Size::Word).unwrap_err().to_string();
-        assert!(fault.contains(name), "{fault}");
-    }
-}

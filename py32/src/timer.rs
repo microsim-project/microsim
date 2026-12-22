@@ -22,6 +22,16 @@
 //! SYSCFG_CFGR2 selects (see [`crate::syscfg`]). BKE enables them too, and BKP
 //! does not invert them, as figures 17-1 and 20-1 OR them in after it. SYSCFG
 //! also selects the source of TIM1's ETR.
+//!
+//! The PY32F002B has TIM1 and TIM14 (PY32F002B Reference Manual V1.0 chapters
+//! 15 and 16). TIMx_SR shows whether a channel captured at a rising or a
+//! falling edge, in ICxIR and ICxIF. The model takes these as the edges of the
+//! input, whatever CCxP says. TIM14 has the one-pulse mode, and its OC1 is
+//! TIM1's ITR0.
+// TODO: check on hardware on the PY32F002B: that ICxIR and ICxIF are the edges
+// before CCxP, that a capture by CCxG sets neither, as in the model, what one
+// from TRC sets, which is a fault, and that ITR0 is TIM14's OC1. The manual
+// says only "TIM14", which has no TRGO.
 // TODO: measure on hardware: whether these timers miss the second of two
 // matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
 // (the model: no, as no document of Puya's says so), what byte accesses do, and
@@ -108,6 +118,11 @@ pub const TIM1: Capabilities = Capabilities {
 /// internal triggers.
 pub const TIM1_F002A: Capabilities = Capabilities { triggers: [None; 4], ..TIM1 };
 
+/// The PY32F002B's TIM1: PY32F002B Reference Manual V1.0 sections 15.4.3 and
+/// 15.4.5.
+pub const TIM1_F002B: Capabilities =
+    Capabilities { triggers: [Some("TIM14_CH1"), None, None, None], shows_edges: true, ..TIM1 };
+
 /// TIM3 (chapter 18): four channels, counting up, down or centre-aligned.
 pub const TIM3: Capabilities = Capabilities {
     // Section 18.4.1.
@@ -131,11 +146,19 @@ pub const TIM14: Capabilities = Capabilities {
     cr1: CEN | UDIS | URS | ARPE | CKD,
     null_smcr: true,
     // Section 19.4.11: TIM14_OR.
-    ti1_rmp: true,
+    ti1_rmp: &[0b00, 0b01, 0b10, 0b11],
     tisel: Tisel::Absent,
     misses_matches: false,
     bytes: false,
     ..c0::TIM14
+};
+
+/// The PY32F002B's TIM14: PY32F002B Reference Manual V1.0 section 16.4.1 has
+/// OPM, and section 16.4.11 reserves TI1_RMP 01.
+pub const TIM14_F002B: Capabilities = Capabilities {
+    cr1: CEN | UDIS | URS | OPM | ARPE | CKD,
+    ti1_rmp: &[0b00, 0b10, 0b11],
+    ..TIM14
 };
 
 /// TIM16 and TIM17 (chapter 20): one channel with a complementary output,

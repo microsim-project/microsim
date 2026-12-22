@@ -4,7 +4,8 @@
 //! What it lacks of them is a fault (see [`lacking`]). Where it has something
 //! else, the peripheral's own module has that: see [`crate::rcc`],
 //! [`crate::pwr`], [`crate::exti`], [`crate::syscfg`], [`crate::flash`],
-//! [`crate::adc`], [`crate::comp`], [`crate::spi`] and [`crate::lptim`].
+//! [`crate::adc`], [`crate::comp`], [`crate::spi`], [`crate::lptim`] and
+//! [`crate::timer`].
 //!
 //! The option bytes alone say what the chip boots from, as it has no boot pin
 //! (section 3.6). The memory shows at address 0 after each reset, until SYSCFG
@@ -15,10 +16,11 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_stm32::lacking::{self, Lack};
+use microsim_stm32::timer::reg as tim;
 use microsim_stm32::{BootMemory, Context, PeripheralDescription, Shared, gpio};
 
 use crate::flash::SWDIO_ON_PC0;
-use crate::{Description, adc, dbg, exti, f002a, flash, pwr, spi, syscfg, usart};
+use crate::{Description, adc, dbg, exti, f002a, flash, pwr, spi, syscfg, timer, usart};
 
 /// Add the ADC. Section 13.10.4: ADC_CFGR1 has no DMAEN and DMACFG.
 pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -125,6 +127,20 @@ pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Co
 pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add_f002b(description, chip, cx);
     lacking::add(description, &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))], cx);
+}
+
+/// Add TIM1. Sections 15.4.2 and 15.4.4: TIM1_CR2 has no CCDS, and TIM1_DIER no
+/// DMA requests. Section 15.4 has no TIM1_DCR and TIM1_DMAR.
+pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM1_F002B, description, cx);
+    lacking::add(description, f002a::TIM1_LACKS, cx);
+}
+
+/// Add TIM14. Section 16.4.5: TIM14_CCMR1 has no OC1FE.
+pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM14_F002B, description, cx);
+    let lacks = &[(tim::CCMR1, Lack::Bits(1 << 2))];
+    lacking::add(description, lacks, cx);
 }
 
 /// Add USART1. Section 20.5.4: USART_CR1 has no SBK. Section 20.5.6: USART_CR3
