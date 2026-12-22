@@ -8,7 +8,7 @@ use microsim_core::chip::{SpeedGrade, SupplyPin};
 use microsim_core::param::{self, Params};
 pub use microsim_core::param::{Limits, Values};
 use microsim_core::sim::{Sim, Time, net};
-use microsim_core::units::{Frequency, Resistance, Voltage};
+use microsim_core::units::{Frequency, Ratio, Resistance, Voltage};
 
 mod file;
 mod output;
@@ -69,8 +69,8 @@ pub struct Revision {
 }
 
 /// A parameter of the chip's datasheet, such as tRSTTEMPO: a time, a
-/// frequency, a voltage or a resistance that differs from one chip to the next,
-/// between the limits the datasheet gives.
+/// frequency, a voltage, a resistance or a ratio that differs from one chip to
+/// the next, between the limits the datasheet gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameter {
     /// The datasheet's symbol in ASCII, such as `"tRSTTEMPO"`.
@@ -110,6 +110,14 @@ impl Parameter {
     pub fn resistance(&self) -> Option<Limits<Resistance>> {
         match self.values {
             Values::Resistance(limits) => Some(limits),
+            _ => None,
+        }
+    }
+
+    /// Its values, if it is a ratio.
+    pub fn ratio(&self) -> Option<Limits<Ratio>> {
+        match self.values {
+            Values::Ratio(limits) => Some(limits),
             _ => None,
         }
     }
@@ -185,6 +193,22 @@ impl Parameter {
     ) -> Result<Resistance, String> {
         let Some(limits) = self.resistance() else {
             return Err(format!("parameter {} is not a resistance", self.symbol));
+        };
+        params
+            .value(&self.symbol, &limits, sim, component)
+            .map_err(|error| format!("parameter {}: {error}", self.symbol))
+    }
+
+    /// Its value for `component` in `sim`, if it is a ratio, as `params`
+    /// choose it. See [`Params::value`].
+    pub fn ratio_in(
+        &self,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Ratio, String> {
+        let Some(limits) = self.ratio() else {
+            return Err(format!("parameter {} is not a ratio", self.symbol));
         };
         params
             .value(&self.symbol, &limits, sim, component)
@@ -2157,6 +2181,9 @@ fn parameters(
                     return invalid(CHIP, format!("parameter {symbol} is a resistance of zero"));
                 }
                 (Values::Resistance(limits), &given.conditions, given.checked)
+            }
+            file::Parameter::Ratio(given) => {
+                (Values::Ratio(limits(symbol, given)?), &given.conditions, given.checked)
             }
         };
         let conditions = conditions.clone();

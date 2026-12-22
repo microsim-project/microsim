@@ -51,8 +51,8 @@ The same step works out the clock gates, the pins of the part's package and
 the routes from pads to the signals that the models use. What differs from
 one chip to the next within the datasheet's limits, such as the reset
 temporization tRSTTEMPO, is a parameter of the description: a time, a
-frequency, a voltage or a resistance with the datasheet's minimum, typical and
-maximum.
+frequency, a voltage, a resistance or a ratio, such as a duty cycle, with the
+datasheet's minimum, typical and maximum.
 
 A simulated chip takes one value of each parameter. Unless told otherwise,
 it is anywhere between the minimum and the maximum, chosen by the

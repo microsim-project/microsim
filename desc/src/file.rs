@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use microsim_core::sim::Time;
-use microsim_core::units::{Current, Frequency, Resistance, Voltage};
+use microsim_core::units::{Current, Frequency, Ratio, Resistance, Voltage};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
@@ -120,6 +120,7 @@ pub enum Parameter {
     Frequency(Limits<Frequency>),
     Voltage(Limits<Voltage>),
     Resistance(Limits<Resistance>),
+    Ratio(Limits<Ratio>),
 }
 
 #[derive(Deserialize)]

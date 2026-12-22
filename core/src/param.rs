@@ -30,7 +30,7 @@ use std::fmt;
 
 use crate::ComponentId;
 use crate::sim::{Sim, Time};
-use crate::units::{Frequency, ParseUnitError, Resistance, Voltage};
+use crate::units::{Frequency, ParseUnitError, Ratio, Resistance, Voltage};
 
 mod identifier;
 mod table;
@@ -139,6 +139,16 @@ impl Quantity for Resistance {
 
     fn of(amount: i128) -> Resistance {
         Resistance::from_uohms(amount.try_into().expect("between two resistances"))
+    }
+}
+
+impl Quantity for Ratio {
+    fn amount(self) -> i128 {
+        self.as_ppm().into()
+    }
+
+    fn of(amount: i128) -> Ratio {
+        Ratio::from_ppm(amount.try_into().expect("between two ratios"))
     }
 }
 
@@ -264,10 +274,11 @@ pub fn draw(seed: u64, reference: &str, symbol: &str) -> u64 {
     hash ^ (hash >> 31)
 }
 
-/// What a test gives for a parameter: one of the datasheet's values, as a
-/// [`Param`], or a value of its own, as a [`Time`], a [`Frequency`], a
-/// [`Voltage`], a [`Resistance`] or an [`Identifier`], or as text such as
-/// `"4 ms"`.
+/// What a test gives for a parameter: a [`Param`], a quantity or text.
+///
+/// A [`Param`] is one of the datasheet's values. A value of its own is a
+/// [`Time`], a [`Frequency`], a [`Voltage`], a [`Resistance`], a [`Ratio`] or
+/// an [`Identifier`], or text such as `"4 ms"`.
 ///
 /// Each method gives it as a setting of one quantity. Which one is called
 /// follows from the parameter's description, so text is read in the
@@ -277,6 +288,7 @@ pub trait Parameter: fmt::Debug {
     fn frequency(&self) -> Result<Setting<Frequency>, NotA>;
     fn voltage(&self) -> Result<Setting<Voltage>, NotA>;
     fn resistance(&self) -> Result<Setting<Resistance>, NotA>;
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA>;
     fn identifier(&self) -> Result<Setting<Identifier>, NotA>;
 }
 
@@ -317,6 +329,10 @@ impl Parameter for Param {
         Ok(Setting::Preset(*self))
     }
 
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        Ok(Setting::Preset(*self))
+    }
+
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
         Ok(Setting::Preset(*self))
     }
@@ -337,6 +353,10 @@ impl Parameter for Time {
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "time", "resistance")
+    }
+
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        not_a(self, "time", "ratio")
     }
 
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
@@ -361,6 +381,10 @@ impl Parameter for Frequency {
         not_a(self, "frequency", "resistance")
     }
 
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        not_a(self, "frequency", "ratio")
+    }
+
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
         not_a(self, "frequency", "identifier")
     }
@@ -381,6 +405,10 @@ impl Parameter for Voltage {
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "voltage", "resistance")
+    }
+
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        not_a(self, "voltage", "ratio")
     }
 
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
@@ -405,8 +433,38 @@ impl Parameter for Resistance {
         Ok(Setting::Explicit(*self))
     }
 
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        not_a(self, "resistance", "ratio")
+    }
+
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
         not_a(self, "resistance", "identifier")
+    }
+}
+
+impl Parameter for Ratio {
+    fn time(&self) -> Result<Setting<Time>, NotA> {
+        not_a(self, "ratio", "time")
+    }
+
+    fn frequency(&self) -> Result<Setting<Frequency>, NotA> {
+        not_a(self, "ratio", "frequency")
+    }
+
+    fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
+        not_a(self, "ratio", "voltage")
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        not_a(self, "ratio", "resistance")
+    }
+
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        Ok(Setting::Explicit(*self))
+    }
+
+    fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
+        not_a(self, "ratio", "identifier")
     }
 }
 
@@ -425,6 +483,10 @@ impl Parameter for Identifier {
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         not_a(self, "identifier", "resistance")
+    }
+
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        not_a(self, "identifier", "ratio")
     }
 
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
@@ -455,6 +517,11 @@ impl Parameter for str {
         resistance.map(Setting::Explicit).map_err(|message| NotA { message })
     }
 
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        let ratio = self.parse().map_err(|error: ParseUnitError| error.to_string());
+        ratio.map(Setting::Explicit).map_err(|message| NotA { message })
+    }
+
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
         self.parse().map(Setting::Explicit).map_err(|message| NotA { message })
     }
@@ -475,6 +542,10 @@ impl<P: Parameter + ?Sized> Parameter for &P {
 
     fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         (**self).resistance()
+    }
+
+    fn ratio(&self) -> Result<Setting<Ratio>, NotA> {
+        (**self).ratio()
     }
 
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
@@ -825,6 +896,10 @@ mod tests {
         let ohms = |ohms| Ok(Setting::Explicit(Resistance::from_ohms(ohms)));
         assert_eq!("4k7".resistance(), ohms(4_700));
         assert_eq!(Resistance::from_ohms(330).resistance(), ohms(330));
+        let duty = Ok(Setting::Explicit(Ratio::from_percent(30)));
+        assert_eq!("30 %".ratio(), duty);
+        assert_eq!(Ratio::from_percent(30).ratio(), duty);
+        assert_eq!(Param::Minimum.ratio(), Ok(Setting::Preset(Param::Minimum)));
         let by_reference: &dyn Parameter = &"4 ms";
         assert_eq!(by_reference.time(), Ok(Setting::Explicit(Time::from_ms(4))));
     }
@@ -856,6 +931,14 @@ mod tests {
         assert_eq!(
             Time::from_ms(4).resistance().map_err(message),
             not("4 ms is a time, not a resistance")
+        );
+        assert_eq!(
+            Ratio::from_percent(30).voltage().map_err(message),
+            not("30 % is a ratio, not a voltage")
+        );
+        assert_eq!(
+            "30 %".time().map_err(message),
+            not("\"%\" is not a unit of time: use ps, ns, us, ms or s")
         );
     }
 

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{Identifier, Limits, NotA, Param, Parameter, Params, Quantity, Setting};
 use crate::sim::{Builder, Time};
-use crate::units::{Frequency, Resistance, Voltage};
+use crate::units::{Frequency, Ratio, Resistance, Voltage};
 
 /// A parameter's values, in the unit of its quantity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,19 +14,21 @@ pub enum Values {
     Frequency(Limits<Frequency>),
     Voltage(Limits<Voltage>),
     Resistance(Limits<Resistance>),
+    Ratio(Limits<Ratio>),
     /// An [`Identifier`] of this many bytes, which has no limits.
     Identifier(u8),
 }
 
 impl Values {
-    /// Its quantity: `"time"`, `"frequency"`, `"voltage"` or `"resistance"`, or
-    /// else `"identifier"`.
+    /// Its quantity: `"time"`, `"frequency"`, `"voltage"`, `"resistance"` or
+    /// `"ratio"`, or else `"identifier"`.
     pub fn quantity(&self) -> &'static str {
         match self {
             Values::Time(_) => "time",
             Values::Frequency(_) => "frequency",
             Values::Voltage(_) => "voltage",
             Values::Resistance(_) => "resistance",
+            Values::Ratio(_) => "ratio",
             Values::Identifier(_) => "identifier",
         }
     }
@@ -54,6 +56,7 @@ impl Values {
                 }
                 set_as(params, symbol, limits, resistance, force)
             }
+            Values::Ratio(limits) => set_as(params, symbol, limits, value.ratio(), force),
             Values::Identifier(bytes) => match value.identifier() {
                 Ok(setting) => {
                     let set = params.set_identifier(symbol, *bytes, setting);
@@ -372,6 +375,27 @@ mod tests {
         assert_eq!(
             parameters.param_force("R", "0R").unwrap_err(),
             "parameter R: a resistance of zero is not modelled"
+        );
+    }
+
+    #[test]
+    fn a_ratio_is_set_within_its_limits() {
+        let percent = Ratio::from_percent;
+        let limits = Limits {
+            minimum: Some(percent(30)),
+            typical: Some(percent(50)),
+            maximum: Some(percent(70)),
+        };
+        let parameters = Parameters::new(vec![Row { symbol: "D", values: Values::Ratio(limits) }]);
+        assert_eq!(Values::Ratio(limits).quantity(), "ratio");
+        assert!(parameters.clone().param("D", "70 %").is_ok());
+        assert_eq!(
+            parameters.clone().param("D", "80 %").unwrap_err(),
+            "parameter D: 80 % is outside the datasheet's limits, 30 % to 70 %"
+        );
+        assert_eq!(
+            parameters.param("D", "1 V").unwrap_err(),
+            "parameter D: \"V\" is not a unit of ratio: use %"
         );
     }
 

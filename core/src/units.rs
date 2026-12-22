@@ -1,6 +1,6 @@
-//! Frequencies, voltages, currents, resistances and capacitances, as datasheets
-//! give them: exact, in whole hertz, microvolts, nanoamperes, microohms and
-//! attofarads.
+//! Frequencies, voltages, currents, resistances, capacitances and ratios, as
+//! datasheets give them: exact, in whole hertz, microvolts, nanoamperes,
+//! microohms, attofarads and parts per million.
 //!
 //! They are integers, as [`Time`](crate::sim::Time) is, so that a value a
 //! description gives as a decimal is that value, comparisons with a
@@ -405,8 +405,69 @@ impl FromStr for Capacitance {
     }
 }
 
+/// A ratio, such as a duty cycle, in parts per million.
+///
+/// It shows and parses as a percentage:
+///
+/// ```
+/// # use microsim_core::units::Ratio;
+/// let duty = Ratio::from_percent(30);
+/// assert_eq!(duty.to_string(), "30 %");
+/// assert_eq!("30%".parse(), Ok(duty));
+/// assert_eq!("12.5 %".parse(), Ok(Ratio::from_ppm(125_000)));
+/// assert_eq!(duty.as_fraction(), 0.3);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ratio(u64);
+
+impl Ratio {
+    pub const fn from_ppm(ppm: u64) -> Ratio {
+        Ratio(ppm)
+    }
+    pub const fn from_percent(percent: u64) -> Ratio {
+        match percent.checked_mul(10_000) {
+            Some(ppm) => Ratio(ppm),
+            None => panic!("ratio overflowed"),
+        }
+    }
+    pub const fn as_ppm(self) -> u64 {
+        self.0
+    }
+
+    /// As a fraction of one, for arithmetic in floating point.
+    #[expect(clippy::cast_precision_loss, reason = "exact below 2^53 ppm")]
+    pub const fn as_fraction(self) -> f64 {
+        self.0 as f64 / 1e6
+    }
+}
+
+/// The unit a ratio shows and parses in, with the parts per million in it
+/// and the decimal places of one.
+const RATIO_UNITS: [(&str, u64, usize); 1] = [("%", 10_000, 4)];
+
+/// As a percentage, exactly, with no trailing zeros.
+impl fmt::Display for Ratio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(f, false, self.0, &RATIO_UNITS)
+    }
+}
+
+/// A number and a percent sign, such as `30%` or `12.5 %`. A space between
+/// them is allowed.
+impl FromStr for Ratio {
+    type Err = ParseUnitError;
+
+    fn from_str(text: &str) -> Result<Ratio, ParseUnitError> {
+        match parse(text, "ratio", &RATIO_UNITS)? {
+            (false, ppm) => Ok(Ratio(ppm)),
+            (true, 0) => Ok(Ratio(0)),
+            (true, _) => Err(ParseUnitError::Negative(text.into())),
+        }
+    }
+}
+
 /// The units without a prefix, in which zero shows.
-const BASE_UNITS: [&str; 5] = ["Hz", "V", "A", "Ω", "F"];
+const BASE_UNITS: [&str; 6] = ["Hz", "V", "A", "Ω", "F", "%"];
 
 /// Show `amount` of the smallest unit of `units`, in the largest of which
 /// it is at least one, or in the one without a prefix if it is zero.
@@ -627,6 +688,26 @@ mod tests {
         assert_eq!("-1pF".parse::<Capacitance>(), Err(ParseUnitError::Negative("-1pF".into())));
         for af in [0, 1, 999, 22_000_000, u64::MAX] {
             assert_eq!(shown(af).parse(), Ok(Capacitance::from_af(af)));
+        }
+    }
+
+    #[test]
+    fn a_ratio_shows_and_parses_as_a_percentage() {
+        let shown = |ppm| Ratio::from_ppm(ppm).to_string();
+        assert_eq!(shown(0), "0 %");
+        assert_eq!(shown(1), "0.0001 %");
+        assert_eq!(shown(300_000), "30 %");
+        assert_eq!(shown(1_250_000), "125 %");
+        assert_eq!("50%".parse(), Ok(Ratio::from_percent(50)));
+        assert_eq!("0.5 %".parse(), Ok(Ratio::from_ppm(5_000)));
+        assert_eq!("-1%".parse::<Ratio>(), Err(ParseUnitError::Negative("-1%".into())));
+        assert_eq!(
+            "0.3".parse::<Ratio>(),
+            Err(ParseUnitError::NoUnit { text: "0.3".into(), units: "%".into() })
+        );
+        assert_eq!("0.00001%".parse::<Ratio>(), Err(ParseUnitError::TooFine("0.00001%".into())));
+        for ppm in [0, 1, 999, 700_000, u64::MAX] {
+            assert_eq!(shown(ppm).parse(), Ok(Ratio::from_ppm(ppm)));
         }
     }
 

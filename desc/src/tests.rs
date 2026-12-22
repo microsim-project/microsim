@@ -121,6 +121,7 @@ fHSI48 = { type = "frequency", minimum = "47.92 MHz", typical = "48 MHz", maximu
 VPOR = { type = "voltage", minimum = "1.96 V", typical = "2 V", maximum = "2.04 V" }
 "V(BOR)" = { type = "voltage", minimum = "-300 mV", checked = true }
 RPU = { type = "resistance", minimum = "25 kohm", typical = "40 kohm", maximum = "55 kohm", checked = true }
+DUTY = { type = "ratio", minimum = "30 %", typical = "50 %", maximum = "70 %", checked = true }
 "#;
 
 const AVR_FAMILY: &str = r#"
@@ -1715,7 +1716,7 @@ fn input_thresholds_come_in_the_order_of_their_supplies_and_lie_between_the_rail
 fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
     let chip = arm();
     let symbols: Vec<_> = chip.parameters.iter().map(|parameter| &parameter.symbol[..]).collect();
-    assert_eq!(symbols, ["RPU", "V(BOR)", "VPOR", "fHSI48", "tRSTTEMPO"]);
+    assert_eq!(symbols, ["DUTY", "RPU", "V(BOR)", "VPOR", "fHSI48", "tRSTTEMPO"]);
     let tempo = chip.parameter("tRSTTEMPO").unwrap();
     let limits = Limits {
         minimum: None,
@@ -1737,9 +1738,12 @@ fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
     assert_eq!(bor, Limits { minimum: Some(Voltage::from_mv(-300)), typical: None, maximum: None });
     let pull_up = chip.parameter("RPU").unwrap().resistance().unwrap();
     assert_eq!(pull_up.typical, Some(Resistance::from_ohms(40_000)));
+    let duty = chip.parameter("DUTY").unwrap();
+    assert_eq!(duty.ratio().unwrap().maximum, Some(Ratio::from_percent(70)));
+    assert_eq!(duty.values.quantity(), "ratio");
     assert_eq!(chip.parameter("tSTARTUP"), None);
     let checked: Vec<_> = chip.checked_parameters().into_iter().map(|p| p.symbol).collect();
-    assert_eq!(checked, ["RPU", "V(BOR)", "fHSI48", "tRSTTEMPO"]);
+    assert_eq!(checked, ["DUTY", "RPU", "V(BOR)", "fHSI48", "tRSTTEMPO"]);
     assert!(avr().parameters.is_empty());
 }
 
@@ -1917,6 +1921,9 @@ fn a_time_parameter_has_the_value_its_settings_choose() {
         tempo.frequency_in(&params, &sim, u1),
         Err("parameter tRSTTEMPO is not a frequency".into())
     );
+    let duty = chip.parameter("DUTY").unwrap();
+    assert_eq!(duty.ratio_in(&params, &sim, u1), Ok(Ratio::from_percent(70)));
+    assert_eq!(tempo.ratio_in(&params, &sim, u1), Err("parameter tRSTTEMPO is not a ratio".into()));
 }
 
 #[test]
