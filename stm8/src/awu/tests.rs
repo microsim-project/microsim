@@ -188,6 +188,30 @@ fn the_chip_wakes_from_active_halt_after_t_wu_ah() {
     }
 }
 
+/// tWU(AH) is a parameter of the chip for each setting of REGAH and AHALT.
+#[test]
+fn t_wu_ah_may_be_as_measured_on_a_chip() {
+    let measured = Time::from_us(100);
+    for (ickr, flash_cr1, setting) in [
+        (0x00, 0x00, "REGAH=0,AHALT=0"),
+        (0x00, 0x04, "REGAH=0,AHALT=1"),
+        (0x20, 0x00, "REGAH=1,AHALT=0"),
+        (0x20, 0x04, "REGAH=1,AHALT=1"),
+    ] {
+        let config = Config::new(stm8s103::device());
+        let config = config.param_force(&format!("tWU(AH)({setting})"), measured).unwrap();
+        let settings = Settings { ickr, flash_cr1, apr: 0x3E, tbr: 0x0F, ..SIX_MS };
+        let mut mcu = chip_with(config, settings);
+        let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
+        fall_at_edge(&mut mcu, bench);
+        run(&mut mcu, Time::from_ms(2));
+        let woken = marked(&mcu, "PD2").unwrap() - EDGE;
+        let limits = measured..=measured + LSI_PERIOD + SLACK;
+        assert!(limits.contains(&woken), "{setting}: {woken}");
+    }
+}
+
 /// RM0016 rev 14 section 12.4.1: AWUF "is set by hardware when the AWU
 /// module generates an interrupt and cleared by reading the AWU_CSR
 /// register".

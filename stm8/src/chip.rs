@@ -73,7 +73,7 @@ use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
-use microsim_core::sim::{Builder, Sim};
+use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
@@ -248,6 +248,7 @@ pub struct Processor {
     exti: Option<u32>,
     /// ITC_SPR1 to ITC_SPR8 as the last step took them.
     priorities: [u8; 8],
+    wake_up_times: halt::Times,
     /// The interrupt request lines that wake the chip from Halt mode.
     wake_halt: u64,
     /// The interrupt request lines that wake the chip from Active-halt
@@ -642,16 +643,16 @@ impl Processor {
         let clock = chip.clock();
         let now = clock.time_of_edge(self.cpu.now());
         let at = match mode {
-            Mode::Halt => now + halt::wakeup_time(flash(flash::Regs::operating_in_halt)),
+            Mode::Halt => now + self.wake_up_times.halt(flash(flash::Regs::operating_in_halt)),
             Mode::ActiveHalt => {
                 let clk = self.clk.map(|id| peripherals.typed::<Clk>(id));
                 let regulator_off =
                     clk.is_some_and(|clk| clk.regs(clk::Regs::regulator_off_in_active_halt));
                 let operating = flash(flash::Regs::operating_in_active_halt);
-                let typical = now + halt::active_wakeup_time(regulator_off, operating);
+                let ready = now + self.wake_up_times.active_halt(regulator_off, operating);
                 let lsi = chip.domains().clock(chip.shared::<Shared>().domains.lsi);
                 assert!(lsi.stopped().is_none(), "the LSI runs in Active-halt mode");
-                lsi.time_of_edge(lsi.edge_at_or_after(typical))
+                lsi.time_of_edge(lsi.edge_at_or_after(ready))
             }
         };
         clock.edge_at_or_after(at)
@@ -1023,10 +1024,12 @@ fn new_tim4(peripheral: &PeripheralDescription) -> Result<tim4::Tim4, String> {
 }
 
 /// The ADC that `peripheral` describes, with its reference and supply on
-/// `supplies`, and its channels on the pins that `route` gives by function.
+/// `supplies`, tSTAB of `t_stab`, and its channels on the pins that `route`
+/// gives by function.
 fn new_adc(
     peripheral: &PeripheralDescription,
     supplies: adc::Supplies,
+    t_stab: Time,
     route: &dyn Fn(&str) -> Result<Route, String>,
 ) -> Result<adc::Adc, String> {
     let name = &peripheral.name;
@@ -1036,7 +1039,7 @@ fn new_adc(
     };
     let channels = (0..16).map(|channel| route(&format!("{name}.AIN{channel}")));
     let channels = channels.collect::<Result<_, _>>()?;
-    Ok(adc::new(peripheral, kind, gate, irq, channels, supplies))
+    Ok(adc::new(peripheral, kind, gate, irq, channels, supplies, t_stab))
 }
 
 /// The nets of the ADC's reference and analog supply, with the supply pins on
@@ -1095,11 +1098,43 @@ fn new_uart(
     Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))
 }
 
+/// Times of the chip that its parameters give, beside those of the reset and
+/// the oscillators.
+struct Times {
+    flash: flash::Times,
+    halt: halt::Times,
+    /// tSTAB of the ADCs.
+    t_stab: Time,
+}
+
+impl Times {
+    /// Those of a `device`, the component `component` of `sim`, as `params`
+    /// choose its parameters. Or why its description does not give them.
+    fn of(
+        device: &Description,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Times, String> {
+        let time = |symbol: &str| {
+            let parameter = device.parameters.iter().find(|parameter| parameter.symbol == symbol);
+            let limits = parameter.and_then(microsim_desc::Parameter::time);
+            let limits =
+                limits.ok_or_else(|| format!("it needs a checked parameter {symbol}, a time"))?;
+            let value = params.value(symbol, &limits, sim, component);
+            value.map_err(|error| format!("parameter {symbol}: {error}"))
+        };
+        let (flash, halt) = (flash::Times::of(&time)?, halt::Times::of(&time)?);
+        Ok(Times { flash, halt, t_stab: time("tSTAB")? })
+    }
+}
+
 /// The FLASH, and the address ranges of the memories it writes: flash, data
 /// EEPROM and option bytes.
 fn new_flash(
     peripheral: &PeripheralDescription,
     device: &Description,
+    times: flash::Times,
     remap: &Remap,
 ) -> Result<(flash::Flash, [Range<u32>; 3]), String> {
     let name = &peripheral.name;
@@ -1120,7 +1155,7 @@ fn new_flash(
     let ranges = [program.clone(), data.clone(), option.clone()];
     let options = device.options.clone();
     let memories = flash::Memories { program, data, option, options };
-    Ok((flash::new(peripheral.base, density, irq, memories, remap.clone()), ranges))
+    Ok((flash::new(peripheral.base, density, times, irq, memories, remap.clone()), ranges))
 }
 
 impl Core for Processor {
@@ -1140,6 +1175,7 @@ impl Core for Processor {
         let component = sim.component();
         let reset_times =
             reset::Times::of(device, &params, skip_start_up, sim, component).map_err(refuse)?;
+        let times = Times::of(device, &params, sim, component).map_err(refuse)?;
         let hsi = Hsi::of(device, &params, sim, component).map_err(refuse)?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
         let (pad_drivers, nrst_electricals) =
@@ -1247,7 +1283,8 @@ impl Core for Processor {
                 ("tim4", _) => peripherals.push(name, new_tim4(peripheral).map_err(refuse)?),
                 ("adc1" | "adc2", _) => {
                     let supplies = adc_supplies(device, &wiring.supplies, wiring.rails);
-                    let adc = new_adc(peripheral, supplies, &route).map_err(refuse)?;
+                    let adc =
+                        new_adc(peripheral, supplies, times.t_stab, &route).map_err(refuse)?;
                     peripherals.push(name, adc)
                 }
                 (_, Some(kind)) => {
@@ -1255,7 +1292,8 @@ impl Core for Processor {
                     peripherals.push(name, uart.map_err(refuse)?)
                 }
                 ("flash", _) => {
-                    let (flash, ranges) = new_flash(peripheral, device, &remap).map_err(refuse)?;
+                    let flash = new_flash(peripheral, device, times.flash, &remap);
+                    let (flash, ranges) = flash.map_err(refuse)?;
                     let id = peripherals.push(name, flash);
                     // The core's writes to the memories go to the FLASH.
                     for memory in ranges {
@@ -1301,6 +1339,7 @@ impl Core for Processor {
             from_ram: false,
             exti: exti_base,
             priorities: [0xFF; 8],
+            wake_up_times: times.halt,
             wake_halt: wake_lines(device, halt::HALT_NAME),
             wake_active_halt: wake_lines(device, halt::ACTIVE_HALT_NAME),
             halted: None,

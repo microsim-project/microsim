@@ -150,8 +150,6 @@ const CONVERSION: u64 = 14;
 /// The cycles of fADC a conversion samples for, at its start: tS. DS6120
 /// rev 15 table 45.
 const SAMPLING: u64 = 3;
-/// tSTAB, the time the ADC takes to power up. DS6120 rev 15 table 45.
-const T_STAB: Time = Time::from_us(7);
 /// fADC's least, and its most, or with VDDA at [`FAST_VDDA`] or more its
 /// most then. DS6120 rev 15 table 45.
 const MIN_HZ: u64 = 1_000_000;
@@ -255,6 +253,8 @@ pub struct Regs {
     /// The pins that carry AIN0 to AIN15.
     channels: Vec<Route>,
     supplies: Supplies,
+    /// tSTAB, how long the ADC takes to power up.
+    t_stab: Time,
     /// The registers the model leaves out, which fault naming themselves.
     unmodelled: Unmodelled,
     /// ADC_CSR but for EOC.
@@ -279,7 +279,7 @@ pub type Adc = Async<Regs>;
 
 /// The ADC of `kind` that `description` describes, behind `gate`, requesting
 /// IRQ `irq`, with AIN0 to AIN15 on the pins of `channels` and its reference
-/// and supply on `supplies`.
+/// and supply on `supplies`. It takes `t_stab` to power up.
 pub fn new(
     description: &PeripheralDescription,
     kind: Kind,
@@ -287,6 +287,7 @@ pub fn new(
     irq: u32,
     channels: Vec<Route>,
     supplies: Supplies,
+    t_stab: Time,
 ) -> Adc {
     let regs = Regs {
         base: description.base + kind.csr(),
@@ -295,6 +296,7 @@ pub fn new(
         irq,
         channels,
         supplies,
+        t_stab,
         unmodelled: Unmodelled::new(description),
         csr: 0,
         cr1: 0,
@@ -389,7 +391,7 @@ impl Regs {
             cx.report(Finding::clock_frequency(net, cx.time(), "an ADC's fADC"));
         }
         let powered = self.powered.expect("a conversion starts with the ADC on");
-        if cx.time() < powered + T_STAB {
+        if cx.time() < powered + self.t_stab {
             cx.report(Finding::setup_time(net, cx.time(), "an ADC conversion within tSTAB"));
         }
         let cycles = |count| cycle + count * self.divider();

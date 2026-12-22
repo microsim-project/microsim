@@ -1252,6 +1252,37 @@ fn the_hsi_is_as_each_chips_datasheet_has_it() {
     }
 }
 
+/// The programming times, which differ in the last digit of their most. DS7147
+/// rev 10 and DS6120 rev 15 table 37, DS5855 rev 16 and DS5839 rev 13 table 36.
+#[test]
+fn the_programming_times_are_as_each_chips_datasheet_has_them() {
+    let us = |us| Some(Time::from_us(us));
+    for (device, fast) in [
+        (stm8s003::device(), 3_300),
+        (stm8s103::device(), 3_330),
+        (stm8s105::device(), 3_330),
+        (stm8s207::device(), 3_300),
+    ] {
+        for (symbol, typical, maximum) in
+            [("tprog", 6_000, 6_600), ("tprog(FPRG=1)", 3_000, fast), ("terase", 3_000, fast)]
+        {
+            let parameter = device.parameters.iter().find(|parameter| parameter.symbol == symbol);
+            let limits = Limits { minimum: None, typical: us(typical), maximum: us(maximum) };
+            assert_eq!(parameter.unwrap().time(), Some(limits), "{symbol} of {}", device.name);
+        }
+    }
+}
+
+/// A chip whose description lacks a time that a model needs is not built.
+#[test]
+fn a_chip_without_a_programming_time_is_refused() {
+    let mut device = stm8s103::device().clone();
+    device.parameters.retain(|parameter| parameter.symbol != "terase");
+    let error = Standalone::new(Config::new(Box::leak(Box::new(device)))).err().unwrap();
+    let why = "it needs a checked parameter terase, a time";
+    assert!(error.to_string().contains(why), "{error}");
+}
+
 #[test]
 fn a_chip_needs_its_parameters_checked() {
     for (symbol, is) in [("tTEMP", "time"), ("fHSI", "frequency"), ("tsu(HSI)", "time")]

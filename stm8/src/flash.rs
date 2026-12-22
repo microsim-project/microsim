@@ -28,22 +28,23 @@
 //! read of FLASH_IAPSR clears both. HVOFF is clear while the memory is
 //! programmed.
 //!
-//! Programming takes tprog, 6 ms typical, and a byte half that if its word
-//! is erased, all 0x00, and FIX in FLASH_CR1 is clear (section 4.8.1, and
-//! table 37 of DS6120 rev 15 or 36 of DS7147 rev 10, DS5855 rev 16 and
-//! DS5839 rev 13). The core stalls for that time, unless the chip can read
-//! while it writes the data EEPROM, which the medium and high density
-//! chips can (section 4.6.1, DS5855 rev 16 and DS5839 rev 13 section 4.5).
-//! Then an access to FLASH_CR1 or FLASH_CR2 stalls the core until the end.
+//! Programming takes tprog, a parameter of the chip, 6 ms typical, and a byte
+//! half that if its word is erased, all 0x00, and FIX in FLASH_CR1 is clear
+//! (section 4.8.1, and table 37 of DS6120 rev 15 and DS7147 rev 10, or 36 of
+//! DS5855 rev 16 and DS5839 rev 13). The core stalls for that time, unless the
+//! chip can read while it writes the data EEPROM, which the medium and high
+//! density chips can (section 4.6.1, DS5855 rev 16 and DS5839 rev 13 section
+//! 4.5). Then an access to FLASH_CR1 or FLASH_CR2 stalls the core until the
+//! end.
 //!
 //! With PRG or FPRG set, and its complement clear, the bytes of a block, 64
 //! bytes on a low density chip and 128 on the others (table 5), are written
 //! in order from its first, and the block is programmed after the last,
-//! erased first with PRG, in tprog, and not with FPRG, in half that (section
-//! 4.6.4). With ERASE, writing 0x00 to the four bytes of a word erases its
-//! block, in terase, also half tprog. The core loads a block from RAM, and
-//! runs on from there, as "Block program operations to the main program
-//! memory have to be executed totally from RAM", and so does loading a
+//! erased first with PRG, in tprog, and not with FPRG, in about half that, a
+//! parameter of its own (section 4.6.4). With ERASE, writing 0x00 to the four
+//! bytes of a word erases its block, in terase. The core loads a block from
+//! RAM, and runs on from there, as "Block program operations to the main
+//! program memory have to be executed totally from RAM", and so does loading a
 //! block of the data EEPROM. The hardware masks interrupts while it programs
 //! or erases a block. Then PRG, FPRG or ERASE is cleared, and its complement
 //! set.
@@ -53,8 +54,7 @@
 //! read-while-write: "Data memory cannot be read while writing to the
 //! program memory" (section 4.6.1). Such a read faults (see
 //! [`crate::chip`]).
-// TODO: measure on hardware: the programming times, which the model takes as
-// the datasheets' typical ones; whether word programming of an erased word
+// TODO: measure on hardware: the programming times; whether word programming of an erased word
 // is faster, as section 4.6.2 says only of bytes; whether interrupts are
 // masked while a block is loaded, or only while it is programmed, as the
 // model has it; and whether HVOFF reads 1
@@ -176,14 +176,29 @@ const WR_PG_DIS: u8 = 1 << 0;
 const PROGRAM_KEYS: [u8; 2] = [0x56, 0xAE];
 const DATA_KEYS: [u8; 2] = [0xAE, 0x56];
 
-/// tprog, typical: a byte, a word or a block, erase included. DS6120 rev
-/// 15 table 37, DS5855 rev 16 table 36.
-const TPROG: Time = Time::from_ms(6);
+/// How long this chip takes to program and to erase, by its parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct Times {
+    /// tprog of a byte, a word or a block, erase included.
+    program: Time,
+    /// tprog of fast block programming, the parameter `tprog(FPRG=1)`.
+    fast: Time,
+    /// terase, of a block.
+    erase: Time,
+}
 
-/// Half tprog, for a byte whose word is erased (section 4.8.1, FIX), and
-/// the typical times of fast block programming and of erasing a block
-/// (DS6120 rev 15 table 37, DS5855 rev 16 table 36).
-const FAST: Time = Time::from_ms(3);
+impl Times {
+    /// Those that `time` gives by their symbols.
+    pub(crate) fn of(time: &dyn Fn(&str) -> Result<Time, String>) -> Result<Times, String> {
+        let (program, fast) = (time("tprog")?, time("tprog(FPRG=1)")?);
+        Ok(Times { program, fast, erase: time("terase")? })
+    }
+
+    /// Half tprog, for a byte whose word is erased. Section 4.8.1, FIX.
+    fn half(self) -> Time {
+        Time::from_ps(self.program.as_ps() / 2)
+    }
+}
 
 /// The density of the chip, which a variant of the kind file names.
 /// Section 4.4.1.
@@ -341,6 +356,7 @@ pub struct Regs {
     base: u32,
     irq: u32,
     density: Density,
+    times: Times,
     memories: Memories,
     /// Which pads OPT2's AFR bits give the alternate functions.
     remap: Remap,
@@ -372,12 +388,20 @@ pub type Flash = Async<Regs>;
 
 /// The FLASH at `base` of a chip of `density`, requesting IRQ `irq`, which
 /// programs `memories`, and checks the AFR bits it loads with `remap`.
-pub fn new(base: u32, density: Density, irq: u32, memories: Memories, remap: Remap) -> Flash {
+pub fn new(
+    base: u32,
+    density: Density,
+    times: Times,
+    irq: u32,
+    memories: Memories,
+    remap: Remap,
+) -> Flash {
     let start = memories.program.start;
     let regs = Regs {
         base,
         irq,
         density,
+        times,
         memories,
         remap,
         boot: start..start,
@@ -412,6 +436,7 @@ async fn behaviour(cx: Cx<Regs>) {
             continue;
         };
         let &(addr, _) = operation.bytes.first().expect("an operation programs bytes");
+        let times = cx.regs(|regs| regs.times);
         let time = match operation.kind {
             // Section 4.6.2: "If the word (4 bytes) containing the byte to
             // be programmed is not empty, the whole word is automatically
@@ -423,9 +448,9 @@ async fn behaviour(cx: Cx<Regs>) {
                     && !cx.regs(|regs| regs.memories.option.contains(&addr))
                     && erased(&cx, addr & !3..(addr & !3) + 4).await =>
             {
-                FAST
+                times.half()
             }
-            Kind::Byte | Kind::Word | Kind::Block => TPROG,
+            Kind::Byte | Kind::Word | Kind::Block => times.program,
             Kind::FastBlock => {
                 let block = addr..addr + operation.bytes.len() as u32;
                 if !erased(&cx, block).await {
@@ -435,9 +460,9 @@ async fn behaviour(cx: Cx<Regs>) {
                     });
                     return;
                 }
-                FAST
+                times.fast
             }
-            Kind::Erase => FAST,
+            Kind::Erase => times.erase,
         };
         let end = cx.access(|_, bus| bus.clock.time_of_edge(bus.cycle) + time);
         loop {

@@ -527,6 +527,67 @@ type = "time"
 maximum = "7 us"
 checked = true
 
+# DS7147 rev 10 table 29: from the event that wakes the chip to the fetch of the
+# interrupt's vector. HALT and AHALT are bits of FLASH_CR1, which has HALT set
+# keep the flash operating in Halt mode, and AHALT set power it down in
+# Active-halt mode. REGAH, of CLK_ICKR, turns the main regulator off there.
+[parameter."tWU(H)(HALT=0)"]
+type = "time"
+typical = "54 us"
+checked = true
+
+[parameter."tWU(H)(HALT=1)"]
+type = "time"
+typical = "52 us"
+checked = true
+
+[parameter."tWU(AH)(REGAH=0,AHALT=0)"]
+type = "time"
+typical = "1 us"
+maximum = "2 us"
+checked = true
+
+[parameter."tWU(AH)(REGAH=0,AHALT=1)"]
+type = "time"
+typical = "3 us"
+checked = true
+
+[parameter."tWU(AH)(REGAH=1,AHALT=0)"]
+type = "time"
+typical = "48 us"
+checked = true
+
+[parameter."tWU(AH)(REGAH=1,AHALT=1)"]
+type = "time"
+typical = "50 us"
+checked = true
+
+# DS7147 rev 10 table 37: the time to program a byte, a word or a block, erasing
+# included, to program a block with FPRG set, and to erase a block.
+[parameter.tprog]
+type = "time"
+typical = "6 ms"
+maximum = "6.6 ms"
+checked = true
+
+[parameter."tprog(FPRG=1)"]
+type = "time"
+typical = "3 ms"
+maximum = "3.3 ms"
+checked = true
+
+[parameter.terase]
+type = "time"
+typical = "3 ms"
+maximum = "3.3 ms"
+checked = true
+
+# DS7147 rev 10 table 45: the ADC's wakeup time from standby.
+[parameter.tSTAB]
+type = "time"
+typical = "7 us"
+checked = true
+
 # DS7147 rev 10 table 38: the pull-up of a pad.
 [parameter.Rpu]
 type = "resistance"

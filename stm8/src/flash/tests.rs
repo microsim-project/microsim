@@ -113,6 +113,19 @@ fn a_byte_takes_half_tprog_to_an_erased_word_and_tprog_otherwise() {
     assert_eq!(read(&mut mcu, IAPSR), HVOFF | DUL, "reading cleared EOP");
 }
 
+/// tprog is a parameter of the chip, 6.6 ms at most. DS6120 rev 15 table 37.
+#[test]
+fn a_slow_chip_programs_in_the_longest_tprog() {
+    let config = Config::new(stm8s103::device()).params(Param::Maximum).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(TWO_BYTES).unwrap()).unwrap();
+    run(&mut mcu, Time::from_ms(12));
+    let marks = marks(&mcu);
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    let (half, full) = (Time::from_us(3_300), Time::from_us(6_600));
+    assert!(about(marks[1], half) && about(marks[2], full), "{marks:?}");
+}
+
 /// RM0016 rev 14 section 4.8.1: with FIX set, "Programming time fixed at
 /// tprog", even to an erased word.
 #[test]
