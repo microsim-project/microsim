@@ -687,8 +687,6 @@ fn plan_pll_of(
     Ok(())
 }
 
-/// The CPU's registers are the core's own, and some that our [`System`] and
-/// [`Gpior`] models have. The system model has the PLL's too.
 /// The watchdog. One with an early warning interrupt and a clock divider, as
 /// on the ATmega16U2, has no model, so that its registers fault.
 fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
@@ -702,6 +700,8 @@ fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     Ok(())
 }
 
+/// The CPU's registers are the core's own, and some that our [`System`] and
+/// [`Gpior`] models have. The system model has the PLL's too.
 fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {
