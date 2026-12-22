@@ -8,7 +8,7 @@
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
@@ -496,4 +496,98 @@ fn a_puc_keeps_pxout_and_makes_every_pin_an_input() {
 fn a_word_access_to_a_port_faults() {
     let fault = port_fault(msp430_asm!("mov #0x5a80, &0x0120\n mov &0x0020, r5\n jmp ."));
     assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
+}
+
+/// The chip on `volts`, running `elf`, with a source holding P1.0 at
+/// `pin` volts above GND.
+fn held(elf: &[u8], volts: f64, pin: f64) -> (Standalone, SourceId) {
+    let mut mcu = chip(elf);
+    mcu.set_volts(volts);
+    let (net, gnd) = (mcu.pin("P1.0").unwrap(), mcu.rails.gnd);
+    let source = mcu.sim.add_source(net, gnd, pin);
+    (mcu, source)
+}
+
+/// P1IN of the chip on 3 V, with P1.0 at `volts`.
+fn p1in_at(volts: f64) -> u16 {
+    let elf = msp430_asm!("mov #0x5a80, &0x0120\n mov.b &0x0020, r5\n jmp .");
+    let (mut mcu, _) = held(elf, 3.0, volts);
+    finish(&mut mcu);
+    r(&mcu, 5)
+}
+
+/// SLAS735J "Schmitt-Trigger Inputs, Ports Px" gives VIT- as 0.25 VCC to
+/// 0.55 VCC and VIT+ as 0.45 VCC to 0.75 VCC: a pin is sure to read low up
+/// to 0.25 VCC and high from 0.75 VCC.
+#[test]
+fn a_pin_reads_low_up_to_a_quarter_of_vcc_and_high_from_three_quarters() {
+    assert_eq!(p1in_at(0.0) & 1, 0);
+    assert_eq!(p1in_at(0.75) & 1, 0);
+    assert_eq!(p1in_at(2.25) & 1, 1);
+    assert_eq!(p1in_at(3.0) & 1, 1);
+}
+
+/// A 1.8 V output into the chip on 3.6 V is half of VCC, between VIT- at
+/// its lowest and VIT+ at its highest, where SLAS735J's "Schmitt-Trigger
+/// Inputs, Ports Px" does not say what the pin reads.
+#[test]
+fn an_output_of_a_lower_supply_is_a_finding() {
+    let elf = msp430_asm!("mov #0x5a80, &0x0120\n mov.b &0x0020, r5\n jmp .");
+    let (mut mcu, _) = held(elf, 3.6, 1.8);
+    let ComponentFault::Finding { kind, net, by, .. } = of_u1(mcu.run(MAX_CYCLES).unwrap_err())
+    else {
+        panic!("no finding");
+    };
+    let expected = (FindingKind::UnknownInput, Some("P1.0".into()), "a port's input register");
+    assert_eq!((kind, net, by), expected);
+}
+
+/// A source holds a pin against its pulldown: the pin reads by the
+/// source's voltage, 3 V of the chip's 3.6 V. SLAU144K section 8.2.4.
+#[test]
+fn a_pin_that_a_source_holds_reads_by_its_voltage_against_the_pull() {
+    let (mut mcu, _) = held(
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x00, &0x0021
+             mov.b #0x01, &0x0027
+             mov.b &0x0020, r5
+             jmp ."
+        ),
+        3.6,
+        3.0,
+    );
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5) & 1, 1);
+}
+
+/// A voltage that rises from below VIT- past VIT+ sets PxIFG, with PxIES
+/// clear for the rising edge, and one that rises only to between the
+/// thresholds does not. SLAU144K section 8.2.7.
+#[test]
+fn a_voltage_rising_past_vit_plus_sets_pxifg() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         clr.b &0x0024
+         clr.b &0x0023
+     wait:
+         bit.b #0x01, &0x0023
+         jz wait
+         mov #1, r5
+         jmp ."
+    );
+    let (mut mcu, source) = held(elf, 3.0, 0.5);
+    let at = |mcu: &mut Standalone, us| {
+        let stop = mcu.run_to(Time::from_us(us));
+        assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    };
+    at(&mut mcu, 100);
+    mcu.sim.set_source(source, 1.5);
+    at(&mut mcu, 200);
+    assert_eq!(r(&mcu, 5), 0);
+    mcu.sim.set_source(source, 0.5);
+    at(&mut mcu, 250);
+    mcu.sim.set_source(source, 2.5);
+    at(&mut mcu, 300);
+    assert_eq!(r(&mcu, 5), 1);
 }

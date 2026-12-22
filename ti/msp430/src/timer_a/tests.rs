@@ -454,6 +454,30 @@ fn an_edge_at_a_capture_input_that_its_port_keeps_faults() {
     ));
 }
 
+/// A capture input reads its pin by the ports' thresholds: a voltage that
+/// rises to half of VCC, between VIT- at its lowest and VIT+ at its
+/// highest, may or may not be an edge, and is a finding. SLAS735J
+/// "Schmitt-Trigger Inputs, Ports Px".
+#[test]
+fn a_capture_input_between_the_thresholds_is_a_finding() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x02, &0x002e
+         mov #0x4100, &0x0184
+         mov #0x0220, &0x0180
+         jmp ."
+    ));
+    mcu.set_volts(3.0);
+    let (net, gnd) = (mcu.pin("P2.1").unwrap(), mcu.rails.gnd);
+    let source = mcu.sim.add_source(net, gnd, 0.0);
+    let stop = mcu.run_to(Time::from_us(100));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    mcu.sim.set_source(source, 1.5);
+    let fault = of_u1(mcu.run_to(Time::from_us(200)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::UnknownInput, "a Timer_A capture input"));
+}
+
 /// "Setting the SCS bit will synchronize the capture with the next timer
 /// clock", which is not modelled. SLAU144K section 12.2.4.
 #[test]

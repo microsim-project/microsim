@@ -65,7 +65,6 @@
 // BRCLK, the flag at the end of the last cycle, UCxSIMO unknown, and half of
 // UCBRx BRCLKs high.
 
-use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -76,6 +75,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Pad};
 
 use crate::bcs::Tick;
+use crate::port::{Pin, Pins};
 use crate::sfr::{IFG2, Shared};
 
 /// UCxCTL0's bits in SPI mode. SLAU144K section 16.4.1.
@@ -102,23 +102,17 @@ pub mod stat {
 const BY: &str = "a USCI's SPI receiver";
 
 /// A signal of the SPI: its name, like `USCI_B0.CLK`, as its port gives
-/// its pin, and the net of the pin that carries it, if the package bonds
-/// one.
+/// its pin, and the pin that carries it, if the package bonds one.
 #[derive(Clone, Debug)]
 pub struct Signal {
     pub name: String,
-    pub pin: Option<NetId>,
+    pub pin: Option<Pin>,
 }
 
 impl Signal {
     /// The signal `signal` of the USCI `peripheral` of `device`, on its pin
     /// in `pins`.
-    pub fn of(
-        device: &Chip,
-        peripheral: &str,
-        signal: &str,
-        pins: &BTreeMap<String, NetId>,
-    ) -> Signal {
+    pub fn of(device: &Chip, peripheral: &str, signal: &str, pins: &Pins) -> Signal {
         let carries = |pad: &&Pad| {
             let mut functions = pad.functions.iter();
             functions.any(|f| f.peripheral.as_deref() == Some(peripheral) && f.signal == signal)
@@ -140,7 +134,7 @@ pub struct Signals {
 impl Signals {
     /// The SPI signals of the USCI `peripheral` of `device`, on their pins
     /// in `pins`.
-    pub fn of(device: &Chip, peripheral: &str, pins: &BTreeMap<String, NetId>) -> Signals {
+    pub fn of(device: &Chip, peripheral: &str, pins: &Pins) -> Signals {
         let signal = |name| Signal::of(device, peripheral, name, pins);
         Signals {
             clk: signal("CLK"),
@@ -365,19 +359,24 @@ impl Spi {
 
     /// The nets of the pins whose changes the module looks at.
     pub fn watched(&self, regs: &Registers) -> Vec<NetId> {
-        let mut nets = Vec::new();
+        self.watched_pins(regs).into_iter().map(|pin| pin.net).collect()
+    }
+
+    /// The pins whose changes the module looks at.
+    fn watched_pins(&self, regs: &Registers) -> Vec<Pin> {
+        let mut pins = Vec::new();
         if self.on && regs.four_pin() {
-            nets.extend(self.signals.ste.pin);
+            pins.extend(self.signals.ste.pin);
         }
         if self.on && !regs.master() {
-            nets.extend(self.signals.clk.pin);
+            pins.extend(self.signals.clk.pin);
         }
-        nets
+        pins
     }
 
     /// UCxSTE's level now, if it has a plain one.
     fn ste(&self, cx: &BusCx) -> Option<bool> {
-        match cx.nets.level_at(self.signals.ste.pin?, cx.time()) {
+        match cx.nets.reading_at(self.signals.ste.pin?.input, cx.time()) {
             Level::High => Some(true),
             Level::Low => Some(false),
             _ => None,
@@ -401,9 +400,9 @@ impl Spi {
     /// The first change after the module last looked of a pin it watches,
     /// with the net and the level.
     fn next_change(&self, regs: &Registers, cx: &BusCx) -> Option<(Time, NetId, Level)> {
-        let changes = self.watched(regs).into_iter().filter_map(|net| {
-            let mut changes =
-                cx.nets.changes_in(net, (Bound::Excluded(self.seen), Bound::Unbounded));
+        let changes = self.watched_pins(regs).into_iter().filter_map(|Pin { net, input }| {
+            let window = (Bound::Excluded(self.seen), Bound::Unbounded);
+            let mut changes = cx.nets.reading_changes_in(input, window);
             changes.next().map(|change| (change.time, net, change.to))
         });
         changes.min_by_key(|&(time, _, _)| time)
@@ -460,14 +459,15 @@ impl Spi {
             }
         };
         let names = &self.signals;
-        let name = if Some(net) == names.ste.pin { &names.ste.name } else { &names.clk.name };
+        let ste = names.ste.pin.map(|pin| pin.net);
+        let name = if Some(net) == ste { &names.ste.name } else { &names.clk.name };
         if !cx.shared::<Shared>().inputs.contains(name) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change at an SPI's UCxCLK or UCxSTE pin while its port has not given \
                        it to USCI",
             });
         }
-        if Some(net) == self.signals.ste.pin && regs.four_pin() {
+        if Some(net) == ste && regs.four_pin() {
             return self.ste_changed(regs.active(high), regs);
         }
         if self.active {
@@ -537,10 +537,10 @@ impl Spi {
         }
         let input = if regs.master() { &self.signals.somi } else { &self.signals.simo };
         let given = cx.shared::<Shared>().inputs.contains(&input.name);
-        let Some(net) = input.pin.filter(|_| given) else {
+        let Some(Pin { net, input }) = input.pin.filter(|_| given) else {
             return Err(Unclear { net: None, time, level: Level::Floating });
         };
-        match cx.nets.level_at(net, time) {
+        match cx.nets.reading_at(input, time) {
             Level::High => Ok(true),
             Level::Low => Ok(false),
             level => Err(Unclear { net: Some(net), time, level }),

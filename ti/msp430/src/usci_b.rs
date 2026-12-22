@@ -33,17 +33,15 @@
 //! which "will not function correctly", and clearing UCSWRST after the
 //! interrupt enables or flags were written while it held them reset.
 
-use std::collections::BTreeMap;
-
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::NetId;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::Line;
 use crate::i2c::{self, I2c, Registers as I2cRegisters};
+use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{Drivers, Registers as SpiRegisters, Signal, Signals, Spi, ctl0, stat};
 
@@ -136,7 +134,7 @@ pub type Usci = Async<Regs>;
 pub fn new(
     device: &Chip,
     description: &Description,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     drivers: Drivers,
     i2c_drivers: i2c::Drivers,
 ) -> Result<Usci, String> {

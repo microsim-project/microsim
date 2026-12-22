@@ -6,7 +6,9 @@
 //! there a voltage between two nets. A net that nothing connects is a
 //! domain of its own.
 
-use super::{Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Time};
+use std::ops::RangeBounds;
+
+use super::{Changes, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Time};
 
 /// Voltages that differ by less than this agree.
 ///
@@ -297,6 +299,13 @@ impl Nets {
             .rev()
             .find(|&&(since, _)| since <= time)
             .map_or(Level::Floating, |&(_, level)| level)
+    }
+
+    /// The changes of what `input` reads at times in `range`, oldest first,
+    /// as [`Nets::changes_in`] gives a net's. What it read as it was
+    /// registered is not a change.
+    pub fn reading_changes_in(&self, input: InputId, range: impl RangeBounds<Time>) -> Changes<'_> {
+        Changes::of(&self.inputs[input.0 as usize].history, range)
     }
 
     /// Read the inputs that [`Nets::reread`](Reread) names again, at `time`,
@@ -1042,6 +1051,30 @@ mod tests {
         nets.drive(driver, Drive::High, at);
         assert_eq!(nets.reading_at(input, at), Level::High);
         assert_eq!(nets.reading_at(input, Time::ZERO), Level::Floating);
+    }
+
+    /// An input's changes are those of its readings, as a net's are of its
+    /// levels. What it read as it was registered is not one.
+    #[test]
+    fn an_input_s_changes_are_those_of_its_readings() {
+        use std::ops::Bound;
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let net = nets.add("NET");
+        let driver = nets.add_driver_on(net, BENCH, board, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::Low, Time::ZERO);
+        let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let (rose, fell) = (Time::from_ns(5), Time::from_ns(10));
+        nets.drive(driver, Drive::High, rose);
+        nets.drive(driver, Drive::Low, fell);
+        let changes = |range: (Bound<Time>, Bound<Time>)| -> Vec<_> {
+            let changes = nets.reading_changes_in(input, range);
+            changes.map(|change| (change.time, change.from, change.to)).collect()
+        };
+        let all = changes((Bound::Unbounded, Bound::Unbounded));
+        assert_eq!(all, [(rose, Level::Low, Level::High), (fell, Level::High, Level::Low)]);
+        let after = changes((Bound::Excluded(rose), Bound::Unbounded));
+        assert_eq!(after, [(fell, Level::High, Level::Low)]);
     }
 
     #[test]

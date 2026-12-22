@@ -547,7 +547,7 @@ impl I2c {
             });
         }
         let high = |signal: &Signal| {
-            signal.pin.is_some_and(|pin| cx.nets.level_at(pin, cx.time()) == Level::High)
+            signal.pin.is_some_and(|pin| cx.nets.reading_at(pin.input, cx.time()) == Level::High)
         };
         if !self.signals.iter().all(high) {
             return Err(PeripheralFault::Unmodelled {
@@ -585,7 +585,7 @@ impl I2c {
     /// The nets of the pins whose changes the module looks at.
     pub fn watched(&self) -> Vec<NetId> {
         match self.on {
-            true => self.signals.iter().filter_map(|signal| signal.pin).collect(),
+            true => self.signals.iter().filter_map(|signal| Some(signal.pin?.net)).collect(),
             false => Vec::new(),
         }
     }
@@ -646,9 +646,10 @@ impl I2c {
     fn next_change(&self, cx: &BusCx) -> Option<(Time, Line, Level)> {
         let lines = [Line::Scl, Line::Sda];
         let changes = lines.into_iter().filter(|_| self.on).filter_map(|line| {
-            let net = self.signals[line as usize].pin?;
+            let input = self.signals[line as usize].pin?.input;
             let seen = self.seen[line as usize].0;
-            let mut changes = cx.nets.changes_in(net, (Bound::Excluded(seen), Bound::Unbounded));
+            let window = (Bound::Excluded(seen), Bound::Unbounded);
+            let mut changes = cx.nets.reading_changes_in(input, window);
             changes.next().map(|change| (change.time, line, change.to))
         });
         changes.min_by_key(|&(time, _, _)| time)
@@ -700,7 +701,7 @@ impl I2c {
         let (seen, changed_before) = self.seen[line as usize];
         self.seen[line as usize] = (time, true);
         let signal = &self.signals[line as usize];
-        let net = signal.pin.expect("a watched line has a pin");
+        let net = signal.pin.expect("a watched line has a pin").net;
         if !cx.shared::<Shared>().inputs.contains(&signal.name) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change at an I2C module's SCL or SDA pin while its port has not given \

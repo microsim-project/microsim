@@ -81,12 +81,12 @@ use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
-    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, set_param,
+    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, Thresholds, set_param,
 };
 use microsim_loader::{LoadError, Segment};
 
 use crate::bcs::{Bcs, Calibrated, Clocks, Dco, bcsctl1, mode};
-use crate::port::Functions;
+use crate::port::{Functions, Pin, Pins};
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
 use crate::unmodelled::Unmodelled;
@@ -436,15 +436,17 @@ fn package<'a>(
     Ok(&package.pins)
 }
 
-/// The net of each pad of a port that `package` bonds to a pin, by the
-/// pad's name: the board's, where `board` puts it on one, or else one of
-/// its own. A pin of the board's that is no such pad is refused.
+/// Each pad of a port that `package` bonds to a pin, by the pad's name: on
+/// the board's net, where `board` puts it on one, or else on one of its
+/// own, read by the ports' thresholds. A pin of the board's that is no such
+/// pad is refused.
 fn pin_nets(
     device: &Description,
     package: &[(String, Vec<String>)],
-    board: BTreeMap<String, NetId>,
+    board: &BTreeMap<String, NetId>,
+    rails: Rails,
     sim: &mut Builder,
-) -> Result<BTreeMap<String, NetId>, NoSuchPin> {
+) -> Result<Pins, NoSuchPin> {
     let bonded = |pad: &String| package.iter().any(|(_, pads)| pads.contains(pad));
     let pads = device.pads.iter().filter(|pad| pad.port.is_some() && bonded(&pad.name));
     let names: Vec<String> = pads.map(|pad| pad.name.clone()).collect();
@@ -452,28 +454,33 @@ fn pin_nets(
         let (chip, pin, pins) = (device.name.clone(), pin.clone(), names);
         return Err(NoSuchPin { chip, pin, pins });
     }
-    let mut pins = board;
+    let thresholds: Vec<_> = device.thresholds.iter().map(Thresholds::by_supply).collect();
+    let mut pins = Pins::new();
     for name in names {
-        pins.entry(name).or_insert_with_key(|name| sim.add_net(name));
+        let net = board.get(&name).copied().unwrap_or_else(|| sim.add_net(&name));
+        let now = sim.now();
+        let input = sim.nets_mut().add_input(net, rails, thresholds.clone(), now);
+        pins.insert(name, Pin { net, input });
     }
     Ok(pins)
 }
 
 /// The nets of XIN and XOUT among `pins`, if the package has both, with the
 /// chip's ground.
-fn oscillator_pins(
-    device: &Description,
-    pins: &BTreeMap<String, NetId>,
-    ground: NetId,
-) -> Option<oscillator::Pins> {
+fn oscillator_pins(device: &Description, pins: &Pins, ground: NetId) -> Option<oscillator::Pins> {
     let net = |signal: &str| {
         let carries = |pad: &&Pad| {
             let is = |f: &Function| f.peripheral.as_deref() == Some("BCS") && f.signal == signal;
             pad.functions.iter().any(is)
         };
-        pins.get(&device.pads.iter().find(carries)?.name).copied()
+        pins.get(&device.pads.iter().find(carries)?.name).map(|pin| pin.net)
     };
     Some(oscillator::Pins { input: net("XIN")?, output: net("XOUT")?, ground })
+}
+
+/// The net of each of `pins`, by its name.
+fn nets(pins: &Pins) -> BTreeMap<String, NetId> {
+    pins.iter().map(|(name, pin)| (name.clone(), pin.net)).collect()
 }
 
 /// The functions of the pins that models have: the outputs, each on a net
@@ -532,7 +539,7 @@ fn adc10_channels(device: &Description, name: &str) -> Vec<(String, u16)> {
 fn new_adc10(
     device: &Description,
     peripheral: &PeripheralDescription,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     functions: &Functions,
     (rails, params): (Rails, &Params),
     sim: &mut Builder,
@@ -541,12 +548,12 @@ fn new_adc10(
     let carries = |signal: &str| {
         let carries = |f: &Function| f.peripheral.as_deref() == Some(name) && f.signal == signal;
         let pad = device.pads.iter().find(|pad| pad.functions.iter().any(carries));
-        pad.and_then(|pad| pins.get(&pad.name)).copied()
+        pad.and_then(|pad| pins.get(&pad.name)).map(|pin| pin.net)
     };
     let mut channels = [None; 16];
     let mut enables = Vec::new();
     for (pad, y) in adc10_channels(device, name) {
-        channels[usize::from(y)] = pins.get(&pad).copied();
+        channels[usize::from(y)] = pins.get(&pad).map(|pin| pin.net);
         let net = functions.analog[&format!("{name}.A{y}")];
         // ADC10AE0's bits are A0 to A7, and ADC10AE1's 4 to 7 are A12 to
         // A15, so that bit y of both is Ay. SLAU144K tables 22-6 and 22-7.
@@ -642,7 +649,7 @@ fn write_segment_a(
 fn new_timer(
     device: &Description,
     peripheral: &PeripheralDescription,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     functions: &Functions,
     sim: &mut Builder,
 ) -> Result<timer_a::Timer, String> {
@@ -956,8 +963,9 @@ impl Core for Processor {
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
         let package = package(device, part.as_deref()).map_err(refuse)?;
-        let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
-        let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
+        let pins =
+            pin_nets(device, package, &wiring.pins, rails, sim).map_err(BuildError::NoSuchPin)?;
+        let oscillator = oscillator_pins(device, &pins, rails.gnd);
         let delay = match skip_start_up {
             true => None,
             false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
@@ -1034,7 +1042,7 @@ impl Core for Processor {
         let mut memory = Memory::new(device).map_err(refuse)?;
         write_segment_a(&mut memory, &calibrated, adc10).map_err(refuse)?;
         let processor = Processor::new(flash_id, adc10_id);
-        Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
 
     fn now(&self) -> u64 {

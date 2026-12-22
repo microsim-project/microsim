@@ -81,7 +81,6 @@
 // what OUTx is with CCRx equal to TACCR0 in modes 2, 3, 6 and 7, and what
 // TAR reads after a write of 0 to TACCR0 has stopped it.
 
-use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -93,6 +92,7 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 
 use crate::bcs::{Line, Tick};
+use crate::port::{Pin, Pins};
 use crate::sfr::Shared;
 
 /// TACTL's bits. SLAU144K section 12.3.1, table 12-4.
@@ -217,8 +217,8 @@ impl Channel {
 struct Input {
     /// Its name, like `TA0.CCI1A`.
     name: String,
-    /// The net of the pin that carries it, if the package bonds one.
-    net: Option<NetId>,
+    /// The pin that carries it, if the package bonds one.
+    pin: Option<Pin>,
 }
 
 /// The timer's registers.
@@ -272,7 +272,7 @@ pub fn blocks(description: &Description) -> usize {
 pub fn new(
     device: &Chip,
     description: &Description,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     drivers: Vec<DriverId>,
 ) -> Result<Timer, String> {
     let name = &description.name;
@@ -296,8 +296,8 @@ pub fn new(
         let carries = |pad: &&Pad| {
             pad.functions.iter().any(|f| f.peripheral.as_ref() == Some(name) && f.signal == signal)
         };
-        let net = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
-        Input { name: format!("{name}.{signal}"), net }
+        let pin = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
+        Input { name: format!("{name}.{signal}"), pin }
     };
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
     let regs = Regs {
@@ -575,9 +575,9 @@ impl Regs {
             1 => &self.inputs[x][1],
             ccis => return Some(ccis == 3),
         };
-        let net = input.net.filter(|_| cx.shared::<Shared>().inputs.contains(&input.name))?;
-        let time = cx.time();
-        match cx.nets.level_at(net, time) {
+        let pin = input.pin.filter(|_| cx.shared::<Shared>().inputs.contains(&input.name))?;
+        let (Pin { net, input }, time) = (pin, cx.time());
+        match cx.nets.reading_at(input, time) {
             Level::High => Some(true),
             Level::Low => Some(false),
             Level::Floating => {
@@ -602,7 +602,7 @@ impl Regs {
 
     /// The nets of the pins that the blocks capture from.
     fn capture_nets(&self) -> Vec<NetId> {
-        (0..self.channels.len()).filter_map(|x| self.capture_input(x)?.net).collect()
+        (0..self.channels.len()).filter_map(|x| Some(self.capture_input(x)?.pin?.net)).collect()
     }
 
     /// The first time after `from`, up to `to`, at which a capture input has
@@ -616,14 +616,15 @@ impl Regs {
         let mut first: Option<(Time, Vec<usize>)> = None;
         for x in 0..self.channels.len() {
             let Some(input) = self.capture_input(x) else { continue };
-            let Some(net) = input.net else {
+            let Some(Pin { net, input: reads }) = input.pin else {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a Timer_A capture input that no pin of the package carries, or an \
                            internal signal",
                 });
             };
             let window = (Bound::Excluded(from), Bound::Included(to));
-            for Change { time, from: before, to: level } in cx.nets.changes_in(net, window) {
+            let changes = cx.nets.reading_changes_in(reads, window);
+            for Change { time, from: before, to: level } in changes {
                 let level = match level {
                     Level::High => true,
                     Level::Low => false,

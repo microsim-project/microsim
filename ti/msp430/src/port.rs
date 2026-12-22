@@ -5,8 +5,11 @@
 //! and PxOUT is what an output drives. PxREN enables the pin's pull
 //! resistor, which PxOUT makes a pullup or a pulldown (sections 8.2.2 and
 //! 8.2.4). An `async` function drives the pins from the registers after
-//! each write. PxIN reads the pins. A floating pin that something on the
-//! board is connected to is a finding, as is one at a level nobody knows,
+//! each write. PxIN reads the pins, by their voltage against the
+//! thresholds of the ports' Schmitt triggers, which the description gives
+//! as the chip's (see [`Pin`]), as do the peripherals that a pin is given
+//! to. A floating pin that something on the board is connected to is a
+//! finding, as is one at a level nobody knows or between the thresholds,
 //! and a pin that the package does not bond floats inside the chip, so
 //! reading it as an input without its pull resistor is a finding too.
 //!
@@ -84,7 +87,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Direction, Peripheral as Description};
 
@@ -102,6 +105,21 @@ const ELECTRICAL: Electrical = Electrical {
     pull_up: 35_000.0,
     max_current: f64::INFINITY,
 };
+
+/// A pin of the chip: its net, and the input that reads it by the ports'
+/// thresholds.
+///
+/// The pins of the ports all read by the thresholds of their Schmitt
+/// triggers, which the description gives as the chip's. A peripheral that a
+/// pin is given to reads it by the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub net: NetId,
+    pub input: InputId,
+}
+
+/// The pins of a chip, by the names of their pads, such as `P1.3`.
+pub type Pins = BTreeMap<String, Pin>;
 
 /// The peripheral functions that models have.
 #[derive(Clone, Debug, Default)]
@@ -201,8 +219,8 @@ pub struct Regs {
     ifg_unknown: u8,
     /// P2SEL's value after a PUC.
     sel_reset: u8,
-    /// The net of each pad that the package bonds to a pin.
-    nets: [Option<NetId>; 8],
+    /// Each pad that the package bonds to a pin.
+    pins: [Option<Pin>; 8],
     /// The net that makes each pad analog, if a model has its analog
     /// function.
     analog: [Option<NetId>; 8],
@@ -227,7 +245,7 @@ pub type Port = Async<Regs>;
 pub fn new(
     device: &Chip,
     description: &Description,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     functions: &Functions,
     sim: &mut Builder,
 ) -> Result<Port, String> {
@@ -259,7 +277,7 @@ pub fn new(
         ies_known: 0,
         ifg_unknown: 0,
         sel_reset: reset(Register::Sel),
-        nets: [None; 8],
+        pins: [None; 8],
         analog: [None; 8],
         vector,
         xin: 0,
@@ -301,9 +319,9 @@ pub fn new(
                 }
             }
         }
-        let Some(&net) = pins.get(&pad.name) else { continue };
-        regs.nets[bit] = Some(net);
-        drivers[bit] = Some(sim.add_driver(net, ELECTRICAL));
+        let Some(&pin) = pins.get(&pad.name) else { continue };
+        regs.pins[bit] = Some(pin);
+        drivers[bit] = Some(sim.add_driver(pin.net, ELECTRICAL));
     }
     regs.functions = Arc::new(selected);
     if regs.xin != 0 && regs.sel_reset != regs.xin {
@@ -360,7 +378,8 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
             }
             cx.access(|_, bus| bus.shared_mut::<Shared>().xin = true);
         }
-        let mut nets: Vec<NetId> = cx.regs(|regs| regs.nets.iter().flatten().copied().collect());
+        let mut nets: Vec<NetId> =
+            cx.regs(|regs| regs.pins.iter().flatten().map(|pin| pin.net).collect());
         nets.extend(&outputs);
         first(iter::once(cx.written()).chain(nets.into_iter().map(|net| cx.changed(net)))).await;
     }
@@ -461,7 +480,7 @@ impl Regs {
     /// Each pin's level at `cx`'s cycle, where it has a plain one.
     fn sample(&self, cx: &BusCx) -> [Option<bool>; 8] {
         let time = cx.time();
-        self.nets.map(|net| match cx.nets.level_at(net?, time) {
+        self.pins.map(|pin| match cx.nets.reading_at(pin?.input, time) {
             Level::High => Some(true),
             Level::Low => Some(false),
             _ => None,
@@ -480,7 +499,7 @@ impl Regs {
         let analog = self.analog_pins(|net| cx.nets.level(net));
         for pin in 0..8 {
             let bit = 1 << pin;
-            let Some(net) = self.nets[pin] else { continue };
+            let Some(Pin { net, input }) = self.pins[pin] else { continue };
             if (self.function() | analog) & bit != 0 {
                 continue;
             }
@@ -501,7 +520,7 @@ impl Regs {
                 }
                 (_, None) if self.ie & bit != 0 => {
                     let by = "a port's interrupt edge select";
-                    match cx.nets.level_at(net, time) {
+                    match cx.nets.reading_at(input, time) {
                         Level::Floating => cx.report(Finding::floating_input(net, time, by)),
                         _ => cx.report(Finding::unknown_input(net, time, by)),
                     }
@@ -534,7 +553,7 @@ impl Regs {
             if analog & bit != 0 {
                 continue;
             }
-            let Some(net) = self.nets[pin] else {
+            let Some(Pin { net, input }) = self.pins[pin] else {
                 if self.dir & bit != 0 || self.ren & bit != 0 {
                     value |= self.out & bit;
                 } else if self.function() & bit == 0 {
@@ -543,7 +562,7 @@ impl Regs {
                 }
                 continue;
             };
-            match cx.nets.level_at(net, time) {
+            match cx.nets.reading_at(input, time) {
                 Level::High => value |= bit,
                 // A pin nothing is connected to is one the firmware does
                 // not look at, although it reads the whole register.
@@ -616,7 +635,7 @@ impl Regs {
         let changed = (value ^ self.ies) & self.ies_known & !self.ifg & !self.function();
         for (pin, level) in levels.into_iter().enumerate() {
             let bit = 1 << pin;
-            if changed & bit == 0 || self.nets[pin].is_none() {
+            if changed & bit == 0 || self.pins[pin].is_none() {
                 continue;
             }
             // 0→1 with PxIN = 0, or 1→0 with PxIN = 1.

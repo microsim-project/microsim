@@ -88,17 +88,17 @@
 // sample, the start edge at the next edge of BRCLK, TXD unknown in reset,
 // the flags set, and a break of all the frame's bits.
 
-use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ops::{Bound, RangeBounds};
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Changes, Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::{Line, Tick};
+use crate::port::{Pin, Pins};
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{self, Drivers, Registers as SpiRegisters, Signal, Signals, Spi};
 
@@ -277,8 +277,8 @@ pub struct Regs {
     clock: Option<Tick>,
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
-    /// The net of the pin that carries RXD, if the package bonds one.
-    rxd: Option<NetId>,
+    /// The pin that carries RXD, if the package bonds one.
+    rxd: Option<Pin>,
     /// The net that TXD is driven on.
     txd: NetId,
     /// SPI mode, UCSYNC set.
@@ -293,7 +293,7 @@ pub type Usci = Async<Regs>;
 pub fn new(
     device: &Chip,
     description: &Description,
-    pins: &BTreeMap<String, NetId>,
+    pins: &Pins,
     (txd, driver): (NetId, DriverId),
     drivers: Drivers,
 ) -> Result<Usci, String> {
@@ -362,6 +362,40 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
         first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
+    }
+}
+
+/// What the receiver takes RXD from.
+#[derive(Clone, Copy)]
+enum Rx {
+    /// The pin, read by its thresholds.
+    Pin(Pin),
+    /// TXD inside the chip, with UCLISTEN set.
+    Txd(NetId),
+}
+
+impl Rx {
+    fn net(self) -> NetId {
+        match self {
+            Rx::Pin(pin) => pin.net,
+            Rx::Txd(net) => net,
+        }
+    }
+
+    /// RXD's level at `time`.
+    fn level_at(self, nets: &Nets, time: Time) -> Level {
+        match self {
+            Rx::Pin(pin) => nets.reading_at(pin.input, time),
+            Rx::Txd(net) => nets.level_at(net, time),
+        }
+    }
+
+    /// RXD's changes at times in `range`.
+    fn changes_in(self, nets: &Nets, range: impl RangeBounds<Time>) -> Changes<'_> {
+        match self {
+            Rx::Pin(pin) => nets.reading_changes_in(pin.input, range),
+            Rx::Txd(net) => nets.changes_in(net, range),
+        }
     }
 }
 
@@ -518,13 +552,18 @@ impl Regs {
         }
     }
 
-    /// The net that the receiver takes RXD from, while it may receive.
-    fn rx_net(&self) -> Option<NetId> {
+    /// What the receiver takes RXD from, while it may receive.
+    fn rx(&self) -> Option<Rx> {
         match self.stat & stat::UCLISTEN {
             _ if !self.enabled() || self.sync() => None,
-            0 => self.rxd,
-            _ => Some(self.txd),
+            0 => self.rxd.map(Rx::Pin),
+            _ => Some(Rx::Txd(self.txd)),
         }
+    }
+
+    /// The net that the receiver takes RXD from, while it may receive.
+    fn rx_net(&self) -> Option<NetId> {
+        self.rx().map(Rx::net)
     }
 
     // ---- transmitter ----
@@ -588,7 +627,7 @@ impl Regs {
     /// know. With the level before and after.
     fn next_change(&self, cx: &BusCx) -> Option<(Time, Level, Level)> {
         let after = (Bound::Excluded(self.seen), Bound::Unbounded);
-        let mut changes = cx.nets.changes_in(self.rx_net()?, after);
+        let mut changes = self.rx()?.changes_in(cx.nets, after);
         let change = changes.find(|change| {
             matches!((change.from, change.to), (Level::High, Level::Low))
                 || matches!(change.to, Level::Floating | Level::Unknown | Level::Conflict)
@@ -615,7 +654,8 @@ impl Regs {
     /// Take the receiver's next step, at `time`.
     fn step_rx(&mut self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let clock = self.clock.expect("the receiver runs");
-        let net = self.rx_net().expect("the receiver runs");
+        let rx = self.rx().expect("the receiver runs");
+        let net = rx.net();
         let Some(receiving) = self.receiving else {
             let Some((at, _, level)) = self.next_change(cx) else { return Ok(()) };
             self.seen = at;
@@ -637,7 +677,7 @@ impl Regs {
                     what: "USCI turning on SMCLK, which SCG1 stops, to receive",
                 });
             }
-            let next = cx.nets.changes_in(net, (Bound::Excluded(at), Bound::Unbounded)).next();
+            let next = rx.changes_in(cx.nets, (Bound::Excluded(at), Bound::Unbounded)).next();
             match next.map(|change| change.time) {
                 Some(rise) if rise < at + DEGLITCH.0 => self.seen = rise,
                 Some(rise) if rise < at + DEGLITCH.1 => {
@@ -673,10 +713,11 @@ impl Regs {
     /// at `start`. A sample that has no level the receiver knows is a
     /// finding, and counts as low.
     fn vote(&self, clock: Tick, start: Time, i: usize, cx: &mut BusCx) -> bool {
-        let net = self.rx_net().expect("the receiver runs");
+        let rx = self.rx().expect("the receiver runs");
+        let net = rx.net();
         let highs = self.samples(i).into_iter().filter(|&halves| {
             let time = clock.halves_after(start, halves);
-            let level = cx.nets.level_at(net, time);
+            let level = rx.level_at(cx.nets, time);
             if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
                 cx.report(finding);
             }

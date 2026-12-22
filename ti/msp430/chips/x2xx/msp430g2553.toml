@@ -396,6 +396,17 @@ checked = true
 26 = "P2.6"
 31 = "P1.0"
 
+# The ports' Schmitt-trigger inputs. SLAS735J "Schmitt-Trigger Inputs, Ports
+# Px" gives VIT- as 0.25 to 0.55 VCC and VIT+ as 0.45 to 0.75 VCC, so a pin is
+# sure to read low only up to the lowest VIT- and high only from the highest
+# VIT+. They apply from 1.8 V, the lowest VCC of "Recommended Operating
+# Conditions".
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.75 }
+checked = true
+
 # SLAS735J, "POR, BOR", and its note 2: "During power up, the CPU begins code
 # execution following a period of td(BOR)".
 [parameter."td(BOR)"]

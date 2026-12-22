@@ -247,6 +247,25 @@ pub struct Changes<'a> {
     end: usize,
 }
 
+impl<'a> Changes<'a> {
+    /// The changes in `history`, a level from each time on, at times in
+    /// `range`. Its first level is not a change.
+    fn of(history: &'a [(Time, Level)], range: impl RangeBounds<Time>) -> Changes<'a> {
+        let first = match range.start_bound() {
+            Bound::Included(&from) => history.partition_point(|&(time, _)| time < from),
+            Bound::Excluded(&from) => history.partition_point(|&(time, _)| time <= from),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&to) => history.partition_point(|&(time, _)| time <= to),
+            Bound::Excluded(&to) => history.partition_point(|&(time, _)| time < to),
+            Bound::Unbounded => history.len(),
+        };
+        let first = first.max(1);
+        Changes { history, first, end: end.max(first) }
+    }
+}
+
 impl Changes<'_> {
     fn at(&self, index: usize) -> Change {
         let (time, to) = self.history[index];
@@ -1146,19 +1165,7 @@ impl Nets {
     ///
     /// The level a net starts with at time zero is not a change.
     pub fn changes_in(&self, net: NetId, range: impl RangeBounds<Time>) -> Changes<'_> {
-        let history = &self.nets[net.0 as usize].history;
-        let first = match range.start_bound() {
-            Bound::Included(&from) => history.partition_point(|&(time, _)| time < from),
-            Bound::Excluded(&from) => history.partition_point(|&(time, _)| time <= from),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&to) => history.partition_point(|&(time, _)| time <= to),
-            Bound::Excluded(&to) => history.partition_point(|&(time, _)| time < to),
-            Bound::Unbounded => history.len(),
-        };
-        let first = first.max(1);
-        Changes { history, first, end: end.max(first) }
+        Changes::of(&self.nets[net.0 as usize].history, range)
     }
 
     /// A cursor that has read the changes of `net` up to `time`.
