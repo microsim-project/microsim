@@ -193,7 +193,7 @@ impl Timer16 {
             let level = cx.nets.reading_at(self.icp, time);
             if self.base.timsk & ICF != 0 {
                 let net = cx.nets.input_net(self.icp);
-                let matters = level != Level::Floating || cx.nets.driver_count(net) > 1;
+                let matters = level != Level::Floating || cx.nets.is_shared(net);
                 if let Some(finding) = Finding::unclear_input(level, net, time, BY_ICP)
                     && matters
                 {

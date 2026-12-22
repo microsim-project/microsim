@@ -42,10 +42,12 @@ use super::Time;
 use crate::finding::ComponentId;
 
 mod element;
+mod group;
 mod voltage;
 
 use element::Placed;
 pub use element::{Crystal, Element, ElementId};
+use group::Group;
 use voltage::{Input, Potentials, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
 
@@ -330,6 +332,27 @@ enum Rail {
     Gnd,
 }
 
+/// Which end of a supply a net is, by what holds it: the VCC of drivers or the
+/// positive end of sources, or their GND or negative end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Side {
+    #[default]
+    Neither,
+    Vcc,
+    Gnd,
+    Both,
+}
+
+impl Side {
+    fn and(self, other: Side) -> Side {
+        match self {
+            Side::Neither => other,
+            side if side == other => side,
+            _ => Side::Both,
+        }
+    }
+}
+
 /// How the drivers whose own rail a net is see it. Few nets have any.
 #[derive(Clone, Copy, Default)]
 struct OwnRail {
@@ -402,6 +425,8 @@ struct Net {
     /// How many drivers have the net as a rail, and how many sources are
     /// on it. While none are, the net is a leaf: see [`Nets::set`].
     joined: u32,
+    /// Which end of a supply those have it as.
+    side: Side,
     /// The inputs that read the net, or compare another net against it, by
     /// index.
     inputs: Vec<u32>,
@@ -412,6 +437,12 @@ struct Net {
     /// How many of them would decide its voltage in a way that is not
     /// modelled, while it is a leaf: see [`Net::is_unsolved`].
     unsolved: u32,
+    /// How many resistors on it are part of a network: see [`Group`].
+    resistors: u32,
+    /// The group it is in, by index, if it is a leaf with any of those.
+    group: Option<u32>,
+    /// Whether the voltage of that group is not solved.
+    unsolved_group: bool,
 }
 
 impl Driver {
@@ -449,7 +480,8 @@ impl Driver {
 }
 
 impl Net {
-    /// The level that its drivers give it. Where they give none, it is at the
+    /// The level that its drivers give it, without what resistors connect it
+    /// to: see [`Group`]. Where they give none, it is at the
     /// rail that it is to those of its drivers whose own rail it is, if they
     /// agree.
     fn resolve(&self) -> Level {
@@ -470,7 +502,12 @@ impl Net {
     /// Only a leaf's does. Any other net is taken to be held by its sources
     /// and drivers whatever is on it, as a supply is.
     fn is_unsolved(&self) -> bool {
-        self.unsolved > 0 && self.joined == 0
+        (self.unsolved > 0 || self.unsolved_group) && self.joined == 0
+    }
+
+    /// Whether currents flow through its drivers that are worked out.
+    fn is_loaded(&self) -> bool {
+        self.joined == 0 && (self.group.is_some() || self.tied.loads())
     }
 
     /// Note in the history that the level is `level` from `time` on.
@@ -584,6 +621,9 @@ pub struct Nets {
     inputs: Vec<Input>,
     /// The elements on the nets, by id.
     elements: Vec<Placed>,
+    /// The groups that resistors join leaves into. One that is no longer needed
+    /// is empty.
+    groups: Vec<Group>,
     /// The inputs that must read again after the batch being applied.
     reread: Reread,
 }
@@ -606,8 +646,8 @@ impl Nets {
     /// Add a source that holds `positive` at `volts` above `negative`.
     pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
         self.sources.push(Source { positive, negative, volts });
-        self.hold(positive);
-        self.hold(negative);
+        self.hold(positive, Side::Vcc);
+        self.hold(negative, Side::Gnd);
         self.potentials.take();
         SourceId(self.sources.len() as u32 - 1)
     }
@@ -659,10 +699,14 @@ impl Nets {
             history: vec![(Time::ZERO, Level::Floating)],
             changes: 0,
             joined: 0,
+            side: Side::default(),
             inputs: Vec::new(),
             tied: Ties::default(),
             elements: Vec::new(),
             unsolved: 0,
+            resistors: 0,
+            group: None,
+            unsolved_group: false,
         });
         if let Some(potentials) = self.potentials.get_mut() {
             potentials.push();
@@ -758,18 +802,24 @@ impl Nets {
         self.attach(net, component, Some(rails), electrical)
     }
 
-    /// Count one more source or driver that has `net` as a rail, so that it
-    /// is no leaf.
-    fn hold(&mut self, net: NetId) {
+    /// Count one more source or driver that has `net` as a rail, as its `side`,
+    /// so that it is no leaf.
+    fn hold(&mut self, net: NetId, side: Side) {
         let state = &mut self.nets[net.0 as usize];
         let was_unsolved = state.is_unsolved();
+        let before = (state.joined > 0, state.side);
         state.joined += 1;
+        state.side = state.side.and(side);
+        let regroup = state.resistors > 0 && before != (true, state.side);
         if was_unsolved {
             // Its elements never decided its voltage: its last level is put
             // right, rather than changed.
             state.history.last_mut().expect("never empty").1 = state.resolve();
             self.potentials.take();
             self.reread = Reread::All;
+        }
+        if regroup {
+            self.regroup(&[net], None);
         }
     }
 
@@ -790,8 +840,8 @@ impl Nets {
             "a driver's maximum current is a positive number of amperes: {electrical:?}"
         );
         if let Some(Rails { vcc, gnd }) = rails {
-            self.hold(vcc);
-            self.hold(gnd);
+            self.hold(vcc, Side::Vcc);
+            self.hold(gnd, Side::Gnd);
         }
         let on_rail = rails.and_then(|rails| match net {
             net if net == rails.vcc => Some(Rail::Vcc),
@@ -890,13 +940,42 @@ impl Nets {
         }
     }
 
+    /// Count `net` among those that the batch being applied at `time` may
+    /// change, with its level before.
+    fn touch(&mut self, net: NetId, time: Time) {
+        let state = &mut self.nets[net.index()];
+        let &(last_time, last_level) = state.history.last().unwrap();
+        assert!(
+            time >= last_time,
+            "net {} driven at {time}, before its last change at {last_time}",
+            state.name
+        );
+        if !std::mem::replace(&mut state.touched, true) {
+            self.touched.push((net, last_level, time));
+        }
+    }
+
+    /// Change the level of `net` to `level` at `time`, outside a batch.
+    fn change_level(&mut self, net: NetId, level: Level, time: Time) {
+        let state = &mut self.nets[net.index()];
+        let before = state.history.last().expect("never empty").1;
+        state.note(level, time);
+        if level != before {
+            state.changes += 1;
+            if state.watched {
+                self.changed.push_back(net);
+            }
+        }
+    }
+
     /// Change a driver and the history, without counting the change yet.
     ///
     /// A change on a leaf net, which no driver has as a rail and no source
     /// is on, changes the voltage of that net only, unless its drivers
     /// force it to several nets before or after, which may join domains:
     /// see [`Potentials::place`]. The voltages of the others stay, and only
-    /// its own inputs read again. A change on any other net may join or
+    /// its own inputs read again. With one that resistors connect to others,
+    /// that goes for its [`Group`]. A change on any other net may join or
     /// part nets, and everything is worked out again.
     ///
     /// This keeps a change of a pin's level from costing as much as the
@@ -905,16 +984,8 @@ impl Nets {
     /// of 256 five times (`cargo bench -p microsim-life --bench board`).
     fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
         let (net_id, index) = self.drivers[driver.0 as usize];
+        self.touch(net_id, time);
         let net = &mut self.nets[net_id.0 as usize];
-        let &(last_time, last_level) = net.history.last().unwrap();
-        assert!(
-            time >= last_time,
-            "net {} driven at {time}, before its last change at {last_time}",
-            net.name
-        );
-        if !std::mem::replace(&mut net.touched, true) {
-            self.touched.push((net_id, last_level, time));
-        }
         let joins_before = net.tied.forces_several();
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
         if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
@@ -937,13 +1008,31 @@ impl Nets {
             net.tied.count(was, rails, electrical, true);
             net.tied.count(is, rails, electrical, false);
         }
-        let level = net.resolve();
-        let has_inputs = !net.inputs.is_empty();
-        net.note(level, time);
         if before == drive {
             return;
         }
-        if net.joined == 0 && !joins_before && !net.tied.forces_several() {
+        let (group, networked) = (net.group, net.resistors > 0);
+        if group.is_none() {
+            let level = net.resolve();
+            net.note(level, time);
+        }
+        if networked {
+            self.spread(net_id, time);
+        }
+        let net = &self.nets[net_id.0 as usize];
+        let has_inputs = !net.inputs.is_empty();
+        if let Some(group) = group {
+            let group = &self.groups[group as usize];
+            if let Some(mut potentials) = self.potentials.take() {
+                potentials.place_group(group, self);
+                self.potentials = OnceLock::from(potentials);
+            }
+            match &mut self.reread {
+                Reread::None => self.reread = Reread::On(group.nets.clone()),
+                Reread::On(nets) => nets.extend(&group.nets),
+                Reread::All => {}
+            }
+        } else if net.joined == 0 && !joins_before && !net.tied.forces_several() {
             if let Some(potentials) = self.potentials.get_mut() {
                 potentials.place(net_id, net);
             }
@@ -978,7 +1067,7 @@ impl Nets {
         let mut loaded = Vec::new();
         for net_id in self.unsettled.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
-            if net.overs > 0 || (net.joined == 0 && net.tied.loads()) {
+            if net.overs > 0 || net.is_loaded() {
                 loaded.push(net_id);
             }
             net.unsettled = false;
@@ -997,8 +1086,7 @@ impl Nets {
         let recheck = self.recheck.take();
         if recheck.is_some() {
             let nets = self.nets.iter().enumerate();
-            let loaded_nets =
-                nets.filter(|(_, net)| net.overs > 0 || (net.joined == 0 && net.tied.loads()));
+            let loaded_nets = nets.filter(|(_, net)| net.overs > 0 || net.is_loaded());
             loaded = loaded_nets.map(|(index, _)| NetId(index as u32)).collect();
         }
         if !loaded.is_empty() {
@@ -1155,6 +1243,12 @@ impl Nets {
     /// How many drivers are attached to the net, driving or not.
     pub fn driver_count(&self, net: NetId) -> usize {
         self.nets[net.0 as usize].drivers.len()
+    }
+
+    /// Whether anything is on `net` besides one driver, such as that of the pin
+    /// that asks: another driver, or an element.
+    pub fn is_shared(&self, net: NetId) -> bool {
+        self.driver_count(net) > 1 || self.elements_on(net).next().is_some()
     }
 
     pub fn name(&self, net: NetId) -> &str {

@@ -7,7 +7,7 @@
 //! chip's oscillator, finds it with [`Nets::elements_on`]. See
 //! [`crystal_circuit`](crate::chip::oscillator::crystal_circuit).
 
-use super::{ComponentId, Drive, Electrical, NetId, Nets, Rails, Reread, Time};
+use super::{ComponentId, Drive, Electrical, NetId, Nets, Rails, Time};
 use crate::units::{Capacitance, Frequency, Resistance};
 
 /// An analog part between nets.
@@ -86,15 +86,26 @@ impl Element {
 
 /// An element that [`Nets::add_element`] added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ElementId(u32);
+pub struct ElementId(pub(super) u32);
 
 /// An element on the nets.
 pub(super) struct Placed {
-    element: Element,
+    pub(super) element: Element,
     /// The component it is, or is a part of.
     component: ComponentId,
-    /// Whether what it does is not modelled.
-    unsolved: bool,
+    part: Part,
+}
+
+/// What an element does to the nets it is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Nothing, or what the driver that stands for it does.
+    Settled,
+    /// It is a resistor of a network, which the nets solve: see
+    /// [`Group`](super::Group).
+    Network,
+    /// Something that is not modelled.
+    Unsolved,
 }
 
 impl Nets {
@@ -106,15 +117,17 @@ impl Nets {
     /// - it is between its component's [rails](Nets::set_rails), or has every
     ///   terminal on one net: it does nothing to a voltage that a supply holds;
     /// - it is a resistor from one of its component's rails to another net: it
-    ///   pulls that net to the rail, as a driver that pulls does.
+    ///   pulls that net to the rail, as a driver that pulls does;
+    /// - it is any other resistor: the leaves that such resistors connect are
+    ///   solved together, with their drivers and the held nets they reach.
     ///
     /// Any other is unsolved, and so is each leaf it is on, a net that is no
     /// source's and no driver's or component's rail. That net is at
     /// [`Level::Unknown`](super::Level::Unknown) and has no voltage, whatever
     /// drives it, until something models the element: see [`Nets::unsolved`].
-    /// The other nets are taken to be held, so an unsolved element changes
-    /// nothing on them. One between two supplies that nothing else connects
-    /// leaves them unconnected.
+    /// So are the leaves that resistors connect to it. The other nets are taken
+    /// to be held, so an unsolved element changes nothing on them. One between
+    /// two supplies that nothing else connects leaves them unconnected.
     ///
     /// # Panics
     ///
@@ -148,36 +161,43 @@ impl Nets {
         let is_rail = |net: &NetId| rails.is_some_and(|rails| [rails.vcc, rails.gnd].contains(net));
         let without_effect = nets.len() == 1 || nets.iter().all(is_rail);
         let pull = rails.and_then(|rails| pull(element, rails)).filter(|_| !without_effect);
-        let unsolved = !without_effect && pull.is_none();
-        self.elements.push(Placed { element, component, unsolved });
+        let part = match element {
+            _ if without_effect || pull.is_some() => Part::Settled,
+            Element::Resistor { .. } => Part::Network,
+            Element::Capacitor { .. } | Element::Crystal { .. } => Part::Unsolved,
+        };
+        self.elements.push(Placed { element, component, part });
 
         if let Some((net, drive, electrical)) = pull {
             let driver = self.add_driver(net, component, electrical);
             self.drive(driver, drive, time);
         }
-        if unsolved {
-            for net in nets.into_iter().filter(|net| !is_rail(net)) {
-                self.leave_unsolved(net, time);
+        match part {
+            Part::Settled => return id,
+            Part::Network => {
+                for net in &nets {
+                    self.nets[net.index()].resistors += 1;
+                }
+                nets.retain(|&net| !self.is_held(net));
+                if nets.is_empty() {
+                    return id;
+                }
             }
-            self.potentials.take();
-            self.reread = Reread::All;
-            self.reread(time);
+            Part::Unsolved => {
+                nets.retain(|net| !is_rail(net));
+                for net in &nets {
+                    self.nets[net.index()].unsolved += 1;
+                }
+            }
         }
+        self.regroup(&nets, Some(time));
+        self.reread(time);
         id
     }
 
-    /// Count one more unsolved element on `net`, from `time` on.
-    fn leave_unsolved(&mut self, net: NetId, time: Time) {
-        let state = &mut self.nets[net.index()];
-        state.unsolved += 1;
-        let (before, level) = (state.history.last().expect("never empty").1, state.resolve());
-        state.note(level, time);
-        if level != before {
-            state.changes += 1;
-            if state.watched {
-                self.changed.push_back(net);
-            }
-        }
+    /// Whether `element` is a resistor of a network.
+    pub(super) fn is_networked(&self, element: ElementId) -> bool {
+        self.elements[element.0 as usize].part == Part::Network
     }
 
     /// The elements on `net`, each once, in the order they were added.
@@ -200,13 +220,18 @@ impl Nets {
     /// the net's voltage does not depend on any.
     pub fn unsolved(&self, net: NetId) -> Vec<ComponentId> {
         let state = &self.nets[net.index()];
+        if !state.is_unsolved() {
+            return Vec::new();
+        }
+        let group = state.group.map(|group| &self.groups[group as usize].nets[..]);
+        let nets = group.unwrap_or(std::slice::from_ref(&net)).iter();
+        let mut elements: Vec<ElementId> = nets.flat_map(|&net| self.elements_on(net)).collect();
+        elements.sort_unstable();
         let mut components = Vec::new();
-        if state.is_unsolved() {
-            for element in &state.elements {
-                let placed = &self.elements[element.0 as usize];
-                if placed.unsolved && !components.contains(&placed.component) {
-                    components.push(placed.component);
-                }
+        for element in elements {
+            let placed = &self.elements[element.0 as usize];
+            if placed.part == Part::Unsolved && !components.contains(&placed.component) {
+                components.push(placed.component);
             }
         }
         components

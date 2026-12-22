@@ -23,18 +23,42 @@ crystal to place on a board.
 - A resistor from one of its component's rails to another net pulls that net,
   as a driver that pulls does. The net is at the voltage of the divider that
   its drivers and resistors form.
+- Any other resistor connects its two nets. The nets that such resistors join
+  are solved together whenever a driver on one of them changes: a series
+  resistor, a divider that brings a signal down to a lower supply, or an R-2R
+  ladder. The currents count too, so an output that carries too much through a
+  resistor is found.
 - An element between its component's rails, or with every terminal on one net,
   changes no voltage.
 
-Any other element is unsolved. That includes a resistor between two signals, a
-capacitor on a signal and every crystal.
+Any other element is unsolved: a capacitor on a signal, and every crystal.
+
+### Levels
+
+Beside its voltage a net has a level, for models that do not read by voltage. A
+net that a driver forces is at that driver's level, whatever resistors connect
+to it. Any other takes the level of what pulls it, through resistors too. If it
+is pulled both ways, as by a pull-up and by a low output behind a series
+resistor, its level is unknown, and only its voltage says how an input with
+thresholds reads it.
+
+### Limits
+
+- A net that is held, as a supply is, does not move, however much current a
+  resistor draws from it.
+- A resistor between two held nets does nothing. A supply behind one, as of a
+  filter, is not connected by it.
+- Resistors between circuits that share no ground leave a net unknown where
+  outputs on both sides drive it.
+- Where a driver drives a net to an unknown level, the voltages of all nets that
+  resistors join to it are unknown.
 
 ## What is not solved
 
 An unsolved element can be placed, and stops nothing by itself. The signals it
-is on are at an unknown level and have no voltage, whatever drives them. When
-a model uses such a level, the run stops with a fault that names the net and
-the parts:
+is on, and those that resistors join to them, are at an unknown level and have
+no voltage, whatever drives them. When a model uses such a level, the run stops
+with a fault that names the net and the parts:
 
 ```text
 U2: a pin read NET at 1 µs, whose voltage depends on C1 (100nF): that is not

@@ -1,9 +1,9 @@
 //! A resistor follows Ohm's law, which no datasheet of its own gives.
 
-use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
+use microsim_core::Fault;
+use microsim_core::sim::net::{Drive, Electrical, NetId, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
-use microsim_core::{ComponentFault, Fault};
 use microsim_logic::In;
 
 use super::add;
@@ -72,42 +72,60 @@ fn a_resistor_across_the_rails_or_on_one_net_changes_no_voltage() {
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
 }
 
-/// Have U2 read `net`, and give the fault that stops the run.
-fn fault_of_reading(mut sim: Sim, net: NetId) -> Fault {
-    let mut u2 = sim.build_component("U2", None);
-    let input = In::new(&u2, net);
-    u2.spawn(move |_| async move {
-        input.sample();
-    });
-    sim.run_until(Time::from_us(1)).expect_err("the run goes on")
+/// Whether an input of U2 on `rails`, with the thresholds of CMOS, reads `net`
+/// as high, or the fault that stops the run.
+fn reads_high(sim: &mut Sim, rails: Rails, net: NetId) -> Result<bool, Fault> {
+    let mut u2 = sim.build_component("U2", None).on(rails);
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
+    let input = In::new(&u2, net).thresholds(cmos);
+    let read = u2.spawn(move |_| async move { input.is_high() });
+    sim.run_until(sim.now() + Time::from_us(1))?;
+    Ok(sim.take_result(&read).expect("it reads at once"))
 }
 
-/// The voltages of a network of resistors between nets that are not rails
-/// take solving it, which is not modelled, so reading one stops the run.
+/// An input behind a series resistor draws no current, so it is at the voltage
+/// of the output.
 #[test]
-fn reading_a_net_with_a_resistor_to_another_that_is_no_rail_stops_the_run() {
+fn an_input_behind_a_series_resistor_reads_the_output_before_it() {
     let (mut sim, rails, net) = bench();
-    let other = sim.add_net("OTHER");
-    resistor(&mut sim, rails, [net, other], 1_000);
-    assert_eq!(sim.run_until(Time::from_ns(1)), Ok(Stop::Deadline), "nobody reads it");
-    assert_unsolved(&fault_of_reading(sim, net));
+    let far = sim.add_net("FAR");
+    resistor(&mut sim, rails, [net, far], 330);
+    for (drive, volts) in [(Drive::High, 5.0), (Drive::Low, 0.0)] {
+        let mut u1 = sim.build_component("U1", None).on(rails);
+        let driver = u1.add_driver(net, Electrical::PLACEHOLDER);
+        u1.drive(driver, drive);
+        assert_eq!(sim.voltage(far, rails.gnd), Some(volts));
+        assert_eq!(reads_high(&mut sim, rails, far), Ok(drive == Drive::High));
+        sim.drive(driver, Drive::HighZ);
+    }
 }
 
-/// Without rails, nothing says which end of a resistor is a rail.
+/// A 5 V output reaches a 3.3 V input through 10 kΩ, with 20 kΩ from there to
+/// GND: 5 V × 20 / (20 + 10 + 0.025) is 3.33 V.
 #[test]
-fn reading_a_net_with_a_resistor_without_rails_stops_the_run() {
+fn two_resistors_divide_a_signal_down() {
+    let (mut sim, rails, net) = bench();
+    let lower = Rails { vcc: sim.add_net("3V3"), gnd: rails.gnd };
+    sim.add_source(lower.vcc, lower.gnd, 3.3);
+    let divided = sim.add_net("DIVIDED");
+    resistor(&mut sim, rails, [net, divided], 10_000);
+    resistor(&mut sim, rails, [divided, rails.gnd], 20_000);
+    let mut u1 = sim.build_component("U1", None).on(rails);
+    let driver = u1.add_driver(net, Electrical { high: 25.0, ..Electrical::PLACEHOLDER });
+    u1.drive(driver, Drive::High);
+    assert!(near(sim.voltage(divided, rails.gnd), 5.0 * 20_000.0 / 30_025.0));
+    assert_eq!(reads_high(&mut sim, lower, divided), Ok(true));
+}
+
+/// Without rails, nothing says which end of a resistor is a supply, but the
+/// nets do.
+#[test]
+fn a_resistor_without_rails_pulls_to_a_supply_it_is_on() {
     let (mut sim, rails, net) = bench();
     let mut r1 = sim.build_component("R1", Some("resistor"));
     add(&mut r1, [rails.vcc, net], Resistance::from_ohms(1_000));
-    assert_unsolved(&fault_of_reading(sim, net));
-}
-
-/// `fault` is that NET depends on R1.
-fn assert_unsolved(fault: &Fault) {
-    let Fault::Component { fault: ComponentFault::Unsolved { net, parts, .. }, .. } = fault else {
-        panic!("{fault}");
-    };
-    assert_eq!((&net[..], &parts[0].reference[..], parts.len()), ("NET", "R1", 1));
+    assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
+    assert_eq!(reads_high(&mut sim, rails, net), Ok(true));
 }
 
 #[test]

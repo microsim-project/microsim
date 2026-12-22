@@ -356,7 +356,7 @@ impl Exint {
             let net = cx.nets.input_net(input);
             match cx.nets.reading_at(input, time) {
                 Level::High => true,
-                Level::Floating if matters && cx.nets.driver_count(net) > 1 => {
+                Level::Floating if matters && cx.nets.is_shared(net) => {
                     cx.report(Finding::floating_input(net, time, "an external interrupt"));
                     false
                 }

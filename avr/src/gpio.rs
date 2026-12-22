@@ -325,7 +325,7 @@ impl Regs {
                     let input = self.inputs[bit].expect("a pin has an input");
                     match cx.nets.reading_at(input, sample) {
                         Level::High => value |= 1 << bit,
-                        Level::Floating if cx.nets.driver_count(net) > 1 => {
+                        Level::Floating if cx.nets.is_shared(net) => {
                             cx.report(Finding::floating_input(net, sample, "a PINx register"));
                         }
                         Level::Unknown | Level::Conflict => {

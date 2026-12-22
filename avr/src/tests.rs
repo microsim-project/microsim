@@ -1424,8 +1424,8 @@ fn simulation_time_follows_the_cpu_clock() {
 
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Level};
-use microsim_core::units::Capacitance;
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
+use microsim_core::units::{Capacitance, Resistance};
 
 /// Time of a CPU cycle at 16 MHz.
 fn cycle(n: u64) -> Time {
@@ -1559,6 +1559,23 @@ fn a_pin_driven_from_rails_that_nothing_connects_to_the_chips_floats() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let kinds: Vec<_> = mcu.sim.findings().iter().map(|finding| finding.kind).collect();
     assert_eq!((mcu.cpu.r[20], kinds), (0, vec![FindingKind::FloatingInput]));
+}
+
+/// A resistor on a pin says that the board means something by it, as another
+/// driver does. With nothing at its other end the pin floats.
+#[test]
+fn a_pin_with_a_resistor_to_a_floating_net_is_a_finding() {
+    let mut mcu = build(|a| {
+        a.input(20, 0x09).halt();
+    });
+    let ends = [mcu.pin("PD2").unwrap(), mcu.sim.add_net("OPEN")];
+    let resistance = Resistance::from_ohms(1_000);
+    let mut r1 = mcu.sim.build_component("R1", None);
+    r1.add_element(Element::Resistor { ends, resistance });
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let found: Vec<_> = mcu.sim.findings().iter().map(|found| (found.kind, found.net)).collect();
+    assert_eq!(found, [(FindingKind::FloatingInput, Some(ends[0]))]);
 }
 
 /// A level driven from outside reaches PINx through the synchroniser.

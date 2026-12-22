@@ -16,6 +16,10 @@ use super::{Changes, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, 
 /// rounded.
 const AGREE: f64 = 1e-9;
 
+/// What the voltage of a net is kept against that is connected to others in a
+/// way that leaves it unknown.
+const UNKNOWN: u32 = u32::MAX;
+
 /// A voltage that an input compares its pin against, above its GND net:
 /// `of_supply` times its supply, the voltage of its VCC net above its GND
 /// net, and `volts` more.
@@ -374,8 +378,9 @@ impl Nets {
             if reading == before {
                 continue;
             }
-            // Batches come in time order on each net, but not across nets:
-            // a CPU that runs ahead drives its pins before another
+            // Batches come in time order on each net, and on those that
+            // resistors connect to it, but not across all nets: a CPU that
+            // runs ahead drives its pins before another
             // component's earlier change arrives. A reading changes with
             // its own net, or with what ties nets to its rails, which go
             // in time order as such changes do.
@@ -403,7 +408,7 @@ impl Nets {
 
 impl Net {
     /// Whether a driver forces the net low or high.
-    fn forced(&self) -> bool {
+    pub(super) fn forced(&self) -> bool {
         self.counts.has(Drive::Low) || self.counts.has(Drive::High)
     }
 
@@ -473,6 +478,11 @@ impl Tie {
     fn key(&self) -> (NetId, u64, u64) {
         (self.to, self.ohms, self.max_current)
     }
+
+    /// The conductance of the drivers together.
+    fn siemens(&self) -> f64 {
+        f64::from(self.count) / f64::from_bits(self.ohms)
+    }
 }
 
 impl Ties {
@@ -482,6 +492,16 @@ impl Ties {
         let mut nets = self.forced.iter().chain(&self.pulled).map(|tie| tie.to);
         let first = nets.next();
         nets.any(|net| Some(net) != first)
+    }
+
+    /// The nets that drivers force the net to, each with the conductance.
+    pub(super) fn forced(&self) -> impl Iterator<Item = (NetId, f64)> {
+        self.forced.iter().map(|tie| (tie.to, tie.siemens()))
+    }
+
+    /// The nets that drivers pull the net to, each with the conductance.
+    pub(super) fn pulled(&self) -> impl Iterator<Item = (NetId, f64)> {
+        self.pulled.iter().map(|tie| (tie.to, tie.siemens()))
     }
 
     /// Whether any drivers carry more than their maximum current, with the
@@ -582,6 +602,7 @@ impl Potentials {
             let state = &nets.nets[leaf.0 as usize];
             if state.counts.has(Drive::Unknown)
                 || state.is_unsolved()
+                || state.group.is_some()
                 || !state.tied.forces_several()
             {
                 continue;
@@ -616,7 +637,13 @@ impl Potentials {
         }
         let mut potentials = Potentials { above, shorted };
         for net in leaves {
-            potentials.place(net, &nets.nets[net.0 as usize]);
+            let state = &nets.nets[net.0 as usize];
+            if state.group.is_none() {
+                potentials.place(net, state);
+            }
+        }
+        for group in &nets.groups {
+            potentials.place_group(group, nets);
         }
         potentials
     }
@@ -627,6 +654,28 @@ impl Potentials {
         let net = self.above.len() as u32;
         self.above.push((net, 0.0));
         self.shorted.push(false);
+    }
+
+    /// The domain of `net`, which is not a leaf, by the net it is kept against,
+    /// and its voltage above that.
+    pub(super) fn at(&self, net: NetId) -> (u32, f64) {
+        self.above[net.0 as usize]
+    }
+
+    /// Put the leaf `net` at `volts` in `domain`.
+    pub(super) fn put(&mut self, net: NetId, domain: u32, volts: f64) {
+        self.above[net.0 as usize] = (domain, volts);
+        self.shorted[net.0 as usize] = false;
+    }
+
+    /// Put the leaf `net` in a domain of its own: nothing connects it.
+    pub(super) fn put_alone(&mut self, net: NetId) {
+        self.put(net, net.0, 0.0);
+    }
+
+    /// Put the leaf `net` at a voltage nobody knows, against any other.
+    pub(super) fn put_unknown(&mut self, net: NetId) {
+        self.put(net, UNKNOWN, 0.0);
     }
 
     /// Put the leaf `net`, whose state is `state`, where its drivers put
@@ -655,8 +704,10 @@ impl Potentials {
             self.divider(tied.forced.iter().chain(&tied.pulled))
                 .or_else(|| self.divider(tied.forced.iter()))
         };
-        self.above[net.0 as usize] = at.unwrap_or((net.0, 0.0));
-        self.shorted[net.0 as usize] = false;
+        match at {
+            Some((domain, volts)) => self.put(net, domain, volts),
+            None => self.put_alone(net),
+        }
     }
 
     /// Where the divider of `ties` puts a net: the domain they are all in
@@ -680,13 +731,15 @@ impl Potentials {
     pub(super) fn between(&self, net: NetId, against: NetId) -> Option<f64> {
         let (base, volts) = self.above[net.0 as usize];
         let (against_base, against_volts) = self.above[against.0 as usize];
-        (base == against_base && !self.shorted[base as usize]).then_some(volts - against_volts)
+        let known = base == against_base && base != UNKNOWN && !self.shorted[base as usize];
+        known.then_some(volts - against_volts)
     }
 
     /// Whether `net` and `other` are in two domains: nothing connects
     /// them.
     fn apart(&self, net: NetId, other: NetId) -> bool {
-        self.above[net.0 as usize].0 != self.above[other.0 as usize].0
+        let domains = [net, other].map(|net| self.above[net.0 as usize].0);
+        domains[0] != domains[1] && !domains.contains(&UNKNOWN)
     }
 }
 
