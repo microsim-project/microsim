@@ -62,7 +62,7 @@ fn drive(sim: &mut Sim, bench: ComponentId, net: NetId, drive: Drive) {
 fn build(netlist: &Netlist) -> Result<(Sim, Board), Error> {
     let mut sim = Sim::new();
     let catalogue = standard();
-    let board = Builder::new(netlist, &catalogue, "VCC", "GND").build(&mut sim)?;
+    let board = Builder::new(netlist, &catalogue, "VCC", "GND").volts(5.0).build(&mut sim)?;
     Ok((sim, board))
 }
 
@@ -98,7 +98,9 @@ fn parts_run_on_the_nets_of_the_netlist() {
 /// nets, so their voltages follow from a source between those.
 #[test]
 fn a_placed_parts_outputs_are_at_the_voltages_of_the_boards_supply_nets() {
-    let (mut sim, board) = build(&nand()).unwrap();
+    let (netlist, catalogue, mut sim) = (nand(), standard(), Sim::new());
+    sim.allow(FindingKind::UnknownVoltage);
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
     let [vcc, gnd, y] = ["VCC", "GND", "/Y"].map(|name| board.net(name).unwrap());
     assert_eq!(board.rails(), Some(Rails { vcc, gnd }));
     assert_eq!(sim.rails(board.component("U1").unwrap()), board.rails());
@@ -219,8 +221,11 @@ fn a_placed_component_takes_its_own_part() {
     let catalogue = standard();
     let mut sim = Sim::new();
     let nand = catalogue.get("74LS00").unwrap().clone();
-    let board =
-        Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", nand).build(&mut sim).unwrap();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .volts(5.0)
+        .place("U1", nand)
+        .build(&mut sim)
+        .unwrap();
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
@@ -273,7 +278,8 @@ fn an_alias_places_a_value_as_another() {
     assert!(catalogue.get("7400").is_none());
     catalogue.alias("7400", "74LS00");
     let mut sim = Sim::new();
-    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
+    let board =
+        Builder::new(&netlist, &catalogue, "VCC", "GND").volts(5.0).build(&mut sim).unwrap();
     // The gate's inputs float, so the gate drives Y unknown: the 74LS00 is
     // there.
     assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Unknown);
@@ -423,6 +429,9 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
         values,
         [
             "74F189",
+            "74HC00",
+            "74HC04",
+            "74HC08",
             "74HC10",
             "74HC153",
             "74HC154",
@@ -432,6 +441,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74HC540",
             "74HC595",
             "74HC74",
+            "74HC86",
             "74HCT04",
             "74HCT138",
             "74HCT139",

@@ -28,8 +28,8 @@
 //!
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply and its parameters. It places
-//! the part with its supply checked. [`logic::hc595::SN74HC595`] is one. The
-//! other parts have none yet, and nothing checks their supplies.
+//! the part with its supply checked. The parts of [`DESCRIBED`] have one.
+//! Nothing checks the supplies of the others.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
@@ -53,5 +53,31 @@ pub mod sensor;
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
+    &logic::hc00::SN74HC00,
+    #[cfg(feature = "logic")]
+    &logic::hc04::SN74HC04,
+    #[cfg(feature = "logic")]
+    &logic::hc08::SN74HC08,
+    #[cfg(feature = "logic")]
+    &logic::hc10::SN74HC10,
+    #[cfg(feature = "logic")]
+    &logic::hc32::SN74HC32,
+    #[cfg(feature = "logic")]
     &logic::hc595::SN74HC595,
+    #[cfg(feature = "logic")]
+    &logic::hc86::SN74HC86,
+    #[cfg(feature = "logic")]
+    &logic::hct04::SN74HCT04,
+    #[cfg(feature = "logic")]
+    &logic::ls00::SN74LS00,
+    #[cfg(feature = "logic")]
+    &logic::ls02::SN74LS02,
+    #[cfg(feature = "logic")]
+    &logic::ls04::SN74LS04,
+    #[cfg(feature = "logic")]
+    &logic::ls08::SN74LS08,
+    #[cfg(feature = "logic")]
+    &logic::ls32::SN74LS32,
+    #[cfg(feature = "logic")]
+    &logic::ls86::SN74LS86A,
 ];

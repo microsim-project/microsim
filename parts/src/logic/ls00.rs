@@ -9,11 +9,16 @@
 //! driven to a level nobody knows. That includes an open input: TTL inputs left
 //! open tend to read high, but the datasheet gives them no level.
 
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::param::{Row, Table};
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out, TwoInputs, gate};
+
+use super::gates::two_inputs;
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -50,18 +55,38 @@ pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS00's D, DB, N and NS packages: 14, with VCC on 14 and
-/// GND on 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74LS00's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH", TYPICAL.rise, MAX.rise),
+            Row::delay("tPHL", TYPICAL.fall, MAX.fall),
+        ],
+    }
+};
 
-/// The nets of the gates in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [TwoInputs; 4] {
-    [(1, 2, 3), (4, 5, 6), (10, 9, 8), (13, 12, 11)].map(|(a, b, y)| TwoInputs {
-        a: pin(a),
-        b: pin(b),
-        y: pin(y),
-    })
-}
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| {
+    let timing = Timing { rise: parameters.time("tPLH", sim), fall: parameters.time("tPHL", sim) };
+    add(sim, two_inputs(pin), timing);
+};
+
+/// TI's SN74LS00, from sections 5, 6.3 and 6.9 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS00: Description = Description {
+    names: &[
+        ("SN74LS00D", "D14"),
+        ("SN74LS00DB", "DB14"),
+        ("SN74LS00N", "N14"),
+        ("SN74LS00NS", "NS14"),
+    ],
+    pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3B", "3A", "4Y", "4B", "4A", "VCC"],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
 
 #[cfg(test)]
 mod tests;

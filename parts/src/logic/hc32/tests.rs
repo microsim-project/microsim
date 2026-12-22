@@ -1,9 +1,11 @@
 //! Tests cite Texas Instruments' SNx4HC32 datasheet, SCLS200 rev F.
 
+use microsim_core::param::{Limits, Values};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
-use super::{Timing, add};
+use super::{SN74_2V, SN74HC32, Timing, add};
+use crate::logic::gates::gate_pins;
 use microsim_logic::testing::{two_input_contenders, two_input_delay, two_input_table};
 
 /// Each gate's Y is low only while A and B are both low.
@@ -43,14 +45,18 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 5, figure 5-1 and the pin functions table.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    assert_eq!(gate_pins(&SN74HC32), [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]);
+}
 
-    use super::{PACKAGE, pinout};
-
-    let gates = pinout(package_nets(PACKAGE.pins));
-    assert_eq!(
-        gates.map(|gate| [gate.a, gate.b, gate.y].map(pin_number)),
-        [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]
-    );
-    check_pinout(PACKAGE, gates.iter().flat_map(|gate| [gate.a, gate.b, gate.y]));
+/// Section 6.8: tpd at VCC = 2 V is 50 ns typical at 25 °C, and at most 125 ns from
+/// −40 °C to 85 °C.
+#[test]
+fn y_is_slower_at_a_lower_supply() {
+    assert_eq!(SN74HC32.columns[0].parameters, SN74_2V);
+    let delay = Limits {
+        minimum: None,
+        typical: Some(Time::from_ns(50)),
+        maximum: Some(Time::from_ns(125)),
+    };
+    assert_eq!(SN74_2V.row("tpd").unwrap().values, Values::Time(delay));
 }

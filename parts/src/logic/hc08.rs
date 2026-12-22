@@ -8,10 +8,16 @@
 //! [`gate`], while an input is not a plain 0 or 1, Y is driven to a level
 //! nobody knows.
 
-use microsim_core::sim::{Builder, Time};
-
+use microsim_core::param::{Row, Table};
 use microsim_core::sim::net::Electrical;
+use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
+
 use microsim_logic::{In, Out, TwoInputs, gate};
+
+use super::gates::two_inputs;
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -43,6 +49,45 @@ pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
         gate(sim, inputs, output, |[a, b]| a && b);
     }
 }
+
+/// The SN74HC08's delay at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table =
+    Table { rows: &[Row::delay("tpd", Time::from_ns(50), Time::from_ns(125))] };
+
+/// The SN74HC08's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
+    const MAX: Time = Timing::MAX_SN74_4V5.propagation;
+    Table { rows: &[Row::delay("tpd", TYPICAL, MAX)] }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| {
+    let timing = Timing { propagation: parameters.time("tpd", sim) };
+    add(sim, two_inputs(pin), timing);
+};
+
+/// TI's SN74HC08, from sections 4, 5.3 and 5.7 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a little
+/// faster than its model.
+pub static SN74HC08: Description = Description {
+    names: &[
+        ("SN74HC08D", "D14"),
+        ("SN74HC08DB", "DB14"),
+        ("SN74HC08N", "N14"),
+        ("SN74HC08NS", "NS14"),
+        ("SN74HC08PW", "PW14"),
+    ],
+    pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },
+    ],
+};
 
 #[cfg(test)]
 mod tests;

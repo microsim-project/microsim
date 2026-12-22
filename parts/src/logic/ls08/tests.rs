@@ -5,7 +5,8 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
-use super::{Timing, add};
+use super::{SN74LS08, Timing, add};
+use crate::logic::gates::gate_pins;
 use microsim_logic::testing::{two_input_contenders, two_input_delay_after, two_input_table};
 
 /// Each gate follows the function table.
@@ -51,14 +52,5 @@ fn another_driver_on_an_output_is_a_contention() {
 /// SDLS033 page 1, the SN74LS08's D, J or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
-
-    use super::{PACKAGE, pinout};
-
-    let gates = pinout(package_nets(PACKAGE.pins));
-    assert_eq!(
-        gates.map(|gate| [gate.a, gate.b, gate.y].map(pin_number)),
-        [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]
-    );
-    check_pinout(PACKAGE, gates.iter().flat_map(|gate| [gate.a, gate.b, gate.y]));
+    assert_eq!(gate_pins(&SN74LS08), [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]);
 }

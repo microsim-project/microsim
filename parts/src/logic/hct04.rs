@@ -9,11 +9,16 @@
 //! [`gate`], while an input is not a plain 0 or 1, Y is driven to a level
 //! nobody knows.
 
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::param::{Row, Table};
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
-use microsim_logic::package::Package;
 use microsim_logic::{In, OneInput, Out, gate};
+
+use super::gates::one_input;
+use super::supply::HCT;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -50,15 +55,35 @@ pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
     }
 }
 
-/// The pins of the SN74HCT04's D, N, NS and PW packages: 14, with VCC on
-/// 14 and GND on 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74HCT04's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
+    const MAX: Time = Timing::MAX_SN74_4V5.propagation;
+    Table { rows: &[Row::delay("tpd", TYPICAL, MAX)] }
+};
 
-/// The nets of the inverters in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [OneInput; 6] {
-    [(1, 2), (3, 4), (5, 6), (9, 8), (11, 10), (13, 12)]
-        .map(|(a, y)| OneInput { a: pin(a), y: pin(y) })
-}
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| {
+    let timing = Timing { propagation: parameters.time("tpd", sim) };
+    add(sim, one_input(pin), timing);
+};
+
+/// TI's SN74HCT04, from sections 4, 5.2 and 5.5 of its datasheet.
+///
+/// Its column for 5.5 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HCT04: Description = Description {
+    names: &[
+        ("SN74HCT04D", "D14"),
+        ("SN74HCT04N", "N14"),
+        ("SN74HCT04NS", "NS14"),
+        ("SN74HCT04PW", "PW14"),
+    ],
+    pins: &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"],
+    supply: HCT,
+    columns: &[Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD }],
+};
 
 #[cfg(test)]
 mod tests;

@@ -12,11 +12,16 @@
 //! input: TTL inputs left open tend to read high, but the datasheet gives
 //! them no level.
 
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::param::{Row, Table};
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out, TwoInputs};
+
+use super::gates::two_inputs;
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -49,49 +54,74 @@ const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
-        let mut output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
-        sim.spawn(move |cx| async move {
-            loop {
-                let drive = match inputs.map(In::bit) {
-                    [Some(a), Some(b)] if a != b => Drive::High,
-                    [Some(_), Some(_)] => Drive::Low,
-                    _ => Drive::Unknown,
-                };
-                // The delays the level of each input sets for a change of
-                // the other. While an input is not a plain 0 or 1, Y is
-                // unknown whatever the other does.
-                let set_by = inputs.map(|input| match input.bit() {
-                    Some(true) => timing.other_high.to(drive),
-                    _ => timing.other_low.to(drive),
-                });
-                let [a_changed, b_changed] = inputs.map(|input| input.changed_at() == cx.now());
-                // Both at once leave Y as it was, unless one goes to a
-                // level nobody knows. The datasheet gives no delay for
-                // that, and the longer is taken.
-                let delay = match (a_changed, b_changed) {
-                    (true, false) => set_by[1],
-                    (false, true) => set_by[0],
-                    _ => set_by[0].max(set_by[1]),
-                };
-                output.drive_after(drive, delay);
-                first(inputs.map(In::changed)).await;
+        let output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
+        sim.spawn_powered(move |cx| {
+            let mut output = output.clone();
+            async move {
+                loop {
+                    let drive = match inputs.map(In::bit) {
+                        [Some(a), Some(b)] if a != b => Drive::High,
+                        [Some(_), Some(_)] => Drive::Low,
+                        _ => Drive::Unknown,
+                    };
+                    // The delays the level of each input sets for a change of
+                    // the other. While an input is not a plain 0 or 1, Y is
+                    // unknown whatever the other does.
+                    let set_by = inputs.map(|input| match input.bit() {
+                        Some(true) => timing.other_high.to(drive),
+                        _ => timing.other_low.to(drive),
+                    });
+                    let [a_changed, b_changed] = inputs.map(|input| input.changed_at() == cx.now());
+                    // Both at once leave Y as it was, unless one goes to a
+                    // level nobody knows. The datasheet gives no delay for
+                    // that, and the longer is taken.
+                    let delay = match (a_changed, b_changed) {
+                        (true, false) => set_by[1],
+                        (false, true) => set_by[0],
+                        _ => set_by[0].max(set_by[1]),
+                    };
+                    output.drive_after(drive, delay);
+                    first(inputs.map(In::changed)).await;
+                }
             }
         });
     }
 }
 
-/// The pins of the SN74LS86A's D and N packages: 14, with VCC on 14 and GND on
-/// 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74LS86A's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(other input low)", TYPICAL.other_low.rise, MAX.other_low.rise),
+            Row::delay("tPHL(other input low)", TYPICAL.other_low.fall, MAX.other_low.fall),
+            Row::delay("tPLH(other input high)", TYPICAL.other_high.rise, MAX.other_high.rise),
+            Row::delay("tPHL(other input high)", TYPICAL.other_high.fall, MAX.other_high.fall),
+        ],
+    }
+};
 
-/// The nets of the gates in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [TwoInputs; 4] {
-    [(1, 2, 3), (4, 5, 6), (9, 10, 8), (12, 13, 11)].map(|(a, b, y)| TwoInputs {
-        a: pin(a),
-        b: pin(b),
-        y: pin(y),
-    })
-}
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| {
+    let delays =
+        |rise, fall| Delays { rise: parameters.time(rise, sim), fall: parameters.time(fall, sim) };
+    let timing = Timing {
+        other_low: delays("tPLH(other input low)", "tPHL(other input low)"),
+        other_high: delays("tPLH(other input high)", "tPHL(other input high)"),
+    };
+    add(sim, two_inputs(pin), timing);
+};
+
+/// TI's SN74LS86A, from pages 1 and 4 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS86A: Description = Description {
+    names: &[("SN74LS86AD", "D14"), ("SN74LS86AN", "N14")],
+    pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
 
 #[cfg(test)]
 mod tests;

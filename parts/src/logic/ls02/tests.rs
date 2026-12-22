@@ -5,7 +5,8 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
-use super::{Timing, add};
+use super::{SN74LS02, Timing, add};
+use crate::logic::gates::gate_pins;
 use microsim_logic::testing::{two_input_contenders, two_input_delay_after, two_input_table};
 
 /// Each gate's Y is high only while A and B are both low.
@@ -49,14 +50,5 @@ fn another_driver_on_an_output_is_a_contention() {
 /// SDLS027 page 1, the SN74LS02's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
-
-    use super::{PACKAGE, pinout};
-
-    let gates = pinout(package_nets(PACKAGE.pins));
-    assert_eq!(
-        gates.map(|gate| [gate.a, gate.b, gate.y].map(pin_number)),
-        [[2, 3, 1], [5, 6, 4], [8, 9, 10], [11, 12, 13]]
-    );
-    check_pinout(PACKAGE, gates.iter().flat_map(|gate| [gate.a, gate.b, gate.y]));
+    assert_eq!(gate_pins(&SN74LS02), [[2, 3, 1], [5, 6, 4], [8, 9, 10], [11, 12, 13]]);
 }

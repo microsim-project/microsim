@@ -5,7 +5,8 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
-use super::{Timing, add};
+use super::{SN74LS04, Timing, add};
+use crate::logic::gates::gate_pins;
 use microsim_logic::testing::{inverter_contenders, inverter_delay_after, inverter_table};
 
 /// Each inverter follows the function table.
@@ -50,14 +51,5 @@ fn another_driver_on_an_output_is_a_contention() {
 /// SDLS029C page 1, the SN74LS04's D, DB, N or NS package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
-
-    use super::{PACKAGE, pinout};
-
-    let inverters = pinout(package_nets(PACKAGE.pins));
-    assert_eq!(
-        inverters.map(|inverter| [inverter.a, inverter.y].map(pin_number)),
-        [[1, 2], [3, 4], [5, 6], [9, 8], [11, 10], [13, 12]]
-    );
-    check_pinout(PACKAGE, inverters.iter().flat_map(|inverter| [inverter.a, inverter.y]));
+    assert_eq!(gate_pins(&SN74LS04), [[1, 2], [3, 4], [5, 6], [9, 8], [11, 10], [13, 12]]);
 }

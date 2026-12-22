@@ -259,3 +259,33 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
         "cannot build U1: its pin 8, GND, is not connected"
     );
 }
+
+/// Each part of [`DESCRIBED`](crate::DESCRIBED), at each voltage it has a
+/// column for, drives its outputs. Without its power, it drives
+/// nothing.
+#[test]
+fn every_description_places_a_part_that_stops_without_power() {
+    for description in crate::DESCRIBED {
+        for column in description.columns {
+            let name = description.names[0].0;
+            let mut sim = Sim::new();
+            let rails = sim.add_rails("VCC", "GND");
+            let supply = sim.add_source(rails.vcc, rails.gnd, column.from.as_volts());
+            let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+            let parameters = Parameters::new(column.parameters);
+            let part = description.place(&mut sim, "U1", name, &wiring, &parameters).unwrap();
+            for kind in [FindingKind::Unpowered, FindingKind::FloatingInput] {
+                sim.allow(kind);
+            }
+            let driven = |sim: &Sim| {
+                let nets = description.signals().map(|pin| part.pin(pin).unwrap());
+                nets.filter(|&net| sim.nets().level(net) != Level::Floating).count()
+            };
+            sim.run_until(Time::from_us(1)).unwrap();
+            assert_ne!(driven(&sim), 0, "{name}");
+            sim.set_source(supply, 0.0);
+            sim.run_until(Time::from_us(2)).unwrap();
+            assert_eq!(driven(&sim), 0, "{name}");
+        }
+    }
+}

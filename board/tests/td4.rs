@@ -68,6 +68,7 @@ fn td4(sim: &mut Sim) -> Board {
     catalogue.insert("10K", catalogue::resistor(Resistance::from_ohms(10_000)));
     let passives = "the bench drives the nets of the clock, reset, ROM and input port";
     let mut builder = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .volts(5.0)
         .leave_out_value(
             "SN74HC14N",
             "the clock and reset circuits: the bench drives CLOCK and RESET",

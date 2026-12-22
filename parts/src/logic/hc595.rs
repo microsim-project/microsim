@@ -29,7 +29,7 @@
 //! SER that floats is a finding.
 
 use microsim_core::Finding;
-use microsim_core::param::{Limits, Parameters, Row, Table};
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
@@ -38,7 +38,8 @@ use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
 
-use crate::description::{Column, Description, Supply};
+use super::supply::HC;
+use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -225,15 +226,7 @@ pub static SN74HC595: Description = Description {
         "QB", "QC", "QD", "QE", "QF", "QG", "QH", "GND", "QH'", "SRCLR", "SRCLK", "RCLK", "OE",
         "SER", "QA", "VCC",
     ],
-    supply: Supply {
-        vcc: "VCC",
-        gnd: "GND",
-        range: Limits {
-            minimum: Some(Voltage::from_volts(2)),
-            typical: Some(Voltage::from_volts(5)),
-            maximum: Some(Voltage::from_volts(6)),
-        },
-    },
+    supply: HC,
     columns: &[
         Column {
             from: Voltage::from_volts(2),

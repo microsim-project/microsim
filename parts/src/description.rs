@@ -33,7 +33,9 @@ pub struct Description {
 /// tables gives it.
 #[derive(Debug)]
 pub struct Column {
-    /// The voltage it is given for. It is used up to that of the next column:
+    /// The lowest supply it is used for, which is the voltage it is given for,
+    /// or the part's lowest if the datasheet has a single timing. It is used up
+    /// to that of the next column:
     /// a higher supply only makes a part faster, so the model is at worst
     /// slower than the part.
     pub from: Voltage,

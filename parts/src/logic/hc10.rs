@@ -9,11 +9,16 @@
 //! nobody knows. That includes an open input: the datasheet gives a CMOS
 //! input no level of its own (section 8.3.2).
 
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::param::{Row, Table};
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out, ThreeInputs, gate};
+
+use super::gates::three_inputs;
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -46,19 +51,43 @@ pub fn add(sim: &mut Builder, gates: [ThreeInputs; 3], timing: Timing) {
     }
 }
 
-/// The pins of the SN74HC10's D, N, NS, PW and J packages: 14, with VCC on
-/// 14 and GND on 7.
-pub const PACKAGE: Package = Package::dip(14);
+/// The SN74HC10's delay at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table =
+    Table { rows: &[Row::delay("tpd", Time::from_ns(35), Time::from_ns(120))] };
 
-/// The nets of the gates in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [ThreeInputs; 3] {
-    [(1, 2, 13, 12), (3, 4, 5, 6), (9, 10, 11, 8)].map(|(a, b, c, y)| ThreeInputs {
-        a: pin(a),
-        b: pin(b),
-        c: pin(c),
-        y: pin(y),
-    })
-}
+/// The SN74HC10's delay at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Time = Timing::TYPICAL_4V5.propagation;
+    const MAX: Time = Timing::MAX_SN74_4V5.propagation;
+    Table { rows: &[Row::delay("tpd", TYPICAL, MAX)] }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| {
+    let timing = Timing { propagation: parameters.time("tpd", sim) };
+    add(sim, three_inputs(pin), timing);
+};
+
+/// TI's SN74HC10, from sections 5, 6.2 and 6.6 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a little
+/// faster than its model.
+pub static SN74HC10: Description = Description {
+    names: &[
+        ("SN74HC10D", "D14"),
+        ("SN74HC10N", "N14"),
+        ("SN74HC10NS", "NS14"),
+        ("SN74HC10PW", "PW14"),
+    ],
+    pins: &["1A", "1B", "2A", "2B", "2C", "2Y", "GND", "3Y", "3A", "3B", "3C", "1Y", "1C", "VCC"],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },
+    ],
+};
 
 #[cfg(test)]
 mod tests;

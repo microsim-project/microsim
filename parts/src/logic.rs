@@ -25,6 +25,7 @@
 mod adder;
 pub mod cd4017;
 mod counter;
+mod gates;
 pub mod hc00;
 pub mod hc04;
 pub mod hc08;
@@ -67,3 +68,4 @@ pub mod ls32;
 pub mod ls593;
 pub mod ls76;
 pub mod ls86;
+mod supply;
