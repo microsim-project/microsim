@@ -10,11 +10,12 @@ use super::standby_tests::{
 };
 use super::*;
 use crate::rcc::IWDGRSTF;
-use crate::rtc;
 use crate::stm32g071::{Config, device};
 use crate::testing::place_crystal;
+use crate::{rtc, tamp};
 
 const RCC_BDCR: u32 = 0x4002_105C;
+const TAMP: u32 = 0x4000_B000;
 /// RCC_BDCR's LSEON and LSERDY. RM0444 rev 6 section 5.4.23.
 const LSEON: u32 = 1 << 0;
 const LSERDY: u32 = 1 << 1;
@@ -295,6 +296,41 @@ fn the_wakeup_timer_wakes_the_chip_at_regular_intervals() {
     let what = "Stop, Standby or Shutdown mode with a flag of the RTC and its interrupt enable \
                 set, which aborts the entry";
     assert_eq!(b.sleep(), refused("RTC", what));
+}
+
+/// The interrupt of TAMP wakes the chip from Standby, and TAMP's registers are
+/// kept.
+///
+/// RM0444 rev 6 sections 4.3.8, 31.4 and 31.6.8, and table 163.
+#[test]
+fn tamp_wakes_the_chip_and_keeps_its_registers() {
+    for overflows in [true, false] {
+        let mut b = bench();
+        b.start_rtc().set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_us(100));
+        let date = if overflows { 0x0099_9231 } else { 0x0098_7231 };
+        b.set(RTC + rtc::reg::TR, 0x0023_5950).set(RTC + rtc::reg::DR, date);
+        b.set(RTC + rtc::reg::ICSR, 0);
+        b.set(TAMP + tamp::reg::BKP4R, 0x1234_5678).set(TAMP + tamp::reg::IER, tamp::ITAMP5);
+        // The last second begins in 9 seconds of 125 µs.
+        b.standby().after(Time::from_us(1_000));
+        assert!(b.off());
+        b.after(Time::from_ms(1));
+        assert_eq!(b.off(), !overflows);
+        if !overflows {
+            b.wake();
+        }
+        assert_eq!(b.pwr(reg::SR1), SBF | if overflows { WUFI } else { 1 });
+        assert_eq!(b.read(TAMP + tamp::reg::IER), tamp::ITAMP5);
+        let (flag, kept) = if overflows { (tamp::ITAMP5, 0) } else { (0, 0x1234_5678) };
+        assert_eq!(b.read(TAMP + tamp::reg::SR), flag);
+        assert_eq!(b.read(TAMP + tamp::reg::BKP4R), kept);
+        if overflows {
+            b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
+            let what = "Stop, Standby or Shutdown mode with a flag of TAMP and its interrupt \
+                        enable set, which aborts the entry";
+            assert_eq!(b.sleep(), refused("TAMP", what));
+        }
+    }
 }
 
 /// The RTC does not wake the chip while EIWUL is clear, nor by a flag whose

@@ -80,6 +80,7 @@ pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32g071;
 pub mod syscfg;
+pub mod tamp;
 pub mod timer;
 pub mod usart;
 pub mod wwdg;
@@ -137,6 +138,9 @@ pub struct Shared {
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
+    /// When the RTC's calendar reached its largest value, at which it stands:
+    /// the RTC tells TAMP.
+    pub calendar_overflowed: Option<Time>,
     /// PWR_CR1's DBP on the G0: RCC_BDCR takes writes (RM0444 rev 6 section
     /// 5.4.23). Clear after reset.
     pub dbp: bool,
@@ -213,6 +217,7 @@ impl Shared {
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
+            calendar_overflowed: None,
             dbp: false,
             ccipr: 0,
             lsc_is_lse: false,

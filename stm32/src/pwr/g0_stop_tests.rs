@@ -12,11 +12,12 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::stop_tests::{FIRMWARE, GO, ISER};
 use super::*;
-use crate::rtc;
 use crate::stm32g071::{Config, PART, Param, device};
 use crate::testing::place_crystal;
+use crate::{rtc, tamp};
 
 const RTC: u32 = 0x4000_2800;
+const TAMP: u32 = 0x4000_B000;
 const PWR_CR1: u32 = 0x4000_7000;
 const PWR_SR2: u32 = 0x4000_7014;
 const RCC_CR: u32 = 0x4002_1000;
@@ -217,6 +218,39 @@ fn the_rtc_wakes_the_chip() {
         let took = b.went(Level::Low) - rose;
         assert!((Time::from_ns(typical)..=Time::from_ns(most)).contains(&took), "{took:?}");
         assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);
+    }
+}
+
+/// The interrupt of TAMP wakes the chip from Stop mode, through EXTI's direct
+/// line 21. With the line masked, the entry is refused.
+///
+/// RM0444 rev 6 tables 65 and 163.
+#[test]
+fn tamp_wakes_the_chip() {
+    for masked in [false, true] {
+        let mut b = bench();
+        b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
+        b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2);
+        for key in [rtc::KEY1, rtc::KEY2] {
+            b.set(RTC + rtc::reg::WPR, key);
+        }
+        b.set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_us(200));
+        b.set(RTC + rtc::reg::PRER, 3).set(RTC + rtc::reg::TR, 0x0023_5950);
+        b.set(RTC + rtc::reg::DR, 0x0099_9231).set(RTC + rtc::reg::ICSR, 0);
+        b.set(TAMP + tamp::reg::IER, tamp::ITAMP5);
+        if masked {
+            b.modify(EXTI_IMR1, 1 << 21, 0);
+            let what = "Stop mode with an interrupt of TAMP on and its line 21 masked in \
+                        EXTI_IMR1, so that it does not wake the chip";
+            assert_eq!(b.sleep(), refused("TAMP", what));
+            continue;
+        }
+        // The last second begins in 9 seconds of 125 µs.
+        b.stop().after(Time::from_us(1_000));
+        assert!(b.stopped());
+        b.after(Time::from_ms(1));
+        assert!(!b.stopped());
+        assert_eq!(b.read(TAMP + tamp::reg::SR), tamp::ITAMP5);
     }
 }
 

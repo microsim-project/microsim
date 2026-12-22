@@ -16,15 +16,15 @@ use crate::pwr::{CR1_RESET, DBP, WUFI};
 use crate::stm32g071::{Config, PART, Standalone, device};
 use crate::testing::place_crystal;
 
-const PWR: u32 = 0x4000_7000;
-const RCC_BDCR: u32 = 0x4002_105C;
+pub(crate) const PWR: u32 = 0x4000_7000;
+pub(crate) const RCC_BDCR: u32 = 0x4002_105C;
 /// RCC_APBENR1's PWREN and RTCAPBEN. RM0444 rev 6 section 5.4.15.
 const CLOCKS: u32 = 1 << 28 | 1 << 10;
 /// RCC_BDCR's RTCEN with RTCSEL at the LSI, or at the LSE with LSEON, and
 /// BDRST. RM0444 rev 6 section 5.4.23.
-const FROM_LSI: u32 = 1 << 15 | 0b10 << 8;
+pub(crate) const FROM_LSI: u32 = 1 << 15 | 0b10 << 8;
 const FROM_LSE: u32 = 1 << 15 | 0b01 << 8 | 1;
-const BDRST: u32 = 1 << 16;
+pub(crate) const BDRST: u32 = 1 << 16;
 /// Every field of an alarm masked: it matches at each second.
 const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
 /// RTC_CR's WUCKSEL for RTCCLK / 2, for ck_spre, and for ck_spre with 2^16
@@ -40,7 +40,7 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
     refused_by("RTC", what)
 }
 
-fn refused_by<T>(peripheral: &'static str, what: &'static str) -> Result<T, Fault> {
+pub(crate) fn refused_by<T>(peripheral: &'static str, what: &'static str) -> Result<T, Fault> {
     Err(Fault::Component {
         component: Component { reference: "U1".into(), value: Some(PART.into()) },
         fault: ComponentFault::Peripheral {
@@ -52,14 +52,14 @@ fn refused_by<T>(peripheral: &'static str, what: &'static str) -> Result<T, Faul
 
 /// A G071 sleeping in a WFI loop, with DBP set and, from cycle 0, the LSI as
 /// RTCCLK.
-fn bench() -> Bench {
+pub(crate) fn bench() -> Bench {
     let mut b = unclocked();
     b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI).unwrap();
     b
 }
 
 /// As [`bench`], but without RTCCLK.
-fn unclocked() -> Bench {
+pub(crate) fn unclocked() -> Bench {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
@@ -78,7 +78,7 @@ fn lse_edge(k: u64) -> u64 {
 
 /// Enable the clocks of the RTC and PWR, and set DBP, all of which a system
 /// reset undoes.
-fn enable(b: &mut Bench) {
+pub(crate) fn enable(b: &mut Bench) {
     b.mcu.write(RCC_APBENR1, Size::Word, CLOCKS).unwrap();
     b.mcu.write(PWR + PWR_CR1, Size::Word, CR1_RESET | DBP).unwrap();
 }

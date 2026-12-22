@@ -378,11 +378,14 @@ pub fn add(
 ) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
     let reset = cx.signal(RTC_DOMAIN_RESET);
-    let line = layout.in_standby.then(|| {
-        let net = cx.signal(pwr::RTC_WAKES);
-        cx.sim.add_driver(net, Electrical::PLACEHOLDER)
-    });
-    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset, line);
+    let mut signal = |name| {
+        let net = cx.signal(name);
+        Signal { driver: cx.sim.add_driver(net, Electrical::PLACEHOLDER), high: false }
+    };
+    let signals = layout
+        .in_standby
+        .then(|| Signals { wakes: signal(pwr::RTC_WAKES), overflows: signal(CALENDAR_OVERFLOW) });
+    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset, signals);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -580,6 +583,36 @@ enum Protection {
     Unlocked,
 }
 
+/// The signal that the calendar has reached its largest value, for TAMP: high
+/// while [`Shared::calendar_overflowed`] says since when.
+pub const CALENDAR_OVERFLOW: &str = "RTC_CALOVF";
+
+/// A signal of the RTC to another peripheral.
+#[derive(Clone, Copy, Debug)]
+struct Signal {
+    driver: DriverId,
+    /// The RTC drives it high.
+    high: bool,
+}
+
+impl Signal {
+    fn set(&mut self, high: bool, cx: &mut BusCx) {
+        if self.high != high {
+            self.high = high;
+            cx.drive(self.driver, if high { Drive::High } else { Drive::Low });
+        }
+    }
+}
+
+/// What the RTC tells other peripherals.
+#[derive(Clone, Copy, Debug)]
+struct Signals {
+    /// [`pwr::RTC_WAKES`].
+    wakes: Signal,
+    /// [`CALENDAR_OVERFLOW`].
+    overflows: Signal,
+}
+
 /// What sets a flag at an RTCCLK edge: alarm A or B or the wakeup timer.
 ///
 /// Number `i` of them has bit `i` of RTC_SR, RTC_MISR and RTC_SCR for its flag,
@@ -672,9 +705,10 @@ pub struct Regs {
     domain_reset_at: Time,
     /// The net of [`RTC_DOMAIN_RESET`].
     domain_reset: NetId,
-    /// The driver of PWR's internal wake-up line, if the RTC is on it, and
-    /// whether it drives it high.
-    line: Option<(DriverId, bool)>,
+    /// What it tells PWR and TAMP, if the chip has such a line and a TAMP.
+    signals: Option<Signals>,
+    /// When the calendar reached its largest value, at which it stands.
+    overflowed: Option<Time>,
 }
 
 impl Regs {
@@ -684,7 +718,7 @@ impl Regs {
         gate: Gate,
         irq: u32,
         domain_reset: NetId,
-        line: Option<DriverId>,
+        signals: Option<Signals>,
     ) -> Self {
         Regs {
             layout,
@@ -710,7 +744,8 @@ impl Regs {
             reset: None,
             domain_reset_at: Time::ZERO,
             domain_reset,
-            line: line.map(|driver| (driver, false)),
+            signals,
+            overflowed: None,
         }
     }
 
@@ -800,6 +835,21 @@ impl Regs {
         let (seconds, weekday, ss) = self.state_at(counter, edge);
         let (tr, dr) = calendar::encode(seconds, weekday, self.twelve());
         (tr, dr, ss)
+    }
+
+    /// When the calendar, as it counts, reaches its largest value.
+    fn overflow(&self, cx: &BusCx) -> Option<Time> {
+        let counter = self.counter.as_ref()?;
+        let from = counter.from?;
+        let edge = match calendar::max() - counter.seconds {
+            0 => from,
+            left => {
+                let second = u64::from(self.prediv_s()) + 1;
+                let ticks = u64::from(counter.ss) + 1 + (left - 1) * second;
+                from + ticks * self.prediv_a()
+            }
+        };
+        Regs::rtcclk(cx)?.edge(edge)
     }
 
     /// The first edge from which copies to the shadow registers are made,
@@ -1039,6 +1089,12 @@ impl Regs {
             self.rsf_from = edge.map_or(0, |edge| edge + edges);
             self.shadow_from = self.rsf_from;
         }
+        if self.overflowed.is_none()
+            && let Some(time) = self.overflow(cx)
+            && time <= Regs::now(cx)
+        {
+            self.overflowed = Some(time);
+        }
         self.settle(cx);
         if let Some(clock) = Regs::rtcclk(cx)
             && Regs::pclk(cx) < 2 * clock.hz()
@@ -1148,16 +1204,16 @@ impl Regs {
         Ok(())
     }
 
-    /// Tell RCC whether the RTC needs RTCCLK, and PWR whether it requests its
-    /// interrupt.
+    /// Tell RCC whether the RTC needs RTCCLK, PWR whether it requests its
+    /// interrupt, and TAMP whether the calendar has overflowed.
     fn publish(&mut self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
         let requests = self.misr() != 0;
-        if let Some((driver, high)) = &mut self.line
-            && *high != requests
-        {
-            *high = requests;
-            cx.drive(*driver, if requests { Drive::High } else { Drive::Low });
+        let overflowed = self.overflowed;
+        if let Some(Signals { wakes, overflows }) = &mut self.signals {
+            cx.shared_mut::<Shared>().calendar_overflowed = overflowed;
+            wakes.set(requests, cx);
+            overflows.set(overflowed.is_some(), cx);
         }
     }
 
@@ -1179,6 +1235,7 @@ impl Regs {
         regs.rsf_kept = false;
         regs.shadow_from = 0;
         regs.left_init = None;
+        regs.overflowed = None;
         regs.reset = None;
         regs
     }
@@ -1195,8 +1252,10 @@ impl Regs {
         };
         let [a, b, wakeup] = self.events.map(|event| event.next);
         let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise()];
-        let edge = edges.into_iter().flatten().min()?;
-        Some(cx.clock.edge_at_or_after(clock.edge(edge)?))
+        let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
+        let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
+        let time = event.into_iter().chain(overflow).min()?;
+        Some(cx.clock.edge_at_or_after(time))
     }
 
     pub fn interrupts(&self, cycle: u64) -> u64 {
@@ -1424,6 +1483,7 @@ impl Regs {
         self.counter =
             Some(Counter { seconds, weekday, ss: self.prediv_s(), from: Some(from), stop: None });
         self.init = None;
+        self.overflowed = None;
         self.left_init = Some(Regs::now(cx));
         self.shadow = (tr, dr, self.prediv_s());
         self.rsf_from = from;
@@ -1714,8 +1774,8 @@ impl Registers for Regs {
             self.clone_from(initial);
             return;
         }
-        // The function starts again, and has let go of the line.
-        self.line = initial.line;
+        // The function starts again, and has let go of them.
+        self.signals = initial.signals;
         let in_init = self.init.take().is_some();
         self.shadow = (0, DR_RESET, 0);
         self.held = (0, DR_RESET);
@@ -1734,6 +1794,6 @@ impl Registers for Regs {
 }
 
 #[cfg(test)]
-mod g0_tests;
+pub(crate) mod g0_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

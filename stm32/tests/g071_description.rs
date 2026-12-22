@@ -232,6 +232,12 @@ const DIFFERENCES: &[&str] = &[
     "SPI2: SVD has SIDR at 0x3FC",
     "SYSCFG: size None, SVD Some(100)",
     "TAMP: interrupts [2], SVD []",
+    // RM0444 rev 6 section 31.6 has no TAMP registers past BKP4R.
+    "TAMP: SVD has HWCFGR2 at 0x3EC",
+    "TAMP: SVD has HWCFGR1 at 0x3F0",
+    "TAMP: SVD has VERR at 0x3F4",
+    "TAMP: SVD has IPIDR at 0x3F8",
+    "TAMP: SVD has SIDR at 0x3FC",
     // RM0444 rev 6 section 21.4.14: ARR resets to 0xFFFF. The SVD gives 0.
     "TIM1.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
     // RM0444 rev 6 section 21.4.29: TIM1 has TISEL at 0x68.

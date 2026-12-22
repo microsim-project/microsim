@@ -21,7 +21,7 @@ use crate::testing::in_u1;
 use crate::testing::place_crystal;
 
 const RTC: u32 = 0x4000_2800;
-pub(super) const RCC_APBENR1: u32 = 0x4002_103C;
+pub(crate) const RCC_APBENR1: u32 = 0x4002_103C;
 const RCC_CSR1: u32 = 0x4002_105C;
 /// RCC_APBENR1's RTCAPBEN. RM0490 rev 6 section 6.4.14.
 const RTCAPBEN: u32 = 1 << 10;
@@ -41,7 +41,7 @@ const PERIOD: u64 = 375;
 
 /// PREDIV_A = 0 and PREDIV_S = 3: a tick of ck_apre at each RTCCLK edge, and
 /// a second every four.
-pub(super) const FAST: u32 = 0x0000_0003;
+pub(crate) const FAST: u32 = 0x0000_0003;
 
 /// The cycle of RTCCLK edge `k`.
 fn edge(k: u64) -> u64 {
@@ -49,12 +49,12 @@ fn edge(k: u64) -> u64 {
 }
 
 /// RTC_TR for a time given in BCD.
-pub(super) fn tr(hours: u32, minutes: u32, seconds: u32) -> u32 {
+pub(crate) fn tr(hours: u32, minutes: u32, seconds: u32) -> u32 {
     hours << 16 | minutes << 8 | seconds
 }
 
 /// RTC_DR for a date given in BCD, and a week day from 1 for Monday.
-pub(super) fn dr(year: u32, weekday: u32, month: u32, date: u32) -> u32 {
+pub(crate) fn dr(year: u32, weekday: u32, month: u32, date: u32) -> u32 {
     year << 16 | weekday << 13 | month << 8 | date
 }
 
@@ -67,7 +67,7 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
 }
 
 /// Sleeps in a WFI loop.
-pub(super) const SLEEP: &[u8] = thumb_asm!(
+pub(crate) const SLEEP: &[u8] = thumb_asm!(
     "
         .word 0x20001000, main
         .thumb_func
@@ -77,7 +77,7 @@ pub(super) const SLEEP: &[u8] = thumb_asm!(
     "
 );
 
-pub(super) struct Bench {
+pub(crate) struct Bench {
     pub mcu: Standalone,
     /// The first edge of RTCCLK, and its period, in cycles.
     pub ready: u64,
