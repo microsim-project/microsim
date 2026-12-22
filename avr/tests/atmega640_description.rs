@@ -130,6 +130,23 @@ fn the_boot_sizes_are_those_of_table_29_13() {
     assert_eq!(avr_core(&chip).boot_words, atdf_boot_words(&chip, &atdf("ATmega2560")));
 }
 
+/// Table 30-7: the flash has 1024 pages of 128 words. The ATDF gives the
+/// page in bytes.
+#[test]
+fn a_flash_page_has_128_words_as_in_table_30_7() {
+    assert_eq!(avr_core(&atmega2560()).page_words, Some(128));
+    let atdf = atdf("ATmega2560");
+    let flash = atdf.address_space("prog").unwrap().segment("FLASH").unwrap();
+    assert_eq!(flash.page_size, Some(256));
+}
+
+/// Table 29-14: the No Read-While-Write section is the last 32 pages, from
+/// word 0x1F000 to 0x1FFFF. The ATDF does not give it.
+#[test]
+fn the_no_read_while_write_section_is_that_of_table_29_14() {
+    assert_eq!(avr_core(&atmega2560()).nrww_words, Some(0x1_FFFF - 0x1_F000 + 1));
+}
+
 /// Sections 8.1 to 8.3 and figure 8-2: 256K bytes of flash, 8K bytes of SRAM
 /// after the registers and the extended I/O, and 4K bytes of EEPROM.
 #[test]

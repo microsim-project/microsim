@@ -313,6 +313,12 @@ pub struct AvrCore {
     /// The boot loader section's size in words, for each value of the
     /// BOOTSZ fuse from 0. Empty for a chip without one.
     pub boot_words: Vec<u32>,
+    /// The size of a flash page in words, which self-programming erases and
+    /// writes at once, if described.
+    pub page_words: Option<u32>,
+    /// The size in words of the No Read-While-Write section at the end of
+    /// the flash, which the CPU halts to program, if described.
+    pub nrww_words: Option<u32>,
     /// The clock sources that the CKSEL fuses select from, if described.
     pub clocks: Option<AvrClocks>,
     pub checked: bool,
@@ -1221,6 +1227,8 @@ impl Loader<'_> {
                 instruction_set: core.instruction_set.clone(),
                 signature: core.signature.clone(),
                 boot_words: core.boot_words.clone(),
+                page_words: core.page_words,
+                nrww_words: core.nrww_words,
                 clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
                     cksel: clocks.cksel.clone(),
                     external_max_hz: clocks.external_max_hz,

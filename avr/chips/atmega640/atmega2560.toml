@@ -10,11 +10,15 @@ signals = ["RESET"]
 # DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, and
 # with EICALL, EIJMP and ELPM where the flash needs them, which DS40002211A
 # chapter 34 gives this chip. Table 30-6: the signature bytes. Table 29-13:
-# the boot loader section's size in words, by BOOTSZ.
+# the boot loader section's size in words, by BOOTSZ. Table 30-7: pages of 128
+# words. Table 29-14: the No Read-While-Write section is the last 32 pages,
+# from word 0x1F000.
 [core.avr]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x98, 0x01]
 boot_words = [4096, 2048, 1024, 512]
+page_words = 128
+nrww_words = 4096
 checked = true
 
 # Table 10-1: the clock sources by CKSEL, as on the ATmega328P. Table 10-13:
@@ -725,4 +729,13 @@ checked = true
 type = "resistance"
 minimum = "30 kohm"
 maximum = "60 kohm"
+checked = true
+
+# How long a page erase, a page write or a write of the lock bits by SPM
+# takes, for which the datasheet has no symbol. Section 29.6.12 and table
+# 29-6: the calibrated RC oscillator times it.
+[parameter.tSPM]
+type = "time"
+minimum = "3.7 ms"
+maximum = "4.5 ms"
 checked = true

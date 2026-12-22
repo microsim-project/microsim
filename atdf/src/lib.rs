@@ -85,6 +85,9 @@ pub struct Segment {
     pub kind: String,
     pub start: u32,
     pub size: u32,
+    /// The size in bytes of the pages it is programmed in, where the file
+    /// gives it.
+    pub page_size: Option<u32>,
 }
 
 /// One peripheral of the device: an instance of a [`Module`].
@@ -441,6 +444,7 @@ impl<'a, 'input> Cx<'a, 'input> {
                     kind: self.attribute(segment, "type")?.into(),
                     start: self.number(segment, "start")?,
                     size: self.number(segment, "size")?,
+                    page_size: self.optional_number(segment, "pagesize")?,
                 })
             })
             .collect::<Result<_, Error>>()?;

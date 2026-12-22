@@ -11,7 +11,7 @@ const SAMPLE: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
     <device name="ATtest" architecture="AVR8" family="megaAVR">
       <address-spaces>
         <address-space endianness="little" name="prog" id="prog" start="0x0000" size="0x8000">
-          <memory-segment start="0x0000" size="0x8000" type="flash" name="FLASH"/>
+          <memory-segment start="0x0000" size="0x8000" type="flash" name="FLASH" pagesize="0x80"/>
         </address-space>
         <address-space endianness="little" name="data" id="data" start="0" size="2304">
           <memory-segment type="io" size="0x00e0" start="0x0020" name="MAPPED_IO"/>
@@ -73,6 +73,9 @@ fn a_device_is_read_with_its_memories_peripherals_and_interrupts() {
     assert_eq!((data.start, data.size), (0, 2304), "decimal numbers too");
     let ram = data.segment("IRAM").unwrap();
     assert_eq!((&ram.kind[..], ram.start, ram.size), ("ram", 0x100, 0x800));
+    assert_eq!(ram.page_size, None);
+    let flash = device.address_space("prog").unwrap().segment("FLASH").unwrap();
+    assert_eq!(flash.page_size, Some(0x80));
 
     let usart = device.peripheral("USART0").unwrap();
     assert_eq!(usart.module, "USART");

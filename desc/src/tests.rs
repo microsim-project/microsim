@@ -176,6 +176,8 @@ signals = ["RESET"]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x95, 0x0F]
 boot_words = [2048, 1024, 512, 256]
+page_words = 64
+nrww_words = 2048
 
 [core.avr.clocks]
 cksel = ["external", "reserved", "rc", "full_swing_crystal"]
@@ -1539,6 +1541,12 @@ fn an_avr_core_has_its_signature_and_boot_sizes() {
     let Core::Avr(core) = avr().core else { panic!("not an AVR") };
     assert_eq!(core.signature, [0x1E, 0x95, 0x0F]);
     assert_eq!(core.boot_words, [2048, 1024, 512, 256]);
+}
+
+#[test]
+fn an_avr_core_has_its_flash_pages_and_no_read_while_write_section() {
+    let Core::Avr(core) = avr().core else { panic!("not an AVR") };
+    assert_eq!((core.page_words, core.nrww_words), (Some(64), Some(2048)));
 }
 
 #[test]

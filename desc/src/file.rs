@@ -217,6 +217,8 @@ pub struct AvrCore {
     pub signature: Vec<u8>,
     #[serde(default)]
     pub boot_words: Vec<u32>,
+    pub page_words: Option<u32>,
+    pub nrww_words: Option<u32>,
     pub clocks: Option<AvrClocks>,
     #[serde(default)]
     pub checked: bool,
