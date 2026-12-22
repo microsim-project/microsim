@@ -16,8 +16,9 @@ use crate::chip::domain::Oscillate;
 use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
-use crate::sim::net::{Drive, DriverId, NetId, Nets};
+use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
 use crate::sim::{Clock, ClockChange, Effect, Time};
+use crate::units::Voltage;
 
 pub mod task;
 
@@ -683,6 +684,16 @@ impl<'a> BusCx<'a> {
     pub fn pass_on(&mut self, driver: DriverId, drive: Drive) {
         let time = self.moment();
         self.effects.push(Effect::Drive { driver, drive, time });
+    }
+
+    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// `net` against `volts` above `against` from the time being processed on,
+    /// as a peripheral does whose registers select a comparator's inputs. It
+    /// reads so once the poll or the access is over. If that changes its
+    /// reading, it counts as a change of `net`.
+    pub fn aim_crossing(&mut self, crossing: InputId, net: NetId, against: NetId, volts: Voltage) {
+        let time = self.moment();
+        self.effects.push(Effect::AimCrossing { crossing, net, against, volts, time });
     }
 
     /// Whether the peripheral being polled is polled because its waker was

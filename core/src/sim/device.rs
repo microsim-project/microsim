@@ -70,6 +70,15 @@ pub enum Effect {
         volts: Voltage,
         time: Time,
     },
+    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// `net` against `volts` above `against` from `time` on.
+    AimCrossing {
+        crossing: InputId,
+        net: NetId,
+        against: NetId,
+        volts: Voltage,
+        time: Time,
+    },
     /// Something probably wrong was noticed. See [`crate::finding`]. The
     /// simulation names the component of whoever asked.
     Finding(Finding<()>),

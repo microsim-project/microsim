@@ -263,7 +263,10 @@ impl Sim {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
                 Effect::MoveCrossing { crossing, volts, time } => {
-                    moves.push((crossing, volts, time));
+                    moves.push((crossing, None, volts, time));
+                }
+                Effect::AimCrossing { crossing, net, against, volts, time } => {
+                    moves.push((crossing, Some((net, against)), volts, time));
                 }
                 Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
@@ -273,8 +276,14 @@ impl Sim {
         }
         drives.sort_by_key(|&(_, _, time)| time);
         self.nets.drive_together(drives);
-        for (crossing, volts, time) in moves {
-            self.nets.move_crossing(crossing, volts.as_volts(), time);
+        for (crossing, nets, volts, time) in moves {
+            let volts = volts.as_volts();
+            match nets {
+                None => self.nets.move_crossing(crossing, volts, time),
+                Some((net, against)) => {
+                    self.nets.aim_crossing(crossing, net, against, volts, time);
+                }
+            }
         }
     }
 

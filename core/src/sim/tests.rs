@@ -77,6 +77,34 @@ fn a_comparator_that_is_moved_reads_against_its_new_voltage() {
     assert_eq!(read, [Level::Low, Level::High, Level::High]);
 }
 
+/// As a comparator whose inputs a multiplexer selects: it follows the nets it
+/// is aimed at, and no longer those before.
+#[test]
+fn a_comparator_that_is_aimed_elsewhere_reads_its_new_nets() {
+    let us = Time::from_us;
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let [a, b, reference] = ["A", "B", "REF"].map(|name| sim.add_net(name));
+    let [of_a, of_b, of_reference] =
+        [(a, 1.0), (b, 2.0), (reference, 1.5)].map(|(net, v)| sim.add_source(net, rails.gnd, v));
+    let nets = sim.nets_mut();
+    let crossing = nets.add_movable_crossing(a, rails.gnd, 0.5, Time::ZERO);
+    assert_eq!(nets.reading(crossing), Level::High);
+    nets.aim_crossing(crossing, a, reference, 0.0, us(1));
+    assert_eq!((nets.input_net(crossing), nets.reading(crossing)), (a, Level::Low));
+    let changes = nets.changes(b);
+    nets.aim_crossing(crossing, b, reference, 0.0, us(2));
+    assert_eq!((nets.input_net(crossing), nets.reading(crossing)), (b, Level::High));
+    assert_eq!(nets.changes(b), changes + 1);
+    nets.set_source(of_a, 0.0, us(3));
+    nets.set_source(of_reference, 2.5, us(4));
+    assert_eq!(nets.reading(crossing), Level::Low);
+    nets.set_source(of_b, 3.0, us(5));
+    let expected = [(0, true), (1, false), (2, true), (4, false), (5, true)]
+        .map(|(at, high)| (us(at), if high { Level::High } else { Level::Low }));
+    assert_eq!(nets.readings(crossing), expected);
+}
+
 #[test]
 #[should_panic(expected = "only a comparator that was registered as movable")]
 fn a_comparator_that_others_may_share_cannot_be_moved() {

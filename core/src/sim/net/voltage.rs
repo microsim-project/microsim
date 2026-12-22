@@ -238,6 +238,34 @@ impl Nets {
         self.reread_these(&[crossing.0 as usize], time);
     }
 
+    /// Have `crossing`, which [`Nets::add_movable_crossing`] registered, read
+    /// `net` against `volts` above `against` from `time` on, as a comparator
+    /// whose inputs a multiplexer selects. If that changes its reading, it
+    /// counts as a change of `net`.
+    pub fn aim_crossing(
+        &mut self,
+        crossing: InputId,
+        net: NetId,
+        against: NetId,
+        volts: f64,
+        time: Time,
+    ) {
+        let input = &mut self.inputs[crossing.0 as usize];
+        let Compare::Movable { against: before, .. } = input.compare else {
+            panic!("only a comparator that was registered as movable can be aimed");
+        };
+        for net in [input.net, before] {
+            self.nets[net.0 as usize].inputs.retain(|&index| index != crossing.0);
+        }
+        input.net = net;
+        input.compare = Compare::Movable { against, volts };
+        self.nets[net.0 as usize].inputs.push(crossing.0);
+        if against != net {
+            self.nets[against.0 as usize].inputs.push(crossing.0);
+        }
+        self.reread_these(&[crossing.0 as usize], time);
+    }
+
     /// Register an input on `net` that reads as `compare` says, or find the
     /// one that does already unless it is movable. It reads again when `net`
     /// changes, and so does a comparator when the net it compares against does.
