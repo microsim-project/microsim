@@ -520,7 +520,7 @@ fn rst_pin(device: &Description, pins: &Pins) -> Option<Pin> {
 /// description's, in its order.
 fn place_counting(mut chip: Chip, device: &Description) -> Chip {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
-        if matches!(&peripheral.kind[..], "usci_a" | "usci_b") {
+        if matches!(&peripheral.kind[..], "usci_a" | "usci_b" | "timer_a3") {
             let domain = chip.add_following_oscillator();
             chip.place(PeripheralId::from_index(index), domain);
         }

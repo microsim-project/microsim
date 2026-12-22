@@ -18,7 +18,9 @@
 //! direction, and reads as 0. TAIFG is set as the timer counts to 0: from
 //! TACCR0 in up mode, from 0FFFFh in continuous mode and from 1 in up/down
 //! mode. SCG1 turns SMCLK off, SLAU144K section 2.3, which stops a timer
-//! that counts it, and a clock with no oscillator has no edges.
+//! that counts it, and a clock with no oscillator has no edges. The timer
+//! counts in a clock domain of its own, so it acts at its clock's edges,
+//! whatever MCLK (see [`crate::bcs::Counting`]).
 //!
 //! # Capture/compare blocks
 //!
@@ -101,7 +103,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 
-use crate::bcs::{Line, Tick};
+use crate::bcs::{Counting, Line, Tick};
 use crate::port::{Pin, Pins};
 use crate::reset;
 use crate::sfr::Shared;
@@ -272,6 +274,8 @@ pub struct Regs {
     vectors: [u32; 2],
     /// The timer counted as a PUC came.
     through_puc: bool,
+    /// The timer's clock domain.
+    counting: Counting,
 }
 
 pub type Timer = Async<Regs>;
@@ -338,14 +342,15 @@ pub fn new(
         inputs: Arc::new(inputs.collect()),
         vectors,
         through_puc: false,
+        counting: Counting::default(),
     };
     Ok(Async::new(regs, move |cx| behaviour(cx, drivers.clone())))
 }
 
 /// Start once the chip runs, then keep the registers worked out and drive
 /// the outputs: again after a write, after the core sleeps or wakes, after
-/// MCLK changes, at the next count that does something, and at a change of
-/// a capture input.
+/// its clock changes, at the next count that does something, and at a change
+/// of a capture input.
 async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
     cx.running().await;
     cx.access(Regs::start);
@@ -355,6 +360,8 @@ async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
+            let clock = regs.clock.filter(|_| regs.mode() != Mode::Stop);
+            regs.counting.follow(clock, bus);
             let wake = regs.next_count().map(|time| bus.clock.edge_at_or_after(time));
             let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
             (wake, outputs, regs.capture_nets())
@@ -982,6 +989,8 @@ impl Registers for Regs {
         self.through_puc = self.mode() != Mode::Stop;
         self.unsettled |= cause == Reset::Watchdog;
         (self.at, self.smclk_off) = (None, false);
+        // The reset has the domain follow MCLK again.
+        self.counting = Counting::default();
     }
 }
 

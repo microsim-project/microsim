@@ -288,6 +288,32 @@ fn lpm3_stops_a_timer_that_counts_smclk() {
 
 // ---- output unit ----
 
+/// The timer counts SMCLK, at 1 MHz here, whatever MCLK: with MCLK at an
+/// eighth of that, reset/set mode still has OUTx high for TACCR1 + 1 = 11
+/// counts of a period of TACCR0 + 1 = 21, not at MCLK's edges, 8 µs apart.
+/// SLAU144K sections 12.2.1 and 12.2.5.
+#[test]
+fn the_timer_counts_smclk_whatever_mclk() {
+    let mcu = run_to(
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x30, &0x0058
+             bis.b #0x04, &0x0026
+             bis.b #0x04, &0x0022
+             mov #20, &0x0172
+             mov #10, &0x0174
+             mov #0x00e0, &0x0164
+             mov #0x0210, &0x0160
+             jmp ."
+        ),
+        Time::from_ms(1),
+    );
+    let (rising, falling) = edges(&mcu, "P1.2");
+    assert_eq!(spans(&rising[..4]), [21, 21, 21]);
+    let high: Vec<u64> = rising.iter().zip(&falling).map(|(&r, &f)| (f - r).as_ps()).collect();
+    assert_eq!(high[..4], [11_000_000; 4]);
+}
+
 /// "The output signal OUTx is defined by the OUTx bit" in output mode 0,
 /// and "updates immediately". SLAU144K table 12-2.
 #[test]
