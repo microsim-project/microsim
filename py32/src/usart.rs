@@ -2,14 +2,14 @@
 //!
 //! The registers are laid out as the STM32F1's, with one status register whose
 //! flags are cleared by reading it and then using the data register.
-//! Asynchronous mode, 8 or 9 bits with or without parity, one or two stop bits,
-//! oversampling by 16.
+//! Asynchronous and synchronous mode, 8 or 9 bits with or without parity, one
+//! or two stop bits.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter, a
 //! receiver and a watch on CTS side by side. Its pins are the signals
-//! `<name>_TX`, `<name>_RX`, `<name>_CTS` and `<name>_RTS`, which the GPIO
-//! ports route to pins in alternate-function mode.
+//! `<name>_TX`, `<name>_RX`, `<name>_CTS`, `<name>_RTS` and `<name>_CK`, which
+//! the GPIO ports route to pins in alternate-function mode.
 //!
 //! # Timing
 //!
@@ -68,12 +68,44 @@
 //! the receiver hears what the transmitter sends, unless RE is clear. The line
 //! needs a pull-up: a start bit on one that floated is a finding, and no frame.
 //!
+//! Oversampling by 8 (OVER8): the manual has the bit, and neither the baud rate
+//! nor the samples. Puya's HAL has a baud rate of fCK / (8 * USARTDIV), with
+//! the fraction of USARTDIV in the low three bits of USART_BRR
+//! (`UART_BRR_SAMPLING8`), as ST's USART has. A bit is the majority of its
+//! samples 4, 5 and 6 of 8, as ST's is (RM0490 rev 6 section 26.5.6). ST has
+//! the same samples of a start bit for both, which cannot be with 8 of them. So
+//! a start bit is one with samples 2 to 6 low, none with all of them high, and
+//! a fault otherwise.
+//!
+//! Synchronous mode (section 26.3.8, figures 26-10 and 26-11): with CLKEN, CK
+//! has a clock pulse in each data bit of a frame that is sent, but for the last
+//! one with LBCL clear, and is at CPOL otherwise. It has an edge in the middle
+//! of the bit, and the other at its start with CPHA set or at its end without.
+//! The receiver works with the transmitter: it takes the level of RX in the
+//! middle of each data bit of the frame that is sent, the last one whatever
+//! LBCL is, as the figures' capture strobe has it. The frame is in USART_DR
+//! when an asynchronous one would be, and it has no noise and no framing error.
+//! A receiver that is enabled during a frame starts with the next. The model
+//! never sets IDLE.
+//!
+//! Automatic baud rate detection (section 26.3.6): with ABREN and ABRF clear,
+//! the next character sets USART_BRR. The receiver counts the PCLK cycles that
+//! see the start bit low (ABRMOD 0), or the start bit and the first data bit,
+//! from falling edge to falling edge, of which it takes half, rounded down
+//! (ABRMOD 1). It then receives the character at that rate, and ABRF is set
+//! with RXNE. The manual has an error if RX is not "sufficiently synchronized",
+//! and no limit. The edge between the two bits may be 1/16 of a bit off. From
+//! 5/16 on, as in a character that starts with 11 or 010, it is an error,
+//! and a fault between the two. A bit that is not 16 to 65535 cycles long is an
+//! error as well. An error sets ABRE, ABRF, RXNE and FE as it is found, and
+//! leaves USART_BRR and USART_DR as they are. Writing 1 to ABRRQ clears ABRF
+//! and ABRE.
+//!
 //! # Flags
 //!
 //! Reading USART_SR and then USART_DR clears PE, FE, NE, ORE and IDLE, and
-//! reading
-//! USART_SR and then writing USART_DR clears TC. The model clears those that
-//! USART_SR showed when it was last read. So an ORE raised between the two
+//! reading USART_SR and then writing USART_DR clears TC. The model clears those
+//! that USART_SR showed when it was last read. So an ORE raised between the two
 //! reads stays, with RXNE clear, as section 26.3.3.5 describes. It also means
 //! that TC stays set through a transmission whose first write had no read of
 //! USART_SR before it.
@@ -99,11 +131,12 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: oversampling by 8, automatic baud rate detection,
-//! synchronous mode, disabling the transmitter while it is sending, changing
-//! HDSEL while UE is set, a break with CTSE set, which may or may not wait for
-//! CTS, and mute mode until an idle line before a first character, as the USART
-//! would not wake.
+//! A fault when selected: disabling the transmitter while it is sending,
+//! changing HDSEL while UE is set, a break with CTSE set, which may or may not
+//! wait for CTS, mute mode until an idle line before a first character, as the
+//! USART would not wake, synchronous mode with half-duplex mode, mute mode,
+//! IDLEIE or automatic baud rate detection, and that with mute mode or
+//! oversampling by 8.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
 // a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
 // the end of a single stop bit, the phase of the receiver's samples against the
@@ -111,6 +144,11 @@
 // against RXNE and what it is with RE clear, when IDLE rises, and whether it
 // does before the first character, or again without one, whether a break goes
 // before data that waits, whether it waits for CTS, and when SBK clears.
+// TODO: measure on hardware: the samples with OVER8 and what bit 3 of USART_BRR
+// does with it. When RXNE and TC rise in synchronous mode, and whether IDLE
+// does. How automatic baud rate detection rounds, how far off an edge may be,
+// what it leaves in USART_BRR and USART_DR after an error, and whether writing
+// 0 to ABRF clears it.
 // TODO: check on hardware whether clearing UE resets the flags. The manual does
 // not say, and the model keeps them.
 
@@ -128,6 +166,12 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
+
+use self::auto_baud::{Detected, detect};
+use self::sync::Sync;
+
+mod auto_baud;
+mod sync;
 
 /// The electrical characteristics of the model's driver on the TX signal
 /// inside the chip.
@@ -154,6 +198,9 @@ pub const RXNE: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
 pub const CTS: u32 = 1 << 9;
+pub const ABRF: u32 = 1 << 10;
+pub const ABRE: u32 = 1 << 11;
+pub const ABRRQ: u32 = 1 << 12;
 /// The flags of what is wrong with a frame.
 const ERRORS: u32 = PE | FE | NE | ORE;
 /// The flags that reading USART_SR and then USART_DR clears.
@@ -180,13 +227,13 @@ const CR1_UNMODELLED: &[(u32, &str)] = &[(!0x3FFF, "a reserved bit of USART_CR1"
 
 // USART_CR2.
 const ADD: u32 = 0xF;
+pub const LBCL: u32 = 1 << 8;
+pub const CPHA: u32 = 1 << 9;
+pub const CPOL: u32 = 1 << 10;
+pub const CLKEN: u32 = 1 << 11;
 const STOP: u32 = 1 << 13;
-/// What the model does not have in CR2. CPOL, CPHA and LBCL do nothing without
-/// CLKEN.
-const CR2_UNMODELLED: &[(u32, &str)] = &[
-    (1 << 11, "USART synchronous mode (CLKEN)"),
-    (!0x3FFF | 1 << 12 | 0xF << 4, "a reserved bit of USART_CR2"),
-];
+const CR2_UNMODELLED: &[(u32, &str)] =
+    &[(!0x3FFF | 1 << 12 | 0xF << 4, "a reserved bit of USART_CR2")];
 
 // USART_CR3.
 const EIE: u32 = 1 << 0;
@@ -196,9 +243,12 @@ pub const DMAT: u32 = 1 << 7;
 pub const RTSE: u32 = 1 << 8;
 pub const CTSE: u32 = 1 << 9;
 pub const CTSIE: u32 = 1 << 10;
+pub const OVER8: u32 = 1 << 11;
+pub const ABREN: u32 = 1 << 12;
+/// ABRMOD's low bit: measure two bits rather than one.
+pub const ABRMOD: u32 = 1 << 13;
 const CR3_UNMODELLED: &[(u32, &str)] = &[
-    (1 << 11, "USART oversampling by 8 (OVER8)"),
-    (0b111 << 12, "USART automatic baud rate detection (ABREN, ABRMOD)"),
+    (1 << 14, "a reserved ABRMOD of USART_CR3"),
     (!0x7FFF | 0b11 << 4 | 0b11 << 1, "a reserved bit of USART_CR3"),
 ];
 
@@ -217,19 +267,20 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("RX", Direction::In),
     ("CTS", Direction::In),
     ("RTS", Direction::Out),
+    ("CK", Direction::Out),
 ];
 
 /// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
-    let [tx, rx, cts, rts] =
-        ["TX", "RX", "CTS", "RTS"].map(|signal| cx.signal(&format!("{name}_{signal}")));
+    let [tx, rx, cts, rts, ck] =
+        ["TX", "RX", "CTS", "RTS", "CK"].map(|signal| cx.signal(&format!("{name}_{signal}")));
     let tx_in = cx.signal(&input_signal(&format!("{name}_TX")));
-    let [tx, rts] = [tx, rts].map(|signal| cx.sim.add_driver(signal, INTERNAL));
+    let [tx, rts, ck] = [tx, rts, ck].map(|signal| cx.sim.add_driver(signal, INTERNAL));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let requests = Requests::add(name, cx);
     let regs =
-        Regs::new(description, cx.gate(name), irq, Pins { tx, tx_in, rx, cts, rts }, requests);
+        Regs::new(description, cx.gate(name), irq, Pins { tx, tx_in, rx, cts, rts, ck }, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -259,12 +310,16 @@ async fn transmit(cx: &Cx<Regs>) {
             drive_outputs(cx);
             cx.drive(tx, Drive::Low);
             cx.clocks(frame.bit()).await;
-            for index in 0..frame.data_bits {
-                cx.drive(tx, if data >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                cx.clocks(frame.bit()).await;
+            if let Some(sync) = cx.regs(|regs| Sync::of(regs)) {
+                sync.exchange(cx, tx, data, frame).await;
+            } else {
+                for index in 0..frame.data_bits {
+                    cx.drive(tx, if data >> index & 1 != 0 { Drive::High } else { Drive::Low });
+                    cx.clocks(frame.bit()).await;
+                }
+                cx.drive(tx, Drive::High);
+                cx.clocks(frame.stop_bits * frame.bit()).await;
             }
-            cx.drive(tx, Drive::High);
-            cx.clocks(frame.stop_bits * frame.bit()).await;
             let now = cx.now();
             cx.regs(|regs| regs.frame_sent(now));
         }
@@ -348,10 +403,16 @@ async fn receive(cx: &Cx<Regs>) {
             let waits = [cx.changed(rx), cx.written()].into_iter();
             first(waits.chain(idle.map(|cycle| cx.until(cycle)))).await;
         };
-        let (epoch, frame) = cx.regs(|regs| {
+        let (epoch, detects) = cx.regs(|regs| {
             regs.receiving = true;
-            (regs.rx_epoch, regs.frame())
+            regs.measuring = regs.detects_baud_rate();
+            (regs.rx_epoch, regs.measuring)
         });
+        if detects && !measure(cx, rx, start).await {
+            drive_outputs(cx);
+            continue;
+        }
+        let frame = cx.regs(|regs| regs.frame());
         let received = receive_frame(cx, rx, start, epoch, frame).await;
         let now = cx.now();
         cx.regs(|regs| {
@@ -361,15 +422,42 @@ async fn receive(cx: &Cx<Regs>) {
             }
             regs.receiving = false;
             regs.search_from =
-                start + frame.sample(if received.is_some() { frame.stop_bit() } else { 0 }, 10);
+                start + frame.last_sample(if received.is_some() { frame.stop_bit() } else { 0 });
             if let Some(received) = received {
                 regs.receive(&received, now);
+                if detects {
+                    regs.raise(ABRF, now);
+                }
                 // RX fell a cycle before sample 1.
                 regs.character_end = Some(start - 1 + frame.length());
             }
         });
         drive_outputs(cx);
     }
+}
+
+/// Set USART_BRR by the character whose start bit's sample 1 is cycle `start`.
+/// Returns whether that worked.
+async fn measure(cx: &Cx<Regs>, rx: NetId, start: u64) -> bool {
+    let detected = detect(cx, rx, start).await;
+    let now = cx.now();
+    cx.regs(|regs| regs.measuring = false);
+    match detected {
+        Detected::Bit(length) => {
+            cx.regs(|regs| regs.brr = u32::try_from(length).expect("it is in range"));
+            return true;
+        }
+        Detected::Error => cx.regs(|regs| {
+            regs.receiving = false;
+            regs.search_from = now;
+            regs.baud_rate_error(now);
+        }),
+        Detected::Fault(fault) => {
+            cx.fault(fault);
+            std::future::pending::<()>().await;
+        }
+    }
+    false
 }
 
 /// Drive RTS and the DMA requests, if they changed.
@@ -398,24 +486,37 @@ async fn receive_frame(
     frame: Frame,
 ) -> Option<Received> {
     let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
-    let highs = |bit: u64, samples: [u64; 3]| {
+    let highs = |bit: u64, samples: &[u64]| {
         samples.iter().filter(|&&k| level_at(cx, rx, first + frame.sample(bit, k))).count()
     };
-    cx.until(first + frame.sample(0, 10)).await;
+    cx.until(first + frame.last_sample(0)).await;
     if !still_on() {
         return None;
     }
-    let (early, late) = (highs(0, [3, 5, 7]), highs(0, [8, 9, 10]));
-    if early > 1 || late > 1 {
-        return None;
-    }
-    let mut received = Received { data: 0, noise: early + late > 0, framing_error: false };
+    let noise = if frame.over8 {
+        match highs(0, &[2, 3, 4, 5, 6]) {
+            0 => false,
+            5 => return None,
+            _ => {
+                let what = "a start bit with noise in it, with USART oversampling by 8 (OVER8)";
+                cx.fault(unmodelled(what));
+                return std::future::pending().await;
+            }
+        }
+    } else {
+        let (early, late) = (highs(0, &[3, 5, 7]), highs(0, &[8, 9, 10]));
+        if early > 1 || late > 1 {
+            return None;
+        }
+        early + late > 0
+    };
+    let mut received = Received { data: 0, noise, framing_error: false };
     for bit in 1..=frame.stop_bit() {
-        cx.until(first + frame.sample(bit, 10)).await;
+        cx.until(first + frame.last_sample(bit)).await;
         if !still_on() {
             return None;
         }
-        let highs = highs(bit, [8, 9, 10]);
+        let highs = highs(bit, frame.middle());
         received.noise |= highs == 1 || highs == 2;
         if bit == frame.stop_bit() {
             received.framing_error = highs < 2;
@@ -453,8 +554,9 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
 /// A frame's format and timing.
 #[derive(Clone, Copy)]
 struct Frame {
-    /// The length of a bit in PCLK cycles: USART_BRR.
-    brr: u64,
+    /// The length of a bit in PCLK cycles.
+    period: u64,
+    over8: bool,
     /// HCLK cycles per PCLK cycle.
     pclk: u64,
     /// The bits between the start and the stop bit, 8 or 9.
@@ -465,13 +567,36 @@ struct Frame {
 impl Frame {
     /// The length of a bit in HCLK cycles.
     fn bit(self) -> u64 {
-        self.brr * self.pclk
+        self.period * self.pclk
     }
 
-    /// The HCLK cycles from sample 1 of the start bit to sample `k`, 1 to 16,
-    /// of a bit.
+    /// The HCLK cycles to the middle of a bit.
+    fn half(self) -> u64 {
+        self.period / 2 * self.pclk
+    }
+
+    /// The HCLK cycles from sample 1 of the start bit to sample `k`, 1 to 16 or
+    /// 8, of a bit.
     fn sample(self, bit: u64, k: u64) -> u64 {
-        (16 * bit + k - 1) * self.brr / 16 * self.pclk
+        let samples = if self.over8 { 8 } else { 16 };
+        (samples * bit + k - 1) * self.period / samples * self.pclk
+    }
+
+    /// The samples that give a bit's value.
+    fn middle(self) -> &'static [u64] {
+        if self.over8 { &[4, 5, 6] } else { &[8, 9, 10] }
+    }
+
+    /// The HCLK cycles from sample 1 of the start bit to the last sample that
+    /// counts of a bit.
+    fn last_sample(self, bit: u64) -> u64 {
+        self.sample(bit, if self.over8 { 6 } else { 10 })
+    }
+
+    /// The HCLK cycles from the start of the first stop bit until the frame is
+    /// in USART_DR.
+    fn taken(self) -> u64 {
+        if self.stop_bits == 2 { self.bit() } else { self.last_sample(0) }
     }
 
     /// The length of the frame in HCLK cycles.
@@ -494,6 +619,7 @@ struct Pins {
     rx: NetId,
     cts: NetId,
     rts: DriverId,
+    ck: DriverId,
 }
 
 /// The registers and flags.
@@ -527,6 +653,8 @@ pub struct Regs {
     idle_frame: bool,
     /// The receiver is in a frame.
     receiving: bool,
+    /// The receiver measures the baud rate.
+    measuring: bool,
     /// Counts the times the receiver was disabled, so that a frame being
     /// received then is dropped.
     rx_epoch: u64,
@@ -541,7 +669,7 @@ pub struct Regs {
     /// seen what RX did in it.
     slept_at: Option<u64>,
     /// The cycle at which each flag of USART_SR was last set, by bit number.
-    raised_at: [u64; 10],
+    raised_at: [u64; 12],
     /// The cycle up to which changes of CTS are in the flag.
     cts_seen: u64,
 }
@@ -556,6 +684,18 @@ impl Regs {
     /// What the transmitter drives TX with between frames.
     fn tx_at_rest(&self) -> Drive {
         if self.transmitter_on() && self.cr3 & HDSEL == 0 { Drive::High } else { Drive::HighZ }
+    }
+
+    /// What CK is driven with between frames.
+    fn ck_at_rest(&self) -> Drive {
+        let sync = Sync::of(self).filter(|_| self.transmitter_on());
+        sync.map_or(Drive::HighZ, Sync::at_rest)
+    }
+
+    /// Whether the receiver runs on its own, rather than with the transmitter
+    /// in synchronous mode.
+    fn listens(&self) -> bool {
+        self.receiver_on() && self.cr2 & CLKEN == 0
     }
 
     fn new(
@@ -587,12 +727,13 @@ impl Regs {
             sending: false,
             idle_frame: false,
             receiving: false,
+            measuring: false,
             rx_epoch: 0,
             search_from: 0,
             heard: false,
             character_end: None,
             slept_at: None,
-            raised_at: [0; 10],
+            raised_at: [0; 12],
             cts_seen: 0,
         }
     }
@@ -616,8 +757,11 @@ impl Regs {
     }
 
     fn frame(&self) -> Frame {
+        let brr = u64::from(self.brr);
+        let over8 = self.cr3 & OVER8 != 0;
         Frame {
-            brr: u64::from(self.brr),
+            period: if over8 { (brr >> 4) * 8 + (brr & 0x7) } else { brr },
+            over8,
             pclk: self.apb_divider,
             data_bits: if self.cr1 & M != 0 { 9 } else { 8 },
             stop_bits: if self.cr2 & STOP != 0 { 2 } else { 1 },
@@ -712,7 +856,7 @@ impl Regs {
         };
         let stop = (Bound::Excluded(clock.time_of_edge(last)), end);
         let changed = |net| nets.changes_in(net, stop).next().is_some();
-        if self.receiver_on() && changed(self.rx()) {
+        if self.listens() && changed(self.rx()) {
             return Some(unmodelled("a change of RX in Stop mode with a USART's receiver on"));
         }
         if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 && changed(self.pins.cts) {
@@ -724,7 +868,7 @@ impl Regs {
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell since
     /// the receiver started looking, by `now`, and the receiver is on.
     fn start_edge(&self, nets: &Nets, clock: &Clock, now: Time) -> Option<u64> {
-        if !self.receiver_on() {
+        if !self.listens() {
             return None;
         }
         let last = nets.changes_in(self.rx(), ..=now).next_back()?;
@@ -848,6 +992,31 @@ impl Regs {
         Ok(())
     }
 
+    /// A fault if the USART is on with settings that the manual does not have
+    /// together.
+    fn check_settings(&self) -> Result<(), PeripheralFault> {
+        let [cr1, cr2, cr3] =
+            [self.cr1, self.cr2, self.cr3].map(|cr| move |bits: u32| cr & bits != 0);
+        let refused = [
+            // Sections 26.3.8 and 26.3.9.
+            (cr2(CLKEN) && cr3(HDSEL), "USART synchronous mode (CLKEN) with HDSEL set"),
+            (cr2(CLKEN) && cr3(ABREN), "USART synchronous mode (CLKEN) with ABREN set"),
+            (
+                cr2(CLKEN) && cr1(RWU | WAKE | IDLEIE),
+                "USART synchronous mode (CLKEN) with RWU, WAKE or IDLEIE set",
+            ),
+            (cr3(ABREN) && cr1(RWU), "USART automatic baud rate detection with RWU set"),
+            // Section 26.3.6: "oversampling by 16 must be selected", though it
+            // goes on to give limits for oversampling by 8.
+            (cr3(ABREN) && cr3(OVER8), "USART automatic baud rate detection with OVER8 set"),
+            (cr3(OVER8) && self.brr & 1 << 3 != 0, "bit 3 of USART_BRR with OVER8 set"),
+        ];
+        match refused.iter().find(|&&(is_so, _)| is_so && self.cr1 & UE != 0) {
+            Some(&(_, what)) => Err(unmodelled(what)),
+            None => Ok(()),
+        }
+    }
+
     fn write_cr1(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         check(value, CR1_UNMODELLED)?;
         // Section 26.5.4: "the RWU bit cannot be modified by software when RXNE
@@ -879,6 +1048,9 @@ impl Regs {
             Some("disabling the USART transmitter while it is sending")
         } else if value & SBK != 0 && !sending {
             Some("a USART break character (SBK) while the transmitter is disabled")
+        } else if self.measuring && !receiving {
+            // Section 26.3.6: "the BRR value may be corrupted".
+            Some("disabling a USART's receiver during automatic baud rate detection")
         } else {
             None
         };
@@ -888,6 +1060,7 @@ impl Regs {
         }
         if was_sending != sending {
             cx.drive(self.pins.tx, self.tx_at_rest());
+            cx.drive(self.pins.ck, self.ck_at_rest());
         }
         if !was_sending && sending {
             self.idle_frame = true;
@@ -909,6 +1082,29 @@ impl Regs {
             self.apb_divider = shared.clocks.apb_divider();
         }
         Ok(())
+    }
+
+    /// A fault if the bits `changed` of USART_CR3 cannot change now.
+    fn check_cr3_change(&self, changed: u32) -> Result<(), PeripheralFault> {
+        let on = self.cr1 & UE != 0;
+        let refused = [
+            (on && changed & HDSEL != 0, "changing USART_CR3's HDSEL while UE is set"),
+            // Section 26.5.6: it "can only be written when UE = 0".
+            (on && changed & OVER8 != 0, "changing USART_CR3's OVER8 while UE is set"),
+            // The same section has ABRMOD writable with ABREN or UE at 0.
+            (
+                on && self.cr3 & ABREN != 0 && changed & ABRMOD != 0,
+                "changing USART_CR3's ABRMOD while ABREN and UE are set",
+            ),
+            (
+                self.receiving && changed & (ABREN | ABRMOD) != 0,
+                "changing USART_CR3's ABREN or ABRMOD during a frame",
+            ),
+        ];
+        match refused.iter().find(|&&(is_so, _)| is_so) {
+            Some(&(_, what)) => Err(unmodelled(what)),
+            None => Ok(()),
+        }
     }
 
     fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -944,10 +1140,17 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            // TC, RXNE and CTS are cleared by writing 0. ABRRQ asks for nothing
-            // while ABREN is 0, and Puya's HAL sets it along the way, as it
-            // clears a flag by writing the complement.
-            reg::SR => self.clear(!value & (TC | RXNE | CTS)),
+            // TC, RXNE and CTS are cleared by writing 0. Puya's HAL sets ABRRQ
+            // along the way, as it clears a flag by writing the complement.
+            reg::SR => {
+                if self.sr & ABRF != 0 && value & (ABRF | ABRRQ) == 0 {
+                    // Section 26.3.6 has that clear it, and section 26.5.1 has
+                    // the bit read-only.
+                    return Err(unmodelled("writing 0 to USART_SR's ABRF without ABRRQ"));
+                }
+                let requested = if value & ABRRQ != 0 { ABRF | ABRE } else { 0 };
+                self.clear(!value & (TC | RXNE | CTS) | requested);
+            }
             reg::DR => {
                 if !self.transmitter_on() {
                     return Err(unmodelled("writing USART_DR while the transmitter is disabled"));
@@ -964,24 +1167,40 @@ impl Regs {
                     return Err(unmodelled("a USART with USARTDIV below 1"));
                 }
                 self.brr = value;
+                self.check_settings()?;
             }
-            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR1 => {
+                self.write_cr1(value, cx)?;
+                self.check_settings()?;
+            }
             reg::CR2 => {
                 check(value, CR2_UNMODELLED)?;
                 if (self.cr2 ^ value) & STOP != 0 {
                     self.between_frames()?;
                 }
+                let clock = |cr2: u32| match cr2 & CLKEN {
+                    0 => 0,
+                    _ => cr2 & (CLKEN | CPOL | CPHA | LBCL),
+                };
+                // Section 26.3.8: "these bits cannot be changed when the
+                // transmitter or receiver is enabled".
+                if clock(self.cr2) != clock(value) && (self.transmitter_on() || self.receiver_on())
+                {
+                    return Err(unmodelled(
+                        "changing a USART's CLKEN, CPOL, CPHA or LBCL while it is enabled",
+                    ));
+                }
                 self.cr2 = value;
+                self.check_settings()?;
             }
             reg::CR3 => {
                 check(value, CR3_UNMODELLED)?;
-                if (self.cr3 ^ value) & HDSEL != 0 && self.cr1 & UE != 0 {
-                    return Err(unmodelled("changing USART_CR3's HDSEL while UE is set"));
-                }
+                self.check_cr3_change(self.cr3 ^ value)?;
                 if value & !self.cr3 & CTSE != 0 {
                     self.cts_seen = cx.cycle;
                 }
                 self.cr3 = value;
+                self.check_settings()?;
             }
             _ => return Err(self.names.no_model(offset)),
         }

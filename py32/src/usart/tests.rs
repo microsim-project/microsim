@@ -884,10 +884,8 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR1, SBK, "SBK"),
         (reg::CR1, RWU, "RWU"),
         (reg::CR1, 1 << 15, "reserved"),
-        (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),
-        (reg::CR3, 1 << 11, "OVER8"),
-        (reg::CR3, 1 << 12, "ABREN"),
+        (reg::CR3, 1 << 14, "ABRMOD"),
         (reg::DR, 0, "transmitter is disabled"),
         (reg::CR1, UE | TE, "USARTDIV below 1"),
     ] {
@@ -916,3 +914,5 @@ fn a_byte_written_to_dr_is_sent() {
     expected.extend(frame(300, 0x41, 8));
     assert_eq!(b.tx_history(), expected);
 }
+
+mod modes;
