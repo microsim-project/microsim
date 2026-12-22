@@ -1612,6 +1612,26 @@ fn a_signal_of_the_chip_has_input_thresholds_of_its_own() {
 }
 
 #[test]
+fn a_pad_has_input_thresholds_of_its_own() {
+    let own =
+        "PD0 = { thresholds = [{ vcc = 1.8, low = { of_vcc = 0.1 }, high = { of_vcc = 0.8 } }],";
+    let with_own = with(AVR_CHIP, "PD0 = {", own);
+    let chip = load(AVR_FAMILY, &avr_kinds(), &with_own).unwrap();
+    let given = |pad: &str| {
+        let pad = chip.pads.iter().find(|candidate| candidate.name == pad).unwrap();
+        pad.thresholds.iter().map(|t| (t.vcc, t.low.at(5.0), t.high.at(5.0))).collect::<Vec<_>>()
+    };
+    assert_eq!(given("PD0"), [(1.8, 0.5, 4.0)]);
+    assert_eq!(given("PD6"), [], "it has the chip's");
+    assert!(chip.unchecked().contains(&"thresholds of pad PD0 from 1.8 V".to_owned()));
+    let message = avr_error("PD0 = {", &own.replace("0.8", "0.05"));
+    assert_eq!(
+        message,
+        "thresholds of pad PD0 from 1.8 V do not lie between the rails, low below high"
+    );
+}
+
+#[test]
 fn signal_thresholds_are_of_a_signal_and_checked_as_the_ports_are() {
     let message = avr_error("[[signal_thresholds.RESET]]", "[[signal_thresholds.HWB]]");
     assert_eq!(message, "thresholds of HWB, which is not a signal");

@@ -36,12 +36,18 @@ fn wait(b: &mut Bench, cycles: u64) {
 }
 
 /// PVDO with VCC at `volts`, a few cycles later. VCC may go below what the chip
-/// is specified for, which is a finding.
+/// is specified for, which is a finding, and so is NRST then, whose thresholds
+/// are given from 1.7 V.
 fn below(b: &mut Bench, volts: f64) -> bool {
     b.mcu.set_volts(volts);
     let deadline = b.mcu.now() + Time::from_us(1);
     while b.mcu.run_to(deadline) != Ok(Stop::Deadline) {}
-    assert!(b.mcu.sim.findings().iter().all(|found| found.kind == FindingKind::SupplyRange));
+    let nrst = b.mcu.pin("PF2").unwrap();
+    assert!(b.mcu.sim.findings().iter().all(|found| match found.kind {
+        FindingKind::SupplyRange => true,
+        FindingKind::UnknownInput => found.net == Some(nrst),
+        _ => false,
+    }));
     b.read(SR) == PVDO
 }
 

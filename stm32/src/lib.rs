@@ -36,7 +36,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
@@ -78,6 +78,8 @@ pub mod timer;
 pub mod usart;
 pub mod wwdg;
 
+#[cfg(test)]
+mod input_voltage_tests;
 #[cfg(test)]
 mod testing;
 
@@ -182,17 +184,25 @@ impl Shared {
     }
 }
 
+/// A pin of the chip: its net, and the input that reads it by the pad's
+/// thresholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub net: NetId,
+    pub input: InputId,
+}
+
 /// The pins of a GPIO port as the port's inputs see them.
 #[derive(Clone, Copy, Debug)]
 pub struct PortInputs {
-    /// The net each GPIO is on: its pad's, unless SYSCFG remaps it (see
+    /// The pin each GPIO is on: its pad's, unless SYSCFG remaps it (see
     /// [`syscfg`]).
-    pub nets: [NetId; 16],
-    /// The net of each GPIO's own pad.
-    pub pads: [NetId; 16],
-    /// For a GPIO that a remap can leave without a pin, the net it is on
-    /// then.
-    pub loose: [Option<NetId>; 16],
+    pub pins: [Pin; 16],
+    /// The pin of each GPIO's own pad.
+    pub pads: [Pin; 16],
+    /// For a GPIO that a remap can leave without a pin, the net inside the
+    /// chip that it is on then.
+    pub loose: [Option<Pin>; 16],
     /// The pins in analog mode, one bit each, whose input buffer is off:
     /// they read as 0 (RM0490 rev 6 section 8.3.12).
     pub analog: u16,
@@ -233,6 +243,49 @@ impl Taken {
     }
 }
 
+/// The thresholds of a digital input, by the lowest supply each applies at, as
+/// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes them.
+pub type InputThresholds = Vec<(f64, Thresholds)>;
+
+/// The thresholds of the inputs of a chip's pins. They are empty where the
+/// chip's description gives none.
+#[derive(Clone, Debug)]
+pub struct Inputs {
+    /// Those of the pads.
+    pads: InputThresholds,
+    /// Those of the pads that have their own.
+    own: BTreeMap<String, InputThresholds>,
+    /// Those of the reset pin NRST.
+    pub nrst: InputThresholds,
+}
+
+impl Inputs {
+    fn new(chip: &Chip) -> Result<Inputs, Error> {
+        let checked = |what: &str, given: &[microsim_desc::Thresholds]| {
+            if let Some(unchecked) = given.iter().find(|thresholds| !thresholds.checked) {
+                return error(format!("{what} from {} V are not checked", unchecked.vcc));
+            }
+            Ok(given.iter().map(microsim_desc::Thresholds::by_supply).collect())
+        };
+        let mut own = BTreeMap::new();
+        for pad in chip.pads.iter().filter(|pad| !pad.thresholds.is_empty()) {
+            let what = format!("the thresholds of pad {}", pad.name);
+            own.insert(pad.name.clone(), checked(&what, &pad.thresholds)?);
+        }
+        let nrst = chip.signal_thresholds.get("NRST").map_or(&[][..], Vec::as_slice);
+        Ok(Inputs {
+            pads: checked("the thresholds", &chip.thresholds)?,
+            own,
+            nrst: checked("the thresholds of NRST", nrst)?,
+        })
+    }
+
+    /// The thresholds of `pad`, such as `"PA5"`.
+    pub fn of_pad(&self, pad: &str) -> &InputThresholds {
+        self.own.get(pad).unwrap_or(&self.pads)
+    }
+}
+
 /// A chip: what a model of it is built from.
 #[derive(Clone, Debug)]
 pub struct Description {
@@ -260,6 +313,8 @@ pub struct Description {
     /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
     /// the part's package carries it.
     pub nrst: Option<String>,
+    /// The thresholds of the pins' inputs.
+    pub inputs: Inputs,
     /// The pads of the pins that an LSE crystal goes on, such as `["PC14",
     /// "PC15"]`, if pins of the part's package carry them: see
     /// [`Family::lse_signals`].
@@ -586,6 +641,18 @@ fn ports(chip: &Chip) -> BTreeMap<char, u32> {
     ports
 }
 
+/// Refuse a modelled peripheral with an interrupt past the chip's lines.
+// TODO: lines past IRQ63, once the chip's lines are wider (ENG-1201).
+fn check_interrupts(description: &PeripheralDescription) -> Result<(), Error> {
+    match description.interrupts.iter().find(|&&irq| irq >= 64) {
+        Some(irq) => error(format!(
+            "{} raises IRQ{irq}, but a chip's interrupt lines reach IRQ63",
+            description.name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The wake-up pins of `chip`: see [`Description::wake_up_pins`].
 fn wake_up_pins(chip: &Chip) -> Result<u32, Error> {
     let mut pins = 0;
@@ -652,14 +719,7 @@ impl Description {
             };
             if let Some(model) = modelled {
                 check(&description, model.registers)?;
-                // TODO: lines past IRQ63, once the chip's lines are wider
-                // (ENG-1201).
-                if let Some(irq) = description.interrupts.iter().find(|&&irq| irq >= 64) {
-                    return error(format!(
-                        "{} raises IRQ{irq}, but a chip's interrupt lines reach IRQ63",
-                        description.name
-                    ));
-                }
+                check_interrupts(&description)?;
             }
             peripherals.push(description);
         }
@@ -674,6 +734,7 @@ impl Description {
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
+            inputs: Inputs::new(chip)?,
             lse_pins: crystal_pins(family.lse_signals, chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
@@ -1062,6 +1123,22 @@ impl<'a, 'b> Context<'a, 'b> {
         let net = bonded.or(board).unwrap_or_else(|| self.sim.add_net(name));
         self.pins.insert(name.into(), net);
         net
+    }
+
+    /// The reset pin, on `pad`, on whose net the pad's port may be already.
+    fn nrst(&mut self, pad: &str, thresholds: &InputThresholds) -> Pin {
+        let net = self.pins.get(pad).copied().unwrap_or_else(|| self.pin(pad));
+        self.input(net, thresholds)
+    }
+
+    /// The pin on `net`, which the chip reads by `thresholds` against its own
+    /// rails.
+    pub fn input(&mut self, net: NetId, thresholds: &InputThresholds) -> Pin {
+        assert!(!thresholds.is_empty(), "the description gives no input thresholds for a pin");
+        let rails = self.sim.rails(self.sim.component()).expect("a chip is built on its rails");
+        let now = self.sim.now();
+        let input = self.sim.nets_mut().add_input(net, rails, thresholds.clone(), now);
+        Pin { net, input }
     }
 
     /// The net of a peripheral signal, such as `"USART2_TX"`, between the
@@ -1639,10 +1716,7 @@ fn describe<K>(
         stopped.map(|peripheral| id(&peripheral.name)).collect()
     });
     // NRST is a pin whether or not a model of its port takes it.
-    let nrst = chip.nrst.as_ref().map(|pad| match cx.pins.get(pad) {
-        Some(&net) => net,
-        None => cx.pin(pad),
-    });
+    let nrst = chip.nrst.as_ref().map(|pad| cx.nrst(pad, &chip.inputs.nrst));
     if let Some(pin) = cx.board.keys().next() {
         return Err(BuildError::NoSuchPin(NoSuchPin {
             chip: chip.name.clone(),

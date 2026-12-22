@@ -341,3 +341,19 @@ fn a_button_wakes_firmware_through_exti() {
     assert!(up > at(1) && up < at(1) + Time::from_us(10), "{up}");
     assert!(down > at(3) && down < at(3) + Time::from_us(10), "{down}");
 }
+
+/// A line sees an edge as the voltage of its pin passes VIH, 0.7 VCC (DS table
+/// 5-22), also where a source holds the pin against its pull-down.
+#[test]
+fn a_line_sees_an_edge_as_the_voltage_of_its_pin_passes_vih() {
+    let mut b = bench();
+    b.mcu.set_volts(3.0);
+    b.mcu.write(0x5000_000C, Size::Word, 0x2400_0008).unwrap(); // GPIOA_PUPDR: PA1 down
+    b.mcu.write(0x5000_0000, Size::Word, 0xE8FF_FFF0).unwrap(); // GPIOA_MODER: PA1 an input
+    let (net, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+    let source = b.mcu.sim.add_source(net, gnd, 0.9);
+    b.lines(0b10, 0b10, 0).at(100);
+    assert_eq!(b.read(reg::PR), 0);
+    b.mcu.sim.set_source(source, 2.1);
+    assert_eq!(b.at(102).read(reg::PR), 0b10);
+}

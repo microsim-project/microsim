@@ -46,8 +46,10 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
+
+use crate::Pin;
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -140,7 +142,7 @@ impl NrstMode {
 #[derive(Clone)]
 pub(crate) struct Logic {
     traits: Traits,
-    nrst: Option<(NetId, DriverId)>,
+    nrst: Option<(Pin, DriverId)>,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
@@ -158,18 +160,18 @@ pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     traits: Traits,
-    nrst: Option<NetId>,
+    nrst: Option<Pin>,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 ) {
-    let nrst = nrst.filter(|_| traits.shows_power_on || mode.resets()).map(|net| {
-        let driver = sim.add_driver(net, ELECTRICAL);
+    let nrst = nrst.filter(|_| traits.shows_power_on || mode.resets()).map(|pin| {
+        let driver = sim.add_driver(pin.net, ELECTRICAL);
         if mode.resets() {
             let now = sim.now();
             sim.nets_mut().drive(driver, Drive::PullUp, now);
         }
-        (net, driver)
+        (pin, driver)
     });
     let logic = Logic { traits, nrst, mode, irhen, temporization };
     builder.unmapped("RESET", Async::new(logic, behaviour));
@@ -220,13 +222,13 @@ struct Seen {
     unclear: Option<(Level, Time)>,
 }
 
-/// What is to be done at cycle `now` of `clock`, with `net` the pin's
-/// net, the option bytes loaded at cycle `loaded`
+/// What is to be done at cycle `now` of `clock`, with `input` the
+/// pin's input, the option bytes loaded at cycle `loaded`
 /// unless the chip skipped the wait after power-on, and `resets` whether a
 /// low level on the pin resets the chip once it has been let go.
 fn seen(
     nets: &Nets,
-    net: NetId,
+    input: InputId,
     clock: &Clock,
     loaded: Option<u64>,
     resets: bool,
@@ -239,12 +241,13 @@ fn seen(
     // RM0490 rev 6 section 8.3.15.
     let power_on = |fell: Time| loaded.is_some_and(|loaded| fell <= loaded);
     let mut seen = Seen { state: State::Running, pulse: None, unclear: None };
-    let (at, level) = nets.stretch_at(net, clock.time_of_edge(now));
+    let (at, level) = nets.reading_stretch_at(input, clock.time_of_edge(now));
     match level {
         Level::Low if power_on(at) => seen.state = State::Low(Reset::PowerOn),
         Level::Low if resets => seen.state = State::Low(Reset::External),
         Level::High => {
-            let before = (at > Time::ZERO).then(|| nets.stretch_at(net, at - Time::from_ps(1)));
+            let before =
+                (at > Time::ZERO).then(|| nets.reading_stretch_at(input, at - Time::from_ps(1)));
             let Some((fell, Level::Low)) = before else { return seen };
             let cause = if power_on(fell) { Reset::PowerOn } else { Reset::External };
             if cause == Reset::External && !resets {
@@ -295,14 +298,14 @@ async fn behaviour(cx: Cx<Logic>) {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         internal(&cx, cause, shown, irhen, at).await;
     }
-    let Some((net, driver)) = nrst else {
+    let Some((Pin { net, input }, driver)) = nrst else {
         cx.access(|_, bus| bus.release_reset());
         return std::future::pending().await;
     };
     loop {
         let changed = cx.changed(net);
         let now = cx.now();
-        let seen = cx.nets(|nets, clock| seen(nets, net, clock, loaded, mode.resets(), now));
+        let seen = cx.nets(|nets, clock| seen(nets, input, clock, loaded, mode.resets(), now));
         if let Some((level, at)) = seen.unclear
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {
@@ -351,14 +354,14 @@ async fn behaviour(cx: Cx<Logic>) {
 async fn internal(
     cx: &Cx<Logic>,
     cause: Reset,
-    nrst: Option<(NetId, DriverId)>,
+    nrst: Option<(Pin, DriverId)>,
     irhen: bool,
     at: u64,
 ) {
     // A reset from outside the chip's own logic, such as a test's, does not
     // hold the chip. This one holds it, from the cycle it began.
     cx.access(|_, bus| bus.hold_in_reset(cause));
-    let Some((net, driver)) = nrst else {
+    let Some((Pin { net, input }, driver)) = nrst else {
         cx.until(at + 1).await;
         cx.access(|_, bus| bus.release_reset());
         return;
@@ -375,8 +378,8 @@ async fn internal(
         let now = cx.now();
         cx.nets(|nets, clock| {
             let since = (Bound::Excluded(began), Bound::Included(clock.time_of_edge(now)));
-            nets.stretch_at(net, began).1 == Level::Low
-                || nets.changes_in(net, since).any(|change| change.to == Level::Low)
+            nets.reading_at(input, began) == Level::Low
+                || nets.reading_changes_in(input, since).any(|change| change.to == Level::Low)
         })
     };
     while irhen && !seen_low() {

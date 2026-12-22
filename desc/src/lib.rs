@@ -444,7 +444,7 @@ pub struct Shared {
 
 /// A pad: what a pin carries, a port's bit and other functions, or other
 /// functions only.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pad {
     /// Such as `"PA2"`, or `"ADC6"` for a pad of no port.
     pub name: String,
@@ -454,6 +454,9 @@ pub struct Pad {
     /// The pad can only pull its pin low: it has no P-buffer and no pull-up,
     /// as the STM8S's true open-drain pads.
     pub open_drain: bool,
+    /// The pad's own input thresholds, by supply, where they differ from
+    /// those of the chip's other pads.
+    pub thresholds: Vec<Thresholds>,
     pub checked: bool,
 }
 
@@ -792,6 +795,11 @@ impl Chip {
         }
         for pad in self.pads.iter().filter(|pad| !pad.checked) {
             unchecked.push(format!("pad {}", pad.name));
+        }
+        for pad in &self.pads {
+            for thresholds in pad.thresholds.iter().filter(|thresholds| !thresholds.checked) {
+                unchecked.push(format!("thresholds of pad {} from {} V", pad.name, thresholds.vcc));
+            }
         }
         for supply in self.supplies.iter().filter(|supply| !supply.checked) {
             unchecked.push(format!("supply {}", supply.name));
@@ -1708,7 +1716,9 @@ impl Loader<'_> {
                 functions.push(self.function(chip, name, af, function)?);
             }
             let (open_drain, checked) = (pad.open_drain, pad.checked);
-            pads.push(Pad { name: name.clone(), port, functions, open_drain, checked });
+            let thresholds = thresholds(&format!("thresholds of pad {name}"), &pad.thresholds)?;
+            let name = name.clone();
+            pads.push(Pad { name, port, functions, open_drain, thresholds, checked });
         }
         Ok(pads)
     }

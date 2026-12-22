@@ -4,7 +4,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, SourceId};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use crate::py32f030::{Config, Param, Standalone, device};
@@ -207,4 +207,64 @@ fn as_a_gpio_pf2_does_not_reset_the_chip() {
     mcu.nets_mut().drive(pf2, Drive::Low, Time::ZERO);
     mcu.run_to(TYPICAL + us(1)).unwrap();
     assert!(!mcu.chip.held_in_reset());
+}
+
+/// The chip at 3 V, spinning, with a source that holds `pin` at `volts`.
+fn held(pin: &str, volts: f64) -> (Standalone, SourceId) {
+    let mut mcu = chip(Config::new(device()).skip_start_up(), IDLE);
+    mcu.set_volts(3.0);
+    let (net, gnd) = (mcu.pin(pin).unwrap(), mcu.rails.gnd);
+    let source = mcu.sim.add_source(net, gnd, volts);
+    (mcu, source)
+}
+
+/// DS table 5-22: VIL is at most 0.3 VCC, and VIH at least 0.7 VCC. Between
+/// them nothing says what the pin reads. PA14 has its pull-down on after reset
+/// (RM section 9.3.1), against which the source holds it.
+#[test]
+fn a_pin_reads_low_up_to_vil_and_high_from_vih() {
+    for (volts, bit) in [(0.0, 0), (0.9, 0), (2.1, 1), (3.0, 1)] {
+        let (mut mcu, _) = held("PA14", volts);
+        mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // RCC_IOPENR
+        assert_eq!(mcu.read(0x5000_0010, Size::Word).unwrap() >> 14 & 1, bit, "{volts} V");
+    }
+    for volts in [0.91, 2.09] {
+        let (mut mcu, _) = held("PA14", volts);
+        mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // RCC_IOPENR
+        let text = mcu.read(0x5000_0010, Size::Word).unwrap_err().to_string();
+        assert!(text.contains("PA14"), "{text}");
+    }
+}
+
+/// DS table 5-24: NRST's VIL is at most 0.2 VCC, lower than the other pins',
+/// and its VIH at least 0.7 VCC.
+#[test]
+fn nrst_has_a_lower_vil_than_the_other_pins() {
+    let (mut mcu, source) = held("PF2", 3.0);
+    mcu.run_to(us(10)).unwrap();
+    assert!(!mcu.chip.held_in_reset());
+    mcu.sim.set_source(source, 0.6);
+    mcu.run_to(us(50)).unwrap();
+    assert!(mcu.chip.held_in_reset());
+    mcu.sim.set_source(source, 2.1);
+    mcu.run_to(us(60)).unwrap();
+    assert!(!mcu.chip.held_in_reset());
+    mcu.sim.set_source(source, 0.7);
+    let text = mcu.run_to(us(70)).unwrap_err().to_string();
+    assert!(text.contains("PF2"), "{text}");
+}
+
+/// RM table 3-3: with BOOT0 at 1, the chip does not boot from main flash. A
+/// source holds the pin against its pull-down.
+#[test]
+fn boot0_is_read_by_its_voltage() {
+    for (volts, expected) in [(0.9, None), (1.5, Some("PF4")), (2.1, Some("BOOT0 is high"))] {
+        let (mut mcu, _) = held("PF4", volts);
+        let text = mcu.run_to(us(10)).err().map(|fault| fault.to_string());
+        match (text, expected) {
+            (None, None) => {}
+            (Some(text), Some(expected)) if text.contains(expected) => {}
+            other => panic!("{volts} V: {other:?}"),
+        }
+    }
 }

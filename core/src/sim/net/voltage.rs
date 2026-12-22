@@ -329,6 +329,15 @@ impl Nets {
             .map_or(Level::Floating, |&(_, level)| level)
     }
 
+    /// The stretch of one reading that `input` is in at `time`: when it began,
+    /// and the reading.
+    ///
+    /// Before the first reading, that one.
+    pub fn reading_stretch_at(&self, input: InputId, time: Time) -> (Time, Level) {
+        let history = &self.inputs[input.0 as usize].history;
+        history[history.partition_point(|&(since, _)| since <= time).saturating_sub(1)]
+    }
+
     /// The changes of what `input` reads at times in `range`, oldest first,
     /// as [`Nets::changes_in`] gives a net's. What it read as it was
     /// registered is not a change.

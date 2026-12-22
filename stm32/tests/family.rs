@@ -159,6 +159,18 @@ PF2 = { functions = ["NRST"], checked = true }
 [package]
 PKG2 = { count = 2, pins = { 1 = "PA5", 2 = "PF2" } }
 
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[signal_thresholds.NRST]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }

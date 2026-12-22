@@ -43,7 +43,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Change, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::exti::Seen;
+use microsim_stm32::exti::{Seen, Source};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
@@ -187,18 +187,22 @@ impl Regs {
         (self.rtsr | self.ftsr) & self.imr & (((1 << PINS) - 1) | OUTPUTS)
     }
 
-    /// The net that `line` is on.
-    fn net(&self, line: usize, shared: &Shared) -> NetId {
-        if line < PINS { self.source(line, shared).nets[line] } else { self.outputs[line - PINS] }
+    /// What `line` is on.
+    fn source(&self, line: usize, shared: &Shared) -> Source {
+        if line < PINS {
+            Source::Pin(self.port(line, shared).pins[line])
+        } else {
+            Source::Signal(self.outputs[line - PINS])
+        }
     }
 
     /// Whether `line` is on a pin in analog mode, which it does not see.
     fn is_analog(&self, line: usize, shared: &Shared) -> bool {
-        line < PINS && self.source(line, shared).analog >> line & 1 != 0
+        line < PINS && self.port(line, shared).analog >> line & 1 != 0
     }
 
     /// The inputs of the port that `line` is on, one of the lines on pins.
-    fn source<'a>(&self, line: usize, shared: &'a Shared) -> &'a PortInputs {
+    fn port<'a>(&self, line: usize, shared: &'a Shared) -> &'a PortInputs {
         let port = self.exticr.get(line / 4).map_or(0, |ports| ports >> (8 * (line % 4)) & 0b11);
         // The value 11 is reserved, and checked on writing.
         &shared.inputs[&['A', 'B', 'F'][port as usize]]
@@ -206,7 +210,7 @@ impl Regs {
 
     /// The nets of the active lines.
     fn watched(&self, shared: &Shared) -> Vec<NetId> {
-        each(self.active()).map(|line| self.net(line, shared)).collect()
+        each(self.active()).map(|line| self.source(line, shared).net()).collect()
     }
 
     /// Look at the active lines' nets up to `cx.cycle`, and set the pending
@@ -220,8 +224,9 @@ impl Regs {
             if self.is_analog(line, shared) {
                 continue;
             }
-            let net = self.net(line, shared);
-            let (changes, seen) = Seen::changes(last[line], cx.nets, net, self.seen, until);
+            let source = self.source(line, shared);
+            let net = source.net();
+            let (changes, seen) = Seen::changes(last[line], cx.nets, source, self.seen, until);
             self.last[line] = Some(seen);
             for Change { time, from, to } in changes {
                 findings.extend(Finding::unclear_input(to, net, time, BY));
@@ -267,14 +272,15 @@ impl Regs {
         let mut findings = Vec::new();
         for line in each(self.active()) {
             if line < PINS
-                && let Some(taken) = self.source(line, shared).reserved[line]
+                && let Some(taken) = self.port(line, shared).reserved[line]
             {
                 return Err(PeripheralFault::Unmodelled { what: taken.exti() });
             }
             if was_active >> line & 1 == 0 && !self.is_analog(line, shared) {
-                let net = self.net(line, shared);
+                let source = self.source(line, shared);
                 let time = cx.clock.time_of_edge(cx.cycle);
-                findings.extend(Finding::unclear_input(cx.nets.level(net), net, time, BY));
+                let level = source.level_at(cx.nets, time);
+                findings.extend(Finding::unclear_input(level, source.net(), time, BY));
             }
         }
         for finding in findings {

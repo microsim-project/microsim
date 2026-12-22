@@ -389,6 +389,8 @@ pub struct Pad {
     #[serde(default)]
     pub open_drain: bool,
     #[serde(default)]
+    pub thresholds: Vec<Thresholds>,
+    #[serde(default)]
     pub checked: bool,
 }
 

@@ -49,17 +49,17 @@
 //! note 2).
 
 use std::iter;
-use std::ops::Bound;
+use std::ops::{Bound, RangeBounds};
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Change, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Changes, Level, NetId, Nets};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, PortInputs, Shared,
     syscfg,
 };
 
@@ -184,7 +184,41 @@ fn each(mut lines: u32) -> impl Iterator<Item = usize> {
     })
 }
 
-/// What an EXTI line saw of its net when the line was last looked at.
+/// What an EXTI line is on.
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
+    /// A pin, read by its thresholds.
+    Pin(Pin),
+    /// A signal inside the chip.
+    Signal(NetId),
+}
+
+impl Source {
+    pub fn net(self) -> NetId {
+        match self {
+            Source::Pin(pin) => pin.net,
+            Source::Signal(net) => net,
+        }
+    }
+
+    /// The level that the line sees at `time`.
+    pub fn level_at(self, nets: &Nets, time: Time) -> Level {
+        match self {
+            Source::Pin(pin) => nets.reading_at(pin.input, time),
+            Source::Signal(net) => nets.level_at(net, time),
+        }
+    }
+
+    /// The changes that the line sees at times in `range`.
+    fn changes_in(self, nets: &Nets, range: impl RangeBounds<Time>) -> Changes<'_> {
+        match self {
+            Source::Pin(pin) => nets.reading_changes_in(pin.input, range),
+            Source::Signal(net) => nets.changes_in(net, range),
+        }
+    }
+}
+
+/// What an EXTI line saw of its source when the line was last looked at.
 ///
 /// A net can change again at the very instant of an access, after it, so the
 /// time alone does not tell what is new.
@@ -195,21 +229,22 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// The changes of `net` up to `until` since `last`, which was at `since`,
-    /// and what the line has seen with them.
+    /// The changes of `source` up to `until` since `last`, which was at
+    /// `since`, and what the line has seen with them.
     ///
     /// Without a `last`, or with one on another net, the line starts at the
-    /// level that `net` has at `since`.
+    /// level that `source` has at `since`.
     pub fn changes(
         last: Option<Seen>,
         nets: &Nets,
-        net: NetId,
+        source: Source,
         since: Time,
         until: Time,
     ) -> (Vec<Change>, Seen) {
-        let then = nets.level_at(net, since);
+        let net = source.net();
+        let then = source.level_at(nets, since);
         let mut from = last.filter(|seen| seen.net == net).map_or(then, |seen| seen.level);
-        let later = nets.changes_in(net, (Bound::Excluded(since), Bound::Included(until)));
+        let later = source.changes_in(nets, (Bound::Excluded(since), Bound::Included(until)));
         let levels = iter::once((since, then)).chain(later.map(|change| (change.time, change.to)));
         let mut changes = vec![];
         for (time, to) in levels {
@@ -320,7 +355,7 @@ impl Regs {
     /// The nets of the active lines' pins.
     fn watched(&self, shared: &Shared) -> Vec<NetId> {
         each(self.active())
-            .filter_map(|line| self.source(line, shared).map(|inputs| inputs.nets[line]))
+            .filter_map(|line| self.source(line, shared).map(|inputs| inputs.pins[line].net))
             .collect()
     }
 
@@ -335,14 +370,16 @@ impl Regs {
         let last = std::mem::take(&mut self.last);
         for line in each(self.active()) {
             let Some(inputs) = self.source(line, shared) else { continue };
-            let net = inputs.nets[line];
+            let pin = inputs.pins[line];
+            let net = pin.net;
             let port = self.port_value(line);
             remapped |= watching[line].is_some_and(|was| was.0 == port && was.1 != net);
             self.watching[line] = Some((port, net));
             if inputs.analog >> line & 1 != 0 {
                 continue;
             }
-            let (changes, seen) = Seen::changes(last[line], cx.nets, net, self.seen, until);
+            let (changes, seen) =
+                Seen::changes(last[line], cx.nets, Source::Pin(pin), self.seen, until);
             self.last[line] = Some(seen);
             for Change { time, from, to } in changes {
                 findings.extend(Finding::unclear_input(to, net, time, BY));
@@ -410,9 +447,9 @@ impl Regs {
                 return Err(PeripheralFault::Unmodelled { what: taken.exti() });
             }
             if was_active >> line & 1 == 0 && inputs.analog >> line & 1 == 0 {
-                let net = inputs.nets[line];
+                let Pin { net, input } = inputs.pins[line];
                 let time = cx.clock.time_of_edge(cx.cycle);
-                findings.extend(Finding::unclear_input(cx.nets.level(net), net, time, BY));
+                findings.extend(Finding::unclear_input(cx.nets.reading(input), net, time, BY));
             }
         }
         for finding in findings {

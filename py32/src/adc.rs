@@ -580,7 +580,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<Option<f64>, PeripheralFault> {
         let (port, pin) = if channel < 8 { ('A', channel) } else { ('B', channel - 8) };
-        let net = cx.shared::<Shared>().inputs[&port].pads[pin];
+        let net = cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let volts = self.wiring.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
         match volts {
             Some(volts) if volts > vcc + 0.3 => {

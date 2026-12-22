@@ -181,6 +181,20 @@ af.5 = "LPTIM2.OUT"
 af.7 = "EVENTOUT"
 checked = true
 
+# An FT_c I/O, as DS12232 rev 5 table 12 has it. Its table 51 gives those a
+# lower VIL below 2.7 V.
+[[pad.PA8.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[pad.PA8.thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 [pad.PA9]
 af.0 = "RCC.MCO"
 af.1 = "USART1.TX"
@@ -388,6 +402,19 @@ af.5 = "TIM15.CH2"
 af.7 = "EVENTOUT"
 checked = true
 
+# An FT_c I/O, as PA8.
+[[pad.PB15.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[pad.PB15.thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 [pad.PC0]
 af.0 = "LPTIM1.IN1"
 af.1 = "LPUART1.RX"
@@ -493,6 +520,19 @@ af.1 = "SPI2.NSS"
 af.2 = "TIM16.CH1"
 checked = true
 
+# An FT_c I/O, as PA8.
+[[pad.PD0.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[pad.PD0.thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 [pad.PD1]
 af.0 = "EVENTOUT"
 af.1 = "SPI2.SCK"
@@ -503,6 +543,19 @@ checked = true
 af.0 = "USART3.RTS_DE_CK"
 af.1 = "TIM3.ETR"
 af.2 = "TIM1.CH1N"
+checked = true
+
+# An FT_c I/O, as PA8.
+[[pad.PD2.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[pad.PD2.thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
 checked = true
 
 [pad.PD3]
@@ -1523,6 +1576,22 @@ BORF_LEV = "12:11"
 BORR_LEV = "10:9"
 BOR_EN = 8
 RDP = "7:0"
+
+# DS12232 rev 5 table 51: VIL and VIH of the I/Os but the FT_c ones, for VDDIO1
+# from 1.62 V to 3.6 V. These are the limits that note 2 has tested in
+# production, not the closer ones of note 3, which are by design.
+[[thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS12232 rev 5 table 55: VIL(NRST) and VIH(NRST).
+[[signal_thresholds.NRST]]
+vcc = 1.62
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
 
 # DS12232 rev 5 table 23: the POR temporization when VDD crosses VPOR.
 [parameter.tRSTTEMPO]

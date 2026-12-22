@@ -15,9 +15,9 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::Level;
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::{Context, Description, PeripheralDescription, gpio};
+use microsim_stm32::{Context, Description, PeripheralDescription, Pin, gpio};
 
 /// The letter of the port and the number of the pin that BOOT0 is on.
 ///
@@ -29,15 +29,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     gpio::add(description, chip, cx);
     let (port, pin) = BOOT0;
     if description.name.ends_with(port) {
-        let net = cx.shared.inputs[&port].pads[pin];
-        cx.builder.unmapped("BOOT0", Async::new(Boot { net }, behaviour));
+        let pin = cx.shared.inputs[&port].pads[pin];
+        cx.builder.unmapped("BOOT0", Async::new(Boot { pin }, behaviour));
     }
 }
 
-/// The boot pin, on `net`.
+/// The boot pin.
 #[derive(Clone)]
 struct Boot {
-    net: NetId,
+    pin: Pin,
 }
 
 /// The boot pin has no registers, so the chip never maps an address to it.
@@ -54,7 +54,7 @@ impl MemoryMapped for Boot {
 impl Registers for Boot {}
 
 async fn behaviour(cx: Cx<Boot>) {
-    let net = cx.regs(|boot| boot.net);
+    let Pin { net, input } = cx.regs(|boot| boot.pin);
     // The reset logic takes hold of the chip in the first cycle after
     // power-on, which starts this function again. So a cycle on, the chip has
     // been let go for good.
@@ -63,7 +63,7 @@ async fn behaviour(cx: Cx<Boot>) {
     let since = cx.running_since().expect("a reset starts the function again");
     let (level, at) = cx.nets(|nets, clock| {
         let at = clock.time_of_edge(since);
-        (nets.level_at(net, at), at)
+        (nets.reading_at(input, at), at)
     });
     if level == Level::High {
         cx.fault(PeripheralFault::Unmodelled {

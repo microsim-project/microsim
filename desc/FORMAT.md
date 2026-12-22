@@ -337,6 +337,14 @@ low = { of_vcc = 0.1 }
 high = { of_vcc = 0.9 }
 checked = true
 
+# The input thresholds of one pad, given as the others' are, where they differ
+# from those. Only the STM32's models take them.
+[[pad.PA2.thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.8 }
+checked = true
+
 # The parameters of the datasheet's electrical characteristics: times,
 # frequencies and voltages that differ from one chip to the next. Each is
 # under the datasheet's symbol, in ASCII and without subscripts: tRSTTEMPO. A

@@ -934,6 +934,21 @@ BOR_LEV = "11:9"
 BOR_EN = 8
 RDP = "7:0"
 
+# DS table 5-19: VIL and VIH of the I/Os. The table gives no supply, and
+# VCC is at least 1.7 V in operation (table 5-4).
+[[thresholds]]
+vcc = 1.7
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS table 5-21: VIL and VIH of NRST.
+[[signal_thresholds.NRST]]
+vcc = 1.7
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
 # DS table 5-6, "Reset time".
 [parameter.tRSTTEMPO]
 type = "time"

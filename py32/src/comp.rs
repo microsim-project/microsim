@@ -329,7 +329,7 @@ impl Regs {
             (true, false) => (1 - self.which, others),
             _ => (self.which, own),
         };
-        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin];
+        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let Some(&plus) = PLUS[which].get(((select & INPSEL) >> 8) as usize) else {
             return refused("the reserved input 11 of COMP1's INPSEL");
         };

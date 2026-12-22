@@ -188,7 +188,7 @@ impl Pvd {
     /// What the crossing compares, by the comparison so far.
     fn aim_at(&self, cx: &BusCx) -> Aim {
         if self.cr2 & SRCSEL != 0 {
-            return (cx.shared::<Shared>().inputs[&'B'].pads[7], self.wiring.vrefint);
+            return (cx.shared::<Shared>().inputs[&'B'].pads[7].net, self.wiring.vrefint);
         }
         let rising = self.wiring.thresholds[((self.cr2 & PVDT) >> 4) as usize];
         let falling = Voltage::from_uv(rising.as_uv() - HYSTERESIS.as_uv());
