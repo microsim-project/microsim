@@ -1187,6 +1187,8 @@ fn xmem_pins(
 struct Wiring<'a> {
     /// The inputs of each port's pins, where the chip has them.
     pin_inputs: BTreeMap<char, [Option<InputId>; 8]>,
+    /// The input of the RESET pin, where it is a port pin.
+    reset: Option<InputId>,
     /// See [`usart_pins`].
     usarts: BTreeMap<&'a str, (DriverId, DriverId, InputId)>,
     /// See [`timer_outputs`].
@@ -1355,7 +1357,8 @@ fn add_model(
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
-            let mut pins = exint::Pins { int, pcint: [[None; 8]; exint::GROUPS] };
+            let mut pins =
+                exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], reset: wiring.reset };
             for (index, pin) in pcint {
                 pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
             }
@@ -1421,7 +1424,9 @@ impl Core for Cpu {
             .collect();
         // A port pin that is RESET is not the port's, but its other
         // functions, such as PCINT14 on the ATmega328P, read it as RESET.
+        let mut reset = None;
         if let (Some(ResetPin::Port(pin)), Some((_, input))) = (reset_pin, reset_net) {
+            reset = Some(input);
             pin_inputs.get_mut(&pin.port).expect("a pin is on a port")[usize::from(pin.bit)] =
                 Some(input);
         }
@@ -1433,6 +1438,7 @@ impl Core for Cpu {
 
         let wiring = Wiring {
             pin_inputs,
+            reset,
             usarts,
             timer_outputs,
             vbus: vbus_net,

@@ -48,12 +48,23 @@
 //! power-down mode. Its chapter 13 has the edges detected asynchronously, and
 //! table 10-1 has INT1 and INT0 wake it without a note that limits them, as
 //! the ATmega168P's has. The model follows those.
+//!
+//! The modes that stop the main clock also clamp the pins' inputs to ground
+//! (DS40002061B section 14.2.5, which leaves out extended standby mode, but
+//! section 10.8 has that "identical to Power-save"), but for a pin with an
+//! interrupt that is enabled, by its bit in EIMSK or by those in PCMSKx and
+//! PCICR, and for the RESET pin (table 14-7). A clamped pin that was high makes
+//! an edge, and another as the chip wakes: "the corresponding External
+//! Interrupt Flag will be set when resuming". The datasheets say so of INTn.
+//! The same goes here for PCIFx, by a pin in PCMSKx whose group PCICR does not
+//! enable. No other model sees its pins in those modes.
 // TODO: confirm the timing and the records on hardware.
 
 use std::iter;
 
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
+use crate::sleep::Mode;
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -126,6 +137,8 @@ impl Default for Vectors {
 pub struct Pins {
     pub int: [Option<InputId>; INTS],
     pub pcint: [[Option<InputId>; 8]; GROUPS],
+    /// The input of the RESET pin, where that is a port pin too.
+    pub reset: Option<InputId>,
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -198,6 +211,8 @@ pub struct Exint {
     synchronous: u8,
     /// Whether a sleep mode has stopped clkI/O.
     io_stopped: bool,
+    /// Whether a sleep mode clamps the inputs that no interrupt needs.
+    clamping: bool,
 }
 
 /// The records a sense mode selects: none for low level (0), both for any
@@ -267,6 +282,7 @@ impl Exint {
             vectors,
             synchronous: 0,
             io_stopped: false,
+            clamping: false,
         }
     }
 
@@ -330,7 +346,13 @@ impl Exint {
     /// The logic at one edge.
     fn run(&mut self, edge: u64, cx: &mut BusCx) {
         let time = sample_time(cx.clock, edge);
+        let unclamped: Option<Vec<InputId>> =
+            self.clamping.then(|| self.enabled().chain(self.pins.reset).collect());
+        let clamped = |input: InputId| unclamped.as_ref().is_some_and(|on| !on.contains(&input));
         let mut high = |input: InputId, matters: bool| {
+            if clamped(input) {
+                return false;
+            }
             let net = cx.nets.input_net(input);
             match cx.nets.reading_at(input, time) {
                 Level::High => true,
@@ -347,11 +369,13 @@ impl Exint {
         };
 
         for &int in &self.ints {
+            let input = self.pins.int[int].expect("an INTn with a vector has a pin");
+            // Without clkI/O, such a pin has only its level, for low level
+            // mode.
             let unclocked = self.io_stopped && self.synchronous & 1 << int != 0;
-            if unclocked && (self.eicr >> (2 * int)) & 3 != 0 {
+            if unclocked && ((self.eicr >> (2 * int)) & 3 != 0 || clamped(input)) {
                 continue;
             }
-            let input = self.pins.int[int].expect("an INTn with a vector has a pin");
             let level = high(input, self.eimsk & 1 << int != 0);
             if level != self.int_level[int] {
                 self.int_level[int] = level;
@@ -641,6 +665,7 @@ impl Registers for Exint {
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         self.catch_up(cx.cycle.max(self.done), cx);
         self.io_stopped = mode.is_some();
+        self.clamping = mode.and_then(Mode::of).is_some_and(Mode::stops_main_clock);
         // The edge detectors that have stopped look at their pins again.
         Ok(true)
     }

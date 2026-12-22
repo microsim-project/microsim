@@ -311,6 +311,106 @@ fn an_edge_that_needs_clkio_is_seen_as_the_chip_wakes() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (2, 1), "PCINT0's interrupt, then INT0's");
 }
 
+/// EIFR and PCIFR as the chip of `config` reads them after a sleep in
+/// `mode` that PCINT0 ends. `setup` comes first, with every pin of `high`
+/// high, and the flags are clear as the chip goes to sleep.
+fn flags_after_sleep(
+    config: Config,
+    mode: Mode,
+    high: &[&str],
+    setup: impl FnOnce(&mut Asm),
+) -> (u8, u8) {
+    let mut mcu = sleeper(config, smcr(mode), |a| {
+        a.ldi(16, 1).sts(exint::PCMSK0, 16).sts(exint::PCICR, 16);
+        setup(a);
+        a.nop().nop().nop().ldi(16, 0xFF).sts(exint::EIFR, 16).sts(exint::PCIFR, 16);
+    });
+    for pin in high {
+        held_high(&mut mcu, pin);
+    }
+    let pb0 = held_high(&mut mcu, "PB0");
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    assert!(mcu.cpu.sleeping);
+    mcu.drive(pb0, Drive::Low);
+    assert!(mcu.run(100_000).is_ok());
+    assert_eq!(mcu.cpu.r[21], 1);
+    let mut read = |addr| mcu.read(u32::from(addr), Size::Byte).unwrap() as u8;
+    (read(exint::EIFR), read(exint::PCIFR))
+}
+
+/// DS40002061B section 14.2.5: "If a logic high level is present on an
+/// asynchronous external interrupt pin configured as Interrupt on Rising
+/// Edge, Falling Edge, or Any Logic Change on Pin while the external
+/// interrupt is not enabled, the corresponding External Interrupt Flag will
+/// be set when resuming", as the pin is clamped to ground. ADC noise
+/// reduction mode does not clamp it.
+#[test]
+fn a_high_pin_of_an_interrupt_that_is_not_enabled_sets_its_flag_as_the_chip_wakes() {
+    for mode in Mode::ALL {
+        for sense in 1..=3 {
+            let config = crystal(16_000_000);
+            let set_up = |a: &mut Asm| {
+                a.ldi(16, sense).sts(exint::EICRA, 16);
+            };
+            let clamps = u8::from(mode != Mode::AdcNoiseReduction);
+            let (high, _) = flags_after_sleep(config.clone(), mode, &["PD2"], set_up);
+            assert_eq!(high, clamps, "{mode:?}, ISC0 = {sense}, high");
+            let (low, _) = flags_after_sleep(config, mode, &[], set_up);
+            assert_eq!(low, 0, "{mode:?}, ISC0 = {sense}, not high");
+        }
+    }
+}
+
+/// Section 14.2.5: the clamping "is overridden for port pins enabled as
+/// external interrupt pins", by EIMSK (DS40002211A table 13-14, INT0
+/// ENABLE) or by PCMSKx and PCICR together (DS40002061B table 14-11, PCINTn
+/// • PCIEx), whichever interrupt of the pin that is.
+#[test]
+fn a_pin_enabled_for_an_interrupt_is_not_clamped_in_sleep() {
+    let config = || crystal(16_000_000);
+    // INT0 enabled: nothing happens to its flag, nor to that of PCINT18,
+    // on the same pin, whose group is not enabled.
+    let enabled = |a: &mut Asm| {
+        a.ldi(16, 2).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
+        a.ldi(16, 1 << 2).sts(exint::PCMSK2, 16);
+    };
+    assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], enabled), (0, 0));
+    // INT0 not enabled, but PCINT18 is.
+    let pcint = |a: &mut Asm| {
+        a.ldi(16, 2).sts(exint::EICRA, 16);
+        a.ldi(16, 1 << 2).sts(exint::PCMSK2, 16).ldi(16, 0b101).sts(exint::PCICR, 16);
+    };
+    assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], pcint), (0, 0));
+    // Neither: both flags are set.
+    let neither = |a: &mut Asm| {
+        a.ldi(16, 2).sts(exint::EICRA, 16).ldi(16, 1 << 2).sts(exint::PCMSK2, 16);
+    };
+    assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], neither), (1, 0b100));
+}
+
+/// DS40002061B table 14-7: PC6 has its input enabled while it is RESET, by
+/// RSTDISBL, so PCINT14 sees no change.
+#[test]
+fn the_reset_pin_is_not_clamped_in_sleep() {
+    let pcint14 = |a: &mut Asm| {
+        a.ldi(16, 1 << 6).sts(exint::PCMSK1, 16);
+    };
+    let flags = |config| flags_after_sleep(config, Mode::PowerDown, &["PC6"], pcint14);
+    assert_eq!(flags(crystal(16_000_000)), (0, 0));
+    assert_eq!(flags(crystal(16_000_000).program("RSTDISBL")), (0, 0b10));
+}
+
+/// The clamping makes no edge on a pin whose edges only clkI/O detects, as
+/// it stops with it: the ATmega168P's INT0.
+#[test]
+fn clamping_a_pin_sets_no_flag_that_needs_clkio() {
+    let config = crystal_for(atmega168p::device(), 16_000_000);
+    let falling = |a: &mut Asm| {
+        a.ldi(16, 2).sts(exint::EICRA, 16);
+    };
+    assert_eq!(flags_after_sleep(config, Mode::PowerDown, &["PD2"], falling), (0, 0));
+}
+
 /// A pin change wakes the chip from every mode, table 10-1.
 #[test]
 fn a_pin_change_wakes_the_chip() {
