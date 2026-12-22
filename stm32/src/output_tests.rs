@@ -126,3 +126,41 @@ fn a_pin_that_carries_more_than_its_rating_is_an_overcurrent() {
         assert_eq!(found.collect::<Vec<_>>(), expected, "{pin} {high} {load}");
     }
 }
+
+/// The addresses of RCC_APBENR2 and SYSCFG_CFGR1 of the STM32C031: RM0490 rev 6
+/// sections 6.4.16 and 9.1.1, and table 5.
+const APBENR2: u32 = 0x4002_1040;
+const CFGR1: u32 = 0x4001_0000;
+
+/// The resistance in ohms, rounded, that `pin` of an STM32C031 at `volts`
+/// drives low through as an output with `cfgr1` in SYSCFG_CFGR1.
+fn fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
+    let mut mcu = loaded(Config::new(stm32c031::device()), volts, pin, false, 1_000);
+    mcu.write(APBENR2, Size::Word, 1).unwrap(); // SYSCFG
+    mcu.write(CFGR1, Size::Word, cfgr1).unwrap();
+    let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
+    let (at, vdd) = (above(mcu.pin(pin).unwrap()), above(mcu.rails.vcc));
+    (1_000.0 * at / (vdd - at)).round()
+}
+
+/// DS13867 rev 4 table 51: VOLFM+ is 0.4 V with 20 mA from 2.7 V, and with 10
+/// mA from 2.0 V. RM0490 rev 6 section 9.1.1: the bits of the pins are 16 to 19
+/// and 22 to 24.
+#[test]
+fn a_pin_in_fast_mode_plus_has_a_stronger_output() {
+    let pins = [("PB6", 16), ("PB7", 17), ("PB8", 18), ("PB9", 19), ("PA9", 22), ("PA10", 23)];
+    for (pin, bit) in pins {
+        assert_eq!(fast_mode_plus(3.3, pin, 0), 50.0, "{pin}");
+        assert_eq!(fast_mode_plus(3.3, pin, 1 << bit), 20.0, "{pin}");
+        assert_eq!(fast_mode_plus(2.5, pin, 1 << bit), 40.0, "{pin}");
+    }
+    assert_eq!(fast_mode_plus(3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
+}
+
+/// RM0490 rev 6 section 9.1.1: I2C1_FMP, bit 20, "enables I2C Fm+ driving
+/// capability on I/O ports configured as I2C1 through GPIOx_AFR registers", so
+/// not on an output.
+#[test]
+fn the_fast_mode_plus_of_an_i2c_is_that_of_the_pins_configured_as_it() {
+    assert_eq!(fast_mode_plus(3.3, "PB6", 1 << 20), 50.0);
+}

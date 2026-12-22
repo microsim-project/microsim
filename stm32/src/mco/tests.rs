@@ -465,3 +465,28 @@ fn one_chip_runs_from_the_clock_output_of_another() {
     let cycle = mcu.chip.clock().edge_at_or_after(time - Time::from_ps(1));
     assert!(mcu.time_of_cycle(cycle).as_ps().abs_diff(time.as_ps()) <= 1);
 }
+
+/// RM0490 rev 6 section 9.1.1: I2C_PA10_FMP, bit 23 of SYSCFG_CFGR1, changes
+/// what PA10 drives through, not what it carries.
+#[test]
+fn a_clock_goes_on_while_its_pin_enters_and_leaves_fast_mode_plus() {
+    let mut mcu = c031();
+    modify(&mut mcu, 0x4002_1040, 0, 1); // SYSCFG in RCC_APBENR2
+    modify(&mut mcu, RCC_CFGR, 0, SYSCLK << 16);
+    wait(&mut mcu, us(5));
+    let from = mcu.now();
+    assert_eq!(clock_on(&mcu, "PA10"), Some((48 * MHZ, 4)));
+    for (clear, set) in [(0, 1 << 23), (1 << 23, 0)] {
+        modify(&mut mcu, 0x4001_0000, clear, set);
+        wait(&mut mcu, us(5));
+        assert_eq!(clock_on(&mcu, "PA10"), Some((48 * MHZ, 4)));
+    }
+    let changes = mcu.nets().changes_in(mcu.pin("PA10").unwrap(), from..mcu.now());
+    let changes: Vec<_> = changes.skip(1).map(|change| (change.time, change.to)).collect();
+    assert!(changes.iter().all(|(_, level)| matches!(level, Level::High | Level::Low)));
+    // Two edges in each of 12 cycles per microsecond.
+    let expected = (mcu.now() - from).as_ps() * 24 / 1_000_000;
+    assert!(changes.len().abs_diff(expected as usize) <= 1, "{} edges", changes.len());
+    assert!(changes.windows(2).all(|pair| pair[0].1 != pair[1].1));
+    assert!(mcu.sim.findings().is_empty());
+}

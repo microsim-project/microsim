@@ -309,6 +309,7 @@ af.1 = "USART1.RX"
 af.4 = "USART2.RX"
 af.6 = "LED.COM0"
 af.7 = "EVENTOUT"
+output = "COM_L"
 checked = true
 
 [pad.PB0]
@@ -339,6 +340,7 @@ af.3 = "USART1.RTS"
 af.4 = "USART2.RTS"
 af.6 = "LED.COM1"
 af.7 = "EVENTOUT"
+output = "COM_L"
 checked = true
 
 [pad.PB4]
@@ -349,6 +351,7 @@ af.4 = "USART2.CTS"
 af.5 = "TIM17.BKIN"
 af.6 = "LED.COM2"
 af.7 = "EVENTOUT"
+output = "COM_L"
 checked = true
 
 [pad.PB5]
@@ -360,6 +363,7 @@ af.4 = "USART2.CK"
 af.5 = "LPTIM.IN1"
 af.6 = "LED.COM3"
 af.7 = "COMP1.OUT"
+output = "COM_L"
 checked = true
 
 [pad.PB6]
@@ -1133,6 +1137,115 @@ IWDG_SW = 12
 BOR_LEV = "11:9"
 BOR_EN = 8
 RDP = "7:0"
+
+# DS table 5-23: VOL and VOH of the I/Os, for VCC of 1.8 V and from 2.7 V. DS table
+# 5-2: 20 mA for any I/O. NRST drives nothing (RM section 7.1.3).
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# DS table 5-23: the COM_L I/Os, which are the COMs of the LED controller. DS table
+# 5-2: they may sink 80 mA. While they are no "LED COM output" (RM section
+# 16.3.1), nothing says that they differ from the others.
+[output.COM_L]
+max_sink = "80 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# As the LED controller's COMs with EHS set, they sink what OSPEEDR selects, 20 mA
+# to 80 mA. The table has no VOH for that, so it is that of the others.
+[output.COM_L_20mA]
+max_sink = "80 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.COM_L_20mA.levels]]
+vcc = 1.8
+low = { volts = 0.6, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_20mA.levels]]
+vcc = 2.7
+low = { volts = 0.7, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[output.COM_L_40mA]
+max_sink = "80 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.COM_L_40mA.levels]]
+vcc = 1.8
+low = { volts = 0.6, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_40mA.levels]]
+vcc = 2.7
+low = { volts = 0.7, current = "40 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[output.COM_L_60mA]
+max_sink = "80 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.COM_L_60mA.levels]]
+vcc = 1.8
+low = { volts = 0.6, current = "30 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_60mA.levels]]
+vcc = 2.7
+low = { volts = 0.7, current = "60 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[output.COM_L_80mA]
+max_sink = "80 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.COM_L_80mA.levels]]
+vcc = 1.8
+low = { volts = 0.6, current = "40 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_80mA.levels]]
+vcc = 2.7
+low = { volts = 0.7, current = "80 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
 
 # DS table 5-22: VIL and VIH of the I/Os, for VCC from 1.7 V to 5.5 V.
 [[thresholds]]

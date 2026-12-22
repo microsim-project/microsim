@@ -79,6 +79,7 @@ pub mod spi;
 pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32g071;
+pub mod strength;
 pub mod syscfg;
 pub mod tamp;
 pub mod timer;
@@ -646,6 +647,8 @@ pub struct Family {
     pub reset: reset::Traits,
     /// The bits of SYSCFG that put a GPIO on the pin of another.
     pub remaps: &'static [syscfg::Remap],
+    /// The signals that make the outputs of some pads stronger.
+    pub strengths: &'static [strength::Strength],
     /// Whether Stop mode stops the clock of a kind of peripheral, for a
     /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
     /// sleep is a fault.
@@ -684,6 +687,7 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
+        strengths: syscfg::FAST_MODE_PLUS,
         stops: Some(pwr::stops),
         factory: &[],
         calibration: signature::c0,
@@ -705,6 +709,8 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
+        // Its SYSCFG, which has Fast-mode Plus, has no model.
+        strengths: &[],
         stops: Some(pwr::stops),
         factory: &[],
         calibration: signature::g0,
@@ -729,6 +735,8 @@ impl Family {
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
         reset: reset::Traits::STM32,
         remaps: &[],
+        // Its SYSCFG, which has Fast-mode Plus, has no model.
+        strengths: &[],
         stops: None,
         factory: &[],
         calibration: signature::f3,

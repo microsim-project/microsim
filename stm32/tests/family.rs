@@ -29,6 +29,7 @@ const OTHER: Family = Family {
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     reset: microsim_stm32::reset::Traits::STM32,
     remaps: &[],
+    strengths: &[],
     stops: None,
     factory: &[],
     calibration: |_, _| Vec::new(),

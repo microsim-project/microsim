@@ -16,9 +16,10 @@
 // whether their outputs go anywhere, while remapped away from their pins (the
 // model: they keep their own levels, as on a pin nothing is connected to).
 //!
-//! The Fm+ bits, I2Cx_FMP and I2C_Py_FMP, raise the drive of an I2C pin to
-//! 20 mA (section 9.1.1). The nets have levels, not currents, so the model
-//! keeps the bits and they change nothing. LOCKUP_LOCK connects the core's
+//! The Fm+ bits raise the drive of a pin (section 9.1.1): I2C_Pxy_FMP that of
+//! the pin, and I2Cx_FMP that of all that are configured as the I2C's. SYSCFG
+//! drives a net for each, which has the GPIO port drive the pin through a
+//! stronger output (see [`crate::strength`]). LOCKUP_LOCK connects the core's
 //! LOCKUP to the timers' break inputs (section 9.1.2). A lockup ends the run
 //! with a fault in the model, so the break never comes into play, and the
 //! bit is kept. Software sets it and only a reset clears it.
@@ -65,6 +66,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 
 use crate::gate::Gate;
+use crate::strength::{Pads, Strength};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -197,6 +199,36 @@ pub const REMAPS: &[Remap] = &[
     Remap { name: "PA12_RMP", bit: PA12_RMP, port: 'A', pin: 12, gpio: 10 },
 ];
 
+/// The kind of output of a pin in Fast-mode Plus.
+const FM_PLUS: &[&str] = &["FM_plus"];
+
+/// What the Fm+ bits of SYSCFG_CFGR1 make stronger, section 9.1.1. The signal
+/// is `SYSCFG_` and the bit's name.
+///
+/// The bit of a pin "enables I2C Fm+ driving capability on" the pin, which the
+/// manual only describes for "a GPIO y used as I2Cx".
+// TODO: measure on hardware: whether it does so for a pin used as anything
+// else (the model: it does).
+pub const FAST_MODE_PLUS: &[Strength] = &[
+    fast_mode_plus("SYSCFG_I2C_PB6_FMP", Pads::Named("PB6")),
+    fast_mode_plus("SYSCFG_I2C_PB7_FMP", Pads::Named("PB7")),
+    fast_mode_plus("SYSCFG_I2C_PB8_FMP", Pads::Named("PB8")),
+    fast_mode_plus("SYSCFG_I2C_PB9_FMP", Pads::Named("PB9")),
+    fast_mode_plus("SYSCFG_I2C1_FMP", Pads::Carrying(&["I2C1_SCL", "I2C1_SDA"])),
+    fast_mode_plus("SYSCFG_I2C2_FMP", Pads::Carrying(&["I2C2_SCL", "I2C2_SDA"])),
+    fast_mode_plus("SYSCFG_I2C_PA9_FMP", Pads::Named("PA9")),
+    fast_mode_plus("SYSCFG_I2C_PA10_FMP", Pads::Named("PA10")),
+    fast_mode_plus("SYSCFG_I2C_PC14_FMP", Pads::Named("PC14")),
+];
+
+const fn fast_mode_plus(signal: &'static str, pads: Pads) -> Strength {
+    Strength { signal, pads, kinds: FM_PLUS }
+}
+
+/// The bit of SYSCFG_CFGR1 of the first of [`FAST_MODE_PLUS`]. The others
+/// follow it.
+const FIRST_FMP: u32 = 16;
+
 /// The remaps of `chip`, which are those of its family if it has a SYSCFG.
 pub fn remaps(chip: &Description) -> &'static [Remap] {
     let syscfg = chip.peripherals.iter().any(|peripheral| peripheral.kind == "syscfg");
@@ -246,6 +278,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             (*remap, driver)
         })
         .collect();
+    let fast = FAST_MODE_PLUS.iter().map(|strength| {
+        let net = cx.signal(strength.signal);
+        cx.sim.add_driver(net, INTERNAL)
+    });
+    let fast = fast.collect();
     let irtim = if chip.routes.iter().any(|route| route.signal == IR_OUT) {
         let output = cx.signal(IR_OUT);
         let output = cx.sim.add_driver(output, INTERNAL);
@@ -265,6 +302,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         cfgr1_bits,
         remaps,
+        fast,
         irtim,
         cfgr1: 0,
         cfgr2: 0,
@@ -273,14 +311,19 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Drive each remap's net as SYSCFG_CFGR1 says, and IR_OUT as that and the
-/// IRTIM's inputs say, again after each write and each change of an input in
-/// use.
+/// Drive the nets of the remaps and of Fm+ as SYSCFG_CFGR1 says, and IR_OUT as
+/// that and the IRTIM's inputs say, again after each write and each change of
+/// an input in use.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let (cfgr1, remaps, irtim) = cx.regs(|regs| (regs.cfgr1, regs.remaps.clone(), regs.irtim));
+        let (cfgr1, irtim) = cx.regs(|regs| (regs.cfgr1, regs.irtim));
+        let (remaps, fast) = cx.regs(|regs| (regs.remaps.clone(), regs.fast.clone()));
         for (remap, driver) in remaps {
             cx.drive(driver, if cfgr1 & remap.bit != 0 { Drive::High } else { Drive::Low });
+        }
+        for (bit, driver) in fast.into_iter().enumerate() {
+            let on = cfgr1 >> (FIRST_FMP + bit as u32) & 1 != 0;
+            cx.drive(driver, if on { Drive::High } else { Drive::Low });
         }
         let mut waits = vec![cx.written()];
         if let Some(irtim) = irtim {
@@ -304,6 +347,8 @@ pub struct Regs {
     cfgr1_bits: u32,
     /// Each remap, with the driver of its net.
     remaps: Vec<(Remap, DriverId)>,
+    /// The drivers of the signals of [`FAST_MODE_PLUS`].
+    fast: Vec<DriverId>,
     /// The IRTIM, if a pin can carry IR_OUT.
     irtim: Option<Irtim>,
     cfgr1: u32,

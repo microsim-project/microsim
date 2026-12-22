@@ -47,6 +47,7 @@ pub const FAMILY: Family = Family {
         has_brown_out: true,
     },
     remaps: &[],
+    strengths: led::STRENGTHS,
     stops: Some(pwr::stops),
     factory: &FACTORY,
     calibration: adc::calibration,

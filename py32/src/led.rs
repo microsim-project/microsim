@@ -20,8 +20,9 @@
 //! IE. With T2 at 0 "the hardware will not start the scan sequence" (section
 //! 16.3.3).
 //!
-//! EHS gives the COM pins the drive strength of their GPIO_OSPEEDR. The model's
-//! pins have one strength, so the bit is kept and changes nothing.
+//! EHS gives the pins that carry the COMs the current of their GPIO_OSPEEDR, 20
+//! mA to 80 mA (section 16.3.1). The LED controller drives a net with it, which
+//! has the GPIO port drive the pin through that output: see [`STRENGTHS`].
 //!
 //! Stop mode stops PCLK, so a digit that is lit stays lit in it.
 //!
@@ -37,6 +38,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_stm32::gate::Gate;
+use microsim_stm32::strength::{Pads, Strength};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -78,6 +80,14 @@ const COMS: [&str; 4] = ["COM0", "COM1", "COM2", "COM3"];
 const SEGMENTS: [&str; 8] =
     ["DATA_A", "DATA_B", "DATA_C", "DATA_D", "DATA_E", "DATA_F", "DATA_G", "DATA_DP"];
 
+/// What EHS makes stronger: "Cooperate with GPIO_OSPEEDR of LED IO (PA15, PB3,
+/// PB4, PB5)", for "all IO pins selected as COM ports" (section 16.3.1).
+pub const STRENGTHS: &[Strength] = &[Strength {
+    signal: "LED_EHS",
+    pads: Pads::Carrying(&["LED_COM0", "LED_COM1", "LED_COM2", "LED_COM3"]),
+    kinds: &["COM_L_20mA", "COM_L_40mA", "COM_L_60mA", "COM_L_80mA"],
+}];
+
 /// The signals of the LED controller on the pins.
 pub const SIGNALS: &[(&str, Direction)] = &[
     ("COM0", Direction::Out),
@@ -94,6 +104,12 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("DATA_DP", Direction::Out),
 ];
 
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
 /// Add the LED controller, with its signals `<name>_COM0` and so on.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
@@ -102,9 +118,13 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     };
     let mut driver = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+        cx.sim.add_driver(net, INTERNAL)
     };
-    let outputs = Outputs { coms: COMS.map(&mut driver), segments: SEGMENTS.map(&mut driver) };
+    let outputs = Outputs {
+        coms: COMS.map(&mut driver),
+        segments: SEGMENTS.map(&mut driver),
+        ehs: driver("EHS"),
+    };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -127,6 +147,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 struct Outputs {
     coms: [DriverId; 4],
     segments: [DriverId; 8],
+    /// The signal of [`STRENGTHS`].
+    ehs: DriverId,
 }
 
 /// Scan the digits while LEDON is set.
@@ -227,9 +249,10 @@ impl Regs {
         self.show(cx);
     }
 
-    /// Drive the outputs for the digit that is lit.
+    /// Drive the outputs for the digit that is lit, and the signal of EHS.
     fn show(&self, cx: &mut BusCx) {
         let drive = |high: bool| if high { Drive::High } else { Drive::Low };
+        cx.drive(self.outputs.ehs, drive(self.cr & EHS != 0));
         for (index, &com) in self.outputs.coms.iter().enumerate() {
             cx.drive(com, drive(self.lit != Some(index)));
         }
@@ -256,6 +279,8 @@ impl Regs {
             shared.gates.hold(self.gate, value & LEDON != 0);
             shared.clocks.hold_pclk(value & LEDON != 0);
             self.light(None, cx);
+        } else {
+            self.show(cx);
         }
         Ok(())
     }

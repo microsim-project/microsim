@@ -3,7 +3,8 @@
 //!
 //! PCLK runs at 8 MHz, as HCLK does.
 
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Element, Level};
+use microsim_core::units::Resistance;
 
 use super::*;
 use crate::testing::{Bench, RCC_CFGR};
@@ -196,4 +197,32 @@ fn what_is_not_modelled_is_refused() {
     assert!(text.contains("a peripheral that is running"), "{text}");
     let text = Bench::new(LED).unreadable(reg::CR);
     assert!(text.contains("the LED controller with its clock disabled"), "{text}");
+}
+
+/// The resistance in ohms, to a hundredth, that COM0's pin sinks through while
+/// the first digit is lit, with `cr` and with `speed` as its field of
+/// GPIO_OSPEEDR.
+fn com0(cr: u32, speed: u32) -> f64 {
+    let mut b = bench();
+    let (pin, rails) = (b.mcu.pin("PA15").unwrap(), b.mcu.rails);
+    let resistance = Resistance::from_ohms(100);
+    let mut r1 = b.mcu.sim.build_component("R1", None).on(rails);
+    r1.add_element(Element::Resistor { ends: [rails.vcc, pin], resistance });
+    let ospeedr = b.mcu.read(0x5000_0008, Size::Word).unwrap();
+    b.mcu.write(0x5000_0008, Size::Word, ospeedr | speed << 30).unwrap();
+    b.set(reg::TR, 0x0A0A);
+    b.set(reg::CR, cr | LEDON);
+    assert_eq!(b.mcu.nets().level(pin), Level::Low);
+    let [at, vcc] = [pin, rails.vcc].map(|net| b.mcu.sim.voltage(net, rails.gnd).unwrap());
+    (10_000.0 * at / (vcc - at)).round() / 100.0
+}
+
+/// RM section 16.3.1: with EHS, the OSPEEDR of a pin that is a COM selects a
+/// "current sink capacity" of 20, 40, 60 or 80 mA. PY32F030 Datasheet V1.8
+/// table 5-23: VOL is 0.7 V at each of them from 2.7 V. Without EHS a pin is no
+/// "LED COM output", and has the 0.4 V at 8 mA of the others.
+#[test]
+fn ehs_has_ospeedr_select_the_current_of_a_com() {
+    assert_eq!([0, 1, 2, 3].map(|speed| com0(EHS, speed)), [35.0, 17.5, 11.67, 8.75]);
+    assert_eq!([0, 3].map(|speed| com0(0, speed)), [50.0; 2]);
 }

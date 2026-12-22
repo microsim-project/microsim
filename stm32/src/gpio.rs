@@ -62,6 +62,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, W
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
+use crate::strength::{self, Strong};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
     PortInputs, Route, Shared, Taken, input_signal, syscfg,
@@ -136,6 +137,9 @@ struct Setup {
     pupdr: u32,
     odr: u32,
     afr: [u32; 2],
+    /// Which does nothing but where a [`strength::Strength`] has it select an
+    /// output.
+    ospeedr: u32,
 }
 
 /// A port's registers.
@@ -147,7 +151,6 @@ pub struct Regs {
     letter: char,
     gate: Gate,
     setup: Setup,
-    ospeedr: u32,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -156,7 +159,11 @@ struct Pins {
     /// Each GPIO's own pad, with its driver.
     pads: [Pin; 16],
     drivers: [DriverId; 16],
-    /// What each pad's driver was last asked to do.
+    /// The outputs that a pad can have instead.
+    strong: Vec<Strong>,
+    /// The driver that each pad last drove with, and what it was last asked
+    /// to do.
+    driving: [DriverId; 16],
     driven: [Drive; 16],
     /// The nets that GPIOs a remap leaves without a pin are on then.
     loose: Vec<Loose>,
@@ -223,6 +230,7 @@ fn parts(
     let drivers = std::array::from_fn(|pin| {
         cx.sim.add_driver(pads[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
     });
+    let strong = strength::of_port(chip, letter, pads.map(|pad| pad.net), cx);
     let remaps: Vec<_> = remaps.iter().filter(|remap| remap.port == letter).collect();
     let loose: Vec<_> = remaps
         .iter()
@@ -239,10 +247,12 @@ fn parts(
     }
     let remaps = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
     let routes = pin_routes(routes, letter, cx);
-    let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2] };
+    let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2], ospeedr };
     let pad_gpio = std::array::from_fn(Some);
     let driven = [Drive::HighZ; 16];
-    let mut pins = Pins { pads, drivers, driven, loose, on: pads, pad_gpio, remaps, routes };
+    let (on, driving) = (pads, drivers);
+    let mut pins =
+        Pins { pads, drivers, strong, driving, driven, loose, on, pad_gpio, remaps, routes };
     // The pulls are there from reset.
     for pin in 0..16 {
         let drive = pins.drive_of(pin, setup, cx.sim.nets());
@@ -261,7 +271,6 @@ fn parts(
         letter,
         gate: cx.gate(&description.name),
         setup,
-        ospeedr,
     };
     (regs, pins)
 }
@@ -366,18 +375,33 @@ impl Setup {
     /// in alternate-function mode, with the route's function selected in
     /// AFRL/AFRH.
     fn selects(&self, route: &PinRoute) -> bool {
-        let af = self.afr[route.pin / 8] >> (4 * (route.pin % 8)) & 0xF;
-        Self::field(self.moder, route.pin) == ALTERNATE && af == route.af
+        self.has_function(route.pin, route.af)
+    }
+
+    /// Whether `pin` is in alternate-function mode with the function `af`.
+    fn has_function(&self, pin: usize, af: u32) -> bool {
+        let selected = self.afr[pin / 8] >> (4 * (pin % 8)) & 0xF;
+        Self::field(self.moder, pin) == ALTERNATE && af == selected
     }
 }
 
 /// Have `driver` go from `old` to `new`, at the cycle being processed. A clock
 /// comes and goes at the exact time, as its edges may be between the chip's.
 fn pass(cx: &Cx<Regs>, driver: DriverId, old: Drive, new: Drive) {
-    if matches!((old, new), (Drive::Clock(_), _) | (_, Drive::Clock(_))) {
-        cx.pass_on(driver, new);
-    } else {
-        cx.drive(driver, new);
+    hand_over(cx, [driver, driver], old, new);
+}
+
+/// Have the driver `to` drive `new` where `from` drove `old`, as [`pass`] does.
+/// If they differ, `from` lets go after that, so that something drives the pin
+/// throughout.
+fn hand_over(cx: &Cx<Regs>, [from, to]: [DriverId; 2], old: Drive, new: Drive) {
+    let clock = matches!((old, new), (Drive::Clock(_), _) | (_, Drive::Clock(_)));
+    let drive = |driver, drive| {
+        if clock { cx.pass_on(driver, drive) } else { cx.drive(driver, drive) }
+    };
+    drive(to, new);
+    if from != to {
+        drive(from, Drive::HighZ);
     }
 }
 
@@ -398,7 +422,7 @@ impl Pins {
 
     /// Leave every pad undriven.
     fn let_go(&mut self, cx: &Cx<Regs>) {
-        for (driven, &driver) in self.driven.iter_mut().zip(&self.drivers) {
+        for (driven, &driver) in self.driven.iter_mut().zip(&self.driving) {
             if std::mem::replace(driven, Drive::HighZ) != Drive::HighZ {
                 cx.drive(driver, Drive::HighZ);
             }
@@ -451,11 +475,26 @@ impl Pins {
         }
     }
 
+    /// The driver that each pad drives with.
+    fn selected(&self, setup: Setup, nets: &Nets) -> [DriverId; 16] {
+        let mut drivers = self.drivers;
+        for strong in &self.strong {
+            let pad = strong.pad;
+            if strong.af.is_none_or(|af| setup.has_function(pad, af))
+                && let Some(driver) = strong.selected(Setup::field(setup.ospeedr, pad), nets)
+            {
+                drivers[pad] = driver;
+            }
+        }
+        drivers
+    }
+
     /// Ask for every pad, loose net and input signal whose drive has
     /// changed to be driven anew, at the cycle being processed. A pad
     /// without a GPIO is left undriven.
     fn drive(&mut self, setup: Setup, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
+            let drivers = self.selected(setup, nets);
             for pad in 0..16 {
                 let drive = match self.pad_gpio[pad] {
                     Some(gpio) => self.drive_of(gpio, setup, nets),
@@ -466,9 +505,10 @@ impl Pins {
                 {
                     cx.fault(OPEN_DRAIN_CLOCK);
                 }
-                if drive != self.driven[pad] {
-                    let old = std::mem::replace(&mut self.driven[pad], drive);
-                    pass(cx, self.drivers[pad], old, drive);
+                let (driver, old) = (self.driving[pad], self.driven[pad]);
+                if (drivers[pad], drive) != (driver, old) {
+                    (self.driving[pad], self.driven[pad]) = (drivers[pad], drive);
+                    hand_over(cx, [driver, drivers[pad]], old, drive);
                 }
             }
             for index in 0..self.loose.len() {
@@ -503,13 +543,22 @@ impl Pins {
 
     /// The nets whose changes reach through the port as it is set up: the
     /// signal of each output route a pin is connected through, and the pin
-    /// of each such input route. With each is whether what it carries is
-    /// followed, as an output's clock is passed on, or its every edge.
+    /// of each such input route. The signals of the stronger outputs that a pad
+    /// which is not in analog mode can have. With each is whether what it
+    /// carries is followed, as an output's clock is passed on, or its every
+    /// edge.
     fn followed(&self, setup: Setup) -> impl Iterator<Item = (NetId, bool)> {
-        self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
-            let pin = route.input.map(|_| (self.on[route.pin].net, false));
-            route.output.map(|signal| (signal, true)).into_iter().chain(pin)
-        })
+        let strong = self.strong.iter().filter(move |strong| {
+            let pad = strong.pad;
+            let used = Setup::field(setup.moder, pad) != ANALOG;
+            strong.af.map_or(used, |af| setup.has_function(pad, af))
+        });
+        let routes =
+            self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
+                let pin = route.input.map(|_| (self.on[route.pin].net, false));
+                route.output.map(|signal| (signal, true)).into_iter().chain(pin)
+            });
+        routes.chain(strong.map(|strong| (strong.signal(), false)))
     }
 }
 
@@ -561,7 +610,7 @@ impl Regs {
         Ok(match offset {
             reg::MODER => setup.moder,
             reg::OTYPER => setup.otyper,
-            reg::OSPEEDR => self.ospeedr,
+            reg::OSPEEDR => self.setup.ospeedr,
             reg::PUPDR => setup.pupdr,
             reg::IDR => self.idr(cx),
             reg::ODR => setup.odr,
@@ -578,7 +627,7 @@ impl Regs {
         match offset {
             reg::MODER => setup.moder = merge(setup.moder, value, mask),
             reg::OTYPER => setup.otyper = merge(setup.otyper, value, mask & 0xFFFF),
-            reg::OSPEEDR => self.ospeedr = merge(self.ospeedr, value, mask),
+            reg::OSPEEDR => setup.ospeedr = merge(setup.ospeedr, value, mask),
             reg::PUPDR => {
                 let pupdr = merge(setup.pupdr, value, mask);
                 if (0..16).any(|pin| Setup::field(pupdr, pin) == 3) {
@@ -634,10 +683,10 @@ impl Regs {
         self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        let (setup, ospeedr) = (self.setup, self.ospeedr);
+        let setup = self.setup;
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
-        if let Some(taken) = self.changes_reserved(setup, ospeedr, &self.inputs(cx).reserved) {
-            (self.setup, self.ospeedr) = (setup, ospeedr);
+        if let Some(taken) = self.changes_reserved(setup, &self.inputs(cx).reserved) {
+            self.setup = setup;
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
         if self.setup.moder != setup.moder {
@@ -653,18 +702,13 @@ impl Regs {
     }
 
     /// What takes the first pin of `reserved` that the registers set up
-    /// otherwise than `setup` and `ospeedr` did, if they do.
+    /// otherwise than `setup` did, if they do.
     ///
     /// RM0490 rev 6 section 6.1.2: as the reset pin, "The GPIO functionality
     /// (PF2) is not available." Section 8.3.13: while the LSE runs, "the
     /// oscillator takes control of its associated pins and the GPIO
     /// configuration of these pins has no effect".
-    fn changes_reserved(
-        &self,
-        setup: Setup,
-        ospeedr: u32,
-        reserved: &[Option<Taken>; 16],
-    ) -> Option<Taken> {
+    fn changes_reserved(&self, setup: Setup, reserved: &[Option<Taken>; 16]) -> Option<Taken> {
         let new = &self.setup;
         let af = |afr: [u32; 2], pin: usize| afr[pin / 8] >> (4 * (pin % 8)) & 0xF;
         let changed = |pin: usize| {
@@ -672,7 +716,7 @@ impl Regs {
             let one = |a: u32, b: u32| (a ^ b) >> pin & 1 != 0;
             two(new.moder, setup.moder)
                 || two(new.pupdr, setup.pupdr)
-                || two(self.ospeedr, ospeedr)
+                || two(new.ospeedr, setup.ospeedr)
                 || one(new.otyper, setup.otyper)
                 || one(new.odr, setup.odr)
                 || af(new.afr, pin) != af(setup.afr, pin)
@@ -869,6 +913,30 @@ mod tests {
             let moder = self.word(reg::MODER);
             self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 1 << (2 * pin))
                 .unwrap();
+        }
+    }
+
+    /// RM0490 rev 6 section 9.1.1: I2C1_FMP "enables I2C Fm+ driving capability
+    /// on I/O ports configured as I2C1 through GPIOx_AFR registers". PB6 is
+    /// I2C1's SCL as its function 6: DS13867 rev 4 table 15. It is pulled up,
+    /// as no I2C drives it here.
+    #[test]
+    fn an_i2c_in_fast_mode_plus_has_its_pins_drive_with_their_stronger_output() {
+        let mut b = bench('B');
+        let signal = b.net("SYSCFG_I2C1_FMP");
+        let syscfg = b.sim.build(b.bench).add_driver(signal, Electrical::PLACEHOLDER);
+        b.write(reg::PUPDR, Size::Word, 1 << 12).unwrap();
+        let stronger = |b: &Bench| {
+            let pulls = b.driven.iter().filter(|&(_, &drive)| drive == Drive::PullUp);
+            let pulls: Vec<_> = pulls.map(|(&driver, _)| driver).collect();
+            assert_eq!(pulls.len(), 1, "one of the drivers drives");
+            pulls != [b.drivers[6]]
+        };
+        for (af, high, expected) in [(6, false, false), (6, true, true), (5, true, false)] {
+            b.alternate(6, af);
+            b.sim.drive(syscfg, if high { Drive::High } else { Drive::Low });
+            b.poll();
+            assert_eq!(stronger(&b), expected, "AF{af}, {high}");
         }
     }
 

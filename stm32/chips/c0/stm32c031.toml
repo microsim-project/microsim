@@ -959,6 +959,25 @@ low = { volts = 0.4, current = "8 mA" }
 high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 
+# Table 51: an FT_f I/O in Fm+ mode, which SYSCFG_CFGR1 selects. The table has no
+# VOH for it, as an I2C only drives low, so that is the standard one.
+[output.FM_plus]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.0
+low = { volts = 0.4, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "4 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
 # DS13867 rev 4 table 50: VIL and VIH of the I/Os, for VDDIO1 from 2 V to 3.6 V.
 [[thresholds]]
 vcc = 2.0

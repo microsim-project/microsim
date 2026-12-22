@@ -934,6 +934,27 @@ BOR_LEV = "11:9"
 BOR_EN = 8
 RDP = "7:0"
 
+# DS table 5-20: VOL and VOH of the I/Os, for VCC of 1.8 V and from 2.7 V. DS table
+# 5-2: 20 mA for any I/O. NRST drives nothing (RM section 7.1.3). Tables 3-4 and
+# 3-5 call PB5 and PB7 COM_L, but nothing says what that is here, and table 3-2
+# has them as COM, so they are as the others.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
 # DS table 5-19: VIL and VIH of the I/Os. The table gives no supply, and
 # VCC is at least 1.7 V in operation (table 5-4).
 [[thresholds]]
