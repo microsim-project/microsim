@@ -11,7 +11,7 @@
 //! that comes and goes meanwhile is lost.
 //!
 //! What a mode does that the model does not cover faults: a timer that
-//! counts Tn, the SPI as a slave, the TWI at work or answering its address,
+//! counts Tn, the SPI as a slave, the TWI at work (`twi.rs`),
 //! Timer/Counter2 running in power-save and extended standby mode, which do
 //! not stop it, Timer/Counter4 running from the PLL, and in the modes that
 //! stop the main clock's use the PLL enabled, the USB controller clocked, and

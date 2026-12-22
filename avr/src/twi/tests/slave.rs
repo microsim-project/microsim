@@ -1,10 +1,12 @@
 //! The TWI as slave, with a controller from `microsim-logic` as the master
 //! on the bus at 100 kHz, which puts pull-ups on it.
 
-use super::super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, status};
+use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};
 use super::{bus, cycle, times, twi_fault};
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::load_elf;
+use crate::exint::{PCICR, PCMSK1};
+use crate::system::SMCR;
+use crate::testing::{build, load_elf};
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
@@ -513,4 +515,182 @@ fn reading_twdr_after_another_devices_transfer_is_undefined() {
     });
     let what = "reading TWDR after another device's transfer, which may have passed through it";
     assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Undefined { what }));
+}
+
+// ---- in the sleep modes other than idle ----
+
+/// SE and the modes of SM2:0 in SMCR, DS40002061B table 10-2: ADC noise
+/// reduction, power-down, power-save, standby and extended standby.
+const MODES: [u8; 5] = [0b0011, 0b0101, 0b0111, 0b1101, 0b1111];
+
+/// The chip's start-up time from power-down on a full swing crystal
+/// oscillator, table 9-6: 16K CK.
+const START_UP: u64 = 16 * 1024;
+
+/// A slave at [`OWN`] that goes to sleep with `smcr` in SMCR and `twcr` in
+/// TWCR, and does not go to sleep again. Its handler logs TWSR from 0x0100
+/// on, reads TWDR into r19 for the statuses for which `reads` says so, 0x80
+/// or all, loads TWDR with r21 if `loads`, and answers with TWIE besides
+/// [`ANSWER`].
+fn sleeping_slave(smcr: u8, twcr: u8, reads_all: bool, loads: bool) -> Standalone {
+    const HANDLER: u16 = 64;
+    let mut mcu = build(|a| {
+        let main = HANDLER + 32;
+        a.jmp(main);
+        while a.here() < HANDLER {
+            a.jmp(HANDLER);
+        }
+        a.lds(18, TWSR).word(0x932D); // st X+, r18
+        if !reads_all {
+            a.cpi(18, 0x80);
+            let after_lds = a.here() + 3;
+            a.brne(after_lds);
+        }
+        a.lds(19, TWDR);
+        if loads {
+            a.sts(TWDR, 21);
+        }
+        a.ldi(16, ANSWER | TWIE).sts(TWCR, 16).reti();
+        while a.here() < main {
+            a.nop();
+        }
+        a.ldi(16, OWN | 1).sts(TWAR, 16).ldi(16, twcr).sts(TWCR, 16);
+        a.ldi(16, smcr).sts(SMCR, 16).sei().sleep().halt();
+    });
+    mcu.cpu.r[21] = 0x96;
+    mcu.cpu.r[27] = 0x01;
+    mcu
+}
+
+/// In every sleep mode a slave answers its own address or the general call,
+/// which wakes the chip, and holds SCL low until TWINT is cleared. Then it
+/// takes the next bytes as awake.
+///
+/// Sections 22.7.3: "If the TWEA bit is set, the interface can still
+/// acknowledge its own slave address or the general call address by using
+/// the 2-wire Serial Bus clock as a clock source. The part will then wake up
+/// from sleep and the TWI will hold the SCL clock low during the wake up and
+/// until the TWINT Flag is cleared (by writing it to one). Further data
+/// reception will be carried out as normal".
+#[test]
+fn a_slaves_address_wakes_the_chip_from_every_sleep_mode() {
+    for smcr in MODES {
+        for (address, statuses) in [(OWN, [0x60, 0x80, 0xA0]), (0, [0x70, 0x90, 0xA0])] {
+            let mut mcu = sleeping_slave(smcr, TWEA | TWEN | TWIE, false, false);
+            let master = master(&mut mcu, move |c| async move {
+                c.start().await;
+                let acknowledged = [c.send(address).await, c.send(0x5A).await];
+                c.stop().await;
+                acknowledged
+            });
+            assert_eq!(finish(&mut mcu, &master), [true; 2], "{smcr:#b}");
+            assert_eq!(log(&mut mcu), statuses, "{smcr:#b}");
+            if address == OWN {
+                assert_eq!(mcu.cpu.r[19], 0x5A);
+            }
+            let scl = bus(&mcu).scl;
+            let (falls, rises) = (times(&mcu, scl, Level::Low), times(&mcu, scl, Level::High));
+            let ninth = falls[9];
+            let held = *rises.iter().find(|&&time| time > ninth).unwrap() - ninth;
+            let start_up = matches!(smcr, 0b0101 | 0b0111);
+            assert_eq!(held > cycle(START_UP), start_up, "{smcr:#b}: SCL low for {held:?}");
+        }
+    }
+}
+
+/// Another address does not wake the chip, nor does its own without TWEA:
+/// "While TWEA is zero, the TWI does not acknowledge its own slave address"
+/// (section 22.7.3).
+#[test]
+fn a_transfer_the_slave_does_not_answer_leaves_the_chip_asleep() {
+    for (address, twcr) in [(OWN + 2, TWEA | TWEN | TWIE), (OWN, TWEN | TWIE)] {
+        let mut mcu = sleeping_slave(MODES[1], twcr, false, false);
+        let master = master(&mut mcu, move |c| async move {
+            c.start().await;
+            let acknowledged = c.send(address).await;
+            c.stop().await;
+            acknowledged
+        });
+        assert!(!finish(&mut mcu, &master));
+        assert!(mcu.cpu.sleeping);
+    }
+}
+
+/// Section 22.9.4: "TWDR always contains the last byte present on the bus,
+/// except after a wake up from a sleep mode by the TWI interrupt. In this
+/// case, the contents of TWDR is undefined."
+#[test]
+fn twdr_is_undefined_after_the_twi_woke_the_chip() {
+    let mut mcu = sleeping_slave(MODES[1], TWEA | TWEN | TWIE, true, false);
+    let _master = master(&mut mcu, |c| async move {
+        c.start().await;
+        c.send(OWN).await;
+        c.stop().await;
+    });
+    let fault = PeripheralFault::Undefined { what: "reading TWDR after the TWI woke the chip" };
+    assert_eq!(mcu.run(1_000_000), twi_fault(fault));
+}
+
+/// A slave transmitter that the TWI woke sends what the firmware loads TWDR
+/// with. Without, TWDR is undefined, as above.
+///
+/// Section 22.7.4: "Further data transmission will be carried out as
+/// normal, with the AVR clocks running as normal."
+#[test]
+fn a_slave_transmitter_that_was_woken_sends_what_twdr_is_loaded_with() {
+    let read = |c: Controller| async move {
+        c.start().await;
+        c.send(OWN | 1).await;
+        let byte = c.receive(false).await;
+        c.stop().await;
+        byte
+    };
+    let mut mcu = sleeping_slave(MODES[1], TWEA | TWEN | TWIE, false, true);
+    let loaded = master(&mut mcu, read);
+    assert_eq!(finish(&mut mcu, &loaded), 0x96);
+    assert_eq!(log(&mut mcu), [0xA8, 0xC0]);
+
+    let mut mcu = sleeping_slave(MODES[1], TWEA | TWEN | TWIE, false, false);
+    let _unloaded = master(&mut mcu, read);
+    let what = "the TWI sending TWDR as a sleep mode left it";
+    assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Undefined { what }));
+}
+
+/// DS40002065A section 22.5.4: "If another interrupt (e.g., INT0) occurs
+/// during TWI Power-down address match and wakes up the CPU, the TWI aborts
+/// operation". DS40002061B does not say what the ATmega328P does. Here a
+/// pin change on SDA, PCINT12, wakes the chip as the START comes.
+#[test]
+fn another_interrupt_that_wakes_the_chip_during_an_address_is_unmodelled() {
+    let mut mcu = build(|a| {
+        a.jmp(64);
+        while a.here() < 64 {
+            a.jmp(64);
+        }
+        a.ldi(16, OWN).sts(TWAR, 16).ldi(16, TWEA | TWEN | TWIE).sts(TWCR, 16);
+        a.ldi(16, 1 << 4).sts(PCMSK1, 16).ldi(16, 1 << 1).sts(PCICR, 16);
+        a.ldi(16, MODES[3]).sts(SMCR, 16).sei().sleep().halt();
+    });
+    // From standby mode the chip wakes in six cycles, before the first bit.
+    // With power-down's start-up time it would be after the address.
+    let _master = master(&mut mcu, |c| async move {
+        c.start().await;
+        c.send(OWN).await
+    });
+    let what = "another interrupt waking the chip while the TWI receives an address";
+    assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Unmodelled { what }));
+}
+
+/// "The clock system to the TWI is turned off" (section 22.7.3): the
+/// datasheet does not say what becomes of a transfer of its own, or of one
+/// it is addressed in.
+#[test]
+fn going_to_sleep_with_the_twi_at_work_is_unmodelled() {
+    let mut mcu = build(|a| {
+        a.ldi(16, TWSTA | TWEN).sts(TWCR, 16);
+        a.ldi(16, MODES[0]).sts(SMCR, 16).sei().sleep().halt();
+    });
+    let _master = master(&mut mcu, |_| async {});
+    let what = "a sleep mode that stops clkI/O with the TWI at work";
+    assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Unmodelled { what }));
 }

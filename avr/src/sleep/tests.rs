@@ -7,7 +7,7 @@ use crate::mega::{Config, Standalone, Stop};
 use crate::testing::{build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
-    timer10, twi, usart, usb,
+    timer10, usart, usb,
 };
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -590,24 +590,6 @@ fn the_spi_as_a_slave_in_a_sleep_mode_that_stops_clkio_is_unmodelled() {
             held_high(&mut mcu, pin);
         }
         let fault = in_u1("ATmega328P", unmodelled("SPI", what));
-        assert_eq!(mcu.run(1000), if faults { Err(fault) } else { Ok(Stop::Halted) });
-    }
-}
-
-/// The TWI with TWEA set would wake the chip by its address, table 10-1.
-/// Without, it is not at work, and the chip sleeps.
-#[test]
-fn the_twi_answering_its_address_in_sleep_is_unmodelled() {
-    let what = "a sleep mode that stops clkI/O with the TWI at work or answering its address \
-                (TWCR TWEA)";
-    for (twcr, faults) in [(1 << 2 | 1 << 6, true), (1 << 2, false)] {
-        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
-            a.ldi(16, twcr).sts(twi::TWCR, 16);
-        });
-        for pin in ["PC4", "PC5"] {
-            held_high(&mut mcu, pin);
-        }
-        let fault = in_u1("ATmega328P", unmodelled("TWI", what));
         assert_eq!(mcu.run(1000), if faults { Err(fault) } else { Ok(Stop::Halted) });
     }
 }

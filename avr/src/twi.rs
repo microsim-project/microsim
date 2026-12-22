@@ -81,6 +81,24 @@
 // slave: when SDA changes after SCL falls, when SCL is let go after TWINT is
 // cleared, and whether status 0xA0 after a STOP pulls SCL low.
 //!
+//! # In the sleep modes other than idle
+//!
+//! "The clock system to the TWI is turned off", but with TWEA set it answers
+//! its address by SCL (sections 22.7.3 and 22.7.4). That wakes the chip if
+//! TWIE is set, and the TWI holds SCL low from then until TWINT is cleared.
+//! What TWDR has is undefined after such a wake (section 22.9.4), so reading
+//! it faults, and so does sending it as slave transmitter, until the
+//! firmware writes it or another byte is received.
+//!
+//! It also faults to go to sleep with the TWI at work, and for another
+//! interrupt to wake the chip while the TWI receives an address. Then "the
+//! TWI aborts operation and return to it's idle state" in DS40002065A
+//! section 22.5.4, DS40002211A section 24.5.4 and Atmel-7766J section
+//! 20.5.4. DS40002061B has that removed, and does not say what happens
+//! instead.
+//!
+//! # Lines at an unclear level
+//!
 //! Lines that float, or are at a level nobody knows, when the TWI reads
 //! them, are a finding: the bus needs pull-ups, inside the AVR or outside
 //! (section 22.5.1).
@@ -265,6 +283,11 @@ pub struct Regs {
     /// Whether bytes of a transfer the TWI was not addressed in have passed
     /// since TWDR last had a byte of its own.
     foreign: bool,
+    /// Whether the chip is in a sleep mode other than idle.
+    asleep: bool,
+    /// Whether the TWI woke the chip since TWDR last had a byte that is
+    /// defined.
+    woke: bool,
     /// The cycle of the TWI's last STOP.
     stopped_at: Option<u64>,
 }
@@ -293,6 +316,8 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Twi {
         shifting: false,
         addressed: false,
         foreign: false,
+        asleep: false,
+        woke: false,
         stopped_at: None,
     };
     Async::new(regs, behaviour)
@@ -713,6 +738,7 @@ impl<'a> Slave<'a> {
         self.cx.regs(|regs| {
             regs.twdr = twdr;
             regs.foreign = false;
+            regs.woke = regs.asleep;
             regs.shifting = false;
             regs.raise(status, now);
         });
@@ -812,10 +838,16 @@ impl<'a> Slave<'a> {
         self.end_byte(address, ST_SLA_ACK).await?;
         loop {
             self.hold().await?;
-            let byte = self.cx.regs(|regs| {
+            let byte = self.cx.access(|regs, bus| {
+                if regs.woke {
+                    bus.fault(PeripheralFault::Undefined {
+                        what: "the TWI sending TWDR as a sleep mode left it",
+                    });
+                    return Err(Stopped);
+                }
                 regs.shifting = true;
-                regs.twdr
-            });
+                Ok(regs.twdr)
+            })?;
             self.sda(byte & 0x80 != 0);
             self.until(self.cx.now() + 1).await?;
             self.scl(true);
@@ -1024,7 +1056,7 @@ impl Regs {
         // writing the TWDR Register when TWINT is high."
         if self.twint {
             self.twdr = value;
-            self.foreign = false;
+            (self.foreign, self.woke) = (false, false);
             self.twwc = false;
         } else {
             self.twwc = true;
@@ -1041,6 +1073,11 @@ impl Regs {
             return Err(PeripheralFault::Undefined {
                 what: "reading TWDR after another device's transfer, which may have passed \
                        through it",
+            });
+        }
+        if self.woke {
+            return Err(PeripheralFault::Undefined {
+                what: "reading TWDR after the TWI woke the chip",
             });
         }
         Ok(self.twdr)
@@ -1103,12 +1140,22 @@ impl Registers for Regs {
         false
     }
 
+    /// See the module's "In the sleep modes other than idle".
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        let at_work = self.busy || self.pending.is_some() || self.addressed || self.shifting;
-        if mode.is_some() && self.enabled() && (at_work || self.control & TWEA != 0) {
+        self.asleep = mode.is_some();
+        let at_work = self.busy || self.pending.is_some() || self.addressed && !self.twint;
+        if self.enabled() && (at_work || self.shifting) {
             return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode that stops clkI/O with the TWI at work or answering its \
-                       address (TWCR TWEA)",
+                what: if self.asleep {
+                    "a sleep mode that stops clkI/O with the TWI at work"
+                } else {
+                    "another interrupt waking the chip while the TWI receives an address"
+                },
+            });
+        }
+        if self.asleep && self.addressed {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode that stops clkI/O with the TWI addressed as slave",
             });
         }
         Ok(false)
