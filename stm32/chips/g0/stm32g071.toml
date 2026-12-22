@@ -22,6 +22,11 @@ signals = [
   "OSC_OUT",
   "OSC32_IN",
   "OSC32_OUT",
+  "WKUP1",
+  "WKUP2",
+  "WKUP4",
+  "WKUP5",
+  "WKUP6",
 ]
 
 # ES0418 rev 6 section 2.1: the core is a Cortex-M0+ r0p1, whose CPUID
@@ -82,7 +87,8 @@ STM32G071RBI = { package = "UFBGA64", memory = { flash = 0x2_0000 }, checked = t
 # DS12232 rev 5 tables 13 to 17: what each pad carries, by alternate
 # function. A function that the tables give two names, such as
 # SPI1_SCK/I2S1_CK, has both. The I2S is a mode of SPI1, and its signals are
-# SPI1's. TIM2_CH1_ETR is both TIM2's CH1 and its ETR.
+# SPI1's. TIM2_CH1_ETR is both TIM2's CH1 and its ETR. Table 12 gives the
+# wake-up pins, WKUP1, WKUP2 and WKUP4 to WKUP6, as additional functions.
 
 
 [pad.PA0]
@@ -93,6 +99,7 @@ af.4 = "USART4.TX"
 af.5 = "LPTIM1.OUT"
 af.6 = "UCPD2.FRSTX"
 af.7 = "COMP.COMP1_OUT"
+functions = ["WKUP1"]
 checked = true
 
 [pad.PA1]
@@ -113,6 +120,7 @@ af.4 = "UCPD1.FRSTX"
 af.5 = "TIM15.CH1"
 af.6 = "LPUART1.TX"
 af.7 = "COMP.COMP2_OUT"
+functions = ["WKUP4"]
 checked = true
 
 [pad.PA3]
@@ -132,6 +140,7 @@ af.4 = "TIM14.CH1"
 af.5 = "LPTIM2.OUT"
 af.6 = "UCPD2.FRSTX"
 af.7 = "EVENTOUT"
+functions = ["WKUP2"]
 checked = true
 
 [pad.PA5]
@@ -280,6 +289,7 @@ af.2 = "TIM16.BKIN"
 af.5 = "LPTIM1.IN1"
 af.6 = "I2C1.SMBA"
 af.7 = "COMP.COMP2_OUT"
+functions = ["WKUP6"]
 checked = true
 
 [pad.PB6]
@@ -412,6 +422,7 @@ checked = true
 af.0 = "USART3.RX"
 af.1 = "USART1.RX"
 af.2 = "TIM2.CH2"
+functions = ["WKUP5"]
 checked = true
 
 [pad.PC6]
@@ -458,6 +469,7 @@ checked = true
 
 [pad.PC13]
 af.2 = "TIM1.BKIN"
+functions = ["WKUP2"]
 checked = true
 
 # DS12232 rev 5 table 12 gives PC14-OSC32_IN the additional function OSC32_IN.
@@ -1518,4 +1530,13 @@ type = "time"
 typical = "250 us"
 maximum = "400 us"
 conditions = "VDD rising"
+checked = true
+
+# DS12232 rev 5 table 35: from voltage range 1 to 2 or back, the "Time until
+# VOSF flag is cleared in PWR_SR2".
+[parameter.tVOST]
+type = "time"
+typical = "20 us"
+maximum = "40 us"
+conditions = "HSISYS = HSI16"
 checked = true

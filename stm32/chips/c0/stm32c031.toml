@@ -20,6 +20,11 @@ signals = [
   "NRST",
   "OSCX_IN",
   "OSCX_OUT",
+  "WKUP1",
+  "WKUP2",
+  "WKUP3",
+  "WKUP4",
+  "WKUP6",
 ]
 
 # Not checked. DDI0484 C section 4.2.1 gives a Cortex-M0+ CPUID of
@@ -65,13 +70,15 @@ STM32C031C6U = { package = "UFQFPN48", memory = { flash = 0x8000 }, checked = tr
 
 # DS13867 tables 13 to 20: what each pad carries, by alternate function. A
 # function that the tables give two names, such as SPI1_SCK/I2S1_CK, has both.
-# The I2S is a mode of SPI1, and its signals are SPI1's.
+# The I2S is a mode of SPI1, and its signals are SPI1's. Table 12 gives the
+# wake-up pins, WKUP1 to WKUP4 and WKUP6, as additional functions.
 
 [pad.PA0]
 af.1 = "USART2.CTS"
 af.2 = "TIM16.CH1"
 af.4 = "USART1.TX"
 af.5 = "TIM1.CH1"
+functions = ["WKUP1"]
 checked = true
 
 [pad.PA1]
@@ -90,6 +97,7 @@ af.1 = "USART2.TX"
 af.2 = "TIM16.CH1N"
 af.3 = "TIM3.ETR"
 af.5 = "TIM1.CH3"
+functions = ["WKUP4"]
 checked = true
 
 [pad.PA3]
@@ -106,6 +114,7 @@ af.2 = "TIM1.CH2N"
 af.4 = "TIM14.CH1"
 af.5 = "TIM17.CH1N"
 af.7 = "EVENTOUT"
+functions = ["WKUP2"]
 checked = true
 
 [pad.PA5]
@@ -248,6 +257,7 @@ af.1 = "TIM3.CH2"
 af.2 = "TIM16.BKIN"
 af.3 = "TIM3.CH3"
 af.6 = "I2C1.SMBA"
+functions = ["WKUP6"]
 checked = true
 
 [pad.PB6]
@@ -267,6 +277,7 @@ af.12 = "TIM3.CH1"
 af.13 = "TIM3.CH2"
 af.14 = "TIM16.BKIN"
 af.15 = "TIM17.BKIN"
+functions = ["WKUP3"]
 checked = true
 
 [pad.PB7]
@@ -339,6 +350,7 @@ checked = true
 [pad.PC13]
 af.1 = "TIM1.ETR"
 af.2 = "TIM1.BKIN"
+functions = ["WKUP2"]
 checked = true
 
 # DS13867 rev 4 table 12 gives PC14-OSCX_IN the additional function OSCX_IN,

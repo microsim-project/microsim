@@ -971,6 +971,7 @@ impl Rcc {
             }
             self.hsi_ready_at = None;
         }
+        self.publish_range_2(cx);
         self.follow_sw(cx)
     }
 
@@ -995,10 +996,8 @@ impl Rcc {
                 what: "setting RCC_CR's HSEON again before HSERDY drops",
             });
         }
-        if starts && range == 2 && self.hse_hz() > 16_000_000 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an HSE above 16 MHz in voltage range 2 (RM0444 rev 6 table 36)",
-            });
+        if starts && range == 2 {
+            self.check_hse_in_range_2()?;
         }
         let hse_pll = cr & PLLON != 0 && self.pllcfgr & pll::PLLSRC == pll::PLLSRC_HSE;
         if stops && (self.sws == SW_HSE || hse_pll) {
@@ -1009,6 +1008,34 @@ impl Rcc {
             });
         }
         Ok(())
+    }
+
+    /// Refuse an HSE that is too fast for voltage range 2.
+    fn check_hse_in_range_2(&self) -> Result<(), PeripheralFault> {
+        if self.hse_hz() > 16_000_000 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an HSE above 16 MHz in voltage range 2 (RM0444 rev 6 table 36)",
+            });
+        }
+        Ok(())
+    }
+
+    /// Tell PWR whether the HSE and the PLL, as they run, allow voltage
+    /// range 2, on a chip that has it.
+    fn publish_range_2(&self, cx: &mut BusCx) {
+        if !self.layout.pll {
+            return;
+        }
+        let check = || {
+            if self.cr & HSEON != 0 {
+                self.check_hse_in_range_2()?;
+            }
+            if self.cr & PLLON != 0 {
+                pll::check_start(self.pllcfgr, self.pll_input(self.pllcfgr), 2)?;
+            }
+            Ok(())
+        };
+        cx.shared_mut::<Shared>().clocks.not_in_range_2 = check().err();
     }
 
     /// Take a new RCC_PLLCFGR. RM0444 rev 6 section 5.4.4: the
@@ -1034,6 +1061,7 @@ impl Rcc {
             });
         }
         self.pllcfgr = value;
+        self.publish_range_2(cx);
         Ok(())
     }
 

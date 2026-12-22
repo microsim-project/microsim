@@ -1,4 +1,7 @@
-//! The power controller, PWR, as on the STM32C031: RM0490 rev 6 chapter 5.
+//! The power controller, PWR, as on the STM32C031 and the STM32G071: RM0490
+//! rev 6 chapter 5 and RM0444 rev 6 chapter 4.
+//!
+//! The sections cited are RM0490's, unless they say otherwise.
 //!
 //! PWR selects the low-power mode that deep sleep enters, the wake-up pins
 //! that end Standby and Shutdown, and the pulls that hold the pins there.
@@ -60,6 +63,37 @@
 //! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
 //! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
 //! accesses to peripherals take no bus time (see `docs/peripherals.md`).
+//!
+//! # The STM32G071
+//!
+//! The G071's PWR also scales the voltage of the core (RM0444 section 4.1.4).
+//! PWR_CR1's VOS selects range 1, or range 2, in which clocks have lower
+//! limits: see [`crate::clocks::Clocks::set_range`]. The regulator takes
+//! tVOST to change, a parameter of the chip, and PWR_SR2's VOSF is set until
+//! then. The lower limits hold from the write that selects range 2, and until
+//! VOSF clears on the way back to range 1, as the firmware is to wait for it
+//! before it raises the clock. Selecting range 2 while the clocks are above
+//! its limits is a fault, and so is changing VOS while VOSF is set.
+//!
+//! PWR_CR1's DBP lets firmware write RCC_BDCR (RM0444 section 4.1.2): see
+//! [`Shared::dbp`].
+//!
+//! Kept, and changing nothing: PWR_CR3's RRS and ENB_ULP, which matter in
+//! Stop, Standby and Shutdown, PWR_CR4's VBRS while VBE is clear, PWR_CR2's
+//! thresholds while PVDE is clear, and FPD_LPSLP, as Low-power sleep mode
+//! needs LPR.
+//!
+//! Not modelled, and a fault: Low-power run mode (LPR and FPD_LPRUN), the
+//! voltage detectors (PVDE and PVMENDAC), as the model does not see VDD, and
+//! charging a battery on VBAT (VBE). Deep sleep is the core's fault, whatever
+//! LPMS selects. The G071 has no PWR_BKPxR: its backup registers are TAMP's.
+//!
+//! PWR_SR2's REGLPS reads 1: the low-power regulator is "always enabled after
+//! a reset" (RM0444 section 4.1.3), and taken to have started by the time the
+//! core runs. A reset puts the regulator back in range 1 at once.
+// TODO: measure on hardware: REGLPS as the core starts, how long the flag
+// takes to set, whether VOSF is set after a reset in range 2, and what a
+// write to VOS does while VOSF is set.
 
 use std::task::Waker;
 
@@ -76,6 +110,8 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
+    /// On the G0 only.
+    pub const CR2: u32 = 0x04;
     pub const CR3: u32 = 0x08;
     pub const CR4: u32 = 0x0C;
     pub const SR1: u32 = 0x10;
@@ -102,16 +138,45 @@ pub const LPMS_STANDBY: u32 = 0b011;
 pub const LPMS_SHUTDOWN: u32 = 0b100;
 pub const FPD_STOP: u32 = 1 << 3;
 pub const FPD_SLP: u32 = 1 << 5;
-/// PWR_CR1 after reset: FPD_STOP, and the reserved bit 9.
+/// PWR_CR1 after reset: FPD_STOP, and bit 9, which is reserved on the C0 and
+/// VOS at range 1 on the G0.
 pub const CR1_RESET: u32 = 0x0000_0208;
+
+// PWR_CR1's bits on the G0, RM0444 rev 6 section 4.4.1.
+pub const LPMS_STOP_1: u32 = 0b001;
+pub const FPD_LPRUN: u32 = 1 << 4;
+pub const FPD_LPSLP: u32 = 1 << 5;
+pub const DBP: u32 = 1 << 8;
+pub const VOS: u32 = 0b11 << 9;
+pub const VOS_RANGE_1: u32 = 0b01 << 9;
+pub const VOS_RANGE_2: u32 = 0b10 << 9;
+pub const LPR: u32 = 1 << 14;
+
+// PWR_CR2, RM0444 rev 6 section 4.4.2.
+pub const PVDE: u32 = 1 << 0;
+pub const PVDFT: u32 = 0b111 << 1;
+pub const PVDRT: u32 = 0b111 << 4;
+pub const PVMENDAC: u32 = 1 << 7;
+/// PWR_CR2 after reset: bit 8, of PVM_VDDIO2, which is reserved on the G071.
+pub const CR2_RESET: u32 = 0x0000_0100;
 
 // PWR_CR3, section 5.4.3. EWUP1 is bit 0, up to EWUP6 at bit 5.
 pub const APC: u32 = 1 << 10;
 pub const EIWUL: u32 = 1 << 15;
 pub const CR3_RESET: u32 = EIWUL;
+// On the G0, RM0444 rev 6 section 4.4.3.
+pub const RRS: u32 = 1 << 8;
+pub const ENB_ULP: u32 = 1 << 9;
+
+// PWR_CR4 on the G0, RM0444 rev 6 section 4.4.4.
+pub const VBE: u32 = 1 << 8;
+pub const VBRS: u32 = 1 << 9;
 
 // PWR_SR2, section 5.4.6.
 pub const FLASH_RDY: u32 = 1 << 7;
+// On the G0, RM0444 rev 6 section 4.4.6.
+pub const REGLPS: u32 = 1 << 8;
+pub const VOSF: u32 = 1 << 10;
 
 // PWR_SCR, section 5.4.7. CWUF1 is bit 0, up to CWUF6 at bit 5.
 pub const CSBF: u32 = 1 << 8;
@@ -147,9 +212,11 @@ pub const BKP: u32 = 0xFFFF;
 ///
 /// Sections 5.4.1 to 5.4.18: none for PWR_CR1 and PWR_SR2, two for PWR_SR1,
 /// three for PWR_SCR, and "three (writing) or two (reading)" for the others.
+/// RM0444 rev 6 sections 4.4.1 to 4.4.19 give the G0's the same, and PWR_CR2
+/// none.
 pub fn extra_apb_cycles(offset: u32, write: bool) -> u64 {
     match offset & !3 {
-        reg::CR1 | reg::SR2 => 0,
+        reg::CR1 | reg::CR2 | reg::SR2 => 0,
         reg::SR1 => 2,
         reg::SCR => 3,
         _ if write => 3,
@@ -157,28 +224,70 @@ pub fn extra_apb_cycles(offset: u32, write: bool) -> u64 {
     }
 }
 
-/// The wake-up pins of the STM32C031, by bit of EWUPx, WPx, WUFx and CWUFx:
-/// WKUP1 to WKUP4 and WKUP6. Sections 5.4.3 to 5.4.7 give WKUP5 to the
-/// STM32C071 only, and DS13867 rev 4 table 12 has no WKUP5.
-pub const WKUP: u32 = 0b10_1111;
+/// The bits of EWUPx, WPx, WUFx and CWUFx, by wake-up pin. The chip's
+/// description says which pins it has.
+const WAKE_UP_PINS: u32 = 0b11_1111;
 
-/// The pull bits of the STM32C031's ports, by port, as the notes of
-/// sections 5.4.8 to 5.4.17 give them.
-///
-/// Not settled: section 5.4.16 gives port F "only PU2 to PU0", but DS13867
-/// rev 4 table 12 has a pad PF3 on the 48-pin packages. The model refuses
-/// PF3's bits.
-pub const PULLS: [(char, u32, u32); 5] = [
-    ('A', reg::PUCRA, 0xFFFF),
-    ('B', reg::PUCRB, 0xFFFF),
-    // PC15 to PC13, PC7 and PC6.
-    ('C', reg::PUCRC, 0b1110_0000_1100_0000),
-    ('D', reg::PUCRD, 0b1111),
-    ('F', reg::PUCRF, 0b111),
-];
+/// Bits that the model refuses to have set, and what they are.
+type Refused = (u32, &'static str);
 
-/// The registers of PWR.
-pub const REGISTERS: &[ModelledRegister] = &[
+/// What differs between the PWRs of the series.
+pub struct Layout {
+    /// The bits of PWR_CR1 that are not reserved. The others keep their reset
+    /// value.
+    cr1_bits: u32,
+    /// The reserved values of LPMS.
+    reserved_lpms: &'static [u32],
+    cr1_refused: &'static [Refused],
+    /// The bits of PWR_CR3 and PWR_CR4 beside the wake-up pins'.
+    cr3_bits: u32,
+    cr4_bits: u32,
+    cr4_refused: &'static [Refused],
+    /// PWR_SR2, but for VOSF.
+    sr2: u32,
+    /// The regulator has two voltage ranges, and PWR_CR1 the bits VOS and DBP.
+    voltage_scaling: bool,
+    backup_registers: bool,
+    /// The bits of port F's pulls that the manual reserves although the chip
+    /// has the pads.
+    port_f_reserved: u32,
+}
+
+/// PWR of the STM32C0 series.
+pub const C0: Layout = Layout {
+    cr1_bits: LPMS | FPD_STOP | FPD_SLP,
+    reserved_lpms: &[0b001, 0b010],
+    cr1_refused: &[(FPD_SLP, "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode")],
+    cr3_bits: EIWUL | APC,
+    cr4_bits: 0,
+    cr4_refused: &[],
+    sr2: FLASH_RDY,
+    voltage_scaling: false,
+    backup_registers: true,
+    // Not settled: section 5.4.16 gives port F "only PU2 to PU0", but DS13867
+    // rev 4 table 12 has a pad PF3 on the 48-pin packages.
+    port_f_reserved: 1 << 3,
+};
+
+/// PWR of the STM32G0 series, as the STM32G071 has it.
+pub const G0: Layout = Layout {
+    cr1_bits: LPMS | FPD_STOP | FPD_LPRUN | FPD_LPSLP | DBP | VOS | LPR,
+    reserved_lpms: &[0b010],
+    cr1_refused: &[
+        (LPR, "Low-power run mode (PWR_CR1 LPR)"),
+        (FPD_LPRUN, "PWR_CR1's FPD_LPRUN, the flash memory powered down in Low-power run mode"),
+    ],
+    cr3_bits: EIWUL | APC | ENB_ULP | RRS,
+    cr4_bits: VBE | VBRS,
+    cr4_refused: &[(VBE, "charging a battery on VBAT (PWR_CR4 VBE)")],
+    sr2: FLASH_RDY | REGLPS,
+    voltage_scaling: true,
+    backup_registers: false,
+    port_f_reserved: 0,
+};
+
+/// The registers of the C0's PWR.
+pub const C0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(CR1_RESET) },
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(CR3_RESET) },
     ModelledRegister { name: "CR4", offset: reg::CR4, reset: Some(0) },
@@ -201,48 +310,111 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "BKP3R", offset: reg::BKP3R, reset: Some(0) },
 ];
 
-/// Add PWR.
-pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    // The wake-up pins and the pull bits are the STM32C031's.
-    assert!(chip.name.starts_with("STM32C031"), "PWR is modelled for the STM32C031 only");
+/// The registers of the G0's PWR.
+pub const G0_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(CR1_RESET) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(CR2_RESET) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(CR3_RESET) },
+    ModelledRegister { name: "CR4", offset: reg::CR4, reset: Some(0) },
+    ModelledRegister { name: "SR1", offset: reg::SR1, reset: Some(0) },
+    ModelledRegister { name: "SR2", offset: reg::SR2, reset: Some(FLASH_RDY | REGLPS) },
+    ModelledRegister { name: "SCR", offset: reg::SCR, reset: Some(0) },
+    ModelledRegister { name: "PUCRA", offset: reg::PUCRA, reset: Some(0) },
+    ModelledRegister { name: "PDCRA", offset: reg::PDCRA, reset: Some(0) },
+    ModelledRegister { name: "PUCRB", offset: reg::PUCRB, reset: Some(0) },
+    ModelledRegister { name: "PDCRB", offset: reg::PDCRB, reset: Some(0) },
+    ModelledRegister { name: "PUCRC", offset: reg::PUCRC, reset: Some(0) },
+    ModelledRegister { name: "PDCRC", offset: reg::PDCRC, reset: Some(0) },
+    ModelledRegister { name: "PUCRD", offset: reg::PUCRD, reset: Some(0) },
+    ModelledRegister { name: "PDCRD", offset: reg::PDCRD, reset: Some(0) },
+    ModelledRegister { name: "PUCRF", offset: reg::PUCRF, reset: Some(0) },
+    ModelledRegister { name: "PDCRF", offset: reg::PDCRF, reset: Some(0) },
+];
+
+/// Add PWR, laid out as `layout`.
+pub fn add(
+    layout: &'static Layout,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    let mut ports = [0; 6];
+    for (&letter, &bits) in &chip.ports {
+        if let Some(port) = (letter as usize).checked_sub('A' as usize)
+            && let Some(port) = ports.get_mut(port)
+        {
+            *port = bits;
+        }
+    }
+    ports[5] &= !layout.port_f_reserved;
+    let voltage_scaling = if layout.voltage_scaling {
+        cx.voltage_scaling.expect("the description of a chip with voltage ranges has tVOST")
+    } else {
+        Time::ZERO
+    };
     let pwr = Pwr {
+        layout,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
+        wake_up_pins: chip.wake_up_pins,
+        ports,
+        voltage_scaling,
         cr1: CR1_RESET,
+        cr2: CR2_RESET,
         cr3: CR3_RESET,
         cr4: 0,
         pulls: [0; 12],
         bkp: [0; 4],
         waker: None,
         starts: None,
+        settles: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, pwr);
 }
 
 /// PWR's registers.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Pwr {
+    layout: &'static Layout,
     base: u32,
     names: Names,
     gate: Gate,
+    /// The chip's wake-up pins: see [`Description::wake_up_pins`].
+    wake_up_pins: u32,
+    /// The bits of the pull registers of ports A to F, 0 for a port the chip
+    /// lacks.
+    ports: [u32; 6],
+    /// tVOST.
+    voltage_scaling: Time,
     cr1: u32,
+    cr2: u32,
     cr3: u32,
     cr4: u32,
-    /// PWR_PUCRx and PWR_PDCRx, by `(offset - PUCRA) / 4`, with port E's
-    /// unused.
+    /// PWR_PUCRx and PWR_PDCRx, by `(offset - PUCRA) / 4`, with those of a
+    /// port the chip lacks unused.
     pulls: [u32; 12],
     bkp: [u32; 4],
     waker: Option<Waker>,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
     starts: Option<u64>,
+    /// When the regulator reaches the range that VOS selects, while VOSF is
+    /// set.
+    settles: Option<Time>,
 }
 
-/// The bits of the pull register at `offset`, if the chip has it.
-fn pull_bits(offset: u32) -> Option<u32> {
-    let pucr = offset & !4;
-    PULLS.iter().find(|&&(_, at, _)| at == pucr).map(|&(.., bits)| bits)
+/// Refuse `value` if it has a bit of `refused` set.
+fn refuse(value: u32, refused: &[Refused]) -> Result<(), PeripheralFault> {
+    match refused.iter().find(|(bits, _)| value & bits != 0) {
+        Some(&(_, what)) => Err(PeripheralFault::Unmodelled { what }),
+        None => Ok(()),
+    }
+}
+
+/// The voltage range that PWR_CR1 `cr1` selects, from 1.
+fn range(cr1: u32) -> usize {
+    if cr1 & VOS == VOS_RANGE_2 { 2 } else { 1 }
 }
 
 impl Pwr {
@@ -258,16 +430,27 @@ impl Pwr {
         Ok(())
     }
 
+    /// The bits of the pull register at `offset`, if the chip has it.
+    fn pull_bits(&self, offset: u32) -> Option<u32> {
+        let port = offset.checked_sub(reg::PUCRA)? / 8;
+        self.ports.get(port as usize).copied().filter(|&bits| bits != 0)
+    }
+
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
+            reg::CR2 if self.layout.voltage_scaling => self.cr2,
             reg::CR3 => self.cr3,
             reg::CR4 => self.cr4,
             // No flag is ever set: see the module's documentation.
             reg::SR1 | reg::SCR => 0,
-            reg::SR2 => FLASH_RDY,
-            reg::BKP0R..=reg::BKP3R => self.bkp[((offset - reg::BKP0R) / 4) as usize],
-            _ if pull_bits(offset).is_some() => self.pulls[((offset - reg::PUCRA) / 4) as usize],
+            reg::SR2 => self.layout.sr2 | if self.settles.is_some() { VOSF } else { 0 },
+            reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
+                self.bkp[((offset - reg::BKP0R) / 4) as usize]
+            }
+            _ if self.pull_bits(offset).is_some() => {
+                self.pulls[((offset - reg::PUCRA) / 4) as usize]
+            }
             _ => return Err(self.names.no_model(offset)),
         })
     }
@@ -277,60 +460,82 @@ impl Pwr {
         self.pulls.iter().any(|&pulls| pulls != 0)
     }
 
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
-        let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
-        };
+    /// Refuse a register's `value` with a bit set that is neither one of
+    /// `bits` nor of a wake-up pin the chip has. `reserved` says which
+    /// register.
+    fn check_pins(
+        &self,
+        value: u32,
+        bits: u32,
+        reserved: &'static str,
+    ) -> Result<(), PeripheralFault> {
+        refuse(
+            value,
+            &[
+                (!(bits | WAKE_UP_PINS), reserved),
+                (
+                    WAKE_UP_PINS & !self.wake_up_pins,
+                    "a bit in PWR of a wake-up pin that the chip does not have",
+                ),
+            ],
+        )
+    }
+
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         const APPLIED: PeripheralFault = PeripheralFault::Unmodelled {
             what: "PWR_CR3's APC with a pull set in PWR_PUCRx or PWR_PDCRx, which the manual \
                    does not say acts outside Standby and Shutdown",
         };
         match offset {
-            reg::CR1 => {
-                // Bit 9 is reserved, and 1 after reset: "must be kept at
-                // reset value".
-                let kept = LPMS | FPD_STOP | FPD_SLP;
-                if value & !kept != CR1_RESET & !kept {
-                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of PWR_CR1" });
-                }
-                if matches!(value & LPMS, 0b001 | 0b010) {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved value of PWR_CR1's LPMS",
-                    });
-                }
-                if value & FPD_SLP != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode",
-                    });
-                }
-                self.cr1 = value;
+            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR2 if self.layout.voltage_scaling => {
+                refuse(
+                    value ^ CR2_RESET,
+                    &[(!(PVDE | PVDFT | PVDRT | PVMENDAC), "a reserved bit of PWR_CR2")],
+                )?;
+                refuse(
+                    value,
+                    &[
+                        (PVDE, "the programmable voltage detector (PWR_CR2 PVDE)"),
+                        (PVMENDAC, "the monitoring of the DAC's supply (PWR_CR2 PVMENDAC)"),
+                    ],
+                )?;
+                self.cr2 = value;
             }
             reg::CR3 => {
-                reserved(EIWUL | APC | WKUP, "a reserved bit of PWR_CR3")?;
-                if value & WKUP != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a wake-up pin enabled in PWR_CR3, whose flag the model does not set",
-                    });
-                }
+                self.check_pins(value, self.layout.cr3_bits, "a reserved bit of PWR_CR3")?;
+                refuse(
+                    value,
+                    &[(
+                        WAKE_UP_PINS,
+                        "a wake-up pin enabled in PWR_CR3, whose flag the model does not set",
+                    )],
+                )?;
                 if value & APC != 0 && self.any_pull() {
                     return Err(APPLIED);
                 }
                 self.cr3 = value;
             }
             reg::CR4 => {
-                reserved(WKUP, "a reserved bit of PWR_CR4")?;
+                self.check_pins(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
+                refuse(value, self.layout.cr4_refused)?;
                 self.cr4 = value;
             }
             // Read-only.
             reg::SR1 | reg::SR2 => {}
             // The flags it clears are never set.
-            reg::SCR => reserved(CSBF | WKUP, "a reserved bit of PWR_SCR")?,
-            reg::BKP0R..=reg::BKP3R => {
-                reserved(BKP, "a reserved bit of PWR_BKPxR")?;
+            reg::SCR => self.check_pins(value, CSBF, "a reserved bit of PWR_SCR")?,
+            reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
+                refuse(value, &[(!BKP, "a reserved bit of PWR_BKPxR")])?;
                 self.bkp[((offset - reg::BKP0R) / 4) as usize] = value;
             }
             _ => {
-                let Some(bits) = pull_bits(offset) else {
+                let Some(bits) = self.pull_bits(offset) else {
                     return Err(self.names.no_model(offset));
                 };
                 let what = if offset & 4 == 0 {
@@ -338,7 +543,7 @@ impl Pwr {
                 } else {
                     "a reserved bit of PWR_PDCRx"
                 };
-                reserved(bits, what)?;
+                refuse(value, &[(!bits, what)])?;
                 if value != 0 && self.cr3 & APC != 0 {
                     return Err(APPLIED);
                 }
@@ -347,11 +552,74 @@ impl Pwr {
         }
         Ok(())
     }
+
+    /// Take a new PWR_CR1.
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // A reserved bit "must be kept at reset value", which is 1 for the
+        // C0's bit 9.
+        refuse(value ^ CR1_RESET, &[(!self.layout.cr1_bits, "a reserved bit of PWR_CR1")])?;
+        if self.layout.reserved_lpms.contains(&(value & LPMS)) {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved value of PWR_CR1's LPMS" });
+        }
+        refuse(value, self.layout.cr1_refused)?;
+        if self.layout.voltage_scaling {
+            self.scale(value, cx)?;
+            cx.shared_mut::<Shared>().dbp = value & DBP != 0;
+        }
+        self.cr1 = value;
+        Ok(())
+    }
+
+    /// Start the regulator towards the voltage range of a new PWR_CR1,
+    /// `value`, if it changes.
+    fn scale(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !matches!(value & VOS, VOS_RANGE_1 | VOS_RANGE_2) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a value of PWR_CR1's VOS that cannot be written (0b00 or 0b11)",
+            });
+        }
+        if (value ^ self.cr1) & VOS == 0 {
+            return Ok(());
+        }
+        if self.settles.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing PWR_CR1's VOS while PWR_SR2's VOSF is set",
+            });
+        }
+        if range(value) == 2 {
+            cx.shared_mut::<Shared>().clocks.set_range(2)?;
+        }
+        self.settles = Some(cx.clock.time_of_edge(cx.cycle) + self.voltage_scaling);
+        Ok(())
+    }
+
+    /// Clear VOSF once the regulator is in the new range, or have the chip
+    /// poll PWR when it will be.
+    fn settle(&mut self, cx: &mut BusCx) {
+        let Some(at) = self.settles else { return };
+        if cx.clock.time_of_edge(cx.cycle) >= at {
+            self.settles = None;
+            let clocks = &mut cx.shared_mut::<Shared>().clocks;
+            clocks.set_range(range(self.cr1)).expect("range 1 allows what range 2 does");
+        } else if let Some(waker) = &self.waker {
+            // The cycle at that time is another once HCLK changes.
+            for wait in [WaitFor::Cycle(cx.clock.edge_at_or_after(at)), WaitFor::Clock] {
+                cx.wait(WaitRequest::Cancel(1, wait));
+                cx.wait(WaitRequest::Wait(1, wait, waker.clone()));
+            }
+        }
+    }
 }
 
 impl Pwr {
-    fn read_register(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
+        self.settle(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         Ok((self.register(offset & !3)? & mask) >> shift)
@@ -366,11 +634,12 @@ impl Pwr {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
+        self.settle(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let register = offset & !3;
         let old = self.register(register)?;
-        self.write_register(register, (old & !mask) | (value << shift & mask))
+        self.write_register(register, (old & !mask) | (value << shift & mask), cx)
     }
 }
 
@@ -427,8 +696,10 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
-    /// HCLK starts again once the chip has woken.
+    /// HCLK starts again once the chip has woken, and VOSF clears once the
+    /// regulator is in its new range.
     fn poll(&mut self, cx: &mut BusCx) {
+        self.settle(cx);
         let Some(cycle) = self.starts else { return };
         if cx.cycle >= cycle {
             self.starts = None;
@@ -451,18 +722,23 @@ impl Peripheral for Pwr {
         Ok(())
     }
 
-    /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2.
+    /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2, and
+    /// RM0444 rev 6 section 5.1.2. The chip puts back what is shared.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.cr1 = CR1_RESET;
+        self.cr2 = CR2_RESET;
         self.cr3 = CR3_RESET;
         self.cr4 = 0;
         self.pulls = [0; 12];
         self.bkp = [0; 4];
         self.starts = None;
+        self.settles = None;
         Ok(())
     }
 }
 
+#[cfg(test)]
+mod g0_tests;
 #[cfg(test)]
 mod stop_tests;
 #[cfg(test)]

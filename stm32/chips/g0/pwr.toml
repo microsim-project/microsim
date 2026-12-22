@@ -1,23 +1,29 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From PWR. Nothing is checked.
+# PWR, the power controller of the STM32G0 series. RM0444 rev 6 sections
+# 4.4.1 to 4.4.19.
+
+# Section 4.4: "accessed by half-words (16-bit) or words (32-bit)".
+widths = [16, 32]
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0200 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-CR3 = { offset = 0x08, reset = 0x0000_8000 }
-CR4 = { offset = 0x0C, reset = 0x0000_0000 }
-SR1 = { offset = 0x10, reset = 0x0000_0000 }
-SR2 = { offset = 0x14, reset = 0x0000_0000 }
-SCR = { offset = 0x18, reset = 0x0000_0000 }
-PUCRA = { offset = 0x20, reset = 0x0000_0000 }
-PDCRA = { offset = 0x24, reset = 0x0000_0000 }
-PUCRB = { offset = 0x28, reset = 0x0000_0000 }
-PDCRB = { offset = 0x2C, reset = 0x0000_0000 }
-PUCRC = { offset = 0x30, reset = 0x0000_0000 }
-PDCRC = { offset = 0x34, reset = 0x0000_0000 }
-PUCRD = { offset = 0x38, reset = 0x0000_0000 }
-PDCRD = { offset = 0x3C, reset = 0x0000_0000 }
-PUCRE = { offset = 0x40, reset = 0x0000_0000 }
-PDCRE = { offset = 0x44, reset = 0x0000_0000 }
-PUCRF = { offset = 0x48, reset = 0x0000_0000 }
-PDCRF = { offset = 0x4C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0208, checked = true }
+# Section 4.4.2. Bit 8, set after reset, is PVM_VDDIO2's, which "is reserved"
+# on the STM32G071.
+CR2 = { offset = 0x04, reset = 0x0000_0100, checked = true }
+CR3 = { offset = 0x08, reset = 0x0000_8000, checked = true }
+CR4 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+# Section 4.4.6: "The bits in this register reflect the actual status."
+SR2 = { offset = 0x14, reset = "0b0000_0000_0000_0000_X00X_XXXX_X000_0000", checked = true }
+SCR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+PUCRA = { offset = 0x20, reset = 0x0000_0000, checked = true }
+PDCRA = { offset = 0x24, reset = 0x0000_0000, checked = true }
+PUCRB = { offset = 0x28, reset = 0x0000_0000, checked = true }
+PDCRB = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+PUCRC = { offset = 0x30, reset = 0x0000_0000, checked = true }
+PDCRC = { offset = 0x34, reset = 0x0000_0000, checked = true }
+PUCRD = { offset = 0x38, reset = 0x0000_0000, checked = true }
+PDCRD = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+# Sections 4.4.16 and 4.4.17 give PWR_PUCRE and PWR_PDCRE to the STM32G0B1 and
+# STM32G0C1 only.
+PUCRF = { offset = 0x48, reset = 0x0000_0000, checked = true }
+PDCRF = { offset = 0x4C, reset = 0x0000_0000, checked = true }

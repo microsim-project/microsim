@@ -20,6 +20,8 @@ pub struct Clocks {
     limits: FlashLimits,
     /// The voltage range of the core's regulator, from 1.
     range: usize,
+    /// Why the clocks that run rule out range 2, if they do. RCC keeps it.
+    pub not_in_range_2: Option<PeripheralFault>,
     /// Peripherals running now whose timing counts PCLK cycles.
     on_pclk: u32,
 }
@@ -80,7 +82,15 @@ impl Clocks {
     /// wait states, in voltage range 1, with the flash's `limits`.
     pub fn new(hclk: u64, limits: FlashLimits) -> Clocks {
         assert!(hclk <= limits.max_hclk(1, 0), "the reset clock needs no flash wait states");
-        Clocks { hclk, apb_divider: 1, flash_latency: 0, limits, range: 1, on_pclk: 0 }
+        Clocks {
+            hclk,
+            apb_divider: 1,
+            flash_latency: 0,
+            limits,
+            range: 1,
+            not_in_range_2: None,
+            on_pclk: 0,
+        }
     }
 
     pub fn limits(&self) -> FlashLimits {
@@ -92,9 +102,13 @@ impl Clocks {
         self.range
     }
 
-    /// Change the voltage range, if the flash keeps up with HCLK in it.
+    /// Change the voltage range, if the flash keeps up with HCLK in it, and
+    /// the clocks that run are not too fast for it.
     pub fn set_range(&mut self, range: usize) -> Result<(), PeripheralFault> {
         assert!((1..=self.limits.ranges()).contains(&range), "the chip has range {range}");
+        if let (2, Some(fault)) = (range, &self.not_in_range_2) {
+            return Err(fault.clone());
+        }
         if self.hclk > self.limits.max_hclk(range, self.flash_latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }

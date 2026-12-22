@@ -15,6 +15,25 @@ const RCC_APBENR1: u32 = 0x4002_103C;
 /// RCC_APBENR1's PWREN. RM0490 rev 6 section 6.4.14.
 const PWREN: u32 = 1 << 28;
 
+/// The wake-up pins of the STM32C031, WKUP1 to WKUP4 and WKUP6, by bit of
+/// EWUPx, WPx and CWUFx.
+///
+/// RM0490 rev 6 sections 5.4.3 to 5.4.7 give WKUP5 to the STM32C071 only, and
+/// DS13867 rev 4 table 12 has no WKUP5.
+const WKUP: u32 = 0b10_1111;
+
+/// The pull registers of the STM32C031's ports with their bits: all of ports A
+/// and B, PC15 to PC13, PC7 and PC6, PD3 to PD0, and PF2 to PF0.
+///
+/// RM0490 rev 6 sections 5.4.8 to 5.4.17.
+const PULLS: [(u32, u32); 5] = [
+    (reg::PUCRA, 0xFFFF),
+    (reg::PUCRB, 0xFFFF),
+    (reg::PUCRC, 0xE0C0),
+    (reg::PUCRD, 0x000F),
+    (reg::PUCRF, 0x0007),
+];
+
 /// PWR refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
@@ -58,7 +77,7 @@ fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
 
 /// Every pull register, PWR_PUCRx and PWR_PDCRx, with its port's bits.
 fn pull_registers() -> impl Iterator<Item = (u32, u32)> {
-    PULLS.iter().flat_map(|&(_, pucr, bits)| [(pucr, bits), (pucr + 4, bits)])
+    PULLS.iter().flat_map(|&(pucr, bits)| [(pucr, bits), (pucr + 4, bits)])
 }
 
 /// After power-on, PWR_CR1 has FPD_STOP set and Stop selected, PWR_CR3 has
@@ -169,9 +188,10 @@ fn wake_up_pins_are_refused() {
 #[test]
 fn wkup5_bits_are_reserved() {
     let mut mcu = bench();
-    assert_eq!(write(&mut mcu, reg::CR3, 1 << 4), refused("a reserved bit of PWR_CR3"));
-    assert_eq!(write(&mut mcu, reg::CR4, 1 << 4), refused("a reserved bit of PWR_CR4"));
-    assert_eq!(write(&mut mcu, reg::SCR, 1 << 4), refused("a reserved bit of PWR_SCR"));
+    let refusal = refused("a bit in PWR of a wake-up pin that the chip does not have");
+    assert_eq!(write(&mut mcu, reg::CR3, 1 << 4), refusal);
+    assert_eq!(write(&mut mcu, reg::CR4, 1 << 4), refusal);
+    assert_eq!(write(&mut mcu, reg::SCR, 1 << 4), refusal);
 }
 
 /// Other reserved bits of PWR_CR3 and PWR_CR4 are refused too.
@@ -210,8 +230,7 @@ fn scr_takes_its_clear_bits() {
     assert_eq!(write(&mut mcu, reg::SCR, 1 << 6), refused("a reserved bit of PWR_SCR"));
 }
 
-/// The pull registers keep the bits of the STM32C031's pins: all of ports A
-/// and B, PC15 to PC13, PC7 and PC6, PD3 to PD0, and PF2 to PF0.
+/// The pull registers keep the bits of the STM32C031's pins, [`PULLS`].
 ///
 /// RM0490 rev 6 sections 5.4.8 to 5.4.17. Not settled: section 5.4.16 gives
 /// the STM32C031 "only PU2 to PU0" in port F, but DS13867 rev 4 table 12 has
@@ -219,10 +238,6 @@ fn scr_takes_its_clear_bits() {
 #[test]
 fn pull_registers_keep_the_bits_of_the_pins() {
     let mut mcu = bench();
-    let expected = [0xFFFF, 0xFFFF, 0xE0C0, 0x000F, 0x0007];
-    for (&(port, _, bits), expected) in PULLS.iter().zip(expected) {
-        assert_eq!(bits, expected, "port {port}");
-    }
     for (offset, bits) in pull_registers() {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), Ok(bits), "{offset:#x}");

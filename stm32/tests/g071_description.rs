@@ -178,6 +178,17 @@ const DIFFERENCES: &[&str] = &[
     "LPUART1: SVD has SIDR at 0x3FC",
     // RM0444 rev 6 table 61: the PVD reaches vector 1 through EXTI.
     "PWR: interrupts [], SVD [1]",
+    // RM0444 rev 6 sections 4.4.1 and 4.4.2: CR1 resets to 0x208, with
+    // FPD_STOP set, and CR2 to 0x100.
+    "PWR.CR1: reset 0x00000208/0xFFFFFFFF, SVD 0x00000200/0xFFFFFFFF",
+    "PWR.CR2: reset 0x00000100/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 section 4.4.6 gives X for the flags of SR2, which "reflect
+    // the actual status".
+    "PWR.SR2: reset 0x00000000/0xFFFF607F, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 sections 4.4.16 and 4.4.17: PUCRE and PDCRE are the
+    // STM32G0B1's and G0C1's only.
+    "PWR: SVD has PUCRE at 0x40",
+    "PWR: SVD has PDCRE at 0x44",
     // RM0444 rev 6 section 5.4.19: APBSMENR1's bits of peripherals the chip
     // lacks reset to 0. Table 1 gives the G071 none of TIM4, LPUART2,
     // USART5, USART6, FDCAN, USB, SPI3, CRS and I2C3.

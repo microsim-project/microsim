@@ -6,7 +6,7 @@
 use microsim_desc::Chip;
 
 use crate::{Constructor, Direction, Error, Model, common_model};
-use crate::{lptim, rcc, timer, usart};
+use crate::{lptim, pwr, rcc, timer, usart};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/g0/family.toml");
@@ -69,6 +69,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             usart::LPUART_REGISTERS,
             &[("TX", Direction::Out), ("RX", Direction::In)],
         ),
+        "pwr" => (PWR, pwr::G0_REGISTERS, &[]),
         "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[]),
         "tim1" => (TIM1, timer::G0_TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim2" => (TIM2, timer::G0_TIM2_REGISTERS, timer::TIM3_SIGNALS),
@@ -82,6 +83,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     Some(Model { add, registers, signals })
 }
 
+const PWR: Constructor = |description, chip, cx| pwr::add(&pwr::G0, description, chip, cx);
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::g0::TIM1, description, cx);
 const TIM2: Constructor = |description, _, cx| timer::add(&timer::g0::TIM2, description, cx);
 const TIM3: Constructor = |description, _, cx| timer::add(&timer::g0::TIM3, description, cx);

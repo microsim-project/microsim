@@ -63,7 +63,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "dma" => (dma::add, dma::REGISTERS, &[]),
         "dmamux" => (dmamux::add, dmamux::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
-        "pwr" => (pwr::add, pwr::REGISTERS, &[]),
+        "pwr" => (PWR, pwr::C0_REGISTERS, &[]),
         "rcc" => (rcc::add_c0, rcc::REGISTERS, &[]),
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (rtc::add, rtc::REGISTERS, &[]),
@@ -77,6 +77,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     Some(Model { add, registers, signals })
 }
 
+const PWR: Constructor = |description, chip, cx| pwr::add(&pwr::C0, description, chip, cx);
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::c0::TIM1, description, cx);
 const TIM3: Constructor = |description, _, cx| timer::add(&timer::c0::TIM3, description, cx);
 const TIM14: Constructor = |description, _, cx| timer::add(&timer::c0::TIM14, description, cx);

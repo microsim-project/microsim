@@ -239,6 +239,15 @@ pub struct Description {
     pub parameters: Vec<Parameter>,
     /// The supply pins of the part's package.
     pub supplies: Vec<SupplyPin>,
+    /// The GPIOs of the chip by port letter, a bit each, whether or not the
+    /// part's package has pins for them.
+    pub ports: BTreeMap<char, u32>,
+    /// The chip's wake-up pins, which its pads carry as the signals WKUP1 and
+    /// so on: bit 0 for WKUP1.
+    pub wake_up_pins: u32,
+    /// tVOST, how long the regulator takes from one voltage range to another,
+    /// if the chip has such a parameter: see [`pwr`].
+    pub voltage_scaling: Option<Limits<Time>>,
 }
 
 impl Description {
@@ -482,11 +491,44 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
 /// tRSTTEMPO as `chip`'s description gives it: its checked parameter of that
 /// name, a time.
 fn temporization(chip: &Chip) -> Result<Limits<Time>, Error> {
-    let parameter = chip.parameter("tRSTTEMPO").filter(|parameter| parameter.checked);
-    match parameter.and_then(Parameter::time) {
+    match checked_time(chip, "tRSTTEMPO") {
         Some(limits) => Ok(limits),
         None => error(format!("{} needs a checked parameter tRSTTEMPO, a time", chip.name)),
     }
+}
+
+/// `chip`'s checked parameter `symbol`, if it has one that is a time.
+fn checked_time(chip: &Chip, symbol: &str) -> Option<Limits<Time>> {
+    chip.parameter(symbol).filter(|parameter| parameter.checked).and_then(Parameter::time)
+}
+
+/// The GPIOs of `chip`, by port letter: see [`Description::ports`].
+fn ports(chip: &Chip) -> BTreeMap<char, u32> {
+    let mut ports = BTreeMap::new();
+    for bit in chip.pads.iter().filter_map(|pad| pad.port.as_ref()) {
+        if let Some(letter) = bit.peripheral.chars().last() {
+            *ports.entry(letter).or_default() |= 1 << bit.bit;
+        }
+    }
+    ports
+}
+
+/// The wake-up pins of `chip`: see [`Description::wake_up_pins`].
+fn wake_up_pins(chip: &Chip) -> Result<u32, Error> {
+    let mut pins = 0;
+    for pad in &chip.pads {
+        for function in pad.functions.iter().filter(|function| function.peripheral.is_none()) {
+            let Some(number) = function.signal.strip_prefix("WKUP") else { continue };
+            match number.parse() {
+                Ok(number @ 1..=6) => pins |= 1u32 << (number - 1),
+                _ => return error(format!("{} is not a wake-up pin", function.signal)),
+            }
+            if !pad.checked {
+                return error(format!("pad {} is not checked", pad.name));
+            }
+        }
+    }
+    Ok(pins)
 }
 
 impl Description {
@@ -565,6 +607,9 @@ impl Description {
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
+            ports: ports(chip),
+            wake_up_pins: wake_up_pins(chip)?,
+            voltage_scaling: checked_time(chip, "tVOST"),
             pins,
             bonds,
             peripherals,
@@ -874,6 +919,9 @@ pub struct Context<'a, 'b> {
     pub reserved: Vec<(String, Taken)>,
     /// The factory words, by address: see [`factory`].
     pub factory: Vec<(u32, u32)>,
+    /// How long this chip's regulator takes from one voltage range to
+    /// another: see [`Description::voltage_scaling`].
+    pub voltage_scaling: Option<Time>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -905,6 +953,7 @@ impl<'a, 'b> Context<'a, 'b> {
             hardware_watchdog,
             reserved,
             factory: family.factory.to_vec(),
+            voltage_scaling: None,
         }
     }
 
@@ -1300,8 +1349,25 @@ impl Config {
                     .map_err(|error| refused(format!("parameter tRSTTEMPO: {error}")))?,
             ),
         };
+        let voltage_scaling = match &device.voltage_scaling {
+            None => None,
+            Some(limits) => Some(
+                params
+                    .value("tVOST", limits, sim, component)
+                    .map_err(|error| refused(format!("parameter tVOST: {error}")))?,
+            ),
+        };
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
-        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory };
+        let options = Options {
+            nrst_mode,
+            irhen,
+            hardware_watchdog,
+            lsi,
+            lse,
+            hse,
+            factory,
+            voltage_scaling,
+        };
         describe(sim, device, core, wiring.pins, temporization, options)
     }
 }
@@ -1398,6 +1464,8 @@ struct Options {
     /// The HSE crystal, and the pads it takes.
     hse: Option<(hse::Hse, [String; 2])>,
     factory: Vec<(u32, u32)>,
+    /// See [`Context::voltage_scaling`].
+    voltage_scaling: Option<Time>,
 }
 
 fn describe<K>(
@@ -1408,7 +1476,8 @@ fn describe<K>(
     temporization: Option<Time>,
     options: Options,
 ) -> Result<Builder<K>, BuildError> {
-    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory } = options;
+    let Options { nrst_mode, irhen, hardware_watchdog, lsi, lse, hse, factory, voltage_scaling } =
+        options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -1430,6 +1499,7 @@ fn describe<K>(
     cx.hardware_watchdog = hardware_watchdog;
     factory::add(&factory, &mut cx);
     cx.factory = factory;
+    cx.voltage_scaling = voltage_scaling;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {
         cx.reserved.extend(chip.nrst.iter().map(|pad| (pad.clone(), Taken::Nrst)));
@@ -1754,6 +1824,22 @@ tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true 
         let no_maximum = |text: &str| text.replace(", maximum = \"2 us\"", "");
         let maximum = sample(no_maximum).unwrap().temporization.maximum;
         assert_eq!(maximum, None, "the model takes the nearest value there is");
+    }
+
+    #[test]
+    fn a_wake_up_pin_is_a_checked_pad_with_a_signal_wkup1_to_wkup6() {
+        let with = |signal: &'static str, checked: &'static str| {
+            sample(move |text: &str| {
+                let signals = format!("signals = [\"EVENTOUT\", \"{signal}\"]");
+                let pad = format!("[pad]\nPA0 = {{ functions = [\"{signal}\"]{checked} }}\n");
+                text.replace("signals = [\"EVENTOUT\"]", &signals).replace("[pad]\n", &pad)
+            })
+        };
+        assert_eq!(sample(unchanged).unwrap().wake_up_pins, 0);
+        assert_eq!(with("WKUP6", ", checked = true").unwrap().wake_up_pins, 1 << 5);
+        let error = with("WKUP7", ", checked = true").unwrap_err();
+        assert_eq!(error.message, "WKUP7 is not a wake-up pin");
+        assert_eq!(with("WKUP1", "").unwrap_err().message, "pad PA0 is not checked");
     }
 
     #[test]
