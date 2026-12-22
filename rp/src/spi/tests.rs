@@ -1,9 +1,9 @@
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::{ComponentFault, Fault, PeripheralFault};
+use microsim_core::sim::{Sim, Time};
+use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use crate::rp2040::Config;
 use crate::tests::{in_u1, release, rom_with};
@@ -56,15 +56,15 @@ const F1: u32 = 1;
 /// 1, and `clk_peri` the system clock.
 const HALF: u64 = 2;
 
-/// A chip whose ROM loops, so that time passes, with `pins` on the board's
-/// nets. `clk_peri` is the system clock, of 6.5 MHz. SPI0, SPI1 and the
-/// user bank's pads are out of reset, and GPIO0 to GPIO3 are SPI0's RX,
-/// CSn, SCK and TX.
+/// A chip with a crystal of 4 MHz whose ROM loops, so that time passes, with
+/// `pins` on the board's nets. `clk_peri` is the system clock, of 6.5 MHz.
+/// SPI0, SPI1 and the user bank's pads are out of reset, and GPIO0 to GPIO3 are
+/// SPI0's RX, CSn, SCK and TX.
 fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let mut sim = sim;
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", Config::new(&rom));
+    let chip = Mcu::builder("U1", Config::new(&rom).crystal(4_000_000));
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
@@ -75,6 +75,9 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     for pin in 0..4 {
         function(&mut chip, pin, F1);
     }
+    // clk_peri has its first edge at the next of the system clock's.
+    let cycle = chip.cycles();
+    run_to(&mut chip, cycle + 1);
     chip
 }
 
@@ -639,8 +642,8 @@ fn slave_mode_loopback_and_other_formats_are_not_modelled() {
     }
 }
 
-/// Enabling the SPI with a reserved data size, a prescale divisor of less
-/// than 2 or without `clk_peri` faults.
+/// Enabling the SPI with a reserved data size or a prescale divisor of less
+/// than 2 faults.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 518: DSS 0 to 2 are
 /// "Reserved, undefined operation". Table 522: CPSDVSR "Must be an even
@@ -653,9 +656,6 @@ fn enabling_without_a_valid_setup_is_not_modelled() {
     write(&mut chip, SPI0 + CR0, BITS8);
     let what = "a clock prescale divisor (CPSDVSR) of less than 2";
     assert_eq!(enabling(&mut chip), Err(unmodelled(what)));
-    write(&mut chip, SPI0 + CPSR, 2);
-    write(&mut chip, CLK_PERI_CTRL, 0);
-    assert_eq!(enabling(&mut chip), Err(unmodelled("an SPI enabled without clk_peri")));
 }
 
 /// Enabling the SPI with `clk_peri` faster than the system clock faults.
@@ -677,18 +677,234 @@ fn a_clk_peri_faster_than_clk_sys_is_not_modelled() {
     assert_eq!(chip.write(SPI0 + CR1, Size::Word, SSE), Err(unmodelled(what)));
 }
 
-/// A change of the system clock while an SPI is enabled faults.
-// The model works the halves of the bits out from both clocks.
+/// The clocks cannot change to a `clk_peri` faster than the system clock while
+/// an SPI is enabled.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.4: "The frequency of
+/// SSPCLK must be less than or equal to that of PCLK." 4 MHz is more than half
+/// of 6.5 MHz.
 #[test]
-fn a_change_of_the_clocks_while_enabled_is_not_modelled() {
+fn a_system_clock_slower_than_clk_peri_faults_while_an_spi_is_enabled() {
+    let mut chip = chip();
+    on_the_crystal(&mut chip);
+    enable(&mut chip, BITS8);
+    let fault = PeripheralFault::Unmodelled { what: "a clk_peri faster than clk_sys" };
+    let fault = in_u1(ComponentFault::Peripheral { peripheral: "CLOCKS".into(), fault });
+    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(fault));
+    write(&mut chip, SPI0 + CR1, 0);
+    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Ok(()));
+}
+
+/// Have `clk_peri` run from the crystal of 4 MHz: it has an edge every 250
+/// ns, and the system clock one every 153.8 ns.
+fn on_the_crystal(chip: &mut Standalone) {
+    // XOSC's STARTUP and CTRL, tables 260 and 263.
+    write(chip, 0x4002_400C, 1);
+    write(chip, 0x4002_4000, 0xFAB_AA0);
+    let stable = chip.now() + Time::from_us(65);
+    chip.run_to(stable).unwrap();
+    // ENABLE, and AUXSRC 4, the crystal oscillator (table 227).
+    write(chip, CLK_PERI_CTRL, 0);
+    write(chip, CLK_PERI_CTRL, 1 << 11 | 4 << 5);
+    // Off the edge that clk_peri started from.
+    let cycle = chip.cycles();
+    run_to(chip, cycle + 5);
+}
+
+/// Half a bit with [`enable`] and [`on_the_crystal`]: 2 cycles of 4 MHz.
+const CRYSTAL_HALF: Time = Time::from_ns(500);
+
+/// The findings so far, each with its kind and the SPI.
+fn findings(chip: &Standalone) -> Vec<(FindingKind, &'static str)> {
+    chip.sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect()
+}
+
+/// The times at which GPIO `pin` changed from `from` on.
+fn changes(chip: &Standalone, pin: u32, from: Time) -> Vec<Time> {
+    let history = chip.nets().history(chip.pin(&format!("GPIO{pin}")).unwrap());
+    history.iter().map(|&(time, _)| time).filter(|&time| time >= from).collect()
+}
+
+/// `start` and `halves` halves of a bit [`on_the_crystal`].
+fn halves_after(start: Time, halves: u64) -> Time {
+    start + Time::from_ps(halves * CRYSTAL_HALF.as_ps())
+}
+
+/// The edges on the pins are of `clk_peri`, and need not fall on the system
+/// clock's. A frame starts at the first edge of `clk_peri` after the write.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4: "The SPI uses clk_peri as
+/// its reference clock for SPI timing", and section 4.4.3.10 for where the
+/// edges are. At 4 MHz, CPSDVSR 2 and SCR 1 a bit is 1 µs.
+#[test]
+fn the_edges_on_the_pins_are_timed_by_clk_peri() {
+    let mut chip = chip();
+    on_the_crystal(&mut chip);
+    enable(&mut chip, BITS4);
+    let written = chip.now();
+    send(&mut chip, 0b1010);
+    chip.run_to(written + Time::from_us(10)).unwrap();
+    let csn = changes(&chip, 1, written);
+    let start = csn[0];
+    assert!(start > written && start - written <= Time::from_ns(250), "{start} after {written}");
+    assert_eq!(csn, [start, halves_after(start, 10)]);
+    let sck: Vec<_> = (2..10).map(|half| halves_after(start, half)).collect();
+    assert_eq!(changes(&chip, 2, written), sck);
+    let sys = chip.chip.clock();
+    let on_sys = |time: &Time| sys.time_of_edge(sys.edge_at_or_after(*time)) == *time;
+    assert!(!sck.iter().all(on_sys), "some are between two edges of the system clock");
+}
+
+/// A change of the system clock does not touch a frame if `clk_peri` has
+/// another source.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.2.3: `clk_peri` "can be
+/// detached to maintain constant SPI frequency if the system clock is varied
+/// dynamically".
+#[test]
+fn a_change_of_the_system_clock_does_not_touch_a_frame() {
+    let mut chip = looped();
+    on_the_crystal(&mut chip);
+    // A clk_ref of the crystal's 4 MHz, for a system clock as slow as
+    // clk_peri.
+    write(&mut chip, 0x4000_8030, 2);
+    enable(&mut chip, BITS8);
+    let written = chip.now();
+    send(&mut chip, 0xA5);
+    chip.run_to(written + Time::from_us(4)).unwrap();
+    // Back to the ring oscillator, of 6.5 MHz.
+    write(&mut chip, 0x4000_8030, 0);
+    chip.run_to(written + Time::from_us(12)).unwrap();
+    let sck = changes(&chip, 2, written);
+    assert_eq!(sck.len(), 16);
+    assert!(sck.windows(2).all(|pair| pair[1] - pair[0] == CRYSTAL_HALF), "{sck:?}");
+    assert_eq!(read(&mut chip, SPI0 + DR), 0xA5);
+    assert_eq!(findings(&chip), []);
+}
+
+/// The clocks can change while an SPI is enabled and idle, and the next frame
+/// has the new bits.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 227: CLK_PERI_CTRL "can be
+/// changed on-the-fly (except for auxsrc)".
+#[test]
+fn a_change_of_clk_peri_between_frames_gives_the_next_its_bits() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    // clk_peri follows clk_sys, now of 3.25 MHz.
+    write(&mut chip, CLK_SYS_DIV, 2 << 8);
+    let at = chip.cycles() + 2;
+    run_to(&mut chip, at);
+    send(&mut chip, 0b1010);
+    assert_eq!(waves(&mut chip, at, 22)[1], "LLLLHHLLHHLLHHLLHHLLLL");
+    assert_eq!(chip.chip.clock().hz(), 3_250_000);
+    assert_eq!(findings(&chip), []);
+}
+
+/// A change of `clk_peri` with a frame on the line is a finding, and the rest
+/// of the frame has the new bits.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.6.1: a bit is a number of
+/// periods of SSPCLK, which last twice as long at half the frequency.
+#[test]
+fn a_change_of_clk_peri_in_a_frame_is_a_finding() {
+    let mut chip = chip();
+    chip.sim.allow(FindingKind::ClockChanged);
+    enable(&mut chip, BITS8);
+    let written = chip.now();
+    let at = send(&mut chip, 0xA5);
+    run_to(&mut chip, at + 9);
+    write(&mut chip, CLK_SYS_DIV, 2 << 8);
+    run_to(&mut chip, at + 60);
+    assert_eq!(findings(&chip), [(FindingKind::ClockChanged, "SPI0")]);
+    let sck = changes(&chip, 2, written);
+    let halves = sck.windows(2).map(|pair| (pair[1] - pair[0]).as_ps() / 1000);
+    let halves: Vec<_> = halves.collect();
+    assert_eq!(halves.len(), 15);
+    // 2 cycles of 6.5 MHz are 307.7 ns, and of 3.25 MHz 615.4 ns.
+    assert!((307..=308).contains(&halves[0]), "before the change: {halves:?}");
+    assert!(halves[4..].iter().all(|half| (615..=616).contains(half)), "{halves:?}");
+}
+
+/// A frame waits while `clk_peri` is stopped, which is a finding, and goes on
+/// once it runs.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 227: ENABLE "Starts and stops the
+/// clock generator cleanly".
+#[test]
+fn stopping_clk_peri_in_a_frame_is_a_finding() {
+    let mut chip = looped();
+    chip.sim.allow(FindingKind::ClockStopped);
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0xA5);
+    run_to(&mut chip, at + 9);
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "SPI0")]);
+    let stopped = chip.now();
+    run_to(&mut chip, at + 1000);
+    let edge = stopped + Time::from_ns(200);
+    assert_eq!([1, 2, 3].map(|pin| changes(&chip, pin, edge)), [[], [], []]);
+    assert_eq!(read(&mut chip, SPI0 + SR) & (BSY | RNE), BSY);
+    write(&mut chip, CLK_PERI_CTRL, 1 << 11);
+    run_to(&mut chip, at + 1040);
+    assert_eq!(read(&mut chip, SPI0 + DR), 0xA5);
+    assert_eq!(read(&mut chip, SPI0 + SR) & BSY, 0);
+    assert_eq!(findings(&chip).len(), 1);
+}
+
+/// A frame that a reset of the SPI ended is none for a change of `clk_peri` to
+/// be a finding of.
+#[test]
+fn a_change_of_clk_peri_after_a_reset_ended_a_frame_is_no_finding() {
     let mut chip = chip();
     enable(&mut chip, BITS8);
-    let what = "a change of the system clock or clk_peri while an SPI is enabled";
-    let fault = ComponentFault::Peripheral {
-        peripheral: "CLOCKS".into(),
-        fault: PeripheralFault::Unmodelled { what },
-    };
-    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(in_u1(fault)));
+    let at = send(&mut chip, 0xA5);
+    run_to(&mut chip, at + 9);
+    write(&mut chip, RESETS + 0x2000, 1 << 16);
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    run_to(&mut chip, at + 40);
+    assert_eq!(findings(&chip), []);
+}
+
+/// Enabling an SPI without `clk_peri` is a finding. Its registers work, and it
+/// sends once `clk_peri` runs, from its first edge.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4: "clk_sys is used as the bus
+/// clock, and is referred to as PCLK".
+#[test]
+fn an_spi_without_clk_peri_sends_nothing_until_it_runs() {
+    let mut chip = chip();
+    chip.sim.allow(FindingKind::ClockStopped);
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    write(&mut chip, SPI0 + CPSR, 2);
+    write(&mut chip, SPI0 + CR0, 1 << 8 | BITS4);
+    assert_eq!(findings(&chip), []);
+    write(&mut chip, SPI0 + CR1, SSE);
+    assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "SPI0")]);
+    let at = send(&mut chip, 0b1010);
+    assert_eq!(waves(&mut chip, at, 100)[0], "H".repeat(100));
+    assert_eq!(read(&mut chip, SPI0 + SR) & (BSY | TFE), BSY);
+    let runs = chip.cycles();
+    write(&mut chip, CLK_PERI_CTRL, 1 << 11);
+    assert_eq!(
+        waves(&mut chip, runs + 1, 22),
+        ["LLLLLLLLLLLLLLLLLLLLHH", "LLLLHHLLHHLLHHLLHHLLLL", "LLHHHHLLLLHHHHLLLLLLLL"]
+    );
+}
+
+/// Giving an enabled SPI a word to send after `clk_peri` was stopped is a
+/// finding. Stopping it while the SPI was idle was none.
+#[test]
+fn a_word_for_an_spi_whose_clk_peri_was_stopped_is_a_finding() {
+    let mut chip = chip();
+    chip.sim.allow(FindingKind::ClockStopped);
+    enable(&mut chip, BITS8);
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 10);
+    assert_eq!(findings(&chip), []);
+    send(&mut chip, 0xA5);
+    assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "SPI0")]);
 }
 
 /// A change of the format or the enable while a frame is on the line
@@ -771,7 +987,22 @@ fn dma(chip: &mut Standalone, channel: u32, (from, to): (u32, u32), count: u32, 
 /// "when the receive FIFO contains at least one character".
 #[test]
 fn the_dma_sends_and_receives_through_the_dreqs() {
+    send_and_receive_with_the_dma(looped());
+}
+
+/// The DMA, on the system clock, serves an SPI on a `clk_peri` of its own.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.2.9: the SPI "supports both
+/// asynchronous and synchronous operation of the clocks, PCLK and SSPCLK."
+#[test]
+fn the_dma_serves_an_spi_on_another_clock() {
     let mut chip = looped();
+    on_the_crystal(&mut chip);
+    send_and_receive_with_the_dma(chip);
+}
+
+/// Send 20 words from SRAM, and check that they come back.
+fn send_and_receive_with_the_dma(mut chip: Standalone) {
     release(&mut chip, "DMA");
     let data: Vec<u32> = (0..20).map(|word| (0x31 * word) & 0xFF).collect();
     for (addr, &word) in (FROM..).step_by(4).zip(&data) {
@@ -782,7 +1013,9 @@ fn the_dma_sends_and_receives_through_the_dreqs() {
     dma(&mut chip, 1, (SPI0 + DR, TO), 20, INCR_WRITE | DREQ_SPI0_RX << 15);
     dma(&mut chip, 0, (FROM, SPI0 + DR), 20, INCR_READ | DREQ_SPI0_TX << 15);
     let at = chip.cycles();
-    run_to(&mut chip, at + 20 * 40 + 20);
+    // A frame and the gap after it are 40 cycles of clk_peri, of at least
+    // 4 MHz.
+    run_to(&mut chip, at + 20 * 40 * 13 / 8 + 40);
     let received: Vec<u32> = (TO..).step_by(4).take(20).map(|addr| read(&mut chip, addr)).collect();
     assert_eq!(received, data);
     assert_eq!(read(&mut chip, SPI0 + RIS) & ROR, 0);

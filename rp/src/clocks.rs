@@ -19,10 +19,10 @@
 //! gives a clock. The UARTs and the SPIs run from `clk_peri`, and the RTC
 //! from `clk_rtc`.
 //!
-//! `clk_peri` is a clock domain of the chip, which the UARTs are in: it
-//! follows the system clock if that is its source, and has edges of its own
-//! from any other, the first a period after the write that selects it. While
-//! its generator is disabled, it is stopped.
+//! `clk_peri` is a clock domain of the chip, which the UARTs and the SPIs
+//! are in. It follows the system clock if that is its source, and has edges
+//! of its own from any other, the first a period after the write that selects
+//! it. While its generator is disabled, it is stopped.
 // TODO: measure on hardware how long a generator takes to start and stop,
 // and the phase of clk_peri from a PLL against clk_sys from the same one.
 //!
@@ -42,12 +42,14 @@
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
+use microsim_core::Finding;
 use microsim_core::chip::OscillatorSource;
+use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
-use crate::bus::{Block, Modelled, Refused};
-use crate::{Shared, resets, uart};
+use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::{Shared, resets, spi, uart};
 
 const CLK_REF_CTRL: u32 = 0x030;
 const CLK_REF_DIV: u32 = 0x034;
@@ -490,11 +492,8 @@ impl Tree {
         if uarts != 0 && self.peri_hz(now).is_some_and(|peri| uart::too_fast(peri, hz)) {
             return Err(Refused::Unmodelled(uart::TOO_FAST));
         }
-        // An SPI works out the edges of its bits from both clocks.
-        if spis != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
-            return Err(Refused::Unmodelled(
-                "a change of the system clock or clk_peri while an SPI is enabled",
-            ));
+        if spis != 0 && self.peri_hz(now).is_some_and(|peri| spi::too_fast(peri, hz)) {
+            return Err(Refused::Unmodelled(spi::TOO_FAST));
         }
         // The RTC counts the periods of clk_rtc it took when it came to
         // need it.
@@ -509,6 +508,43 @@ impl Tree {
         }
         self.run_peri(&old, now, cx);
         Ok(())
+    }
+}
+
+/// Report that `by`, which has work for `clk_peri`, is without it, if it is
+/// stopped.
+pub(crate) fn needs_peri(cx: &mut BusCx, by: &'static str) {
+    let now = cx.time();
+    if cx.shared::<Shared>().clocks.peri_hz(now).is_none() {
+        cx.report(Finding::clock_stopped(now, by));
+    }
+}
+
+/// Report each change of `clk_peri` while a peripheral that it clocks is at
+/// work, and each time it stops then.
+///
+/// `at_work` gives the peripheral's name if it has a character or a frame on
+/// the line.
+pub(crate) async fn watch_peri<B: Block>(
+    cx: &Cx<Bus<B>>,
+    at_work: impl Fn(&mut B, &BusCx) -> Option<&'static str>,
+) {
+    // The frequency that clk_peri runs at, and that it last ran at.
+    let (mut hz, mut last) = (None, None);
+    loop {
+        cx.access(|bus, cx| {
+            let now = cx.time();
+            let new = cx.shared::<Shared>().clocks.peri_hz(now);
+            if let Some(by) = at_work(&mut bus.block, cx) {
+                if new.is_none() && hz.is_some() {
+                    cx.report(Finding::clock_stopped(now, by));
+                } else if new.is_some() && last.is_some() && new != last {
+                    cx.report(Finding::clock_changed(now, by));
+                }
+            }
+            (hz, last) = (new, new.or(last));
+        });
+        cx.clock_changed().await;
     }
 }
 

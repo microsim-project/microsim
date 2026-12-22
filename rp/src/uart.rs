@@ -63,14 +63,13 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{first, join};
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::{Shared, clocks};
 
 const UARTDR: u32 = 0x000;
 const UARTFR: u32 = 0x018;
@@ -321,9 +320,8 @@ impl Uart {
     /// Report a UART that is enabled, or given work, while `clk_peri` is
     /// stopped.
     fn needs_clock(&self, cx: &mut BusCx) {
-        let now = cx.time();
-        if self.cr & UARTEN != 0 && cx.shared::<Shared>().clocks.peri_hz(now).is_none() {
-            cx.report(Finding::clock_stopped(now, self.name()));
+        if self.cr & UARTEN != 0 {
+            clocks::needs_peri(cx, self.name());
         }
     }
 
@@ -428,29 +426,11 @@ fn edge(frame: Frame, periods: u64) -> u64 {
 /// Send and receive characters, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
     // The clock first, to go by the characters that were on the line before.
-    join(watch_clock(&cx), join(transmit(&cx), receive(&cx))).await;
-}
-
-/// Report each change of `clk_peri` while a character is on the line, and
-/// each time it stops then.
-async fn watch_clock(cx: &Cx<Bus<Uart>>) {
-    // The frequency that clk_peri runs at, and that it last ran at.
-    let (mut hz, mut last) = (None, None);
-    loop {
-        cx.access(|uart, bus| {
-            let (uart, now) = (&uart.block, bus.time());
-            let new = bus.shared::<Shared>().clocks.peri_hz(now);
-            if uart.sending || uart.receiving {
-                if new.is_none() && hz.is_some() {
-                    bus.report(Finding::clock_stopped(now, uart.name()));
-                } else if new.is_some() && last.is_some() && new != last {
-                    bus.report(Finding::clock_changed(now, uart.name()));
-                }
-            }
-            (hz, last) = (new, new.or(last));
-        });
-        cx.clock_changed().await;
-    }
+    let watch = clocks::watch_peri(&cx, |uart: &mut Uart, bus| {
+        uart.sync(bus);
+        (uart.sending || uart.receiving).then(|| uart.name())
+    });
+    join(watch, join(transmit(&cx), receive(&cx))).await;
 }
 
 /// Send the characters of the transmit FIFO: a start bit, the data "with
@@ -1518,6 +1498,20 @@ mod tests {
         assert_eq!(bits[0], 9_846, "the start bit, before the change");
         assert!((14_000..16_000).contains(&bits[1]), "the bit it fell into: {bits:?}");
         assert!(bits[2..].iter().all(|bit| (19_691..=19_693).contains(bit)), "{bits:?}");
+    }
+
+    /// A character that a reset of the UART ended is none for a change of
+    /// `clk_peri` to be a finding of.
+    #[test]
+    fn a_change_of_clk_peri_after_a_reset_ended_a_character_is_no_finding() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, DR, 0x55);
+        run(&mut chip, BIT);
+        // RESETS' RESET, setting: UART0 is bit 22 (table 203).
+        chip.write(0x4000_E000, Size::Word, 1 << 22).unwrap();
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        run(&mut chip, BIT);
+        assert_eq!(findings(&chip), []);
     }
 
     /// A character waits while `clk_peri` is stopped, which is a finding, and

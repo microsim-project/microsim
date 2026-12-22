@@ -317,7 +317,8 @@ fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     };
     let block = Spi::new(index, interrupt, cx.spi[index]);
     let spi = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
+    cx.on_clk_peri.push(id);
 }
 
 /// Add the RTC.

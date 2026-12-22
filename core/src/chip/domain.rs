@@ -477,6 +477,9 @@ impl Domains {
 
 #[cfg(test)]
 mod tests {
+    use crate::peripheral::BusCx;
+    use crate::sim::net::Nets;
+
     use super::*;
 
     /// A chip at 1 MHz, with a domain under it and one under that.
@@ -734,6 +737,28 @@ mod tests {
         domains.oscillate(lsi, start(Time::from_ns(50_100)));
         assert_eq!(domains.time_of(lsi, 4), Some(Time::from_ns(50_100)));
         assert_eq!(domains.time_of(lsi, 2), Some(Time::from_us(12) + Time::from_ns(500)));
+    }
+
+    /// A stop at the chip's edge 5 leaves the oscillator its edge 2, at 5 µs. A
+    /// peripheral in it that is polled at 4.2 µs is still at edge 1.
+    #[test]
+    fn a_peripheral_polled_before_the_time_of_a_stop_has_not_seen_the_last_edge() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let crystal = domains.add_oscillator(400_000, true);
+        domains.oscillate(crystal, Oscillate::Stop(Time::from_us(5)));
+        let nets = Nets::default();
+        for (cycle, moment, expected) in
+            [(5, Some(Time::from_ns(4_200)), 1), (5, None, 2), (9, None, 2)]
+        {
+            let (mut shared, mut effects) = ((), Vec::new());
+            let mut cx = BusCx::new(cycle, &nets, domains.chip(), &mut effects);
+            cx.set_chip(&domains, &mut shared, None, None, false);
+            if let Some(at) = moment {
+                cx.set_moment(at);
+            }
+            cx.enter(crystal);
+            assert_eq!(cx.cycle, expected, "at the chip's edge {cycle}, or at {moment:?}");
+        }
     }
 
     /// A stop before the first edge of a start takes the start back.

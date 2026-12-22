@@ -82,7 +82,7 @@ in it hold. The STM8's LSI is one, with its watchdog, auto-wakeup unit and
 beeper. A peripheral can also switch an oscillator while it runs, to another
 frequency or to the chip's own clock, as a clock generator selects its source.
 The count carries on across the switch. The RP2040's `clk_peri` is one, with
-its UARTs.
+its UARTs and SPIs.
 
 A clock that several chips share would be a device of its own that drives a
 net.

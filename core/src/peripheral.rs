@@ -258,8 +258,17 @@ impl<'a> BusCx<'a> {
     #[cold]
     fn enter_oscillator(&mut self, domains: &'a Domains, id: DomainId) {
         self.own_time = true;
-        self.cycle = domains.cycle_at_time(id, self.moment());
         self.clock = domains.clock(id);
+        // At the chip's edge, one that has stopped is at its last edge. Between
+        // two, it may be stopped only from the chip's next.
+        //
+        // Not working out the time for that took what a stopped oscillator
+        // with four peripherals costs a loop on the RP2040 that toggles a pin
+        // from 6.6% more instructions to 2.7%.
+        self.cycle = match self.clock.stopped() {
+            Some(last) if self.at.is_none() => last,
+            _ => domains.cycle_at_time(id, self.moment()),
+        };
     }
 
     /// The time of the edge `cycle` of the oscillator `id`, while it runs.

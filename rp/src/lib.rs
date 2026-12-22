@@ -64,8 +64,8 @@ struct Shared {
     bank0: [pad::Pad; 30],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
-    /// The clock domain of `clk_peri`, which the UARTs are in. The clock
-    /// generators run it.
+    /// The clock domain of `clk_peri`, which the UARTs and the SPIs are in.
+    /// The clock generators run it.
     clk_peri: DomainId,
     /// The tick generator's count at which the timer's time was 0.
     timer_zero: u64,

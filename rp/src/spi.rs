@@ -31,20 +31,29 @@
 //! captures and returns at the propagations; with SPH 1, the other way
 //! round. CSn goes high one bit after the last capture, at half 2n + 2,
 //! and TX low. With SPH 1 a word in the transmit FIFO at the last capture
-//! follows at once, with CSn held low. The model works the halves out in
-//! time and moves each to the next edge of the system clock, which is the
-//! only clock it can wait for. The system clock and `clk_peri` cannot
-//! change while an SPI is enabled.
+//! follows at once, with CSn held low.
 //!
-//! A frame starts at the edge of the write that gives the transmit FIFO a
-//! word, or that enables the SPI with one there. CSn stays high for a bit
-//! between frames.
-// TODO: measure on hardware: the phase of SSPCLK against a write of
-// SSPDR, how long CSn stays high between frames, with SPH 0 or 1, where
-// the 32 bits of the receive timeout begin, the level of TX between the
-// last bit and CSn going high, the idle level of SCK while the SPI is
-// disabled, and what RX is while no pin has the function (the model: 0,
-// the OR of no pins, from section 2.19.2).
+//! The SPI is in the clock domain of `clk_peri` (see [`crate::clocks`]),
+//! and counts its cycles. A frame starts at the first edge of `clk_peri` at
+//! or after the write that gives the transmit FIFO a word, or that enables
+//! the SPI with one there. CSn stays high for a bit between frames. An
+//! interrupt that is raised at an edge of `clk_peri` is requested from its
+//! next.
+//!
+//! The system clock can change without an SPI noticing. If `clk_peri`
+//! changes or stops, what is left of a frame on the line goes at the new
+//! speed, or waits, and that is a finding. So is enabling an SPI while
+//! `clk_peri` is stopped, or giving it a word to send then: the registers
+//! are on the system clock and hold it, and nothing is sent until `clk_peri`
+//! runs.
+// TODO: measure on hardware: the delays of the "Synchronization registers
+// and handshaking logic" between the two clocks (section 4.4.2.9), which the
+// datasheet does not give, the phase of SSPCLKOUT, whose prescaler is
+// "free-running" (section 4.4.2.3), against a write of SSPDR, how long CSn
+// stays high between frames, with SPH 0 or 1, where the 32 bits of the receive
+// timeout begin, the level of TX between the last bit and CSn going high, the
+// idle level of SCK while the SPI is disabled, and what RX is while no pin has
+// the function (the model: 0, the OR of no pins, from section 2.19.2).
 
 use std::collections::VecDeque;
 
@@ -52,11 +61,11 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
-use microsim_core::sim::{self, Time, first};
+use microsim_core::sim::{self, first, join};
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Dreq;
+use crate::{Shared, clocks};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -153,8 +162,15 @@ const INTERRUPTS: u32 = 0xF;
 /// 3.4.4), in halves of a bit.
 const TIMEOUT: u64 = 64;
 
-/// Picoseconds in a second.
-const PS: u128 = 1_000_000_000_000;
+/// Whether a `clk_peri` of `peri` hertz is too fast for an SPI with a system
+/// clock of `sys`: "The frequency of SSPCLK must be less than or equal to
+/// that of PCLK" (section 4.4.3.4).
+pub(crate) fn too_fast(peri: u64, sys: u64) -> bool {
+    peri > sys
+}
+
+/// Why an SPI refuses clocks that are [`too_fast`].
+pub(crate) const TOO_FAST: &str = "a clk_peri faster than clk_sys";
 
 /// An SPI's outputs to the pads, nets inside the chip with the SPI's
 /// drivers on them, and its DREQs.
@@ -205,13 +221,12 @@ impl Outputs {
     }
 }
 
-/// A frame on the line, with the clock its halves are counted with.
+/// A frame on the line, and what its halves are counted with.
 #[derive(Clone, Copy)]
 struct Frame {
-    /// When CSn went low for it, or when the frame before it ended.
-    start: Time,
-    /// The frequency of `clk_peri`, in hertz.
-    hz: u64,
+    /// The cycle of `clk_peri` at which CSn went low for it, or the frame
+    /// before it ended.
+    start: u64,
     /// The periods of `clk_peri` in half a bit.
     half: u64,
     /// The word sent, and its number of bits.
@@ -223,16 +238,10 @@ struct Frame {
     resets: u32,
 }
 
-/// The cycle of the system clock at or after `halves` halves of a bit
-/// from the start of `frame`.
-///
-/// Worked out from the start each time, so that a period that is not a
-/// whole number of picoseconds does not add up to an error. Rounded down,
-/// as the times of the system clock's edges are, so that an edge of both
-/// clocks is not taken for the one after it.
-fn edge(frame: &Frame, halves: u64, cx: &BusCx) -> u64 {
-    let ps = u128::from(halves) * u128::from(frame.half) * PS / u128::from(frame.hz);
-    cx.clock.edge_at_or_after(frame.start + Time::from_ps(ps as u64))
+/// The cycle of `clk_peri` that is `halves` halves of a bit from the start of
+/// `frame`.
+fn edge(frame: &Frame, halves: u64) -> u64 {
+    frame.start + halves * frame.half
 }
 
 #[derive(Clone)]
@@ -377,16 +386,34 @@ impl Spi {
             // "Must be an even number from 2-254" (table 522).
             "a clock prescale divisor (CPSDVSR) of less than 2"
         } else {
-            let now = cx.clock.time_of_edge(cx.cycle);
-            match cx.shared::<Shared>().clocks.peri_hz(now) {
-                None => "an SPI enabled without clk_peri",
-                // "The frequency of SSPCLK must be less than or equal to
-                // that of PCLK" (section 4.4.3.4).
-                Some(hz) if hz > cx.clock.hz() => "a clk_peri faster than clk_sys",
-                Some(_) => return Ok(()),
+            let (clocks, now) = (cx.shared::<Shared>().clocks, cx.time());
+            let sys = clocks.sys_hz(now).expect("the system clock runs");
+            if !clocks.peri_hz(now).is_some_and(|peri| too_fast(peri, sys)) {
+                return Ok(());
             }
+            TOO_FAST
         };
         Err(Refused::Unmodelled(what))
+    }
+
+    /// The name that findings know the SPI by.
+    fn name(&self) -> &'static str {
+        ["SPI0", "SPI1"][self.index]
+    }
+
+    /// Report an SPI that is enabled, or given work, while `clk_peri` is
+    /// stopped.
+    fn needs_clock(&self, cx: &mut BusCx) {
+        if self.cr1 & SSE != 0 {
+            clocks::needs_peri(cx, self.name());
+        }
+    }
+
+    /// The edge of `clk_peri` at which the frame of the next word of the
+    /// transmit FIFO can start, if the SPI is enabled and has one.
+    fn due(&mut self, cx: &BusCx) -> Option<u64> {
+        self.sync(cx);
+        (self.cr1 & SSE != 0 && !self.tx.is_empty()).then(|| cx.next_edge())
     }
 
     /// The frame of the next word of the transmit FIFO, starting at this
@@ -399,11 +426,8 @@ impl Spi {
         let data = self.tx.pop_front()?;
         self.update(cx);
         (self.sending, self.timeout_at) = (true, None);
-        let start = cx.clock.time_of_edge(cx.cycle);
-        let hz = cx.shared::<Shared>().clocks.peri_hz(start).expect("checked when it was enabled");
         Some(Frame {
-            start,
-            hz,
+            start: cx.cycle,
             half: u64::from(self.cpsr / 2) * u64::from(1 + (self.cr0 >> SCR & 0xFF)),
             data,
             bits: (self.cr0 & DSS) + 1,
@@ -449,9 +473,9 @@ impl Spi {
     }
 
     /// End the frame `frame`, whose CSn goes high at this cycle.
-    fn ended(&mut self, frame: &Frame, cx: &BusCx) {
+    fn ended(&mut self, frame: &Frame) {
         self.sending = false;
-        self.timeout_at = Some(edge(frame, 2 * u64::from(frame.bits) + 2 + TIMEOUT, cx));
+        self.timeout_at = Some(edge(frame, 2 * u64::from(frame.bits) + 2 + TIMEOUT));
     }
 
     /// The cycle the receive timeout ends at. A timeout that has ended
@@ -488,15 +512,31 @@ fn set(cx: &Cx<Bus<Spi>>, (_, driver): (NetId, DriverId), high: bool) {
 /// Send the words of the transmit FIFO and receive as many, for as long as
 /// the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
+    // The clock first, to go by the frame that was on the line before.
+    let watch = clocks::watch_peri(&cx, |spi: &mut Spi, bus| {
+        spi.sync(bus);
+        spi.sending.then(|| spi.name())
+    });
+    join(watch, transfer(&cx)).await;
+}
+
+/// Send the frames, one after the other.
+async fn transfer(cx: &Cx<Bus<Spi>>) {
     loop {
-        let Some(frame) = cx.access(|spi, bus| spi.block.next(bus)) else {
+        let Some(due) = cx.access(|spi, bus| spi.block.due(bus)) else {
             let timeout = cx.access(|spi, bus| spi.block.idle(bus));
             let mut waits = vec![cx.written()];
             waits.extend(timeout.map(|cycle| cx.until(cycle)));
             first(waits).await;
             continue;
         };
-        send(&cx, frame).await;
+        if due > cx.now() {
+            first([cx.until(due), cx.written()]).await;
+            continue;
+        }
+        if let Some(frame) = cx.access(|spi, bus| spi.block.next(bus)) {
+            send(cx, frame).await;
+        }
     }
 }
 
@@ -506,8 +546,7 @@ pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
 async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
     let outputs = cx.regs(|spi| spi.block.outputs);
     let until = async |frame: &Frame, halves: u64| {
-        let at = cx.access(|_, bus| edge(frame, halves, bus));
-        cx.until(at).await;
+        cx.until(edge(frame, halves)).await;
         cx.access(|spi, bus| spi.block.stands(frame.resets, bus))
     };
     set(cx, outputs.csn, false);
@@ -562,7 +601,7 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
         }
         set(cx, outputs.csn, true);
         set(cx, outputs.tx, false);
-        cx.access(|spi, bus| spi.block.ended(&frame, bus));
+        cx.regs(|spi| spi.block.ended(&frame));
         // With SPH 0 "the SSPFSSOUT signal must be pulsed HIGH between
         // each data word transfer" (section 4.4.3.10). For how long, the
         // datasheet does not say.
@@ -642,8 +681,12 @@ impl Block for Spi {
                 }
                 on_the_line(cr1 != self.cr1)?;
                 Spi::check(self.cr0, cr1, self.cpsr, cx)?;
+                let enables = cr1 & !self.cr1 & SSE != 0;
                 self.cr1 = cr1;
                 self.share(cx);
+                if enables {
+                    self.needs_clock(cx);
+                }
                 self.update(cx);
             }
             SSPDR => {
@@ -654,6 +697,9 @@ impl Block for Spi {
                 }
                 // "Unused bits at the top are ignored by transmit logic"
                 // (table 520).
+                if self.tx.is_empty() {
+                    self.needs_clock(cx);
+                }
                 self.tx.push_back(value as u16);
                 self.update(cx);
             }
@@ -694,7 +740,8 @@ impl Block for Spi {
         self.outputs.quiet(cx);
     }
 
-    /// An interrupt raised at one clock edge is requested from the next.
+    /// An interrupt raised at one edge of `clk_peri` is requested from the
+    /// next.
     ///
     /// "A combined interrupt output is generated as an OR function of the
     /// individual interrupt requests" (section 4.4.2.7).
