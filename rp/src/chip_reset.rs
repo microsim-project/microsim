@@ -146,6 +146,7 @@ impl Block for ChipReset {
                 Reset::OptionBytes => {
                     Err(Refused::Unmodelled("CHIP_RESET after a reset to load option bytes"))
                 }
+                Reset::Standby => Err(Refused::Unmodelled("CHIP_RESET after a Standby mode")),
             },
             _ => Err(Refused::NoModel),
         }

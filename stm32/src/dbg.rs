@@ -8,12 +8,12 @@
 //! revision's REV_ID, from the errata sheet.
 //!
 //! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
-//! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set,
-//! and the other two always. The freeze bits in DBG_APB_FZ1 and DBG_APB_FZ2
-//! stop counters while a debugger halts the core, which nothing in the model
-//! does. So they are kept, and change nothing else. The three are reset at
-//! power-on only: "not affected by the system reset" (sections 30.10.2 to
-//! 30.10.4).
+//! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set and
+//! Standby with DBG_STANDBY set, and Shutdown always. The freeze bits in
+//! DBG_APB_FZ1 and DBG_APB_FZ2 stop counters while a debugger halts the core,
+//! which nothing in the model does. So they are kept, and change nothing else.
+//! The three are reset at power-on, "not affected by the system reset"
+//! (sections 30.10.2 to 30.10.4), and lost in Standby (section 6.1.1).
 //!
 //! Not modelled, and a fault: accesses narrower than a word, which sections
 //! 30.10.1 to 30.10.4 rule out ("Only 32-bit access supported"), accesses
@@ -24,7 +24,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
     pub const IDCODE: u32 = 0x00;
@@ -220,8 +220,17 @@ impl MemoryMapped for Dbg {
 impl Peripheral for Dbg {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode,
+    /// and DBG_STANDBY keeps the supply on in Standby.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if mode.is_some() && cx.shared::<Shared>().standby {
+            if self.cr & DBG_STANDBY != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Standby mode with DBG_CR's DBG_STANDBY set, which keeps HCLK running",
+                });
+            }
+            return Ok(());
+        }
         if mode.is_some() && self.cr & DBG_STOP != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with DBG_CR's DBG_STOP set, which keeps HCLK running",
@@ -230,11 +239,12 @@ impl Peripheral for Dbg {
         Ok(())
     }
 
-    /// Only a power-on reset clears the registers: sections 30.10.2 to
-    /// 30.10.4, "asynchronously reset by the POR, but not affected by the
-    /// system reset".
+    /// Of the resets, only a power-on reset clears the registers: sections
+    /// 30.10.2 to 30.10.4, "asynchronously reset by the POR, but not affected
+    /// by the system reset". Standby takes the supply from them (section
+    /// 6.1.1).
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Standby) {
             self.cr = 0;
             self.fz = [0; 2];
         }

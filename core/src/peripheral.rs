@@ -130,6 +130,9 @@ pub enum MemoryRequest {
     /// what is not erased, as a flash memory whose datasheet asks for that
     /// does.
     Erase { addr: u32, len: u32 },
+    /// The supply of the memory at this address goes off, and it loses what it
+    /// holds. What it holds then is what it held at power-on.
+    PowerOff(u32),
 }
 
 /// What a wait of a peripheral asks its chip to arrange. The number tells
@@ -635,7 +638,8 @@ impl<'a> BusCx<'a> {
     /// Reset the chip at this cycle after `cause`, and hold it in reset
     /// until [`BusCx::release_reset`]: its core does not run. The chip
     /// resets every peripheral, the one that asks included, unless it is
-    /// held in reset already.
+    /// held in reset already. One held for [`Reset::Standby`] is reset again
+    /// by any other cause.
     pub fn hold_in_reset(&mut self, cause: Reset) {
         self.reset = Some(ResetRequest::Hold(cause));
     }
@@ -991,6 +995,12 @@ pub enum Reset {
     /// Firmware had the chip load its option bytes anew, as an STM32 does
     /// after FLASH_CR's OBL_LAUNCH.
     OptionBytes,
+    /// The chip went into a low-power mode that switches its core's supply
+    /// off, and leaves it as it leaves a reset, such as an STM32's Standby.
+    ///
+    /// The chip is held in reset for as long as the mode lasts. Unlike in a
+    /// reset, another cause resets it again then.
+    Standby,
 }
 
 /// Something the core tells one peripheral other than by an access to its

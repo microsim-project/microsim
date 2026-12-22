@@ -669,7 +669,9 @@ impl chip::Memory for Memory {
         match request {
             MemoryRequest::Close(0) => spm.closed = true,
             MemoryRequest::Open(0) => spm.closed = false,
-            MemoryRequest::Close(_) | MemoryRequest::Open(_) => return Err(refused()),
+            MemoryRequest::Close(_) | MemoryRequest::Open(_) | MemoryRequest::PowerOff(_) => {
+                return Err(refused());
+            }
             MemoryRequest::Erase { addr, len } => self.page(addr, len as usize)?.fill(0xFFFF),
             MemoryRequest::Program { addr, data } => {
                 let page = self.page(addr, data.len())?;

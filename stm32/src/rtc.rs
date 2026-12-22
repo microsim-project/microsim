@@ -802,8 +802,10 @@ impl Regs {
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let standby = cx.shared::<Shared>().standby;
         if self.cr & ALRAIE != 0 {
-            if self.cr & ALRAE != 0 && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+            if !standby && self.cr & ALRAE != 0 && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0
+            {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop mode with the alarm on and its line 19 masked in EXTI_IMR1, so \
                            that it does not wake the chip",
@@ -811,7 +813,7 @@ impl Regs {
             }
             if self.alraf.is_some() {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Stop mode with ALRAF and ALRAIE set, which aborts the entry",
+                    what: "Stop or Standby mode with ALRAF and ALRAIE set, which aborts the entry",
                 });
             }
         }
@@ -1263,9 +1265,10 @@ impl Registers for Regs {
     /// The RTC is in the RTC domain, which only a power-on reset resets
     /// here. A system reset resets the shadow registers, INIT, INITF and
     /// RSF (section 24.3.9, and section 24.6.4: "not affected, except INIT,
-    /// INITF, and RSF bits which are cleared to 0").
+    /// INITF, and RSF bits which are cleared to 0"). Standby powers it down, as
+    /// table 27 and section 24.4 have it.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Standby) {
             self.clone_from(initial);
             return;
         }

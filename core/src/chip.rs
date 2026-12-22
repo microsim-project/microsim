@@ -477,7 +477,7 @@ impl Chip {
         request: ResetRequest,
     ) {
         match request {
-            ResetRequest::Hold(cause) if !self.held => {
+            ResetRequest::Hold(cause) if !self.held || self.leaves_standby(cause) => {
                 self.held = true;
                 if let Err(fault) = self.reset(cx, mem, cycle, cause) {
                     self.fault.get_or_insert(fault);
@@ -489,6 +489,12 @@ impl Chip {
             }
             _ => {}
         }
+    }
+
+    /// Whether a reset after `cause` ends a [`Reset::Standby`] that holds the
+    /// chip.
+    fn leaves_standby(&self, cause: Reset) -> bool {
+        cause != Reset::Standby && matches!(self.last_reset, Some((Reset::Standby, _)))
     }
 
     /// The next time at which a peripheral has something to do, an

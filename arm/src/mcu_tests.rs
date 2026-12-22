@@ -2,6 +2,8 @@
 //! register that drives a net, and an async timer that raises IRQ 0.
 //! The clock runs at 1 MHz, so a cycle is a microsecond.
 
+use std::sync::{Arc, Mutex};
+
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset};
@@ -1359,6 +1361,102 @@ fn a_chip_runs_from_the_cycle_it_was_let_go() {
     let cycle = mcu.cycles();
     mcu.reset(Reset::Software).unwrap();
     assert_eq!(mcu.chip.running_since(), Some(cycle));
+}
+
+/// Holds the chip in the reset that a write selects, or has a memory lose its
+/// supply. Logs the causes of the chip's resets.
+struct Regulator {
+    resets: Arc<Mutex<Vec<Reset>>>,
+}
+
+/// What a write to [`Regulator`] does.
+const STANDBY: u32 = 0;
+const HOLD: u32 = 1;
+const RAM_OFF: u32 = 2;
+const FLASH_OFF: u32 = 3;
+
+impl MemoryMapped for Regulator {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match value {
+            STANDBY => cx.hold_in_reset(Reset::Standby),
+            HOLD => cx.hold_in_reset(Reset::External),
+            RAM_OFF => cx.memory(MemoryRequest::PowerOff(RAM)),
+            _ => cx.memory(MemoryRequest::PowerOff(FLASH)),
+        }
+        Ok(())
+    }
+}
+
+impl Peripheral for Regulator {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.resets.lock().unwrap().push(cause);
+        Ok(())
+    }
+}
+
+/// A chip running [`LED_ON`] with a [`Regulator`] at [`CLOCK`], and the causes
+/// of its resets.
+fn chip_with_regulator() -> (Standalone, Arc<Mutex<Vec<Reset>>>) {
+    let resets = Arc::new(Mutex::new(Vec::new()));
+    let log = resets.clone();
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0)
+        .peripheral("REGULATOR", CLOCK, CLOCK + 3, Regulator { resets: log });
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let id = Mcu::builder("U1", Described(move |_: &mut sim::Builder| builder))
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let mut mcu = Standalone { sim, id, rails };
+    mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
+    resets.lock().unwrap().clear();
+    (mcu, resets)
+}
+
+/// A chip in Standby is reset again by another cause, and stays held. A chip
+/// that is held in any reset is not reset again by Standby, nor twice by the
+/// same cause.
+#[test]
+fn another_reset_ends_standby() {
+    let (mut mcu, resets) = chip_with_regulator();
+    for value in [STANDBY, STANDBY, HOLD, HOLD, STANDBY] {
+        mcu.write(CLOCK, Size::Word, value).unwrap();
+        assert!(mcu.chip.held_in_reset());
+    }
+    assert_eq!(*resets.lock().unwrap(), [Reset::Standby, Reset::External]);
+}
+
+/// A memory whose supply goes off holds what it held at power-on. Flash
+/// memory does not lose what it holds, so asking for that is a mistake.
+#[test]
+fn a_memory_loses_what_it_holds_with_its_supply() {
+    let (mut mcu, _) = chip_with_regulator();
+    for address in [RAM, RAM + 0xFFC] {
+        mcu.write(address, Size::Word, 0x1234_5678).unwrap();
+    }
+    mcu.write(CLOCK, Size::Word, RAM_OFF).unwrap();
+    for address in [RAM, RAM + 0xFFC] {
+        assert_eq!(mcu.read(address, Size::Word), Ok(0));
+    }
+    mcu.write(CLOCK, Size::Word, FLASH_OFF).unwrap();
+    let fault = ComponentFault::BadDataAddress { addr: FLASH };
+    assert_eq!(mcu.run_to(us(1)), Err(in_u1(fault)));
 }
 
 /// A reset that a peripheral asks for fails, as any reset does, if another

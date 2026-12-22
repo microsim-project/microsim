@@ -3389,8 +3389,8 @@ impl Registers for Regs {
         Regs::interrupts(self, cycle)
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_none() {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() || cx.shared::<Shared>().standby {
             return Ok(false);
         }
         if self.capturing().next().is_some() {

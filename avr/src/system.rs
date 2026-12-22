@@ -489,6 +489,11 @@ impl Peripheral for System {
                     what: "a reset to load option bytes, which an AVR cannot have",
                 });
             }
+            Reset::Standby => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a Standby mode, which an AVR does not have",
+                });
+            }
         };
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         if let Some(Jtd { enabled: Some(driver) }) = jtd

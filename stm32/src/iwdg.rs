@@ -40,8 +40,20 @@
 //! accesses, which section 22.4 rules out.
 //!
 //! The options IWDG_STOP and IWDG_STDBY have to be as shipped, with which the
-//! watchdog runs on in Stop mode, and resets the chip there too (sections
-//! 4.7.6 and 5.3).
+//! watchdog runs on in Stop and Standby mode, and resets the chip there too
+//! (sections 4.7.6 and 5.3). Going into either while an update is under way is
+//! a fault: section 22.4.4 has firmware wait for it "in case of low-power mode
+//! entry".
+//!
+//! The manual contradicts itself on what Standby does to the registers.
+//! Section 6.1.1 says that those of the IWDG "are not impacted", and sections
+//! 22.4.3 and 22.4.5 give the reset values of IWDG_RLR and IWDG_WINR as "reset
+//! by Standby mode". So after Standby, reading or using one that did not have
+//! its reset value is a fault, until an update writes it. The prescaler is
+//! kept, which no section contradicts, and so is the counter. The unlock key
+//! is forgotten, as section 22.4.1 has it.
+// TODO: measure on hardware: IWDG_RLR and IWDG_WINR after Standby, and what a
+// reload loads then.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -154,10 +166,13 @@ pub struct Regs {
     /// The updates under way: the value, the new value, and the LSI edge at
     /// which the update completes.
     updates: Vec<(Value, u32, u64)>,
+    /// The values that Standby may have reset: see the module's documentation.
+    doubtful: Vec<Value>,
     /// The counter's value at LSI edge `from.0`, from which it steps down
     /// every divider edges. `None` until a started watchdog is placed.
     from: Option<(u64, u32)>,
-    /// Since when the LSI runs for a hardware watchdog.
+    /// Since when the LSI runs for a watchdog that Standby, or for a hardware
+    /// watchdog any reset, leaves running.
     lsi_since: Option<Time>,
 }
 
@@ -173,6 +188,7 @@ impl Regs {
             rlr: FULL,
             winr: FULL,
             updates: Vec::new(),
+            doubtful: Vec::new(),
             from: None,
             lsi_since: None,
         }
@@ -187,7 +203,7 @@ impl Regs {
         let now = Regs::now(cx);
         let shared = cx.shared_mut::<Shared>();
         if !shared.loaded.hardware_watchdog {
-            self.lsi_since = None;
+            self.lsi_since = self.lsi_since.filter(|_| self.started);
             return;
         }
         self.started = true;
@@ -251,6 +267,7 @@ impl Regs {
             && edge <= now
         {
             self.updates.remove(0);
+            self.doubtful.retain(|&doubtful| doubtful != value);
             match value {
                 Value::Prescaler => {
                     let count = self.count_at(edge).expect("a started watchdog is placed");
@@ -289,7 +306,32 @@ impl Regs {
         self.updates.iter().fold(0, |sr, &(value, ..)| sr | value.bit())
     }
 
+    /// Refuse to use `value` if Standby may have reset it.
+    fn settled(&self, value: Value) -> Result<(), PeripheralFault> {
+        if !self.doubtful.contains(&value) {
+            return Ok(());
+        }
+        Err(PeripheralFault::Unmodelled {
+            what: match value {
+                Value::Prescaler => "IWDG_PR as Standby left it",
+                Value::Reload => {
+                    "IWDG_RLR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.3 \
+                     disagree on: write it again first"
+                }
+                Value::Window => {
+                    "IWDG_WINR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.5 \
+                     disagree on: write it again first"
+                }
+            },
+        })
+    }
+
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
+        match offset {
+            reg::RLR => self.settled(Value::Reload)?,
+            reg::WINR => self.settled(Value::Window)?,
+            _ => {}
+        }
         Ok(match offset {
             // Section 22.4.1: "write only, read 0x0000".
             reg::KR => 0,
@@ -301,17 +343,21 @@ impl Regs {
         })
     }
 
-    fn write_kr(&mut self, key: u32, cx: &mut BusCx) {
+    fn write_kr(&mut self, key: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Section 22.3.4: a key other than 0x5555 "breaks the sequence".
         self.unlocked = key == UNLOCK;
         match key {
             START if !self.started => {
                 self.started = true;
                 let now = Regs::now(cx);
-                cx.shared_mut::<Shared>().lsi.request(Requester::Iwdg, true, now);
+                let lsi = &mut cx.shared_mut::<Shared>().lsi;
+                lsi.request(Requester::Iwdg, true, now);
+                self.lsi_since = lsi.started();
                 self.from = Some((Regs::next_edge(cx), FULL));
             }
             RELOAD if self.started => {
+                self.settled(Value::Window)?;
+                self.settled(Value::Reload)?;
                 let now = Regs::lsi(cx).edge_at_or_before(Regs::now(cx));
                 let count = now.and_then(|now| self.count_at(now));
                 // Section 22.3.2: "If the reload operation is performed while
@@ -319,12 +365,13 @@ impl Regs {
                 // window register (IWDG_WINR), a reset is provided."
                 if count.is_some_and(|count| count > self.winr) {
                     cx.hold_in_reset(Reset::Watchdog);
-                    return;
+                    return Ok(());
                 }
                 self.from = Some((Regs::next_edge(cx), self.rlr));
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// Start the update of `value` to `new`.
@@ -352,7 +399,13 @@ impl Regs {
             Value::Reload | Value::Window => UPDATE_CYCLES * self.divider(),
         };
         // The update completes at the last of those edges.
-        self.updates.push((value, new, Regs::next_edge(cx) + cycles - 1));
+        let edge = Regs::next_edge(cx) + cycles - 1;
+        let reloads = |&(under_way, _, by): &_| under_way == Value::Reload && by <= edge;
+        if value == Value::Window && !self.updates.iter().any(reloads) {
+            // The new window reloads the counter from IWDG_RLR.
+            self.settled(Value::Reload)?;
+        }
+        self.updates.push((value, new, edge));
         Ok(())
     }
 
@@ -368,7 +421,7 @@ impl Regs {
         match offset {
             reg::KR => {
                 reserved(0xFFFF, "a reserved bit of IWDG_KR")?;
-                self.write_kr(value, cx);
+                self.write_kr(value, cx)?;
             }
             reg::PR => {
                 reserved(0b111, "a reserved bit of IWDG_PR")?;
@@ -452,9 +505,38 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// Section 22.4.4: it is "not necessary to wait until RVU or PVU or WVU is
+    /// reset before continuing code execution except in case of low-power mode
+    /// entry". The model takes that for deep sleep, as in Sleep mode the
+    /// updates complete as they do while the core runs.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.sync(cx);
+        if mode.is_some() && !self.updates.is_empty() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop or Standby mode while IWDG_SR shows an update under way",
+            });
+        }
+        Ok(false)
+    }
+
     /// The registers go back to their reset values. The LSI runs on for a
     /// hardware watchdog, unless the power was off.
-    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
+    ///
+    /// Standby leaves the watchdog and its LSI running (RM0490 rev 6 table 27),
+    /// but may have reset the values: see the module's documentation.
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
+        if cause == Reset::Standby {
+            self.unlocked = false;
+            for (value, now) in [(Value::Reload, self.rlr), (Value::Window, self.winr)] {
+                if now != FULL && !self.doubtful.contains(&value) {
+                    self.doubtful.push(value);
+                }
+            }
+            if let Some(since) = self.lsi_since {
+                cx.shared_mut::<Shared>().lsi.resume(Requester::Iwdg, since);
+            }
+            return;
+        }
         let lsi_since = self.lsi_since.filter(|_| cause != Reset::PowerOn);
         *self = Regs { lsi_since, ..initial.clone() };
     }

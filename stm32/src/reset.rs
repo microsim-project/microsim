@@ -29,6 +29,10 @@
 //! not show the reset. The window watchdog's and the low-power resets are
 //! not modelled.
 //!
+//! In Standby (see [`crate::pwr`]), the chip is held in reset too, until NRST
+//! resets it, the watchdog does, or PWR says that a wake-up pin has woken it.
+//! NRST is as it was, and the chip drives it low as it wakes, in every mode.
+//!
 //! Another vendor's family may differ in what [`Traits`] has. Its flash may
 //! load another NRST_MODE at a reset, which holds from then on (see
 //! [`Shared::load_options`]).
@@ -48,7 +52,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
 
 use crate::{Pin, Shared};
@@ -133,6 +137,18 @@ impl NrstMode {
     }
 }
 
+/// The signal that changes its level when something wakes the chip from
+/// Standby, with [`Shared::woken_until`] set.
+pub const WOKEN: &str = "PWR_WOKEN";
+
+/// What the reset logic hears of a reset from.
+pub(crate) struct Sources {
+    /// The pin that carries NRST and what its driver is like, if a pin does.
+    pub nrst: Option<(Pin, Electrical)>,
+    /// The net of [`WOKEN`].
+    pub woken: NetId,
+}
+
 /// The reset logic: what its family has, the pin that carries NRST and the
 /// chip's driver on it, if a pin does, whether IRHEN is set, and how long the
 /// chip stays in reset after power-on, if at all.
@@ -140,14 +156,15 @@ impl NrstMode {
 pub(crate) struct Logic {
     traits: Traits,
     nrst: Option<(Pin, DriverId)>,
+    /// The net of [`WOKEN`].
+    woken: NetId,
     irhen: bool,
     temporization: Option<Time>,
 }
 
-/// Add the reset logic to the chip being built, with `traits`, the pin and
-/// what its driver is like in `nrst` if a pin carries NRST, built in `mode`,
-/// with IRHEN set if `irhen`, holding the chip in reset for `temporization`
-/// after power-on if that is given.
+/// Add the reset logic to the chip being built, with `traits`, which hears of
+/// resets from `sources`, built in `mode`, with IRHEN set if `irhen`, holding
+/// the chip in reset for `temporization` after power-on if that is given.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -157,12 +174,13 @@ pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     traits: Traits,
-    nrst: Option<(Pin, Electrical)>,
+    sources: &Sources,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 ) {
-    let nrst = nrst.map(|(pin, electrical)| {
+    let woken = sources.woken;
+    let nrst = sources.nrst.map(|(pin, electrical)| {
         let driver = sim.add_driver(pin.net, electrical);
         if mode.resets() {
             let now = sim.now();
@@ -170,7 +188,7 @@ pub(crate) fn add(
         }
         (pin, driver)
     });
-    let logic = Logic { traits, nrst, irhen, temporization };
+    let logic = Logic { traits, nrst, woken, irhen, temporization };
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
@@ -268,7 +286,7 @@ fn seen(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { traits, nrst, irhen, temporization } = cx.regs(|logic| logic.clone());
+    let Logic { traits, nrst, woken, irhen, temporization } = cx.regs(|logic| logic.clone());
     let mode = cx.access(|_, bus| bus.shared::<Shared>().loaded.nrst_mode);
     // The options may have changed what the pin is since the chip was built.
     let nrst = nrst.filter(|&(_, driver)| {
@@ -301,7 +319,10 @@ async fn behaviour(cx: Cx<Logic>) {
         && !matches!(cause, Reset::PowerOn | Reset::External)
     {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
-        internal(&cx, cause, shown, irhen, at).await;
+        match cause {
+            Reset::Standby => standby(&cx, nrst, mode.resets(), woken, at).await,
+            _ => internal(&cx, cause, shown, irhen, at).await,
+        }
     }
     let Some((Pin { net, input }, driver)) = nrst else {
         cx.access(|_, bus| bus.release_reset());
@@ -346,6 +367,70 @@ async fn behaviour(cx: Cx<Logic>) {
             }
         }
     }
+}
+
+/// See through Standby, which the chip went into at cycle `at`, with the pin
+/// that carries NRST and the chip's driver on it if a pin does, and `resets`
+/// whether a low level on it resets the chip.
+///
+/// Once woken, the chip has NRST as "Reset input/output and driven low by the
+/// system until it is reconfigured to the expected mode when the option bytes
+/// are loaded" (RM0490 rev 6 section 6.1.2). That holds in every mode, so a
+/// board that keeps NRST low then keeps the chip in reset, as after power-on.
+/// Not settled: the section times it from the end of tRSTTEMPO, at least 270 µs
+/// on the STM32C031, but the chip wakes in 35 µs at most (DS13867 rev 4 table
+/// 36). The model takes the pin to be low for the wake-up time.
+async fn standby(
+    cx: &Cx<Logic>,
+    nrst: Option<(Pin, DriverId)>,
+    resets: bool,
+    woken: NetId,
+    at: u64,
+) {
+    let began = cx.nets(|_, clock| clock.time_of_edge(at));
+    let until = loop {
+        let changed = [Some(woken), nrst.map(|(pin, _)| pin.net)].into_iter().flatten();
+        let changed: Vec<_> = changed.map(|net| cx.changed(net)).collect();
+        if let Some((Pin { net, input }, _)) = nrst.filter(|_| resets) {
+            let now = cx.now();
+            let (low, level) = cx.nets(|nets, clock| {
+                let now = clock.time_of_edge(now);
+                let since = (Bound::Excluded(began), Bound::Included(now));
+                let mut changes = nets.reading_changes_in(input, since);
+                (changes.any(|change| change.to == Level::Low), nets.reading_stretch_at(input, now))
+            });
+            if low {
+                // Resets the chip, and this model with it.
+                cx.access(|_, bus| bus.hold_in_reset(Reset::External));
+                return std::future::pending().await;
+            }
+            if let Some(finding) = Finding::unclear_input(level.1, net, level.0, BY) {
+                cx.report(finding);
+            }
+        }
+        if let Some(until) = cx.access(|_, bus| bus.shared::<Shared>().woken_until) {
+            break until;
+        }
+        first(changed).await;
+    };
+    let until = cx.nets(|_, clock| clock.edge_at_or_after(until));
+    if let Some((Pin { net, input }, driver)) = nrst {
+        cx.drive(driver, Drive::Low);
+        cx.until(until).await;
+        let mut changed = cx.changed(net);
+        cx.drive(driver, Drive::PullUp);
+        // The pin rises after this poll, unless the board holds it low.
+        loop {
+            changed.await;
+            changed = cx.changed(net);
+            if cx.nets(|nets, _| nets.reading(input)) != Level::Low {
+                break;
+            }
+        }
+    } else {
+        cx.until(until).await;
+    }
+    cx.access(|_, bus| bus.release_reset());
 }
 
 /// See through an internal reset after `cause` that began at cycle `at`,

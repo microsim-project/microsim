@@ -147,6 +147,13 @@ pub struct Shared {
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
+    /// PWR_CR1's LPMS selects Standby for deep sleep, which resets the chip: a
+    /// peripheral that Stop mode would leave in a state without a model does
+    /// not mind.
+    pub standby: bool,
+    /// When the chip is let go, once something has woken it from Standby: PWR
+    /// tells the reset logic.
+    pub woken_until: Option<Time>,
     /// EXTI_IMR1: the lines that wake the chip from Stop mode.
     pub exti_lines: u32,
     /// Which of its frequencies the HSI runs at, for a flash whose timing
@@ -195,6 +202,8 @@ impl Shared {
             detector_filters: false,
             detector_locked: false,
             stopped: None,
+            standby: false,
+            woken_until: None,
             exti_lines: 0,
             hsi: None,
             nrst: None,
@@ -1810,6 +1819,7 @@ fn describe<K>(
             pins: chip.pins.clone(),
         }));
     }
+    let woken = cx.signal(reset::WOKEN);
     let shared = cx.shared;
     builder.shared_with(move |chip| {
         let stopped = stopped.map(|peripherals| {
@@ -1822,7 +1832,8 @@ fn describe<K>(
         Shared { stopped, ..shared }
     });
     let traits = chip.family.reset;
-    reset::add(sim, &mut builder, traits, nrst, nrst_mode, irhen, temporization);
+    let from = reset::Sources { nrst, woken };
+    reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, temporization);
     Ok(builder)
 }
 

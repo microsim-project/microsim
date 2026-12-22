@@ -414,6 +414,8 @@ fn flag(cause: Reset) -> u32 {
         Reset::Watchdog => IWDGRSTF,
         Reset::WindowWatchdog => WWDGRSTF,
         Reset::OptionBytes => OBLRSTF,
+        // The chip has no such mode, and the reset is refused.
+        Reset::Standby => 0,
     }
 }
 
@@ -1368,6 +1370,11 @@ impl Peripheral for Rcc {
     /// Only a power reset resets RCC_ICSCR, RCC_BDCR with the LSE, and the
     /// reset flags (sections 8.6.2, 8.6.18 and 8.6.19).
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if cause == Reset::Standby {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a Standby mode, which the chip does not have",
+            });
+        }
         if cause == Reset::PowerOn {
             self.tree.icscr = self.icscr_reset();
             self.bdcr = 0;

@@ -621,6 +621,11 @@ impl Peripheral for Sfr {
                     what: "a reset to load option bytes, which the chip does not have",
                 });
             }
+            Reset::Standby => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a Standby mode, which the chip does not have",
+                });
+            }
         };
         if puc {
             let (kept, por_only) = (self.seen, self.por_only);

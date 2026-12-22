@@ -37,6 +37,9 @@
 //! The pulls have the resistances of the parameters RPU and RPD: see
 //! [`microsim_desc::Pulls`].
 //!
+//! In Standby, the pins are in analog mode (table 39), and drive nothing until
+//! the chip leaves it.
+//!
 //! Not modelled: output speed, and locking the configuration (LCKR, a
 //! fault).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
@@ -50,7 +53,7 @@
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::{Finding, PeripheralFault};
@@ -313,7 +316,15 @@ fn reset(description: &PeripheralDescription, name: &str) -> u32 {
 /// Drive the pins as the registers say, and again whenever that can have
 /// changed: after a write, and when a net changes that a pin follows or
 /// passes on.
+///
+/// In Standby, the pins are in analog mode: RM0490 rev 6 table 39.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
+    if let Some((Reset::Standby, _)) = cx.last_reset()
+        && cx.running_since().is_none()
+    {
+        pins.let_go(&cx);
+        cx.running().await;
+    }
     loop {
         let (setup, on) = cx.access(|regs, bus| (regs.setup, regs.inputs(bus).pins));
         pins.rewire(on);
@@ -361,6 +372,15 @@ impl Pins {
         for (gpio, pin) in on.iter().enumerate() {
             if let Some(pad) = self.pads.iter().position(|pad| pad == pin) {
                 self.pad_gpio[pad] = Some(gpio);
+            }
+        }
+    }
+
+    /// Leave every pad undriven.
+    fn let_go(&mut self, cx: &Cx<Regs>) {
+        for (driven, &driver) in self.driven.iter_mut().zip(&self.drivers) {
+            if std::mem::replace(driven, Drive::HighZ) != Drive::HighZ {
+                cx.drive(driver, Drive::HighZ);
             }
         }
     }

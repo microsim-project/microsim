@@ -192,8 +192,7 @@ fn cr3_and_cr4_reserved_bits_are_refused() {
 }
 
 /// The status registers are read-only, and their flags are clear while no
-/// wake-up pin is enabled: SBF is set by Standby, which the model does not
-/// have.
+/// wake-up pin is enabled and the chip has not been in Standby.
 ///
 /// RM0490 rev 6 sections 5.4.5 and 5.4.6.
 #[test]

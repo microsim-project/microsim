@@ -47,6 +47,8 @@ struct Region {
     writes: Writes,
     /// A peripheral that programs the region keeps the core from reading it.
     closed: bool,
+    /// What a writable region is filled with at power-on.
+    fill: u8,
 }
 
 impl Region {
@@ -190,12 +192,21 @@ impl chip::Memory for Memory {
     }
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
-    /// requests.
+    /// requests, but that a writable one can lose its supply.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        if let MemoryRequest::PowerOff(addr) = request {
+            let stored = |region: &Region| region.writes == Writes::Stored;
+            let found = self.locate(addr, Size::Byte).map(|(region, _)| &mut self.regions[region]);
+            let region = found.filter(|region| stored(region));
+            let region = region.ok_or(ComponentFault::BadDataAddress { addr })?;
+            region.data.fill(region.fill);
+            return Ok(());
+        }
         let (MemoryRequest::Close(addr)
         | MemoryRequest::Open(addr)
         | MemoryRequest::Program { addr, .. }
-        | MemoryRequest::Erase { addr, .. }) = request;
+        | MemoryRequest::Erase { addr, .. }
+        | MemoryRequest::PowerOff(addr)) = request;
         let (region, offset) = self
             .locate(addr, Size::Byte)
             .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
@@ -215,6 +226,7 @@ impl chip::Memory for Memory {
                 .get_mut(offset..offset + len as usize)
                 .ok_or(ComponentFault::BadDataAddress { addr })?
                 .fill(0xFF),
+            MemoryRequest::PowerOff(_) => unreachable!("it is served above"),
         }
         Ok(())
     }
@@ -404,7 +416,7 @@ impl Layout {
     ) -> &mut Self {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
         let data = vec![fill; size as usize];
-        self.mem.regions.push(Region { name, base, data, writes, closed: false });
+        self.mem.regions.push(Region { name, base, data, writes, closed: false, fill });
         self
     }
 
@@ -412,7 +424,14 @@ impl Layout {
     /// has no effect and is no fault.
     pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
         let writes = Writes::Ignored;
-        self.mem.regions.push(Region { name, base, data: contents, writes, closed: false });
+        self.mem.regions.push(Region {
+            name,
+            base,
+            data: contents,
+            writes,
+            closed: false,
+            fill: 0,
+        });
         self
     }
 

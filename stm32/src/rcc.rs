@@ -218,10 +218,10 @@ const LSION: u32 = 1 << 0;
 const LSIRDY: u32 = 1 << 1;
 const RMVF: u32 = 1 << 23;
 const OBLRSTF: u32 = 1 << 25;
-const PINRSTF: u32 = 1 << 26;
-const PWRRSTF: u32 = 1 << 27;
+pub(crate) const PINRSTF: u32 = 1 << 26;
+pub(crate) const PWRRSTF: u32 = 1 << 27;
 const SFTRSTF: u32 = 1 << 28;
-const IWDGRSTF: u32 = 1 << 29;
+pub(crate) const IWDGRSTF: u32 = 1 << 29;
 const WWDGRSTF: u32 = 1 << 30;
 /// The reset flags, LPWRRSTF to OBLRSTF.
 const RESET_FLAGS: u32 = 0b111_1111 << 25;
@@ -616,6 +616,10 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
 /// pin or from any other source occurs". Section 6.1.2 lists the power-on
 /// reset among the sources of a system reset. OBLRSTF is set "when a reset from
 /// the Option byte loading occurs".
+///
+/// Leaving Standby is a power reset, but neither a BOR nor a POR nor one of the
+/// system resets (sections 6.1.1 and 6.1.2), so it sets none.
+// TODO: measure on hardware which flags are set after Standby.
 fn flags(cause: Reset) -> u32 {
     match cause {
         Reset::PowerOn => PWRRSTF | PINRSTF,
@@ -624,6 +628,7 @@ fn flags(cause: Reset) -> u32 {
         Reset::Watchdog => IWDGRSTF | PINRSTF,
         Reset::WindowWatchdog => WWDGRSTF | PINRSTF,
         Reset::OptionBytes => OBLRSTF | PINRSTF,
+        Reset::Standby => 0,
     }
 }
 
@@ -1587,6 +1592,8 @@ impl Peripheral for Rcc {
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
+            // Standby switches RCC off, and resets it.
+            Some(_) if cx.shared::<Shared>().standby => {}
             Some(_) => self.stop(cx)?,
             None => self.wake(cx),
         }
@@ -1616,8 +1623,12 @@ impl Peripheral for Rcc {
     /// Section 6.4.22: RCC_CSR1 is reset only with the RTC domain, which a
     /// power-on reset resets (section 6.1.3). Other resets keep it, and the
     /// LSI while the RTC asks for it.
+    ///
+    /// Standby takes the supply from all of it (section 6.1.1), RCC_CSR1 and
+    /// the LSE included, which do not run there (table 27).
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if cause == Reset::PowerOn {
+        let unpowered = matches!(cause, Reset::PowerOn | Reset::Standby);
+        if unpowered {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
@@ -1646,7 +1657,7 @@ impl Peripheral for Rcc {
         if let Some(cycle) = self.flag_wait.take() {
             cx.wait(WaitRequest::Cancel(1, WaitFor::Cycle(cycle)));
         }
-        let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
+        let kept = if unpowered { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
             enable.value = enable.reset;
