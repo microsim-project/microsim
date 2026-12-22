@@ -2,11 +2,13 @@
 //! test reads and writes one peripheral's registers at chosen cycles, as a
 //! debugger would.
 //!
-//! HCLK and PCLK run at the 8 MHz after reset. The LSI has its typical
-//! 32.768 kHz and 150 µs start-up (PY32F030 Datasheet V1.8 table 5-16), so its
-//! first edge is 1200 cycles after it starts, and its period 244.14 cycles.
+//! HCLK and PCLK run at the 8 MHz after reset. The chip's parameters are
+//! typical, so the LSI has 32.768 kHz and a start-up of 150 µs (PY32F030
+//! Datasheet V1.8 table 5-16): its first edge is 1200 cycles after it starts,
+//! and its period 244.14 cycles.
 
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -37,7 +39,7 @@ impl Bench {
     }
 
     pub fn with(config: Config, base: u32) -> Bench {
-        let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+        let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
         let elf = thumb_asm!(
             "
                 .word 0x20001000, main
