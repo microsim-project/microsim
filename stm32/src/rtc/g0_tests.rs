@@ -26,6 +26,11 @@ const FROM_LSE: u32 = 1 << 15 | 0b01 << 8 | 1;
 const BDRST: u32 = 1 << 16;
 /// Every field of an alarm masked: it matches at each second.
 const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
+/// RTC_CR's WUCKSEL for RTCCLK / 2, for ck_spre, and for ck_spre with 2^16
+/// added to WUT. RM0444 rev 6 section 30.6.7.
+const HALVED: u32 = 0b011;
+const CK_SPRE: u32 = 0b100;
+const CK_SPRE_17_BITS: u32 = 0b110;
 
 /// The LSI's first edge: 80 µs after it is asked for (DS12232 rev 5 table 42).
 const READY: u64 = 1280;
@@ -84,8 +89,10 @@ fn enable(b: &mut Bench) {
 fn registers_read_their_reset_values_after_an_rtc_domain_reset() {
     let mut b = bench();
     b.start(FAST, 0, 0, DR_RESET);
-    b.set(reg::ALRMBR, MSK4).set(reg::ALRMBSSR, 1 << 24).set(reg::CR, ALRBE | ALRBIE);
-    b.at(b.mcu.cycles() + 10);
+    b.set(reg::ALRMBR, MSK4).set(reg::ALRMBSSR, 1 << 24).set(reg::WUTR, 1);
+    b.set(reg::CR, ALRBE | ALRBIE | WUTE | WUTIE | HALVED);
+    b.at(b.mcu.cycles() + 6 * b.period);
+    assert_eq!(b.read(reg::SR), Ok(ALRBF | WUTF));
     b.mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
     b.mcu.write(RCC_BDCR, Size::Word, 0).unwrap();
     for register in G0_REGISTERS {
@@ -295,18 +302,246 @@ fn init_set_again_too_soon_is_an_erratum() {
     assert_eq!(found, [G0.init_erratum]);
 }
 
+/// Run to the edges `edges` in turn, and check that WUTF rises at each. Clear
+/// it after each.
+fn wutf_rises_at(b: &mut Bench, edges: &[u64]) {
+    for &edge in edges {
+        b.at(b.edge(edge) - 1);
+        assert_eq!(b.read(reg::SR), Ok(0), "before edge {edge}");
+        b.at(b.edge(edge));
+        assert_eq!(b.read(reg::SR), Ok(WUTF), "at edge {edge}");
+        b.set(reg::SCR, WUTF);
+    }
+}
+
+/// WUTF rises every WUT + 1 cycles of RTCCLK divided by 16, 8, 4 or 2.
+///
+/// RM0444 rev 6 sections 30.6.6 and 30.6.7: the first time "between WUT and
+/// (WUT + 1) ck_wut cycles after WUTE is set".
+#[test]
+fn the_wakeup_timer_counts_rtcclk_divided() {
+    for (wucksel, wut, edges) in [
+        (0b000, 2, [80, 128, 176]),
+        (0b001, 2, [56, 80, 104]),
+        (0b010, 2, [44, 56, 68]),
+        (0b011, 2, [38, 44, 50]),
+        (0b000, 0, [48, 64, 80]),
+        (0b011, 1, [36, 40, 44]),
+    ] {
+        let mut b = bench();
+        b.unlock().set(reg::WUTR, wut);
+        b.at(b.edge(33) + 10).set(reg::CR, WUTE | wucksel);
+        wutf_rises_at(&mut b, &edges);
+    }
+}
+
+/// With WUCKSEL at 10x the wakeup timer counts the calendar's seconds.
+///
+/// RM0444 rev 6 sections 30.3.7 and 30.6.7.
+#[test]
+fn the_wakeup_timer_counts_seconds() {
+    for wucksel in [CK_SPRE, CK_SPRE | 1] {
+        let mut b = bench();
+        let from = b.start(FAST, 0, 0, DR_RESET);
+        b.set(reg::WUTR, 1).set(reg::CR, WUTE | wucksel);
+        wutf_rises_at(&mut b, &[from + 8, from + 16]);
+        let mut b = bench();
+        // PREDIV_A = 1 and PREDIV_S = 3: a second every eight edges.
+        let from = b.start(0x0001_0003, 0, 0, DR_RESET);
+        b.set(reg::WUTR, 1);
+        b.at(b.edge(from + 9)).set(reg::CR, WUTE | wucksel);
+        wutf_rises_at(&mut b, &[from + 24, from + 40]);
+    }
+}
+
+/// With WUCKSEL at 11x, 2^16 is added to WUT.
+///
+/// RM0444 rev 6 sections 30.6.6 and 30.6.7.
+#[test]
+fn the_wakeup_timer_counts_seconds_with_17_bits() {
+    for wucksel in [CK_SPRE_17_BITS, CK_SPRE_17_BITS | 1] {
+        let mut b = bench();
+        // A second at each edge.
+        let from = b.start(0, 0, 0, DR_RESET);
+        b.set(reg::WUTR, 1);
+        b.at(b.edge(from + 5)).set(reg::CR, WUTE | wucksel);
+        wutf_rises_at(&mut b, &[from + 5 + 0x1_0002, from + 5 + 2 * 0x1_0002]);
+    }
+}
+
+/// WUTF with WUTIE requests the interrupt, and CWUTF ends the request.
+///
+/// RM0444 rev 6 section 30.5 and sections 30.6.18 to 30.6.20.
+#[test]
+fn wutf_requests_the_interrupt_with_wutie() {
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 9);
+    b.at(b.edge(1)).set(reg::CR, WUTE);
+    b.at(b.edge(16 * 10));
+    assert_eq!((b.read(reg::SR), b.read(reg::MISR), b.requested()), (Ok(WUTF), Ok(0), false));
+    b.set(reg::CR, WUTE | WUTIE);
+    assert_eq!((b.read(reg::MISR), b.requested()), (Ok(WUTF), true));
+    b.set(reg::SCR, WUTF);
+    assert_eq!((b.read(reg::SR), b.read(reg::MISR), b.requested()), (Ok(0), Ok(0), false));
+    b.at(b.edge(16 * 20) - 1);
+    assert!(!b.requested());
+    b.at(b.edge(16 * 20));
+    assert!(b.requested());
+}
+
+/// RTC_WUTR and WUCKSEL take writes while WUTWF is set: from the second RTCCLK
+/// edge after WUTE is cleared.
+///
+/// RM0444 rev 6 sections 30.3.8, 30.6.4, 30.6.6 and 30.6.7: "When the wake-up
+/// timer is disabled, wait for WUTWF=1 before enabling it again."
+#[test]
+fn the_wakeup_timer_takes_a_setting_only_while_wutwf_is_set() {
+    let wutr = refused("a write to RTC_WUTR while WUTE is set or WUTWF clear");
+    let wucksel = refused("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 100).set(reg::CR, WUTE);
+    assert_eq!(b.read(reg::WUTR), Ok(100));
+    assert_eq!(b.icsr() & WUTWF, 0);
+    assert_eq!(b.write(reg::WUTR, 5), wutr);
+    assert_eq!(b.write(reg::CR, WUTE | 1), wucksel);
+    assert_eq!(b.write(reg::CR, 1), wucksel);
+    b.at(b.edge(20) + 10).set(reg::CR, 0);
+    b.at(b.edge(22) - 1);
+    assert_eq!(b.icsr() & WUTWF, 0);
+    assert_eq!(b.write(reg::WUTR, 5), wutr);
+    assert_eq!(b.write(reg::CR, 1), wucksel);
+    let again = refused("setting RTC_CR's WUTE again while WUTWF is clear");
+    assert_eq!(b.write(reg::CR, WUTE), again);
+    b.at(b.edge(22));
+    assert_eq!(b.icsr() & WUTWF, WUTWF);
+    b.set(reg::WUTR, 0).set(reg::CR, WUTE | 1);
+    // The former count is gone.
+    wutf_rises_at(&mut b, &[24, 32]);
+}
+
+/// In initialisation mode the wakeup timer takes a setting whatever WUTWF is,
+/// once WUTE is clear, and counts RTCCLK there.
+///
+/// RM0444 rev 6 section 30.3.8: "This step must be skipped in calendar
+/// initialization mode."
+#[test]
+fn the_wakeup_timer_takes_a_setting_in_initialisation_mode() {
+    let mut b = bench();
+    b.unlock().set(reg::CR, WUTE);
+    b.enter_init();
+    assert_eq!(
+        b.write(reg::WUTR, 0),
+        refused("a write to RTC_WUTR while WUTE is set or WUTWF clear")
+    );
+    b.at(b.edge(10)).set(reg::CR, 0).set(reg::WUTR, 1).set(reg::CR, WUTE | HALVED);
+    wutf_rises_at(&mut b, &[14, 18]);
+}
+
+/// The wakeup timer counts RTCCLK on through initialisation mode.
+///
+/// RM0444 rev 6 section 30.6.4: INIT stops the "Counters" of the calendar.
+#[test]
+fn the_wakeup_timer_counts_through_initialisation_mode() {
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 1);
+    b.at(b.edge(1)).set(reg::CR, WUTE);
+    b.enter_init();
+    wutf_rises_at(&mut b, &[32, 64]);
+    b.set(reg::ICSR, 0);
+    wutf_rises_at(&mut b, &[96]);
+}
+
+/// The settings that the manual rules out, and those whose edges the model does
+/// not know, are refused.
+///
+/// RM0444 rev 6 section 30.6.6: "Setting WUT\[15:0\] to 0x0000 with
+/// WUCKSEL\[2:0\] = 011 (RTCCLK/2) is forbidden."
+#[test]
+fn a_wakeup_timer_the_model_cannot_follow_is_refused() {
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 0);
+    assert_eq!(
+        b.write(reg::CR, WUTE | HALVED),
+        refused("the RTC's wakeup timer with WUT 0 and WUCKSEL 011, which is forbidden")
+    );
+    assert_eq!(b.read(reg::CR), Ok(0));
+    let stopped =
+        refused("the RTC's wakeup timer counting ck_spre while the calendar does not count");
+    assert_eq!(b.write(reg::CR, WUTE | CK_SPRE), stopped);
+    b.start(FAST, 0, 0, DR_RESET);
+    b.enter_init();
+    assert_eq!(b.write(reg::CR, WUTE | CK_SPRE), stopped);
+    b.set(reg::ICSR, 0).set(reg::CR, WUTE | CK_SPRE);
+    assert_eq!(
+        b.write(reg::ICSR, INIT),
+        refused("the RTC's initialisation mode while its wakeup timer counts ck_spre")
+    );
+    let mut b = unclocked();
+    b.unlock();
+    assert_eq!(b.write(reg::CR, WUTE), refused("the RTC's wakeup timer without RTCCLK"));
+}
+
+/// Clearing WUTF less than 1.5 RTCCLK periods before it rises again is refused.
+/// A WUTF that is not cleared stays set.
+///
+/// RM0444 rev 6 section 30.6.18: "This flag must be cleared by software at
+/// least 1.5 RTCCLK periods before WUTF is set to 1 again."
+#[test]
+fn wutf_is_not_to_be_cleared_as_it_rises_again() {
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 0).set(reg::CR, WUTE);
+    b.at(b.edge(64) - 751).set(reg::SCR, WUTF);
+    b.at(b.edge(64) - 10).set(reg::SCR, WUTF);
+    b.at(b.edge(80));
+    assert_eq!(b.read(reg::SR), Ok(WUTF));
+    b.at(b.edge(96) - 749);
+    let refusal =
+        refused("clearing the RTC's WUTF less than 1.5 RTCCLK periods before it rises again");
+    assert_eq!(b.write(reg::SCR, WUTF), refusal);
+    b.set(reg::SCR, ALRAF).set(reg::CR, 0).set(reg::SCR, WUTF);
+    assert_eq!(b.read(reg::SR), Ok(0));
+}
+
+/// A system reset leaves the wakeup timer counting.
+///
+/// RM0444 rev 6 section 30.3.7: "System reset, as well as low-power modes
+/// (Sleep, Stop and Standby) have no influence on the wake-up timer."
+#[test]
+fn a_system_reset_leaves_the_wakeup_timer_counting() {
+    let mut b = bench();
+    b.unlock().set(reg::WUTR, 2);
+    b.at(b.edge(1)).set(reg::CR, WUTE | WUTIE);
+    b.at(b.edge(20));
+    b.mcu.reset(Reset::External).unwrap();
+    enable(&mut b);
+    assert_eq!((b.read(reg::WUTR), b.read(reg::CR)), (Ok(2), Ok(WUTE | WUTIE)));
+    wutf_rises_at(&mut b, &[48, 96]);
+}
+
+/// RCC refuses to stop RTCCLK while the wakeup timer counts, and until WUTWF is
+/// set once it is disabled.
+#[test]
+fn rcc_refuses_to_stop_rtcclk_while_the_wakeup_timer_counts() {
+    let what = "a change of RTCCLK in RCC_BDCR while the RTC needs its edges";
+    let stop = FROM_LSI & !(1 << 15);
+    let mut b = bench();
+    b.unlock().set(reg::CR, WUTE);
+    assert_eq!(b.mcu.write(RCC_BDCR, Size::Word, stop), refused_by("RCC", what));
+    b.at(b.edge(5) + 10).set(reg::CR, 0);
+    b.at(b.edge(7) - 1);
+    assert_eq!(b.mcu.write(RCC_BDCR, Size::Word, stop), refused_by("RCC", what));
+    b.at(b.edge(7));
+    b.mcu.write(RCC_BDCR, Size::Word, stop).unwrap();
+}
+
 /// What the model leaves out of the G071's RTC is refused.
 #[test]
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.unlock();
-    let wakeup = "the RTC's wakeup timer (RTC_CR WUTE, WUTIE, WUCKSEL)";
     let timestamp = "the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)";
     let outputs = "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)";
     for (cr, what) in [
-        (WUTE, wakeup),
-        (WUTIE, wakeup),
-        (1, wakeup),
         (ITSE, timestamp),
         (TAMPTS, timestamp),
         (TAMPOE, outputs),
@@ -315,6 +550,6 @@ fn what_is_not_modelled_is_refused() {
     ] {
         assert_eq!(b.write(reg::CR, cr), refused(what), "{cr:#x}");
     }
-    assert_eq!(b.write(reg::WUTR, 1), refused("the RTC's wakeup timer (RTC_WUTR)"));
+    assert_eq!(b.write(reg::WUTR, 1 << 16), refused("a reserved bit of RTC_WUTR"));
     assert_eq!(b.write(reg::SCR, 1 << 6), refused("a reserved bit of RTC_SCR"));
 }

@@ -439,8 +439,8 @@ fn stop_with_a_wake_up_flag_set_is_refused() {
     let mut b = bench();
     b.set(ISER, 0).rtc(FROM_LSI).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
     b.after(Time::from_ms(1));
-    let what = "Stop, Standby or Shutdown mode with an alarm's flag and its interrupt enable set, which \
-                aborts the entry";
+    let what = "Stop, Standby or Shutdown mode with a flag of the RTC and its interrupt enable \
+                set, which aborts the entry";
     assert_eq!(b.sleep(), refused("RTC", what));
 }
 
@@ -482,8 +482,8 @@ fn stop_with_the_alarm_on_and_its_line_masked_is_refused() {
     let mut b = bench();
     b.rtc(FROM_LSI).modify(EXTI_IMR1, 1 << 19, 0);
     b.set(RTC_ALRMAR, 0x8023_5959).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
-    let what = "Stop mode with an alarm on and the RTC's line 19 masked in EXTI_IMR1, so that it does \
-                not wake the chip";
+    let what = "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1, so \
+                that it does not wake the chip";
     assert_eq!(b.sleep(), refused("RTC", what));
 
     let mut b = bench();

@@ -91,8 +91,9 @@
 //!
 //! The model counts RTCCLK's edges from its oscillator's start, and cannot
 //! follow RTCCLK stopping or changing while it waits for them: while the
-//! calendar counts, INITF is to rise or ALRAWF. The RTC tells RCC so in
-//! [`Shared::rtc_needs_clock`], and RCC refuses such a change of RCC_CSR1.
+//! calendar or the wakeup timer counts, or INITF or a write flag is to rise.
+//! The RTC tells RCC so in [`Shared::rtc_needs_clock`], and RCC refuses such a
+//! change of RCC_CSR1.
 //!
 //! ES0568 rev 4 section 2.7.1 and ES0418 rev 6 section 2.10.1: setting INIT
 //! again one to two RTCCLK cycles after clearing it is an erratum, which the
@@ -116,9 +117,24 @@
 //! 30.3.5). The model has the first one as after Stop mode. An RTC interrupt
 //! would wake the chip, and going into either mode with one on is a fault.
 //!
-//! Not modelled, and a fault: the wakeup timer (RTC_WUTR, WUTE, WUTIE and
-//! WUCKSEL), the timestamp of an internal event or a tamper (ITSE and TAMPTS),
-//! and TAMPOE.
+//! The wakeup timer counts edges of ck_wut, which is RTCCLK divided by 2, 4, 8
+//! or 16, or ck_spre, the calendar's seconds (RM0444 section 30.3.7). WUTF
+//! rises at the edge that is number WUT + 1 after WUTE is set, and every
+//! WUT + 1 edges from there on. A WUTF that firmware has not cleared by then
+//! stays set. RTC_WUTR and WUCKSEL take writes while WUTE is clear and WUTWF
+//! set, which rises at the second RTCCLK edge after WUTE is cleared, or in
+//! initialisation mode.
+// TODO: measure on hardware: the phase of RTCCLK divided. The manual has the
+// first WUTF "between WUT and (WUT + 1) ck_wut cycles after WUTE is set", so
+// that the divider seems to run on its own. The model has it start with
+// RTCCLK. And whether WUTE takes effect only "after around 2 RTCCLK clock
+// cycles" (section 30.3.8): the model takes it at once.
+//!
+//! Not modelled, and a fault: the wakeup timer counting ck_spre while the
+//! calendar does not count, WUT 0 with RTCCLK divided by 2, which is forbidden,
+//! and clearing WUTF less than 1.5 RTCCLK periods before it rises again, which
+//! the manual rules out. So are the timestamp of an internal event or a tamper
+//! (ITSE and TAMPTS), and TAMPOE.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -264,10 +280,8 @@ pub const WUTR_RESET: u32 = 0xFFFF;
 /// What differs between the families' RTCs.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    /// How many alarms it has: A, or A and B.
-    alarms: usize,
-    /// It has the wakeup timer.
-    wakeup: bool,
+    /// How many events it has: alarm A, or alarms A and B and the wakeup timer.
+    events: usize,
     /// Its registers take writes only while [`Shared::dbp`] is set.
     dbp: bool,
     /// Its domain keeps its supply in Standby and Shutdown.
@@ -281,8 +295,7 @@ pub struct Layout {
 }
 
 pub const C0: Layout = Layout {
-    alarms: 1,
-    wakeup: false,
+    events: 1,
     dbp: false,
     in_standby: false,
     lost_at_reset: true,
@@ -293,8 +306,7 @@ pub const C0: Layout = Layout {
 };
 
 pub const G0: Layout = Layout {
-    alarms: 2,
-    wakeup: true,
+    events: 3,
     dbp: true,
     in_standby: true,
     lost_at_reset: false,
@@ -560,19 +572,32 @@ enum Protection {
     Unlocked,
 }
 
-/// Alarm A or B.
+/// What sets a flag at an RTCCLK edge: alarm A or B or the wakeup timer.
+///
+/// Number `i` of them has bit `i` of RTC_SR, RTC_MISR and RTC_SCR for its flag,
+/// bit `i` of RTC_ICSR for its write flag, and RTC_CR's `ALRAE << i` and
+/// `ALRAIE << i` to enable it and its interrupt.
+#[derive(Clone, Copy, Debug, Default)]
+struct Event {
+    /// Its flag, and the cycle at which it rose.
+    flag: Option<u64>,
+    /// The edge from which its write flag is set, while it is disabled: 0 once
+    /// it is.
+    write_from: u64,
+    /// The next edge at which its flag rises.
+    next: Option<u64>,
+}
+
+/// The number of the wakeup timer's [`Event`], after alarms A and B.
+const WAKEUP: usize = 2;
+
+/// Alarm A's or B's registers.
 #[derive(Clone, Copy, Debug, Default)]
 struct Alarm {
     /// RTC_ALRMxR.
     fields: u32,
     /// RTC_ALRMxSSR.
     ssr: u32,
-    /// ALRxF, and the cycle at which it rose.
-    flag: Option<u64>,
-    /// The edge from which ALRxWF is set, while ALRxE is clear: 0 once it is.
-    write_from: u64,
-    /// The next edge at which it matches.
-    next: Option<u64>,
 }
 
 impl Alarm {
@@ -608,6 +633,10 @@ pub struct Regs {
     cr: u32,
     /// Alarms A and B. A family without B never enables it.
     alarms: [Alarm; 2],
+    /// RTC_WUTR.
+    wutr: u32,
+    /// What alarms A and B and the wakeup timer do.
+    events: [Event; 3],
     /// INIT, and INITF.
     init: Option<Init>,
     /// RTC_TR and RTC_DR as written, and as the shadow registers held them,
@@ -653,6 +682,8 @@ impl Regs {
             prer: PRER_RESET,
             cr: 0,
             alarms: [Alarm::default(); 2],
+            wutr: WUTR_RESET,
+            events: [Event::default(); 3],
             init: None,
             held: (0, DR_RESET),
             shadow: (0, DR_RESET, 0),
@@ -791,12 +822,12 @@ impl Regs {
         }
     }
 
-    /// Alarm `i`'s ALRxWF.
-    fn alarm_writable(&self, i: usize, cx: &BusCx) -> bool {
+    /// Event `i`'s write flag: ALRAWF, ALRBWF or WUTWF.
+    fn writable(&self, i: usize, cx: &BusCx) -> bool {
         if self.cr & ALRAE << i != 0 || self.init.is_some() {
             return false;
         }
-        let from = self.alarms[i].write_from;
+        let from = self.events[i].write_from;
         from == 0 || Regs::edge(cx).is_some_and(|edge| edge >= from)
     }
 
@@ -869,7 +900,7 @@ impl Regs {
 
     /// Schedule alarm `i` from after edge `after`.
     fn schedule_alarm(&mut self, i: usize, after: Option<u64>) {
-        self.alarms[i].next = None;
+        self.events[i].next = None;
         if self.cr & ALRAE << i == 0 || self.init.is_some() {
             return;
         }
@@ -878,12 +909,99 @@ impl Regs {
         let a = self.prediv_a();
         let after_tick = after.map_or(0, |edge| edge.saturating_sub(from) / a);
         let tick = self.next_alarm_tick(&self.alarms[i], &counter, after_tick);
-        self.alarms[i].next = tick.map(|tick| from + tick * a);
+        self.events[i].next = tick.map(|tick| from + tick * a);
+    }
+
+    // ---- the wakeup timer ----
+
+    /// Whether the wakeup timer counts ck_spre, and not RTCCLK divided.
+    fn wakeup_counts_seconds(&self) -> bool {
+        self.cr & WUCKSEL >= 0b100
+    }
+
+    /// The RTCCLK edges from one of ck_wut to the next.
+    ///
+    /// RM0444 rev 6 section 30.6.7: WUCKSEL is "000: RTC/16", "001: RTC/8",
+    /// "010: RTC/4", "011: RTC/2" and "1xx: ck_spre".
+    fn wakeup_divider(&self) -> u64 {
+        match self.cr & WUCKSEL {
+            sel @ 0..=0b011 => 16 >> sel,
+            _ => (u64::from(self.prediv_s()) + 1) * self.prediv_a(),
+        }
+    }
+
+    /// The edges of ck_wut from one WUTF to the next: WUT + 1.
+    ///
+    /// RM0444 rev 6 section 30.6.6: "When WUCKSEL\[2\] = 1, the wake-up timer
+    /// becomes 17-bits and WUCKSEL\[1\] effectively becomes WUT\[16\]".
+    fn wakeup_count(&self) -> u64 {
+        let high = if self.cr & WUCKSEL >= 0b110 { 1 << 16 } else { 0 };
+        u64::from(high | self.wutr) + 1
+    }
+
+    /// Start the wakeup timer: its flag rises at the edge of ck_wut that is
+    /// number WUT + 1 after now.
+    ///
+    /// So it does "between WUT and (WUT + 1) ck_wut cycles after WUTE is set"
+    /// (RM0444 rev 6 section 30.6.6).
+    fn start_wakeup(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if Regs::rtcclk(cx).is_none() {
+            return refuse("the RTC's wakeup timer without RTCCLK");
+        }
+        if self.wutr == 0 && self.cr & WUCKSEL == 0b011 {
+            return refuse("the RTC's wakeup timer with WUT 0 and WUCKSEL 011, which is forbidden");
+        }
+        let (next, divider) = (Regs::next_edge(cx), self.wakeup_divider());
+        let first = if self.wakeup_counts_seconds() {
+            let from = self.counter.and_then(|c| Some((c, c.from?)));
+            let Some((counter, from)) = from else {
+                return refuse(
+                    "the RTC's wakeup timer counting ck_spre while the calendar does not count",
+                );
+            };
+            // The edge that begins the calendar's first second, and those that
+            // begin the others.
+            let first = from + (u64::from(counter.ss) + 1) * self.prediv_a();
+            first + next.saturating_sub(first).next_multiple_of(divider)
+        } else {
+            next.next_multiple_of(divider)
+        };
+        self.events[WAKEUP].next = Some(first + (self.wakeup_count() - 1) * divider);
+        Ok(())
+    }
+
+    /// Whether RTC_WUTR and WUCKSEL take writes: while WUTWF is set, or WUTE
+    /// clear in initialisation mode.
+    ///
+    /// RM0444 rev 6 sections 30.3.8, 30.6.4, 30.6.6 and 30.6.7.
+    fn wakeup_configurable(&self, cx: &BusCx) -> bool {
+        self.writable(WAKEUP, cx) || self.cr & WUTE == 0 && self.initf(cx)
+    }
+
+    /// Refuse to clear a WUTF that rises again too soon.
+    ///
+    /// RM0444 rev 6 section 30.6.18: "This flag must be cleared by software at
+    /// least 1.5 RTCCLK periods before WUTF is set to 1 again."
+    fn check_wutf_clear(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Event { flag: Some(_), next: Some(next), .. } = self.events[WAKEUP] else {
+            return Ok(());
+        };
+        let Some(clock) = Regs::rtcclk(cx) else { return Ok(()) };
+        let Some(rise) = clock.edge(next) else { return Ok(()) };
+        let left = u128::from((rise - Regs::now(cx)).as_ps()) * u128::from(clock.hz());
+        if 2 * left < 3 * u128::from(Time::from_secs(1).as_ps()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "clearing the RTC's WUTF less than 1.5 RTCCLK periods before it rises again",
+            });
+        }
+        Ok(())
     }
 
     // ---- catching up ----
 
-    /// Catch up with RCC, the resets, the clocks and the alarm.
+    /// Catch up with RCC, the resets, the clocks, the alarms and the wakeup
+    /// timer.
     fn sync(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let domain = Regs::domain(cx);
         if domain.reset_at != self.domain_reset_at {
@@ -912,13 +1030,18 @@ impl Regs {
                 what: "PCLK below twice RTCCLK, which the manual rules out",
             });
         }
-        for i in 0..self.layout.alarms {
-            if let Some(edge) = self.alarms[i].next
+        for i in 0..self.layout.events {
+            if let Some(edge) = self.events[i].next
                 && let Some(time) = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge))
                 && time <= Regs::now(cx)
             {
-                self.alarms[i].flag = Some(cx.clock.edge_at_or_after(time));
-                self.schedule_alarm(i, Some(edge));
+                self.events[i].flag = Some(cx.clock.edge_at_or_after(time));
+                if i == WAKEUP {
+                    let period = self.wakeup_count() * self.wakeup_divider();
+                    self.events[i].next = Some(edge + period);
+                } else {
+                    self.schedule_alarm(i, Some(edge));
+                }
             }
         }
         Ok(())
@@ -943,7 +1066,8 @@ impl Regs {
     }
 
     /// Fix what RTCCLK's edges have decided by now, INITF, a stop for
-    /// initialisation mode and ALRxWF, so that it no longer needs them.
+    /// initialisation mode and the write flags, so that it no longer needs
+    /// them.
     fn settle(&mut self, cx: &BusCx) {
         let Some(edge) = Regs::edge(cx) else { return };
         if let Some(Init::Pending(at)) = self.init
@@ -957,32 +1081,33 @@ impl Regs {
         {
             *counter = Counter { seconds, weekday, ss, from: None, stop: None };
         }
-        for alarm in &mut self.alarms {
-            if edge >= alarm.write_from {
-                alarm.write_from = 0;
+        for event in &mut self.events {
+            if edge >= event.write_from {
+                event.write_from = 0;
             }
         }
     }
 
     /// Whether the RTC still needs RTCCLK's edges, which RCC_CSR1 may then
-    /// not stop or change: while the calendar counts or stops, INITF is to
-    /// rise, or an ALRxWF.
+    /// not stop or change: while the calendar counts or stops or the wakeup
+    /// timer counts, or INITF or a write flag is to rise.
     fn needs_rtcclk(&self) -> bool {
         self.counter.is_some_and(|counter| counter.from.is_some())
+            || self.cr & WUTE != 0
             || matches!(self.init, Some(Init::Pending(_)))
             || self.write_flag_to_rise().is_some()
     }
 
-    /// The next edge at which an ALRxWF rises.
+    /// The next edge at which a write flag rises.
     fn write_flag_to_rise(&self) -> Option<u64> {
-        let rises = |i: usize| self.alarms[i].write_from != 0 && self.cr & ALRAE << i == 0;
-        (0..2).filter(|&i| rises(i)).map(|i| self.alarms[i].write_from).min()
+        let rises = |i: usize| self.events[i].write_from != 0 && self.cr & ALRAE << i == 0;
+        (0..3).filter(|&i| rises(i)).map(|i| self.events[i].write_from).min()
     }
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let standby = cx.shared::<Shared>().standby.is_some();
-        for i in 0..self.layout.alarms {
+        for i in 0..self.layout.events {
             if self.cr & ALRAIE << i == 0 {
                 continue;
             }
@@ -995,14 +1120,14 @@ impl Regs {
             }
             if !standby && on && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Stop mode with an alarm on and the RTC's line 19 masked in EXTI_IMR1, so \
-                           that it does not wake the chip",
+                    what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
+                           EXTI_IMR1, so that it does not wake the chip",
                 });
             }
-            if self.alarms[i].flag.is_some() {
+            if self.events[i].flag.is_some() {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Stop, Standby or Shutdown mode with an alarm's flag and its interrupt \
-                           enable set, which aborts the entry",
+                    what: "Stop, Standby or Shutdown mode with a flag of the RTC and its \
+                           interrupt enable set, which aborts the entry",
                 });
             }
         }
@@ -1025,6 +1150,8 @@ impl Regs {
         regs.prer = PRER_RESET;
         regs.cr = 0;
         regs.alarms = [Alarm::default(); 2];
+        regs.wutr = WUTR_RESET;
+        regs.events = [Event::default(); 3];
         regs.init = None;
         regs.held = (0, DR_RESET);
         regs.shadow = (0, DR_RESET, 0);
@@ -1037,9 +1164,9 @@ impl Regs {
         regs
     }
 
-    /// The cycle at which an alarm matches next, or at which an edge the
-    /// RTC waits for settles something (see [`Regs::settle`]), so that RCC
-    /// learns it no longer needs RTCCLK.
+    /// The cycle at which a flag of an alarm or the wakeup timer rises next, or
+    /// at which an edge the RTC waits for settles something (see
+    /// [`Regs::settle`]), so that RCC learns it no longer needs RTCCLK.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         let clock = Regs::rtcclk(cx)?;
         let stop = self.counter.and_then(|counter| counter.stop).map(|(stop, _)| stop);
@@ -1047,27 +1174,27 @@ impl Regs {
             Some(Init::Pending(at)) => Some(at),
             _ => None,
         };
-        let [a, b] = self.alarms.map(|alarm| alarm.next);
-        let edges = [a, b, stop, initf, self.write_flag_to_rise()];
+        let [a, b, wakeup] = self.events.map(|event| event.next);
+        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise()];
         let edge = edges.into_iter().flatten().min()?;
         Some(cx.clock.edge_at_or_after(clock.edge(edge)?))
     }
 
     pub fn interrupts(&self, cycle: u64) -> u64 {
         let raised = |i: usize| {
-            self.cr & ALRAIE << i != 0 && self.alarms[i].flag.is_some_and(|at| at <= cycle)
+            self.cr & ALRAIE << i != 0 && self.events[i].flag.is_some_and(|at| at <= cycle)
         };
-        if (0..2).any(raised) { 1 << self.irq } else { 0 }
+        if (0..3).any(raised) { 1 << self.irq } else { 0 }
     }
 
     /// RTC_SR.
     fn sr(&self) -> u32 {
-        (0..2).filter(|&i| self.alarms[i].flag.is_some()).map(|i| ALRAF << i).sum()
+        (0..3).filter(|&i| self.events[i].flag.is_some()).map(|i| ALRAF << i).sum()
     }
 
     /// RTC_MISR: the flags whose interrupt is enabled.
     fn misr(&self) -> u32 {
-        self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF)
+        self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF | WUTF)
     }
 
     // ---- registers ----
@@ -1138,8 +1265,8 @@ impl Regs {
 
     fn icsr(&self, cx: &BusCx) -> u32 {
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
-        let others = if self.layout.wakeup {
-            flag(self.alarm_writable(1, cx), ALRBWF) | flag(self.init.is_none(), WUTWF)
+        let others = if self.layout.events == 3 {
+            flag(self.writable(1, cx), ALRBWF) | flag(self.writable(WAKEUP, cx), WUTWF)
         } else {
             ICSR_RESERVED
         };
@@ -1148,7 +1275,7 @@ impl Regs {
             | flag(self.initf(cx), INITF)
             | flag(self.rsf(cx), RSF)
             | flag(self.inits(cx), INITS)
-            | flag(self.alarm_writable(0, cx), ALRAWF)
+            | flag(self.writable(0, cx), ALRAWF)
     }
 
     fn read_register(
@@ -1167,9 +1294,9 @@ impl Regs {
             reg::CR => self.cr,
             reg::ALRMAR => self.alarms[0].fields,
             reg::ALRMASSR => self.alarms[0].ssr,
-            reg::ALRMBR if self.layout.alarms == 2 => self.alarms[1].fields,
-            reg::ALRMBSSR if self.layout.alarms == 2 => self.alarms[1].ssr,
-            reg::WUTR if self.layout.wakeup => WUTR_RESET,
+            reg::ALRMBR if self.layout.events == 3 => self.alarms[1].fields,
+            reg::ALRMBSSR if self.layout.events == 3 => self.alarms[1].ssr,
+            reg::WUTR if self.layout.events == 3 => self.wutr,
             reg::SR => self.sr(),
             reg::MISR => self.misr(),
             // Write-only, or never set: no timestamp is taken.
@@ -1225,6 +1352,11 @@ impl Regs {
                 what: "the RTC's initialisation mode without RTCCLK",
             });
         };
+        if self.cr & WUTE != 0 && self.wakeup_counts_seconds() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's initialisation mode while its wakeup timer counts ck_spre",
+            });
+        }
         let too_soon = self.too_soon(clock.hz(), cx);
         if too_soon {
             cx.report(Finding::erratum(Regs::now(cx), self.layout.init_erratum));
@@ -1245,8 +1377,8 @@ impl Regs {
             let state = self.state_at(&counter, Some(initf));
             self.counter = Some(Counter { stop: Some((initf, state)), ..counter });
         }
-        for alarm in &mut self.alarms {
-            alarm.next = None;
+        for event in &mut self.events[..WAKEUP] {
+            event.next = None;
         }
         Ok(())
     }
@@ -1276,7 +1408,7 @@ impl Regs {
         self.left_init = Some(Regs::now(cx));
         self.shadow = (tr, dr, self.prediv_s());
         self.rsf_from = from;
-        for i in 0..self.layout.alarms {
+        for i in 0..WAKEUP {
             self.check_alarm(i)?;
             self.schedule_alarm(i, Some(from));
         }
@@ -1312,9 +1444,6 @@ impl Regs {
         if value & (TSE | ITSE | TAMPTS) != 0 {
             return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
         }
-        if value & (WUTE | WUTIE | WUCKSEL) != 0 {
-            return refuse("the RTC's wakeup timer (RTC_CR WUTE, WUTIE, WUCKSEL)");
-        }
         if value & REFCKON != 0 {
             return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
         }
@@ -1323,6 +1452,12 @@ impl Regs {
         }
         if (value ^ self.cr) & FMT != 0 && !self.initf(cx) {
             return refuse("a change of RTC_CR's FMT outside initialisation mode");
+        }
+        if (value ^ self.cr) & WUCKSEL != 0 && !self.wakeup_configurable(cx) {
+            return refuse("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
+        }
+        if value & !self.cr & WUTE != 0 && !self.wakeup_configurable(cx) {
+            return refuse("setting RTC_CR's WUTE again while WUTWF is clear");
         }
         let old = self.cr;
         self.cr = value;
@@ -1333,14 +1468,14 @@ impl Regs {
                 self.rsf_from = Regs::next_edge(cx);
             }
         }
-        for i in 0..self.layout.alarms {
+        for i in 0..self.layout.events {
             let on = ALRAE << i;
             if old & !value & on != 0 {
-                self.alarms[i].next = None;
-                self.alarms[i].write_from = Regs::next_edge(cx) + 1;
+                self.events[i].next = None;
+                self.events[i].write_from = Regs::next_edge(cx) + 1;
             }
             if value & !old & on != 0
-                && let Err(fault) = self.enable_alarm(i, cx)
+                && let Err(fault) = self.enable(i, cx)
             {
                 self.cr = old;
                 return Err(fault);
@@ -1349,7 +1484,11 @@ impl Regs {
         Ok(())
     }
 
-    fn enable_alarm(&mut self, i: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
+    /// Enable alarm `i`, or the wakeup timer.
+    fn enable(&mut self, i: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if i == WAKEUP {
+            return self.start_wakeup(cx);
+        }
         if self.counter.is_none() && Regs::rtcclk(cx).is_some() {
             return Err(PeripheralFault::Unmodelled {
                 what: "the alarm of an RTC not initialised since its reset, while RTCCLK runs",
@@ -1415,7 +1554,7 @@ impl Regs {
                 what: "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR",
             });
         }
-        if !self.alarm_writable(i, cx) && !self.initf(cx) {
+        if !self.writable(i, cx) && !self.initf(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a write to an alarm's registers while its write flag in RTC_ICSR is clear, \
                        outside initialisation mode",
@@ -1426,6 +1565,36 @@ impl Regs {
             alarm.ssr = value;
         } else {
             alarm.fields = value;
+        }
+        Ok(())
+    }
+
+    /// Write RTC_WUTR.
+    fn write_wutr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if value & !0xFFFF != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
+        }
+        if !self.wakeup_configurable(cx) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a write to RTC_WUTR while WUTE is set or WUTWF clear",
+            });
+        }
+        self.wutr = value;
+        Ok(())
+    }
+
+    /// Write RTC_SCR, which clears the flags of its set bits.
+    fn write_scr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if value & !self.layout.scr_bits != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_SCR" });
+        }
+        if value & WUTF != 0 {
+            self.check_wutf_clear(cx)?;
+        }
+        for (i, event) in self.events.iter_mut().enumerate() {
+            if value & ALRAF << i != 0 {
+                event.flag = None;
+            }
         }
         Ok(())
     }
@@ -1473,22 +1642,13 @@ impl Regs {
             reg::ALRMAR | reg::ALRMASSR => {
                 self.write_alarm(0, offset == reg::ALRMASSR, value, cx)?;
             }
-            reg::ALRMBR | reg::ALRMBSSR if self.layout.alarms == 2 => {
+            reg::ALRMBR | reg::ALRMBSSR if self.layout.events == 3 => {
                 self.write_alarm(1, offset == reg::ALRMBSSR, value, cx)?;
             }
-            reg::WUTR if self.layout.wakeup => return refuse("the RTC's wakeup timer (RTC_WUTR)"),
+            reg::WUTR if self.layout.events == 3 => self.write_wutr(value, cx)?,
             // RTC_CALR at 0 changes nothing, and the rest are read-only.
             reg::CALR | reg::SSR | reg::TSTR | reg::TSDR | reg::TSSSR | reg::SR | reg::MISR => {}
-            reg::SCR => {
-                if value & !self.layout.scr_bits != 0 {
-                    return refuse("a reserved bit of RTC_SCR");
-                }
-                for (i, alarm) in self.alarms.iter_mut().enumerate() {
-                    if value & ALRAF << i != 0 {
-                        alarm.flag = None;
-                    }
-                }
-            }
+            reg::SCR => self.write_scr(value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
