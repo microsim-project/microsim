@@ -91,10 +91,10 @@ const IMR_RESET: u32 = 0xFFF8_0000;
 
 /// EXTI_IMR2's reset value, with the direct lines unmasked.
 ///
-/// RM0444 rev 6 section 13.5.14, which sets the reserved bits 3 and 4 too.
-/// ST's SVD gives 0xFFFF_FFFF.
-// TODO: read it on hardware.
-const IMR2_RESET: u32 = 0x1B;
+/// A revision B STM32G071 reads 0x3. RM0444 rev 6 section 13.5.14 gives
+/// 0x1B, which sets the reserved bits 3 and 4 too, and ST's SVD gives
+/// 0xFFFF_FFFF. The hardware decides.
+const IMR2_RESET: u32 = 0x3;
 
 /// The configurable lines of each interrupt, by the name the descriptions
 /// give it. RM0490 rev 6 table 56 and RM0444 rev 6 table 61.

@@ -182,6 +182,10 @@ fn the_reserved_configurable_lines_are_refused() {
 /// RM0444 rev 6 section 13.5.12: IMR1 resets to 0xFFF8_0000, and "the IM24,
 /// IM22 and IM20 bits are only available in STM32G0B1xx and STM32G0C1xx", so
 /// they stay 1.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB takes a write of every bit of
+/// IMR1, these three too (ENG-1147, 2026-12-22). The manual reserves them,
+/// so a write that changes one is still refused.
 #[test]
 fn every_line_but_20_22_and_24_can_be_masked() {
     let mut b = bench();
@@ -197,18 +201,20 @@ fn every_line_but_20_22_and_24_can_be_masked() {
     }
 }
 
-/// RM0444 rev 6 section 13.5.14 gives IMR2 the reset value "0x0x0000 001B",
-/// which sets bits 3 and 4, reserved on the STM32G071. ST's SVD gives
-/// 0xFFFF_FFFF. No test on hardware settles it.
+/// IMR2 resets to 0x3, and only bits 0 and 1, lines 32 and 33, can change.
+/// The others "must be kept at reset value".
 ///
-/// Bits 0 and 1 are lines 32 and 33, and the others "must be kept at reset
-/// value".
+/// Sources disagree on the reset value. RM0444 rev 6 section 13.5.14 gives
+/// "0x0x0000 001B", which sets bits 3 and 4, reserved on the STM32G071. ST's
+/// SVD gives 0xFFFF_FFFF. A revision B STM32G071 on a NUCLEO-G071RB, halted
+/// at its reset vector, reads 0x3, and takes only bits 0 and 1 (ENG-1147,
+/// 2026-12-22). The hardware decides.
 #[test]
 fn lines_32_and_33_can_be_masked() {
     let mut b = bench();
-    assert_eq!(b.read(reg::IMR2), 0x1B);
+    assert_eq!(b.read(reg::IMR2), 0x3);
     for bit in 0..32 {
-        let flipped = 0x1B ^ 1 << bit;
+        let flipped = 0x3 ^ 1 << bit;
         if bit < 2 {
             b.set(reg::IMR2, flipped);
             assert_eq!(b.read(reg::IMR2), flipped);
@@ -216,10 +222,10 @@ fn lines_32_and_33_can_be_masked() {
             assert_eq!(b.write(reg::IMR2, flipped), refused("a reserved bit of EXTI_IMR2"));
         }
     }
-    b.set(reg::IMR2, 0x1B);
-    b.0.write(EXTI + reg::IMR2, Size::Byte, 0x1A).unwrap();
+    b.set(reg::IMR2, 0x3);
+    b.0.write(EXTI + reg::IMR2, Size::Byte, 0x2).unwrap();
     b.0.write(EXTI + reg::IMR2 + 1, Size::Byte, 0).unwrap();
-    assert_eq!(b.read(reg::IMR2), 0x1A, "a byte leaves the others alone");
+    assert_eq!(b.read(reg::IMR2), 0x2, "a byte leaves the others alone");
 }
 
 /// RM0444 rev 6 sections 13.5.13 and 13.5.15.

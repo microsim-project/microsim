@@ -134,10 +134,12 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 13.5.13: EMR1 is at 0x84. The SVD makes it an
     // alternate of IMR1, at 0x80.
     "EXTI.EMR1: not in the SVD",
-    // RM0444 rev 6 section 13.5.14: IMR2 resets to "0x0x0000 001B". Not yet
-    // read on hardware.
-    "EXTI.IMR2: reset 0x0000001B/0xFFFFFFFF, SVD 0xFFFFFFFF/0xFFFFFFFF",
-    // RM0444 rev 6 section 13.5.16 has no EXTI registers past EMR2.
+    // RM0444 rev 6 section 13.5.14: IMR2 resets to "0x0x0000 001B". A revision
+    // B chip reads 0x0000_0003, which the description follows.
+    "EXTI.IMR2: reset 0x00000003/0xFFFFFFFF, SVD 0xFFFFFFFF/0xFFFFFFFF",
+    // RM0444 rev 6 section 13.5.16 has no EXTI registers past EMR2. A revision
+    // B chip has HWCFGR1 to HWCFGR6, VERR, IPIDR and SIDR with the SVD's
+    // values, but they are not described, as no document gives their fields.
     "EXTI: SVD has HWCFGR7 at 0x3D8",
     "EXTI: SVD has HWCFGR6 at 0x3DC",
     "EXTI: SVD has HWCFGR5 at 0x3E0",
