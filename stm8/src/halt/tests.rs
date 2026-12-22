@@ -10,7 +10,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
@@ -278,7 +278,9 @@ fn halt_while_a_peripheral_does_what_the_model_cannot_stop_faults() {
     let i2c = stm8_asm!(
         "mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n halt"
     );
-    let fault = unmodelled_in("I2C", "Halt mode with the I2C enabled");
+    let what = "Halt mode with the I2C enabled and idle, which RM0016 rev 14 table 48 has wake \
+                the chip on its address as a slave";
+    let fault = unmodelled_in("I2C", what);
     assert_eq!(halts(stm8s103::device(), i2c), fault);
     // The FLASH programming the data EEPROM, while the STM8S105 reads on.
     let programming = stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4000, #0x55\n halt");
@@ -425,6 +427,83 @@ fn the_wwdg_counts_fcpu_from_a_change_of_cpudiv_after_halt_mode() {
     assert_eq!(read(&mut mcu, 0x50D1), u32::from(woken));
     run(&mut mcu, wake + Time::from_ms(14));
     assert_eq!(read(&mut mcu, 0x50D1), u32::from(woken) - 1);
+}
+
+/// Sends a START as I2C master at 100 kHz (FREQR 2, CCR 10 and TRISE 3), and
+/// after SB the address 0x60 to write, 0xC0, marks PD4 and halts. The
+/// address's first bit, a 1, leaves SDA to the pull-up.
+const I2C_HALTS: &str = stm8_asm!(
+    "int start\n int start\n int start\n int start\n int start\n int start\n\
+     int start\n int start\n int pd\n\
+     start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+     mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+     mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n\
+     bset 0x5211, #0\n sb: btjf 0x5217, #0, sb\n mov 0x5216, #0xC0\n\
+     bset 0x500F, #4\n halt\n loop: jra loop\n\
+     pd: bset 0x500F, #2\n inc 0x0000\n iret"
+);
+
+/// An STM8S103F3 running `hex`, with SCL and SDA, PB4 and PB5, pulled up on
+/// the board, and PD3 falling at [`EDGE`]. Gives the board's component.
+fn i2c_board(hex: &str) -> (Standalone, ComponentId) {
+    let mut mcu = chip(hex);
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    for pin in ["PB4", "PB5"] {
+        let pull = driver(&mut mcu, bench, pin);
+        mcu.drive(pull, Drive::PullUp);
+    }
+    fall_at_edge(&mut mcu, bench);
+    (mcu, bench)
+}
+
+/// RM0016 rev 14 section 21.5 table 48: "It is forbidden to enter Halt mode
+/// while a communication is on going", and in master mode "Communication is
+/// frozen until the CPU is woken up". HALT while the address goes out is a
+/// finding. SCL stops until the chip wakes, and then the address goes on.
+#[test]
+fn halt_during_an_i2c_transfer_is_a_finding_and_freezes_it() {
+    let (mut mcu, _) = i2c_board(I2C_HALTS);
+    mcu.sim.allow(FindingKind::ClockStopped);
+    run(&mut mcu, Time::from_ms(2));
+    let findings = mcu.sim.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind, findings[0].by), (FindingKind::ClockStopped, "I2C"));
+    let (halted, woken) = (marked(&mcu, "PD4").unwrap(), marked(&mcu, "PD2").unwrap());
+    let scl = mcu.nets().history(mcu.pin("PB4").unwrap());
+    let edges = |from: Time, to: Time| scl.iter().filter(|&&(t, _)| t > from && t < to).count();
+    assert_eq!(edges(halted + Time::from_us(20), woken - SLACK), 0, "frozen");
+    assert!(edges(woken, Time::from_ms(2)) > 0, "the address goes on");
+}
+
+/// The I2C catches up with the bus from what its pins did, which a frozen
+/// transfer would miss: a change of the lines while it is frozen faults as
+/// the chip wakes. Another device pulls SDA low from 500 to 700 µs.
+#[test]
+fn the_i2c_bus_changing_while_halt_mode_froze_a_transfer_faults() {
+    let (mut mcu, bench) = i2c_board(I2C_HALTS);
+    mcu.sim.allow(FindingKind::ClockStopped);
+    let sda = driver(&mut mcu, bench, "PB5");
+    mcu.schedule_drive(sda, Drive::Low, Time::from_us(500));
+    mcu.schedule_drive(sda, Drive::HighZ, Time::from_us(700));
+    let what = "the I2C bus changing while Halt mode froze a transfer";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("I2C", what));
+}
+
+/// RM0016 rev 14 section 21.5 table 48: in master mode, "Wakeup from Halt
+/// flag and interrupt are generated if ITEVTEN=1 and there is a HALT
+/// instruction", which the model does not cover.
+#[test]
+fn halt_as_an_i2c_master_with_itevten_faults() {
+    let (mut mcu, _) = i2c_board(stm8_asm!(
+        "mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n\
+         bset 0x5211, #0\n sb: btjf 0x5217, #0, sb\n mov 0x5216, #0x40\n\
+         mov 0x521A, #0x02\n halt\n loop: jra loop"
+    ));
+    mcu.sim.allow(FindingKind::ClockStopped);
+    let what = "Halt mode with an I2C master's ITEVTEN set, which RM0016 rev 14 table 48 has set \
+                WUFH and wake the chip";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("I2C", what));
 }
 
 /// Send `byte` on RX with `rx` from `from`, as 8N1 at 104 µs a bit: BRR1

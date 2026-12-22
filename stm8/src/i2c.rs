@@ -81,24 +81,33 @@
 //! what its pins did, which it would miss without its clock: see
 //! [`crate::gate`].
 //!
+//! Halt mode stops fMASTER. RM0016 rev 14 section 21.5 table 48: "It is
+//! forbidden to enter Halt mode while a communication is on going", and in
+//! master mode "Communication is frozen until the CPU is woken up". HALT
+//! with BUSY or MSL set is a finding, and the transfer goes on as the chip
+//! wakes.
+//!
 //! Not modelled, and a fault: slave mode, which a START by another device
 //! while PE is set would need, 10-bit addresses, PEC (PECR), the software
-//! reset (SWRST), Halt mode, reserved bits, FREQR other than fMASTER in MHz
-//! or below the mode's least, CCR below its least or below 9 in standard
-//! mode, where the flags' clearing sequences need extra cycles (section
-//! 21.7.7, note 8), TRISE as long as the high time, changing CCR or TRISE
-//! with PE set, clearing PE during a transfer, writing CR2 before START or
-//! STOP is cleared (section 21.7.2, note), START, STOP, ACK or POS with PE
-//! clear, STOP outside a transfer, writing DR other than for an address or as
-//! a transmitter, or with TXE clear, and on the bus, another device pulling
-//! SCL low in its high period or changing SDA while SCL is high. Clearing
-//! sequences that skip their read of SR1 are undefined.
+//! reset (SWRST), Halt mode with the I2C enabled but idle, which wakes the
+//! chip on its address, and with ITEVTEN as a master, which sets WUFH, a
+//! change of the lines while Halt mode froze a transfer, reserved bits, FREQR
+//! other than fMASTER in MHz or below the mode's least, CCR below its least or
+//! below 9 in standard mode, where the flags' clearing sequences need extra
+//! cycles (section 21.7.7, note 8), TRISE as long as the high time, changing
+//! CCR or TRISE with PE set, clearing PE during a transfer, writing CR2 before
+//! START or STOP is cleared (section 21.7.2, note), START, STOP, ACK or POS
+//! with PE clear, STOP outside a transfer, writing DR other than for an address
+//! or as a transmitter, or with TXE clear, and on the bus, another device
+//! pulling SCL low in its high period or changing SDA while SCL is high.
+//! Clearing sequences that skip their read of SR1 are undefined.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Cursor, Drive, DriverId, Level};
-use microsim_core::sim::{first, join};
+use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
+use std::ops::Bound;
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
@@ -271,6 +280,8 @@ pub struct Regs {
     own: bool,
     /// The gate is held, as PE was set at the last register access.
     held: bool,
+    /// Halt mode froze a transfer, from this time on.
+    frozen_from: Option<Time>,
     /// Counts PE being set or cleared, so that a transfer can tell.
     enabled: u64,
     /// The interrupt request before its last change, and the cycle of that
@@ -329,6 +340,7 @@ pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c
         free_at: 0,
         own: false,
         held: false,
+        frozen_from: None,
         enabled: 0,
         requested_before: false,
         changed_at: 0,
@@ -875,6 +887,29 @@ impl Regs {
 
     // ---- the bus ----
 
+    /// The chip wakes from Halt mode, and a frozen transfer goes on. The
+    /// lines may not have changed meanwhile: the I2C would catch up with
+    /// changes that its stopped clock missed.
+    fn thaw(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some(from) = self.frozen_from.take() else {
+            return Ok(());
+        };
+        let now = cx.time();
+        let lines = [self.pins.scl_pin.input, self.pins.sda_pin.input];
+        let changed = lines.iter().any(|&input| {
+            cx.nets
+                .reading_changes_in(input, (Bound::Excluded(from), Bound::Included(now)))
+                .next()
+                .is_some()
+        });
+        if changed {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the I2C bus changing while Halt mode froze a transfer",
+            });
+        }
+        Ok(())
+    }
+
     /// Take the changes of the lines up to now: BUSY, and a START by
     /// another device.
     fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1268,12 +1303,30 @@ impl Registers for Regs {
         u64::from(requested) << self.irq
     }
 
-    /// Halt mode stops fMASTER. The model neither stops the I2C nor wakes
-    /// the chip on its address, RM0016 rev 14 section 21.5 table 48.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.cr1 & PE != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "Halt mode with the I2C enabled" });
+    /// Halt mode stops fMASTER, and freezes a transfer until the chip
+    /// wakes, which is a finding. See the module's documentation.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return self.thaw(cx).map(|()| false);
         }
+        if self.cr1 & PE == 0 {
+            return Ok(false);
+        }
+        self.watch_bus(cx)?;
+        if !self.busy && !self.msl {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt mode with the I2C enabled and idle, which RM0016 rev 14 table 48 \
+                       has wake the chip on its address as a slave",
+            });
+        }
+        if self.msl && self.itr & ITEVTEN != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt mode with an I2C master's ITEVTEN set, which RM0016 rev 14 table 48 \
+                       has set WUFH and wake the chip",
+            });
+        }
+        cx.report(Finding::clock_stopped(cx.time(), "I2C"));
+        self.frozen_from = Some(cx.time());
         Ok(false)
     }
 }
