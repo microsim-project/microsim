@@ -1374,6 +1374,7 @@ const STANDBY: u32 = 0;
 const HOLD: u32 = 1;
 const RAM_OFF: u32 = 2;
 const FLASH_OFF: u32 = 3;
+const REFUSED: u32 = 4;
 
 impl MemoryMapped for Regulator {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -1390,6 +1391,10 @@ impl MemoryMapped for Regulator {
         match value {
             STANDBY => cx.hold_in_reset(Reset::Standby),
             HOLD => cx.hold_in_reset(Reset::External),
+            REFUSED => {
+                cx.hold_in_reset(Reset::Standby);
+                return Err(PeripheralFault::Unmodelled { what: "this Standby" });
+            }
             RAM_OFF => cx.memory(MemoryRequest::PowerOff(RAM)),
             _ => cx.memory(MemoryRequest::PowerOff(FLASH)),
         }
@@ -1452,6 +1457,18 @@ const STORE: &[u8] = thumb_asm!(
         b .
     "
 );
+
+/// A fault stops the run even if the request that raised it reset the chip too.
+#[test]
+fn a_reset_does_not_hide_a_fault() {
+    let (mut mcu, resets) = chip_with_regulator();
+    mcu.load(&parse_elf(STORE, EM_ARM).unwrap()).unwrap();
+    resets.lock().unwrap().clear();
+    (mcu.cpu.r[0], mcu.cpu.r[1]) = (CLOCK, REFUSED);
+    let fault = PeripheralFault::Unmodelled { what: "this Standby" };
+    assert_eq!(mcu.run_to(us(10)), Err(in_u1(in_peripheral("REGULATOR", fault))));
+    assert_eq!(*resets.lock().unwrap(), [Reset::Standby]);
+}
 
 /// Resets the chip in cycle 1, until cycle `N` if that is not 0.
 async fn reset_in_cycle_1<const N: u64>(cx: Cx<ResetLogic>) {

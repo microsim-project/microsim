@@ -505,8 +505,10 @@ impl<C: Core> Cpu for Machine<C> {
             }
             Request::Reset(_) => unreachable!("a reset request is served above"),
         };
-        // A reset that the access set off ends the instruction.
+        // A reset that the request set off ends the instruction, but does not
+        // hide a fault.
         if self.follow_chip_reset() {
+            answer?;
             return self.advance();
         }
         // The peripheral answers later: the instruction waits for that.
