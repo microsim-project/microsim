@@ -9,7 +9,7 @@ mod toy;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use microsim_core::chip::{DomainId, SharedState, Standalone};
+use microsim_core::chip::{DomainId, OscillatorSource, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
@@ -109,13 +109,23 @@ async fn pass(cx: Cx<Port>) {
     }
 }
 
-/// A peripheral on the chip's clock that starts the oscillator at the
-/// chip's cycles of its plan, with its first edge at the time given, or
-/// stops it. It does nothing after a reset.
+/// What the keeper does to the oscillator.
+#[derive(Clone, Copy)]
+enum Act {
+    /// Start it, with its first edge then.
+    Start(Time),
+    Stop,
+    Switch(OscillatorSource),
+    /// Change the frequency of the chip's clock.
+    Chip(u64),
+}
+
+/// A peripheral on the chip's clock that does to the oscillator what its
+/// plan has, each at a cycle of the chip. It does nothing after a reset.
 #[derive(Clone)]
 struct Keeper {
     domain: Arc<OnceLock<DomainId>>,
-    plan: Vec<(u64, Option<Time>)>,
+    plan: Vec<(u64, Act)>,
 }
 
 impl MemoryMapped for Keeper {
@@ -136,11 +146,13 @@ async fn keep(cx: Cx<Keeper>) {
     }
     let (domain, plan) = cx.regs(|regs| (regs.domain.clone(), regs.plan.clone()));
     let domain = *domain.get().expect("the chip has the oscillator");
-    for (at, first) in plan {
+    for (at, act) in plan {
         cx.until(at).await;
-        cx.access(|_, bus| match first {
-            Some(first) => bus.start_oscillator(domain, first),
-            None => bus.stop_oscillator(domain),
+        cx.access(|_, bus| match act {
+            Act::Start(first) => bus.start_oscillator(domain, first),
+            Act::Stop => bus.stop_oscillator(domain),
+            Act::Switch(source) => bus.switch_oscillator(domain, source),
+            Act::Chip(hz) => bus.set_frequency(bus.cycle, hz),
         });
     }
 }
@@ -167,7 +179,7 @@ fn chip_planned(
     ops: &[Op],
     irq_from: u64,
     running: bool,
-    plan: Vec<(u64, Option<Time>)>,
+    plan: Vec<(u64, Act)>,
 ) -> (Standalone<Toy>, Pins) {
     let pins = Arc::new(OnceLock::new());
     let built = pins.clone();
@@ -298,7 +310,7 @@ fn a_path_with_no_clock_passes_a_change_on_at_its_time() {
 /// 1, the toggler toggles at its edges 3 and 6, at 15.3 and 22.8 µs.
 #[test]
 fn a_peripheral_in_an_oscillator_waits_for_it_to_start() {
-    let plan = vec![(10, Some(ns(10_300)))];
+    let plan = vec![(10, Act::Start(ns(10_300)))];
     let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
     let _ = chip.run_until(ns(26_000));
     let expected = [(ns(0), Level::Low), (ns(15_300), Level::High), (ns(22_800), Level::Low)];
@@ -311,7 +323,7 @@ fn a_peripheral_in_an_oscillator_waits_for_it_to_start() {
 /// edges 6 and 9, at 42.6 and 50.1 µs.
 #[test]
 fn a_peripheral_in_a_stopped_oscillator_carries_on_when_it_starts_again() {
-    let plan = vec![(10, Some(ns(10_300))), (20, None), (30, Some(ns(40_100)))];
+    let plan = vec![(10, Act::Start(ns(10_300))), (20, Act::Stop), (30, Act::Start(ns(40_100)))];
     let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
     let _ = chip.run_until(ns(53_000));
     let expected = [
@@ -327,7 +339,7 @@ fn a_peripheral_in_a_stopped_oscillator_carries_on_when_it_starts_again() {
 /// stopped at.
 #[test]
 fn a_register_read_sees_the_edge_a_stopped_oscillator_stopped_at() {
-    let plan = vec![(10, Some(ns(10_300))), (20, None)];
+    let plan = vec![(10, Act::Start(ns(10_300))), (20, Act::Stop)];
     let ops = [Op::Run(25), Op::Read(TOGGLER)];
     let (mut chip, _) = chip_planned(&ops, u64::MAX, false, plan);
     let _ = chip.run_until(ns(40_000));
@@ -339,7 +351,7 @@ fn a_register_read_sees_the_edge_a_stopped_oscillator_stopped_at() {
 /// power-on, and toggles it no more.
 #[test]
 fn a_reset_stops_an_oscillator_stopped_at_power_on() {
-    let plan = vec![(10, Some(ns(10_300)))];
+    let plan = vec![(10, Act::Start(ns(10_300)))];
     let (mut chip, pins) = chip_planned(&[Op::Sleep(1_000)], u64::MAX, false, plan);
     let _ = chip.run_until(ns(20_000));
     chip.reset(Reset::External).expect("the chip resets");
@@ -353,7 +365,7 @@ fn a_reset_stops_an_oscillator_stopped_at_power_on() {
 /// and its waits for cycles hold.
 #[test]
 fn a_peripheral_in_a_stopped_oscillator_still_hears_a_change() {
-    let plan = vec![(10, Some(ns(10_300))), (20, None)];
+    let plan = vec![(10, Act::Start(ns(10_300))), (20, Act::Stop)];
     let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
     chip.schedule_drive(pins.bench, Drive::High, ns(41_300));
     let _ = chip.run_until(ns(50_000));
@@ -366,8 +378,72 @@ fn a_peripheral_in_a_stopped_oscillator_still_hears_a_change() {
 /// 41.
 #[test]
 fn a_stopped_oscillator_holds_an_interrupt_request_back() {
-    let plan = vec![(10, Some(ns(10_300))), (17, None), (30, Some(ns(40_100)))];
+    let plan = vec![(10, Act::Start(ns(10_300))), (17, Act::Stop), (30, Act::Start(ns(40_100)))];
     let (mut chip, _) = chip_planned(&[Op::Spin(1)], 4, false, plan);
     let _ = chip.run_until(ns(60_000));
     assert_eq!(chip.cpu.done, [(41, Done::Spun(1))]);
+}
+
+/// Switched to 1 MHz at the chip's cycle 8, after its edge 3 at 7.5 µs, with
+/// its edge 4 at 8.2 µs, the oscillator has its edges 6 and 9 at 10.2 and
+/// 13.2 µs: the count of three cycles that was under way carries on.
+#[test]
+fn a_peripheral_counts_on_when_its_oscillator_switches_its_frequency() {
+    let source = OscillatorSource::Own { hz: 1_000_000, first: ns(8_200) };
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
+    let _ = chip.run_until(ns(14_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(7_500), Level::High),
+        (ns(10_200), Level::Low),
+        (ns(13_200), Level::High),
+    ];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// Following the chip's clock from its cycle 8, the oscillator has its
+/// edges 4 and on at the chip's 9 and on, also as the chip slows down to
+/// 500 kHz at its cycle 13, 13 µs. Back at 400 kHz from the chip's cycle 18,
+/// at 23 µs and its edge 13, it has its edge 15 at 26.6 µs.
+#[test]
+fn a_peripheral_in_an_oscillator_that_follows_the_chip_counts_the_chips_edges() {
+    let own = OscillatorSource::Own { hz: HZ, first: ns(24_100) };
+    let plan = vec![
+        (8, Act::Switch(OscillatorSource::Chip)),
+        (13, Act::Chip(500_000)),
+        (18, Act::Switch(own)),
+    ];
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, true, plan);
+    let _ = chip.run_until(ns(30_000));
+    // Edges 3, 6, 9 and 12 of the oscillator are the chip's 11, 14 and 17
+    // from the second on.
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(7_500), Level::High),
+        (ns(11_000), Level::Low),
+        (ns(15_000), Level::High),
+        (ns(21_000), Level::Low),
+        (ns(26_600), Level::High),
+    ];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// The toggler, polled at its cycle 3, requests its interrupt from its cycle
+/// 4 on. Switched at the chip's cycle 8, its edge 4 is the chip's 9, not 10.
+#[test]
+fn an_interrupt_request_comes_at_the_edge_of_the_new_source() {
+    let plan = vec![(8, Act::Switch(OscillatorSource::Chip))];
+    let (mut chip, _) = chip_planned(&[Op::Spin(1)], 4, true, plan);
+    let _ = chip.run_until(ns(20_000));
+    assert_eq!(chip.cpu.done, [(9, Done::Spun(1))]);
+}
+
+/// A register read sees the cycle that the oscillator has counted on the
+/// chip's edges: 3 at 8 µs, and 7 at 12 µs.
+#[test]
+fn a_register_read_sees_the_edges_counted_from_the_chips_clock() {
+    let plan = vec![(8, Act::Switch(OscillatorSource::Chip))];
+    let (mut chip, _) = chip_planned(&[Op::Run(12), Op::Read(TOGGLER)], u64::MAX, true, plan);
+    let _ = chip.run_until(ns(20_000));
+    assert_eq!(chip.cpu.done, [(12, Done::Read(7))]);
 }

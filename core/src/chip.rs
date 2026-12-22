@@ -45,7 +45,7 @@ mod speed;
 mod standalone;
 
 use domain::Oscillate;
-pub use domain::{DomainId, Domains};
+pub use domain::{DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
@@ -399,7 +399,10 @@ impl Chip {
                 continue;
             }
             match oscillate {
-                Oscillate::Start(first) => self.io.oscillator_started(domain, first),
+                Oscillate::Start { first, .. } => self.io.oscillator_started(domain, first),
+                Oscillate::Follow(_) => {
+                    self.io.oscillator_follows(domain, self.domains.start(domain));
+                }
                 Oscillate::Stop(_) => {
                     let last = self.domains.clock(domain).stopped();
                     self.io.oscillator_stopped(domain, last.expect("the oscillator stopped"));

@@ -299,12 +299,20 @@ impl Io {
         self.oscillator_starts.push((domain, first));
     }
 
+    /// The oscillator `domain` was started on the chip's edges from `start`
+    /// on, when every peripheral in it is polled.
+    pub(super) fn oscillator_follows(&mut self, domain: DomainId, start: u64) {
+        self.timers_changed = true;
+        self.starts.push((domain, start));
+    }
+
     /// The oscillator `domain` stopped after its edge `last`. A peripheral
     /// in it polled at that edge requests from then on what it requested
     /// at it.
     pub(super) fn oscillator_stopped(&mut self, domain: DomainId, last: u64) {
         self.timers_changed = true;
         self.oscillator_starts.retain(|&(starting, _)| starting != domain);
+        self.starts.retain(|&(starting, _)| starting != domain);
         for (index, requests) in self.requests.iter_mut().enumerate() {
             let stopped = self.domains[index] == domain && requests.own >= last;
             if stopped && requests.next != requests.now {

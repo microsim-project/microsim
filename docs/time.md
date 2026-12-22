@@ -79,7 +79,9 @@ while something needs it. Each start gives the time of its first edge, such as
 once the oscillator is ready, and its edges' numbers carry on from where it
 stopped. While it is stopped, the count and the waits for cycles of a peripheral
 in it hold. The STM8's LSI is one, with its watchdog, auto-wakeup unit and
-beeper.
+beeper. A peripheral can also switch an oscillator while it runs, to another
+frequency or to the chip's own clock, as a clock generator selects its source.
+The count carries on across the switch.
 
 A clock that several chips share would be a device of its own that drives a
 net.

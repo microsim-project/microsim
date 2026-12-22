@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::task::Waker;
 
 use crate::chip::domain::Oscillate;
-use crate::chip::{DomainId, Domains, IoAccess};
+use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
@@ -350,8 +350,27 @@ impl<'a> BusCx<'a> {
     /// `first`, as an oscillator is ready once it has started up. The
     /// chip does it once the access or poll is over. Its edges carry on
     /// from where it stopped, and a peripheral in it is polled at its first.
+    /// It has the frequency it was added with.
     pub fn start_oscillator(&mut self, id: DomainId, first: Time) {
-        self.oscillators.push((id, Oscillate::Start(first)));
+        self.oscillators.push((id, Oscillate::Start { first, hz: None }));
+    }
+
+    /// Run the oscillator `id` from `source` instead, or start it from
+    /// there if it is stopped, as a clock generator selects its source. The
+    /// chip does it once the access or poll is over, after any change of
+    /// the chip's own clock.
+    ///
+    /// Its last edge from the old source is the last at or before the time
+    /// being processed. Its edges' numbers carry on from there, so a count
+    /// of them under way does too, and a peripheral in it is polled at its
+    /// first edge from the new one.
+    pub fn switch_oscillator(&mut self, id: DomainId, source: OscillatorSource) {
+        let start = match source {
+            OscillatorSource::Chip => Oscillate::Follow(self.time()),
+            OscillatorSource::Own { hz, first } => Oscillate::Start { first, hz: Some(hz) },
+        };
+        self.stop_oscillator(id);
+        self.oscillators.push((id, start));
     }
 
     /// Stop the oscillator `id` after its last edge at or before the time
