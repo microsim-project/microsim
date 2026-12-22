@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(device().reset_hz, 8_000_000);
     }
 
-    /// Reading ADC_ISR stops the run: the ADC has no model.
+    /// Reading COMP1_CSR stops the run: the comparators have no model.
     #[test]
     fn a_peripheral_without_a_model_stops_the_run_and_names_its_register() {
         let program = thumb_asm!(
@@ -143,7 +143,7 @@ mod tests {
                 .word 0x20001000, main
                 .thumb_func
             main:
-                ldr r0, =0x40012400 @ ADC_ISR
+                ldr r0, =0x40010200 @ COMP1_CSR
                 ldr r1, [r0]
                 b .
             "
@@ -151,6 +151,6 @@ mod tests {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
         let text = mcu.run_to(Time::from_us(20)).unwrap_err().to_string();
-        assert!(text.contains("ADC") && text.contains("ISR"), "{text}");
+        assert!(text.contains("COMP1") && text.contains("CSR"), "{text}");
     }
 }

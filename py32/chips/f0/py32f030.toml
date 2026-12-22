@@ -1171,3 +1171,11 @@ checked = true
 type = "time"
 typical = "150 us"
 checked = true
+
+# DS table 5-28: the internal reference voltage.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.17 V"
+typical = "1.2 V"
+maximum = "1.23 V"
+checked = true

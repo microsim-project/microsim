@@ -38,7 +38,7 @@ use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Time};
-use microsim_core::units::Frequency;
+use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
 
 pub mod apb;
@@ -974,6 +974,9 @@ pub struct Context<'a, 'b> {
     pub voltage_scaling: Option<Time>,
     /// How long this chip's flash takes: see [`Description::flash_times`].
     pub flash_times: Option<FlashTimes<Time>>,
+    /// This chip's value of each checked parameter that is a voltage, by its
+    /// symbol, such as `"VREFINT"`.
+    pub voltages: BTreeMap<String, Voltage>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1011,6 +1014,7 @@ impl<'a, 'b> Context<'a, 'b> {
             factory: family.factory.to_vec(),
             voltage_scaling: None,
             flash_times: None,
+            voltages: BTreeMap::new(),
             options: Vec::new(),
         }
     }
@@ -1410,6 +1414,13 @@ impl Config {
                 erase: time("tERASE", &limits.erase)?,
             }),
         };
+        let voltages = device.parameters.iter().filter_map(|parameter| {
+            let (symbol, limits) = (&parameter.symbol, parameter.voltage()?);
+            let value = params.value(symbol, &limits, sim, component);
+            let refused = |error| refused(format!("parameter {symbol}: {error}"));
+            Some(value.map(|value| (symbol.clone(), value)).map_err(refused))
+        });
+        let voltages = voltages.collect::<Result<_, _>>()?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let (lse, hse) = (lse.zip(lse_pads), hse.zip(hse_pads));
         let options = Options {
@@ -1422,6 +1433,7 @@ impl Config {
             factory,
             voltage_scaling,
             flash_times,
+            voltages,
             words,
         };
         describe(sim, device, core, wiring.pins, temporization, options)
@@ -1524,6 +1536,8 @@ struct Options {
     voltage_scaling: Option<Time>,
     /// See [`Context::flash_times`].
     flash_times: Option<FlashTimes<Time>>,
+    /// See [`Context::voltages`].
+    voltages: BTreeMap<String, Voltage>,
     /// See [`Context::options`].
     words: Vec<u32>,
 }
@@ -1546,6 +1560,7 @@ fn describe<K>(
         factory,
         voltage_scaling,
         flash_times,
+        voltages,
         words,
     } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
@@ -1570,6 +1585,7 @@ fn describe<K>(
     cx.factory = factory;
     cx.voltage_scaling = voltage_scaling;
     cx.flash_times = flash_times;
+    cx.voltages = voltages;
     cx.options = words;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {

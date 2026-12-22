@@ -47,6 +47,7 @@ const WWDG_CR: u32 = 0x4000_2C00;
 const IWDG_KR: u32 = 0x4000_3000;
 const I2C: u32 = 0x4000_5400;
 const LPTIM: u32 = 0x4000_7C00;
+const ADC: u32 = 0x4001_2400;
 const USART1: u32 = 0x4001_3800;
 const DBG_CR: u32 = 0x4001_5804;
 
@@ -668,4 +669,25 @@ fn stop_during_an_i2c_transfer_is_refused() {
     b.set(I2C, 1 | 1 << 8).after(Time::from_us(20));
     let text = b.refused(Time::from_us(20));
     assert!(text.contains("I2C") && text.contains("during an I2C transfer"), "{text}");
+}
+
+/// The ADC stands still in Stop mode, so one that converts keeps the chip out
+/// of it in the model. RM table 6-2, ADC.
+#[test]
+fn stop_during_an_adc_conversion_is_refused() {
+    let on = || {
+        let mut b = bench();
+        b.modify(RCC_APBENR2, 0, 1 << 20);
+        let (pa1, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+        b.mcu.sim.add_source(pa1, gnd, 1.0);
+        // ADC_SMPR for the longest sampling, ADC_CHSELR, and ADEN in ADC_CR.
+        b.set(ADC + 0x14, 7).set(ADC + 0x28, 1 << 1).set(ADC + 0x08, 1);
+        b.after(Time::from_us(5));
+        b
+    };
+    on().stop();
+    let mut b = on();
+    b.set(ADC + 0x08, 1 << 2);
+    let text = b.refused(Time::from_us(5));
+    assert!(text.contains("ADC") && text.contains("Stop mode during"), "{text}");
 }

@@ -96,7 +96,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The others stay on the chip's clock, which goes on in Stop mode as a measure
 /// of time.
 pub fn stops(kind: &str) -> bool {
-    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "i2c" | "dma" | "wwdg")
+    kind.starts_with("tim") || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg")
 }
 
 pub struct Pwr {

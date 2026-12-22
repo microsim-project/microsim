@@ -24,6 +24,7 @@
 
 use microsim_desc::Chip;
 
+pub mod adc;
 pub mod blueprint;
 pub mod crc;
 pub mod dbg;
