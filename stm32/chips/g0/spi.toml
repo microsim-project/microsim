@@ -7,6 +7,10 @@
 # a word at its offset covers it and the 16 bits after it.
 widths = [16]
 
+# Table 205: SPI1 has I2S, and SPI2 only on the G0B1 and G0C1. A revision B
+# STM32G071's SPI2 reads I2SCFGR and I2SPR as 0 and ignores writes to them.
+variants = ["i2s", "spi"]
+
 # RM0444 rev 6 table 61.
 interrupts = ["global"]
 
@@ -31,5 +35,10 @@ DR = { offset = 0x0C, size = 16, widths = [8, 16], reset = 0, checked = true }
 CRCPR = { offset = 0x10, size = 16, reset = 0x0007, checked = true }           # 35.9.5
 RXCRCR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }          # 35.9.6
 TXCRCR = { offset = 0x18, size = 16, reset = 0x0000, checked = true }          # 35.9.7
-I2SCFGR = { offset = 0x1C, size = 16, reset = 0x0000, checked = true }         # 35.9.8
-I2SPR = { offset = 0x20, size = 16, reset = 0x0002, checked = true }           # 35.9.9
+# 35.9.8 and 35.9.9.
+I2SCFGR = { offset = 0x1C, size = 16, reset = 0x0000, variants = [
+  "i2s",
+], checked = true }
+I2SPR = { offset = 0x20, size = 16, reset = 0x0002, variants = [
+  "i2s",
+], checked = true }

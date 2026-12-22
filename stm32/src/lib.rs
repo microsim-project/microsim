@@ -940,7 +940,8 @@ impl Description {
                 registers: peripheral.registers.clone(),
             };
             if let Some(model) = modelled {
-                check(&description, model.registers)?;
+                check(&description, model.registers, false)?;
+                check(&description, model.optional, true)?;
                 check_interrupts(&description)?;
             }
             peripherals.push(description);
@@ -1039,12 +1040,20 @@ fn core_config(chip: &Chip, deep_sleep: bool) -> Result<(CoreConfig, u64), Error
 }
 
 /// Check that `description` gives each of a model's `registers` at the same
-/// offset, and with a reset value that agrees with the model's.
-fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) -> Result<(), Error> {
+/// offset, and with a reset value that agrees with the model's. An `optional`
+/// register that the description does not give is left out.
+fn check(
+    description: &PeripheralDescription,
+    registers: &[ModelledRegister],
+    optional: bool,
+) -> Result<(), Error> {
     let peripheral = &description.name;
     for modelled in registers {
         let name = modelled.name;
         let Some(register) = description.register(name) else {
+            if optional {
+                continue;
+            }
             return error(format!("{peripheral} has no {name}, which its model implements"));
         };
         let offset = register.address - description.base;
@@ -1458,6 +1467,10 @@ pub struct Model {
     pub add: Constructor,
     /// The registers the model implements. Accesses to others are faults.
     pub registers: &'static [ModelledRegister],
+    /// The registers the model implements where a peripheral's description
+    /// has them, as a variant of the kind may lack them. The model asks its
+    /// description which it has.
+    pub optional: &'static [ModelledRegister],
     /// The signals of the kind that the model drives or reads, each the way
     /// the model uses it. Ports route only these to pins.
     pub signals: &'static [(&'static str, Direction)],
@@ -1492,12 +1505,12 @@ fn common_model(kind: &str) -> Option<Model> {
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
-        "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
+        "spi" => return Some(spi::MODEL),
         "usart" => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         "wwdg" => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
-    Some(Model { add, registers, signals })
+    Some(Model { add, registers, signals, optional: &[] })
 }
 
 /// What an STM32 chip is built from: the part, as its description gives
@@ -2481,6 +2494,21 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     fn a_register_a_model_implements_has_to_be_described() {
         let chip = sample(|text| text.replace("RTOR = ", "RTOX = "));
         assert_eq!(chip.unwrap_err().message, "USART1 has no RTOR, which its model implements");
+    }
+
+    /// An optional register that a peripheral's description lacks is left
+    /// out, but one it has is checked like the others.
+    #[test]
+    fn an_optional_register_is_checked_where_it_is_described() {
+        let chip = sample(unchanged).unwrap();
+        let usart1 = chip.peripherals.iter().find(|p| p.name == "USART1").unwrap();
+        let absent = [ModelledRegister { name: "I2SPR", offset: 0x20, reset: None }];
+        assert!(check(usart1, &absent, true).is_ok());
+        let message = check(usart1, &absent, false).unwrap_err().message;
+        assert_eq!(message, "USART1 has no I2SPR, which its model implements");
+        let moved = [ModelledRegister { name: "RTOR", offset: 0x30, reset: None }];
+        let message = check(usart1, &moved, true).unwrap_err().message;
+        assert_eq!(message, "USART1.RTOR is at offset 0x14, but its model has it at 0x30");
     }
 
     #[test]

@@ -225,7 +225,11 @@ const DIFFERENCES: &[&str] = &[
     "SPI1: SVD has IPIDR at 0x3F8",
     "SPI1: SVD has SIDR at 0x3FC",
     "SPI2.CR2: reset 0x00000700/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
-    "SPI2.I2SPR: reset 0x00000002/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    // RM0444 rev 6 table 205: SPI2 has I2S on the STM32G0B1 and G0C1 only. A
+    // revision B STM32G071's SPI2 reads I2SCFGR and I2SPR as 0 and ignores
+    // writes to them.
+    "SPI2: SVD has I2SCFGR at 0x1C",
+    "SPI2: SVD has I2SPR at 0x20",
     "SPI2: SVD has HWCFGR at 0x3F0",
     "SPI2: SVD has VERR at 0x3F4",
     "SPI2: SVD has IPIDR at 0x3F8",

@@ -1392,15 +1392,17 @@ checked = true
 
 [peripheral.SPI1]
 kind = "spi"
+variant = "i2s"
 base = 0x4001_3000
 size = 0x400
 interrupts = { global = 25 }
 gate = { register = "RCC.APBENR2", bit = 12 }
 checked = true
 
-# Table 61: SPI2/SPI3. The G071 has no SPI3.
+# Table 61: SPI2/SPI3. The G071 has no SPI3. Table 205: SPI2 has no I2S.
 [peripheral.SPI2]
 kind = "spi"
+variant = "spi"
 base = 0x4000_3800
 size = 0x400
 interrupts = { global = 26 }

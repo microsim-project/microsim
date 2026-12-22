@@ -120,7 +120,7 @@ use target::Target;
 use crate::dmamux::{Requests, Serving, request_line};
 use crate::gate::Gate;
 use crate::{
-    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    Context, Description, Direction, Model, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
 
@@ -195,7 +195,13 @@ const BY: &str = "an SPI controller";
 /// are.
 const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT)")];
 
-/// The registers of SPI1, with the reset values of section 27.9.
+/// The model of an SPI interface, with its I2S registers where the
+/// interface has I2S.
+pub const MODEL: Model =
+    Model { add, registers: REGISTERS, signals: SIGNALS, optional: I2S_REGISTERS };
+
+/// The registers of an SPI interface, with the reset values of section 27.9,
+/// but for those of I2S.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0x0700) },
@@ -204,6 +210,11 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(0x0007) },
     ModelledRegister { name: "RXCRCR", offset: reg::RXCRCR, reset: Some(0) },
     ModelledRegister { name: "TXCRCR", offset: reg::TXCRCR, reset: Some(0) },
+];
+
+/// The registers of I2S, which an interface without I2S lacks: section 27.9
+/// and RM0444 rev 6 table 205.
+pub const I2S_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "I2SCFGR", offset: reg::I2SCFGR, reset: Some(0) },
     ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(0x0002) },
 ];
@@ -513,6 +524,9 @@ pub struct Regs {
     cr1: u32,
     cr2: u32,
     crcpr: u32,
+    /// Whether the interface has I2S, and with it SPIx_I2SCFGR and
+    /// SPIx_I2SPR, as its description says.
+    i2s: bool,
     i2scfgr: u32,
     i2spr: u32,
     tx: VecDeque<u8>,
@@ -577,6 +591,7 @@ impl Regs {
             cr1: 0,
             cr2: 0x0700,
             crcpr: 0x0007,
+            i2s: description.register("I2SCFGR").is_some(),
             i2scfgr: 0,
             i2spr: 0x0002,
             tx: VecDeque::new(),
@@ -879,8 +894,8 @@ impl Regs {
             reg::RXCRCR | reg::TXCRCR => {
                 return Err(PeripheralFault::Unmodelled { what: "the SPI CRC registers" });
             }
-            reg::I2SCFGR => self.i2scfgr,
-            reg::I2SPR => self.i2spr,
+            reg::I2SCFGR if self.i2s => self.i2scfgr,
+            reg::I2SPR if self.i2s => self.i2spr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1121,13 +1136,13 @@ impl Regs {
             reg::DR => self.write_dr(value, size, cx)?,
             reg::CRCPR => self.crcpr = value,
             reg::RXCRCR | reg::TXCRCR => {}
-            reg::I2SCFGR => {
+            reg::I2SCFGR if self.i2s => {
                 if value & I2SMOD != 0 {
                     return Err(PeripheralFault::Unmodelled { what: "I2S mode (I2SMOD)" });
                 }
                 self.i2scfgr = value;
             }
-            reg::I2SPR => self.i2spr = value,
+            reg::I2SPR if self.i2s => self.i2spr = value,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
