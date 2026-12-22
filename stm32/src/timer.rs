@@ -146,6 +146,15 @@
 // TODO: check on hardware that UG clears CEN with OPM set, as section 17.4.1
 // reads.
 //!
+//! In the retriggerable one-pulse modes, OCxREF is at its idle level, high in
+//! mode 1 and low in mode 2 counting up, until a trigger in the combined reset
+//! and trigger mode starts a pulse, which the next update event ends. Another
+//! trigger restarts the counter and so extends the pulse (section 17.3.21).
+//! Counting down, mode 1 idles low. Mode 2 is a fault then, as section 17.4.8
+//! has it compare as PWM mode 1 does, which would make a pulse of its idle
+//! level.
+// TODO: measure on hardware retriggerable one-pulse mode 2 counting down.
+//!
 //! A channel with CCxS = 01 captures from its own input, and with 10 from its
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
 //! (section 18.4.7). While CCxE is set, each active edge, rising, falling or
@@ -269,8 +278,8 @@
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture,
 //! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
-//! comparator, the retriggerable one-pulse modes, a combined PWM mode whose
-//! neighbour is not in the opposite PWM mode,
+//! comparator, retriggerable one-pulse mode 2 counting down, a combined PWM
+//! mode whose neighbour is not in the opposite PWM mode,
 //! the core's accesses to TIMx_DMAR, which the
 //! manual describes only for the DMA, a burst that reaches TIMx_DCR or
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
@@ -622,6 +631,8 @@ pub mod mode {
     pub const FORCE_ACTIVE: u32 = 0b0101;
     pub const PWM1: u32 = 0b0110;
     pub const PWM2: u32 = 0b0111;
+    pub const RETRIGGERABLE_1: u32 = 0b1000;
+    pub const RETRIGGERABLE_2: u32 = 0b1001;
     pub const COMBINED_1: u32 = 0b1100;
     pub const COMBINED_2: u32 = 0b1101;
     pub const ASYMMETRIC_1: u32 = 0b1110;
@@ -1954,6 +1965,9 @@ pub struct Regs {
     /// CK_PSC cycles the prescaler had counted when the counter stopped, or has
     /// counted of an external clock.
     prescaled: u64,
+    /// Whether a trigger has started a pulse in the retriggerable one-pulse
+    /// modes, which the next update event ends.
+    pulsing: bool,
     /// The dead-time in HCLK cycles, as of the last drive of the pins.
     dead_time: u64,
     /// TRGO and TRGO2, for a timer with MMS and MMS2, and how many cycles their
@@ -2044,6 +2058,7 @@ impl Regs {
             held: false,
             next_tick: None,
             prescaled: 0,
+            pulsing: false,
             dead_time: 0,
             triggers,
             pulse: 1,
@@ -2424,6 +2439,7 @@ impl Regs {
     fn update(&mut self) {
         (self.psc_now, self.arr_now) = (self.psc, self.arr);
         self.grouped_now = self.grouped;
+        self.pulsing = false;
         for channel in &mut self.channels {
             channel.ccr_now = channel.ccr;
         }
@@ -2441,6 +2457,9 @@ impl Regs {
     /// the result changes.
     fn compare(&mut self) {
         for index in self.outputs() {
+            if let Some(level) = self.retriggered(index) {
+                self.channels[index].ocref = level;
+            }
             let pwm2 = self.pwm2(index);
             let (cnt, down) = (self.cnt, self.down);
             let channel = &mut self.channels[index];
@@ -2927,9 +2946,8 @@ impl Regs {
     /// The register at `offset`, a multiple of four, as a word.
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let caps = self.caps;
-        let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         Ok(match offset {
-            reg::CR1 => self.cr1 | bit(self.down, DIR),
+            reg::CR1 => self.control(),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
             reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
             reg::DCR if caps.burst => self.dcr,
@@ -3003,6 +3021,7 @@ impl Regs {
                         what: "a timer auto-reload value of 0, which blocks the counter",
                     });
                 }
+                self.check_pulses(self.control(), value)?;
                 if self.cr1 & ARPE == 0 {
                     self.check_arr(value)?;
                     self.arr_now = value;
@@ -3045,6 +3064,11 @@ impl Regs {
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
+    }
+
+    /// TIMx_CR1 as it is read.
+    fn control(&self) -> u32 {
+        self.cr1 | if self.down { DIR } else { 0 }
     }
 
     /// Take a write of TIMx_AF1, whose ETR sources and break comparators are
@@ -3178,7 +3202,7 @@ impl Regs {
         let active = value & !held | self.ccer & held;
         for (ccmr, ccer) in [(self.ccmr, active), (self.ccmr_preload, value)] {
             self.check_channels(ccmr, ccer)?;
-            self.check_slave(self.cr1, self.cr2, self.smcr, ccmr, ccer)?;
+            self.check_slave(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
             self.check_idle(self.cr2, ccer, self.bdtr)?;
         }
         self.ccer_preload = value;
@@ -3214,6 +3238,9 @@ impl Regs {
                 });
             }
             return Ok(());
+        }
+        if self.pulses(index, self.ccmr_preload, self.ccer_preload) {
+            check_pulse(value, self.down, self.arr)?;
         }
         if index == 4 {
             self.grouped = grouped;
@@ -3313,7 +3340,7 @@ impl Regs {
             "timer commutation by the trigger input (CCUS) on a timer without one"
         } else {
             for (ccmr, ccer) in self.compare_controls() {
-                self.check_slave(self.cr1, value, self.smcr, ccmr, ccer)?;
+                self.check_slave(self.control(), value, self.smcr, ccmr, ccer)?;
                 self.check_idle(value, ccer, self.bdtr)?;
             }
             // CCUS acts only with CCPC, OISxN only on channels with a
@@ -3531,9 +3558,7 @@ impl Regs {
     fn check_mode(&self, mode: u32) -> Result<(), PeripheralFault> {
         let what = match mode {
             0b0000..=0b0111 => return Ok(()),
-            0b1000 | 0b1001 if self.caps.retriggerable => {
-                "timer retriggerable one-pulse mode (OCxM)"
-            }
+            0b1000 | 0b1001 if self.caps.retriggerable => return Ok(()),
             0b1100 | 0b1101 if self.caps.combined => return Ok(()),
             0b1110 | 0b1111 if self.caps.asymmetric => return Ok(()),
             _ => "a reserved TIMx_CCMRx OCxM value",
@@ -3576,7 +3601,7 @@ impl Regs {
         preload[index] = value;
         for (ccmr, ccer) in [(ccmr, self.ccer), (preload, self.ccer_preload)] {
             self.check_channels(ccmr, ccer)?;
-            self.check_slave(self.cr1, self.cr2, self.smcr, ccmr, ccer)?;
+            self.check_slave(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
         }
         for index in channels {
             let n = index + 1;
@@ -3787,6 +3812,20 @@ fn pwm2_of(mode: u32) -> Option<bool> {
         mode::PWM2 | mode::COMBINED_2 | mode::ASYMMETRIC_2 => Some(true),
         _ => None,
     }
+}
+
+/// Whether a channel in a retriggerable one-pulse mode can have CCRx at `ccr`
+/// counting down or up, with ARR at `arr`. Section 17.3.21: counting up it
+/// "must be set to 0", and counting down it "must be above or equal to ARR".
+fn check_pulse(ccr: u32, down: bool, arr: u32) -> Result<(), PeripheralFault> {
+    let what = if !down && ccr != 0 {
+        "timer retriggerable one-pulse mode counting up with CCRx other than 0"
+    } else if down && ccr < arr {
+        "timer retriggerable one-pulse mode counting down with CCRx below ARR"
+    } else {
+        return Ok(());
+    };
+    Err(PeripheralFault::Unmodelled { what })
 }
 
 /// Whether channel `index`, from 0, can be an output with `ccmr`, the

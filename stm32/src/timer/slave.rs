@@ -551,6 +551,11 @@ impl Regs {
         if matches!(mode, sms::RESET | sms::RESET_TRIGGER) {
             self.generate_update(cycle);
         }
+        if mode == sms::RESET_TRIGGER {
+            // After the update event of the reset, which ends a pulse.
+            self.pulsing = true;
+            self.compare();
+        }
         if matches!(mode, sms::TRIGGER | sms::RESET_TRIGGER) {
             self.enable(true, cx);
             self.follow_clock_at(cycle, cx);
@@ -597,7 +602,7 @@ impl Regs {
             });
         }
         for (ccmr, ccer) in self.compare_controls() {
-            self.check_slave(self.cr1, self.cr2, value, ccmr, ccer)?;
+            self.check_slave(self.control(), self.cr2, value, ccmr, ccer)?;
         }
         if (self.smcr ^ value) & ETPS != 0 {
             self.slave.divider = Divider::default();
@@ -606,6 +611,72 @@ impl Regs {
         self.follow_triggers(cx);
         self.follow_clock(cx);
         self.compare();
+        Ok(())
+    }
+
+    /// OCxREF of channel `index` in a retriggerable one-pulse mode: during a
+    /// pulse, that of PWM with CCRx as section 17.3.21 asks for, and before and
+    /// after it the other level.
+    pub(super) fn retriggered(&self, index: usize) -> Option<bool> {
+        match self.mode(index) {
+            mode::RETRIGGERABLE_1 => Some(self.pulsing == self.down),
+            mode::RETRIGGERABLE_2 => Some(self.pulsing),
+            _ => None,
+        }
+    }
+
+    /// Whether `ccmr` and `ccer` have channel `index` drive a pin in a
+    /// retriggerable one-pulse mode.
+    pub(super) fn pulses(&self, index: usize, ccmr: [u32; 3], ccer: u32) -> bool {
+        let output = ccmr[index / 2] >> ccmr_shift(index + 1) & CC1S == 0;
+        output
+            && matches!(mode_of(ccmr, index), mode::RETRIGGERABLE_1 | mode::RETRIGGERABLE_2)
+            && ccer & (CC1E | CC1NE) << (4 * index) != 0
+    }
+
+    /// Whether the channels in a retriggerable one-pulse mode can have ARR at
+    /// `arr`, with TIMx_CR1 at `cr1`.
+    pub(super) fn check_pulses(&self, cr1: u32, arr: u32) -> Result<(), PeripheralFault> {
+        for (ccmr, ccer) in self.compare_controls() {
+            for (index, channel) in self.channels.iter().enumerate() {
+                if self.pulses(index, ccmr, ccer) {
+                    check_pulse(channel.ccr, cr1 & DIR != 0, arr)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the channels that `ccmr` and `ccer` have in a retriggerable
+    /// one-pulse mode can work with `cr1` and `smcr`.
+    fn check_retriggerable(
+        &self,
+        cr1: u32,
+        smcr: u32,
+        ccmr: [u32; 3],
+        ccer: u32,
+    ) -> Result<(), PeripheralFault> {
+        let down = cr1 & DIR != 0;
+        for (index, channel) in self.channels.iter().enumerate() {
+            if !self.pulses(index, ccmr, ccer) {
+                continue;
+            }
+            // Section 17.3.21: "The timer must be in Slave mode, with the bits
+            // SMS[3:0] = ‘1000’". With SMS = 0000, no trigger comes.
+            let what = if !matches!(sms_of(smcr), sms::DISABLED | sms::RESET_TRIGGER) {
+                "timer retriggerable one-pulse mode without combined reset and trigger mode"
+            } else if cr1 & CMS != 0 {
+                "timer retriggerable one-pulse mode with centre-aligned counting (TIMx_CR1 CMS)"
+            } else if down && mode_of(ccmr, index) == mode::RETRIGGERABLE_2 {
+                "timer retriggerable one-pulse mode 2 counting down"
+            } else if smcr & OCCS != 0 && clearable(ccmr, index + 1) {
+                "OCREF clear of a timer channel in retriggerable one-pulse mode (OCxCE)"
+            } else {
+                check_pulse(channel.ccr, down, self.arr)?;
+                continue;
+            };
+            return Err(PeripheralFault::Unmodelled { what });
+        }
         Ok(())
     }
 
@@ -645,6 +716,7 @@ impl Regs {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         self.check_clear(smcr, ccmr)?;
+        self.check_retriggerable(cr1, smcr, ccmr, ccer)?;
         if smcr & ECE != 0 || (mode != sms::DISABLED || commutates(cr2)) && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }

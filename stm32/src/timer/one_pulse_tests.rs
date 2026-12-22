@@ -169,3 +169,79 @@ fn a_trigger_at_the_end_of_a_pulse_with_msm_is_a_finding() {
         assert_eq!(found, lost, "MSM {msm:#x}, a trigger at cycle {at}: {result:?}");
     }
 }
+
+/// TIM3 with channel 1 in the retriggerable mode `mode`, ARR = 9, CCR1 at `ccr`
+/// and TIMx_CR1 at `cr1`. A rising edge on TI2 is the trigger.
+fn retriggerable(mode: u32, ccr: u32, cr1: u32) -> Bench {
+    let mut b = bench();
+    b.drive(2, Drive::Low, 40).at(50);
+    b.set(reg::ARR, 9).set(reg::CCR1, ccr).set(reg::CR1, cr1).set(reg::EGR, UG);
+    b.set(reg::CCMR1, ocm(1, mode) | ccmr_bit(2, 0b01));
+    b.set(reg::SMCR, smcr(sms::RESET_TRIGGER, ts::TI2FP2)).set(reg::CCER, cce(1));
+    b
+}
+
+/// The changes on channel 1's pin from cycle 100 on, with triggers at cycles
+/// 100, 120 and 126.
+fn retriggered(b: &mut Bench) -> Vec<(u64, Level)> {
+    for cycle in [100, 120, 126] {
+        b.drive(2, Drive::High, cycle).drive(2, Drive::Low, cycle + 3);
+    }
+    b.at(160).history(1).into_iter().filter(|&(cycle, _)| cycle >= 100).collect()
+}
+
+/// RM0490 rev 6 section 17.3.21, figure 108: "The pulse starts as soon as the
+/// trigger occurs", ARR "sets the pulse length", and "The pulse is extended if
+/// a new trigger occurs before the previous one is completed". Section 17.4.8,
+/// OCxM 1001: "the channel is inactive until a trigger event is detected", and
+/// "becomes inactive again at the next update". 1000 is the inverse.
+#[test]
+fn a_retriggerable_pulse_lasts_one_period_from_the_last_trigger() {
+    use Level::{High, Low};
+    let mut b = retriggerable(mode::RETRIGGERABLE_2, 0, OPM);
+    assert_eq!(b.at(99).history(1).last(), Some(&(50, Low)));
+    assert_eq!(retriggered(&mut b), [(100, High), (110, Low), (120, High), (136, Low)]);
+    let mut b = retriggerable(mode::RETRIGGERABLE_1, 0, OPM);
+    assert_eq!(b.at(99).history(1).last(), Some(&(50, High)));
+    assert_eq!(retriggered(&mut b), [(100, Low), (110, High), (120, Low), (136, High)]);
+}
+
+/// RM0490 rev 6 section 17.4.8, OCxM 1000: "In down-counting mode, the channel
+/// is inactive until a trigger event is detected (on TRGI signal). Then, a
+/// comparison is performed as in PWM mode 1 and the channels becomes inactive
+/// again at the next update."
+#[test]
+fn a_retriggerable_pulse_counting_down_is_active() {
+    use Level::{High, Low};
+    let mut b = retriggerable(mode::RETRIGGERABLE_1, 9, OPM | DIR);
+    assert_eq!(retriggered(&mut b), [(100, High), (110, Low), (120, High), (136, Low)]);
+}
+
+/// RM0490 rev 6 section 17.3.21: counting up "CCRx must be set to 0", counting
+/// down it "must be above or equal to ARR", "The timer must be in Slave mode,
+/// with the bits SMS\[3:0\] = ‘1000’", and "It is mandatory to have CMS\[1:0\]
+/// = 00". Section 17.4.8 has mode 2 compare as PWM mode 1 does counting down,
+/// which would leave the output as it idles.
+#[test]
+fn a_retriggerable_channel_needs_the_settings_the_manual_asks_for() {
+    let above = "timer retriggerable one-pulse mode counting up with CCRx other than 0";
+    let below = "timer retriggerable one-pulse mode counting down with CCRx below ARR";
+    let mut b = retriggerable(mode::RETRIGGERABLE_2, 0, OPM);
+    assert_eq!(b.write(reg::CCR1, 1), refused(above));
+    let centre = "timer retriggerable one-pulse mode with centre-aligned counting (TIMx_CR1 CMS)";
+    assert_eq!(b.write(reg::CR1, OPM | cms::CENTRE_1), refused(centre));
+    let down = "timer retriggerable one-pulse mode 2 counting down";
+    assert_eq!(b.write(reg::CR1, OPM | DIR), refused(down));
+    let mode = "timer retriggerable one-pulse mode without combined reset and trigger mode";
+    b.set(reg::SMCR, smcr(sms::DISABLED, ts::TI2FP2));
+    assert_eq!(b.write(reg::SMCR, smcr(sms::TRIGGER, ts::TI2FP2)), refused(mode));
+
+    let mut b = retriggerable(mode::RETRIGGERABLE_1, 9, OPM | DIR);
+    assert_eq!(b.write(reg::CCR1, 8), refused(below));
+    assert_eq!(b.write(reg::ARR, 10), refused(below));
+    assert_eq!(b.write(reg::CR1, OPM), refused(above));
+
+    let mut b = bench();
+    b.set(reg::CCR1, 5).set(reg::CCMR1, ocm(1, mode::RETRIGGERABLE_2));
+    assert_eq!(b.write(reg::CCER, CC1E), refused(above));
+}
