@@ -157,6 +157,17 @@ impl Bench {
         self.mcu.nets().level(net)
     }
 
+    /// Have the board send `bytes` on `net`, MSB first, to a controller in
+    /// mode 0 with [`HALF`] whose first frame starts at `start`.
+    fn answer(&mut self, net: NetId, start: u64, bytes: &[u8]) {
+        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        for (bit, cycle) in bytes.iter().copied().flat_map(bits).zip((start..).step_by(8)) {
+            let drive = if bit == 1 { Drive::High } else { Drive::Low };
+            let time = self.mcu.time_of_cycle(cycle);
+            self.mcu.schedule_drive(driver, drive, time);
+        }
+    }
+
     /// The SPI1 interrupt requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
         self.mcu.chip.io.interrupts(cycle) & 1 << IRQ != 0
@@ -563,10 +574,8 @@ fn a_floating_miso_is_a_finding() {
 fn unmodelled_settings_are_faults() {
     let mut b = bench();
     for (offset, value, what) in [
-        (reg::CR1, CONTROLLER | BIDIMODE, "half-duplex mode (BIDIMODE)"),
-        (reg::CR1, CONTROLLER | RXONLY, "receive-only mode (RXONLY)"),
+        (reg::CR1, CONTROLLER | RXONLY | BIDIMODE, "RXONLY together with BIDIMODE"),
         (reg::CR1, SPE, "target mode (SPE without MSTR)"),
-        (reg::CR1, MSTR | SPE, "hardware NSS as an input"),
         (reg::CR1, CONTROLLER | 1 << 11, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 12, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 13, "a reserved bit of SPI_CR1"),
@@ -579,6 +588,184 @@ fn unmodelled_settings_are_faults() {
         let text = b.refused(offset, value);
         assert!(text.contains("SPI1") && text.contains(what), "{what}: {text}");
     }
+}
+
+/// Receive-only mode (RXONLY) clocks SCK as soon as SPE is set, without
+/// waiting for TXFIFO, and MOSI stays an input.
+///
+/// RM section 27.3.2.3: "The clock signal is generated continuously as long as
+/// the SPI is enabled." Section 27.3.9.1: "These FIFOs are used in all SPI
+/// modes except for receiver-only mode".
+#[test]
+fn receive_only_mode_clocks_in_without_txfifo() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.miso, start, &[0xA5, 0x3C]);
+    b.set(reg::CR1, CONTROLLER | RXONLY | SPE);
+    let end = start + 16 * HALF;
+    assert_eq!(b.until(RXNE, true), end);
+    assert_eq!(b.receive(), 0xA5);
+    assert_eq!(b.level(b.mosi), Level::Floating);
+    // The second frame is under way.
+    b.at(end + 3 * HALF).set(reg::CR1, CONTROLLER | RXONLY);
+    let text = b.refused(reg::CR1, CONTROLLER | RXONLY | SPE);
+    assert!(text.contains("setting SPE before the last frame"), "{text}");
+    assert_eq!(b.until(BSY, false), end + 16 * HALF + 1);
+    assert_eq!(b.receive(), 0x3C);
+    b.at(end + 40 * HALF);
+    assert_eq!(b.level(b.sck), Level::Floating);
+    assert_eq!(b.edges(b.sck, start)[..32], clock(start, HALF, 16, Level::Low));
+    assert_eq!(b.read(reg::SR) & (RXNE | OVR), 0);
+}
+
+/// Clearing RXONLY stops the clock too, with SPE still set. SPI_DR takes no
+/// data in a receive-only mode, which does not use TXFIFO.
+///
+/// RM section 27.3.2.3: "The only way to stop the clock is to clear the RXONLY
+/// bit or the SPE bit and wait until the incoming pattern from the MISO pin is
+/// finished".
+#[test]
+fn clearing_rxonly_stops_the_clock_after_the_frame() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.miso, start, &[0x96]);
+    b.set(reg::CR1, CONTROLLER | RXONLY | SPE);
+    let text = b.mcu.write(SPI1 + reg::DR, Size::Byte, 1).unwrap_err().to_string();
+    assert!(text.contains("writing SPI_DR in a receive-only mode"), "{text}");
+    b.at(start + 3 * HALF).set(reg::CR1, CONTROLLER | SPE);
+    assert_eq!(b.until(BSY, false), start + 16 * HALF);
+    assert_eq!(b.receive(), 0x96);
+    b.at(start + 40 * HALF);
+    assert_eq!(b.edges(b.sck, start), clock(start, HALF, 8, Level::Low));
+}
+
+/// RXONLY and BIDIMODE cannot be set together: they choose the direction of
+/// the same data line in two different ways.
+#[test]
+fn rxonly_and_bidimode_together_are_refused() {
+    let mut b = bench();
+    let text = b.refused(reg::CR1, CONTROLLER | RXONLY | BIDIMODE);
+    assert!(text.contains("RXONLY together with BIDIMODE"), "{text}");
+}
+
+/// A half-duplex controller that sends drives MOSI and receives nothing: a
+/// frame leaves RXFIFO empty and does not set OVR.
+///
+/// RM section 27.4.1, BIDIOE: "1: Output enabled (transmit-only mode)."
+#[test]
+fn half_duplex_transmit_does_not_receive() {
+    let mut b = bench();
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | BIDIMODE | BIDIOE | SPE);
+    let written = b.now();
+    b.send(0xC3);
+    b.until(BSY, false);
+    assert_eq!(b.edges(b.sck, written), clock(written + 1, HALF, 8, Level::Low));
+    assert_eq!(b.mosi_at((0..8).map(|bit| written + 1 + (2 * bit + 1) * HALF)), bits(0xC3));
+    assert_eq!(b.read(reg::SR) & (RXNE | OVR), 0);
+}
+
+/// A half-duplex controller that receives reads the bidirectional line, which
+/// is the MOSI pin, and never sets BSY.
+///
+/// RM section 27.4.1, BIDIOE: "0: Output disabled (receive-only mode)".
+/// Section 27.3.10.3: BSY is held low "in the bidirectional receive mode of
+/// master mode (MSTR=1, BDM=1 and BDOE=0)".
+#[test]
+fn half_duplex_receive_reads_mosi_and_keeps_bsy_low() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.mosi, start, &[0xA5]);
+    b.set(reg::CR1, CONTROLLER | BIDIMODE | SPE);
+    for half in 1..16 {
+        assert_eq!(b.at(start + half * HALF).read(reg::SR) & BSY, 0, "held low during reception");
+    }
+    let text = b.refused(reg::CR1, CONTROLLER | BIDIMODE | BIDIOE | SPE);
+    assert!(text.contains("changing the direction of the transfer"), "{text}");
+    b.set(reg::CR1, CONTROLLER | BIDIMODE);
+    assert_eq!(b.until(RXNE, true), start + 16 * HALF);
+    assert_eq!(b.receive(), 0xA5);
+}
+
+/// Pulling NSS low while a controller watches it, with SSM and SSOE clear, is
+/// a mode fault, as SSI low is with SSM set.
+///
+/// RM section 27.3.5: "If the NSS pin is pulled low in this mode, the SPI
+/// enters master mode fault state".
+#[test]
+fn nss_low_is_a_mode_fault_for_a_controller_that_watches_it() {
+    let mut b = bench();
+    let nss = b.nss;
+    let pull = b.mcu.sim.build(b.bench).add_driver(nss, Electrical::PLACEHOLDER);
+    b.mcu.sim.drive(pull, Drive::PullUp);
+    b.set(reg::CR2, BYTES | ERRIE).set(reg::CR1, MSTR | SPE);
+    assert_eq!(b.read(reg::CR1) & (SPE | MSTR), SPE | MSTR);
+    b.mcu.sim.drive(pull, Drive::Low);
+    let later = b.now() + 2;
+    b.at(later);
+    assert_eq!(b.read(reg::CR1) & (SPE | MSTR), 0);
+    assert_eq!(b.read(reg::SR) & MODF, MODF);
+    assert!(b.requested(later));
+}
+
+/// A mode fault stops a frame that is under way.
+///
+/// RM section 27.3.11.1: "The SPE bit is cleared. This blocks all output from
+/// the device and disables the SPI interface."
+#[test]
+fn a_mode_fault_stops_the_frame() {
+    let mut b = bench();
+    let nss = b.nss;
+    let driver = b.mcu.sim.build(b.bench).add_driver(nss, Electrical::PLACEHOLDER);
+    b.mcu.sim.drive(driver, Drive::High);
+    let later = b.now() + 2;
+    b.at(later).set(reg::CR2, BYTES).set(reg::CR1, MSTR | 2 << 3 | SPE);
+    let start = b.now() + 1;
+    b.send(0xFF).at(start + 5 * HALF);
+    b.mcu.sim.drive(driver, Drive::Low);
+    b.at(start + 6 * HALF);
+    assert_eq!(b.read(reg::SR) & (MODF | BSY), MODF);
+    assert_eq!(b.level(b.sck), Level::Floating);
+    b.at(start + 20 * HALF);
+    assert_eq!(b.read(reg::SR) & RXNE, 0);
+}
+
+/// Raise HCLK to 48 MHz off the PLL, as RM sections 4.5, 4.8.1 and 8.6 have
+/// firmware do it.
+fn raise_to_48_mhz(mcu: &mut Standalone) {
+    const RCC: u32 = 0x4002_1000;
+    const FLASH_ACR: u32 = 0x4002_2000;
+    let icscr = mcu.read(RCC + 4, Size::Word).unwrap() & !0xFFFF | 0x90FF; // HSI at 24 MHz
+    mcu.write(RCC + 4, Size::Word, icscr).unwrap();
+    mcu.write(FLASH_ACR, Size::Word, 1).unwrap(); // LATENCY
+    mcu.write(RCC, Size::Word, 1 << 24 | 1 << 8).unwrap(); // PLLON, HSION
+    let now = mcu.time_of_cycle(mcu.cycles());
+    mcu.run_to(now + Time::from_us(15)).unwrap();
+    mcu.write(RCC + 8, Size::Word, 2).unwrap(); // SW: the PLL
+}
+
+/// SCK faster than 12 MHz is a finding, and 12 MHz itself is not.
+///
+/// PY32F030 Datasheet V1.8 table 5-35, fSCK: 12 MHz at most, on every part of
+/// the series.
+#[test]
+fn an_sck_above_12_mhz_is_a_finding() {
+    let mut b = bench();
+    raise_to_48_mhz(&mut b.mcu);
+    b.set(reg::CR2, BYTES).set(reg::CR1, MSTR | SSM | SSI | 1 << 3 | SPE); // BR 1: 12 MHz
+    b.send(0);
+    b.until(RXNE, true);
+    assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+    b.receive();
+    b.set(reg::CR1, MSTR | SSM | SSI | SPE); // BR 0: 24 MHz
+    let text = b.mcu.write(SPI1 + reg::DR, Size::Byte, 0).unwrap_err().to_string();
+    assert!(text.contains("SPI1_SCK"), "{text}");
+    assert!(text.contains("faster than its maximum clock frequency"), "{text}");
 }
 
 /// Changes that the manual rules out while SPE is set, or while a frame is
