@@ -27,10 +27,25 @@
 //! while two are already waiting stays in the shift register until a read of
 //! UDR0 makes room for it. A new start bit before that loses it and sets DOR0.
 //!
+//! # Flow control
+//!
+//! The USART1 of the ATmega16U2 (Atmel-7799E sections 18.10 and 18.11.5) and of
+//! the ATmega32U4 (Atmel-7766J sections 18.9 and 18.11.5) has hardware flow
+//! control, which UCSR1D switches on:
+//! - With RTSEN set, RTS is high while two bytes are waiting to be read. It
+//!   rises as the second is delivered. The datasheets have that "at 2/3 of the
+//!   last received stop bit", which the last voting sample is closest to.
+//! - With CTSEN set, a byte is sent only if CTS was low when it was last looked
+//!   at: when UDR1 is written, in the middle of a stop bit, and as CTSEN is
+//!   set. A byte held back goes out at the first tick of the bit clock after
+//!   CTS falls, and TXC1 waits for it.
+//!
 //! As for the timers, a flag raised at one clock edge requests its interrupt
 //! from the next edge on.
 // TODO: measure on hardware: the phase of the bit clock relative to a UDR0
-// write, and whether TXC0 is raised at the end of the stop bit.
+// write, and whether TXC0 is raised at the end of the stop bit. With flow
+// control: when RTS rises within the stop bit, and how long after CTS falls a
+// byte held back starts.
 //!
 //! Not modelled, and a fault when selected: other frame formats, parity,
 //! synchronous and SPI modes, multi-processor mode, and disabling the
@@ -41,7 +56,7 @@ use std::collections::VecDeque;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, Nets};
-use microsim_core::sim::{Clock, Time, join};
+use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
@@ -53,6 +68,8 @@ mod tests;
 pub const UCSR0A: u16 = 0xC0;
 pub const UCSR0B: u16 = 0xC1;
 pub const UCSR0C: u16 = 0xC2;
+/// UCSRnD, which the ATmega328P does not have. Others have it after UCSRnC.
+pub const UCSR0D: u16 = 0xC3;
 pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
@@ -66,6 +83,10 @@ pub const REGISTERS: [ModelledRegister; 5] = [
     ModelledRegister { name: "UBRR{n}", bytes: &[UBRR0L, UBRR0H], reset: Some(0) },
     ModelledRegister { name: "UDR{n}", bytes: &[UDR0], reset: Some(0) },
 ];
+
+/// The register of a USART with flow control, besides [`REGISTERS`].
+pub const FLOW_CONTROL: ModelledRegister =
+    ModelledRegister { name: "UCSR{n}D", bytes: &[UCSR0D], reset: Some(0) };
 
 // UCSR0A
 pub const RXC: u8 = 1 << 7;
@@ -83,6 +104,10 @@ pub const UDRIE: u8 = 1 << 5;
 pub const RXEN: u8 = 1 << 4;
 pub const TXEN: u8 = 1 << 3;
 const UCSZ02: u8 = 1 << 2;
+
+// UCSRnD
+pub const CTSEN: u8 = 1 << 1;
+pub const RTSEN: u8 = 1 << 0;
 
 /// UCSR0C for asynchronous 8N1, which is also its reset value.
 const FRAME_8N1: u8 = 0x06;
@@ -120,25 +145,42 @@ const DONE: usize = 2;
 /// USART0 as a peripheral of the chip.
 pub type Usart0 = Async<Regs>;
 
+/// How a USART reaches its pins.
+#[derive(Clone, Copy, Debug)]
+pub struct Wires {
+    /// A driver on a net that the port passes on to the TXD pin while the
+    /// USART drives it.
+    pub txd: DriverId,
+    /// High while the receiver is on, which makes the port turn the RXD pin
+    /// into an input.
+    pub rxen: DriverId,
+    /// The input that reads the RXD pin.
+    pub rxd: InputId,
+    /// On a USART with hardware flow control.
+    pub flow: Option<FlowWires>,
+}
+
+/// How a USART reaches the pins of its flow control.
+#[derive(Clone, Copy, Debug)]
+pub struct FlowWires {
+    /// A driver on a net that the port passes on to the RTS pin while the
+    /// USART drives it.
+    pub rts: DriverId,
+    /// High while CTSEN is set, for a port that turns the CTS pin into an
+    /// input then.
+    pub ctsen: DriverId,
+    /// The input that reads the CTS pin.
+    pub cts: InputId,
+}
+
 /// Create USART0.
-///
-/// It sends with `txd`, a driver on a net that the port passes on to the TXD
-/// pin while the USART drives it. It drives `rxen` high while the receiver
-/// is on, which makes the port turn the RXD pin into an input, and it
-/// receives from `rxd`, the input that reads the pin.
-pub fn usart0(txd: DriverId, rxen: DriverId, rxd: InputId) -> Usart0 {
-    placed(txd, rxen, rxd, Layout::as_on_the_atmega328p(), Vectors::default())
+pub fn usart0(wires: Wires) -> Usart0 {
+    placed(wires, Layout::as_on_the_atmega328p(), Vectors::default())
 }
 
 /// Like [`usart0`], with the registers and vectors where a device has them.
-pub fn placed(
-    txd: DriverId,
-    rxen: DriverId,
-    rxd: InputId,
-    layout: Layout,
-    vectors: Vectors,
-) -> Usart0 {
-    Async::new(Regs::new(txd, rxen, rxd, layout, vectors), behaviour)
+pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usart0 {
+    Async::new(Regs::new(wires, layout, vectors), behaviour)
 }
 
 /// Everything USART0 does over time.
@@ -147,16 +189,18 @@ async fn behaviour(cx: Cx<Regs>) {
 }
 
 async fn transmit(cx: &Cx<Regs>) {
-    let txd = cx.regs(|regs| regs.txd);
+    let txd = cx.regs(|regs| regs.wires.txd);
     loop {
         // Wait for a byte, then for the next tick of the bit clock.
         while cx.regs(|regs| regs.tx_buffer.is_none()) {
             cx.written().await;
         }
-        cx.until(cx.regs(|regs| regs.bit_tick_after(regs.tx_written_at))).await;
+        let released = clear_to_send(cx).await;
+        cx.until(cx.regs(|regs| regs.bit_tick_after(released.unwrap_or(regs.tx_written_at)))).await;
 
-        // Send frames back to back for as long as bytes keep coming.
-        while cx.regs(|regs| regs.tx_buffer.is_some()) {
+        // Send frames back to back for as long as bytes keep coming and may
+        // be sent.
+        while cx.regs(|regs| regs.tx_buffer.is_some() && !regs.held_back()) {
             let now = cx.now();
             let (byte, bit) = cx.regs(|regs| (regs.take_tx_byte(now), regs.bit_cycles()));
             cx.drive(txd, Drive::Low);
@@ -166,15 +210,31 @@ async fn transmit(cx: &Cx<Regs>) {
                 cx.clocks(bit).await;
             }
             cx.drive(txd, Drive::High);
-            cx.clocks(bit).await;
+            cx.clocks(bit / 2).await;
+            cx.access(Regs::sample_cts);
+            cx.clocks(bit - bit / 2).await;
         }
         let now = cx.now();
-        cx.regs(|regs| regs.transmit_complete(now));
+        cx.regs(|regs| regs.end_of_frames(now));
     }
 }
 
+/// Wait while CTS holds the transmitter back: the cycle it was released at,
+/// or `None` if it was not held back.
+async fn clear_to_send(cx: &Cx<Regs>) -> Option<u64> {
+    let cts = cx.regs(|regs| regs.wires.flow)?.cts;
+    let net = cx.nets(|nets, _| nets.input_net(cts));
+    let mut released = None;
+    while cx.regs(|regs| regs.held_back()) {
+        first([cx.written(), cx.changed(net)]).await;
+        cx.access(Regs::sample_cts);
+        released = Some(cx.now());
+    }
+    released
+}
+
 async fn receive(cx: &Cx<Regs>) {
-    let rxd = cx.regs(|regs| regs.rxd);
+    let rxd = cx.regs(|regs| regs.wires.rxd);
     let net = cx.nets(|nets, _| nets.input_net(rxd));
     loop {
         // Wait for a falling edge while enabled.
@@ -213,19 +273,25 @@ async fn receive(cx: &Cx<Regs>) {
         let now = cx.now();
         let (byte, frame_error) =
             cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
-        cx.regs(|regs| regs.receive(byte, frame_error, now));
+        cx.access(|regs, bus| {
+            let rts = regs.rts();
+            regs.receive(byte, frame_error, now);
+            regs.drive_rts(rts, bus);
+        });
     }
 }
 
 /// The registers and flags.
 #[derive(Clone)]
 pub struct Regs {
-    txd: DriverId,
-    rxen: DriverId,
-    rxd: InputId,
+    wires: Wires,
     ucsr0b: u8,
     double_speed: bool,
     ubrr: u16,
+    /// UCSRnD.
+    flow_control: u8,
+    /// Whether CTS was high when it was last looked at.
+    cts_high: bool,
     /// The transmit buffer is empty.
     udre: bool,
     txc: bool,
@@ -248,14 +314,14 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(txd: DriverId, rxen: DriverId, rxd: InputId, layout: Layout, vectors: Vectors) -> Self {
+    fn new(wires: Wires, layout: Layout, vectors: Vectors) -> Self {
         Regs {
-            txd,
-            rxen,
-            rxd,
+            wires,
             ucsr0b: 0,
             double_speed: false,
             ubrr: 0,
+            flow_control: 0,
+            cts_high: false,
             udre: true,
             txc: false,
             tx_buffer: None,
@@ -296,6 +362,7 @@ impl Regs {
             }
             UCSR0B => self.ucsr0b,
             UCSR0C => FRAME_8N1,
+            UCSR0D => self.flow_control,
             UBRR0L => self.ubrr as u8,
             UBRR0H => (self.ubrr >> 8) as u8,
             UDR0 => {
@@ -346,6 +413,13 @@ impl Regs {
                     });
                 }
             }
+            // "Do not set these bits": Atmel-7766J section 18.11.5.
+            UCSR0D if value & !(CTSEN | RTSEN) != 0 => {
+                return Err(PeripheralFault::Undefined {
+                    what: "setting a reserved bit of the USART's UCSRnD",
+                });
+            }
+            UCSR0D => self.flow_control = value,
             UBRR0H => self.ubrr = (self.ubrr & 0x00FF) | (u16::from(value & 0x0F) << 8),
             UBRR0L => {
                 self.ubrr = (self.ubrr & 0x0F00) | u16::from(value);
@@ -379,11 +453,52 @@ impl Regs {
         self.tx_buffer.take().expect("no byte waiting")
     }
 
-    /// The transmitter has run out of bytes.
-    pub fn transmit_complete(&mut self, cycle: u64) {
+    /// The transmitter has sent its last frame for now. TXC0 is raised if
+    /// no byte is held back.
+    fn end_of_frames(&mut self, cycle: u64) {
         self.tx_busy = false;
-        self.txc = true;
-        self.raised_at[DONE] = cycle;
+        if self.tx_buffer.is_none() {
+            self.txc = true;
+            self.raised_at[DONE] = cycle;
+        }
+    }
+
+    // ---- flow control ----
+
+    /// Whether CTS keeps the transmitter from starting a frame.
+    fn held_back(&self) -> bool {
+        self.flow_control & CTSEN != 0 && self.cts_high
+    }
+
+    /// Look at CTS, if it controls the transmitter.
+    fn sample_cts(&mut self, cx: &mut BusCx) {
+        let Some(FlowWires { cts, .. }) = self.wires.flow else { return };
+        if self.flow_control & CTSEN == 0 {
+            return;
+        }
+        let level = cx.nets.reading(cts);
+        let (net, time) = (cx.nets.input_net(cts), cx.clock.time_of_edge(cx.cycle));
+        if let Some(finding) = Finding::unclear_input(level, net, time, "a USART's CTS") {
+            cx.report(finding);
+        }
+        self.cts_high = level == Level::High;
+    }
+
+    /// What the USART does with RTS.
+    fn rts(&self) -> Drive {
+        match (self.flow_control & RTSEN != 0, self.rx_fifo.len()) {
+            (false, _) => Drive::HighZ,
+            (true, 2) => Drive::High,
+            (true, _) => Drive::Low,
+        }
+    }
+
+    /// Drive RTS, if that is not as `before`.
+    fn drive_rts(&self, before: Drive, cx: &mut BusCx) {
+        let rts = self.rts();
+        if let Some(flow) = self.wires.flow.filter(|_| rts != before) {
+            cx.drive(flow.rts, rts);
+        }
     }
 
     /// A start bit has been received, which a byte that still waits in the
@@ -460,7 +575,7 @@ impl Regs {
     /// The first receiver sample at or after the last change of what RXD
     /// reads: "sample 1" of a possible start bit.
     fn first_sample(&self, nets: &Nets, clock: &Clock, now: u64) -> u64 {
-        let (changed, _) = nets.reading_stretch_at(self.rxd, clock.time_of_edge(now));
+        let (changed, _) = nets.reading_stretch_at(self.wires.rxd, clock.time_of_edge(now));
         let cycle = clock.edge_at_or_after(changed).max(self.baud_origin);
         let period = self.sample_cycles();
         self.baud_origin + (cycle - self.baud_origin).div_ceil(period) * period
@@ -483,9 +598,9 @@ impl Regs {
     /// counts as high.
     fn vote(&self, first_sample: u64, bit: u64, nets: &Nets, clock: &Clock) -> bool {
         let samples = self.voting_samples(first_sample, bit);
-        let highs = samples
-            .iter()
-            .filter(|&&cycle| nets.reading_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
+        let highs = samples.iter().filter(|&&cycle| {
+            nets.reading_at(self.wires.rxd, clock.time_of_edge(cycle)) == Level::High
+        });
         highs.count() >= 2
     }
 
@@ -500,7 +615,7 @@ impl Regs {
     ) -> Option<(Time, Level)> {
         bits.flat_map(|bit| self.voting_samples(first_sample, bit))
             .map(|cycle| clock.time_of_edge(cycle))
-            .map(|time| (time, nets.reading_at(self.rxd, time)))
+            .map(|time| (time, nets.reading_at(self.wires.rxd, time)))
             .find(|&(_, level)| level.bit().is_none())
     }
 
@@ -518,13 +633,16 @@ impl Regs {
 }
 
 impl MemoryMapped for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(Regs::read(self, addr as u16)))
+        let rts = self.rts();
+        let value = Regs::read(self, addr as u16);
+        self.drive_rts(rts, cx);
+        Ok(value.into())
     }
 
-    /// Also makes the transmitter and the receiver take or release their
-    /// pins when TXEN0 or RXEN0 changes.
+    /// Also makes the transmitter, the receiver and the flow control take or
+    /// release their pins when their enable bits change.
     fn write(
         &mut self,
         addr: u32,
@@ -534,13 +652,24 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let was_enabled = (self.tx_enabled(), self.rx_enabled());
+        let (rts, flow_control) = (self.rts(), self.flow_control);
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;
         if self.tx_enabled() != was_enabled.0 {
             // An idle line is high.
-            cx.drive(self.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });
+            cx.drive(self.wires.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });
         }
         if self.rx_enabled() != was_enabled.1 {
-            cx.drive(self.rxen, if self.rx_enabled() { Drive::High } else { Drive::HighZ });
+            let rxen = if self.rx_enabled() { Drive::High } else { Drive::HighZ };
+            cx.drive(self.wires.rxen, rxen);
+        }
+        self.drive_rts(rts, cx);
+        let ctsen = self.flow_control & CTSEN != 0;
+        let changed = (self.flow_control ^ flow_control) & CTSEN != 0;
+        if let Some(flow) = self.wires.flow.filter(|_| changed) {
+            cx.drive(flow.ctsen, if ctsen { Drive::High } else { Drive::HighZ });
+        }
+        if self.layout.model(addr as u16) == UDR0 || changed {
+            self.sample_cts(cx);
         }
         Ok(())
     }

@@ -64,6 +64,7 @@ ATmega16U2-MU = { package = "32M1-A", checked = true }
 
 [peripheral.USART1]
 kind = "usart"
+variant = "flow_control_sets_direction"
 n = 1
 interrupts = { RX = 24, UDRE = 25, TX = 26 }
 gate = { register = "CPU.PRR1", bit = 0, off_when = 1, reset = true }

@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
 
 use super::*;
-use crate::device::{Model, Pin, SignalPin};
+use crate::device::{FlowPins, Model, Pin, SignalPin};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
     Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2,
@@ -81,8 +81,11 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // The model names its registers by the USART's number: UCSR1A
             // to UDR1, section 18.11.
-            Model::Usart { vectors, txd, rxd, .. } => {
-                assert_eq!(planned.addresses, [0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE]);
+            Model::Usart { vectors, txd, rxd, flow, .. } => {
+                assert_eq!(planned.addresses, [0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE, 0xCB]);
+                let flow_pins =
+                    FlowPins { rts: pin('B', 7), cts: pin('D', 5), override_direction: false };
+                assert_eq!(*flow, Some(flow_pins));
                 assert_eq!((vectors.rx, vectors.udre, vectors.tx), (25, 26, 27));
                 assert_eq!((*txd, *rxd), (pin('D', 3), pin('D', 2)));
             }
@@ -523,14 +526,12 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
     assert_eq!(mcu.cpu.r[20], 0x0F);
 }
 
-/// What the model does not have faults, naming the register: here UCSR1D,
-/// the USART's flow control (section 18.11.5), and OSCCAL, the RC
-/// oscillator's calibration (section 6.5.1).
+/// What the model does not have faults, naming the register: here
+/// OSCCAL, the RC oscillator's calibration (section 6.5.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega32u4(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0xCB, Size::Byte), unmodelled("UCSR1D"));
     assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
 }
 

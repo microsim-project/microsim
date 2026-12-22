@@ -35,7 +35,7 @@ use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, Model, Pin, Planned, SignalPin};
+use super::device::{Device, FlowPins, Model, Pin, Planned, SignalPin};
 use super::eeprom::{self, Eeprom};
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
@@ -1411,16 +1411,17 @@ fn port_pin_name(pin: &Pin) -> String {
 }
 
 /// The nets through which each USART takes its pins over, which the ports
-/// have to know before they are built: the driver of TXD, the driver of
-/// RXEN, and the input of the RXD pin.
+/// have to know before they are built. RTS shares the net of the timers'
+/// outputs in `output_nets` where the program sets its pin's direction.
 fn usart_pins<'a>(
     device: &'a Device,
     sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
-) -> BTreeMap<&'a str, (DriverId, DriverId, InputId)> {
+    output_nets: &mut OutputNets,
+) -> BTreeMap<&'a str, usart::Wires> {
     let mut usarts = BTreeMap::new();
     for planned in &device.models {
-        let Model::Usart { txd, rxd, .. } = &planned.model else { continue };
+        let Model::Usart { txd, rxd, flow, .. } = &planned.model else { continue };
         let name = &planned.name[..];
         let txd_net = sim.add_net(format!("{name}_TXD"));
         let rxen_net = sim.add_net(format!("{name}_RXEN"));
@@ -1433,7 +1434,24 @@ fn usart_pins<'a>(
         };
         port(txd, Takeover::Output(txd_net));
         let rxd = port(rxd, Takeover::Input(rxen_net));
-        usarts.insert(name, (txd_driver, rxen, rxd));
+        let mut flow_wires = None;
+        if let Some(FlowPins { rts, cts, override_direction }) = *flow {
+            let ctsen_net = sim.add_net(format!("{name}_CTSEN"));
+            let ctsen = sim.add_driver(ctsen_net, INTERNAL);
+            let rts_net = if override_direction {
+                let net = sim.add_net(format!("{name}_RTS"));
+                port(&rts, Takeover::Output(net));
+                port(&cts, Takeover::Input(ctsen_net));
+                net
+            } else {
+                output_net(&rts, sim, pins, output_nets)
+            };
+            let rts = sim.add_driver(rts_net, INTERNAL);
+            sim.push_pull(rts, "a USART's RTS");
+            let cts = pins[&cts.port].input(cts.bit);
+            flow_wires = Some(usart::FlowWires { rts, ctsen, cts });
+        }
+        usarts.insert(name, usart::Wires { txd: txd_driver, rxen, rxd, flow: flow_wires });
     }
     usarts
 }
@@ -1509,6 +1527,24 @@ fn twi_pins(
     Some(twi::Wires { enabled, scl, sda, scl_in, sda_in })
 }
 
+/// The nets that override pins' PORTx bits, by port and bit.
+type OutputNets = BTreeMap<(char, u8), NetId>;
+
+/// The net that overrides `pin`'s PORTx bit, for a peripheral's output there.
+fn output_net(
+    pin: &Pin,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+    output_nets: &mut OutputNets,
+) -> NetId {
+    *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
+        let net = sim.add_net(format!("P{}{}_OC", pin.port, pin.bit));
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::PortValue(net));
+        net
+    })
+}
+
 /// The drivers of each timer's compare outputs, `None` for an output without
 /// a pin.
 ///
@@ -1521,9 +1557,9 @@ fn timer_outputs<'a>(
     device: &'a Device,
     sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
+    output_nets: &mut OutputNets,
 ) -> BTreeMap<&'a str, Vec<Option<DriverId>>> {
     let mut timer_outputs = BTreeMap::new();
-    let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
     for planned in &device.models {
         let outputs = match &planned.model {
             Model::Timer8 { outputs, .. } => &outputs[..],
@@ -1534,13 +1570,7 @@ fn timer_outputs<'a>(
         let drivers: Vec<_> = outputs
             .iter()
             .map(|&pin| {
-                let pin = pin?;
-                let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
-                    let net = sim.add_net(format!("P{}{}_OC", pin.port, pin.bit));
-                    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                    port.take_over(pin.bit, Takeover::PortValue(net));
-                    net
-                });
+                let net = output_net(&pin?, sim, pins, output_nets);
                 let driver = sim.add_driver(net, INTERNAL);
                 sim.push_pull(driver, "a timer's compare output");
                 Some(driver)
@@ -1650,7 +1680,7 @@ struct Wiring<'a> {
     /// pin that carries the clock the chip runs from.
     clock: Option<InputId>,
     /// See [`usart_pins`].
-    usarts: BTreeMap<&'a str, (DriverId, DriverId, InputId)>,
+    usarts: BTreeMap<&'a str, usart::Wires>,
     /// See [`timer_outputs`].
     timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
     /// The VBUS pad's net, if the chip has a USB controller that senses it.
@@ -1924,9 +1954,7 @@ fn add_model(
             peripherals.push(name, wdt::placed(layout.clone(), *kind, *vector, hz, always_on))
         }
         Model::Usart { layout, vectors, .. } => {
-            let (txd_driver, rxen, rxd) = wiring.usarts[name];
-            let usart = usart::placed(txd_driver, rxen, rxd, layout.clone(), *vectors);
-            peripherals.push(name, usart)
+            peripherals.push(name, usart::placed(wiring.usarts[name], layout.clone(), *vectors))
         }
         Model::System { layout, clock_switch, pll, bod_sleep } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
@@ -2041,8 +2069,9 @@ impl Core for Cpu {
             xtal,
         };
 
-        let usarts = usart_pins(device, sim, &mut pins);
-        let timer_outputs = timer_outputs(device, sim, &mut pins);
+        let mut output_nets = OutputNets::new();
+        let usarts = usart_pins(device, sim, &mut pins, &mut output_nets);
+        let timer_outputs = timer_outputs(device, sim, &mut pins, &mut output_nets);
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let xmem = xmem_pins(device, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);

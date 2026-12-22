@@ -7,6 +7,10 @@ interrupts = ["RX", "UDRE", "TX"]
 # input or output, and RTS and CTS its flow control signals, section 18.10.
 signals = { TXD = "out", RXD = "in", XCK = "inout", RTS = "out", CTS = "in" }
 
+# Table 12-10: RTSEN makes the RTS pin an output, and CTSEN the CTS pin an
+# input, whatever DDRx says.
+variants = ["flow_control_sets_direction"]
+
 [register]
 "UCSR{n}A" = { reset = 0x20, checked = true }             # 18.11.2
 "UCSR{n}B" = { reset = 0x00, checked = true }             # 18.11.3

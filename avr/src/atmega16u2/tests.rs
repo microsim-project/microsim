@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use super::*;
-use crate::device::{Model, Pin, SignalPin};
+use crate::device::{FlowPins, Model, Pin, SignalPin};
 use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
 use crate::{exint, usb, wdt};
 
@@ -83,8 +83,11 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             }
             // The model names its registers by the USART's number: UCSR1A
             // to UDR1, section 18.11.
-            Model::Usart { vectors, txd, rxd, .. } => {
-                assert_eq!(planned.addresses, [0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE]);
+            Model::Usart { vectors, txd, rxd, flow, .. } => {
+                assert_eq!(planned.addresses, [0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE, 0xCB]);
+                let flow_pins =
+                    FlowPins { rts: pin('D', 6), cts: pin('D', 7), override_direction: true };
+                assert_eq!(*flow, Some(flow_pins));
                 assert_eq!((vectors.rx, vectors.udre, vectors.tx), (23, 24, 25));
                 assert_eq!((*txd, *rxd), (pin('D', 3), pin('D', 2)));
             }
@@ -295,13 +298,12 @@ fn port_c_has_no_pc3() {
 }
 
 /// What the model does not have faults, naming the register: here the
-/// analog comparator's ACSR (section 22.2.1) and UCSR1D, the
-/// USART's flow control (section 18.11.5).
+/// analog comparator's ACSR and ACMUX (sections 22.2.1 and 22.2.2).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    for (addr, name) in [(0x50, "ACSR"), (0xCB, "UCSR1D")] {
+    for (addr, name) in [(0x50, "ACSR"), (0x7D, "ACMUX")] {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
     }
 }

@@ -181,6 +181,17 @@ pub(crate) struct Planned {
     pub model: Model,
 }
 
+/// The pins of a USART's hardware flow control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowPins {
+    pub rts: Pin,
+    pub cts: Pin,
+    /// Whether the USART makes RTS an output and CTS an input whatever DDRx
+    /// says, as Atmel-7799E table 12-10 has it. Otherwise the program sets
+    /// DDRx: Atmel-7766J section 18.11.5.
+    pub override_direction: bool,
+}
+
 #[derive(Debug)]
 pub(crate) enum Model {
     Timer8 {
@@ -226,6 +237,8 @@ pub(crate) enum Model {
         vectors: usart::Vectors,
         txd: Pin,
         rxd: Pin,
+        /// On a USART with hardware flow control.
+        flow: Option<FlowPins>,
     },
     Spi {
         layout: Layout,
@@ -669,13 +682,28 @@ fn plan_timer10(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     Ok(())
 }
 
+/// A USART. UCSRnD tells one with hardware flow control.
 fn plan_usart(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &usart::REGISTERS)?;
+    let ucsrnd = peripheral.n.as_ref().map(|n| format!("UCSR{n}D"));
+    let has_flow =
+        peripheral.registers.iter().any(|register| Some(&register.name) == ucsrnd.as_ref());
+    let mut registers = usart::REGISTERS.to_vec();
+    let mut flow = None;
+    if has_flow {
+        registers.push(usart::FLOW_CONTROL);
+        flow = Some(FlowPins {
+            rts: planner.signal(peripheral, "RTS")?,
+            cts: planner.signal(peripheral, "CTS")?,
+            override_direction: peripheral.variant.as_deref()
+                == Some("flow_control_sets_direction"),
+        });
+    }
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let [rx, udre, tx] = usart::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = usart::Vectors { rx: rx?, udre: udre?, tx: tx? };
     let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
-    let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd? };
+    let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd?, flow };
     planner.add(name, addresses, model);
     Ok(())
 }

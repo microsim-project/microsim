@@ -89,7 +89,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((layout, *vector), (&Layout::default(), 6));
             }
             Model::Spm { .. } => panic!("self-programming on the ATmega328P is modelled"),
-            Model::Usart { layout, vectors, txd, rxd } => {
+            Model::Usart { layout, vectors, txd, rxd, flow } => {
+                assert_eq!(*flow, None);
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
             }

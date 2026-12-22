@@ -15,6 +15,8 @@ use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
 use crate::testing::{in_atmega328p, in_peripheral, label, load_elf, part_on};
 
+mod flow_control;
+
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;
 const BIT: Time = Time::from_ps(BIT_CYCLES * CYCLE_PS);
