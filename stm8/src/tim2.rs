@@ -64,11 +64,22 @@
 //! In input mode, a channel captures the counter in CCRi at the edges of its
 //! input that CCiP selects, every 2^ICiPSC edges, once CCiE is set (section
 //! 17.5.3). Each channel reads its own pin or that of the other channel of
-//! its pair, CC1 and CC2 or CC3 and CC4 (CCiS). An edge is seen at the first
-//! cycle of fMASTER after it, as there is no filter. A capture sets CCiIF,
+//! its pair, CC1 and CC2 or CC3 and CC4 (CCiS). Without a filter, an edge
+//! is seen at the first cycle of fMASTER after it. A capture sets CCiIF,
 //! and CCiOF if CCiIF was already set. Reading CCRiL clears CCiIF.
+//!
+//! ICiF selects a filter: "N events are needed to validate a transition on
+//! the output", sampled at fSAMPLING, fMASTER or a fraction of it (sections
+//! 17.7.9 and 18.6.8, IC1F). The model samples on the cycles of fMASTER
+//! that are multiples of fSAMPLING's divider, each sample reading the input
+//! as it was just before, and the filter's output, TIiF, takes a new level
+//! at the Nth sample in a row that reads it, which is when the edge is
+//! seen. A pulse that fewer samples catch is lost. The filter starts at
+//! its input's level as the channel starts to capture.
 // TODO: measure on hardware: how many cycles an edge takes to be captured,
-// which the input's synchroniser adds; how long after UG the counter steps;
+// which the input's synchroniser adds; where fSAMPLING's samples fall
+// against fMASTER's cycles, and what a filter starts from; how long after
+// UG the counter steps;
 // at which cycle a channel's output changes against the counter; and whether
 // the repetition counter counts while UDIS is set.
 //!
@@ -109,11 +120,11 @@
 //! break acts "even if no clock is provided to the timer" (section 17.5.8).
 //!
 //! Not modelled, and a fault when selected: OPM, which TIM2 and TIM3 lack
-//! but whose bit stops the counter (section 18.6.1), the input filters, a
-//! counter or CCRi written while the other byte's write makes it pass ARR,
-//! ARR written below the counter without preload, ARR = 0, which blocks the
-//! counter, changing CCiS while CCiE is set, which the hardware does not
-//! take, writing CCRi in capture mode, where it is read-only, a capture
+//! but whose bit stops the counter (section 18.6.1), changing ICiF while
+//! CCiE is set, a counter or CCRi written while the other byte's write makes it
+//! pass ARR, ARR written below the counter without preload, ARR = 0, which
+//! blocks the counter, changing CCiS while CCiE is set, which the hardware does
+//! not take, writing CCRi in capture mode, where it is read-only, a capture
 //! from a channel without a pin, and reserved bits and values. On TIM1 too:
 //! the clock/trigger controller (SMCR, ETR and a capture from TRC), the
 //! preloaded control bits (CCPC and COMS) and COMG, the write protection
@@ -481,9 +492,45 @@ struct Channel {
     reference: bool,
     /// Edges counted by the input prescaler.
     edges: u32,
+    /// The filtered input, TIiF, while the channel captures through a
+    /// filter.
+    filtered: Option<Filtered>,
     /// OCi, and OCiN on the channels that have it.
     main: Output,
     complementary: Option<Output>,
+}
+
+/// The output of a channel's input filter, TIiF: its level, and the first
+/// cycle from which a sample may begin to change it.
+#[derive(Clone, Copy, Debug)]
+struct Filtered {
+    level: Level,
+    from: u64,
+}
+
+/// fSAMPLING's divider of fMASTER, and the samples N in a row at a new level
+/// that change the filter's output, for ICiF, if it filters. Sections
+/// 17.7.9 and 18.6.8, IC1F.
+fn filter(ccmr: u8) -> Option<(u64, u32)> {
+    let (divider, samples) = match (ccmr & ICF) >> 4 {
+        0b0000 => return None,
+        0b0001 => (1, 2),
+        0b0010 => (1, 4),
+        0b0011 => (1, 8),
+        0b0100 => (2, 6),
+        0b0101 => (2, 8),
+        0b0110 => (4, 6),
+        0b0111 => (4, 8),
+        0b1000 => (8, 6),
+        0b1001 => (8, 8),
+        0b1010 => (16, 5),
+        0b1011 => (16, 6),
+        0b1100 => (16, 8),
+        0b1101 => (32, 5),
+        0b1110 => (32, 6),
+        _ => (32, 8),
+    };
+    Some((divider, samples))
 }
 
 impl Channel {
@@ -609,6 +656,7 @@ pub fn new(
         frozen: false,
         reference: false,
         edges: 0,
+        filtered: None,
         main: Output::new(driver),
         complementary: complementary.get(index).map(|&driver| Output::new(driver)),
     };
@@ -756,6 +804,7 @@ impl Regs {
     /// input and every edge of an input at or before `cycle`, in the order
     /// they came.
     pub fn sync(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+        self.start_filters(nets, clock);
         loop {
             let event = self.next_event().filter(|&(at, _)| at <= cycle);
             let brake = self.next_break(nets, clock, cycle);
@@ -779,6 +828,7 @@ impl Regs {
                                 self.edge(channel, at);
                             }
                         }
+                        self.change_filters(at, nets, clock);
                     }
                     self.seen = at;
                 }
@@ -1049,29 +1099,107 @@ impl Regs {
     }
 
     /// The first cycle after the edges seen and at or before `cycle` at
-    /// which a capturing input has an edge of its polarity, with the edges
-    /// of each channel then.
+    /// which a capturing input has an edge of its polarity, or a filter's
+    /// output changes, with the edges of each channel then.
     fn next_edges(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, Vec<u32>)> {
         // An edge at a time from that of cycle `seen` on is seen after it,
         // and one before the time of `cycle` by then.
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let wanted = |index: usize| {
+            let falling = self.channels[index].ccer & CCP != 0;
+            if falling { (Level::High, Level::Low) } else { (Level::Low, Level::High) }
+        };
         let edges = |index: usize| {
             let input = self.input(index).flatten()?.input;
-            let falling = self.channels[index].ccer & CCP != 0;
-            let wanted =
-                if falling { (Level::High, Level::Low) } else { (Level::Low, Level::High) };
+            if self.channels[index].filtered.is_some() {
+                return None;
+            }
+            let wanted = wanted(index);
             let edges = nets.reading_changes_in(input, from..to);
             let edges = edges.filter(move |change| (change.from, change.to) == wanted);
             Some(edges.map(move |change| clock.edge_at_or_after(change.time + Time::from_ps(1))))
         };
-        let earliest = (0..self.channels.len()).filter_map(|i| edges(i)?.next()).min()?;
+        let flip = |index: usize| {
+            self.next_flip(index, nets, clock).filter(|&(at, _)| at > self.seen && at <= cycle)
+        };
+        let unfiltered = (0..self.channels.len()).filter_map(|i| edges(i)?.next());
+        let filtered = (0..self.channels.len()).filter_map(|i| flip(i).map(|(at, _)| at));
+        let earliest = unfiltered.chain(filtered).min()?;
         let counts = (0..self.channels.len())
-            .map(|index| match edges(index) {
-                Some(cycles) => cycles.filter(|&at| at == earliest).count() as u32,
-                None => 0,
+            .map(|index| match (edges(index), flip(index)) {
+                (Some(cycles), _) => cycles.filter(|&at| at == earliest).count() as u32,
+                (None, Some((at, level))) if at == earliest => {
+                    let before = self.channels[index].filtered.map(|filter| filter.level);
+                    u32::from(before.map(|before| (before, level)) == Some(wanted(index)))
+                }
+                (None, _) => 0,
             })
             .collect();
         Some((earliest, counts))
+    }
+
+    /// Start the filters of the channels that capture through one, and stop
+    /// those of the others. A filter starts at its input's level, from the
+    /// cycle after the edges seen.
+    fn start_filters(&mut self, nets: &Nets, clock: &Clock) {
+        let seen = self.seen;
+        for index in 0..self.channels.len() {
+            let input = self.input(index).flatten().map(|pin| pin.input);
+            let channel = &mut self.channels[index];
+            match (input, filter(channel.ccmr)) {
+                (Some(input), Some(_)) if channel.filtered.is_none() => {
+                    let level = nets.reading_before(input, clock.time_of_edge(seen + 1));
+                    channel.filtered = Some(Filtered { level, from: seen + 1 });
+                }
+                (Some(_), Some(_)) => {}
+                _ => channel.filtered = None,
+            }
+        }
+    }
+
+    /// Change the output of each filter that changes at `cycle`.
+    fn change_filters(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+        for index in 0..self.channels.len() {
+            if let Some((at, level)) = self.next_flip(index, nets, clock)
+                && at == cycle
+            {
+                self.channels[index].filtered = Some(Filtered { level, from: cycle + 1 });
+            }
+        }
+    }
+
+    /// The next cycle at which the output of channel `index`'s filter
+    /// changes, with its new level, as its input reads so far and stays.
+    ///
+    /// The filter samples its input at fSAMPLING, on the cycles of fMASTER
+    /// that are multiples of its divider, and changes its output once N
+    /// samples in a row read a new level. A sample at a cycle reads what
+    /// the input read just before it, as an edge without a filter is seen
+    /// at the cycle after it.
+    fn next_flip(&self, index: usize, nets: &Nets, clock: &Clock) -> Option<(u64, Level)> {
+        let channel = &self.channels[index];
+        let Filtered { level, from } = channel.filtered?;
+        let (divider, samples) = filter(channel.ccmr)?;
+        let input = self.input(index).flatten()?.input;
+        let align = |cycle: u64| cycle.div_ceil(divider) * divider;
+        let read = |sample: u64| nets.reading_before(input, clock.time_of_edge(sample));
+        let mut sample = align(from);
+        loop {
+            let new = read(sample);
+            if new == level {
+                // The first sample that can read otherwise is the first
+                // after the input's next change.
+                let time = clock.time_of_edge(sample);
+                let change = nets.reading_changes_in(input, time..).next()?;
+                sample = align(clock.edge_at_or_after(change.time + Time::from_ps(1)));
+                continue;
+            }
+            let run = (1..samples).map(|k| sample + u64::from(k) * divider);
+            match run.clone().find(|&at| read(at) != new) {
+                None => return Some((sample + u64::from(samples - 1) * divider, new)),
+                Some(broken) => sample = broken,
+            }
+        }
     }
 
     /// An edge of channel `index`'s input at `cycle`, which the input
@@ -1112,6 +1240,10 @@ impl Regs {
             let change = nets.reading_changes_in(pin.input, end..).next()?;
             Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         });
+        let flips = (0..self.channels.len())
+            .filter_map(|index| self.next_flip(index, nets, clock))
+            .map(|(at, _)| at)
+            .filter(|&at| at > cycle);
         let enabled = self.sr1 & self.ier;
         let pending = (0..8)
             .filter(|&bit| enabled & 1 << bit != 0 && self.raised_at[bit] >= cycle)
@@ -1119,7 +1251,7 @@ impl Regs {
         let outputs =
             self.channels.iter().flat_map(|c| iter::once(&c.main).chain(&c.complementary));
         let dead_times = outputs.filter_map(|output| output.pending(cycle));
-        let next = self.next_event().map(|(at, _)| at).into_iter().chain(changes);
+        let next = self.next_event().map(|(at, _)| at).into_iter().chain(changes).chain(flips);
         next.chain(pending).chain(dead_times).min()
     }
 
@@ -1414,7 +1546,9 @@ impl Regs {
                 // out (section 17.7.9).
             }
             0b00 => self.reserved(value, OCM | OCPE | CCS)?,
-            _ if value & ICF != 0 => return self.unmodelled("a timer channel's input filter"),
+            _ if channel.enabled() && value & ICF != channel.ccmr & ICF => {
+                return self.unmodelled("changing a timer channel's ICiF while CCiE is set");
+            }
             0b01 => {}
             0b10 if tim1 || index < 2 => {}
             0b11 if tim1 && index < 2 => {

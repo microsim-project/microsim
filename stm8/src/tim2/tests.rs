@@ -379,6 +379,81 @@ fn a_rising_edge_captures_the_counter_in_ccri() {
     assert_eq!(read16(&mut mcu, CCR2H), 301, "the falling edge did not capture");
 }
 
+/// RM0016 rev 14 section 18.6.8, IC1F: "N events are needed to validate a
+/// transition on the output", with 0011 "fSAMPLING= fMASTER, N = 8", and
+/// section 17.5.3: "a transition on TI1 is valid only when eight
+/// consecutive samples with the new level have been detected". The edge
+/// between cycles 100 and 101 is sampled from 101 on, and the eighth sample,
+/// at 108, captures.
+#[test]
+fn a_filter_captures_at_the_nth_sample_of_the_new_level() {
+    let mut mcu = idle();
+    let pd3 = board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x31);
+    write(&mut mcu, CCER1, 0x10);
+    let cen = start(&mut mcu, 0);
+    drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
+    run_to(&mut mcu, cen, 107);
+    assert_eq!(read(&mut mcu, SR1), 0, "seven samples");
+    run_to(&mut mcu, cen, 150);
+    assert_eq!(read(&mut mcu, SR1), CC2IF);
+    assert_eq!(read16(&mut mcu, CCR2H), 108);
+}
+
+/// RM0016 rev 14 section 17.5.3: "if the input signal is unstable for up
+/// to five tMASTER cycles when it toggles, the filter duration must be
+/// performed for longer than five clock cycles". A pulse that only five
+/// samples catch does not get through a filter of 8, and a level that
+/// stays does.
+#[test]
+fn a_pulse_shorter_than_the_filter_is_not_captured() {
+    let mut mcu = idle();
+    let pd3 = board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x31);
+    write(&mut mcu, CCER1, 0x10);
+    let cen = start(&mut mcu, 0);
+    drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
+    drive_at(&mut mcu, pd3, cen + 105, Drive::Low, true);
+    run_to(&mut mcu, cen, 150);
+    assert_eq!(read(&mut mcu, SR1), 0, "filtered out");
+    drive_at(&mut mcu, pd3, cen + 200, Drive::High, true);
+    run_to(&mut mcu, cen, 250);
+    assert_eq!(read16(&mut mcu, CCR2H), 208);
+}
+
+/// RM0016 rev 14 section 18.6.8, IC1F: 0110 is "fSAMPLING= fMASTER/4, N =
+/// 6". The model samples on the cycles of fMASTER that are multiples of 4,
+/// and the sixth sample of the new level captures, 20 cycles after the
+/// first.
+#[test]
+fn a_filter_samples_at_fsampling() {
+    let mut mcu = idle();
+    let pd3 = board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x61);
+    write(&mut mcu, CCER1, 0x10);
+    let cen = start(&mut mcu, 0);
+    drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
+    run_to(&mut mcu, cen, 150);
+    let first = (cen + 101).div_ceil(4) * 4;
+    assert_eq!(u64::from(read16(&mut mcu, CCR2H)), first + 20 - cen);
+}
+
+/// The model starts a filter as its channel starts to capture, so a change
+/// of ICiF while CCiE is set faults.
+#[test]
+fn changing_the_filter_while_the_channel_captures_faults() {
+    let mut mcu = idle();
+    board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x31);
+    write(&mut mcu, CCER1, 0x10);
+    let what = "changing a timer channel's ICiF while CCiE is set";
+    assert_eq!(
+        mcu.write(CCMR2, Size::Byte, 0x11),
+        Err(in_u1(named("TIM2", PeripheralFault::Unmodelled { what })))
+    );
+    write(&mut mcu, CCMR2, 0x31);
+}
+
 /// On the STM8S103F3, TIM1_BKIN is on PB5 only with AFR4 (DS6120 rev 15
 /// table 6), which is not modelled, so enabling the break input faults.
 #[test]
@@ -409,6 +484,22 @@ fn a_capture_requests_the_interrupt_by_itself() {
     run_to(&mut mcu, cen, 101);
     let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << 14 != 0;
     assert_eq!((requested(cen + 101), requested(cen + 102)), (false, true));
+}
+
+/// A filtered capture requests the interrupt by itself too, from the cycle
+/// after the eighth sample of the new level.
+#[test]
+fn a_filtered_capture_requests_the_interrupt_by_itself() {
+    let mut mcu = idle();
+    let pd3 = board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x31);
+    write(&mut mcu, CCER1, 0x10);
+    write(&mut mcu, IER, CC2IF);
+    let cen = start(&mut mcu, 0);
+    drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
+    run_to(&mut mcu, cen, 108);
+    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << 14 != 0;
+    assert_eq!((requested(cen + 108), requested(cen + 109)), (false, true));
 }
 
 /// RM0016 rev 14 section 18.6.11: with CCiP set, "Capture is done on a
@@ -634,7 +725,6 @@ fn what_is_not_modelled_faults() {
         mcu.write(PSCR, Size::Byte, 0x10),
         unmodelled("setting a reserved bit of TIM2 or TIM3")
     );
-    assert_eq!(mcu.write(CCMR1, Size::Byte, 0x11), unmodelled("a timer channel's input filter"));
     assert_eq!(
         mcu.write(CCMR1, Size::Byte, 0x03),
         unmodelled("a reserved CCiS of a timer channel")
