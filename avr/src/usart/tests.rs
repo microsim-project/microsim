@@ -5,6 +5,7 @@
 //! out by hand from the timing model in `usart.rs`.
 
 use microsim_asm::avr_asm;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
@@ -442,13 +443,14 @@ fn a_missing_stop_bit_sets_the_frame_error_flag() {
     assert_eq!(mcu.cpu.r[21], UDRE, "the flag belongs to the byte and goes with it");
 }
 
-/// A third frame while two are unread is lost, and DOR0 is set.
+/// A third frame while two are unread waits in the shift register, and a read
+/// makes room for it.
 ///
 /// DS40002061B section 20.7.4: "A Data OverRun occurs when the receive buffer
 /// is full (two characters), it is a new character waiting in the Receive
 /// Shift Register, and a new start bit is detected."
 #[test]
-fn a_third_unread_byte_is_dropped_and_flagged() {
+fn a_third_unread_byte_waits_in_the_shift_register() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, 1
@@ -475,10 +477,70 @@ fn a_third_unread_byte_is_dropped_and_flagged() {
         send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i as u64), BIT, byte, true);
     }
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.r[17], RXC | UDRE | DOR);
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x11, 0x22));
-    assert_eq!(mcu.cpu.r[22], RXC | UDRE, "the first read clears the overrun flag");
-    assert_eq!(mcu.cpu.r[23], UDRE);
+    for flags in [17, 22, 23] {
+        assert_eq!(mcu.cpu.r[flags], RXC | UDRE);
+    }
+    assert_eq!(mcu.read(0xC6, Size::Byte), Ok(0x33));
+    assert_eq!(mcu.read(0xC0, Size::Byte), Ok(UDRE.into()));
+}
+
+/// The start bit of a fourth frame loses the third, and sets DOR0, which is
+/// "valid until the receive buffer (UDRn) is read": DS40002061B sections
+/// 20.7.4 and 20.11.2. The fourth frame waits in its place.
+#[test]
+fn a_fourth_unread_byte_loses_the_third_and_sets_the_overrun_flag() {
+    let mut mcu = receive_unread();
+    let sender = attach_sender(&mut mcu);
+    let frame = |i: u64| START + cycle(10 * BIT_CYCLES * i);
+    for (i, byte) in [0x11, 0x22, 0x33, 0x44].into_iter().enumerate() {
+        send(&mut mcu, sender, frame(i as u64), BIT, byte, true);
+    }
+    let read = |mcu: &mut Standalone, addr| mcu.read(addr, Size::Byte).unwrap() as u8;
+    // The start bit is decided on sample 10 of 16.
+    let decided = frame(3) + cycle(BIT_CYCLES * 10 / 16);
+    mcu.run_to(decided - cycle(4)).unwrap();
+    assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE);
+    mcu.run_to(decided + cycle(4)).unwrap();
+    assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE | DOR);
+    mcu.run_to(frame(5)).unwrap();
+    assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE | DOR);
+    assert_eq!(read(&mut mcu, 0xC6), 0x11);
+    assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE);
+    assert_eq!([(); 2].map(|()| read(&mut mcu, 0xC6)), [0x22, 0x44]);
+    assert_eq!(read(&mut mcu, 0xC0), UDRE);
+}
+
+/// Disabling the receiver flushes the byte in the shift register with the
+/// others: DS40002061B section 20.7.6.
+#[test]
+fn disabling_the_receiver_loses_the_byte_in_the_shift_register() {
+    let mut mcu = receive_unread();
+    let sender = attach_sender(&mut mcu);
+    for i in 0..3 {
+        send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i), BIT, 0x55, true);
+    }
+    mcu.run_to(START + cycle(10 * BIT_CYCLES * 3)).unwrap();
+    for ucsr0b in [0, super::RXEN] {
+        mcu.write(0xC1, Size::Byte, ucsr0b.into()).unwrap();
+    }
+    assert_eq!(mcu.read(0xC0, Size::Byte), Ok(UDRE.into()));
+    assert_eq!(mcu.read(0xC6, Size::Byte), Ok(0));
+    assert_eq!(mcu.read(0xC0, Size::Byte), Ok(UDRE.into()));
+}
+
+/// A chip that receives at 500 kBd and never reads UDR0.
+fn receive_unread() -> Standalone {
+    load_elf(avr_asm!(
+        "
+            ldi r16, 1
+            sts UBRR0L, r16
+            ldi r16, 1 << RXEN0
+            sts UCSR0B, r16
+        done:
+            rjmp done
+        "
+    ))
 }
 
 // ---- both directions ----

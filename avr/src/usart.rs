@@ -24,14 +24,13 @@
 //! and 10 (4, 5 and 6 with U2X0). A start bit that votes high is dropped as
 //! noise. The byte is delivered, and RXC0 raised, at the last voting sample
 //! of the stop bit. A stop bit that votes low sets FE0. A byte that arrives
-//! while two are already waiting is dropped and sets DOR0.
+//! while two are already waiting stays in the shift register until a read of
+//! UDR0 makes room for it. A new start bit before that loses it and sets DOR0.
 //!
 //! As for the timers, a flag raised at one clock edge requests its interrupt
 //! from the next edge on.
 // TODO: measure on hardware: the phase of the bit clock relative to a UDR0
 // write, and whether TXC0 is raised at the end of the stop bit.
-// TODO: on hardware a third received byte waits in the shift register until
-// the next start bit before it is lost.
 //!
 //! Not modelled, and a fault when selected: other frame formats, parity,
 //! synchronous and SPI modes, multi-processor mode, and disabling the
@@ -207,6 +206,7 @@ async fn receive(cx: &Cx<Regs>) {
         if cx.nets(|nets, clock| cx.regs(|regs| regs.vote(first_sample, 0, nets, clock))) {
             continue;
         }
+        cx.regs(Regs::start_bit);
 
         cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 9))).await;
         report_floating(1..10);
@@ -236,6 +236,8 @@ pub struct Regs {
     pub tx_busy: bool,
     /// Received bytes with their frame-error flag.
     rx_fifo: VecDeque<(u8, bool)>,
+    /// The byte that waits in the shift register while the FIFO is full.
+    rx_shifted: Option<(u8, bool)>,
     overrun: bool,
     /// The cycle at which each interrupt condition last became true.
     raised_at: [u64; 3],
@@ -260,6 +262,7 @@ impl Regs {
             tx_written_at: 0,
             tx_busy: false,
             rx_fifo: VecDeque::new(),
+            rx_shifted: None,
             overrun: false,
             raised_at: [0; 3],
             baud_origin: 0,
@@ -298,7 +301,9 @@ impl Regs {
             UDR0 => {
                 // Reading takes the oldest byte and clears the overrun flag.
                 self.overrun = false;
-                self.rx_fifo.pop_front().map_or(0, |(byte, _)| byte)
+                let oldest = self.rx_fifo.pop_front();
+                self.rx_fifo.extend(self.rx_shifted.take());
+                oldest.map_or(0, |(byte, _)| byte)
             }
             _ => unreachable!("not a USART register: {addr:#x}"),
         }
@@ -330,6 +335,7 @@ impl Regs {
                 self.ucsr0b = value & 0xF8;
                 if !self.rx_enabled() {
                     self.rx_fifo.clear();
+                    self.rx_shifted = None;
                     self.overrun = false;
                 }
             }
@@ -380,13 +386,19 @@ impl Regs {
         self.raised_at[DONE] = cycle;
     }
 
+    /// A start bit has been received, which a byte that still waits in the
+    /// shift register is lost to.
+    fn start_bit(&mut self) {
+        self.overrun |= self.rx_shifted.take().is_some();
+    }
+
     /// Deliver a received byte.
     pub fn receive(&mut self, byte: u8, frame_error: bool, cycle: u64) {
         if !self.rx_enabled() {
             return;
         }
         if self.rx_fifo.len() == 2 {
-            self.overrun = true;
+            self.rx_shifted = Some((byte, frame_error));
             return;
         }
         if self.rx_fifo.is_empty() {
