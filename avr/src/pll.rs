@@ -68,6 +68,8 @@ pub enum Kind {
 /// section 15.3.1, so that firmware that does not poll PLOCK is not lucky.
 /// Atmel-7799E section 8.11.6 says "several ms" too, and Atmel-7707 section
 /// 6.9.2, of the AT90USB82/162 with the same PLL, "about 1ms up to 100 ms".
+/// It is no parameter of a chip, as no table of a datasheet gives it, and the
+/// texts disagree.
 // TODO: measure on hardware.
 pub const LOCK_TIME: Time = Time::from_ms(1);
 

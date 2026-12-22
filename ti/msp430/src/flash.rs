@@ -169,7 +169,8 @@ pub const FRKEY: u16 = 0x9600;
 pub const FTG: RangeInclusive<u64> = 257_000..=476_000;
 
 /// The cycles of fFTG that the operations take, which "are hardwired into
-/// the Flash Controller's state machine". SLAS735J "Flash Memory".
+/// the Flash Controller's state machine". SLAS735J "Flash Memory". They are the
+/// same on every chip, and so no parameters of it.
 pub mod cycles {
     /// tWord, a byte or word write.
     pub const WORD: u64 = 30;
@@ -190,6 +191,9 @@ pub mod cycles {
 
 /// tCPT, the most time a block may be programmed for between erasures.
 /// SLAS735J "Flash Memory".
+///
+/// It is a limit on the firmware, the same for every chip, and so no parameter
+/// of it.
 pub const TCPT: Time = Time::from_us(10_000);
 
 /// A segment of main memory, in bytes. SLAU144K section 7.2.
