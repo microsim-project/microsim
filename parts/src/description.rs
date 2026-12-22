@@ -24,9 +24,22 @@ pub struct Description {
     /// left out.
     pub pins: &'static [&'static str],
     pub supply: Supply,
+    /// What its datasheet gives for each supply voltage, from the lowest on,
+    /// which is that of the lowest supply it runs on.
+    pub columns: &'static [Column],
+}
+
+/// A part's timing at one supply voltage, as a column of its datasheet's
+/// tables gives it.
+#[derive(Debug)]
+pub struct Column {
+    /// The voltage it is given for. It is used up to that of the next column:
+    /// a higher supply only makes a part faster, so the model is at worst
+    /// slower than the part.
+    pub from: Voltage,
     pub parameters: Table,
-    /// Adds the model. Everything it starts has to stop without power: see
-    /// [`Builder::spawn_powered`].
+    /// Adds the model with this timing. Everything it starts has to stop
+    /// without power: see [`Builder::spawn_powered`].
     pub add: Add,
 }
 
@@ -42,10 +55,10 @@ pub struct Supply {
     pub gnd: &'static str,
     /// The voltages between them that the datasheet recommends.
     pub range: Limits<Voltage>,
-    /// The lowest supply that the part's timing holds for. A run with less
-    /// stops, as nothing models the slower part it is then.
-    pub timing_from: Voltage,
 }
+
+/// The smallest voltage that is one.
+const ON: Voltage = Voltage::from_uv(1);
 
 impl Description {
     /// The numbers of the pins called `name`, from 1.
@@ -108,9 +121,36 @@ impl Description {
         positive.chain(self.numbers(gnd).map(pin(gnd, Kind::Ground, None))).collect()
     }
 
+    /// The column for a part wired as `wiring` says, by the supply it has now.
+    ///
+    /// That is the last one whose voltage the supply reaches. A part whose
+    /// supply is off, or not known, gets the one for its typical supply.
+    /// `reference` names the part in the error if its supply pins are not
+    /// wired.
+    pub fn column(
+        &self,
+        reference: &str,
+        wiring: &Wiring,
+        sim: &Sim,
+    ) -> Result<&'static Column, BuildError> {
+        let Rails { vcc, gnd } = power(reference, &self.supply_pins(), wiring)?.rails;
+        let reaches =
+            |volts: Voltage| sim.nets().crossing(vcc, gnd, volts.as_volts()) == Level::High;
+        let typical = self.supply.range.typical;
+        let on = reaches(ON);
+        let in_use = |column: &&Column| match (on, typical) {
+            (true, _) => reaches(column.from),
+            (false, Some(typical)) => column.from <= typical,
+            (false, None) => true,
+        };
+        let column = self.columns.iter().rfind(in_use).or(self.columns.first());
+        Ok(column.expect("a part has a column"))
+    }
+
     /// Place the part called `name` in `sim` as the component `reference`,
-    /// such as "U1", wired as `wiring` says, with `parameters`. A pin that is
-    /// on no net gets one of its own.
+    /// such as "U1", wired as `wiring` says, with `parameters`, which are of
+    /// its [`Description::column`]. A pin that is on no net gets one of its
+    /// own.
     ///
     /// While the simulation runs, the supply is checked as a chip's is: see
     /// [`watch_supplies`]. Without power, the part does nothing and forgets
@@ -127,6 +167,8 @@ impl Description {
             let pins = self.signals().map(str::to_owned).collect();
             return Err(NoSuchPin { chip: name.to_owned(), pin: pin.clone(), pins }.into());
         }
+        let column = self.column(reference, wiring, sim)?;
+        assert_eq!(parameters.table(), column.parameters, "{reference} has another column's");
         let power = power(reference, &self.supply_pins(), wiring)?;
         let pins: BTreeMap<String, NetId> = self
             .signals()
@@ -140,27 +182,31 @@ impl Description {
         let Rails { vcc, gnd } = power.rails;
         part.power_from(vcc, gnd);
         watch_supplies(&mut part, power.supplies, gnd);
-        self.supply.watch_timing(&mut part, power.rails);
-        (self.add)(&mut part, &|pin| pins[pin], parameters);
+        self.supply.watch_timing(column.from, &mut part, power.rails);
+        (column.add)(&mut part, &|pin| pins[pin], parameters);
         Ok(Part::new(component, name, pins, None))
     }
 }
 
 impl Supply {
-    /// Stop the run when the supply is within its range, but below the
-    /// voltage that the part's timing holds for.
-    fn watch_timing(self, sim: &mut Builder, Rails { vcc, gnd }: Rails) {
+    /// Stop the run when the supply is within its range, but below `from`, the
+    /// voltage of the column that the part was built with. The part is slower
+    /// then than its model.
+    fn watch_timing(self, from: Voltage, sim: &mut Builder, Rails { vcc, gnd }: Rails) {
+        let least = self.range.minimum.unwrap_or(ON);
+        if from <= least {
+            return;
+        }
         let now = sim.now();
-        let least = self.range.minimum.unwrap_or(Voltage::from_uv(1));
-        let [in_range, in_time] = [least, self.timing_from]
-            .map(|volts| sim.nets_mut().add_crossing(vcc, gnd, volts.as_volts(), now));
+        let [in_range, in_time] =
+            [least, from].map(|volts| sim.nets_mut().add_crossing(vcc, gnd, volts.as_volts(), now));
         sim.spawn(move |cx| async move {
             loop {
                 let slow = cx.nets(|nets| {
                     nets.reading(in_range) == Level::High && nets.reading(in_time) == Level::Low
                 });
                 if slow {
-                    let what = "a supply below the voltage that the part's timing is given for";
+                    let what = "a supply that became lower than the part's timing is for";
                     cx.fault(ComponentFault::Unmodelled { what });
                 }
                 cx.changed(vcc).await;

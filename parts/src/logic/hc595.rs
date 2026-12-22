@@ -38,7 +38,7 @@ use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
 
-use crate::description::{Description, Supply};
+use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -111,6 +111,16 @@ impl Requirements {
         srclr_high_before_srclk: Time::from_ns(10),
     };
 
+    /// The SN74HC595's minimum over its temperature range, at VCC = 2 V.
+    pub const SN74_2V: Requirements = Requirements {
+        clock_pulse: Time::from_ns(100),
+        clear_pulse: Time::from_ns(100),
+        ser_before_srclk: Time::from_ns(125),
+        srclk_before_rclk: Time::from_ns(94),
+        srclr_low_before_rclk: Time::from_ns(65),
+        srclr_high_before_srclk: Time::from_ns(60),
+    };
+
     /// The SN74HC595's minimum over its temperature range, at VCC = 4.5 V.
     pub const SN74_4V5: Requirements = Requirements {
         clock_pulse: Time::from_ns(20),
@@ -180,11 +190,29 @@ pub const SN74_4V5: Table = {
     }
 };
 
+/// The SN74HC595's delays as [`SN74_4V5`] has them, but at VCC = 2 V. They go
+/// with [`Requirements::SN74_2V`].
+pub const SN74_2V: Table = {
+    const fn row(symbol: &'static str, typical: u64, maximum: u64) -> Row {
+        Row::delay(symbol, Time::from_ns(typical), Time::from_ns(maximum))
+    }
+    Table {
+        rows: &[
+            row("tpd(SRCLK-QH')", 50, 200),
+            row("tpd(RCLK-Q)", 50, 187),
+            row("tPHL", 51, 219),
+            row("ten", 40, 187),
+            row("tdis", 42, 250),
+        ],
+    }
+};
+
 /// TI's SN74HC595.
 ///
 /// Its names are those of the datasheet's device information table, its pins
-/// those of section 5 and its supply that of section 6.3. Its timing is that
-/// at VCC = 4.5 V. A higher supply only makes it faster.
+/// those of section 5 and its supply that of section 6.3. The datasheet's
+/// column for 6 V, the highest supply, is left out: there the part is a little
+/// faster than its model.
 pub static SN74HC595: Description = Description {
     names: &[
         ("SN74HC595N", "N16"),
@@ -205,12 +233,23 @@ pub static SN74HC595: Description = Description {
             typical: Some(Voltage::from_volts(5)),
             maximum: Some(Voltage::from_volts(6)),
         },
-        timing_from: Voltage::from_mv(4500),
     },
-    parameters: SN74_4V5,
-    add: |sim, pin, parameters| {
-        add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
-    },
+    columns: &[
+        Column {
+            from: Voltage::from_volts(2),
+            parameters: SN74_2V,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+            },
+        },
+        Column {
+            from: Voltage::from_mv(4500),
+            parameters: SN74_4V5,
+            add: |sim, pin, parameters| {
+                add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+            },
+        },
+    ],
 };
 
 /// The nets of the chip's pins, from the net on each pin of

@@ -12,14 +12,18 @@ use crate::description::Description;
 /// The part that `description` describes, sold as `name`, such as
 /// `"SN74HC595N"`.
 pub fn blueprint(description: &'static Description, name: &str) -> Box<dyn Blueprint> {
-    let parameters = Parameters::new(description.parameters);
+    let columns = description.columns.iter();
+    let parameters = columns.map(|column| Ok(Parameters::new(column.parameters))).collect();
     Box::new(Described { description, name: name.to_owned(), parameters })
 }
 
 struct Described {
     description: &'static Description,
     name: String,
-    parameters: Parameters,
+    /// The parameters as they are chosen, for each of the description's
+    /// columns, or why that column cannot have them. Which column it is shows
+    /// only when the part is built, with its supply.
+    parameters: Vec<Result<Parameters, String>>,
 }
 
 /// Every setting but the parameters is for a microcontroller.
@@ -37,16 +41,24 @@ impl Blueprint for Described {
     }
 
     fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
-        let parameters = self.parameters.clone();
-        self.parameters = match force {
-            false => parameters.param(symbol, value)?,
-            true => parameters.param_force(symbol, value)?,
-        };
-        Ok(())
+        for parameters in &mut self.parameters {
+            if let Ok(chosen) = parameters.clone() {
+                *parameters = match force {
+                    false => chosen.param(symbol, value),
+                    true => chosen.param_force(symbol, value),
+                };
+            }
+        }
+        match self.parameters.iter().all(Result::is_err) {
+            true => self.parameters[0].clone().map(|_| ()),
+            false => Ok(()),
+        }
     }
 
     fn params(&mut self, param: Param) {
-        self.parameters = self.parameters.clone().params(param);
+        for parameters in &mut self.parameters {
+            *parameters = parameters.clone().map(|chosen| chosen.params(param));
+        }
     }
 
     fn memory(&self, _: &str) -> Result<u32, String> {
@@ -64,6 +76,15 @@ impl Blueprint for Described {
             let why = format!("the {} has no memory for it", self.name);
             return Err(LoadError::Refused(why).into());
         }
-        self.description.place(sim, reference, &self.name, &wiring, &self.parameters)
+        let column = self.description.column(reference, &wiring, sim)?;
+        let mut columns = self.description.columns.iter().zip(self.parameters);
+        let chosen = columns.find(|(other, _)| other.from == column.from);
+        let (_, parameters) = chosen.expect("each column has its parameters");
+        let refused = |why| BuildError::Config {
+            chip: self.name.clone(),
+            why: format!("at its supply, {why}"),
+        };
+        let parameters = parameters.map_err(refused)?;
+        self.description.place(sim, reference, &self.name, &wiring, &parameters)
     }
 }

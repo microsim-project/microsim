@@ -102,6 +102,12 @@ released and its tasks end. They begin anew when the power returns, so what the
 part held is lost. The 74HC595 has a description. A part without one takes its
 supply for granted.
 
+A datasheet gives a part's timing for a few supply voltages. The part takes that
+of the highest one that its supply reaches: at 3.3 V, a 74HC595 has the timing
+for 2 V, as the next is for 4.5 V. It is at worst slower than the real part. The
+timing is chosen when the part is placed, and a supply that falls below it later
+stops the run.
+
 `devices` has what a test bench has, such as a serial port.
 
 ## Cores

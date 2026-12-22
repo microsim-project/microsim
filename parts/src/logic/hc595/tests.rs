@@ -7,7 +7,7 @@ use std::future::Future;
 use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Pins, Requirements, SN74_4V5, Timing, add};
+use super::{Pins, Requirements, SN74_2V, SN74_4V5, Timing, add};
 use microsim_logic::testing::contender;
 
 const fn ns(ns: u64) -> Time {
@@ -542,19 +542,39 @@ fn the_delay_of_the_outputs_follows_from_the_seed() {
     assert_eq!(storage_delay(&parameters, 3), delays[3]);
 }
 
-/// Section 6.7: each delay at 4.5 V and 50 pF, typical and at most.
+/// Section 6.7: each delay at 2 V and at 4.5 V, with 50 pF, typical and at most.
 #[test]
 fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
     let sim = sim.build(u1);
-    let of = |param| {
-        let parameters = Parameters::new(SN74_4V5).params(param);
-        Timing::of(&parameters, Requirements::SN74_4V5, &sim)
+    let of = |table, param, requirements| {
+        Timing::of(&Parameters::new(table).params(param), requirements, &sim)
     };
     let requirements = Requirements::SN74_4V5;
-    assert_eq!(of(Param::Typical), Timing { requirements, ..Timing::TYPICAL_4V5 });
-    assert_eq!(of(Param::Maximum), Timing::MAX_SN74_4V5);
+    let typical = of(SN74_4V5, Param::Typical, requirements);
+    assert_eq!(typical, Timing { requirements, ..Timing::TYPICAL_4V5 });
+    assert_eq!(of(SN74_4V5, Param::Maximum, requirements), Timing::MAX_SN74_4V5);
+
+    let requirements = Requirements::SN74_2V;
+    let typical = Timing {
+        srclk_to_qh_serial: ns(50),
+        srclr_to_qh_serial: ns(51),
+        rclk_to_q: ns(50),
+        enable: ns(40),
+        disable: ns(42),
+        requirements,
+    };
+    assert_eq!(of(SN74_2V, Param::Typical, requirements), typical);
+    let maximum = Timing {
+        srclk_to_qh_serial: ns(200),
+        srclr_to_qh_serial: ns(219),
+        rclk_to_q: ns(187),
+        enable: ns(187),
+        disable: ns(250),
+        requirements,
+    };
+    assert_eq!(of(SN74_2V, Param::Maximum, requirements), maximum);
 }
 
 /// Table 8-1: "Shift register is cleared" while SRCLR is low, whatever the

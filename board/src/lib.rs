@@ -101,27 +101,27 @@ type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters);
 pub struct Part {
     /// Its pins, by number.
     pub package: Package,
-    /// Its datasheet's parameters, which the board can set.
-    parameters: Table,
     model: Model,
 }
 
 /// Where a part's model comes from.
 #[derive(Clone)]
 enum Model {
-    Add(Rc<Add>),
-    /// From the part's description, which has its supply checked too.
+    /// With its datasheet's parameters, which the board can set.
+    Add(Table, Rc<Add>),
+    /// From the part's description, which has its supply checked too, and
+    /// parameters for each supply.
     Described(&'static Description),
 }
 
 impl Part {
-    /// The part that `description` describes, with the parameters it has.
+    /// The part that `description` describes, with the parameters it has at
+    /// the board's voltage.
     ///
     /// Its supply is checked, so the board needs a voltage: see
     /// [`Builder::volts`].
     pub fn described(description: &'static Description) -> Part {
-        let (package, parameters) = (description.package(), description.parameters);
-        Part { package, parameters, model: Model::Described(description) }
+        Part { package: description.package(), model: Model::Described(description) }
     }
 
     /// A part in `package`, added by `add` from the net on each of its pins.
@@ -140,7 +140,20 @@ impl Part {
         table: Table,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters) + 'static,
     ) -> Part {
-        Part { package, parameters: table, model: Model::Add(Rc::new(add)) }
+        Part { package, model: Model::Add(table, Rc::new(add)) }
+    }
+
+    /// The parameters it has as the component `reference`, with the net of
+    /// each pin, from pin 1 on.
+    fn table(&self, sim: &Sim, reference: &str, nets: &[NetId]) -> Result<Table, Error> {
+        match &self.model {
+            Model::Add(table, _) => Ok(*table),
+            Model::Described(description) => {
+                let wiring = description.wiring(|pin| nets[usize::from(pin) - 1]);
+                let column = description.column(reference, &wiring, sim);
+                Ok(column.map_err(Error::Place)?.parameters)
+            }
+        }
     }
 
     /// Place `component` with it, on `rails` and on the net of each pin, from
@@ -156,7 +169,7 @@ impl Part {
         let net = |pin: u8| nets[usize::from(pin) - 1];
         let (reference, value) = (&component.reference, &component.value);
         match &self.model {
-            Model::Add(add) => {
+            Model::Add(_, add) => {
                 let id = sim.add_component(reference, Some(value));
                 sim.set_rails(id, rails);
                 add(&mut sim.build(id), &net, parameters);
@@ -338,10 +351,10 @@ impl<'a> Builder<'a> {
         self
     }
 
-    /// The parameters of the component `reference`, placed as `part`, as the
-    /// board chooses them.
-    fn parameters(&self, reference: &str, part: &Part) -> Result<Parameters, Error> {
-        let mut parameters = Parameters::new(part.parameters);
+    /// The parameters of `table` for the component `reference`, as the board
+    /// chooses them.
+    fn parameters(&self, reference: &str, table: Table) -> Result<Parameters, Error> {
+        let mut parameters = Parameters::new(table);
         if let Some(&param) = self.params.get(reference) {
             parameters = parameters.params(param);
         }
@@ -450,7 +463,8 @@ impl<'a> Builder<'a> {
                 }
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
-            let parameters = self.parameters(reference, part)?;
+            let table = part.table(sim, reference, &nets)?;
+            let parameters = self.parameters(reference, table)?;
             let id = part.place(sim, component, rails, &nets, &parameters)?;
             board.components.insert(reference.clone(), id);
             board.parameters.insert(reference.clone(), parameters);
