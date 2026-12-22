@@ -47,7 +47,10 @@
 //! and the port leaves them alone: see [`crate::bcs`]. That takes P2SEL.6
 //! and P2SEL.7 both. With P2SEL.6 alone, P2.6 has the function its number
 //! gives, Timer0_A3's TA1, and with P2SEL.7 alone, P2.7 is the port's, as
-//! XOUT has no function of its own. SLAS735J tables 21 and 22.
+//! XOUT has no function of its own. SLAS735J tables 21 and 22. The pins of a
+//! crystal on the board have no logic level, and P2IN reads them as 0. Where
+//! the port has driven them, or after a reset, LFXT1 gets them a cycle of MCLK
+//! after P2SEL gives it them, once the port has let go.
 //!
 //! Not modelled, and a fault: an output with its pull resistor enabled,
 //! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
@@ -57,17 +60,18 @@
 // TODO: measure on an MSP430G2553 how long after an edge at a pin PxIFG is
 // set, and how old the level is that a read of PxIN returns. The model has
 // both at the instant of the edge, without the input's synchroniser. Check
-// too what P2IN reads of P2.6 and P2.7 while they are XIN and XOUT, and of
-// a pin that a peripheral has: the model reads their nets. Measure how long
-// after a peripheral's output changes its pin follows: the model has it a
-// cycle of MCLK later. Check what P2.7
-// is with P2SEL.6 set and P2SEL.7 clear, which SLAS735J table 22 does not
-// list: the model has it the port's.
+// too what P2IN reads of P2.6 and P2.7 with a crystal on them, which the model
+// reads as 0, and of a pin that a peripheral has: the model reads its net.
+// Measure how long after a peripheral's output changes its pin follows: the
+// model has it a cycle of MCLK later. Check what P2.7 is with P2SEL.6 set and
+// P2SEL.7 clear, which SLAS735J table 22 does not list: the model has it the
+// port's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::sync::Arc;
 
+use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Builder;
@@ -292,10 +296,12 @@ pub fn new(
 /// or an output changes.
 async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
     let mut driven = [Drive::HighZ; 8];
+    // Whether the pins of XIN and XOUT may have been let go of at this cycle,
+    // as a reset does, so that their nets do not show it yet.
+    let mut let_go = cx.last_reset().is_some();
     cx.access(|regs, bus| {
         regs.levels = regs.sample(bus);
-        // After a reset, which gives the pins back to the port and XIN and
-        // XOUT to the crystal.
+        // After a reset, which gives the pins back to the port.
         regs.publish(bus);
     });
     let outputs: Vec<NetId> =
@@ -312,9 +318,17 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
             if drive != driven[pin] {
                 driven[pin] = drive;
                 cx.drive(driver, drive);
+                let_go |= cx.regs(|regs| regs.xin & 1 << pin != 0);
             }
         }
         cx.access(Regs::edges);
+        if cx.access(|regs, bus| regs.crystal() && !bus.shared::<Shared>().xin) {
+            if std::mem::take(&mut let_go) {
+                cx.clocks(1).await;
+                continue;
+            }
+            cx.access(|_, bus| bus.shared_mut::<Shared>().xin = true);
+        }
         let mut nets: Vec<NetId> = cx.regs(|regs| regs.nets.iter().flatten().copied().collect());
         nets.extend(&outputs);
         first(iter::once(cx.written()).chain(nets.into_iter().map(|net| cx.changed(net)))).await;
@@ -352,11 +366,11 @@ impl Regs {
         self.selected(pin).filter_map(|function| function.net)
     }
 
-    /// Tell the peripherals, in what they share, whether the crystal has its
-    /// pins, and which of their inputs the pins are given to.
+    /// Tell the peripherals, in what they share, that the port has taken the
+    /// crystal's pins, and which of their inputs the pins are given to.
     fn publish(&self, cx: &mut BusCx) {
-        if self.xin != 0 && cx.shared::<Shared>().xin != self.crystal() {
-            cx.shared_mut::<Shared>().xin = self.crystal();
+        if self.xin != 0 && !self.crystal() && cx.shared::<Shared>().xin {
+            cx.shared_mut::<Shared>().xin = false;
         }
         let selected = (0..8).flat_map(|pin| self.selected(pin));
         let input = |f: &&Function| f.direction != Direction::Out;
@@ -459,6 +473,14 @@ impl Regs {
         }
     }
 
+    /// Whether pad `pin` is XIN or XOUT, with a crystal between them and
+    /// nothing that drives them.
+    fn on_crystal(&self, pin: usize, cx: &BusCx) -> bool {
+        let pins = cx.shared::<Shared>().oscillator;
+        self.xin & 1 << pin != 0
+            && pins.is_some_and(|pins| matches!(crystal_circuit(cx.nets, pins), Ok(Some(_))))
+    }
+
     /// PxIN: the pins' levels. A floating pin that something on the board
     /// is connected to, or one at a level nobody knows, is a finding, and
     /// reads as 0. So is an input that the package does not bond, unless
@@ -486,6 +508,7 @@ impl Regs {
                     cx.report(Finding::floating_input(net, time, by));
                 }
                 Level::Low | Level::Floating => {}
+                Level::Unknown if self.on_crystal(pin, cx) => {}
                 Level::Unknown | Level::Conflict => {
                     cx.report(Finding::unknown_input(net, time, by));
                 }

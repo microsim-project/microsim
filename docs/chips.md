@@ -141,10 +141,11 @@ decides, unless `Sim::set_params` says otherwise.
 
 A family takes part through a `Blueprint`: its configuration, with what the
 builder asks of it, such as setting a fuse or taking a crystal. Every family
-has one. A family refuses what it does not model, such as a crystal on an
-MSP430, whose start-up time a frequency alone does not give. An RP2040 takes no
-firmware: it runs its boot ROM, whose image is its memory `rom`, and the boot
-ROM loads the firmware from the flash on the board.
+has one. A family refuses what it does not model. An MSP430 refuses a crystal
+by its frequency, which does not give the start-up time, and runs from one that
+is a part on the nets of its pins. An RP2040 takes no firmware: it runs its boot
+ROM, whose image is its memory `rom`, and the boot ROM loads the firmware from
+the flash on the board.
 
 ## Faults
 

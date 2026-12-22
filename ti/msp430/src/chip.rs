@@ -57,8 +57,8 @@
 //! The chip's clock is MCLK, see [`crate::bcs`]. It starts from the DCO at
 //! fDCO(7,3), which SLAS735J gives only as 0.80 to 1.50 MHz, with no typical
 //! value. It is the parameter fDCO(7,3) of the chip's description, so it
-//! lies anywhere in that range unless set, see [`Config::param`]. A chip is
-//! built with its crystal, if the board has one, see [`Config::crystal`]. The
+//! lies anywhere in that range unless set, see [`Config::param`]. LFXT1 runs
+//! from the crystal on the nets of XIN and XOUT, if the board has one. The
 //! chip stays in reset for td(BOR) after power-on, see [`crate::reset`].
 
 use std::collections::{BTreeMap, VecDeque};
@@ -66,17 +66,19 @@ use std::ops::Range;
 
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, Step as CoreStep, SupplyPin, Wiring,
+    SharedState, Step as CoreStep, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
-use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
+use microsim_desc::{
+    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, set_param,
+};
 use microsim_loader::{LoadError, Segment};
 
-use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, mode};
+use crate::bcs::{Bcs, Calibrated, Clocks, Dco, bcsctl1, mode};
 use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
@@ -161,13 +163,11 @@ pub struct Config {
     calibrated: Vec<(Calibrated, u8, u8, u64)>,
     /// The ADC10's calibration in segment A.
     adc10: Option<Adc10Calibration>,
-    crystal: Option<Crystal>,
 }
 
 impl Config {
     /// The chip `device`, with its parameters, such as td(BOR), as the
-    /// simulation chooses them, and no crystal. Building it fails until it
-    /// is given its part.
+    /// simulation chooses them. Building it fails until it is given its part.
     pub fn new(device: &'static Description) -> Config {
         Config {
             device,
@@ -177,7 +177,6 @@ impl Config {
             settings: Vec::new(),
             calibrated: Vec::new(),
             adc10: None,
-            crystal: None,
         }
     }
 
@@ -212,13 +211,6 @@ impl Config {
     /// image that has segment A puts its own there.
     pub fn adc10_calibrated(mut self, calibration: Adc10Calibration) -> Config {
         self.adc10 = Some(calibration);
-        self
-    }
-
-    /// The watch crystal on XIN and XOUT. Without one, LFXT1 never
-    /// oscillates.
-    pub fn crystal(mut self, crystal: Crystal) -> Config {
-        self.crystal = Some(crystal);
         self
     }
 
@@ -444,6 +436,23 @@ fn pin_nets(
         pins.entry(name).or_insert_with_key(|name| sim.add_net(name));
     }
     Ok(pins)
+}
+
+/// The nets of XIN and XOUT among `pins`, if the package has both, with the
+/// chip's ground.
+fn oscillator_pins(
+    device: &Description,
+    pins: &BTreeMap<String, NetId>,
+    ground: NetId,
+) -> Option<oscillator::Pins> {
+    let net = |signal: &str| {
+        let carries = |pad: &&Pad| {
+            let is = |f: &Function| f.peripheral.as_deref() == Some("BCS") && f.signal == signal;
+            pad.functions.iter().any(is)
+        };
+        pins.get(&device.pads.iter().find(carries)?.name).copied()
+    };
+    Some(oscillator::Pins { input: net("XIN")?, output: net("XOUT")?, ground })
 }
 
 /// The functions of the pins that models have: the outputs, each on a net
@@ -842,11 +851,11 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port that `wiring`
     /// does not put on a net of the board, named like `P1.3`.
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, params, skip_start_up, settings, calibrated, crystal, adc10 } =
-            config;
+        let Config { device, part, params, skip_start_up, settings, calibrated, adc10 } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let package = package(device, part.as_deref()).map_err(refuse)?;
         let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
+        let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
         let delay = match skip_start_up {
             true => None,
             false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
@@ -868,11 +877,11 @@ impl Core for Processor {
             let id = match &peripheral.kind[..] {
                 "sfr" => {
                     let clocks = Clocks::new(hz);
-                    shared = Some(Shared::new(peripheral, clocks).map_err(refuse)?);
+                    shared = Some(Shared::new(peripheral, clocks, oscillator).map_err(refuse)?);
                     peripherals.push(name, Sfr::new(device, MODELLED).map_err(refuse)?)
                 }
                 "bcs_plus" => {
-                    let bcs = Bcs::new(peripheral, dco.clone(), crystal, vlo).map_err(refuse)?;
+                    let bcs = Bcs::new(peripheral, dco.clone(), vlo).map_err(refuse)?;
                     peripherals.push(name, bcs)
                 }
                 "wdt_plus" => peripherals.push(name, wdt::new()),

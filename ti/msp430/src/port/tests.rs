@@ -11,10 +11,10 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, parse_elf};
 
-use crate::bcs::Crystal;
-use crate::chip::tests::{MAX_CYCLES, chip, config, fault, finish, of_u1, r, run};
+use crate::chip::tests::{
+    MAX_CYCLES, chip, config, fault, finish, of_u1, place_crystal, r, run, watch_crystal,
+};
 use crate::chip::{Config, Standalone};
 use crate::msp430g2553::device;
 use crate::sfr::{IFG1, Shared, ifg1};
@@ -22,6 +22,14 @@ use crate::sfr::{IFG1, Shared, ifg1};
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
     mcu.nets().level(mcu.pin(name).unwrap())
+}
+
+/// The chip with `elf` loaded, and a watch crystal between P2.6 and P2.7 that
+/// starts up in 1 ms.
+fn on_crystal(elf: &[u8]) -> Standalone {
+    let mut mcu = chip(elf);
+    place_crystal(&mut mcu, watch_crystal(Time::from_ms(1)));
+    mcu
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
@@ -345,9 +353,7 @@ fn p2sel_gives_p2_6_and_p2_7_to_the_crystal_after_a_puc() {
 /// are set again.
 #[test]
 fn taking_xin_and_xout_for_the_port_disconnects_the_crystal() {
-    let config = config().crystal(Crystal::new(Time::from_ms(1)));
-    let mut mcu = Standalone::new(config).unwrap();
-    let elf = msp430_asm!(
+    let mut mcu = on_crystal(msp430_asm!(
         "mov #0x5a80, &0x0120
      again:
          bic.b #2, &0x0002
@@ -357,11 +363,95 @@ fn taking_xin_and_xout_for_the_port_disconnects_the_crystal() {
          bic.b #2, &0x0002
          mov.b &0x0053, r6
          jmp ."
-    );
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    ));
     finish(&mut mcu);
     let ofifg = mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::OFIFG != 0;
     assert_eq!((ofifg, r(&mcu, 6) & 0x01), (true, 0x01));
+}
+
+/// P2SEL gives P2.6 and P2.7 to the crystal whatever the port did with them
+/// before, SLAS735J tables 21 and 22, and LFXT1OF is "automatically cleared"
+/// once the crystal has started, SLAU144K section 5.2.7.
+#[test]
+fn the_crystal_starts_on_pins_that_the_port_drove() {
+    let mut mcu = on_crystal(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x40, &0x0029
+         clr.b &0x002e
+         mov.b #0xc0, &0x002a
+         mov.b &0x0053, r5
+         mov.b #0xc0, &0x002e
+     again:
+         mov.b &0x0053, r6
+         bit.b #1, r6
+         jnz again
+         jmp ."
+    ));
+    finish(&mut mcu);
+    assert_eq!((r(&mcu, 5) & 0x01, r(&mcu, 6) & 0x01), (0x01, 0x00));
+    let ms = mcu.time_of_cycle(mcu.cycles());
+    assert!(ms >= Time::from_ms(1), "{ms}");
+}
+
+/// P2SEL is C0h after a PUC, SLAU144K table 8-2, so a PUC gives the crystal
+/// the pins that the port drove. A write without the watchdog's password
+/// causes one, section 10.2.
+#[test]
+fn a_puc_starts_the_crystal_on_pins_that_the_port_drove() {
+    let mut mcu = on_crystal(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         inc &0x0200
+         cmp #1, &0x0200
+         jne again
+         mov.b #0x40, &0x0029
+         clr.b &0x002e
+         mov.b #0xc0, &0x002a
+         mov #0, &0x0120
+     again:
+         mov.b &0x0053, r6
+         bit.b #1, r6
+         jnz again
+         jmp ."
+    ));
+    mcu.write(0x0200, Size::Half, 0).unwrap();
+    finish(&mut mcu);
+    assert_eq!((mcu.read(0x0200, Size::Half), r(&mcu, 6) & 0x01), (Ok(2), 0x00));
+}
+
+/// "Each bit in each PxIN register reflects the value of the input signal at
+/// the corresponding I/O pin", SLAU144K section 8.2.1, so firmware that looks
+/// at P2.0 reads the crystal's pins with it. They have no logic level.
+#[test]
+fn reading_p2in_with_a_crystal_on_two_of_its_pins_gives_the_others() {
+    let mut mcu = on_crystal(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b &0x0028, r5
+         bic.b #0xc0, &0x002e
+         mov.b &0x0028, r6
+         jmp ."
+    ));
+    let button = driver(&mut mcu, "P2.0");
+    mcu.drive(button, Drive::High);
+    finish(&mut mcu);
+    assert_eq!((r(&mcu, 5), r(&mcu, 6)), (0x01, 0x01));
+}
+
+/// While the port drives a pin of the crystal's, the level that the pin takes
+/// matters, and it is not modelled.
+#[test]
+fn reading_a_pin_that_the_port_drives_against_a_crystal_faults() {
+    let mut mcu = on_crystal(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x40, &0x0029
+         clr.b &0x002e
+         mov.b #0x40, &0x002a
+         nop
+         mov.b &0x0028, r5
+         jmp ."
+    ));
+    let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
+    let ComponentFault::Unsolved { net, parts, .. } = fault else { panic!("{fault}") };
+    assert_eq!((&net[..], &parts[0].reference[..]), ("P2.6", "Y1"));
 }
 
 /// PxOUT selects the pull of an input, and what an output drives with its

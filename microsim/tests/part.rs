@@ -95,14 +95,17 @@ fn a_part_the_registry_lacks_is_refused() {
 /// at 022h. Its section "Interrupt Vector Addresses": the reset vector is at
 /// FFFEh.
 fn toggler() -> Vec<u8> {
-    let code: [u16; 12] = [
+    msp430_flash(&[
         0x40B2, 0x5A80, 0x0120, // mov.w #WDTPW|WDTHOLD, &WDTCTL
         0x43C2, 0x0021, // mov.b #0, &P1OUT
         0xD3D2, 0x0022, // bis.b #1, &P1DIR
         0xE3D2, 0x0021, // xor.b #1, &P1OUT
         0x3FFD, // jmp to the xor.b
-        0xFFFF, 0xFFFF,
-    ];
+    ])
+}
+
+/// The flash of an MSP430G2553 that runs `code` from its start, 0C000h.
+fn msp430_flash(code: &[u16]) -> Vec<u8> {
     let mut flash = vec![0xFF; 0x4000];
     for (word, bytes) in code.iter().zip(flash.chunks_mut(2)) {
         bytes.copy_from_slice(&word.to_le_bytes());
@@ -127,6 +130,40 @@ fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {
     assert_eq!(levels[..4], [Level::Low, Level::High, Level::Low, Level::High]);
 }
 
+/// SLAS735J table 2: XIN and XOUT are on P2.6 and P2.7. The firmware clears
+/// OFIFG until it stays clear, as SLAU144K section 5.2.7.1 has it, and then
+/// raises P1.0: once the crystal has started, or never without one.
+#[test]
+fn an_msp430_built_by_name_runs_from_the_crystal_on_its_pins() {
+    let flash = msp430_flash(&[
+        0x40B2, 0x5A80, 0x0120, // mov.w #WDTPW|WDTHOLD, &WDTCTL
+        0x43C2, 0x0021, // mov.b #0, &P1OUT
+        0xD3D2, 0x0022, // bis.b #1, &P1DIR
+        0xC3E2, 0x0002, // bic.b #OFIFG, &IFG1
+        0xB3E2, 0x0002, // bit.b #OFIFG, &IFG1
+        0x23FB, // jnz to the bic.b
+        0xD3D2, 0x0021, // bis.b #1, &P1OUT
+        0x3FFF, // jmp to itself
+    ]);
+    let run = |crystal: Option<Crystal>| {
+        let (mut sim, rails, led) = board();
+        let u1 = part("MSP430G2553IN20").unwrap().pad("P1.0", led).unwrap();
+        let u1 = u1.memory("flash", &flash).unwrap().rails(rails).build("U1", &mut sim).unwrap();
+        if let Some(crystal) = crystal {
+            let ends = ["P2.6", "P2.7"].map(|pin| u1.pin(pin).unwrap());
+            sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        }
+        sim.run_until(Time::from_ms(20)).map(|_| levels(&sim, led))
+    };
+    let crystal = Crystal::new(Frequency::from_hz(32_768));
+    let started = Crystal { start_up: Some(Time::from_ms(5)), ..crystal };
+    assert_eq!(run(Some(started)).unwrap().last(), Some(&Level::High));
+    assert_eq!(run(None).unwrap().last(), Some(&Level::Low));
+    let fault = run(Some(crystal)).unwrap_err().to_string();
+    let what = "BCS: Y1 on the board, a crystal for LFXT1 that does not give its start-up time";
+    assert!(fault.contains(what), "{fault}");
+}
+
 /// SLAS735J table 2: XIN and XOUT are on P2.6 and P2.7. Its memory map has
 /// flash and information memory to program.
 #[test]
@@ -143,7 +180,8 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses_or_crystals() {
 
     let error = refused(n20().crystal("P2.6", "P2.7", 32_768));
     let PartError::Crystal { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "a crystal by name: its start-up time is the crystal's, which is not given");
+    let what = "a crystal by its frequency alone, which does not give its start-up time";
+    assert!(why.starts_with(what), "{why}");
 
     let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(n20().firmware(&elf));

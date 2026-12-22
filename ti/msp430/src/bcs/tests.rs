@@ -7,13 +7,16 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
-use microsim_core::sim::net::{Drive, Electrical};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_core::units::{Capacitance, Frequency};
+use microsim_core::{Component, ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
-use super::{Calibrated, Crystal};
-use crate::chip::tests::{MAX_CYCLES, config, finish, named, of_u1, r};
+use super::Calibrated;
+use crate::chip::tests::{
+    MAX_CYCLES, config, finish, named, of_u1, place_crystal, r, watch_crystal,
+};
 use crate::chip::{Config, Standalone};
 use crate::sfr::{IFG1, Shared, ifg1};
 
@@ -28,6 +31,14 @@ fn built(config: Config, elf: &[u8]) -> Standalone {
 fn ran(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = built(config, elf);
     finish(&mut mcu);
+    mcu
+}
+
+/// The chip with a watch crystal on its pins that starts up in `start_up`,
+/// and `elf` loaded.
+fn on_crystal(start_up: Time, elf: &[u8]) -> Standalone {
+    let mut mcu = built(config(), elf);
+    place_crystal(&mut mcu, watch_crystal(start_up));
     mcu
 }
 
@@ -401,9 +412,8 @@ fn a_missing_crystal_sets_the_oscillator_fault_flag() {
 /// normally", section 5.2.7: once the crystal has started.
 #[test]
 fn the_fault_flag_stays_clear_once_the_crystal_has_started() {
-    let crystal = Crystal::new(Time::from_ms(5));
-    let mut mcu = built(
-        config().crystal(crystal),
+    let mut mcu = on_crystal(
+        Time::from_ms(5),
         msp430_asm!(
             "mov #0x5a80, &0x0120
              again: bic.b #2, &0x0002
@@ -433,8 +443,7 @@ fn mclk_runs_from_the_crystal_only_without_a_fault() {
          jnz again
          jmp ."
     );
-    let crystal = Crystal::new(Time::from_ms(1));
-    let mut mcu = built(config().crystal(crystal), program);
+    let mut mcu = on_crystal(Time::from_ms(1), program);
     assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert_eq!(mclk(&mcu), 1_000_000);
     let stop = mcu.run_to(Time::from_ms(3));
@@ -610,12 +619,68 @@ fn reading_lfxt1of_while_oscoff_stops_the_crystal_faults() {
     assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
 }
 
+/// Firmware that stops the watchdog, and nothing else.
+fn idle() -> &'static [u8] {
+    msp430_asm!("mov #0x5a80, &0x0120\n jmp .")
+}
+
+/// The BCS+'s fault over the part `reference` of the board, which is `what`.
+fn over(reference: &str, what: &'static str) -> ComponentFault {
+    let part = Component { reference: reference.into(), value: None };
+    ComponentFault::Circuit { peripheral: "BCS".into(), part: part.into(), what }
+}
+
+/// The fault that the chip stops with as LFXT1 starts, after a reset, with
+/// `crystal` on its pins.
+fn fault_on(crystal: Crystal) -> ComponentFault {
+    let mut mcu = built(config(), idle());
+    place_crystal(&mut mcu, crystal);
+    of_u1(mcu.run(MAX_CYCLES).unwrap_err())
+}
+
 /// fFault,LF is 10 Hz to 10 kHz, and fLFXT1,LF,logic up to 50 kHz. SLAS735J
 /// "Crystal Oscillator, XT1, Low-Frequency Mode".
 #[test]
-fn a_crystal_outside_the_datasheets_range_is_refused() {
-    let crystal = Crystal { hz: 8_000, start_up: Time::from_ms(1) };
-    assert!(refused(config().crystal(crystal)).contains("a crystal of 8000 Hz"));
+fn a_crystal_outside_the_datasheets_range_faults() {
+    let what = "a crystal outside the 10 to 50 kHz of SLAS735J's LF mode";
+    for hz in [8_000, 10_000, 50_001, 8_000_000] {
+        let crystal = Crystal::new(Frequency::from_hz(hz));
+        let crystal = Crystal { start_up: Some(Time::from_ms(1)), ..crystal };
+        assert_eq!(fault_on(crystal), over("Y1", what), "{hz}");
+    }
+}
+
+/// "Low-frequency crystals often require hundreds of milliseconds to start
+/// up, depending on the crystal", SLAU144K section 5.2.3, and neither
+/// document gives a time for one that does not say.
+#[test]
+fn a_crystal_that_does_not_give_its_start_up_time_faults() {
+    let what = "a crystal for LFXT1 that does not give its start-up time";
+    assert_eq!(fault_on(Crystal::new(Frequency::from_hz(32_768))), over("Y1", what));
+}
+
+/// "A watch crystal connects to XIN and XOUT without any other external
+/// components", and "Additional external capacitors can be added if
+/// necessary". SLAU144K section 5.2.3.
+#[test]
+fn a_crystal_may_have_capacitors_but_no_second_crystal() {
+    let on_board = |second: bool| {
+        let mut mcu = on_crystal(Time::from_ms(1), idle());
+        let ends = ["P2.6", "P2.7"].map(|pin| mcu.pin(pin).unwrap());
+        let ground = mcu.rails.gnd;
+        for (reference, net) in ["C1", "C2"].into_iter().zip(ends) {
+            let capacitance = Capacitance::from_pf(10);
+            let capacitor = Element::Capacitor { ends: [net, ground], capacitance };
+            mcu.sim.build_component(reference, None).add_element(capacitor);
+        }
+        if second {
+            let crystal = Element::Crystal { ends, crystal: watch_crystal(Time::from_ms(1)) };
+            mcu.sim.build_component("Y2", None).add_element(crystal);
+        }
+        mcu.run(MAX_CYCLES).map(drop).map_err(of_u1)
+    };
+    assert_eq!(on_board(false), Ok(()));
+    assert_eq!(on_board(true), Err(over("Y2", "a second crystal on the oscillator's pins")));
 }
 
 /// "Software can disable LFXT1 by setting OSCOFF, if LFXT1CLK does not
@@ -624,9 +689,8 @@ fn a_crystal_outside_the_datasheets_range_is_refused() {
 /// crystal starts again. SLAU144K sections 5.2.3 and 5.2.7.
 #[test]
 fn the_crystal_starts_again_after_oscoff() {
-    let crystal = Crystal::new(Time::from_ms(1));
-    let mcu = ran(
-        config().crystal(crystal),
+    let mut mcu = on_crystal(
+        Time::from_ms(1),
         msp430_asm!(
             "mov #0x5a80, &0x0120
              again: bic.b #2, &0x0002
@@ -639,6 +703,7 @@ fn the_crystal_starts_again_after_oscoff() {
              jmp ."
         ),
     );
+    finish(&mut mcu);
     assert_eq!((r(&mcu, 5) & 0x02, r(&mcu, 6) & 0x01), (0x02, 0x01));
 }
 
@@ -646,9 +711,8 @@ fn the_crystal_starts_again_after_oscoff() {
 /// PUC leaves the crystal running.
 #[test]
 fn a_puc_leaves_the_crystal_running() {
-    let crystal = Crystal::new(Time::from_ms(1));
-    let mcu = ran(
-        config().crystal(crystal),
+    let mut mcu = on_crystal(
+        Time::from_ms(1),
         msp430_asm!(
             "mov #0x5a80, &0x0120
              mov.b &0x0053, r6
@@ -662,5 +726,6 @@ fn a_puc_leaves_the_crystal_running() {
              jmp ."
         ),
     );
+    finish(&mut mcu);
     assert_eq!(r(&mcu, 6), 0x04);
 }

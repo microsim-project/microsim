@@ -36,6 +36,7 @@
 
 use std::collections::BTreeSet;
 
+use microsim_core::chip::oscillator::Pins;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
@@ -86,8 +87,11 @@ pub struct Shared {
     pub wdt_interval: bool,
     /// SMCLK and ACLK, see [`crate::bcs`].
     pub clocks: Clocks,
-    /// P2SEL and P2SEL2 give P2.6 and P2.7 to XIN and XOUT, as after a PUC:
-    /// see [`crate::port`].
+    /// The nets of XIN and XOUT, if the package has both, for LFXT1 to look
+    /// for the crystal: see [`crate::bcs`].
+    pub oscillator: Option<Pins>,
+    /// P2SEL and P2SEL2 give P2.6 and P2.7 to XIN and XOUT, as after a PUC,
+    /// and the port has let go of them: see [`crate::port`].
     pub xin: bool,
     /// The inputs of peripherals that the ports give pins to, named like
     /// `TA0.CCI1A`: see [`crate::port`].
@@ -107,8 +111,13 @@ pub struct Shared {
 
 impl Shared {
     /// The SFRs as the description's reset values give them, which are
-    /// those after power-on, and the clocks `clocks`.
-    pub fn new(description: &Description, clocks: Clocks) -> Result<Shared, String> {
+    /// those after power-on, the clocks `clocks`, and XIN and XOUT on the nets
+    /// of `oscillator`.
+    pub fn new(
+        description: &Description,
+        clocks: Clocks,
+        oscillator: Option<Pins>,
+    ) -> Result<Shared, String> {
         let mut sfr = [0; 4];
         for (value, name) in sfr.iter_mut().zip(NAMES) {
             let register = description.registers.iter().find(|r| r.name == name);
@@ -124,6 +133,7 @@ impl Shared {
             sfr,
             wdt_interval: false,
             clocks,
+            oscillator,
             xin: true,
             inputs: BTreeSet::new(),
             undefined: [0; 4],

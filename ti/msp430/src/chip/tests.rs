@@ -8,6 +8,7 @@ use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::net::Crystal;
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
@@ -15,6 +16,7 @@ use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
 use super::{Config, Mcu, Standalone};
 use microsim_core::units::Frequency;
 use microsim_desc::{Limits, Peripheral};
+use microsim_parts::passive::crystal;
 
 use crate::msp430g2553::device;
 use crate::sfr::{IE1, IE2, IFG1, IFG2, Sfr, Shared, ifg1};
@@ -42,6 +44,19 @@ pub(crate) fn chip(elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config()).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
+}
+
+/// A 32768 Hz watch crystal that starts up in `start_up`. SLAS735J "Crystal
+/// Oscillator, XT1, Low-Frequency Mode".
+pub(crate) fn watch_crystal(start_up: Time) -> Crystal {
+    Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(32_768)) }
+}
+
+/// Put `crystal` on the board as Y1, between XIN and XOUT, P2.6 and P2.7.
+/// SLAS735J table 2.
+pub(crate) fn place_crystal(mcu: &mut Standalone, crystal: Crystal) {
+    let ends = ["P2.6", "P2.7"].map(|pin| mcu.pin(pin).unwrap());
+    crystal::add(&mut mcu.sim.build_component("Y1", None), ends, crystal);
 }
 
 /// The fault of U1, the chip under test.

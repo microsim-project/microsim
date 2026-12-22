@@ -75,5 +75,12 @@ the nets. Inputs that only listen are fine.
 An STM8S runs its HSE from the crystal on OSCIN and OSCOUT, and an RP2040 its
 XOSC from the one on XIN and XOUT. The chip looks for the crystal when the
 firmware starts the oscillator, and faults over a circuit that it does not know,
-or a crystal outside its datasheet's range, naming the part. The other chips
-take their crystal as a setting.
+or a crystal outside its datasheet's range, naming the part.
+
+An MSP430G2553 runs LFXT1 from the one on XIN and XOUT. LFXT1 is on from
+power-on, so the chip looks for the crystal then, and again whenever LFXT1 gets
+its pins back or is switched on. A missing crystal is no fault of the
+simulation: LFXT1OF says so to the firmware, as on hardware. The crystal has to
+give its start-up time, for which the datasheet has no value.
+
+The other chips take their crystal as a setting.

@@ -33,9 +33,12 @@ impl Blueprint for Msp430 {
 
     /// Not settled: "Low-frequency crystals often require hundreds of
     /// milliseconds to start up, depending on the crystal" (SLAU144K section
-    /// 5.2.3), which a crystal given by its frequency alone does not say.
+    /// 5.2.3), which a crystal given by its frequency alone does not say. One
+    /// that is a part of the board does.
     fn crystal(&mut self, _: [&str; 2], _: u64) -> Result<(), String> {
-        Err("a crystal by name: its start-up time is the crystal's, which is not given".into())
+        Err("a crystal by its frequency alone, which does not give its start-up time: put one \
+             that does on the nets of P2.6 and P2.7"
+            .into())
     }
 
     fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
