@@ -663,3 +663,30 @@ type = "time"
 maximum = "85 us"
 conditions = "VDDA = 3.3 V, TA = -40 to 105 C"
 checked = true
+
+# DocID026415 rev 5 table 66: the pull-up of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VSS"
+checked = true
+
+# DocID026415 rev 5 table 66: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VDD"
+checked = true
+
+# DocID026415 rev 5 table 69: the pull-up of NRST.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VSS"
+checked = true

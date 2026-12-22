@@ -170,7 +170,7 @@ impl Config {
         force: bool,
     ) -> Result<Config, String> {
         let device = self.device;
-        set_param(&device.chip, &device.parameters, &mut self.params, symbol, value, force)?;
+        set_param(&device.chip, &device.parameters, &[], &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }

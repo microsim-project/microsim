@@ -10,9 +10,12 @@ pub use microsim_core::param::{Limits, Values};
 use microsim_core::sim::Sim;
 use microsim_core::sim::Time;
 use microsim_core::sim::net;
-use microsim_core::units::{Frequency, Voltage};
+use microsim_core::units::{Frequency, Resistance, Voltage};
 
 mod file;
+mod pull;
+
+pub use pull::Pulls;
 
 /// A chip, resolved from its family, kind and chip files.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +50,8 @@ pub struct Chip {
 }
 
 /// A parameter of the chip's datasheet, such as tRSTTEMPO: a time, a
-/// frequency or a voltage that differs from one chip to the next, between
-/// the limits the datasheet gives.
+/// frequency, a voltage or a resistance that differs from one chip to the next,
+/// between the limits the datasheet gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameter {
     /// The datasheet's symbol in ASCII, such as `"tRSTTEMPO"`.
@@ -80,6 +83,14 @@ impl Parameter {
     pub fn voltage(&self) -> Option<Limits<Voltage>> {
         match self.values {
             Values::Voltage(limits) => Some(limits),
+            _ => None,
+        }
+    }
+
+    /// Its values, if it is a resistance.
+    pub fn resistance(&self) -> Option<Limits<Resistance>> {
+        match self.values {
+            Values::Resistance(limits) => Some(limits),
             _ => None,
         }
     }
@@ -144,21 +155,50 @@ impl Parameter {
             .value(&self.symbol, &limits, sim, component)
             .map_err(|error| format!("parameter {}: {error}", self.symbol))
     }
+
+    /// Its value for `component` in `sim`, if it is a resistance, as `params`
+    /// choose it. See [`Params::value`].
+    pub fn resistance_in(
+        &self,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Resistance, String> {
+        let Some(limits) = self.resistance() else {
+            return Err(format!("parameter {} is not a resistance", self.symbol));
+        };
+        params
+            .value(&self.symbol, &limits, sim, component)
+            .map_err(|error| format!("parameter {}: {error}", self.symbol))
+    }
 }
 
 /// Set the parameter `symbol`, one of `parameters`, in `params`, as
 /// [`Parameter::set`] does. `chip` names the chip in the error for a
 /// symbol it has no parameter of.
+///
+/// A resistance can also be set for one of the chip's `pads` alone, as
+/// `RPU(PD2)`: see [`Pulls`].
 pub fn set_param(
     chip: &str,
     parameters: &[Parameter],
+    pads: &[String],
     params: &mut Params,
     symbol: &str,
     value: &dyn param::Parameter,
     force: bool,
 ) -> Result<(), String> {
-    match parameters.iter().find(|parameter| parameter.symbol == symbol) {
-        Some(parameter) => parameter.set(params, value, force),
+    let described = |symbol| parameters.iter().find(|parameter| parameter.symbol == symbol);
+    if let Some(parameter) = described(symbol) {
+        return parameter.set(params, value, force);
+    }
+    let of_pad = symbol.strip_suffix(')').and_then(|symbol| symbol.split_once('('));
+    let of_pad = of_pad.and_then(|(symbol, pad)| {
+        let parameter = described(symbol).filter(|parameter| parameter.resistance().is_some())?;
+        pads.iter().any(|other| other == pad).then_some(parameter)
+    });
+    match of_pad {
+        Some(parameter) => parameter.values.set(params, symbol, value, force),
         None => Err(format!("the {chip} has no parameter {symbol}")),
     }
 }
@@ -2007,6 +2047,14 @@ fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>
             }
             file::Parameter::Voltage(given) => {
                 (Values::Voltage(limits(symbol, given)?), &given.conditions, given.checked)
+            }
+            file::Parameter::Resistance(given) => {
+                let limits = limits(symbol, given)?;
+                let values = [limits.minimum, limits.typical, limits.maximum];
+                if values.contains(&Some(Resistance::ZERO)) {
+                    return invalid(CHIP, format!("parameter {symbol} is a resistance of zero"));
+                }
+                (Values::Resistance(limits), &given.conditions, given.checked)
             }
         };
         let conditions = conditions.clone();

@@ -117,6 +117,7 @@ tRSTTEMPO = { type = "time", typical = "270 us", maximum = "500 us", conditions 
 fHSI48 = { type = "frequency", minimum = "47.92 MHz", typical = "48 MHz", maximum = "48.08 MHz", checked = true }
 VPOR = { type = "voltage", minimum = "1.96 V", typical = "2 V", maximum = "2.04 V" }
 "V(BOR)" = { type = "voltage", minimum = "-300 mV", checked = true }
+RPU = { type = "resistance", minimum = "25 kohm", typical = "40 kohm", maximum = "55 kohm", checked = true }
 "#;
 
 const AVR_FAMILY: &str = r#"
@@ -1658,7 +1659,7 @@ fn input_thresholds_come_in_the_order_of_their_supplies_and_lie_between_the_rail
 fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
     let chip = arm();
     let symbols: Vec<_> = chip.parameters.iter().map(|parameter| &parameter.symbol[..]).collect();
-    assert_eq!(symbols, ["V(BOR)", "VPOR", "fHSI48", "tRSTTEMPO"]);
+    assert_eq!(symbols, ["RPU", "V(BOR)", "VPOR", "fHSI48", "tRSTTEMPO"]);
     let tempo = chip.parameter("tRSTTEMPO").unwrap();
     let limits = Limits {
         minimum: None,
@@ -1678,9 +1679,11 @@ fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
     assert_eq!((por.conditions.as_deref(), por.checked), (None, false));
     let bor = chip.parameter("V(BOR)").unwrap().voltage().unwrap();
     assert_eq!(bor, Limits { minimum: Some(Voltage::from_mv(-300)), typical: None, maximum: None });
+    let pull_up = chip.parameter("RPU").unwrap().resistance().unwrap();
+    assert_eq!(pull_up.typical, Some(Resistance::from_ohms(40_000)));
     assert_eq!(chip.parameter("tSTARTUP"), None);
     let checked: Vec<_> = chip.checked_parameters().into_iter().map(|p| p.symbol).collect();
-    assert_eq!(checked, ["V(BOR)", "fHSI48", "tRSTTEMPO"]);
+    assert_eq!(checked, ["RPU", "V(BOR)", "fHSI48", "tRSTTEMPO"]);
     assert!(avr().parameters.is_empty());
 }
 
@@ -1691,12 +1694,12 @@ fn a_parameter_needs_a_value() {
 }
 
 #[test]
-fn a_parameter_needs_a_type_of_time_frequency_or_voltage() {
+fn a_parameter_needs_a_type_of_a_quantity() {
     let message = arm_error("\"V(BOR)\" = { type = \"voltage\", ", "\"V(BOR)\" = { ");
     assert!(message.contains("missing field `type`"), "{message}");
     let message = arm_error("type = \"time\"", "type = \"current\"");
     assert!(message.contains("unknown variant `current`"), "{message}");
-    assert!(message.contains("`time`, `frequency`, `voltage`"), "{message}");
+    assert!(message.contains("`time`, `frequency`, `voltage`, `resistance`"), "{message}");
 }
 
 #[test]
@@ -1741,7 +1744,7 @@ fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
     let chip = arm();
     let mut params = Params::default();
     let set = |params: &mut Params, symbol, value: &dyn param::Parameter| {
-        set_param("SAMPLE32", &chip.parameters, params, symbol, value, false)
+        set_param("SAMPLE32", &chip.parameters, &[], params, symbol, value, false)
     };
     set(&mut params, "tRSTTEMPO", &Param::Maximum).unwrap();
     set(&mut params, "fHSI48", &"48.01 MHz").unwrap();
@@ -1765,6 +1768,62 @@ fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
     );
     let fhsi48 = chip.parameter("fHSI48").unwrap();
     assert!(fhsi48.set(&mut params, &"50 MHz", true).is_ok(), "forced");
+}
+
+#[test]
+fn a_resistance_of_zero_is_refused() {
+    let message = arm_error("minimum = \"25 kohm\"", "minimum = \"0 ohm\"");
+    assert_eq!(message, "parameter RPU is a resistance of zero");
+}
+
+/// What PA2 and PB7 of the sample chip pull up and down through, in ohms, with
+/// the parameters that `choose` sets.
+fn pulls(choose: impl FnOnce(&mut dyn FnMut(&str, &str) -> Result<(), String>)) -> [[f64; 2]; 2] {
+    use microsim_core::param::{Param, Params};
+    use microsim_core::sim::Sim;
+    let chip = arm();
+    let pads = ["PA2", "PB7"].map(str::to_owned);
+    let mut params = Params::default();
+    params.all(Param::Typical);
+    choose(&mut |symbol, value| {
+        set_param("SAMPLE32", &chip.parameters, &pads, &mut params, symbol, &value, false)
+    });
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let pulls = Pulls::new(["RPU", "RPD"], &pads, &chip.parameters, &params, &sim, u1).unwrap();
+    ["PA2", "PB7"].map(|pad| [pulls.of(pad).pull_up, pulls.of(pad).pull_down])
+}
+
+/// The sample chip has no RPD, so its pull-downs are the placeholder.
+#[test]
+fn every_pad_of_a_chip_pulls_through_the_same_resistance() {
+    let down = Pulls::default().of("PA2").pull_down;
+    assert_eq!(pulls(|_| {}), [[40_000.0, down]; 2]);
+    assert_eq!(pulls(|set| set("RPU", "50 kohm").unwrap()), [[50_000.0, down]; 2]);
+}
+
+#[test]
+fn a_pad_can_have_a_pull_of_its_own() {
+    let [[pa2, _], [pb7, _]] = pulls(|set| {
+        set("RPU", "30 kohm").unwrap();
+        set("RPU(PA2)", "50 kohm").unwrap();
+    });
+    assert_eq!((pa2, pb7), (50_000.0, 30_000.0));
+}
+
+#[test]
+fn only_a_resistance_can_be_set_for_a_pad_and_only_for_one_of_the_chips() {
+    let error = |symbol, value| {
+        let mut error = String::new();
+        pulls(|set| error = set(symbol, value).unwrap_err());
+        error
+    };
+    assert_eq!(
+        error("RPU(PA2)", "60 kohm"),
+        "parameter RPU(PA2): 60 kΩ is outside the datasheet's limits, 25 kΩ to 55 kΩ"
+    );
+    assert_eq!(error("RPU(PA9)", "40 kohm"), "the SAMPLE32 has no parameter RPU(PA9)");
+    assert_eq!(error("tRSTTEMPO(PA2)", "300 us"), "the SAMPLE32 has no parameter tRSTTEMPO(PA2)");
 }
 
 #[test]

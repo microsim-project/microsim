@@ -1626,3 +1626,30 @@ type = "time"
 typical = "80 us"
 maximum = "130 us"
 checked = true
+
+# DS12232 rev 5 table 51: the pull-up of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VSS"
+checked = true
+
+# DS12232 rev 5 table 51: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VDDIO1"
+checked = true
+
+# DS12232 rev 5 table 55: the pull-up of NRST.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
+conditions = "VIN = VSS"
+checked = true

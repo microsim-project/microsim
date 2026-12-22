@@ -626,3 +626,28 @@ minimum = "1.17 V"
 typical = "1.2 V"
 maximum = "1.23 V"
 checked = true
+
+# DS table 5-18: the pull-up of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# DS table 5-18: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# DS table 5-20: the pull-up of NRST. The table gives
+# the pin a pull-down too, but no document says when it has one.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true

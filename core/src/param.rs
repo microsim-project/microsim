@@ -463,6 +463,11 @@ impl Params {
         Ok(())
     }
 
+    /// Whether the parameter `symbol` has a setting of its own.
+    pub fn is_set(&self, symbol: &str) -> bool {
+        self.each.contains_key(symbol)
+    }
+
     /// The value of the parameter `symbol`, whose datasheet gives `limits`,
     /// for `component` in `sim`: as it is set by itself, or else as the
     /// part's choice for all its parameters says, or else the simulation's.
@@ -726,6 +731,7 @@ mod tests {
         params.all(Param::Minimum);
         params.set("tRSTTEMPO", &ALL, Setting::Preset(Param::Maximum), false).unwrap();
         params.set("tTEMP", &ALL, Setting::Explicit(Time::from_us(312)), false).unwrap();
+        assert!(params.is_set("tTEMP") && !params.is_set("tOTHER"));
         assert_eq!(params.value("tRSTTEMPO", &ALL, &sim, u1), Ok(Time::from_us(500)));
         assert_eq!(params.value("tTEMP", &ALL, &sim, u1), Ok(Time::from_us(312)));
         assert_eq!(params.value("tOTHER", &ALL, &sim, u1), Ok(Time::from_us(100)));

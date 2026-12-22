@@ -346,14 +346,15 @@ high = { of_vcc = 0.8 }
 checked = true
 
 # The parameters of the datasheet's electrical characteristics: times,
-# frequencies and voltages that differ from one chip to the next. Each is
+# frequencies, voltages and resistances that differ from one chip to the next. Each is
 # under the datasheet's symbol, in ASCII and without subscripts: tRSTTEMPO. A
 # symbol with other characters than letters, digits, - and _ is quoted, as
-# "tSU(HSE)" is. type is its quantity: "time", "frequency" or "voltage".
-# minimum, typical and maximum are the datasheet's columns. Each is a number
-# and a unit of the type: ps, ns, us, ms or s for a time, Hz, kHz, MHz or GHz
-# for a frequency, uV, mV or V for a voltage. A parameter has at least one of
-# the three, and none above the next. Optional: conditions gives the
+# "tSU(HSE)" is. type is its quantity: "time", "frequency", "voltage" or
+# "resistance". minimum, typical and maximum are the datasheet's columns. Each
+# is a number and a unit of the type: ps, ns, us, ms or s for a time, Hz, kHz,
+# MHz or GHz for a frequency, uV, mV or V for a voltage, ohm, kohm or Mohm for a
+# resistance. A parameter has at least one of the three, and none above the
+# next. Optional: conditions gives the
 # conditions they hold under, as the datasheet does.
 [parameter.tRSTTEMPO]
 type = "time"
@@ -367,5 +368,15 @@ minimum = "47.92 MHz"
 typical = "48 MHz"
 maximum = "48.08 MHz"
 conditions = "VDD = 3.0 V, TA = 30 °C"
+checked = true
+
+# The pull-up of every pad. That of NRST, for which the datasheet has a table of
+# its own, is RPU(NRST). A test can set one pad's alone, as RPU(PA2), which
+# needs no entry here.
+[parameter.RPU]
+type = "resistance"
+minimum = "25 kohm"
+typical = "40 kohm"
+maximum = "55 kohm"
 checked = true
 ```

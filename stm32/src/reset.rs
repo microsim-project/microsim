@@ -53,10 +53,6 @@ use microsim_core::sim::{self, Clock, Time, first};
 
 use crate::{Pin, Shared};
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
-
 /// The cycles after tRSTTEMPO until the option bytes are loaded.
 ///
 /// RM0490 rev 6 section 6.1.2: "in the fourth clock cycle after the end of
@@ -148,10 +144,10 @@ pub(crate) struct Logic {
     temporization: Option<Time>,
 }
 
-/// Add the reset logic to the chip being built, with `traits`, the pin on
-/// `nrst` if a pin carries NRST, built in `mode`, with IRHEN set if `irhen`,
-/// holding the chip in reset for `temporization` after power-on if that is
-/// given.
+/// Add the reset logic to the chip being built, with `traits`, the pin and
+/// what its driver is like in `nrst` if a pin carries NRST, built in `mode`,
+/// with IRHEN set if `irhen`, holding the chip in reset for `temporization`
+/// after power-on if that is given.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -161,13 +157,13 @@ pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     traits: Traits,
-    nrst: Option<Pin>,
+    nrst: Option<(Pin, Electrical)>,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 ) {
-    let nrst = nrst.map(|pin| {
-        let driver = sim.add_driver(pin.net, ELECTRICAL);
+    let nrst = nrst.map(|(pin, electrical)| {
+        let driver = sim.add_driver(pin.net, electrical);
         if mode.resets() {
             let now = sim.now();
             sim.nets_mut().drive(driver, Drive::PullUp, now);

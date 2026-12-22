@@ -32,15 +32,16 @@ use std::fmt;
 
 use microsim_arm::mcu::{Builder, Describe, Layout};
 use microsim_arm::v7m;
+use microsim_core::ComponentId;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::{InputId, NetId, Thresholds};
+use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
-use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Register, set_param};
+use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Pulls, Register, set_param};
 
 pub mod apb;
 pub mod blueprint;
@@ -80,6 +81,8 @@ pub mod wwdg;
 
 #[cfg(test)]
 mod input_voltage_tests;
+#[cfg(test)]
+mod pull_tests;
 #[cfg(test)]
 mod testing;
 
@@ -1123,6 +1126,8 @@ pub struct Context<'a, 'b> {
     /// This chip's value of each checked parameter that is a voltage, by its
     /// symbol, such as `"VREFINT"`.
     pub voltages: BTreeMap<String, Voltage>,
+    /// What this chip's pads pull through.
+    pub pulls: Pulls,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1158,6 +1163,7 @@ impl<'a, 'b> Context<'a, 'b> {
             voltage_scaling: None,
             flash_times: None,
             voltages: BTreeMap::new(),
+            pulls: Pulls::default(),
             options: Vec::new(),
         }
     }
@@ -1454,7 +1460,8 @@ impl Config {
         force: bool,
     ) -> Result<Self, String> {
         let device = self.device;
-        set_param(&device.chip, &device.parameters, &mut self.params, symbol, value, force)?;
+        let Description { chip, parameters, pins, .. } = device;
+        set_param(chip, parameters, pins, &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -1568,6 +1575,7 @@ impl Config {
         });
         let voltages = voltages.collect::<Result<_, _>>()?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
+        let pulls = pulls(device, &params, sim, component).map_err(refused)?;
         let options = Options {
             nrst_mode,
             irhen,
@@ -1578,10 +1586,28 @@ impl Config {
             voltage_scaling,
             flash_times,
             voltages,
+            pulls,
             words,
         };
         describe(sim, device, core, wiring.pins, temporization, options)
     }
+}
+
+/// What the pads of `component`, a `device` with `params`, pull through, and
+/// what the driver of NRST is like, whose pull-up is a parameter of its own.
+fn pulls(
+    device: &Description,
+    params: &Params,
+    sim: &sim::Sim,
+    component: ComponentId,
+) -> Result<(Pulls, Electrical), String> {
+    let Description { parameters, pins, .. } = device;
+    let pulls = Pulls::new(["RPU", "RPD"], pins, parameters, params, sim, component)?;
+    let mut nrst = Electrical::PLACEHOLDER;
+    if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
+        nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
+    }
+    Ok((pulls, nrst))
 }
 
 impl Describe for &'static Description {
@@ -1656,6 +1682,8 @@ struct Options {
     flash_times: Option<FlashTimes<Time>>,
     /// See [`Context::voltages`].
     voltages: BTreeMap<String, Voltage>,
+    /// See [`Context::pulls`], and what the driver of NRST is like.
+    pulls: (Pulls, Electrical),
     /// See [`Context::options`].
     words: Vec<u32>,
 }
@@ -1678,6 +1706,7 @@ fn describe<K>(
         voltage_scaling,
         flash_times,
         voltages,
+        pulls: (pulls, nrst_electrical),
         words,
     } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
@@ -1702,6 +1731,7 @@ fn describe<K>(
     cx.voltage_scaling = voltage_scaling;
     cx.flash_times = flash_times;
     cx.voltages = voltages;
+    cx.pulls = pulls;
     cx.options = words;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
@@ -1720,7 +1750,7 @@ fn describe<K>(
         stopped.map(|peripheral| id(&peripheral.name)).collect()
     });
     // NRST is a pin whether or not a model of its port takes it.
-    let nrst = chip.nrst.as_ref().map(|pad| cx.nrst(pad, &chip.inputs.nrst));
+    let nrst = chip.nrst.as_ref().map(|pad| (cx.nrst(pad, &chip.inputs.nrst), nrst_electrical));
     if let Some(pin) = cx.board.keys().next() {
         return Err(BuildError::NoSuchPin(NoSuchPin {
             chip: chip.name.clone(),

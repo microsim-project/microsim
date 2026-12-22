@@ -34,6 +34,9 @@
 //! voltage between them reads as 0 in IDR, which is a finding, and gives an
 //! input signal a level nobody knows.
 //!
+//! The pulls have the resistances of the parameters RPU and RPD: see
+//! [`microsim_desc::Pulls`].
+//!
 //! Not modelled: output speed, and locking the configuration (LCKR, a
 //! fault).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
@@ -57,10 +60,6 @@ use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
     PortInputs, Route, Shared, Taken, input_signal, syscfg,
 };
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -211,7 +210,9 @@ fn parts(
         cx.builder.pin(name, net);
         cx.input(net, thresholds)
     });
-    let drivers = pads.map(|pad| cx.sim.add_driver(pad.net, ELECTRICAL));
+    let drivers = std::array::from_fn(|pin| {
+        cx.sim.add_driver(pads[pin].net, cx.pulls.of(&format!("P{letter}{pin}")))
+    });
     let remaps: Vec<_> = remaps.iter().filter(|remap| remap.port == letter).collect();
     let loose: Vec<_> = remaps
         .iter()
