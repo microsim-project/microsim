@@ -1,0 +1,229 @@
+//! A family of chips defined outside the crate, as another vendor's crate
+//! does whose chips share some of the STM32's peripherals: it has the GPIO
+//! port's model from here and an RCC of its own, and its option NRST_MODE
+//! has one bit.
+
+use microsim_asm::thumb_asm;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
+use microsim_core::{Fault, PeripheralFault};
+use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::clocks::FlashLimits;
+use microsim_stm32::gate::Gate;
+use microsim_stm32::reset::NrstMode;
+use microsim_stm32::{
+    Config, Context, Description, Family, Model, ModelledRegister, Names, PeripheralDescription,
+    Shared, Standalone, Stop, gpio,
+};
+
+const OTHER: Family = Family {
+    name: "OTHER",
+    model,
+    flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000]]),
+    lse_signals: ["LSE_IN", "LSE_OUT"],
+    hse_signals: ["HSE_IN", "HSE_OUT"],
+    watchdog_option: "DOG_SW",
+    nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
+    remaps: &[],
+};
+
+fn model(kind: &str) -> Option<Model> {
+    match kind {
+        "clocks" => Some(Model { add: add_rcc, registers: RCC_REGISTERS, signals: &[] }),
+        "port" => Some(Model { add: gpio::add, registers: gpio::REGISTERS, signals: &[] }),
+        _ => None,
+    }
+}
+
+const RCC_REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "ENR", offset: 0x34, reset: Some(0) }];
+
+/// An RCC with one register, whose bit 0 is GPIOA's clock.
+struct Rcc {
+    base: u32,
+    names: Names,
+    gpioa: Gate,
+    enr: u32,
+}
+
+fn add_rcc(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let (base, names) = (description.base, Names::new(description));
+    let rcc = Rcc { base, names, gpioa: cx.gate("GPIOA"), enr: 0 };
+    cx.builder.peripheral(&description.name, base, base + description.size - 1, rcc);
+}
+
+impl MemoryMapped for Rcc {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        match addr - self.base {
+            0x34 => Ok(self.enr),
+            offset => Err(self.names.no_model(offset)),
+        }
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match addr - self.base {
+            0x34 => {
+                self.enr = value & 1;
+                cx.shared_mut::<Shared>().gates.set(self.gpioa, self.enr != 0);
+                Ok(())
+            }
+            offset => Err(self.names.no_model(offset)),
+        }
+    }
+}
+
+impl Peripheral for Rcc {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.enr = 0;
+        Ok(())
+    }
+}
+
+const FILE: &str = r#"
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+widths = [32]
+interrupt_base = 0
+port = "GPIO{port}"
+"#;
+
+const RCC: &str = r#"
+[register]
+CFGR = { offset = 0x08, reset = 0, checked = true }
+ENR = { offset = 0x34, reset = 0, checked = true }
+"#;
+
+const CHIP: &str = r#"
+name = "OTHER1"
+signals = ["NRST", "SPARE"]
+
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+reset_hz = 8_000_000
+
+[memory]
+flash = { space = "main", start = 0x0800_0000 }
+sram = { space = "main", start = 0x2000_0000, size = 0x2000 }
+
+[part]
+OTHER1A = { package = "PKG2", memory = { flash = 0x4000 } }
+
+[peripheral.RCC]
+kind = "clocks"
+base = 0x4002_1000
+size = 0x400
+
+[peripheral.GPIOA]
+kind = "port"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.ENR", bit = 0 }
+
+[peripheral.GPIOF]
+kind = "port"
+base = 0x5000_1400
+size = 0x400
+
+# DOG_SW = 1: the watchdog is started by software.
+[fuse.USER]
+at = 0
+shipped = 0b01
+checked = true
+
+[fuse.USER.fields]
+DOG_SW = 0
+NRST_MODE = 1
+
+[pad]
+PA5 = { functions = ["SPARE"], checked = true }
+PF2 = { functions = ["NRST"], checked = true }
+
+[package]
+PKG2 = { count = 2, pins = { 1 = "PA5", 2 = "PF2" } }
+
+[parameter]
+tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+"#;
+
+/// The kind file of the G0's GPIO ports.
+const PORT: &str = include_str!("../chips/g0/gpio.toml");
+
+fn device() -> &'static Description {
+    let chip = microsim_desc::load(FILE, &[("clocks", RCC), ("port", PORT)], CHIP).unwrap();
+    Box::leak(Box::new(Description::new(OTHER, &chip, "OTHER1A").unwrap()))
+}
+
+fn run(program: &[u8]) -> (Standalone, Result<Stop, Fault>) {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    let stop = mcu.run_to(Time::from_us(20));
+    (mcu, stop)
+}
+
+/// The crate's GPIO port runs behind a clock gate that the other crate's
+/// RCC opens.
+#[test]
+fn a_family_of_another_crate_uses_the_models_of_this_one_beside_its_own() {
+    let (mcu, stop) = run(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40021034 @ RCC_ENR
+            movs r1, #1
+            str r1, [r0]
+            ldr r0, =0x50000000 @ GPIOA_MODER: PA5 an output
+            ldr r1, =0xFFFFF7FF
+            str r1, [r0]
+            movs r1, #0x20
+            str r1, [r0, #0x18] @ GPIOA_BSRR
+            b .
+        "
+    ));
+    assert_eq!(stop, Ok(Stop::Deadline));
+    assert_eq!(mcu.nets().level(mcu.pin("PA5").unwrap()), Level::High);
+}
+
+/// What the other crate's model does not implement faults by the name that
+/// its description gives.
+#[test]
+fn a_model_of_another_crate_names_the_register_it_does_not_implement() {
+    let (_, stop) = run(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40021008 @ RCC_CFGR
+            ldr r1, [r0]
+            b .
+        "
+    ));
+    let text = stop.unwrap_err().to_string();
+    assert!(text.contains("RCC") && text.contains("CFGR"), "{text}");
+}
+
+/// The family says what its NRST_MODE means: as the reset pin, the pad has
+/// its pull-up. It need not have the STM32C0's option IRHEN.
+#[test]
+fn a_family_of_another_crate_has_its_own_nrst_mode_and_no_irhen() {
+    assert!(!device().has_option("IRHEN"));
+    for (mode, level) in [(0, Level::High), (1, Level::Floating)] {
+        let config = Config::new(device()).option("NRST_MODE", mode).skip_start_up();
+        let mcu = Standalone::new(config).unwrap();
+        assert_eq!(mcu.nets().level(mcu.pin("PF2").unwrap()), level, "NRST_MODE {mode}");
+    }
+}

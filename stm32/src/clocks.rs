@@ -11,8 +11,6 @@
 
 use microsim_core::PeripheralFault;
 
-use crate::Family;
-
 #[derive(Clone, Debug)]
 pub struct Clocks {
     hclk: u64,
@@ -49,12 +47,10 @@ impl FlashLimits {
     /// and 2 wait states.
     pub const F3: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000, 72_000_000]]);
 
-    pub fn of(family: Family) -> FlashLimits {
-        match family {
-            Family::C0 => FlashLimits::C0,
-            Family::G0 => FlashLimits::G0,
-            Family::F3 => FlashLimits::F3,
-        }
+    /// The limits `ranges`, a list for each voltage range from range 1, of
+    /// the highest HCLK frequency in Hz with 0, 1 and more wait states.
+    pub const fn new(ranges: &'static [&'static [u64]]) -> FlashLimits {
+        FlashLimits(ranges)
     }
 
     /// How many wait states FLASH_ACR LATENCY can set: those range 1

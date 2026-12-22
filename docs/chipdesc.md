@@ -141,7 +141,8 @@ adds the peripheral, the registers it implements, and the signals it uses with
 their direction. Adding one is:
 
 1. Write the model, with its registers and their reset values from the manual.
-2. Register it in `stm32::model`.
+2. Register it with its family, in `model` of `stm32/src/c0.rs`, `g0.rs` or
+   `f3.rs`, or in `common_model` if the C0 and the G0 share it.
 3. Check the kind file's registers against the manual, and mark them checked.
 4. Add the signals' routes to the routes test, checked against the
    datasheet's tables.

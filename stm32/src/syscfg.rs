@@ -197,10 +197,10 @@ pub const REMAPS: &[Remap] = &[
     Remap { name: "PA12_RMP", bit: PA12_RMP, port: 'A', pin: 12, gpio: 10 },
 ];
 
-/// The remaps of `chip`, which are SYSCFG's if it has one.
+/// The remaps of `chip`, which are those of its family if it has a SYSCFG.
 pub fn remaps(chip: &Description) -> &'static [Remap] {
     let syscfg = chip.peripherals.iter().any(|peripheral| peripheral.kind == "syscfg");
-    if syscfg { REMAPS } else { &[] }
+    if syscfg { chip.family.remaps } else { &[] }
 }
 
 /// The IRTIM's output, as routes name it.

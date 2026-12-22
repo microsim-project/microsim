@@ -235,7 +235,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::input_signal;
-use crate::{Context, Description, Family, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Direction, ModelledRegister, Names, PeripheralDescription};
 use crate::{Shared, dmamux};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -1235,68 +1235,54 @@ pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
 
 pub type Timer = Async<Regs>;
 
-/// Add TIM1, with its CH1 to CH4, CH1N to CH3N, BKIN and BKIN2 signals. ETR
-/// is not modelled.
-pub fn add_tim1(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let caps = match chip.family {
-        Family::C0 => &c0::TIM1,
-        Family::G0 => &g0::TIM1,
-        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
-    };
-    add(caps, description, cx);
-}
+/// TIM1's signals: its channels drive their pins for compare and read them
+/// for capture, CH1N to CH3N are their complementary outputs, and BKIN and
+/// BKIN2 the break inputs. The model refuses ETR's uses.
+pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("CH2N", Direction::Out),
+    ("CH3N", Direction::Out),
+    ("BKIN", Direction::In),
+    ("BKIN2", Direction::In),
+];
 
-/// Add TIM14, with its CH1 signal.
-pub fn add_tim14(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let caps = match chip.family {
-        Family::C0 => &c0::TIM14,
-        Family::G0 => &g0::TIM14,
-        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
-    };
-    add(caps, description, cx);
-}
+/// TIM2's and TIM3's signals: their channels drive their pins for compare and
+/// read them for capture. ETR's uses are refused.
+pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+];
 
-/// Add the G0's TIM2, with its CH1 to CH4 signals.
-pub fn add_tim2(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&g0::TIM2, description, cx);
-}
+/// TIM14's signal. The model uses its channel as an output only: input
+/// capture is a fault.
+pub const TIM14_SIGNALS: &[(&str, Direction)] = &[("CH1", Direction::Out)];
 
-/// Add the G0's TIM6 or TIM7, which have no signals but their DMA request's.
-pub fn add_tim6(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&g0::TIM6, description, cx);
-}
+/// TIM15's signals. CH1N is the complementary output and BKIN the break
+/// input.
+pub const TIM15_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("BKIN", Direction::In),
+];
 
-/// Add the G0's TIM15, with its CH1, CH2, CH1N and BKIN signals.
-pub fn add_tim15(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add(&g0::TIM15, description, cx);
-}
+/// TIM16's and TIM17's signals, as [`TIM15_SIGNALS`].
+pub const TIM16_SIGNALS: &[(&str, Direction)] =
+    &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::In)];
 
-/// Add TIM3, with its CH1 to CH4 signals.
-pub fn add_tim3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let caps = match chip.family {
-        Family::C0 => &c0::TIM3,
-        Family::G0 => &g0::TIM3,
-        Family::F3 => unreachable!("no F3 kind has the C0's and G0's timer models"),
-    };
-    add(caps, description, cx);
-}
-
-/// Add TIM16 or TIM17, with its CH1, CH1N and BKIN signals.
+/// Add a timer with the capabilities `caps`, with its signals: the channels
+/// on pins, their complementary outputs, the break inputs and the DMA
+/// requests. ETR is not modelled.
 ///
-/// The two share their kind of peripheral, but on the G0 TI1SEL selects
-/// different sources (RM0444 rev 6 sections 25.6.18 and 25.6.20), so the
-/// peripheral's name chooses between them.
-pub fn add_tim16(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let caps = match (chip.family, description.name.as_str()) {
-        (Family::C0, _) => &c0::TIM16,
-        (Family::G0, "TIM17") => &g0::TIM17,
-        (Family::G0, _) => &g0::TIM16,
-        (Family::F3, _) => unreachable!("no F3 kind has the C0's and G0's timer models"),
-    };
-    add(caps, description, cx);
-}
-
-fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx: &mut Context) {
+/// A family's model of a timer calls it with the timer's entry in the
+/// family's table, such as [`c0::TIM1`].
+pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx: &mut Context) {
     let name = &description.name;
     let outputs = (1..=caps.pins)
         .map(|n| {

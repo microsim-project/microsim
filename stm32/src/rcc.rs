@@ -110,10 +110,10 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 
+use crate::Shared;
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
-use crate::{Family, Shared};
 use microsim_core::sim::Time;
 
 const CR: u32 = 0x00;
@@ -227,8 +227,16 @@ struct Selection {
 /// What "a reserved kernel clock selection" refuses.
 const RESERVED_SELECTION: &str = "a reserved kernel clock selection in RCC_CCIPR";
 
+/// Whose registers a refusal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Series {
+    C0,
+    G0,
+}
+
 /// How a family's RCC differs from the others'.
 struct Layout {
+    series: Series,
     /// The oscillator HSIDIV divides.
     hsi: u64,
     /// tsu, from HSION to HSIRDY.
@@ -260,6 +268,7 @@ struct Layout {
 
 /// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
 const C0: Layout = Layout {
+    series: Series::C0,
     hsi: 48_000_000,
     // DS13867 rev 4 table 41: tsu(HSI48) 1.4 µs, typical.
     hsi_start_up: Time::from_ns(1_400),
@@ -296,6 +305,7 @@ const C0: Layout = Layout {
 
 /// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
 const G0: Layout = Layout {
+    series: Series::G0,
     hsi: 16_000_000,
     // DS12232 rev 5 table 41: tsu(HSI16) 0.8 µs, typical.
     hsi_start_up: Time::from_ns(800),
@@ -369,16 +379,6 @@ const G0: Layout = Layout {
     // HSI48RDYIE is on chips with the HSI48, the G0B1 and G0C1.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF,
 };
-
-impl Layout {
-    fn of(family: Family) -> &'static Layout {
-        match family {
-            Family::C0 => &C0,
-            Family::G0 => &G0,
-            Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
-        }
-    }
-}
 
 /// HSIDIV's division factor.
 fn hsidiv(cr: u32) -> u64 {
@@ -454,7 +454,6 @@ struct Enable {
 pub struct Rcc {
     base: u32,
     names: Names,
-    family: Family,
     layout: &'static Layout,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
@@ -533,9 +532,24 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CSR", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
 ];
 
-pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+/// Add the C0's RCC.
+pub fn add_c0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(&C0, description, chip, cx);
+}
+
+/// Add the G0's RCC.
+pub fn add_g0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(&G0, description, chip, cx);
+}
+
+fn add(
+    layout: &'static Layout,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let enables = enables(chip, cx);
-    let mut rcc = Rcc::new(description, chip.family, cx.shared.clocks.hclk(), enables);
+    let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables);
     rcc.lse.clone_from(&cx.shared.lse);
     rcc.hse.clone_from(&cx.shared.hse);
     rcc.lsi_hz = cx.shared.lsi.hz();
@@ -601,16 +615,14 @@ impl Rcc {
     /// RCC as after reset, with the chip's clock at `reset_hz`.
     fn new(
         description: &PeripheralDescription,
-        family: Family,
+        layout: &'static Layout,
         reset_hz: u64,
         enables: Vec<Enable>,
     ) -> Self {
-        let layout = Layout::of(family);
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let rcc = Rcc {
             base: description.base,
             names: Names::new(description),
-            family,
             layout,
             cr: layout.cr_reset & !HSIRDY,
             cfgr: 0,
@@ -999,10 +1011,9 @@ impl Rcc {
         }
         if value & self.layout.mco != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: match self.family {
-                    Family::C0 => "the clock outputs MCO and MCO2 (RCC_CFGR)",
-                    Family::G0 => "the clock output MCO (RCC_CFGR)",
-                    Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
+                what: match self.layout.series {
+                    Series::C0 => "the clock outputs MCO and MCO2 (RCC_CFGR)",
+                    Series::G0 => "the clock output MCO (RCC_CFGR)",
                 },
             });
         }
@@ -1213,10 +1224,9 @@ impl Rcc {
     /// The refusal of something the model does not do, as the C0 or the G0
     /// names its register.
     fn refused(&self, c0: &'static str, g0: &'static str) -> PeripheralFault {
-        let what = match self.family {
-            Family::C0 => c0,
-            Family::G0 => g0,
-            Family::F3 => unreachable!("no F3 kind has the C0's and G0's RCC model"),
+        let what = match self.layout.series {
+            Series::C0 => c0,
+            Series::G0 => g0,
         };
         PeripheralFault::Unmodelled { what }
     }
@@ -1518,6 +1528,7 @@ mod tests {
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
+    use crate::Family;
     use crate::clocks::TOO_FAST;
     use crate::stm32c031::device;
 
@@ -1565,7 +1576,8 @@ mod tests {
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let description = device.peripheral("RCC").unwrap();
-        let rcc = Rcc::new(description, device.family, hz, enables(device, &cx));
+        let layout = if device.family == Family::C0 { &C0 } else { &G0 };
+        let rcc = Rcc::new(description, layout, hz, enables(device, &cx));
         let shared = cx.shared;
         let clock = Clock::new(hz);
         Bench { sim, rcc, clock, shared, gates, switched: None, cycle: 1 }

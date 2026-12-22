@@ -62,7 +62,9 @@ which signals it uses. Reading a description checks that it agrees, and fails
 if it does not, as when a register is at another offset than the model has it.
 So a chip that is built runs as described.
 
-- STM32: `stm32::model` maps a family and a kind to its model.
+- STM32: a `stm32::Family` maps each kind to its model. A crate for another
+  vendor's chips can define a family of its own, with models from `stm32`
+  beside its own.
 - AVR: `microchip/avr/src/device.rs` works out which model takes which
   registers, vectors and pins, by their names in the description.
 

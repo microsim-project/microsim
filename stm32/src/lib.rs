@@ -85,7 +85,7 @@ pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
 
-use clocks::Clocks;
+use clocks::{Clocks, FlashLimits};
 use gate::{Gate, Gates};
 
 /// What an STM32's peripherals share, owned by the chip and reached
@@ -122,7 +122,7 @@ impl Shared {
     /// LSE or HSE.
     pub fn new(hclk: u64, family: Family) -> Shared {
         Shared {
-            clocks: Clocks::new(hclk, clocks::FlashLimits::of(family)),
+            clocks: Clocks::new(hclk, family.flash_limits),
             gates: Gates::default(),
             inputs: BTreeMap::new(),
             lsi: lsi::Lsi::TYPICAL.oscillator(),
@@ -343,50 +343,86 @@ impl PeripheralDescription {
 }
 
 /// A family of chips, whose kinds of peripheral share their models.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Family {
-    C0,
-    G0,
-    F3,
+///
+/// It says what the crate's shared code has to know of a series. The
+/// STM32's are here. Another crate, for chips that share some of the
+/// STM32's peripherals, defines its own, with models of its own beside
+/// those of this crate that fit.
+#[derive(Clone, Copy, Debug)]
+pub struct Family {
+    /// Its name, such as `"STM32C0"`. Families of one name are equal.
+    pub name: &'static str,
+    /// The model for a kind of peripheral, if there is one.
+    pub model: fn(&str) -> Option<Model>,
+    /// The HCLK frequencies that the flash's wait states allow.
+    pub flash_limits: FlashLimits,
+    /// The signals of the pins that an LSE crystal goes on, in and out.
+    pub lse_signals: [&'static str; 2],
+    /// The signals of the pins that an HSE crystal goes on, in and out.
+    pub hse_signals: [&'static str; 2],
+    /// The option that selects the independent watchdog's mode, 0 for the
+    /// hardware watchdog, which runs from reset.
+    pub watchdog_option: &'static str,
+    /// What a value of the option NRST_MODE makes of the pin that carries
+    /// NRST, or why the value is refused.
+    pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
+    /// The bits of SYSCFG that put a GPIO on the pin of another.
+    pub remaps: &'static [syscfg::Remap],
 }
 
 impl Family {
-    /// The signals of the pins that an LSE crystal goes on, in and out.
-    pub fn lse_signals(self) -> [&'static str; 2] {
-        match self {
-            // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
-            // OSCX_OUT.
-            Family::C0 => ["OSCX_IN", "OSCX_OUT"],
-            // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
-            // HSE OSC_IN and OSC_OUT. DocID026415 rev 5 table 13 has the same
-            // for the STM32F303xD/E.
-            Family::G0 | Family::F3 => ["OSC32_IN", "OSC32_OUT"],
-        }
-    }
+    pub const C0: Family = Family {
+        name: "STM32C0",
+        model: c0::model,
+        flash_limits: FlashLimits::C0,
+        // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
+        // OSCX_OUT.
+        lse_signals: ["OSCX_IN", "OSCX_OUT"],
+        hse_signals: ["OSCX_IN", "OSCX_OUT"],
+        // RM0490 rev 6 section 4.7.6.
+        watchdog_option: "IWDG_SW",
+        nrst_mode: reset::NrstMode::from_option,
+        remaps: syscfg::REMAPS,
+    };
 
-    /// The option that selects the independent watchdog's mode, 0 for the
-    /// hardware watchdog, which runs from reset.
-    pub fn watchdog_option(self) -> &'static str {
-        match self {
-            // RM0490 rev 6 section 4.7.6, RM0444 rev 6 section 3.7.8.
-            Family::C0 | Family::G0 => "IWDG_SW",
-            // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware
-            // watchdog 1: Software watchdog".
-            Family::F3 => "WDG_SW",
-        }
-    }
+    pub const G0: Family = Family {
+        name: "STM32G0",
+        model: g0::model,
+        flash_limits: FlashLimits::G0,
+        // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
+        // HSE OSC_IN and OSC_OUT.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: ["OSC_IN", "OSC_OUT"],
+        // RM0444 rev 6 section 3.7.8.
+        watchdog_option: "IWDG_SW",
+        nrst_mode: reset::NrstMode::from_option,
+        remaps: syscfg::REMAPS,
+    };
 
-    /// The signals of the pins that an HSE crystal goes on, in and out.
-    pub fn hse_signals(self) -> [&'static str; 2] {
-        match self {
-            // DS13867 rev 4 table 12: the HSE and the LSE share OSCX_IN and
-            // OSCX_OUT.
-            Family::C0 => ["OSCX_IN", "OSCX_OUT"],
-            // DS12232 rev 5 table 12, DocID026415 rev 5 table 13.
-            Family::G0 | Family::F3 => ["OSC_IN", "OSC_OUT"],
-        }
+    pub const F3: Family = Family {
+        name: "STM32F3",
+        model: f3::model,
+        flash_limits: FlashLimits::F3,
+        // DocID026415 rev 5 table 13.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: ["OSC_IN", "OSC_OUT"],
+        // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
+        // Software watchdog".
+        watchdog_option: "WDG_SW",
+        // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
+        // own.
+        nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
+        remaps: &[],
+    };
+}
+
+impl PartialEq for Family {
+    fn eq(&self, other: &Family) -> bool {
+        self.name == other.name
     }
 }
+
+impl Eq for Family {}
 
 /// Why a description cannot be built into a chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,8 +526,8 @@ impl Description {
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
-            lse_pins: crystal_pins(family.lse_signals(), chip, &pins)?,
-            hse_pins: crystal_pins(family.hse_signals(), chip, &pins)?,
+            lse_pins: crystal_pins(family.lse_signals, chip, &pins)?,
+            hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: temporization(chip)?,
             chip: chip.name.clone(),
@@ -501,6 +537,11 @@ impl Description {
             bonds,
             peripherals,
         })
+    }
+
+    /// Whether the chip has the option `name`, such as `"IRHEN"`.
+    pub fn has_option(&self, name: &str) -> bool {
+        self.options.iter().flat_map(|word| &word.fields).any(|field| field.name == name)
     }
 
     /// The peripheral named `name`.
@@ -779,14 +820,14 @@ pub struct Context<'a, 'b> {
     /// takes them.
     board: BTreeMap<String, NetId>,
     /// The independent watchdog runs from reset, as the option IWDG_SW says.
-    pub(crate) hardware_watchdog: bool,
+    pub hardware_watchdog: bool,
     /// The nets of the pins that ports have taken, by pin name.
     pins: HashMap<String, NetId>,
     /// The pads that share a pin: see [`Description::bonds`].
     bonds: Vec<Vec<String>>,
     /// Pads that are not GPIO pins, as the option bytes or the board make
     /// them something else, such as `"PF2"` as NRST.
-    pub(crate) reserved: Vec<(String, Taken)>,
+    pub reserved: Vec<(String, Taken)>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -877,89 +918,30 @@ pub struct ModelledRegister {
     pub reset: Option<u32>,
 }
 
-/// TIM1's signals: its channels drive their pins for compare and read them
-/// for capture, CH1N to CH3N are their complementary outputs, and BKIN and
-/// BKIN2 the break inputs. The model refuses ETR's uses.
-const TIM1_SIGNALS: &[(&str, Direction)] = &[
-    ("CH1", Direction::Both),
-    ("CH2", Direction::Both),
-    ("CH3", Direction::Both),
-    ("CH4", Direction::Both),
-    ("CH1N", Direction::Out),
-    ("CH2N", Direction::Out),
-    ("CH3N", Direction::Out),
-    ("BKIN", Direction::In),
-    ("BKIN2", Direction::In),
-];
-
-/// TIM2's and TIM3's signals: their channels drive their pins for compare and
-/// read them for capture. ETR's uses are refused.
-const TIM3_SIGNALS: &[(&str, Direction)] = &[
-    ("CH1", Direction::Both),
-    ("CH2", Direction::Both),
-    ("CH3", Direction::Both),
-    ("CH4", Direction::Both),
-];
-
-/// The model for a kind of peripheral, if there is one.
+/// The model for a kind of peripheral of `family`, if there is one.
 pub fn model(family: Family, kind: &str) -> Option<Model> {
+    (family.model)(kind)
+}
+
+/// The model for a kind of peripheral that is the same on the C0 and the
+/// G0, if there is one.
+fn common_model(kind: &str) -> Option<Model> {
     use Direction::{Both, In, Out};
-    let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
-        (Family::C0 | Family::G0, "crc") => (crc::add, crc::REGISTERS, &[]),
-        (Family::C0 | Family::G0, "dbg") => (dbg::add, dbg::REGISTERS, &[]),
-        // The peripherals' DMA requests reach the DMA through the DMAMUX, and
-        // no pin.
-        (Family::C0, "dma") => (dma::add, dma::REGISTERS, &[]),
-        (Family::C0, "dmamux") => (dmamux::add, dmamux::REGISTERS, &[]),
-        (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
-        (Family::C0 | Family::G0, "flash") => (flash::add, flash::REGISTERS, &[]),
-        (Family::C0 | Family::G0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
+    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "crc" => (crc::add, crc::REGISTERS, &[]),
+        "dbg" => (dbg::add, dbg::REGISTERS, &[]),
+        "flash" => (flash::add, flash::REGISTERS, &[]),
+        "gpio" => (gpio::add, gpio::REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
-        (Family::C0 | Family::G0, "i2c") => {
-            (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)])
-        }
-        (Family::C0 | Family::G0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
-        (Family::G0, "lptim") => (lptim::add, lptim::REGISTERS, &[("OUT", Out)]),
-        (Family::G0, "lpuart") => {
-            (usart::add_lpuart, usart::LPUART_REGISTERS, &[("TX", Out), ("RX", In)])
-        }
-        (Family::C0, "pwr") => (pwr::add, pwr::REGISTERS, &[]),
-        (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
-        (Family::G0, "rcc") => (rcc::add, rcc::G0_REGISTERS, &[]),
-        // The timestamp, the reference clock and the outputs are refused.
-        (Family::C0, "rtc") => (rtc::add, rtc::REGISTERS, &[]),
+        "i2c" => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
+        "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
         // The I2S signals are I2S mode's, which the model refuses, and NSS is
         // only an output: hardware NSS as an input is refused too.
-        (Family::C0 | Family::G0, "spi") => {
+        "spi" => {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
-        (Family::C0, "syscfg") => (syscfg::add, syscfg::REGISTERS, &[]),
-        (Family::C0, "tim1") => (timer::add_tim1, timer::TIM1_REGISTERS, TIM1_SIGNALS),
-        (Family::G0, "tim1") => (timer::add_tim1, timer::G0_TIM1_REGISTERS, TIM1_SIGNALS),
-        (Family::G0, "tim2") => (timer::add_tim2, timer::G0_TIM2_REGISTERS, TIM3_SIGNALS),
-        (Family::C0, "tim3") => (timer::add_tim3, timer::TIM3_REGISTERS, TIM3_SIGNALS),
-        (Family::G0, "tim3") => (timer::add_tim3, timer::G0_TIM3_REGISTERS, TIM3_SIGNALS),
-        (Family::G0, "tim6") => (timer::add_tim6, timer::G0_TIM6_REGISTERS, &[]),
-        (Family::G0, "tim15") => (
-            timer::add_tim15,
-            timer::G0_TIM15_REGISTERS,
-            &[("CH1", Both), ("CH2", Both), ("CH1N", Out), ("BKIN", In)],
-        ),
-        // The model uses TIM14's channel as an output only: input capture is
-        // a fault.
-        (Family::C0 | Family::G0, "tim14") => {
-            (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)])
-        }
-        // CH1N is the complementary output and BKIN the break input.
-        (Family::C0 | Family::G0, "tim16") => (
-            timer::add_tim16,
-            timer::TIM16_REGISTERS,
-            &[("CH1", Both), ("CH1N", Out), ("BKIN", In)],
-        ),
-        (Family::C0 | Family::G0, "usart") => {
-            (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)])
-        }
-        (Family::C0 | Family::G0, "wwdg") => (wwdg::add, wwdg::REGISTERS, &[]),
+        "usart" => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
+        "wwdg" => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals })
@@ -1088,7 +1070,7 @@ impl Config {
             for field in &word.fields {
                 let mask = field.mask();
                 if MODELLED_OPTIONS.contains(&field.name.as_str())
-                    || field.name == device.family.watchdog_option()
+                    || field.name == device.family.watchdog_option
                     || (value ^ word.shipped) & mask == 0
                 {
                     continue;
@@ -1102,7 +1084,7 @@ impl Config {
             }
         }
         match device.nrst {
-            Some(_) => reset::NrstMode::from_option(self.option_value("NRST_MODE")),
+            Some(_) => (device.family.nrst_mode)(self.option_value("NRST_MODE")),
             // No pin, so nothing to choose.
             None => Ok(reset::NrstMode::Bidirectional),
         }
@@ -1214,10 +1196,12 @@ impl Config {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
         self.lsi.check().map_err(refused)?;
-        let irhen = self.device.nrst.is_some() && self.option_value("IRHEN") == 1;
+        let irhen = self.device.nrst.is_some()
+            && self.device.has_option("IRHEN")
+            && self.option_value("IRHEN") == 1;
         // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
         // watchdog".
-        let option = self.device.family.watchdog_option();
+        let option = self.device.family.watchdog_option;
         let hardware_watchdog = self.option_value(option) == 0;
         let iwdg_modelled = self.device.peripherals.iter().any(|peripheral| {
             peripheral.kind == "iwdg" && model(self.device.family, "iwdg").is_some()
@@ -1231,9 +1215,9 @@ impl Config {
         let (device, family) = (self.device, self.device.family);
         let (lse, hse) = (self.lse.is_some(), self.hse.is_some());
         let lse_pads =
-            crystal_pads(device, &wiring, lse, "LSE", family.lse_signals(), &device.lse_pins);
+            crystal_pads(device, &wiring, lse, "LSE", family.lse_signals, &device.lse_pins);
         let hse_pads =
-            crystal_pads(device, &wiring, hse, "HSE", family.hse_signals(), &device.hse_pins);
+            crystal_pads(device, &wiring, hse, "HSE", family.hse_signals, &device.hse_pins);
         let (lse_pads, hse_pads) = (lse_pads.map_err(refused)?, hse_pads.map_err(refused)?);
         if let (Some(lse), Some(hse)) = (&lse_pads, &hse_pads)
             && let Some(pad) = lse.iter().find(|pad| hse.contains(pad))
@@ -1441,13 +1425,14 @@ fn register_runs(registers: &[Register]) -> Vec<(u32, u32)> {
 
 /// The names of a peripheral's registers, for the faults it raises.
 #[derive(Clone, Debug)]
-pub(crate) struct Names {
+pub struct Names {
     /// The offset, size in bytes and name of each register.
     registers: Vec<(u32, u32, String)>,
 }
 
 impl Names {
-    pub(crate) fn new(description: &PeripheralDescription) -> Self {
+    /// The names of the registers of `description`.
+    pub fn new(description: &PeripheralDescription) -> Self {
         let registers = description
             .registers
             .iter()
@@ -1460,7 +1445,7 @@ impl Names {
 
     /// The fault for an access at `offset` that the model does not
     /// implement, naming the register the description has there.
-    pub(crate) fn no_model(&self, offset: u32) -> PeripheralFault {
+    pub fn no_model(&self, offset: u32) -> PeripheralFault {
         let register = self
             .registers
             .iter()

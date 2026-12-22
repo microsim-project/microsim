@@ -5,7 +5,8 @@
 
 use microsim_desc::Chip;
 
-use crate::Error;
+use crate::{Constructor, Direction, Error, Model, common_model};
+use crate::{lptim, rcc, timer, usart};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/g0/family.toml");
@@ -58,6 +59,48 @@ pub fn load(chip: &str) -> Result<Chip, Error> {
 pub fn stm32g071() -> Result<Chip, Error> {
     load(STM32G071_FILE)
 }
+
+/// The model for a kind of peripheral of the series, if there is one.
+pub(crate) fn model(kind: &str) -> Option<Model> {
+    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "lptim" => (lptim::add, lptim::REGISTERS, &[("OUT", Direction::Out)]),
+        "lpuart" => (
+            usart::add_lpuart,
+            usart::LPUART_REGISTERS,
+            &[("TX", Direction::Out), ("RX", Direction::In)],
+        ),
+        "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[]),
+        "tim1" => (TIM1, timer::G0_TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim2" => (TIM2, timer::G0_TIM2_REGISTERS, timer::TIM3_SIGNALS),
+        "tim3" => (TIM3, timer::G0_TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim6" => (TIM6, timer::G0_TIM6_REGISTERS, &[]),
+        "tim14" => (TIM14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim15" => (TIM15, timer::G0_TIM15_REGISTERS, timer::TIM15_SIGNALS),
+        "tim16" => (TIM16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        _ => return common_model(kind),
+    };
+    Some(Model { add, registers, signals })
+}
+
+const TIM1: Constructor = |description, _, cx| timer::add(&timer::g0::TIM1, description, cx);
+const TIM2: Constructor = |description, _, cx| timer::add(&timer::g0::TIM2, description, cx);
+const TIM3: Constructor = |description, _, cx| timer::add(&timer::g0::TIM3, description, cx);
+/// TIM6 and TIM7, which have no signals but their DMA request's.
+const TIM6: Constructor = |description, _, cx| timer::add(&timer::g0::TIM6, description, cx);
+const TIM14: Constructor = |description, _, cx| timer::add(&timer::g0::TIM14, description, cx);
+const TIM15: Constructor = |description, _, cx| timer::add(&timer::g0::TIM15, description, cx);
+/// TIM16 and TIM17.
+///
+/// The two share their kind of peripheral, but TI1SEL selects different
+/// sources (RM0444 rev 6 sections 25.6.18 and 25.6.20), so the
+/// peripheral's name chooses between them.
+const TIM16: Constructor = |description, _, cx| {
+    let caps = match description.name.as_str() {
+        "TIM17" => &timer::g0::TIM17,
+        _ => &timer::g0::TIM16,
+    };
+    timer::add(caps, description, cx);
+};
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::Error;
+use crate::{Error, Model};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f3/family.toml");
@@ -59,6 +59,12 @@ pub fn load(chip: &str) -> Result<Chip, Error> {
 /// The STM32F303xD/E, as its description files give it.
 pub fn stm32f303xe() -> Result<Chip, Error> {
     load(STM32F303XE_FILE)
+}
+
+/// The model for a kind of peripheral of the series, if there is one: none
+/// has one yet.
+pub(crate) fn model(_kind: &str) -> Option<Model> {
+    None
 }
 
 #[cfg(test)]

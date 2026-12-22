@@ -5,7 +5,8 @@
 
 use microsim_desc::Chip;
 
-use crate::Error;
+use crate::{Constructor, Error, Model, common_model};
+use crate::{dma, dmamux, exti, pwr, rcc, rtc, syscfg, timer};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/c0/family.toml");
@@ -53,3 +54,30 @@ pub(crate) fn stm32c031_edited(edit: impl Fn(&str) -> String) -> Result<Chip, Er
 fn chip(file: &str) -> Result<Chip, Error> {
     Ok(microsim_desc::load(FAMILY, KINDS, file)?)
 }
+
+/// The model for a kind of peripheral of the series, if there is one.
+pub(crate) fn model(kind: &str) -> Option<Model> {
+    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        // The peripherals' DMA requests reach the DMA through the DMAMUX, and
+        // no pin.
+        "dma" => (dma::add, dma::REGISTERS, &[]),
+        "dmamux" => (dmamux::add, dmamux::REGISTERS, &[]),
+        "exti" => (exti::add, exti::REGISTERS, &[]),
+        "pwr" => (pwr::add, pwr::REGISTERS, &[]),
+        "rcc" => (rcc::add_c0, rcc::REGISTERS, &[]),
+        // The timestamp, the reference clock and the outputs are refused.
+        "rtc" => (rtc::add, rtc::REGISTERS, &[]),
+        "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
+        "tim1" => (TIM1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim3" => (TIM3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim14" => (TIM14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim16" => (TIM16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        _ => return common_model(kind),
+    };
+    Some(Model { add, registers, signals })
+}
+
+const TIM1: Constructor = |description, _, cx| timer::add(&timer::c0::TIM1, description, cx);
+const TIM3: Constructor = |description, _, cx| timer::add(&timer::c0::TIM3, description, cx);
+const TIM14: Constructor = |description, _, cx| timer::add(&timer::c0::TIM14, description, cx);
+const TIM16: Constructor = |description, _, cx| timer::add(&timer::c0::TIM16, description, cx);
