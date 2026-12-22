@@ -217,6 +217,17 @@ fn registers_take_bytes_and_halfwords() {
     assert_eq!(b.mcu.read(EXTI + reg::IMR + 2, Size::Half), Ok(0x2008));
 }
 
+/// RM sections 12.3.1, 12.3.2 and 12.3.4 reserve bit 19, as the RTC's line is
+/// direct, but Puya's HAL sets it for an alarm.
+#[test]
+fn the_rtcs_line_has_no_edges_to_select() {
+    let mut b = bench();
+    for offset in [reg::RTSR, reg::FTSR, reg::PR] {
+        b.set(offset, 1 << 19);
+        assert_eq!(b.read(offset), 0);
+    }
+}
+
 /// RM sections 12.3.5 to 12.3.9: what has no model or is reserved is refused by
 /// name.
 #[test]
@@ -228,7 +239,7 @@ fn what_is_not_modelled_is_refused() {
         (reg::EXTICR2, 2 << 8, "reserved port"),
         (reg::EXTICR3, 1 << 8, "reserved port"),
         (reg::EXTICR4, 1, "lines 12 to 15"),
-        (reg::RTSR, 1 << 19, "EXTI_RTSR"),
+        (reg::RTSR, 1 << 20, "EXTI_RTSR"),
         (reg::IMR, 1 << 20, "EXTI_IMR"),
     ] {
         let text = bench().refused(offset, value);

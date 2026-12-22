@@ -10,7 +10,8 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Constructor, Error, Family, Model};
 
 use crate::{
-    crc, dbg, dma, exti, flash, gpio, i2c, iwdg, lptim, pwr, rcc, spi, syscfg, timer, usart, wwdg,
+    crc, dbg, dma, exti, flash, gpio, i2c, iwdg, lptim, pwr, rcc, rtc, spi, syscfg, timer, usart,
+    wwdg,
 };
 
 /// The PY32F0 series.
@@ -55,6 +56,7 @@ fn model(kind: &str) -> Option<Model> {
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
+        "rtc" => (rtc::add, rtc::REGISTERS, &[]),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
         "tim1" => (timer::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),

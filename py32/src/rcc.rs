@@ -21,6 +21,11 @@
 //! PWR_CR1's DBP lets it (section 8.6.18), and is kept through all but a power
 //! reset. So is RCC_ICSCR (section 8.6.2), so that the HSI keeps its frequency
 //! through a system reset.
+//!
+//! RCC_BDCR also selects the RTC's clock, the LSI or the LSE, and enables it,
+//! which starts the RTC (see [`crate::rtc`]). It keeps running through a system
+//! reset, and so does the LSI under it (section 24.3.2). BDRST holds the RTC in
+//! reset and clears RTCSEL and RTCEN.
 // TODO: measure on hardware: what RCC_ICSCR reads after power-on. Section
 // 8.6.2 gives 0x00FF_10FF, but also has the hardware write the factory's trim
 // and switch to 8 MHz, which the model does. Puya's SVD gives 0x1000_0000.
@@ -30,14 +35,15 @@
 // changes. The model changes it at once.
 //!
 //! Not modelled, and a fault: the bypass of the HSE and the LSE, the clock
-//! security systems, the clock outputs MCO and LSCO, the RTC's clock, the
+//! security systems, the clock outputs MCO and LSCO, HSE/128 for the RTC, the
 //! LSI's trim and start-up time (RCC_ICSCR), the NRST filter's switch, the
 //! clock of the flash and the SRAM in sleep mode, an oscillator that the board
 //! or RCC_ECSCR does not provide for, reserved values, the peripheral reset
 //! registers, and an HCLK that is not a whole number of hertz.
 //!
 //! RCC_CCIPR selects the LPTIM's clock: see [`crate::lptim`]. RCC refuses to
-//! change it or to stop it while the LPTIM is enabled. The clocks of the
+//! change it or to stop it while the LPTIM is enabled. It refuses to stop the
+//! RTC's clock too, but by BDRST. The clocks of the
 //! comparators and the voltage detector, which have no model, are kept.
 
 use std::task::Waker;
@@ -50,7 +56,7 @@ use microsim_core::sim::Time;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::lse::Lse;
 use microsim_stm32::oscillator::{Oscillator, Requester};
-use microsim_stm32::rcc::lanes;
+use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
@@ -142,6 +148,9 @@ const LSEBYP: u32 = 1 << 2;
 const LSECSSON: u32 = 1 << 5;
 const LSECSSD: u32 = 1 << 6;
 const RTCSEL: u32 = 0b11 << 8;
+const RTCSEL_LSE: u32 = 0b01 << 8;
+const RTCSEL_LSI: u32 = 0b10 << 8;
+const RTCSEL_HSE: u32 = 0b11 << 8;
 const RTCEN: u32 = 1 << 15;
 const BDRST: u32 = 1 << 16;
 const LSCOEN: u32 = 1 << 24;
@@ -305,8 +314,16 @@ pub struct Rcc {
     ccipr: u32,
     /// The LPTIM's gate, which it holds while it is enabled.
     lptim: Gate,
-    /// RCC_BDCR's LSEON and BDRST.
+    /// RCC_BDCR's LSEON, RTCSEL, RTCEN and BDRST.
     bdcr: u32,
+    /// The RTC's gate, which it holds while it runs.
+    rtc: Gate,
+    /// When the RTC was last reset, by BDRST or at power-on, and when its
+    /// clock was last enabled.
+    rtc_reset_at: Time,
+    rtc_enabled_at: Time,
+    /// When the LSI started, while it clocks the RTC.
+    lsi_since: Option<Time>,
     /// RCC_CSR but LSIRDY.
     csr: u32,
     enables: Vec<Enable>,
@@ -366,6 +383,10 @@ impl Rcc {
             ccipr: 0,
             lptim: cx.gate("LPTIM"),
             bdcr: 0,
+            rtc: cx.gate("RTC"),
+            rtc_reset_at: Time::ZERO,
+            rtc_enabled_at: Time::ZERO,
+            lsi_since: None,
             csr: flag(Reset::PowerOn),
             enables,
             irq,
@@ -735,12 +756,14 @@ impl Rcc {
         if value & (LSCOEN | LSCOSEL) != 0 {
             return refused("the low-speed clock LSC (RCC_BDCR LSCOEN and LSCOSEL)");
         }
-        if value & (RTCSEL | RTCEN) != 0 {
-            return refused("the RTC's clock (RCC_BDCR RTCSEL and RTCEN)");
-        }
-        let changed = value ^ self.bdcr;
         if value & BDRST != 0 && (value | self.bdcr) & LSEON != 0 {
             return refused("a reset of the RTC domain while the LSE runs (RCC_BDCR BDRST)");
+        }
+        // Section 8.6.18, RTCSEL: "BDRST soft reset to 00".
+        let value = if value & BDRST != 0 { value & !(RTCSEL | RTCEN) } else { value };
+        let changed = value ^ self.bdcr;
+        if value & BDRST == 0 {
+            self.check_rtc_clock(value, cx)?;
         }
         if changed & LSEON != 0 {
             if self.tree.sws == LSE {
@@ -758,8 +781,75 @@ impl Rcc {
             lse.request(Requester::Rcc, value & LSEON != 0, cx.clock.time_of_edge(cx.cycle));
             cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
-        self.bdcr = value & (LSEON | BDRST);
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if changed & value & BDRST != 0 {
+            self.rtc_reset_at = now;
+            cx.shared_mut::<Shared>().gates.hold(self.rtc, false);
+        }
+        if changed & value & RTCEN != 0 {
+            self.rtc_enabled_at = now;
+        }
+        self.bdcr = value & (LSEON | RTCSEL | RTCEN | BDRST);
+        self.publish_rtc(cx);
         self.follow_sw(cx)
+    }
+
+    /// The clock that RTCSEL and RTCEN in `bdcr` give the RTC, if any.
+    fn rtc_clock(bdcr: u32) -> Option<RtcClock> {
+        match bdcr & (RTCEN | RTCSEL) {
+            clock if clock == RTCEN | RTCSEL_LSI => Some(RtcClock::Lsi),
+            clock if clock == RTCEN | RTCSEL_LSE => Some(RtcClock::Lse),
+            _ => None,
+        }
+    }
+
+    /// Refuse an RTC clock in RCC_BDCR `value` that the manual rules out, or
+    /// that would stop or start the RTC in a way the model cannot follow.
+    fn check_rtc_clock(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let selected = self.bdcr & RTCSEL;
+        if selected != 0 && value & RTCSEL != selected {
+            // Section 8.6.18: "Once the RTC clock source is selected, it
+            // cannot be changed".
+            return refused("a change of RCC_BDCR's RTCSEL once set, but by BDRST");
+        }
+        if value & RTCSEL == RTCSEL_HSE {
+            return refused("HSE/128 as the RTC's clock (RCC_BDCR RTCSEL)");
+        }
+        let (old, new) = (Rcc::rtc_clock(self.bdcr), Rcc::rtc_clock(value));
+        if old.is_some() && new.is_none() {
+            return refused("clearing RTCEN while the RTC counts (RCC_BDCR)");
+        }
+        let runs = match new {
+            None => true,
+            Some(RtcClock::Lse) => value & LSEON != 0,
+            Some(RtcClock::Lsi) => cx.shared::<Shared>().lsi.started().is_some(),
+        };
+        if !runs {
+            return refused("the RTC's clock while its oscillator is off (RCC_BDCR RTCEN)");
+        }
+        Ok(())
+    }
+
+    /// The RTC domain as RCC_BDCR sets it.
+    fn rtc_domain(&self) -> RtcDomain {
+        RtcDomain {
+            source: Rcc::rtc_clock(self.bdcr),
+            enabled: self.bdcr & RTCEN != 0,
+            enabled_at: self.rtc_enabled_at,
+            held: self.bdcr & BDRST != 0,
+            reset_at: self.rtc_reset_at,
+        }
+    }
+
+    /// Tell the RTC its clock, and ask for the LSI while it is that.
+    fn publish_rtc(&mut self, cx: &mut BusCx) {
+        let domain = self.rtc_domain();
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let shared = cx.shared_mut::<Shared>();
+        let wanted = domain.source == Some(RtcClock::Lsi);
+        shared.lsi.request(Requester::Rtc, wanted, now);
+        self.lsi_since = if wanted { shared.lsi.started() } else { None };
+        shared.rtc = domain;
     }
 
     /// Write the bits `mask` covers of RCC_CSR, section 8.6.19.
@@ -776,6 +866,9 @@ impl Rcc {
             }
             if self.csr & !value & LSION != 0 && self.clocks_lptim(LPTIM_LSI, cx) {
                 return refused("clearing LSION while the LSI clocks the LPTIM");
+            }
+            if self.csr & !value & LSION != 0 && Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lsi) {
+                return refused("clearing LSION while the LSI clocks the RTC");
             }
             self.csr = self.csr & !LSION | value & LSION;
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -934,10 +1027,17 @@ impl Peripheral for Rcc {
             self.tree.icscr = self.icscr_reset();
             self.bdcr = 0;
             self.csr = 0;
+            self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
+            self.lsi_since = None;
             self.lse.clone_from(&cx.shared::<Shared>().lse);
         } else {
-            cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
+            let shared = cx.shared_mut::<Shared>();
+            shared.lse.clone_from(&self.lse);
+            if let Some(started) = self.lsi_since {
+                shared.lsi.resume(Requester::Rtc, started);
+            }
         }
+        cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.hse.clone_from(&cx.shared::<Shared>().hse);
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };

@@ -9,7 +9,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -92,6 +92,16 @@ impl Bench {
         let later = self.mcu.now() + Time::from_ms(10);
         assert_eq!(self.mcu.run_to(later), Ok(Stop::Deadline));
         self.mcu.read(RCC_CSR, Size::Word).unwrap() & 0x7600_0000
+    }
+
+    /// Reset the chip as software does, and let it start again.
+    #[track_caller]
+    pub fn system_reset(&mut self) {
+        self.mcu.reset(Reset::Software).unwrap();
+        let later = self.mcu.now() + Time::from_ms(10);
+        assert_eq!(self.mcu.run_to(later), Ok(Stop::Deadline));
+        let sftrstf = 1 << 28;
+        assert_ne!(self.mcu.read(RCC_CSR, Size::Word).unwrap() & sftrstf, 0);
     }
 
     #[track_caller]

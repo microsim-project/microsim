@@ -442,6 +442,8 @@ pub struct RtcDomain {
     pub source: Option<RtcClock>,
     /// RTCEN: the clock reaches the RTC.
     pub enabled: bool,
+    /// When RTCEN was last set.
+    pub enabled_at: Time,
     /// RTCRST holds the domain in reset.
     pub held: bool,
     /// When the domain was last reset, by RTCRST or at power-on.
@@ -509,6 +511,8 @@ pub struct Rcc {
     lsi_hz: u64,
     /// When the RTC domain was last reset.
     rtc_reset_at: Time,
+    /// When RTCEN was last set.
+    rtc_enabled_at: Time,
     /// When the LSI started, while the RTC asks for it.
     lsi_since: Option<Time>,
     enables: Vec<Enable>,
@@ -655,6 +659,7 @@ impl Rcc {
             // `add` sets the chip's.
             lsi_hz: 0,
             rtc_reset_at: Time::ZERO,
+            rtc_enabled_at: Time::ZERO,
             lsi_since: None,
             enables,
         };
@@ -1213,6 +1218,9 @@ impl Rcc {
             lse.request(Requester::Rcc, value & LSEON != 0, now);
             cx.shared_mut::<Shared>().lse.clone_from(&self.lse);
         }
+        if value & !old & RTCEN != 0 {
+            self.rtc_enabled_at = now;
+        }
         if value & RTCRST != 0 {
             // The domain's reset stops the RTC.
             cx.shared_mut::<Shared>().rtc_needs_clock = false;
@@ -1316,6 +1324,7 @@ impl Rcc {
         RtcDomain {
             source,
             enabled: self.csr1 & RTCEN != 0,
+            enabled_at: self.rtc_enabled_at,
             held: self.csr1 & RTCRST != 0,
             reset_at: self.rtc_reset_at,
         }

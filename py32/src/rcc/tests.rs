@@ -323,6 +323,47 @@ fn the_lse_runs_once_dbp_lets_bdcr_be_written() {
     assert!(b.refuses(BDCR, 0));
 }
 
+/// RM section 8.6.18, RTCSEL: "Once the RTC clock source is selected, it cannot
+/// be changed", but by "BDRST soft reset to 00".
+#[test]
+fn only_bdrst_changes_the_rtcs_clock() {
+    let mut b = bench();
+    b.shared.dbp = true;
+    b.write(CSR, LSION);
+    b.write(BDCR, RTCSEL_LSI);
+    assert_eq!(b.shared.rtc.source, None, "RTCEN is clear");
+    b.write(BDCR, RTCSEL_LSI | RTCEN);
+    assert_eq!(b.shared.rtc.source, Some(RtcClock::Lsi));
+    for value in [RTCSEL_LSE | RTCEN, RTCSEL_LSI, 0] {
+        assert!(b.refuses(BDCR, value), "{value:#x}");
+    }
+    assert!(b.refuses(CSR, 0), "the LSI clocks the RTC");
+    b.write(BDCR, RTCSEL_LSI | RTCEN | BDRST);
+    assert_eq!((b.read(BDCR), b.shared.rtc.source), (BDRST, None));
+    b.write(CSR, 0);
+    b.write(BDCR, LSEON | RTCSEL_LSE | RTCEN);
+    assert_eq!(b.shared.rtc.source, Some(RtcClock::Lse));
+    assert!(b.refuses(BDCR, RTCSEL_LSE | RTCEN), "the LSE clocks the RTC");
+}
+
+/// RM section 24.3.2: with any reset but a power reset, "the clock source
+/// enable signal sent to the RTC module cannot be reset, nor the clock source
+/// selection control". Section 8.6.19: LSION is reset by a system reset.
+#[test]
+fn a_system_reset_keeps_the_rtcs_clock_running() {
+    let mut b = bench();
+    b.shared.dbp = true;
+    b.write(CSR, LSION);
+    b.write(BDCR, RTCSEL_LSI | RTCEN);
+    let started = b.shared.lsi.started();
+    b.wait(Time::from_ms(1));
+    b.reset(Reset::Software);
+    assert_eq!((b.read(BDCR), b.read(CSR) & LSION), (RTCSEL_LSI | RTCEN, 0));
+    assert_eq!((b.shared.rtc.source, b.shared.lsi.started()), (Some(RtcClock::Lsi), started));
+    b.reset(Reset::PowerOn);
+    assert_eq!((b.read(BDCR), b.shared.rtc.source), (0, None));
+}
+
 /// RM section 8.6.5: LSE_DRIVER 00 is "close LSE".
 #[test]
 fn the_lse_needs_a_drive() {
@@ -428,7 +469,9 @@ fn what_is_not_modelled_is_refused() {
         (CCIPR, 1),
         (BDCR, LSEBYP),
         (BDCR, LSECSSON),
-        (BDCR, RTCEN),
+        (BDCR, RTCSEL_HSE),
+        (BDCR, RTCEN | RTCSEL_LSI), // The LSI is off.
+        (BDCR, RTCEN | RTCSEL_LSE), // So is the LSE.
         (BDCR, LSCOEN),
         (CSR, NRST_FLTDIS),
     ] {

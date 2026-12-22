@@ -31,7 +31,8 @@
 // synchronisation take, whether an edge reaches EXTI when its pin leaves analog
 // mode or when EXTI_EXTICRx moves a line to a pin at another level (the model:
 // no), and whether a pending bit still requests the interrupt after its line is
-// masked again (the model: it does).
+// masked again (the model: it does), and what the reserved bit 19 of EXTI_RTSR,
+// EXTI_FTSR and EXTI_PR reads and does (the model: 0, and nothing).
 
 use std::iter;
 
@@ -61,6 +62,10 @@ pub mod reg {
 
 /// The configurable lines, 0 to 18, one bit each.
 const LINES: u32 = 0x7_FFFF;
+/// The RTC's line. It is direct, so its bit is reserved in the registers of the
+/// configurable lines (sections 12.3.1 to 12.3.4), but Puya's HAL sets it in
+/// EXTI_RTSR and EXTI_PR for every alarm interrupt. The model ignores it there.
+const RTC_LINE: u32 = 1 << 19;
 /// The lines on GPIO pins.
 const PINS: usize = 16;
 /// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
@@ -277,12 +282,12 @@ impl Regs {
         let old = (self.rtsr, self.ftsr, self.exticr, self.imr);
         match offset {
             reg::RTSR => {
-                only(LINES, "a reserved bit of EXTI_RTSR")?;
-                self.rtsr = self.rtsr & !mask | value;
+                only(LINES | RTC_LINE, "a reserved bit of EXTI_RTSR")?;
+                self.rtsr = self.rtsr & !mask | value & LINES;
             }
             reg::FTSR => {
-                only(LINES, "a reserved bit of EXTI_FTSR")?;
-                self.ftsr = self.ftsr & !mask | value;
+                only(LINES | RTC_LINE, "a reserved bit of EXTI_FTSR")?;
+                self.ftsr = self.ftsr & !mask | value & LINES;
             }
             reg::SWIER => {
                 only(LINES, "a reserved bit of EXTI_SWIER")?;
@@ -291,7 +296,7 @@ impl Regs {
                 }
             }
             reg::PR => {
-                only(LINES, "a reserved bit of EXTI_PR")?;
+                only(LINES | RTC_LINE, "a reserved bit of EXTI_PR")?;
                 self.pr &= !value;
             }
             reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {

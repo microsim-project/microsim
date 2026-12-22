@@ -175,8 +175,6 @@ mod tests {
     const PWR: u32 = 0x4000_7000;
     const RCC_BDCR: u32 = 0x4002_105C;
     const BDRST: u32 = 1 << 16;
-    /// SCB's AIRCR with SYSRESETREQ.
-    const SYSTEM_RESET: (u32, u32) = (0xE000_ED0C, 0x05FA_0004);
 
     fn bench() -> Bench {
         Bench::new(PWR).enable(RCC_APBENR1, 1 << 28)
@@ -211,9 +209,7 @@ mod tests {
     fn a_system_reset_keeps_the_registers() {
         let mut b = bench();
         b.set(reg::CR1, CR1_RESET | DBP).set(reg::CR2, 0);
-        let _ = b.mcu.write(SYSTEM_RESET.0, Size::Word, SYSTEM_RESET.1);
-        let later = b.mcu.now() + microsim_core::sim::Time::from_ms(10);
-        b.mcu.run_to(later).unwrap();
+        b.system_reset();
         let mut b = b.enable(RCC_APBENR1, 1 << 28);
         assert_eq!((b.read(reg::CR1), b.read(reg::CR2)), (CR1_RESET | DBP, 0));
         b.mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
