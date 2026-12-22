@@ -520,8 +520,23 @@ fn what_is_not_modelled_is_refused() {
     b.pair(0);
     let text = b.refused(reg::FR, FLTEN);
     assert!(text.contains("COMPx_FR while the comparator is on"), "{text}");
-    let text = Chip::new(COMP1).unreadable(reg::CSR);
+    let text = Chip::new(COMP1).refused(reg::CSR, EN);
     assert!(text.contains("a comparator with its clock disabled"), "{text}");
+}
+
+/// No document says what a register does without its clock. `HAL_COMP_Init` of
+/// Puya's HAL 1.5.0 reads COMPx_CSR for LOCK before it enables the clock, and
+/// clears WINMODE in both comparators.
+#[test]
+fn registers_that_are_0_read_as_0_without_the_clock() {
+    let mut b = Chip::new(COMP1);
+    for register in [reg::CSR, reg::FR] {
+        assert_eq!(b.read(register), 0);
+        b.set(register, 0);
+    }
+    let mut b = bench();
+    b.put(COMP1, LOCK).put(RCC_APBENR2, 0);
+    assert!(b.unreadable(reg::CSR).contains("clock disabled"));
 }
 
 /// The inputs matter once the comparator is on, so that firmware can set them

@@ -87,6 +87,13 @@
 //! be set again (section 25.5.1, note). So is writing I2C_DR while TxE is
 //! clear, which overwrites the byte in it (section 25.5.4, note 2).
 //!
+//! # Without the clock
+//!
+//! No document says what a register does with the clock off in RCC. Puya's HAL
+//! clears PE in I2C_CR1 as it deinitialises an I2C, before it has ever enabled
+//! the clock. The model has that work while the register is 0: it reads as 0,
+//! and writing 0 does nothing. Any other access with the clock off is a fault.
+//!
 //! # Not modelled
 //!
 //! A fault when selected: packet error checking, setting START and STOP
@@ -695,6 +702,13 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether an access with the clock off has no effect in any case, as
+    /// I2C_CR1 is 0 and `value`, which is written, is too.
+    fn is_idle(&self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> bool {
+        let cr1 = addr - self.base == reg::CR1 && size != Size::Byte;
+        !self.gate.is_on(cx) && cr1 && (self.state.cr1, value) == (0, 0)
+    }
+
     /// The offset of the register an access is to.
     fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
@@ -723,6 +737,9 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.is_idle(addr, size, 0, cx) {
+            return Ok(0);
+        }
         let result = self.check_access(addr, size, cx).and_then(|offset| {
             let cycle = cx.cycle;
             if matches!(offset, reg::DR | reg::SR2) {
@@ -742,6 +759,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_idle(addr, size, value, cx) {
+            return Ok(());
+        }
         let result = self.check_access(addr, size, cx).and_then(|offset| {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, cx))

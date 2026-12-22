@@ -827,6 +827,16 @@ fn a_bus_without_pull_ups_is_a_finding() {
     assert!(text.contains("I2C_SCL_IN") && text.contains("an I2C controller"), "{text}");
 }
 
+/// No document says what a register does without its clock. `HAL_I2C_DeInit` of
+/// Puya's HAL 1.5.0 clears PE, whether or not the clock has ever been on.
+#[test]
+fn cr1_at_0_reads_as_0_without_the_clock() {
+    let mut b = Bench::new(I2C);
+    assert_eq!(b.read(reg::CR1), 0);
+    b.set(reg::CR1, 0);
+    assert!(b.refused(reg::CR1, PE).contains("clock disabled"));
+}
+
 /// The registers need the I2C's clock in RCC_APBENR1.
 ///
 /// RM section 25.3.3.1: "The I2C peripheral clock must be configured and
@@ -834,7 +844,7 @@ fn a_bus_without_pull_ups_is_a_finding() {
 #[test]
 fn the_registers_need_the_clock() {
     let mut b = Bench::new(I2C);
-    let text = b.unreadable(reg::CR1);
+    let text = b.unreadable(reg::CR2);
     assert!(text.contains("an I2C interface with its clock disabled in RCC"), "{text}");
 }
 

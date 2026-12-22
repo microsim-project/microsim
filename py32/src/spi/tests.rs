@@ -969,6 +969,18 @@ fn spi2_is_apart_from_spi1() {
     assert_eq!(b.mcu.chip.io.interrupts(b.now() + 1) >> 25 & 3, 3);
 }
 
+/// No document says what a register does without its clock. `HAL_SPI_DeInit` of
+/// Puya's HAL 1.5.0 clears SPE, whether or not the clock has ever been on.
+#[test]
+fn cr1_at_0_reads_as_0_without_the_clock() {
+    const SPI2: u32 = 0x4000_3800;
+    let mut b = bench();
+    assert_eq!(b.mcu.read(SPI2 + reg::CR1, Size::Word), Ok(0));
+    assert_eq!(b.mcu.write(SPI2 + reg::CR1, Size::Word, 0), Ok(()));
+    let text = b.mcu.write(SPI2 + reg::CR1, Size::Word, SPE).unwrap_err().to_string();
+    assert!(text.contains("clock disabled"), "{text}");
+}
+
 /// Board with a W25Q16JV on SPI1, with /CS on PA4 as a GPIO output.
 fn flash_board(firmware: &[u8]) -> Bench {
     let mut b = board(firmware);

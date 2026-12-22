@@ -900,6 +900,20 @@ fn a_usart_without_its_clock_is_a_fault() {
     let mut b = bench();
     b.mcu.write(0x4002_1040, Size::Word, 0).unwrap();
     assert!(b.refused(reg::BRR, 16).contains("clock disabled"));
+    assert!(b.refused(reg::CR1, UE).contains("clock disabled"));
+}
+
+/// No document says what a register does without its clock. `HAL_UART_DeInit`
+/// of Puya's HAL 1.5.0 clears the control registers, whether or not the clock
+/// has ever been on.
+#[test]
+fn control_registers_at_0_read_as_0_without_the_clock() {
+    let mut b = bench();
+    b.mcu.write(0x4002_1040, Size::Word, 0).unwrap();
+    for register in [reg::CR1, reg::CR2, reg::CR3] {
+        assert_eq!(b.read(register), 0);
+        b.set(register, 0);
+    }
 }
 
 /// RM section 11.3.4: a byte write "will be converted to an APB word write

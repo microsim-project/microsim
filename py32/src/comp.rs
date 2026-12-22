@@ -46,8 +46,16 @@
 //! SCALER_EN for a part of VREFINT too (Puya's application note AN1065 V1.6
 //! section 6).
 //!
+//! No document says what a register does while RCC_APBENR2 has its clock off.
+//! Puya's HAL reads COMPx_CSR before it enables the clock, and clears bits in
+//! the other comparator's. The model has that work while the registers are 0,
+//! as they are from reset: they read as 0, and writing 0 does nothing.
+// TODO: measure on hardware: what the registers read with the clock off once
+// they are not 0, and whether a write is lost.
+//!
 //! Not modelled, and a fault:
 //!
+//! - any other access with the clock off
 //! - the temperature sensor as an input, and reserved inputs and bits
 //! - a part of VREFINT without SCALER_EN, and WINMODE in both comparators,
 //!   which section 15.4.1 rules out
@@ -703,13 +711,21 @@ impl Regs {
     }
 
     fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if !self.gate.is_on(cx) {
-            return refused("a comparator with its clock disabled in RCC_APBENR2");
-        }
         if size != Size::Word {
             return refused("an access to a comparator narrower than a word");
         }
+        if !self.gate.is_on(cx) {
+            return refused("a comparator with its clock disabled in RCC_APBENR2");
+        }
         Ok(())
+    }
+
+    /// Whether an access with the clock off has no effect in any case, as the
+    /// registers are 0 and `value`, which is written, is too.
+    fn is_idle(&self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> bool {
+        let zero = (self.csr, self.fr, value) == (0, 0, 0);
+        let register = matches!(addr - self.base, reg::CSR | reg::FR);
+        !self.gate.is_on(cx) && size == Size::Word && register && zero
     }
 
     /// COMP_OUT, which means nothing before the comparator has started.
@@ -726,6 +742,9 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.is_idle(addr, size, 0, cx) {
+            return Ok(0);
+        }
         self.check(size, cx)?;
         Ok(match addr - self.base {
             reg::CSR => self.csr | self.read_out(cx)?,
@@ -741,6 +760,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_idle(addr, size, value, cx) {
+            return Ok(());
+        }
         self.check(size, cx)?;
         match addr - self.base {
             reg::CSR => self.write_csr(value, cx)?,

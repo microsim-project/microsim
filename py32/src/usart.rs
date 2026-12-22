@@ -122,6 +122,14 @@
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
 //!
+//! # Without the clock
+//!
+//! No document says what a register does with the clock off in RCC. Puya's HAL
+//! writes 0 to USART_CR1, USART_CR2 and USART_CR3 as it deinitialises a USART,
+//! before it has ever enabled the clock. The model has that work while they are
+//! 0: they read as 0, and writing 0 does nothing. Any other access with the
+//! clock off is a fault.
+//!
 //! # Stop mode
 //!
 //! The clock stops in Stop mode. A frame that is being sent stands still, and
@@ -1107,6 +1115,18 @@ impl Regs {
         }
     }
 
+    /// Whether an access with the clock off has no effect in any case, as the
+    /// register is 0 and `value`, which is written, is too.
+    fn is_idle(&self, addr: u32, value: u32, cx: &mut BusCx) -> bool {
+        let register = match addr - self.base {
+            reg::CR1 => self.cr1,
+            reg::CR2 => self.cr2,
+            reg::CR3 => self.cr3,
+            _ => return false,
+        };
+        !self.gate.is_on(cx) && register == 0 && value == 0
+    }
+
     fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.gate.is_on(cx) {
             Ok(())
@@ -1211,8 +1231,11 @@ impl Regs {
 /// Each access drives RTS and the DMA requests if it changes them.
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_clock(cx)?;
         let word = Word::of(addr, size);
+        if self.is_idle(word.addr, 0, cx) {
+            return Ok(0);
+        }
+        self.check_clock(cx)?;
         let value = self.read_register(word.addr - self.base)?;
         for (driver, drive) in self.output_changes() {
             cx.drive(driver, drive);
@@ -1227,8 +1250,11 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_clock(cx)?;
         let word = Word::of(addr, size);
+        if self.is_idle(word.addr, value, cx) {
+            return Ok(());
+        }
+        self.check_clock(cx)?;
         self.write_register(word.addr - self.base, word.written(value), cx)?;
         for (driver, drive) in self.output_changes() {
             cx.drive(driver, drive);

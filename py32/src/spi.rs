@@ -105,6 +105,12 @@
 // the header calls CLRTXFIFO and the manual reserves. The model has SLVFM and
 // refuses bit 4.
 //!
+//! No document says what a register does with the clock off in RCC. Puya's HAL
+//! clears bits in SPI_CR1, as it deinitialises an SPI, before it has ever
+//! enabled the clock. The model has that work while the register is 0: it reads
+//! as 0, and writing 0 does nothing. Any other access with the clock off is a
+//! fault.
+//!
 //! Not modelled, and a fault: changes that sections 27.3.6 and 27.4 rule out
 //! while SPE is set or a frame is under way, a change of the direction then,
 //! except to end RXONLY, clearing SPE before a frame that is sent, or that a
@@ -1018,6 +1024,17 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether an access with the clock off has no effect in any case, as the
+    /// register is 0 and `value`, which is written, is too.
+    fn is_idle(&self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> bool {
+        let register = match addr - self.base {
+            reg::CR1 => self.cr1,
+            reg::CR2 => self.cr2,
+            _ => return false,
+        };
+        !self.gate.is_on(cx) && size != Size::Byte && register == 0 && value == 0
+    }
+
     /// The offset of the register an access is to. A word covers a 16-bit
     /// register and the 16 bits after it, which section 27.4's accesses by
     /// words take.
@@ -1047,6 +1064,9 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.is_idle(addr, size, 0, cx) {
+            return Ok(0);
+        }
         let result = self
             .check_access(addr, size, cx)
             .and_then(|offset| self.noting(cx, |regs, cx| regs.read_register(offset, size, cx)));
@@ -1061,6 +1081,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_idle(addr, size, value, cx) {
+            return Ok(());
+        }
         let result = self.check_access(addr, size, cx).and_then(|offset| {
             if size == Size::Word && value >> 16 != 0 {
                 return Err(PeripheralFault::Unmodelled {
