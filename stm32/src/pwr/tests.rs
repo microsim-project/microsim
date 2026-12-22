@@ -167,20 +167,6 @@ fn cr3_and_cr4_keep_what_is_written() {
     assert_eq!(read(&mut mcu, reg::CR4), Ok(WKUP));
 }
 
-/// An enabled wake-up pin sets its flag in PWR_SR1 on a wake-up condition,
-/// which can happen while the chip runs, as Standby is aborted on a flag
-/// already set. The model does not set the flags.
-///
-/// RM0490 rev 6 sections 5.4.3 and 5.4.5, and table 28.
-#[test]
-fn wake_up_pins_are_refused() {
-    let mut mcu = bench();
-    let refusal = refused("a wake-up pin enabled in PWR_CR3, whose flag the model does not set");
-    for bit in [0, 1, 2, 3, 5] {
-        assert_eq!(write(&mut mcu, reg::CR3, EIWUL | 1 << bit), refusal, "EWUP{}", bit + 1);
-    }
-}
-
 /// The STM32C031 has no WKUP5: its bits in PWR_CR3, PWR_CR4 and PWR_SCR are
 /// reserved.
 ///
@@ -205,9 +191,9 @@ fn cr3_and_cr4_reserved_bits_are_refused() {
     assert_eq!(write(&mut mcu, reg::CR4, 1 << 6), refused("a reserved bit of PWR_CR4"));
 }
 
-/// The status registers are read-only, and their flags stay clear: SBF is set
-/// by Standby, and the wake-up flags by the wake-up pins and the internal
-/// wake-up line, none of which the model has.
+/// The status registers are read-only, and their flags are clear while no
+/// wake-up pin is enabled: SBF is set by Standby, which the model does not
+/// have.
 ///
 /// RM0490 rev 6 sections 5.4.5 and 5.4.6.
 #[test]

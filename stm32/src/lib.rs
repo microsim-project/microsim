@@ -403,9 +403,9 @@ pub struct Description {
     /// The GPIOs of the chip by port letter, a bit each, whether or not the
     /// part's package has pins for them.
     pub ports: BTreeMap<char, u32>,
-    /// The chip's wake-up pins, which its pads carry as the signals WKUP1 and
-    /// so on: bit 0 for WKUP1.
-    pub wake_up_pins: u32,
+    /// The chip's wake-up pins by number, 1 for WKUP1, each with the pad that
+    /// carries it on the part's package, if one does.
+    pub wake_up_pins: BTreeMap<u32, Option<String>>,
     /// tVOST, how long the regulator takes from one voltage range to another,
     /// if the chip has such a parameter: see [`pwr`].
     pub voltage_scaling: Option<Limits<Time>>,
@@ -731,22 +731,40 @@ fn check_interrupts(description: &PeripheralDescription) -> Result<(), Error> {
     }
 }
 
-/// The wake-up pins of `chip`: see [`Description::wake_up_pins`].
-fn wake_up_pins(chip: &Chip) -> Result<u32, Error> {
-    let mut pins = 0;
+/// The wake-up pins of `chip`, on a package with the pads `pins`: see
+/// [`Description::wake_up_pins`].
+///
+/// A package with a pin for PC13 has WKUP2 there, even if it has one for PA4
+/// too: DS13867 rev 4 table 12 and DS12232 rev 5 table 12 give PA4 a row of
+/// its own, with WKUP2, for the packages without a pin for PC13 alone. Where
+/// PC13 and PA4 share a pin, either is right.
+fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<String>>, Error> {
+    let mut wake_up_pins: BTreeMap<u32, Option<String>> = BTreeMap::new();
     for pad in &chip.pads {
         for function in pad.functions.iter().filter(|function| function.peripheral.is_none()) {
             let Some(number) = function.signal.strip_prefix("WKUP") else { continue };
-            match number.parse() {
-                Ok(number @ 1..=6) => pins |= 1u32 << (number - 1),
-                _ => return error(format!("{} is not a wake-up pin", function.signal)),
-            }
+            let Ok(number @ 1..=6) = number.parse() else {
+                return error(format!("{} is not a wake-up pin", function.signal));
+            };
             if !pad.checked {
                 return error(format!("pad {} is not checked", pad.name));
             }
+            let carrier = wake_up_pins.entry(number).or_default();
+            if !pins.contains(&pad.name) {
+                continue;
+            }
+            let Some(other) = carrier else {
+                *carrier = Some(pad.name.clone());
+                continue;
+            };
+            match (other.as_str(), pad.name.as_str()) {
+                ("PC13", _) => {}
+                (_, "PC13") => *carrier = Some(pad.name.clone()),
+                _ => return error(format!("several pins carry {}", function.signal)),
+            }
         }
     }
-    Ok(pins)
+    Ok(wake_up_pins)
 }
 
 impl Description {
@@ -823,7 +841,7 @@ impl Description {
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
             ports: ports(chip),
-            wake_up_pins: wake_up_pins(chip)?,
+            wake_up_pins: wake_up_pins(chip, &pins)?,
             voltage_scaling: checked_time(chip, "tVOST"),
             flash_times: flash_times(chip),
             pins,
@@ -2100,8 +2118,9 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
                 text.replace("signals = [\"EVENTOUT\"]", &signals).replace("[pad]\n", &pad)
             })
         };
-        assert_eq!(sample(unchanged).unwrap().wake_up_pins, 0);
-        assert_eq!(with("WKUP6", ", checked = true").unwrap().wake_up_pins, 1 << 5);
+        assert_eq!(sample(unchanged).unwrap().wake_up_pins, BTreeMap::new());
+        let pins = with("WKUP6", ", checked = true").unwrap().wake_up_pins;
+        assert_eq!(pins, BTreeMap::from([(6, None)]), "the package has no pin for PA0");
         let error = with("WKUP7", ", checked = true").unwrap_err();
         assert_eq!(error.message, "WKUP7 is not a wake-up pin");
         assert_eq!(with("WKUP1", "").unwrap_err().message, "pad PA0 is not checked");

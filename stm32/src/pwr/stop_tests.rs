@@ -221,6 +221,22 @@ fn a_pin_wakes_the_chip_from_stop_in_the_time_the_datasheet_gives() {
     }
 }
 
+/// A wake-up pin sets its flag in Stop mode, and does not wake the chip from
+/// it.
+///
+/// RM0490 rev 6 section 5.4.5, and table 28, in which only an EXTI line or an
+/// interrupt ends Stop mode.
+#[test]
+fn a_wake_up_pin_sets_its_flag_in_stop_mode_without_waking_the_chip() {
+    const PWR_CR3: u32 = PWR_CR1 + reg::CR3;
+    const PWR_SR1: u32 = PWR_CR1 + reg::SR1;
+    let mut b = bench();
+    b.modify(EXTI_IMR1, 1, 0).set(PWR_CR3, 1).stop().press();
+    b.after(Time::from_us(100));
+    assert!(b.stopped());
+    assert_eq!(b.read(PWR_SR1), 1);
+}
+
 /// An EXTI line that EXTI_IMR1 masks does not wake the chip, and neither does
 /// one whose interrupt the NVIC has disabled.
 ///

@@ -442,18 +442,15 @@ fn charging_the_battery_is_refused() {
     assert_eq!(write(&mut bench(), reg::CR4, VBE), refusal);
 }
 
-/// The G071 has the wake-up pins WKUP1, 2, 4, 5 and 6, and enabling one is
-/// refused. It has no WKUP3.
+/// The G071 has the wake-up pins WKUP1, 2, 4, 5 and 6. It has no WKUP3.
 ///
 /// DS12232 rev 5 table 12. RM0444 rev 6 sections 4.4.3, 4.4.4 and 4.4.7 give
 /// the bits of WKUP3 without a note, and are of the whole series.
 #[test]
 fn the_wake_up_pins_are_those_of_the_datasheet() {
     let mut mcu = bench();
-    let refusal = refused("a wake-up pin enabled in PWR_CR3, whose flag the model does not set");
-    for bit in [0, 1, 3, 4, 5] {
-        assert_eq!(write(&mut mcu, reg::CR3, 1 << bit), refusal, "EWUP{}", bit + 1);
-    }
+    write(&mut mcu, reg::CR4, WKUP).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR4), Ok(WKUP));
     write(&mut mcu, reg::SCR, CSBF | WKUP).unwrap();
     for offset in [reg::CR3, reg::CR4, reg::SCR] {
         assert_eq!(write(&mut mcu, offset, 1 << 2), refused(NO_PIN), "{offset:#x}");

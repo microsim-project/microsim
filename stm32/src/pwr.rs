@@ -6,9 +6,31 @@
 //! PWR selects the low-power mode that deep sleep enters, the wake-up pins
 //! that end Standby and Shutdown, and the pulls that hold the pins there.
 //! Standby and Shutdown are not modelled, so the internal wake-up line
-//! (EIWUL), the wake-up pins' polarities in PWR_CR4, and the pulls of
-//! PWR_PUCRx and PWR_PDCRx while APC is clear are kept, and change nothing.
-//! The backup registers PWR_BKPxR keep what is written to them.
+//! (EIWUL), and the pulls of PWR_PUCRx and PWR_PDCRx while APC is clear are
+//! kept, and change nothing. The backup registers PWR_BKPxR keep what is
+//! written to them.
+//!
+//! A wake-up pin that PWR_CR3 enables sets its flag in PWR_SR1 when it goes
+//! to the level that PWR_CR4 selects, whatever mode the chip is in, and
+//! PWR_SCR clears it. The flag wakes nothing from Stop mode, which only EXTI
+//! does (table 28). The pin is read by its thresholds whatever its GPIO is
+//! set to, analog mode included, as WKUPx "have priority over the
+//! configuration through the standard GPIO registers" (section 8.3.2). A
+//! floating or unknown pin reads as low, and is a finding.
+//!
+//! Section 5.4.4 gives the polarities as "High level or rising edge" and "Low
+//! level or falling edge". The model takes that for the rising edge of the
+//! level and the enable together: a pin that is enabled, or whose polarity
+//! changes, while it is at the active level sets its flag at once, and one
+//! that stays there does not set it again once it is cleared. ES0418 rev 6
+//! section 2.2.2 has the first for the G0, as "the corresponding wakeup flag
+//! (WUFx) might spuriously go high depending on the state and configuration
+//! of the wakeup pin", and the second as its workaround, to clear the flag
+//! after the pin is configured.
+// TODO: measure on hardware: whether a pin enabled at its active level always
+// sets its flag, on the C0 too; whether the flag stays clear when it is
+// cleared at that level; and how long an edge takes to set it (the model: it
+// is set at once).
 //!
 //! Deep sleep with LPMS at 0 is Stop mode, which "stops all the clocks in
 //! the VCORE domain" (section 6.3). HCLK and PCLK stop, and with them the
@@ -39,28 +61,27 @@
 //! receiver that is on, a timer that captures or has a break input, and
 //! DBG_STOP, which keeps HCLK running.
 //!
-//! The status flags read as after power-on. SBF is set only by Standby, and
-//! the wake-up flags only for the wake-up pins and the internal wake-up line,
-//! the first of which the model refuses, and the second of which matters in
-//! Standby and Shutdown. PWR_SR2's FLASH_RDY reads 1, as the flash memory is
-//! powered down only in Stop mode, when nothing reads it. Section 5.4.6 gives
-//! the register the reset value 0, whose FLASH_RDY would mean "Flash memory in
-//! power-down".
+//! SBF is set only by Standby, and so reads 0. So does WUFI, the flag of the
+//! internal wake-up line, which matters in Standby and Shutdown. PWR_SR2's
+//! FLASH_RDY reads 1, as the flash memory is powered down only in Stop mode,
+//! when nothing reads it. Section 5.4.6 gives the register the reset value 0,
+//! whose FLASH_RDY would mean "Flash memory in power-down".
 // TODO: measure on hardware: PWR_SR2 after reset.
 //!
 //! Every reset puts the registers back. Section 6.1.2: "System reset sets
 //! all registers to their reset values" but RCC_CSR2's flags and the RTC
-//! domain. Only SBF survives one (section 5.4.5), and it is never set.
+//! domain. Only SBF survives one (section 5.4.5), and it is never set. RCC's
+//! PWRRST leaves alone PWR_CR3, PWR_CR4, PWR_SR1, the pulls and PWR_BKPxR,
+//! each of which "is not reset [...] with the PWRRST bit" (sections 5.4.3 to
+//! 5.4.5 and 5.4.8 to 5.4.18).
 //!
 //! Not modelled, and a fault: Standby and Shutdown mode, byte accesses, which
 //! section 5.4 rules out ("accessed by half-words (16-bit) or words (32-bit)"),
 //! and accesses with the clock disabled in RCC. So are the reserved values of
 //! LPMS, the flash power-down in Sleep (FPD_SLP), which the core enters and
-//! whose wake-up the model does not delay, and the wake-up pins (EWUPx in
-//! PWR_CR3): table 28 aborts Standby on a wake-up flag already set, so the
-//! flags can rise while the chip runs, and the model does not raise them. So is
-//! APC with a pull set, as sections 5.4.8 to 5.4.17 do not say whether the
-//! pulls act outside Standby and Shutdown.
+//! whose wake-up the model does not delay, and a wake-up pin that the part's
+//! package has no pin for. So is APC with a pull set, as sections 5.4.8 to
+//! 5.4.17 do not say whether the pulls act outside Standby and Shutdown.
 //!
 //! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
 //! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
@@ -119,11 +140,12 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Change, Cursor, Level};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::rcc::lanes;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -291,6 +313,13 @@ pub fn extra_apb_cycles(offset: u32, write: bool) -> u64 {
 /// description says which pins it has.
 const WAKE_UP_PINS: u32 = 0b11_1111;
 
+/// Who reports an unclear input.
+const BY: &str = "a wake-up pin";
+
+/// The number of the first of PWR's waits for the wake-up pins' nets, one
+/// for each. Those before it are for cycles and the clock.
+const FIRST_PIN_WAIT: u64 = 2;
+
 /// Bits that the model refuses to have set, and what they are.
 type Refused = (u32, &'static str);
 
@@ -419,18 +448,31 @@ pub fn add(
     } else {
         Time::ZERO
     };
+    let wake_up_pins = chip.wake_up_pins.iter().map(|(&number, pad)| {
+        let input = |pad: &String| {
+            let mut name = pad.strip_prefix('P')?.chars();
+            let inputs = cx.shared.inputs.get(&name.next()?)?;
+            inputs.pads.get(name.as_str().parse::<usize>().ok()?).copied()
+        };
+        let pin = pad.as_ref().map(|pad| {
+            input(pad).unwrap_or_else(|| panic!("no port before PWR has the wake-up pin on {pad}"))
+        });
+        WakeUpPin { bit: number - 1, pin, seen: None }
+    });
+    let wake_up_pins = wake_up_pins.collect();
     let pwr = Pwr {
         layout,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
-        wake_up_pins: chip.wake_up_pins,
+        wake_up_pins,
         ports,
         voltage_scaling,
         cr1: CR1_RESET,
         cr2: CR2_RESET,
         cr3: CR3_RESET,
         cr4: 0,
+        flags: 0,
         pulls: [0; 12],
         bkp: [0; 4],
         waker: None,
@@ -442,6 +484,23 @@ pub fn add(
     cx.builder.peripheral(&description.name, description.base, last, pwr);
 }
 
+/// A wake-up pin of the chip.
+#[derive(Clone)]
+struct WakeUpPin {
+    /// Its bit in PWR_CR3, PWR_CR4, PWR_SR1 and PWR_SCR.
+    bit: u32,
+    /// The pin that carries it, if the part's package has one.
+    pin: Option<Pin>,
+    /// How far the pin has been read, while it is enabled, and the level
+    /// there.
+    seen: Option<(Cursor, Level)>,
+}
+
+/// The bits of `pins`.
+fn mask<'a>(pins: impl Iterator<Item = &'a WakeUpPin>) -> u32 {
+    pins.fold(0, |bits, pin| bits | 1 << pin.bit)
+}
+
 /// PWR's registers.
 #[derive(Clone)]
 pub struct Pwr {
@@ -450,7 +509,7 @@ pub struct Pwr {
     names: Names,
     gate: Gate,
     /// The chip's wake-up pins: see [`Description::wake_up_pins`].
-    wake_up_pins: u32,
+    wake_up_pins: Vec<WakeUpPin>,
     /// The bits of the pull registers of ports A to F, 0 for a port the chip
     /// lacks.
     ports: [u32; 6],
@@ -460,6 +519,8 @@ pub struct Pwr {
     cr2: u32,
     cr3: u32,
     cr4: u32,
+    /// PWR_SR1's WUFx.
+    flags: u32,
     /// PWR_PUCRx and PWR_PDCRx, by `(offset - PUCRA) / 4`, with those of a
     /// port the chip lacks unused.
     pulls: [u32; 12],
@@ -512,8 +573,9 @@ impl Pwr {
             reg::CR2 if self.layout.voltage_scaling => self.cr2,
             reg::CR3 => self.cr3,
             reg::CR4 => self.cr4,
-            // No flag is ever set: see the module's documentation.
-            reg::SR1 | reg::SCR => 0,
+            // SBF and WUFI are never set: see the module's documentation.
+            reg::SR1 => self.flags,
+            reg::SCR => 0,
             reg::SR2 => self.layout.sr2 | if self.settles.is_some() { VOSF } else { 0 },
             reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
                 self.bkp[((offset - reg::BKP0R) / 4) as usize]
@@ -539,14 +601,12 @@ impl Pwr {
         bits: u32,
         reserved: &'static str,
     ) -> Result<(), PeripheralFault> {
+        let pins = mask(self.wake_up_pins.iter());
         refuse(
             value,
             &[
                 (!(bits | WAKE_UP_PINS), reserved),
-                (
-                    WAKE_UP_PINS & !self.wake_up_pins,
-                    "a bit in PWR of a wake-up pin that the chip does not have",
-                ),
+                (WAKE_UP_PINS & !pins, "a bit in PWR of a wake-up pin that the chip does not have"),
             ],
         )
     }
@@ -579,27 +639,30 @@ impl Pwr {
             }
             reg::CR3 => {
                 self.check_pins(value, self.layout.cr3_bits, "a reserved bit of PWR_CR3")?;
+                let without = self.wake_up_pins.iter().filter(|pin| pin.pin.is_none());
                 refuse(
                     value,
                     &[(
-                        WAKE_UP_PINS,
-                        "a wake-up pin enabled in PWR_CR3, whose flag the model does not set",
+                        mask(without),
+                        "a wake-up pin enabled in PWR_CR3 that the package has no pin for",
                     )],
                 )?;
                 if value & APC != 0 && self.any_pull() {
                     return Err(APPLIED);
                 }
-                self.cr3 = value;
+                self.configure_pins(value, self.cr4, cx);
             }
             reg::CR4 => {
                 self.check_pins(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
                 refuse(value, self.layout.cr4_refused)?;
-                self.cr4 = value;
+                self.configure_pins(self.cr3, value, cx);
             }
             // Read-only.
             reg::SR1 | reg::SR2 => {}
-            // The flags it clears are never set.
-            reg::SCR => self.check_pins(value, CSBF, "a reserved bit of PWR_SCR")?,
+            reg::SCR => {
+                self.check_pins(value, CSBF, "a reserved bit of PWR_SCR")?;
+                self.flags &= !value;
+            }
             reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
                 refuse(value, &[(!BKP, "a reserved bit of PWR_BKPxR")])?;
                 self.bkp[((offset - reg::BKP0R) / 4) as usize] = value;
@@ -621,6 +684,80 @@ impl Pwr {
             }
         }
         Ok(())
+    }
+
+    /// The wake-up pins at their active level, which are enabled.
+    fn active_pins(&self) -> u32 {
+        let active = |pin: &&WakeUpPin| pin.seen.is_some_and(|(_, level)| self.wakes(pin, level));
+        mask(self.wake_up_pins.iter().filter(active))
+    }
+
+    /// Whether `level` is the one at which `pin` wakes the chip. An unclear
+    /// one is taken for low.
+    fn wakes(&self, pin: &WakeUpPin, level: Level) -> bool {
+        (level == Level::High) != (self.cr4 >> pin.bit & 1 != 0)
+    }
+
+    /// Take new values of PWR_CR3 and PWR_CR4, with the wake-up pins read up
+    /// to now: a pin that they put at its active level sets its flag.
+    fn configure_pins(&mut self, cr3: u32, cr4: u32, cx: &mut BusCx) {
+        let before = self.active_pins();
+        (self.cr3, self.cr4) = (cr3, cr4);
+        let now = cx.clock.time_of_edge(cx.cycle);
+        for wake_up in &mut self.wake_up_pins {
+            let Some(pin) = wake_up.pin.filter(|_| cr3 >> wake_up.bit & 1 != 0) else {
+                wake_up.seen = None;
+                continue;
+            };
+            if wake_up.seen.is_none() {
+                let level = cx.nets.reading_at(pin.input, now);
+                wake_up.seen = Some((cx.nets.reading_cursor(pin.input, now), level));
+                if let Some(finding) = Finding::unclear_input(level, pin.net, now, BY) {
+                    cx.report(finding);
+                }
+            }
+        }
+        self.flags |= self.active_pins() & !before;
+        self.watch_pins(cx);
+    }
+
+    /// Read the enabled wake-up pins up to now, and set the flags of those
+    /// that went to their active level.
+    fn read_pins(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        for index in 0..self.wake_up_pins.len() {
+            let wake_up = &mut self.wake_up_pins[index];
+            let (Some(pin), Some((cursor, level))) = (wake_up.pin, &mut wake_up.seen) else {
+                continue;
+            };
+            let changes: Vec<Change> =
+                cx.nets.reading_changes_since(pin.input, cursor, now).collect();
+            if let Some(last) = changes.last() {
+                *level = last.to;
+            }
+            let wake_up = &self.wake_up_pins[index];
+            for Change { time, from, to } in changes {
+                if let Some(finding) = Finding::unclear_input(to, pin.net, time, BY) {
+                    cx.report(finding);
+                }
+                if self.wakes(wake_up, to) && !self.wakes(wake_up, from) {
+                    self.flags |= 1 << wake_up.bit;
+                }
+            }
+        }
+    }
+
+    /// Have the chip poll PWR when an enabled wake-up pin changes.
+    fn watch_pins(&self, cx: &mut BusCx) {
+        let Some(waker) = &self.waker else { return };
+        for wake_up in &self.wake_up_pins {
+            let Some(pin) = wake_up.pin else { continue };
+            let (wait, on) = (FIRST_PIN_WAIT + u64::from(wake_up.bit), WaitFor::Net(pin.net));
+            cx.wait(WaitRequest::Cancel(wait, on));
+            if wake_up.seen.is_some() {
+                cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
+            }
+        }
     }
 
     /// Take a new PWR_CR1.
@@ -690,6 +827,7 @@ impl Pwr {
     ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.settle(cx);
+        self.read_pins(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         Ok((self.register(offset & !3)? & mask) >> shift)
@@ -705,6 +843,7 @@ impl Pwr {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.settle(cx);
+        self.read_pins(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let register = offset & !3;
@@ -774,16 +913,6 @@ impl Pwr {
         self.starts = Some(cx.cycle + cycles - 1);
     }
 
-    /// Put the registers at their reset values.
-    fn clear(&mut self) {
-        self.cr1 = CR1_RESET;
-        self.cr2 = CR2_RESET;
-        self.cr3 = CR3_RESET;
-        self.cr4 = 0;
-        self.pulls = [0; 12];
-        self.bkp = [0; 4];
-    }
-
     /// The domain of what Stop mode stops.
     fn stopped(cx: &BusCx) -> DomainId {
         cx.shared::<Shared>().stopped.expect("a chip with a PWR has the domain")
@@ -791,10 +920,12 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
-    /// HCLK starts again once the chip has woken, and VOSF clears once the
-    /// regulator is in its new range.
+    /// HCLK starts again once the chip has woken, VOSF clears once the
+    /// regulator is in its new range, and the wake-up pins set their flags.
     fn poll(&mut self, cx: &mut BusCx) {
         self.settle(cx);
+        self.read_pins(cx);
+        self.watch_pins(cx);
         let Some(cycle) = self.starts else { return };
         if cx.cycle >= cycle {
             self.starts = None;
@@ -820,17 +951,30 @@ impl Peripheral for Pwr {
     /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2, and
     /// RM0444 rev 6 section 5.1.2. The chip puts back what is shared.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.clear();
+        self.cr1 = CR1_RESET;
+        self.cr2 = CR2_RESET;
+        self.cr3 = CR3_RESET;
+        self.cr4 = 0;
+        self.flags = 0;
+        for pin in &mut self.wake_up_pins {
+            pin.seen = None;
+        }
+        self.pulls = [0; 12];
+        self.bkp = [0; 4];
         self.starts = None;
         self.settles = None;
         Ok(())
     }
 
+    /// RCC's PWRRST resets PWR_CR1 and PWR_CR2 only: RM0490 rev 6 sections
+    /// 5.4.3 to 5.4.5 and 5.4.8 to 5.4.18, and RM0444 rev 6 sections 4.4.3 to
+    /// 4.4.5 and 4.4.8 to 4.4.19.
+    ///
     /// The regulator goes back to range 1 as after a write of PWR_CR1.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.settle(cx);
         self.write_cr1(CR1_RESET, cx)?;
-        self.clear();
+        self.cr2 = CR2_RESET;
         Ok(())
     }
 }
@@ -843,3 +987,5 @@ mod g0_tests;
 mod stop_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wake_up_tests;
