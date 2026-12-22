@@ -411,12 +411,14 @@ fn what_is_not_modelled_faults() {
         |what| Err(in_chip(stm8s105::PART, named("TIM1", PeripheralFault::Unmodelled { what })));
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
     assert_eq!(fault(SMCR, 0x80), unmodelled("TIM1's master/slave mode (MSM)"));
-    assert_eq!(fault(SMCR, 0x50), unmodelled("TIM1's trigger selection (TS)"));
+    let outside = "TIM1's trigger selection (TS) outside external clock mode 1";
+    assert_eq!(fault(SMCR, 0x50), unmodelled(outside));
     assert_eq!(fault(SMCR, 0x08), unmodelled("setting a reserved bit of TIM1"));
-    let modes = "TIM1's reset, gated, trigger and external clock modes (SMS)";
-    for sms in 0b100..=0b111 {
-        assert_eq!(fault(SMCR, sms), unmodelled(modes));
+    for sms in 0b100..=0b110 {
+        assert_eq!(fault(SMCR, 0x50 | sms), unmodelled("TIM1's reset, gated and trigger modes"));
     }
+    assert_eq!(fault(SMCR, 0x77), unmodelled("TIM1's external trigger (ETRF) as TRGI"));
+    assert_eq!(fault(SMCR, 0x37), unmodelled("TIM1's internal triggers (ITRi)"));
     assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
     assert_eq!(fault(CR2, 0x01), unmodelled("TIM1's preloaded control bits (CCPC and COMS)"));
     assert_eq!(fault(CR2, 0x20), Ok(()), "MMS selects TRGO, which nothing takes");
@@ -440,10 +442,10 @@ fn what_is_not_modelled_faults() {
 
 // ---- encoder interface ----
 
-/// TIM1 in encoder mode `sms`, with CC1S = CC2S = 01 as figure 80 has them,
-/// counting from `cnt`, and the board's drivers on TI1 and TI2, PC1 and PC2,
-/// both low. RM0016 rev 14 section 17.5.10.
-fn encoder(sms: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
+/// TIM1 with `smcr`, such as an encoder mode, with CC1S = CC2S = 01 as
+/// figure 80 has them, counting from `cnt`, and the board's drivers on TI1
+/// and TI2, PC1 and PC2, both low. RM0016 rev 14 section 17.5.10.
+fn encoder(smcr: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
     let mut mcu = idle();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
@@ -454,7 +456,7 @@ fn encoder(sms: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
         driver
     });
     step(&mut mcu);
-    write(&mut mcu, SMCR, sms);
+    write(&mut mcu, SMCR, smcr);
     write(&mut mcu, CCMR1, 0x01);
     write(&mut mcu, CCMR2, 0x01);
     write16(&mut mcu, CNTRH, cnt);
@@ -603,9 +605,9 @@ fn encoder_mode_without_what_it_needs_faults() {
         |what| Err(in_chip(stm8s105::PART, named("TIM1", PeripheralFault::Unmodelled { what })));
     let (mut mcu, _) = encoder(0b011, 0);
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
-    let running = "changing TIM1's slave mode (SMS) while the counter runs";
+    let running = "changing TIM1's SMCR while the counter runs";
     assert_eq!(fault(SMCR, 0b001), unmodelled(running));
-    let filter = "changing TIM1's IC1F or IC2F while it counts encoded";
+    let filter = "changing TIM1's IC1F or IC2F while it clocks the counter";
     assert_eq!(fault(CCMR1, 0x31), unmodelled(filter));
     assert_eq!(fault(CR1, 0), Ok(()));
     assert_eq!(fault(CCMR2, 0x02), Ok(()), "set up while the counter is stopped");
@@ -630,4 +632,83 @@ fn gating_off_tim1s_clock_in_encoder_mode_faults() {
         mcu.write(0x50C7, Size::Byte, 0x7F),
         Err(in_chip(stm8s105::PART, named("CLK", PeripheralFault::Unmodelled { what })))
     );
+}
+
+// ---- external clock mode 1 ----
+
+/// SMCR's external clock mode 1, SMS = 111, with TRGI from TS: 100 for
+/// TI1F_ED, 101 for TI1FP1 and 110 for TI2FP2. RM0016 rev 14 section 17.7.3.
+const fn external(ts: u32) -> u32 {
+    ts << 4 | 0b111
+}
+
+/// RM0016 rev 14 section 17.4.3: in external clock mode 1 with TS = 110,
+/// "When a rising edge occurs on TI2, the counter counts once and the
+/// trigger flag is set (TIF bit in the TIM1_SR1 register)". A falling edge
+/// does not count.
+#[test]
+fn external_clock_mode_1_counts_the_rises_of_ti2fp2_and_sets_tif() {
+    let (mut mcu, drivers) = encoder(external(0b110), 100);
+    let counts = turn(&mut mcu, drivers, &[(1, true)]);
+    assert_eq!(counts, [(101, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+    write(&mut mcu, SR1, 0);
+    let counts = turn(&mut mcu, drivers, &[(1, false), (0, true), (1, true)]);
+    assert_eq!(counts, [(101, false), (101, false), (102, false)]);
+}
+
+/// RM0016 rev 14 section 17.4.3, step 3: CC2P selects the polarity, and
+/// with it set the falls of TI2 count.
+#[test]
+fn cc2p_makes_external_clock_mode_1_count_the_falls() {
+    let (mut mcu, drivers) = encoder(external(0b110), 100);
+    write(&mut mcu, CCER1, 0x20);
+    let counts = turn(&mut mcu, drivers, &[(1, true), (1, false)]);
+    assert_eq!(counts, [(100, false), (101, false)]);
+}
+
+/// RM0016 rev 14 section 17.7.3: "TI1F_ED outputs 1 pulse for each
+/// transition on TI1F", so with TS = 100 both edges of TI1 count. The
+/// counter counts down with DIR set, as it is not read-only outside the
+/// encoder and centre-aligned modes (section 17.7.1).
+#[test]
+fn ti1f_ed_counts_both_edges_of_ti1() {
+    let (mut mcu, drivers) = encoder(external(0b100), 100);
+    write(&mut mcu, CR1, CEN | DIR);
+    let counts = turn(&mut mcu, drivers, &[(0, true), (0, false), (1, true)]);
+    assert_eq!(counts, [(99, true), (98, true), (98, true)]);
+}
+
+/// RM0016 rev 14 section 17.7.6, TIF: "This flag is set by hardware on a
+/// trigger event (the active edge is detected on a TRGI signal". It is set
+/// with CEN clear too, while the counter, which counts only with CEN set
+/// (section 17.4.3, step 6), stays.
+#[test]
+fn trgi_sets_tif_but_counts_only_with_cen() {
+    let (mut mcu, drivers) = encoder(external(0b101), 100);
+    write(&mut mcu, CR1, 0);
+    let counts = turn(&mut mcu, drivers, &[(0, true)]);
+    assert_eq!(counts, [(100, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+}
+
+/// External clock mode 1 with the counter enabled needs the channel of its
+/// input mapped on it, CCiS = 01, as step 1 of RM0016 rev 14 section
+/// 17.4.3's procedure has it. Closing TIM1's gate in it faults, as the
+/// model would count the edges that the timer missed.
+#[test]
+fn external_clock_mode_1_without_what_it_needs_faults() {
+    let unmodelled = |what, peripheral| {
+        let fault = PeripheralFault::Unmodelled { what };
+        Err(in_chip(stm8s105::PART, named(peripheral, fault)))
+    };
+    let (mut mcu, _) = encoder(external(0b110), 0);
+    let stopped = "stopping TIM1's clock in external clock mode 1";
+    assert_eq!(mcu.write(0x50C7, Size::Byte, 0x7F), unmodelled(stopped, "CLK"));
+    let (mut mcu, _) = encoder(external(0b110), 0);
+    let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
+    assert_eq!(fault(CR1, 0), Ok(()));
+    assert_eq!(fault(CCMR2, 0x02), Ok(()));
+    let mapped = "TIM1's external clock mode 1 with CC1S or CC2S other than 01";
+    assert_eq!(fault(CR1, CEN), unmodelled(mapped, "TIM1"));
 }
