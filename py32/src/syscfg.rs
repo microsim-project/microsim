@@ -11,6 +11,12 @@
 //! MEM_MODE reads as main flash after reset, as the model boots from nothing
 //! else (see [`crate::gpio`]).
 //!
+//! SYSCFG_CFGR2 selects the internal break sources of TIM1, TIM16 and TIM17:
+//! the output of either comparator, and with PVD_LOCK that of the voltage
+//! detector for all three. SYSCFG drives each timer's `<TIMx>_BRK_ACTH` high
+//! while a source of its own is. PVD_LOCK also has PWR keep PVDE as it is,
+//! until a system reset (section 10.1.2).
+//!
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
 //!
@@ -20,14 +26,21 @@
 //! is or by how much, so the model keeps them and they change nothing.
 // TODO: measure on hardware what DMAx_ACKLVL changes.
 //!
-//! Not modelled, and a fault: the system memory or the SRAM at address 0, the
-//! comparators and the voltage detector as break inputs, the source of TIM1's
-//! ETR, and reserved bits and requests.
+//! Not modelled, and a fault: the system memory or the SRAM at address 0, a
+//! source of TIM1's ETR but the pin, reserved bits and requests, and a reset by
+//! RCC_APBRSTR2 with PVD_LOCK set, of which no section says whether it ends the
+//! lock.
+
+use std::iter;
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
+use microsim_stm32::timer::internal_break_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -47,6 +60,17 @@ const ANF: u32 = 0x1FFF << 18;
 
 // SYSCFG_CFGR2.
 const LOCKUP_LOCK: u32 = 1 << 0;
+const PVD_LOCK: u32 = 1 << 2;
+/// COMP1_BRK_TIM1, COMP2_BRK_TIM1, and the same for TIM16 and TIM17.
+const COMP_BRK: u32 = 0x3F << 3;
+
+/// The timers with a break, and the bits that connect the voltage detector,
+/// COMP1 and COMP2 to it.
+const BREAKS: [(&str, [u32; 3]); 3] = [
+    ("TIM1", [PVD_LOCK, 1 << 3, 1 << 4]),
+    ("TIM16", [PVD_LOCK, 1 << 5, 1 << 6]),
+    ("TIM17", [PVD_LOCK, 1 << 7, 1 << 8]),
+];
 
 // SYSCFG_CFGR3, for DMA channel 1. The others' are 8 bits further up each.
 const DMA_MAP: u32 = 0x1F;
@@ -59,12 +83,17 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
 ];
 
+#[derive(Clone)]
 pub struct Syscfg {
     base: u32,
     names: Names,
     gate: Gate,
     /// The DMA requests that this chip has, one bit each.
     requests: u32,
+    /// The outputs of the voltage detector, COMP1 and COMP2.
+    sources: [NetId; 3],
+    /// The internal breaks of [`BREAKS`], and what each was last driven to.
+    breaks: [(DriverId, Option<bool>); 3],
     cfgr1: u32,
     cfgr2: u32,
     cfgr3: u32,
@@ -77,12 +106,29 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         names: Names::new(description),
         gate: cx.gate(&description.name),
         requests: dma::requests(chip),
+        sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal)),
+        breaks: BREAKS.map(|(timer, _)| {
+            let net = cx.signal(&internal_break_of(timer));
+            (cx.sim.add_driver(net, Electrical::PLACEHOLDER), None)
+        }),
         cfgr1: 0,
         cfgr2: 0,
         cfgr3: 0,
     };
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(&description.name, description.base, last, syscfg);
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
+}
+
+/// Drive the timers' breaks, again when a register or a source changes.
+async fn behaviour(cx: Cx<Syscfg>) {
+    loop {
+        let sources = cx.access(|syscfg, bus| {
+            syscfg.drive_breaks(bus);
+            syscfg.sources
+        });
+        let changes = sources.into_iter().map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(changes)).await;
+    }
 }
 
 fn refuse(refused: bool, what: &'static str) -> Result<(), PeripheralFault> {
@@ -92,6 +138,17 @@ fn refuse(refused: bool, what: &'static str) -> Result<(), PeripheralFault> {
 impl Syscfg {
     fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(!self.gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
+    }
+
+    fn drive_breaks(&mut self, cx: &mut BusCx) {
+        let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
+        for ((_, bits), (driver, driven)) in iter::zip(BREAKS, &mut self.breaks) {
+            let breaks = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
+            if *driven != Some(breaks) {
+                *driven = Some(breaks);
+                cx.drive(*driver, if breaks { Drive::High } else { Drive::Low });
+            }
+        }
     }
 
     /// Route the DMA's requests as `value` says.
@@ -130,10 +187,13 @@ impl Syscfg {
             }
             reg::CFGR2 => {
                 refuse(value & (1 << 1 | !0x7FF) != 0, "a reserved bit of SYSCFG_CFGR2")?;
-                refuse(value & 1 << 2 != 0, "the voltage detector's lock (PVD_LOCK)")?;
-                refuse(value & 0x3F << 3 != 0, "a comparator as a timer's break input")?;
                 refuse(value & 0b11 << 9 != 0, "a source of TIM1's ETR (ETR_SRC_TIM1)")?;
-                self.cfgr2 |= value & LOCKUP_LOCK;
+                // "Set by software and cleared by system reset."
+                let locks = (self.cfgr2 | value) & (LOCKUP_LOCK | PVD_LOCK);
+                self.cfgr2 = value & COMP_BRK | locks;
+                if locks & PVD_LOCK != 0 {
+                    cx.shared_mut::<Shared>().detector_locked = true;
+                }
             }
             reg::CFGR3 => self.write_cfgr3(value, cx)?,
             _ => return Err(self.names.no_model(offset)),
@@ -168,18 +228,11 @@ impl MemoryMapped for Syscfg {
     }
 }
 
-/// Nothing here changes over time.
-impl Peripheral for Syscfg {
-    fn poll(&mut self, _: &mut BusCx) {}
-
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.cfgr1, self.cfgr2, self.cfgr3) = (0, 0, 0);
-        Ok(())
-    }
-
-    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+impl Registers for Syscfg {
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        refuse(self.cfgr2 & PVD_LOCK != 0, "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set")?;
         self.write_cfgr3(0, cx)?;
-        (self.cfgr1, self.cfgr2) = (0, 0);
+        self.clone_from(initial);
         Ok(())
     }
 }
@@ -187,6 +240,9 @@ impl Peripheral for Syscfg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use microsim_core::peripheral::Reset;
+    use microsim_core::sim::Time;
+
     use crate::py32f030::{Config, Standalone, device};
 
     const SYSCFG: u32 = 0x4001_0000;
@@ -223,6 +279,54 @@ mod tests {
         }
     }
 
+    /// Section 10.1.2: COMPx_BRK_TIMx are plain bits.
+    #[test]
+    fn software_sets_and_clears_the_comparators_breaks() {
+        let mut mcu = chip();
+        for value in [COMP_BRK, 0] {
+            mcu.write(SYSCFG + reg::CFGR2, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(SYSCFG + reg::CFGR2, Size::Word), Ok(value));
+        }
+    }
+
+    /// Section 10.1.2, PVD_LOCK: "Set by software and cleared by system reset",
+    /// and "The PVDE bit is read only".
+    #[test]
+    fn pvd_lock_keeps_the_voltage_detector_as_it_is_until_a_system_reset() {
+        const PWR_CR2: u32 = 0x4000_7004;
+        for pvde in [0, 1] {
+            let mut mcu = chip();
+            mcu.set_volts(3.3);
+            let clock_pwr = |mcu: &mut Standalone| mcu.write(0x4002_103C, Size::Word, 1 << 28);
+            clock_pwr(&mut mcu).unwrap();
+            mcu.write(PWR_CR2, Size::Word, pvde).unwrap();
+            for value in [PVD_LOCK, 0] {
+                mcu.write(SYSCFG + reg::CFGR2, Size::Word, value).unwrap();
+                assert_eq!(mcu.read(SYSCFG + reg::CFGR2, Size::Word), Ok(PVD_LOCK));
+            }
+            mcu.write(PWR_CR2, Size::Word, 0b011 << 4 | (1 - pvde)).unwrap();
+            assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(0b011 << 4 | pvde));
+            mcu.reset(Reset::Software).unwrap();
+            while mcu.chip.held_in_reset() {
+                _ = mcu.run_to(mcu.now() + Time::from_us(10));
+            }
+            clock_pwr(&mut mcu).unwrap();
+            mcu.write(PWR_CR2, Size::Word, 1 - pvde).unwrap();
+            assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(1 - pvde));
+        }
+    }
+
+    /// No section says whether RCC_APBRSTR2's SYSCFGRST ends the lock.
+    #[test]
+    fn a_reset_by_rcc_under_pvd_lock_is_refused() {
+        let mut mcu = chip();
+        mcu.write(SYSCFG + reg::CFGR2, Size::Word, PVD_LOCK).unwrap();
+        mcu.write(0x4002_1030, Size::Word, 1).unwrap();
+        let later = mcu.now() + Time::from_us(1);
+        let text = mcu.run_to(later).unwrap_err().to_string();
+        assert!(text.contains("SYSCFG with PVD_LOCK set"), "{text}");
+    }
+
     /// Section 10.1.3: DMAx_MAP and DMAx_ACKLVL for three channels.
     #[test]
     fn cfgr3_keeps_the_requests_and_the_response_speed() {
@@ -240,9 +344,6 @@ mod tests {
             (reg::CFGR1, 0b11, "MEM_MODE"),
             (reg::CFGR1, 1 << 17, "reserved bit of SYSCFG_CFGR1"),
             (reg::CFGR2, 1 << 1, "reserved bit of SYSCFG_CFGR2"),
-            (reg::CFGR2, 1 << 2, "PVD_LOCK"),
-            (reg::CFGR2, 1 << 3, "break input"),
-            (reg::CFGR2, 1 << 8, "break input"),
             (reg::CFGR2, 1 << 9, "ETR_SRC_TIM1"),
             (reg::CFGR3, 0b10111, "reserved DMA request"),
             (reg::CFGR3, 0b11100 << 16, "reserved DMA request"),

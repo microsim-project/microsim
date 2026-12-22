@@ -18,8 +18,9 @@
 //! it starts a timer, and writes 0 to it. Its place reads as 0 and takes only
 //! 0.
 //!
-//! The comparators as break inputs and the voltage detector's break are chosen
-//! in SYSCFG_CFGR2, which refuses them (see [`crate::syscfg`]).
+//! TIM1, TIM16 and TIM17 have internal break sources besides BKIN, which
+//! SYSCFG_CFGR2 selects (see [`crate::syscfg`]). BKE enables them too, and BKP
+//! does not invert them, as figures 17-1 and 20-1 OR them in after it.
 // TODO: measure on hardware: whether these timers miss the second of two
 // matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
 // (the model: no, as no document of Puya's says so), what byte accesses do, and
@@ -71,6 +72,8 @@ pub const TIM1: Capabilities = Capabilities {
     rcr: 0xFF,
     bdtr: BDTR,
     break_inputs: 1,
+    // Figure 17-1.
+    internal_break: true,
     af1: None,
     af2: 0,
     etr_sources: &[],
@@ -121,6 +124,8 @@ pub const TIM16: Capabilities = Capabilities {
     // Section 20.3.5.
     egr: UG | ccg(1) | timer::COMG | BG,
     bdtr: BDTR,
+    // Figure 20-1.
+    internal_break: true,
     af1: None,
     tisel: Tisel::Absent,
     misses_matches: false,

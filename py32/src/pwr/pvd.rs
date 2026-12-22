@@ -130,6 +130,8 @@ impl Pvd {
         if value & FLT_TIME == FLT_TIME {
             return refused("the reserved value 111 of PWR_CR2's FLT_TIME");
         }
+        let writable = if cx.shared::<Shared>().detector_locked { !PVDE } else { !0 };
+        let value = self.cr2 & !writable | value & writable;
         let changed = self.cr2 ^ value;
         if self.is_on() && value & PVDE != 0 && changed & (FLTEN | FLT_TIME) != 0 {
             return refused("a change of the voltage detector's filter while the detector is on");

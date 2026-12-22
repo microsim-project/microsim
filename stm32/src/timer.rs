@@ -108,7 +108,9 @@
 //! BK2E or BK2P acts from the cycle at which a read shows it, one APB clock
 //! cycle after the write. Neither break forces another level on the outputs
 //! than MOE clear does, as the model keeps OISx and OISxN at the inactive
-//! levels that break 2 forces.
+//! levels that break 2 forces. On a chip that ORs its internal break sources
+//! with BKIN after BKP, they reach the timer on the signal `<TIMx>_BRK_ACTH`
+//! (see [`internal_break_of`]).
 //!
 //! A channel with CCxS = 01 captures from its own input, and with 10 from its
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
@@ -599,6 +601,10 @@ pub struct Capabilities {
     pub bdtr: u32,
     /// How many break inputs it has: BKIN, and then BKIN2.
     pub break_inputs: usize,
+    /// Whether the chip's internal break sources reach it on the signal
+    /// `<TIMx>_BRK_ACTH`, active high, whatever BKP says. They request break 1
+    /// while BKE is set.
+    pub internal_break: bool,
     /// TIMx_AF1. A mask of 0 is a register whose values but 0 are all
     /// reserved, and `None` no register.
     pub af1: Option<u32>,
@@ -707,6 +713,7 @@ pub mod c0 {
             | BK2DSRM
             | BK2BID,
         break_inputs: 2,
+        internal_break: false,
         // Sections 17.4.26 and 17.4.27.
         af1: Some(BKINE | BKINP | ETRSEL),
         af2: BK2INE | BK2INP,
@@ -763,6 +770,7 @@ pub mod c0 {
         rcr: 0,
         bdtr: 0,
         break_inputs: 0,
+        internal_break: false,
         // Section 18.4.23: ETRSEL values but 0000 are reserved.
         af1: Some(0),
         af2: 0,
@@ -803,6 +811,7 @@ pub mod c0 {
         rcr: 0,
         bdtr: 0,
         break_inputs: 0,
+        internal_break: false,
         af1: None,
         af2: 0,
         etr_sources: &[],
@@ -846,6 +855,7 @@ pub mod c0 {
         // Section 20.6.14.
         bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID,
         break_inputs: 1,
+        internal_break: false,
         // Sections 20.6.17 and 20.6.19.
         af1: Some(BKINE | BKINP),
         af2: 0,
@@ -954,6 +964,7 @@ pub mod g0 {
         rcr: 0,
         bdtr: 0,
         break_inputs: 0,
+        internal_break: false,
         af1: None,
         af2: 0,
         etr_sources: &[],
@@ -1002,6 +1013,7 @@ pub mod g0 {
         // Section 25.5.16.
         bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID,
         break_inputs: 1,
+        internal_break: false,
         // Section 25.5.19. BKCMP3E and BKCMP3P are on the G0B1 and G0C1 only.
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         af2: 0,
@@ -1356,6 +1368,7 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
         .iter()
         .map(|signal| cx.signal(&format!("{name}_{signal}")))
         .collect();
+    let internal_break = caps.internal_break.then(|| cx.signal(&internal_break_of(name)));
     assert_eq!(description.interrupts.len(), caps.interrupts, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
     let sources = if caps.dma { 1 + caps.pins } else { 0 };
@@ -1376,10 +1389,16 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             }
         })
         .collect();
-    let pins = Pins { outputs, complements, inputs, breaks };
+    let pins = Pins { outputs, complements, inputs, breaks, internal_break };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// The signal of the internal break sources of the timer `name`: see
+/// [`Capabilities::internal_break`].
+pub fn internal_break_of(name: &str) -> String {
+    format!("{name}_BRK_ACTH")
 }
 
 /// Catch up and drive the pins, again at each tick that does more than count,
@@ -1410,11 +1429,29 @@ struct Pins {
     inputs: Vec<NetId>,
     /// The break inputs BKIN and BKIN2, for a timer with them.
     breaks: Vec<NetId>,
+    internal_break: Option<NetId>,
 }
 
-/// A break input, BKIN or BKIN2, and the break it requests.
+/// Where a break comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BreakSource {
+    Bkin,
+    Bkin2,
+    /// The chip's internal sources.
+    Internal,
+}
+
+impl BreakSource {
+    /// The flag of the break that it requests.
+    fn flag(self) -> u32 {
+        if self == BreakSource::Bkin2 { B2IF } else { BIF }
+    }
+}
+
+/// A break input, and the break it requests.
 #[derive(Clone)]
 struct Break {
+    source: BreakSource,
     net: NetId,
     /// How far the input's changes are seen, as for a channel's input, and
     /// the level after them.
@@ -1577,10 +1614,11 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks } = pins;
-        let breaks = breaks
-            .into_iter()
-            .map(|net| Break {
+        let Pins { outputs, complements, inputs, breaks, internal_break } = pins;
+        let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
+            .chain(internal_break.map(|net| (BreakSource::Internal, net)))
+            .map(|(source, net)| Break {
+                source,
                 net,
                 seen: Cursor::START,
                 level: Level::Floating,
@@ -2058,15 +2096,18 @@ impl Regs {
         if cycle < self.breaks_at { self.breaks_before } else { self.bdtr & BREAK_BITS }
     }
 
-    /// Whether break `which`, 0 for BRK and 1 for BRK2, is enabled at
+    /// Whether the break from `source` is enabled at
     /// `cycle`, and the level of its input at which it is requested: its
     /// input enabled by BKINE in TIMx_AF1 or BK2INE in TIM1_AF2, inverted by
     /// BKINP or BK2INP, and active high with BKP or BK2P set (figures 100 and
-    /// 207).
-    fn break_setting(&self, which: usize, cycle: u64) -> (bool, bool) {
+    /// 207). The internal sources are active high.
+    fn break_setting(&self, source: BreakSource, cycle: u64) -> (bool, bool) {
         let bits = self.break_bits(cycle);
-        let (af, enable, polarity) =
-            if which == 0 { (self.af1, BKE, BKP) } else { (self.af2, BK2E, BK2P) };
+        let (af, enable, polarity) = match source {
+            BreakSource::Bkin => (self.af1, BKE, BKP),
+            BreakSource::Bkin2 => (self.af2, BK2E, BK2P),
+            BreakSource::Internal => return (bits & BKE != 0, true),
+        };
         // BKINE and BK2INE, and BKINP and BK2INP, share their bits.
         let enabled = bits & enable != 0 && af & BKINE != 0;
         (enabled, (af & BKINP != 0) != (bits & polarity != 0))
@@ -2078,7 +2119,8 @@ impl Regs {
     /// that floats or is at a level nobody knows while it is enabled is a
     /// finding, and reads as low.
     fn look_at_break(&mut self, which: usize, cycle: u64, time: Time, edge: bool, cx: &mut BusCx) {
-        let (enabled, active_high) = self.break_setting(which, cycle);
+        let source = self.breaks[which].source;
+        let (enabled, active_high) = self.break_setting(source, cycle);
         let brk = &self.breaks[which];
         if enabled
             && (edge || !brk.enabled)
@@ -2089,7 +2131,7 @@ impl Regs {
         let active = enabled && (brk.level == Level::High) == active_high;
         if active && !brk.active {
             self.bdtr &= !MOE;
-            self.raise(if which == 0 { BIF } else { B2IF }, cycle);
+            self.raise(source.flag(), cycle);
         }
         let brk = &mut self.breaks[which];
         (brk.enabled, brk.active) = (enabled, active);
@@ -2113,11 +2155,8 @@ impl Regs {
     /// cleared by software if the break input is not active" only (section
     /// 17.4.5).
     fn held_flags(&self) -> u32 {
-        let flag = |which: usize, bit: u32| match self.breaks.get(which) {
-            Some(brk) if brk.active => bit,
-            _ => 0,
-        };
-        flag(0, BIF) | flag(1, B2IF)
+        let active = self.breaks.iter().filter(|brk| brk.active);
+        active.fold(0, |flags, brk| flags | brk.source.flag())
     }
 
     /// Channel `index`'s input `net` changed to `level` at `time`, the edge

@@ -57,7 +57,7 @@
 //!   (section 15.3.7)
 //! - a reset by RCC_APBRSTR2 of a comparator that is locked, of which sections
 //!   15.3.3 and 15.3.4 do not say whether it ends the lock
-//! - the comparators as break inputs, clears or captures of the timers, which
+//! - the comparators as ETR, clears or captures of the timers, which
 //!   [`crate::syscfg`] and [`crate::timer`] refuse
 
 use std::iter;

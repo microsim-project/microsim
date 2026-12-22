@@ -211,6 +211,100 @@ fn bkin_breaks_tim1() {
     assert_eq!(b.read(reg::BDTR) & MOE, 0, "the break is still requested");
 }
 
+/// A bench with VCC at 3.3 V, the voltage detector at 3.2 V on without its
+/// filter, and both comparators on, all low. The timer at `base` has its BKIN
+/// at the level that BKP makes inactive.
+fn with_break_sources(base: u32, bkp: u32) -> Bench {
+    let mut b = bench(base);
+    b.mcu.set_volts(3.3);
+    let gnd = b.mcu.rails.gnd;
+    for (pin, volts) in [("PA1", 1.0), ("PB1", 2.0), ("PA3", 1.0), ("PA2", 2.0)] {
+        let net = b.mcu.pin(pin).unwrap();
+        b.mcu.sim.add_source(net, gnd, volts);
+    }
+    let apbenr2 = b.mcu.read(0x4002_1040, Size::Word).unwrap();
+    for (addr, value) in [
+        (0x4002_1034, 0b11),                   // RCC_IOPENR: GPIOA and GPIOB
+        (0x4002_1040, apbenr2 | 0b11 << 21),   // RCC_APBENR2: COMP1 and COMP2
+        (0x4002_103C, 1 << 28),                // RCC_APBENR1: PWR
+        (0x4000_7004, 0b111 << 4 | 1),         // PWR_CR2: PVDT and PVDE
+        (0x4001_0200, 0b10 << 8 | 6 << 4 | 1), // COMP1_CSR: PA1 above PB1
+        (0x4001_0210, 0b10 << 8 | 8 << 4 | 1), // COMP2_CSR: PA3 above PA2
+    ] {
+        b.mcu.write(addr, Size::Word, value).unwrap();
+    }
+    let idle = if bkp == 0 { Drive::High } else { Drive::Low };
+    match base {
+        TIM1_BASE => b.alternate(6, 2).drive("PA6", idle, 10),
+        TIM17_BASE => b.alternate(10, 5).drive("PA10", idle, 10),
+        _ => {
+            // PB5 on alternate function 2.
+            b.mcu.write(0x5000_0420, Size::Word, 2 << 20).unwrap();
+            b.mcu.write(0x5000_0400, Size::Word, !(1 << 10)).unwrap();
+            b.drive("PB5", idle, 10)
+        }
+    };
+    b.at(100);
+    b
+}
+
+/// Have a break source of [`with_break_sources`] go high: the voltage detector,
+/// COMP1 or COMP2.
+fn raise(b: &mut Bench, source: usize) {
+    if source == 0 {
+        b.mcu.set_volts(3.0);
+        return;
+    }
+    let (net, gnd) = (b.mcu.pin(["PA1", "PA3"][source - 1]).unwrap(), b.mcu.rails.gnd);
+    let of_pin = b.mcu.nets().source_between(net, gnd).unwrap();
+    b.mcu.sim.set_source(of_pin, 2.5);
+}
+
+/// RM section 10.1.2: PVD_LOCK, bit 2, connects the voltage detector to the
+/// break of all three timers, and bits 3 to 8 connect COMP1 and COMP2 to those
+/// of TIM1, TIM16 and TIM17. Figures 17-1 and 20-1: the internal sources join
+/// BKIN after its polarity is selected, so BKP does not matter to them.
+#[test]
+fn syscfg_connects_the_internal_break_sources() {
+    let timers = [(TIM1_BASE, 3), (TIM16_BASE, 5), (TIM17_BASE, 7)];
+    for ((base, comp1), bkp) in timers.into_iter().flat_map(|timer| [(timer, 0), (timer, BKP)]) {
+        for (source, bit) in [2, comp1, comp1 + 1].into_iter().enumerate() {
+            for connected in [true, false] {
+                let bits = if connected { 1 << bit } else { 0x1F8 & !(1 << bit) };
+                let mut b = with_break_sources(base, bkp);
+                b.mcu.write(0x4001_0018, Size::Word, bits).unwrap();
+                b.set(reg::BDTR, MOE | BKE | bkp | OSSI).at(110);
+                let state = |b: &mut Bench| (b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF);
+                assert_eq!(state(&mut b), (MOE, 0), "{base:#x} source {source}");
+                raise(&mut b, source);
+                b.at(120);
+                let expected = if connected { (0, BIF) } else { (MOE, 0) };
+                assert_eq!(state(&mut b), expected, "{base:#x} source {source} {connected}");
+            }
+        }
+    }
+}
+
+/// RM section 17.3.12, note: "The break inputs is acting on level. Thus, the
+/// MOE cannot be set while the break input is active", and BIF not cleared.
+/// Section 17.4.18: without BKE the break inputs are disabled.
+#[test]
+fn an_internal_break_holds_moe_clear_while_it_is_high() {
+    let mut b = with_break_sources(TIM1_BASE, BKP);
+    b.mcu.write(0x4001_0018, Size::Word, 1 << 3).unwrap();
+    raise(&mut b, 1);
+    b.at(110).set(reg::BDTR, MOE | BKP | OSSI).at(120);
+    assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0), "without BKE");
+    b.set(reg::BDTR, MOE | BKE | BKP | OSSI).at(130);
+    b.set(reg::BDTR, MOE | BKE | BKP | OSSI).set(reg::SR, !BIF).at(140);
+    assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
+    let (net, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+    let source = b.mcu.nets().source_between(net, gnd).unwrap();
+    b.mcu.sim.set_source(source, 1.0);
+    b.at(150).set(reg::BDTR, MOE | BKE | BKP | OSSI).set(reg::SR, !BIF).at(160);
+    assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0));
+}
+
 /// RM section 12.1.3: TIM1's capture/compare interrupt is at position 14.
 #[test]
 fn tim1s_compare_has_an_interrupt_of_its_own() {

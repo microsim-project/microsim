@@ -131,6 +131,9 @@ pub struct Shared {
     /// The filter of the voltage detector is at work, on the clock that
     /// RCC_CCIPR selects for it, on a chip whose detector has a filter.
     pub detector_filters: bool,
+    /// SYSCFG_CFGR2's PVD_LOCK: PWR keeps the voltage detector as it is, on or
+    /// off, on a chip whose models know the bit.
+    pub detector_locked: bool,
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
@@ -162,6 +165,7 @@ impl Shared {
             lsc_is_lse: false,
             low_power_regulator: false,
             detector_filters: false,
+            detector_locked: false,
             stopped: None,
             exti_lines: 0,
             hsi: None,
