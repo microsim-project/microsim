@@ -146,11 +146,12 @@ fn pllcfgr_resets_to_n_16() {
     assert_eq!(b.read(PLLCFGR, Size::Word), Ok(0x0000_1000));
 }
 
-/// PLLRDY rises tLOCK after PLLON, and falls when PLLON is cleared.
+/// PLLRDY rises tLOCK after PLLON.
 ///
 /// RM0444 rev 6 section 5.4.1: PLLON and PLLRDY are RCC_CR's bits 24 and
 /// 25. DS12232 rev 5 table 43: tLOCK is 15 µs typical, which the model
-/// takes.
+/// takes. A revision B STM32G071 on a NUCLEO-G071RB locks in 12 to 25 µs,
+/// longer with a faster VCO or a slower input (ENG-1147, 2026-12-22).
 #[test]
 fn pllrdy_rises_once_the_pll_locks() {
     let mut b = g0();
@@ -160,8 +161,55 @@ fn pllrdy_rises_once_the_pll_locks() {
     assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(PLLON));
     b.cycle += 1;
     assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(PLLON | PLLRDY));
+}
+
+/// PLLRDY falls 187.5 ns after PLLON is cleared, as on a revision B
+/// STM32G071 on a NUCLEO-G071RB, where it reads set 125 ns after the store
+/// and clear at 187.5 ns (ENG-1147, 2026-12-22). No document says how long.
+#[test]
+fn pllrdy_falls_shortly_after_pllon_is_cleared() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(15);
     b.write(CR, Size::Word, 0x0000_0500).unwrap();
-    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(0));
+    b.cycle += 2;
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(PLLRDY), "125 ns");
+    b.cycle += 1;
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & (PLLON | PLLRDY)), Ok(0), "187.5 ns");
+}
+
+/// RM0444 rev 6 section 5.2.4: to change the PLL, clear PLLON and "wait until
+/// PLLRDY is cleared". A revision B STM32G071 on a NUCLEO-G071RB ignores a
+/// change of RCC_PLLCFGR made 125 ns after the store that clears PLLON, and
+/// takes one at 187.5 ns (ENG-1147, 2026-12-22).
+#[test]
+fn the_pll_configuration_waits_for_pllrdy_to_clear() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(15);
+    b.write(CR, Size::Word, 0x0000_0500).unwrap();
+    b.cycle += 2;
+    let refusal = refused(
+        "changing RCC_PLLCFGR's configuration before PLLRDY is clear, which the chip ignores",
+    );
+    assert_eq!(b.write(PLLCFGR, Size::Word, PLL_64_MHZ + (1 << 8)), refusal);
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ & !pll::PLLREN).unwrap();
+    b.cycle += 1;
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ + (1 << 8)).unwrap();
+}
+
+/// A PLL that never locked has no PLLRDY to wait for.
+#[test]
+fn a_pll_stopped_before_it_locks_takes_a_new_configuration_at_once() {
+    let mut b = g0();
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
+    b.write(CR, Size::Word, 0x0100_0500).unwrap();
+    b.cycle += us(1);
+    b.write(CR, Size::Word, 0x0000_0500).unwrap();
+    assert_eq!(b.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(0));
+    b.write(PLLCFGR, Size::Word, PLL_64_MHZ + (1 << 8)).unwrap();
 }
 
 /// RM0444 rev 6 section 5.4.4: the configuration "can be written only when

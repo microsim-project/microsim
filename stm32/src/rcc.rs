@@ -167,6 +167,19 @@ const CSSON: u32 = 1 << 19;
 const PLLON: u32 = 1 << 24;
 const PLLRDY: u32 = 1 << 25;
 
+/// How long PLLRDY stays set after PLLON is cleared, while the PLL stops.
+///
+/// RM0444 rev 6 section 5.2.4 has firmware "wait until PLLRDY is cleared"
+/// before it changes the PLL, and no document says how long that takes. On a
+/// revision B STM32G071 on a NUCLEO-G071RB, with the PLL fed by HSI16,
+/// PLLRDY still reads set 125 ns after the store that clears PLLON, and clear
+/// at 187.5 ns, at HCLK of 16 MHz. A write of RCC_PLLCFGR's configuration
+/// 125 ns after that store is ignored, and one at 187.5 ns taken, at any HCLK
+/// from 1 to 16 MHz: the window is a time, not HCLK cycles (ENG-1147,
+/// 2026-12-22). Whether it is 3 cycles of HSI16 or a fixed time, a PLL fed by
+/// the HSE would tell. The board feeds OSC_IN no clock.
+const PLL_STOP: Time = Time::from_ps(187_500);
+
 // RCC_CFGR (RM0490 rev 6 section 6.4.3).
 const SW: u32 = 0b111;
 const SWS: u32 = 0b111 << 3;
@@ -509,9 +522,9 @@ pub struct Rcc {
     pllcfgr: u32,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
+    /// Until when PLLRDY stays set after PLLON was cleared: see [`PLL_STOP`].
+    pll_ready_until: Time,
     /// tLOCK, the PLL's lock time, if the chip has a PLL.
-    // TODO: measure on hardware how long PLLRDY takes after PLLON, and after
-    // PLLON is cleared to drop (the model: at once).
     pll_lock: Option<Time>,
     /// The chip's waker, for a switch of the system clock that waits.
     waker: Option<Waker>,
@@ -718,6 +731,7 @@ impl Rcc {
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
             pll_since: None,
+            pll_ready_until: Time::ZERO,
             // `add` sets the chip's.
             pll_lock: None,
             waker: None,
@@ -1062,6 +1076,9 @@ impl Rcc {
         if starts {
             self.pll_since = Some(now);
         } else if stops {
+            if self.ready(SW_PLLRCLK, now, cx.shared()) {
+                self.pll_ready_until = now + PLL_STOP;
+            }
             self.pll_since = None;
         }
         if hse_changes && let Some(hse) = &mut self.hse {
@@ -1220,6 +1237,13 @@ impl Rcc {
     fn write_pllcfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         pll::check_write(value)?;
         let changed = value ^ self.pllcfgr;
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if self.cr & PLLON == 0 && now < self.pll_ready_until && changed & !pll::ENABLES != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing RCC_PLLCFGR's configuration before PLLRDY is clear, which the \
+                       chip ignores",
+            });
+        }
         if self.cr & PLLON != 0 {
             if changed & !pll::ENABLES != 0 {
                 return Err(PeripheralFault::Unmodelled {
@@ -1690,7 +1714,8 @@ impl MemoryMapped for Rcc {
         let offset = addr - self.base;
         if offset & !3 == CR && size != Size::Byte {
             let now = cx.clock.time_of_edge(cx.cycle);
-            let pllrdy = if self.ready(SW_PLLRCLK, now, cx.shared()) { PLLRDY } else { 0 };
+            let ready = self.ready(SW_PLLRCLK, now, cx.shared()) || now < self.pll_ready_until;
+            let pllrdy = if ready { PLLRDY } else { 0 };
             let hserdy = if self.hse_ready(now) { HSERDY } else { 0 };
             let hserdy = hserdy | if self.hsi_ready(now) { HSIRDY } else { 0 };
             let (mask, shift) = lanes(offset, size);
@@ -1813,6 +1838,7 @@ impl Peripheral for Rcc {
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY | hsebyp, 0, 0);
         (self.sw, self.sws, self.pllcfgr, self.pll_since) =
             (SW_HSISYS, SW_HSISYS, pll::RESET, None);
+        self.pll_ready_until = Time::ZERO;
         // The reset waits for HSI, which it switches on.
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
         (self.cier, self.cifr, self.flagged) = (0, 0, [None; 6]);
