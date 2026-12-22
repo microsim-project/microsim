@@ -1,6 +1,12 @@
 # The registers the ATDF groups as the CPU's: the core's, the clock's, power
 # management's, the reset's and self-programming's. DS40002061B.
 
+# Whether MCUCR has BODS and BODSE, with which firmware turns off the brown-out
+# detector in sleep. DS40002061B section 10.11.2, note 1: "BODS and BODSE only
+# available for picoPower devices ATmega48PA/88PA/168PA/328P". DS40002065A
+# section 10.11.2 has them on the ATmega168P too.
+variants = ["bod_sleep"]
+
 # Table 12-6: SPM_Ready, which SPMCSR's SPMIE enables, section 26.3.1.
 interrupts = ["SPM_Ready"]
 

@@ -231,6 +231,7 @@ EE_READY = { number = 23, wakeup = ["adc"] }
 # Section 7.5.1 and figure 8-3: SP starts at RAMEND, 0x08FF.
 [peripheral.CPU]
 kind = "cpu"
+variant = "bod_sleep"
 reset = { SP = 0x08FF }
 checked = true
 

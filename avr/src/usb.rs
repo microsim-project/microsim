@@ -31,6 +31,7 @@
 pub mod endpoints;
 
 use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
 use endpoints::{Dpram, Endpoints};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
@@ -645,6 +646,17 @@ impl Registers for Usb {
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
         Usb::acknowledge(self, vector);
         false
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let stops = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::stops_main_clock);
+        if stops && self.clocked() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode that stops the clock of the USB controller (USBCON USBE, \
+                       FRZCLK)",
+            });
+        }
+        Ok(false)
     }
 }
 

@@ -92,7 +92,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((layout, *vector, *size), (&Layout::default(), 22, 1024));
                 assert_eq!(*eear_bits, 0x03FF);
             }
-            Model::Exint { layout, vectors, int, pcint } => {
+            Model::Exint { layout, vectors, int, pcint, .. } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &exint::Vectors::default()));
                 let (int0, int1) = (Pin { port: 'D', bit: 2 }, Pin { port: 'D', bit: 3 });
                 assert_eq!(int[..2], [Some(int0), Some(int1)]);

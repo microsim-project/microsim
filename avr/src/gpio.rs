@@ -135,7 +135,7 @@ pub fn port(pins: Pins, base: u16) -> Port {
 /// level.
 pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
     let end = clock.time_of_edge(cycle);
-    let start = clock.time_of_edge(cycle.saturating_sub(1));
+    let start = clock.cycle_start(cycle);
     Time::from_ps((start.as_ps() + end.as_ps()) / 2)
 }
 

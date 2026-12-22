@@ -262,12 +262,14 @@ struct Segment {
     /// plus `periods + n` periods.
     phase: Time,
     periods: u64,
+    /// Whether the clock was stopped before the base edge.
+    restarted: bool,
 }
 
 impl Segment {
     /// A segment from `edge` at `time`, whose periods count from there.
     fn new(hz: u64, edge: u64, time: Time) -> Segment {
-        Segment { hz, base_edge: edge, base_time: time, phase: time, periods: 0 }
+        Segment { hz, base_edge: edge, base_time: time, phase: time, periods: 0, restarted: false }
     }
 
     fn time_of_edge(&self, edge: u64) -> Time {
@@ -332,6 +334,20 @@ impl Clock {
         segment.expect("the first segment starts at edge 0").time_of_edge(edge)
     }
 
+    /// When the cycle that ends with the given edge started: with the edge
+    /// before, or a period before this one if the clock was stopped between
+    /// them. The cycle that would end with edge 0 starts with it too.
+    pub fn cycle_start(&self, edge: u64) -> Time {
+        let before = self.time_of_edge(edge.saturating_sub(1));
+        match self.segments.iter().rev().find(|segment| segment.base_edge <= edge) {
+            Some(segment) if segment.restarted && segment.base_edge == edge => {
+                let period = Segment::time_of_period(Time::ZERO, segment.hz, 1);
+                before.max(Time(segment.base_time.0.saturating_sub(period.0)))
+            }
+            _ => before,
+        }
+    }
+
     /// The first edge at or after the given time: edge 0 for a time
     /// before the clock starts. For a time while the clock was stopped, or
     /// after it stopped, that is the edge it starts again with.
@@ -391,6 +407,7 @@ impl Clock {
             base_time: lead.time_of_edge(other_edge),
             phase: lead.phase,
             periods: lead.periods + (other_edge - lead.base_edge),
+            restarted: self.stopped.is_some() || last.restarted && from_edge == last.base_edge,
         };
         if from_edge > 0 {
             let before = self.time_of_edge(from_edge - 1);
@@ -418,13 +435,14 @@ impl Clock {
         let last = self.segments[self.segments.len() - 1];
         assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
         let time = last.time_of_edge(from_edge);
+        let restarted = last.restarted && from_edge == last.base_edge;
         let segment = match phase {
-            None => Segment::new(hz, from_edge, time),
+            None => Segment { restarted, ..Segment::new(hz, from_edge, time) },
             Some(phase) => {
                 let periods =
                     if time < phase { 0 } else { Segment::period_at_or_after(phase, hz, time) };
                 let base_time = Segment::time_of_period(phase, hz, periods);
-                Segment { hz, base_edge: from_edge, base_time, phase, periods }
+                Segment { hz, base_edge: from_edge, base_time, phase, periods, restarted }
             }
         };
         if from_edge == last.base_edge {
@@ -663,6 +681,25 @@ mod tests {
         for time in [lead.time_of_edge(10) + Time::from_ps(1), lead.time_of_edge(17)] {
             assert_eq!(gated.edge_at_or_after(time), 11);
         }
+    }
+
+    /// The cycle that ends with the edge a clock starts again with is one
+    /// period long, however long the clock was stopped, and also if the
+    /// frequency changes at that edge. Any other starts with the edge before.
+    #[test]
+    fn the_cycle_before_a_clock_starts_again_leaves_out_the_time_it_was_stopped() {
+        let mut lead = Clock::new(1_000_000);
+        let mut gated = Clock::new(1_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 25);
+        assert_eq!(gated.cycle_start(0), Time::ZERO);
+        assert_eq!(gated.cycle_start(10), Time::from_us(9));
+        assert_eq!(gated.cycle_start(11), Time::from_us(24));
+        assert_eq!(gated.cycle_start(12), Time::from_us(25));
+        lead.set_frequency(25, 500_000);
+        gated.follow(11, &lead, 25);
+        assert_eq!(gated.cycle_start(11), Time::from_us(23));
+        assert_eq!(gated.cycle_start(12), Time::from_us(25));
     }
 
     /// A clock that follows one which has a phase of its own takes that

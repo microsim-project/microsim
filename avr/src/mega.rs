@@ -27,13 +27,15 @@ use super::exint;
 use super::fuses::{self, Place};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
+use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
 use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 use microsim_core::chip::{
-    self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, SharedState, Step,
+    self, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request, SharedState,
+    Step,
 };
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
@@ -585,6 +587,8 @@ struct InstructionBus<'a> {
     made: usize,
     /// Its accesses to external memory so far.
     external: External,
+    /// The sleep mode other than idle that it entered.
+    slept: Option<Asleep>,
 }
 
 /// The accesses of one instruction to external memory, above SRAM.
@@ -740,9 +744,18 @@ impl Bus for InstructionBus<'_> {
     fn sleep(&mut self) -> Result<bool, Stopped> {
         let peripherals = &self.io.peripherals;
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        let sleep = peripherals.typed::<System>(system).sleep();
-        let peripheral = peripherals.name(system).to_owned();
-        Ok(sleep.map_err(|fault| ComponentFault::Peripheral { peripheral, fault })?)
+        let slept = peripherals.typed::<System>(system).slept().map_err(|fault| {
+            let peripheral = peripherals.name(system).to_owned();
+            ComponentFault::Peripheral { peripheral, fault }
+        })?;
+        let Slept::In(mode) = slept else {
+            return Ok(slept == Slept::Idle);
+        };
+        self.request(self.start + 1, Request::Sleep(Some(mode.code())))?;
+        let modes = &self.mem.device.sleep_modes;
+        let (_, wake) = modes.iter().find(|&&(of, _)| of == mode).expect("SLEEP faults otherwise");
+        self.slept = Some(Asleep::In { mode, wake: *wake });
+        Ok(true)
     }
 }
 
@@ -751,6 +764,7 @@ impl Cpu {
     fn perform(&mut self, entry: Option<u32>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(vector) = entry else {
             self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens();
+            self.asleep = bus.slept;
             return Ok(());
         };
         // An interrupt that wakes the CPU takes its response's cycles again
@@ -770,6 +784,46 @@ impl Cpu {
         self.cycles -= UNSEEN;
         // The CPU has entered the handler.
         bus.acknowledge(self.cycles, vector)
+    }
+
+    /// Go on in a sleep mode other than idle, with `lines` requested: the
+    /// step to take, or `None` once the CPU runs again. See
+    /// [`crate::sleep`].
+    #[cold]
+    fn sleep_on(
+        &mut self,
+        asleep: Asleep,
+        lines: u64,
+        chip: &Chip,
+    ) -> Result<Option<Step>, ComponentFault> {
+        let at = match asleep {
+            Asleep::In { .. } if !self.has_work(lines) => return Ok(Some(Step::Idle(1))),
+            Asleep::In { wake, .. } if lines & !wake != 0 => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a sleep mode with an interrupt pending that does not wake the chip \
+                           from it",
+                });
+            }
+            Asleep::In { mode, .. } => {
+                let peripherals = &chip.io.peripherals;
+                let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
+                let start_up = peripherals.typed::<System>(system).wake_up_time(mode);
+                let clock = chip.clock();
+                let at = clock.edge_at_or_after(clock.time_of_edge(self.cycles) + start_up);
+                self.asleep = Some(Asleep::Waking(at));
+                at
+            }
+            Asleep::Waking(at) => at,
+            Asleep::Woken => {
+                // With the request gone, there is no interrupt to take.
+                if !self.has_work(lines) {
+                    (self.sleeping, self.asleep) = (false, None);
+                }
+                return Ok(None);
+            }
+        };
+        let due = self.cycles >= at;
+        Ok(Some(if due { Step::Waiting(self.cycles, Request::Sleep(None)) } else { Step::Idle(1) }))
     }
 
     /// What became of an instruction, or interrupt entry, that `replay`
@@ -1156,7 +1210,6 @@ impl Wiring<'_> {
     }
 }
 
-/// Add the model `planned` of `device`, as `wiring` wires it.
 /// Give `id` the data-space addresses `addresses`.
 fn claim(map: &mut AddressMap, addresses: impl IntoIterator<Item = u16>, id: PeripheralId) {
     for address in addresses {
@@ -1187,6 +1240,47 @@ fn add_models(
     xmem
 }
 
+/// Whether the peripheral of `model` runs from clkI/O. DS40002061B section
+/// 9.1.2: it "is used by the majority of the I/O modules, like
+/// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
+/// ports and the external interrupts see their pins in sleep, and the TWI
+/// its address.
+fn on_io_clock(model: &Model) -> bool {
+    match model {
+        Model::Timer8 { .. }
+        | Model::Timer16 { .. }
+        | Model::Timer10 { .. }
+        | Model::Usart { .. }
+        | Model::Spi { .. } => true,
+        Model::Usb { .. }
+        | Model::Twi { .. }
+        | Model::System { .. }
+        | Model::Gpior { .. }
+        | Model::Exint { .. }
+        | Model::Eeprom { .. }
+        | Model::Xmem { .. } => false,
+    }
+}
+
+/// The chip of `peripherals`, on a clock of `hz`, with those that run from
+/// clkI/O in a clock domain for it.
+fn clocked(device: &Device, peripherals: Peripherals, map: AddressMap, hz: u64) -> Chip {
+    let on_io_clock: Vec<PeripheralId> = device
+        .models
+        .iter()
+        .filter(|planned| on_io_clock(&planned.model))
+        .map(|planned| peripherals.find(&planned.name).expect("the models were added"))
+        .collect();
+    let mut chip = Chip::new(Io::new(peripherals, map), hz);
+    let io_clock = chip.add_domain(DomainId::CHIP, true);
+    for id in on_io_clock {
+        chip.place(id, io_clock);
+    }
+    let shared = crate::Shared { io_clock: Some(io_clock), ..crate::Shared::default() };
+    chip.with_shared(SharedState::new(shared))
+}
+
+/// Add the model `planned` of `device`, as `wiring` wires it.
 fn add_model(
     peripherals: &mut Peripherals,
     planned: &Planned,
@@ -1232,8 +1326,12 @@ fn add_model(
             let usart = usart::placed(txd_driver, rxen, rxd, layout.clone(), *vectors);
             peripherals.push(name, usart)
         }
-        Model::System { layout, clock_switch, pll } => {
-            let system = System::placed(clock, layout.clone());
+        Model::System { layout, clock_switch, pll, bod_sleep } => {
+            let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
+            let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
+            let system = System::placed(clock, layout.clone())
+                .with_sleep(modes, start_up)
+                .with_bod_sleep(*bod_sleep);
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
@@ -1255,13 +1353,13 @@ fn add_model(
             let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
         }
-        Model::Exint { layout, vectors, int, pcint } => {
+        Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
             let mut pins = exint::Pins { int, pcint: [[None; 8]; exint::GROUPS] };
             for (index, pin) in pcint {
                 pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
             }
-            peripherals.push(name, exint::placed(pins, layout.clone(), *vectors))
+            peripherals.push(name, exint::placed(pins, layout.clone(), *vectors, *synchronous))
         }
     }
 }
@@ -1272,6 +1370,12 @@ impl Core for Cpu {
 
     fn supplies(config: &Config) -> Vec<chip::SupplyPin> {
         config.device.supplies.clone()
+    }
+
+    /// Every mode but idle and ADC noise reduction, which leaves the ADC its
+    /// clock.
+    fn stops_clock(mode: u32) -> bool {
+        Mode::of(mode).is_some_and(Mode::stops_main_clock)
     }
 
     /// A chip as its device describes it, clocked as its fuses select. Each
@@ -1353,8 +1457,7 @@ impl Core for Cpu {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }
 
-        let chip = Chip::new(Io::new(peripherals, map), clock.hz())
-            .with_shared(SharedState::new(crate::Shared::default()));
+        let chip = clocked(device, peripherals, map, clock.hz());
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
         memory.xmem = xmem;
@@ -1387,6 +1490,11 @@ impl Core for Cpu {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
+        if let Some(asleep) = self.asleep
+            && let Some(step) = self.sleep_on(asleep, lines, chip)?
+        {
+            return Ok(step);
+        }
         let io = &chip.io;
         let entry = if lines != 0 && self.can_interrupt() {
             Some(lines.trailing_zeros())
@@ -1406,6 +1514,7 @@ impl Core for Cpu {
             waited: &[],
             made: 0,
             external: External::default(),
+            slept: None,
         };
         let result = self.perform(entry, &mut bus);
         if result.is_err() {
@@ -1430,6 +1539,11 @@ impl Core for Cpu {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
+        if let Some(Asleep::Waking(_)) = self.asleep {
+            answer?;
+            self.asleep = Some(Asleep::Woken);
+            return Ok(Step::Running);
+        }
         let io = &chip.io;
         let mut replay = self.waiting.take().expect("the core waits for the chip");
         // The chip has moved the core on by as long as the answer took.
@@ -1446,13 +1560,25 @@ impl Core for Cpu {
             waited: &replay.waited[..replay.answered],
             made: 0,
             external: External::default(),
+            slept: None,
         };
         let result = self.perform(replay.entry, &mut bus);
         self.performed(result, replay)
     }
 
     fn has_work(&mut self, lines: u64) -> bool {
-        lines != 0 && self.flag(flag::I)
+        match self.asleep {
+            Some(Asleep::Waking(at)) => self.cycles >= at,
+            _ => lines != 0 && self.flag(flag::I),
+        }
+    }
+
+    /// The end of the start-up time as the chip wakes.
+    fn next_event(&self) -> Option<u64> {
+        match self.asleep {
+            Some(Asleep::Waking(at)) => Some(at),
+            _ => None,
+        }
     }
 
     fn skip_until(&mut self, cycle: u64) {

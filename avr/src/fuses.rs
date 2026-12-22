@@ -341,6 +341,44 @@ pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Del
     Ok(Delay { ck, source_hz, time_out })
 }
 
+/// The start-up time from power-down and power-save mode, which passes
+/// after the chip wakes and before the CPU runs, and the clock source it is
+/// for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartUp {
+    /// Cycles of the clock source.
+    pub ck: u64,
+    /// Whether the source is an external crystal or resonator, with which
+    /// the standby modes may be used.
+    pub crystal: bool,
+}
+
+/// The start-up time that `cksel` and `sut` select, which are not reserved.
+pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
+    match clocks.sources[usize::from(cksel)] {
+        // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
+        // 6-8, DS40002211A tables 10-14, 10-10 and 10-12, and Atmel-7799E
+        // tables 8-8 and 8-7.
+        Source::External | Source::Rc | Source::Rc128k => StartUp { ck: 6, crystal: false },
+        // DS40002061B table 9-10, Atmel-7766J table 6-6 and DS40002211A table
+        // 10-8.
+        Source::LowFrequencyCrystal => {
+            StartUp { ck: if cksel & 1 == 0 { 1024 } else { 32 * 1024 }, crystal: true }
+        }
+        // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4, DS40002211A
+        // tables 10-4 and 10-6, and Atmel-7799E table 8-4.
+        Source::FullSwingCrystal | Source::LowPowerCrystal => {
+            let ck = match (cksel & 1, sut) {
+                (0, 0b00 | 0b01) => 258,
+                (0, _) | (1, 0b00) => 1024,
+                _ => 16 * 1024,
+            };
+            StartUp { ck, crystal: true }
+        }
+        Source::Reserved => unreachable!("a reserved clock source runs no chip"),
+    }
+}
+
 /// Refuse programmed fuses whose effect is not modelled.
 fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
     for (name, _, effect) in KNOWN {

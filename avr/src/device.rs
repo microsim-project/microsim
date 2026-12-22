@@ -27,6 +27,7 @@ use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use crate::sleep::Mode;
 use crate::system::System;
 use crate::{exint, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
 
@@ -114,6 +115,9 @@ pub struct Device {
     pub(crate) jtag: Option<JtagPins>,
     /// The clock sources its CKSEL fuses select from.
     pub(crate) clocks: fuses::Clocks,
+    /// The sleep modes besides idle, each with the vectors that wake the
+    /// chip from it, a bit each.
+    pub(crate) sleep_modes: Vec<(Mode, u64)>,
 }
 
 /// The pin that carries a chip's RESET signal.
@@ -229,6 +233,8 @@ pub(crate) enum Model {
         clock_switch: bool,
         /// Whether the chip has a PLL, whose registers the layout has too.
         pll: Option<pll::Kind>,
+        /// Whether MCUCR has BODS and BODSE.
+        bod_sleep: bool,
     },
     Gpior {
         layout: Layout,
@@ -238,6 +244,8 @@ pub(crate) enum Model {
         vectors: exint::Vectors,
         int: [Option<Pin>; exint::INTS],
         pcint: Vec<(u32, Pin)>,
+        /// The INTn, a bit each, whose edges only a running clkI/O detects.
+        synchronous: u8,
     },
     Eeprom {
         layout: Layout,
@@ -436,7 +444,15 @@ fn plan_exint(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
             return unsupported(format!("{name} has PCINT{index}, but no vector PCINT{group}"));
         }
     }
-    planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint });
+    // What wakes the chip while clkI/O is stopped: "For INT7:4, only level
+    // interrupt" in note 3 of DS40002211A table 11-1, with the same for the
+    // ATmega32U4's INT6 in Atmel-7766J table 7-1 and for INT7:4 in
+    // Atmel-7799E table 9-1.
+    let synchronous = match peripheral.variant.as_deref() {
+        Some("synchronous_edges") => 0b1111_0011,
+        _ => 0b1111_0000,
+    };
+    planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint, synchronous });
     Ok(())
 }
 
@@ -703,7 +719,9 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         None => {}
     }
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
-    let model = Model::System { layout, clock_switch, pll: pll.map(|(_, kind)| kind) };
+    let pll = pll.map(|(_, kind)| kind);
+    let bod_sleep = peripheral.variant.as_deref() == Some("bod_sleep");
+    let model = Model::System { layout, clock_switch, pll, bod_sleep };
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
@@ -749,6 +767,25 @@ fn plan_rampz(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     }
     planner.rampz_mask = ((planner.flash_words * 2 - 1) >> 16) as u8;
     Ok(())
+}
+
+/// The sleep modes besides idle, each with the vectors that wake the chip
+/// from it, a bit each. One that no interrupt wakes it from is not of the
+/// chip: the ATmega16U2 has no ADC noise reduction mode.
+fn sleep_modes(chip: &Chip) -> Result<Vec<(Mode, u64)>, Error> {
+    let mut modes = Mode::ALL.map(|mode| (mode, 0));
+    for interrupt in chip.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts) {
+        let Some(vector) = 1u64.checked_shl(interrupt.number) else {
+            return unsupported(format!("vector {} is past the 64th", interrupt.name));
+        };
+        for name in &interrupt.wakeup {
+            let Some((_, wake)) = modes.iter_mut().find(|(mode, _)| mode.name() == name) else {
+                return unsupported(format!("{} wakes from the mode {name}", interrupt.name));
+            };
+            *wake |= vector;
+        }
+    }
+    Ok(modes.into_iter().filter(|&(_, wake)| wake != 0).collect())
 }
 
 /// Check that a register resets as its model has it, in the bits the
@@ -1394,6 +1431,7 @@ impl<'a> Planner<'a> {
             hwb,
             jtag: self.jtag,
             clocks: self.clocks,
+            sleep_modes: sleep_modes(self.chip)?,
         })
     }
 

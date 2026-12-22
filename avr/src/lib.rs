@@ -45,6 +45,7 @@ pub mod layout;
 pub mod mega;
 pub mod pll;
 pub mod reset;
+mod sleep;
 pub mod spi;
 pub mod system;
 mod timer;
@@ -79,11 +80,14 @@ pub use cpu::{Cpu, Cycles};
 
 pub use microsim_core::ComponentFault;
 use microsim_core::FindingKind;
+use microsim_core::chip::DomainId;
 
 /// What an AVR chip's peripherals share, through
 /// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
+    /// The clock domain of clkI/O, which sleep modes other than idle stop.
+    pub io_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
 }

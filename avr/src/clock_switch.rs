@@ -15,7 +15,7 @@
 //! The model does not say when an oscillator stops: it can be started again
 //! at once. Nothing on the chip can tell.
 
-use crate::fuses::{self, Board, Clocks, RC_HZ, Source};
+use crate::fuses::{self, Board, Clocks, RC_HZ, Source, StartUp};
 use crate::layout::ModelledRegister;
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
@@ -152,6 +152,21 @@ impl ClockSwitch {
     /// Whether the switch selects the RC oscillator.
     pub fn selects_rc(&self) -> bool {
         self.ext.is_none() || self.clksel0 & CLKSEL0_CLKS == 0
+    }
+
+    /// The start-up time from power-down with the clock source that the
+    /// switch selects.
+    pub fn start_up(&self) -> StartUp {
+        if self.selects_rc() {
+            return StartUp { ck: START_CK, crystal: false };
+        }
+        let exsut = (self.clksel0 & CLKSEL0_EXSUT) >> 4;
+        fuses::start_up(&self.fused.clocks, self.clksel1 & 0x0F, exsut)
+    }
+
+    /// Whether the source that the switch does not select is enabled too.
+    pub fn runs_both(&self) -> bool {
+        self.rc.is_some() && self.ext.is_some()
     }
 
     /// The frequency the RC oscillator runs at, as RCFREQ selects.
@@ -320,12 +335,7 @@ impl ClockSwitch {
                         what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
                     });
                 }
-                let ck = match (excksel & 1, exsut) {
-                    (0, 0b00 | 0b01) => 258,
-                    (0, _) | (1, 0b00) => 1024,
-                    _ => 16 * 1024,
-                };
-                (ck, hz)
+                (fuses::start_up(&self.fused.clocks, excksel, exsut).ck, hz)
             }
             Source::Rc => {
                 return Err(PeripheralFault::Unmodelled {

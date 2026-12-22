@@ -1102,4 +1102,15 @@ impl Registers for Regs {
     fn acknowledge(&mut self, _: u32, _: &mut BusCx) -> bool {
         false
     }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let at_work = self.busy || self.pending.is_some() || self.addressed || self.shifting;
+        if mode.is_some() && self.enabled() && (at_work || self.control & TWEA != 0) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode that stops clkI/O with the TWI at work or answering its \
+                       address (TWCR TWEA)",
+            });
+        }
+        Ok(false)
+    }
 }

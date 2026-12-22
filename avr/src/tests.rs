@@ -1352,13 +1352,13 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     assert_eq!(mcu.cycles() / (256 * 1024), 2);
 }
 
-/// SLEEP does nothing without SE, and only idle mode is modelled.
+/// SLEEP does nothing without SE.
 ///
 /// DS40002061B section 10.11.1: "The SE bit must be written to logic one to
 /// make the MCU enter the sleep mode when the SLEEP instruction is
 /// executed." Asleep with interrupts off, nothing can wake the CPU.
 #[test]
-fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
+fn sleep_needs_the_enable_bit() {
     // Without the sleep-enable bit, SLEEP is a one-cycle no-op.
     let mut mcu = load_elf(avr_asm!(
         "
@@ -1385,18 +1385,6 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert!(mcu.cpu.sleeping);
     assert_eq!((mcu.cpu.r[21], mcu.cycles()), (0, 3));
-
-    // Power-down mode.
-    let mut mcu = load_elf(avr_asm!(
-        "
-            ldi r16, (1 << SM1) | (1 << SE)
-            out SMCR, r16
-            sleep
-        "
-    ));
-    let fault = PeripheralFault::Unmodelled { what: "sleep modes other than idle" };
-    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
-    assert_eq!(mcu.cpu.pc, 2);
 }
 
 #[test]

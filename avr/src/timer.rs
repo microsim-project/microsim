@@ -611,6 +611,18 @@ impl Timer {
         Ok(())
     }
 
+    /// The chip enters a sleep mode that stops clkI/O, or wakes with `None`.
+    /// The counter stops with it, but what becomes of Tn's edges meanwhile
+    /// the datasheets do not say.
+    pub fn sleep(&self, mode: Option<u32>) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.external() {
+            return Err(PeripheralFault::Undefined {
+                what: "a sleep mode that stops clkI/O while a timer counts Tn (TCCRnB CSn)",
+            });
+        }
+        Ok(false)
+    }
+
     fn switch_tn(&mut self, to_tn: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(tn) = self.tn else {
             return Err(PeripheralFault::Undefined {

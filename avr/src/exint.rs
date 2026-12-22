@@ -36,9 +36,18 @@
 //! - entering a handler clears what was raised before that edge, but not what
 //!   is raised at it, while a write of 1 clears both
 //!
-//! Only idle sleep is modelled, so the pins waking the chip from the deeper
-//! sleep modes, which they can because they are detected asynchronously,
-//! is not.
+//! In the sleep modes that stop clkI/O the pins go on requesting interrupts,
+//! as levels, pin changes and most edges are "detected asynchronously"
+//! (DS40002061B chapter 13). The rest, the edges of INT4 to INT7, and of
+//! INT0 and INT1 on the ATmega168P, need clkI/O. The logic then sees such a
+//! pin again as clkI/O starts, and a level that differs from before is an
+//! edge.
+//!
+//! DS40002061B sections 10.4 and 10.5 have only an "external level interrupt
+//! on INT0 or INT1" wake the ATmega328P from ADC noise reduction and
+//! power-down mode. Its chapter 13 has the edges detected asynchronously, and
+//! table 10-1 has INT1 and INT0 wake it without a note that limits them, as
+//! the ATmega168P's has. The model follows those.
 // TODO: confirm the timing and the records on hardware.
 
 use std::iter;
@@ -185,6 +194,10 @@ pub struct Exint {
     done: u64,
     layout: Layout,
     vectors: Vectors,
+    /// The INTn, a bit each, whose edges only a running clkI/O detects.
+    synchronous: u8,
+    /// Whether a sleep mode has stopped clkI/O.
+    io_stopped: bool,
 }
 
 /// The records a sense mode selects: none for low level (0), both for any
@@ -252,6 +265,8 @@ impl Exint {
             done: 0,
             layout,
             vectors,
+            synchronous: 0,
+            io_stopped: false,
         }
     }
 
@@ -332,6 +347,10 @@ impl Exint {
         };
 
         for &int in &self.ints {
+            let unclocked = self.io_stopped && self.synchronous & 1 << int != 0;
+            if unclocked && (self.eicr >> (2 * int)) & 3 != 0 {
+                continue;
+            }
             let input = self.pins.int[int].expect("an INTn with a vector has a pin");
             let level = high(input, self.eimsk & 1 << int != 0);
             if level != self.int_level[int] {
@@ -532,9 +551,10 @@ impl Exint {
 }
 
 /// The external interrupts with their registers and vectors where a device
-/// has them.
-pub fn placed(pins: Pins, layout: Layout, vectors: Vectors) -> Async<Exint> {
-    Async::new(Exint::placed(pins, layout, vectors), behaviour)
+/// has them, those of the INTn in `synchronous`, a bit each, detecting edges
+/// only while clkI/O runs.
+pub fn placed(pins: Pins, layout: Layout, vectors: Vectors, synchronous: u8) -> Async<Exint> {
+    Async::new(Exint { synchronous, ..Exint::placed(pins, layout, vectors) }, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request can change: when a
@@ -615,6 +635,14 @@ impl Registers for Exint {
         let before = (self.records, self.pcifr);
         Exint::acknowledge(self, vector, cx);
         (self.records, self.pcifr) != before
+    }
+
+    /// Every sleep mode but idle stops clkI/O.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.catch_up(cx.cycle.max(self.done), cx);
+        self.io_stopped = mode.is_some();
+        // The edge detectors that have stopped look at their pins again.
+        Ok(true)
     }
 }
 

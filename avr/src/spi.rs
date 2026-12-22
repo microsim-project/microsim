@@ -689,4 +689,13 @@ impl Registers for Regs {
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
         Regs::acknowledge(self, vector)
     }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.mode() == Mode::Slave {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode that stops clkI/O with the SPI a slave (SPCR SPE, MSTR)",
+            });
+        }
+        Ok(false)
+    }
 }

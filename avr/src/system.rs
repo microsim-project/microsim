@@ -14,11 +14,13 @@
 
 use super::Shared;
 use crate::clock_switch::{self, ClockSwitch, Fused};
-use crate::fuses::SystemClock;
+use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use crate::sleep::{Mode, Slept};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId};
 
 /// Sleep mode control register.
@@ -38,9 +40,12 @@ pub const MCUSR_EXTRF: u8 = 1 << 1;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. Two of its bits change behaviour that is
+/// MCU control register. Some of its bits change behaviour that is
 /// modelled as fixed, so setting them is a fault.
 pub const MCUCR: u16 = 0x55;
+/// BODS and BODSE, which turn off the brown-out detector in sleep:
+/// DS40002061B section 10.11.2. Other chips have them reserved.
+const MCUCR_BODS: u8 = 0b11 << 5;
 const MCUCR_IVSEL: u8 = 1 << 1;
 const MCUCR_PUD: u8 = 1 << 4;
 /// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
@@ -91,7 +96,17 @@ pub struct System {
     switch: Option<ClockSwitch>,
     /// The PLL, on a chip that has one, which has a clock switch too.
     pll: Option<Pll>,
+    /// The sleep modes the chip has besides idle.
+    modes: Vec<Mode>,
+    /// Whether MCUCR has BODS and BODSE.
+    bod_sleep: bool,
+    /// The start-up time from power-down that the fuses select.
+    start_up: StartUp,
 }
+
+/// The cycles of the clock source in which the chip wakes from the standby
+/// modes: DS40002061B sections 10.7 and 10.8.
+const STANDBY_CK: u64 = 6;
 
 /// What JTD does on a chip with a JTAG interface.
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +142,25 @@ impl System {
             jtd_written: None,
             switch: None,
             pll: None,
+            modes: Mode::ALL.to_vec(),
+            bod_sleep: true,
+            start_up: StartUp { ck: 6, crystal: false },
         }
+    }
+
+    /// The model of a chip with the sleep modes `modes` besides idle, which
+    /// takes `start_up` to wake from power-down with the clock the fuses
+    /// select.
+    pub(crate) fn with_sleep(mut self, modes: Vec<Mode>, start_up: StartUp) -> Self {
+        (self.modes, self.start_up) = (modes, start_up);
+        self
+    }
+
+    /// The model of a chip whose MCUCR has BODS and BODSE only if
+    /// `bod_sleep`.
+    pub(crate) fn with_bod_sleep(mut self, bod_sleep: bool) -> Self {
+        self.bod_sleep = bod_sleep;
+        self
     }
 
     /// The model of a chip with a clock switch, which starts as `fused`
@@ -162,16 +195,43 @@ impl System {
         ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: None },
     ];
 
-    /// What SLEEP does: `Ok(true)` if the CPU stops.
-    pub fn sleep(&self) -> Result<bool, PeripheralFault> {
+    /// What SLEEP does.
+    pub(crate) fn slept(&self) -> Result<Slept, PeripheralFault> {
+        let code = u32::from(self.smcr & SMCR_MODE) >> 1;
         if self.smcr & SMCR_SE == 0 {
-            return Ok(false);
+            return Ok(Slept::Not);
         }
-        if self.smcr & SMCR_MODE != 0 {
-            // The deeper modes stop clocks that the timers run from.
-            return Err(PeripheralFault::Unmodelled { what: "sleep modes other than idle" });
+        if code == 0 {
+            return Ok(Slept::Idle);
         }
-        Ok(true)
+        let mode = Mode::of(code).filter(|mode| self.modes.contains(mode)).ok_or(
+            PeripheralFault::Undefined { what: "SLEEP with a reserved sleep mode (SMCR SM2:0)" },
+        )?;
+        // DS40002061B section 10.7: "When the SM2...0 bits are 110 and an
+        // external crystal/resonator clock option is selected, the SLEEP
+        // instruction makes the MCU enter Standby mode."
+        if mode.is_standby() && !self.start_up().crystal {
+            return Err(PeripheralFault::Undefined {
+                what: "a standby mode without a crystal or resonator as the clock source",
+            });
+        }
+        Ok(Slept::In(mode))
+    }
+
+    /// The start-up time from power-down with the clock source selected now.
+    fn start_up(&self) -> StartUp {
+        self.switch.as_ref().map_or(self.start_up, ClockSwitch::start_up)
+    }
+
+    /// How long after a request that wakes the chip from `mode` its clocks
+    /// run again.
+    pub(crate) fn wake_up_time(&self, mode: Mode) -> Time {
+        let ck = match mode {
+            Mode::AdcNoiseReduction => 0,
+            Mode::PowerDown | Mode::PowerSave => self.start_up().ck,
+            Mode::Standby | Mode::ExtendedStandby => STANDBY_CK,
+        };
+        Time::from_ps(ck * 1_000_000_000_000 / self.source_hz)
     }
 
     /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
@@ -316,8 +376,13 @@ impl MemoryMapped for System {
                     what: "moving the interrupt vectors (IVSEL)",
                 });
             }
+            MCUCR if self.bod_sleep && value & MCUCR_BODS != 0 => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)",
+                });
+            }
             MCUCR => {
-                self.mcucr = value & !MCUCR_JTD | self.mcucr & MCUCR_JTD;
+                self.mcucr = value & !(MCUCR_JTD | MCUCR_BODS) | self.mcucr & MCUCR_JTD;
                 self.write_jtd(value & MCUCR_JTD != 0, cx);
             }
             CLKPR => self.write_clkpr(value, cx)?,
@@ -347,6 +412,28 @@ impl MemoryMapped for System {
 /// the cycle when it is read.
 impl Peripheral for System {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// Every sleep mode but idle, which the core does not tell of, stops
+    /// clkI/O. See `sleep.rs`.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if mode.and_then(Mode::of).is_some_and(Mode::stops_main_clock) {
+            if self.pll.as_ref().is_some_and(Pll::enabled) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a sleep mode that stops the main clock with the PLL enabled (PLLCSR)",
+                });
+            }
+            if self.switch.as_ref().is_some_and(ClockSwitch::runs_both) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a sleep mode that stops the main clock with two clock sources enabled \
+                           (CLKSEL0)",
+                });
+            }
+        }
+        if let Some(io) = cx.shared::<Shared>().io_clock {
+            cx.gate(io, mode.is_none());
+        }
+        Ok(())
+    }
 
     /// The registers as built. DS40002061B section 9.12.2: "The CKDIV8
     /// Fuse determines the initial value of the CLKPS bits." The chip puts
@@ -382,7 +469,9 @@ impl Peripheral for System {
         {
             cx.drive(driver, Drive::High);
         }
-        *self = System::placed(self.clock, self.layout.clone());
+        *self = System::placed(self.clock, self.layout.clone())
+            .with_sleep(std::mem::take(&mut self.modes), self.start_up)
+            .with_bod_sleep(self.bod_sleep);
         self.jtd = jtd;
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);

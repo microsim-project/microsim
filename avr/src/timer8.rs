@@ -21,6 +21,7 @@
 use std::iter;
 
 use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
 use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -94,6 +95,8 @@ pub struct Timer8 {
     base: Timer,
     /// WGMn2 and CSn2:0, the bits of TCCRnB that read back.
     tccrb: u8,
+    /// Whether it is Timer/Counter2.
+    asynchronous: bool,
     layout: Layout,
     vectors: Vectors,
 }
@@ -115,7 +118,7 @@ impl Timer8 {
         let [a, b] = outputs;
         let clocks = if asynchronous { &TIMER2_CLOCKS } else { &SYNCHRONOUS_CLOCKS };
         let base = Timer::new(0xFF, clocks, 2, false, tn, [a, b, None]);
-        Timer8 { base, tccrb: 0, layout, vectors }
+        Timer8 { base, tccrb: 0, asynchronous, layout, vectors }
     }
 
     /// Catch up with every count at or before `cycle`.
@@ -316,6 +319,19 @@ impl Registers for Timer8 {
         let before = self.base.tifr;
         Timer8::acknowledge(self, vector);
         self.base.tifr != before
+    }
+
+    /// DS40002061B section 10.6: Timer/Counter2 keeps running in power-save
+    /// mode, and "even if the synchronous clock is running in Power-save, this
+    /// clock is only available for Timer/Counter2".
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let runs = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::runs_timer2);
+        if runs && self.asynchronous && self.base.cs != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer/Counter2 running in power-save or extended standby mode",
+            });
+        }
+        self.base.sleep(mode)
     }
 }
 

@@ -1076,6 +1076,16 @@ impl Registers for Timer10 {
         Timer10::acknowledge(self, vector);
         self.tifr != before
     }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let running = self.tccrb & TCCR4B_CS != 0;
+        if mode.is_some() && running && self.clock != TimerClock::default() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode with Timer/Counter4 running from the PLL (PLLFRQ PLLTM)",
+            });
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,599 @@
+//! The sleep modes other than idle, DS40002061B chapter 10 and what the
+//! other chips' datasheets say of them.
+
+use super::*;
+use crate::asm::Asm;
+use crate::mega::{Config, Standalone, Stop};
+use crate::testing::{build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
+use crate::{
+    atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
+    timer10, twi, usart, usb,
+};
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+
+/// SE in SMCR, DS40002061B section 10.11.1, with SM2:0 above it.
+const SE: u8 = 1;
+/// SMCR for idle mode.
+const IDLE: u8 = SE;
+
+/// SMCR to enter `mode`.
+fn smcr(mode: Mode) -> u8 {
+    (mode.code() as u8) << 1 | SE
+}
+
+/// Where the programs have the handler that every vector jumps to. It
+/// counts in r20 and reads TCNT0 into r22.
+const HANDLER: u16 = 128;
+
+/// A chip of `config` that does what `setup` writes, goes to sleep with
+/// `smcr` in SMCR, and then sets r21 to 1.
+fn sleeper(config: Config, smcr: u8, setup: impl FnOnce(&mut Asm)) -> Standalone {
+    build_for(config, |a| {
+        a.jmp(HANDLER + 6);
+        while a.here() < HANDLER {
+            a.jmp(HANDLER);
+        }
+        a.lds(22, timer8::TCNT0).subi(20, 0xFF).reti().nop().nop();
+        setup(a);
+        a.ldi(16, smcr).sts(system::SMCR, 16);
+        a.sei().sleep().ldi(21, 1).halt();
+    })
+}
+
+/// Have the program set up INT0, on PD2 of the ATmega328P, with ISC01:0 =
+/// `sense`: 0 for the low level, 2 for the falling edge.
+fn int0(a: &mut Asm, sense: u8) {
+    a.ldi(16, sense).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
+}
+
+/// A driver on `pin`, high.
+fn held_high(mcu: &mut Standalone, pin: &str) -> DriverId {
+    let net = mcu.pin(pin).unwrap();
+    let mut part = mcu.sim.build_component("SW1", None).on(mcu.rails);
+    let driver = part.add_driver(net, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::High);
+    driver
+}
+
+/// The cycles from pulling INT0 low, `asleep` cycles into the run, to the
+/// chip being in the handler, and the chip then. `setup` comes first.
+fn wake_by_int0(
+    config: Config,
+    smcr: u8,
+    asleep: u64,
+    setup: impl FnOnce(&mut Asm),
+) -> (u64, Standalone) {
+    let mut mcu = sleeper(config, smcr, |a| {
+        int0(a, 0);
+        setup(a);
+    });
+    let pin = held_high(&mut mcu, "PD2");
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
+    assert!(mcu.cpu.sleeping);
+    mcu.drive(pin, Drive::Low);
+    let entered = step_to(&mut mcu, HANDLER);
+    (entered - asleep, mcu)
+}
+
+/// The start-up time that the chip of `config` takes to wake with `smcr`,
+/// which is what it takes longer than from idle mode, in cycles.
+fn start_up_cycles(config: &Config, smcr: u8) -> u64 {
+    let latency = |smcr| wake_by_int0(config.clone(), smcr, 1000, |_| {}).0;
+    latency(smcr) - latency(IDLE)
+}
+
+/// From power-down and power-save mode the chip wakes after the start-up
+/// time that CKSEL and SUT select: DS40002061B table 9-6 for the full
+/// swing crystal oscillator, 9-4 for the low power one, 9-10 for the
+/// low-frequency one, 9-12 for the calibrated RC oscillator and 9-16 for an
+/// external clock.
+#[test]
+fn power_down_and_power_save_mode_end_after_the_start_up_time() {
+    let mhz_16 = crystal(16_000_000);
+    let external = mhz_16.clone().external_clock(16_000_000).fuse("CKSEL", 0b0000);
+    let watch = mhz_16.clone().crystal(32_768);
+    let cases = [
+        (mhz_16.clone().fuse("CKSEL", 0b0110).fuse("SUT", 0b00), 258),
+        (mhz_16.clone().fuse("CKSEL", 0b0110).fuse("SUT", 0b01), 258),
+        (mhz_16.clone().fuse("CKSEL", 0b0110).fuse("SUT", 0b10), 1024),
+        (mhz_16.clone().fuse("CKSEL", 0b0110).fuse("SUT", 0b11), 1024),
+        (mhz_16.clone().fuse("CKSEL", 0b0111).fuse("SUT", 0b00), 1024),
+        (mhz_16.clone().fuse("CKSEL", 0b0111).fuse("SUT", 0b01), 16 * 1024),
+        (mhz_16.clone().fuse("CKSEL", 0b0111).fuse("SUT", 0b11), 16 * 1024),
+        (mhz_16.clone().fuse("CKSEL", 0b1110).fuse("SUT", 0b01), 258),
+        (mhz_16.clone().fuse("CKSEL", 0b1111).fuse("SUT", 0b11), 16 * 1024),
+        (watch.clone().fuse("CKSEL", 0b0100).fuse("SUT", 0b00), 1024),
+        (watch.fuse("CKSEL", 0b0101).fuse("SUT", 0b00), 32 * 1024),
+        (mhz_16.fuse("CKSEL", 0b0010), 6),
+        (external, 6),
+    ];
+    for (config, cycles) in cases {
+        let fuses = (config.fuse_value("CKSEL"), config.fuse_value("SUT"));
+        for mode in [Mode::PowerDown, Mode::PowerSave] {
+            assert_eq!(start_up_cycles(&config, smcr(mode)), cycles, "{mode:?}, {fuses:?}");
+        }
+    }
+}
+
+/// The start-up time counts the clock source, CK, not the divided clock:
+/// as the ATmega328P is shipped, its six cycles at 8 MHz are less than one
+/// at 1 MHz.
+#[test]
+fn the_start_up_time_counts_the_undivided_clock() {
+    let shipped = Config::new(crate::atmega328p::device()).skip_start_up();
+    assert_eq!(start_up_cycles(&shipped, smcr(Mode::PowerDown)), 1);
+}
+
+/// DS40002061B sections 10.7 and 10.8: from the standby modes, "the device
+/// wakes up in six clock cycles". ADC noise reduction mode stops no clock
+/// source, so that there is no start-up time.
+#[test]
+fn the_standby_modes_end_in_six_cycles_and_adc_noise_reduction_mode_at_once() {
+    let config = crystal(16_000_000);
+    for mode in [Mode::Standby, Mode::ExtendedStandby] {
+        assert_eq!(start_up_cycles(&config, smcr(mode)), 6, "{mode:?}");
+    }
+    assert_eq!(start_up_cycles(&config, smcr(Mode::AdcNoiseReduction)), 0);
+}
+
+/// Section 10.1: awake, the MCU "executes the interrupt routine, and
+/// resumes execution from the instruction following SLEEP".
+#[test]
+fn the_cpu_goes_on_after_sleep_once_the_handler_returns() {
+    for mode in Mode::ALL {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| int0(a, 2));
+        let pin = held_high(&mut mcu, "PD2");
+        assert_eq!(mcu.run(1000), Ok(Stop::Halted), "nothing is left to happen");
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 0), "{mode:?}");
+        mcu.drive(pin, Drive::Low);
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{mode:?}");
+        assert!(!mcu.cpu.sleeping);
+    }
+}
+
+/// Section 10.5: "If the level disappears before the end of the Start-up
+/// Time, the MCU will still wake up, but no interrupt will be generated."
+#[test]
+fn a_level_that_goes_away_in_the_start_up_time_wakes_the_chip_without_an_interrupt() {
+    let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| int0(a, 0));
+    let pin = held_high(&mut mcu, "PD2");
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    mcu.drive(pin, Drive::Low);
+    mcu.schedule_drive(pin, Drive::High, mcu.time_of_cycle(2000));
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 1));
+    assert!(mcu.cycles() > 1000 + 16 * 1024, "awake after the start-up time");
+}
+
+/// Asleep with interrupts off, nothing can wake the CPU, as in idle mode.
+/// A request that is there as it goes to sleep wakes it at once.
+#[test]
+fn a_request_wakes_the_chip_only_with_interrupts_enabled() {
+    let program = |enable: bool| {
+        build_for(crystal(16_000_000), move |a| {
+            a.jmp(HANDLER + 6);
+            while a.here() < HANDLER {
+                a.jmp(HANDLER);
+            }
+            // The handler turns INT0 off, whose level stays.
+            a.ldi(16, 0).sts(exint::EIMSK, 16).reti().nop().nop();
+            int0(a, 0);
+            a.ldi(16, smcr(Mode::PowerDown)).sts(system::SMCR, 16);
+            if enable {
+                a.sei();
+            }
+            a.sleep().ldi(21, 1).halt();
+        })
+    };
+    for (enable, woken) in [(false, 0), (true, 1)] {
+        let mut mcu = program(enable);
+        let pin = held_high(&mut mcu, "PD2");
+        mcu.drive(pin, Drive::Low);
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+        assert_eq!((mcu.cpu.r[21], mcu.cpu.sleeping), (woken, !enable));
+    }
+}
+
+/// Table 10-1: the modes stop clkI/O, and with it Timer/Counter0, which
+/// holds its count however long the chip sleeps. In idle mode it counts on.
+#[test]
+fn a_timer_holds_its_count_while_clkio_is_stopped() {
+    let count = |smcr, asleep| {
+        let start = |a: &mut Asm| {
+            a.ldi(16, 1).sts(timer8::TCCR0B, 16);
+        };
+        let (_, mut mcu) = wake_by_int0(crystal(16_000_000), smcr, asleep, start);
+        step_to(&mut mcu, HANDLER + 2);
+        mcu.cpu.r[22]
+    };
+    for mode in Mode::ALL {
+        let held = count(smcr(mode), 1000);
+        assert_eq!(count(smcr(mode), 1100), held, "{mode:?}");
+        // The count starts with the STS of TCCR0B. LDI, STS, SEI and SLEEP
+        // take 5 cycles after it. Once awake, waking takes 4, the response
+        // 3 besides the one before the CPU sees the request, the JMP in the
+        // vector 3, and LDS reads in its second cycle.
+        assert_eq!(held, 5 + 4 + 3 + 3 + 1, "{mode:?}");
+    }
+    assert_eq!(count(IDLE, 1100), count(IDLE, 1000).wrapping_add(100));
+}
+
+/// A frame that the USART is sending stops where it is, and goes on as the
+/// chip wakes.
+#[test]
+fn a_usart_goes_on_with_its_frame_after_the_sleep() {
+    // The handler turns INT0 off, and the program then waits for TXC0.
+    let sent_after = |asleep: u64| {
+        let mut mcu = build_for(crystal(16_000_000), |a| {
+            a.jmp(HANDLER + 6);
+            while a.here() < HANDLER {
+                a.jmp(HANDLER);
+            }
+            a.ldi(16, 0).sts(exint::EIMSK, 16).reti().nop().nop();
+            // TXEN0, and UBRR0 = 0: 16 cycles a bit. The byte 0 has a low
+            // for nine bits.
+            a.ldi(16, 1 << 3).sts(usart::UCSR0B, 16).ldi(16, 0).sts(usart::UDR0, 16);
+            int0(a, 0);
+            a.ldi(16, smcr(Mode::PowerDown)).sts(system::SMCR, 16);
+            a.sei().sleep().halt();
+        });
+        let pin = held_high(&mut mcu, "PD2");
+        let txd = mcu.pin("PD1").unwrap();
+        assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(u32::from(usart::UCSR0A), Size::Byte), Ok(0x20), "TXC0 is clear");
+        assert_eq!(mcu.nets().level(txd), Level::Low, "TXD holds");
+        mcu.drive(pin, Drive::Low);
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+        assert_eq!(mcu.read(u32::from(usart::UCSR0A), Size::Byte), Ok(0x60), "TXC0 is set");
+        let history = mcu.nets().history(txd);
+        let rose = history.last().unwrap().0;
+        rose - mcu.time_of_cycle(asleep)
+    };
+    // The start-up time, waking, the handler and what is left of the frame.
+    let after = sent_after(1000);
+    assert_eq!(sent_after(5000), after);
+    assert!(after > Time::from_ns(16 * 1024 * 1000 / 16), "after the start-up time");
+}
+
+/// An edge on INT0 wakes the ATmega328P, as "low level interrupts and the
+/// edge interrupt on INT2:0 are detected asynchronously" (DS40002061B
+/// chapter 13). It does not wake the ATmega168P, for which note 3 of
+/// DS40002065A table 10-1 has "for INT1 and INT0, only level interrupt",
+/// nor does one on the ATmega2560's INT4, by note 3 of DS40002211A table
+/// 11-1. On its INT0 it does.
+#[test]
+fn an_edge_wakes_the_chip_only_where_it_is_detected_asynchronously() {
+    let mhz_16 = |device| crystal_for(device, 16_000_000);
+    let cases = [
+        (crystal(16_000_000), "PD2", exint::EICRA, 0, true),
+        (mhz_16(atmega168p::device()), "PD2", exint::EICRA, 0, false),
+        (mhz_16(atmega2560::device()).unprogram("JTAGEN"), "PD0", exint::EICRA, 0, true),
+        (mhz_16(atmega2560::device()).unprogram("JTAGEN"), "PE4", exint::EICRB, 4, false),
+    ];
+    for (config, pin, eicr, n, wakes) in cases {
+        for (sense, wakes) in [(0, true), (1, wakes), (2, wakes)] {
+            for mode in Mode::ALL {
+                let mut mcu = sleeper(config.clone(), smcr(mode), |a| {
+                    // The pin rose from its level at power-on, which set INTFn.
+                    a.ldi(16, sense).sts(eicr, 16).ldi(16, 1 << n);
+                    a.sts(exint::EIFR, 16).sts(exint::EIMSK, 16);
+                });
+                let driver = held_high(&mut mcu, pin);
+                assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+                mcu.drive(driver, Drive::Low);
+                assert!(mcu.run(40_000).is_ok());
+                assert_eq!(mcu.cpu.sleeping, !wakes, "{pin}, ISC{n} = {sense}, {mode:?}");
+            }
+        }
+    }
+}
+
+/// An INT0 of the ATmega168P whose pin changed while clkI/O was stopped has
+/// its edge once clkI/O runs again, for another reason: here PCINT0.
+#[test]
+fn an_edge_that_needs_clkio_is_seen_as_the_chip_wakes() {
+    let config = crystal_for(atmega168p::device(), 16_000_000);
+    let mut mcu = sleeper(config, smcr(Mode::PowerDown), |a| {
+        int0(a, 2);
+        a.ldi(16, 1).sts(exint::PCMSK0, 16).sts(exint::PCICR, 16);
+    });
+    let (int0, pb0) = (held_high(&mut mcu, "PD2"), held_high(&mut mcu, "PB0"));
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    mcu.drive(int0, Drive::Low);
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(u32::from(exint::EIFR), Size::Byte), Ok(0));
+    mcu.drive(pb0, Drive::Low);
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (2, 1), "PCINT0's interrupt, then INT0's");
+}
+
+/// A pin change wakes the chip from every mode, table 10-1.
+#[test]
+fn a_pin_change_wakes_the_chip() {
+    for mode in Mode::ALL {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| {
+            a.ldi(16, 1).sts(exint::PCMSK0, 16).sts(exint::PCICR, 16);
+        });
+        let pb0 = held_high(&mut mcu, "PB0");
+        assert_eq!(mcu.run(100), Ok(Stop::Halted));
+        mcu.drive(pb0, Drive::Low);
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{mode:?}");
+    }
+}
+
+/// Section 10.1: "If a reset occurs during sleep mode, the MCU wakes up and
+/// executes from the Reset Vector." clkI/O runs again.
+#[test]
+fn a_reset_wakes_the_chip_and_starts_its_clocks() {
+    let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
+        a.ldi(16, 1).sts(timer8::TCCR0B, 16);
+    });
+    let reset = held_high(&mut mcu, "PC6");
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping);
+    let time = mcu.time_of_cycle(2000);
+    mcu.schedule_drive(reset, Drive::Low, time);
+    mcu.schedule_drive(reset, Drive::High, time + Time::from_us(5));
+    step_to(&mut mcu, HANDLER + 6);
+    assert!(!mcu.cpu.sleeping);
+    // LDI and STS start the timer, and it counts two cycles of NOP and LDI.
+    for _ in 0..3 {
+        mcu.step().unwrap();
+    }
+    let count = |mcu: &mut Standalone| mcu.read(u32::from(timer8::TCNT0), Size::Byte).unwrap();
+    let before = count(&mut mcu);
+    mcu.step().unwrap();
+    assert!(count(&mut mcu) > before);
+}
+
+/// DS40002061B section 29.3 has 4 MHz as the most at 1.8 V. Once a mode
+/// has stopped the clock, a supply that sags is no finding, until the chip
+/// wakes. ADC noise reduction mode leaves the main clock running.
+#[test]
+fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
+    for mode in Mode::ALL {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| int0(a, 0));
+        mcu.sim.allow(FindingKind::SpeedGrade);
+        let pin = held_high(&mut mcu, "PD2");
+        assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+        let found = |mcu: &Standalone| {
+            mcu.sim.findings().iter().any(|finding| finding.kind == FindingKind::SpeedGrade)
+        };
+        mcu.set_volts(2.0);
+        assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+        assert_eq!(found(&mcu), !mode.stops_main_clock(), "{mode:?}, asleep");
+        mcu.drive(pin, Drive::Low);
+        step_to(&mut mcu, HANDLER);
+        assert!(found(&mcu), "{mode:?}, awake");
+    }
+}
+
+/// What the chip of `config`, named `chip`, faults with as it goes to sleep
+/// with `smcr` after `setup`.
+fn assert_faults(
+    (chip, config): (&str, Config),
+    smcr: u8,
+    fault: ComponentFault,
+    setup: impl FnOnce(&mut Asm),
+) {
+    let mut mcu = sleeper(config, smcr, setup);
+    assert_eq!(mcu.run(200_000), Err(in_u1(chip, fault)));
+}
+
+fn unmodelled(peripheral: &str, what: &'static str) -> ComponentFault {
+    in_peripheral(peripheral, PeripheralFault::Unmodelled { what })
+}
+
+fn undefined(peripheral: &str, what: &'static str) -> ComponentFault {
+    in_peripheral(peripheral, PeripheralFault::Undefined { what })
+}
+
+fn mega328() -> (&'static str, Config) {
+    ("ATmega328P", crystal(16_000_000))
+}
+
+/// An ATmega32U4 on a 16 MHz crystal.
+fn mega32u4() -> (&'static str, Config) {
+    let config = Config::new(atmega32u4::device()).crystal(16_000_000).fuse("CKSEL", 0b1111);
+    let config = config.fuse("SUT", 0b01).unprogram("CKDIV8").unprogram("JTAGEN");
+    ("ATmega32U4", config.unprogram("HWBE").skip_start_up())
+}
+
+/// DS40002061B table 10-2 has SM2:0 = 100 and 101 reserved, and Atmel-7799E
+/// table 9-2 also 001, as the ATmega16U2 has no ADC.
+#[test]
+fn a_reserved_sleep_mode_is_undefined() {
+    let reserved = || undefined("SYSTEM", "SLEEP with a reserved sleep mode (SMCR SM2:0)");
+    for sm in [0b100, 0b101] {
+        assert_faults(mega328(), sm << 1 | SE, reserved(), |_| {});
+    }
+    let config = Config::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
+    let mega16u2 = ("ATmega16U2", config);
+    assert_faults(mega16u2, smcr(Mode::AdcNoiseReduction), reserved(), |_| {});
+}
+
+/// Section 10.7 gives the standby modes for when "an external
+/// crystal/resonator clock option is selected".
+#[test]
+fn a_standby_mode_without_a_crystal_is_undefined() {
+    let what = "a standby mode without a crystal or resonator as the clock source";
+    let rc = || ("ATmega328P", Config::new(crate::atmega328p::device()).skip_start_up());
+    for mode in [Mode::Standby, Mode::ExtendedStandby] {
+        assert_faults(rc(), smcr(mode), undefined("SYSTEM", what), |_| {});
+    }
+}
+
+/// Table 10-1 does not have Timer/Counter0 wake the chip, and the
+/// datasheet does not say what its flag does if it is set already.
+#[test]
+fn a_pending_interrupt_that_does_not_wake_the_chip_is_unmodelled() {
+    let what = "a sleep mode with an interrupt pending that does not wake the chip from it";
+    for mode in Mode::ALL {
+        assert_faults(mega328(), smcr(mode), ComponentFault::Unmodelled { what }, |a| {
+            // Both compare flags rise as the count comes round to 0.
+            a.ldi(16, 1).sts(timer8::TCCR0B, 16).ldi(16, 0b111).sts(timer8::TIMSK0, 16);
+            for _ in 0..300 {
+                a.nop();
+            }
+        });
+    }
+}
+
+/// DS40002061B section 10.6: Timer/Counter2 "will keep running during
+/// sleep" in power-save mode. In the others it stops, as it "will only keep
+/// running in asynchronous mode" in ADC noise reduction mode (section
+/// 10.4).
+#[test]
+fn timer2_running_through_power_save_mode_is_unmodelled() {
+    // TCCR2B, DS40002061B section 18.11.2.
+    let start = |a: &mut Asm| {
+        a.ldi(16, 1).sts(0xB1, 16);
+    };
+    let what = "Timer/Counter2 running in power-save or extended standby mode";
+    for mode in Mode::ALL {
+        if mode.runs_timer2() {
+            assert_faults(mega328(), smcr(mode), unmodelled("TC2", what), start);
+        } else {
+            let mut mcu = sleeper(crystal(16_000_000), smcr(mode), start);
+            assert_eq!(mcu.run(1000), Ok(Stop::Halted), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_timer_that_counts_tn_in_a_sleep_mode_that_stops_clkio_is_undefined() {
+    let what = "a sleep mode that stops clkI/O while a timer counts Tn (TCCRnB CSn)";
+    for (name, tccrb) in [("TC0", timer8::TCCR0B), ("TC1", crate::timer16::TCCR1B)] {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::AdcNoiseReduction), |a| {
+            a.ldi(16, 0b111).sts(tccrb, 16);
+        });
+        held_high(&mut mcu, "PD4");
+        held_high(&mut mcu, "PD5");
+        assert_eq!(mcu.run(1000), Err(in_u1("ATmega328P", undefined(name, what))));
+    }
+}
+
+/// The SPI as a slave, with SS high.
+#[test]
+fn the_spi_as_a_slave_in_a_sleep_mode_that_stops_clkio_is_unmodelled() {
+    let what = "a sleep mode that stops clkI/O with the SPI a slave (SPCR SPE, MSTR)";
+    for (spcr, faults) in [(1 << 6, true), (1 << 6 | 1 << 4, false)] {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
+            a.ldi(16, spcr).sts(spi::SPCR, 16);
+        });
+        for pin in ["PB2", "PB3", "PB5"] {
+            held_high(&mut mcu, pin);
+        }
+        let fault = in_u1("ATmega328P", unmodelled("SPI", what));
+        assert_eq!(mcu.run(1000), if faults { Err(fault) } else { Ok(Stop::Halted) });
+    }
+}
+
+/// The TWI with TWEA set would wake the chip by its address, table 10-1.
+/// Without, it is not at work, and the chip sleeps.
+#[test]
+fn the_twi_answering_its_address_in_sleep_is_unmodelled() {
+    let what = "a sleep mode that stops clkI/O with the TWI at work or answering its address \
+                (TWCR TWEA)";
+    for (twcr, faults) in [(1 << 2 | 1 << 6, true), (1 << 2, false)] {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
+            a.ldi(16, twcr).sts(twi::TWCR, 16);
+        });
+        for pin in ["PC4", "PC5"] {
+            held_high(&mut mcu, pin);
+        }
+        let fault = in_u1("ATmega328P", unmodelled("TWI", what));
+        assert_eq!(mcu.run(1000), if faults { Err(fault) } else { Ok(Stop::Halted) });
+    }
+}
+
+/// Atmel-7766J table 7-1 has power-down mode stop the main clock source,
+/// which the PLL and the USB controller run from.
+#[test]
+fn what_still_needs_the_main_clock_of_the_atmega32u4_as_it_stops_is_unmodelled() {
+    let down = smcr(Mode::PowerDown);
+    let what = "a sleep mode that stops the main clock with the PLL enabled (PLLCSR)";
+    assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
+        a.ldi(16, 1 << 4 | 1 << 1).sts(pll::PLLCSR, 16);
+    });
+    let what = "a sleep mode that stops the main clock with two clock sources enabled (CLKSEL0)";
+    assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
+        a.ldi(16, 0b0001_1101).sts(clock_switch::CLKSEL0, 16);
+    });
+    let what = "a sleep mode that stops the clock of the USB controller (USBCON USBE, FRZCLK)";
+    assert_faults(mega32u4(), down, unmodelled("USB_DEVICE", what), |a| {
+        a.ldi(16, 1 << 7).sts(usb::USBCON, 16);
+    });
+}
+
+/// Timer/Counter4 on the PLL's clock is not on clkI/O.
+#[test]
+fn timer4_running_from_the_pll_in_a_sleep_mode_is_unmodelled() {
+    let what = "a sleep mode with Timer/Counter4 running from the PLL (PLLFRQ PLLTM)";
+    let fault = unmodelled("TC4", what);
+    assert_faults(mega32u4(), smcr(Mode::AdcNoiseReduction), fault, |a| {
+        // PLLTM = 01 and PDIV as after a reset, then PINDIV and PLLE.
+        a.ldi(16, 0b0001_0100).sts(pll::PLLFRQ, 16);
+        a.ldi(16, 1 << 4 | 1 << 1).sts(pll::PLLCSR, 16);
+        let poll = a.here();
+        a.lds(17, pll::PLLCSR).word(0xFF10).rjmp(poll);
+        a.ldi(16, 1).sts(timer10::TCCR4B, 16);
+    });
+}
+
+/// The chip of the clock switch starts up as the source selected at the
+/// time does, not as the fuses' does: Atmel-7766J table 6-8, six cycles of
+/// the RC oscillator, here 12 of the 16 MHz the crystal had.
+#[test]
+fn the_start_up_time_is_that_of_the_clock_source_selected() {
+    let run = |smcr| {
+        let (_, config) = mega32u4();
+        let mut mcu = sleeper(config, smcr, |a| {
+            // RCE beside EXTE and CLKS, a wait for RCON, then CLKS clear and
+            // EXTE clear: section 6.7.
+            a.ldi(16, 0b0001_1101).sts(clock_switch::CLKSEL0, 16);
+            let poll = a.here();
+            a.lds(17, clock_switch::CLKSTA).word(0xFF11).rjmp(poll);
+            a.ldi(16, 0b0001_1100).sts(clock_switch::CLKSEL0, 16);
+            a.ldi(16, 0b0001_1000).sts(clock_switch::CLKSEL0, 16);
+            a.ldi(16, 0).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
+        });
+        let pin = held_high(&mut mcu, "PD0");
+        assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+        assert!(mcu.cpu.sleeping);
+        assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+        mcu.drive(pin, Drive::Low);
+        let before = mcu.cycles();
+        step_to(&mut mcu, HANDLER) - before
+    };
+    assert_eq!(run(smcr(Mode::PowerDown)) - run(IDLE), 6);
+}
+
+/// DS40002061B section 10.11.2: BODS and BODSE turn off the brown-out
+/// detector in sleep, on the ATmega328P and the ATmega168P. DS40002211A
+/// section 13.4.1 has both bits reserved on the ATmega2560, read-only and
+/// 0.
+#[test]
+fn disabling_the_brown_out_detector_in_sleep_is_unmodelled() {
+    let what = "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)";
+    let mhz_16 = |device| crystal_for(device, 16_000_000);
+    let chips = [mega328(), ("ATmega168P", mhz_16(atmega168p::device()))];
+    for (chip, config) in chips {
+        for bit in [5, 6] {
+            let fault = unmodelled("SYSTEM", what);
+            assert_faults((chip, config.clone()), IDLE, fault, |a| {
+                a.ldi(16, 1 << bit).sts(system::MCUCR, 16);
+            });
+        }
+    }
+    let mut mcu = build_for(mhz_16(atmega2560::device()).unprogram("JTAGEN"), |a| {
+        a.ldi(16, 0b11 << 5).sts(system::MCUCR, 16).lds(20, system::MCUCR).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0);
+}

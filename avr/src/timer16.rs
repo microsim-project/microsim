@@ -486,6 +486,10 @@ impl Registers for Timer16 {
         Timer16::acknowledge(self, vector);
         self.base.tifr != before
     }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.base.sleep(mode)
+    }
 }
 
 #[cfg(test)]

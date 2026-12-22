@@ -8,6 +8,7 @@
 //! datasheet, and the 22-bit PC columns of DS40002198B where the program
 //! counter is pushed as three bytes.
 
+use crate::sleep::Asleep;
 use microsim_core::FindingKind;
 
 use super::mega::Replay;
@@ -97,7 +98,8 @@ pub struct Cpu {
     /// Set by SLEEP. The chip decides what wakes the CPU.
     pub sleeping: bool,
     /// Clock cycles since power-on, counted by the chip that runs the core.
-    /// Reset keeps it: time does not go back.
+    /// Reset keeps it: time does not go back. It counts on through the sleep
+    /// modes that stop the clock.
     pub cycles: u64,
     /// The instruction just executed enabled interrupts or was RETI. The
     /// datasheet guarantees one more instruction runs before any interrupt.
@@ -107,6 +109,9 @@ pub struct Cpu {
     config: Config,
     /// The instruction, or interrupt entry, that waits for the chip.
     pub(crate) waiting: Option<Replay>,
+    /// Where the CPU stands in a sleep mode other than idle, while
+    /// `sleeping`.
+    pub(crate) asleep: Option<Asleep>,
 }
 
 /// What an instruction may change in the core. The rest is fixed, or set
@@ -139,6 +144,7 @@ impl Cpu {
             access_cycle: 1,
             config,
             waiting: None,
+            asleep: None,
         }
     }
 
@@ -174,6 +180,7 @@ impl Cpu {
             access_cycle: _,
             config: _,
             waiting: _,
+            asleep: _,
         } = self;
         Snapshot {
             r: *r,
@@ -235,7 +242,7 @@ impl Cpu {
         self.push_pc(bus)?;
         self.sreg &= !flag::I;
         self.pc = vector_addr & self.config.pc_mask;
-        self.sleeping = false;
+        (self.sleeping, self.asleep) = (false, None);
         Ok(self.interrupt_cycles())
     }
 
