@@ -9,8 +9,9 @@
 //! and the TWI but for arbitration and bus errors. The ATmega32U4 has
 //! Timer/Counter3 and 4, the TWI likewise, its PLL, USB controller and JTAG
 //! pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI likewise, its
-//! external memory interface and JTAG pins, and the ATmega16U2 its PLL and USB
-//! controller. Their other peripherals fault when the firmware touches them.
+//! external memory interface, JTAG pins and self-programming of the
+//! Read-While-Write section, and the ATmega16U2 its PLL and USB controller.
+//! Their other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -47,6 +48,7 @@ pub mod pll;
 pub mod reset;
 mod sleep;
 pub mod spi;
+pub mod spm;
 pub mod system;
 mod timer;
 pub mod timer10;
@@ -161,4 +163,10 @@ pub trait Bus {
 
     /// The CPU executed WDR, which starts the watchdog's count again.
     fn restart_watchdog(&mut self) -> Result<(), Self::Error>;
+
+    /// The CPU executed SPM at the word address `at`, with RAMPZ:Z the byte
+    /// address `z` and R1:R0 the word `data`.
+    fn spm(&mut self, at: u32, _z: u32, _data: u16) -> Result<(), Self::Error> {
+        Err(ComponentFault::Unsupported { pc: at, what: "SPM" }.into())
+    }
 }

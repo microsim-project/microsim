@@ -123,6 +123,13 @@ pub enum MemoryRequest {
     Open(u32),
     /// Have the memory hold `data` from the address `addr`.
     Program { addr: u32, data: Vec<u8> },
+    /// Erase `len` bytes of the memory from the address `addr`. What erased
+    /// memory reads as is the memory's to say: 0xFF for flash.
+    ///
+    /// A memory that tells erasing from programming can refuse to program
+    /// what is not erased, as a flash memory whose datasheet asks for that
+    /// does.
+    Erase { addr: u32, len: u32 },
 }
 
 /// What a wait of a peripheral asks its chip to arrange. The number tells
@@ -564,10 +571,10 @@ impl<'a> BusCx<'a> {
     }
 
     /// Halt the core for `cycles` after the instruction that made this
-    /// access, as an AVR does after it reads its EEPROM. A peripheral that
-    /// hears in [`Peripheral::sleep`] that the core wakes may ask for it too,
-    /// for the time the chip takes to wake: then the core halts from there.
-    /// Nothing else may.
+    /// access, or that gave this [`Signal`], as an AVR does after it reads
+    /// its EEPROM. A peripheral that hears in [`Peripheral::sleep`] that the
+    /// core wakes may ask for it too, for the time the chip takes to wake:
+    /// then the core halts from there. Nothing else may.
     pub fn halt_core(&mut self, cycles: u64) {
         self.halt += cycles;
     }

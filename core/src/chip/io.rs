@@ -836,7 +836,7 @@ impl Io {
         }
         // A peripheral polled after `act` asked for the later change.
         let frequency = self.frequency.take().or(frequency);
-        assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
+        assert_eq!(cx.take_halt(), 0, "only a register access or a signal halts the core");
         let resets = cx.take_peripheral_resets();
         assert!(resets.is_empty(), "only a register access resets a peripheral");
         assert!(!cx.take_deferred(), "only a register access is deferred");

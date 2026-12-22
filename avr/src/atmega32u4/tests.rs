@@ -144,6 +144,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Table 9-1: WDT is vector 13, counted from 1.
             Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
+            Model::Spm { .. } => panic!("self-programming on the ATmega32U4 is modelled"),
         }
     }
 }

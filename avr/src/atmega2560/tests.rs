@@ -157,6 +157,16 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             }
             // Table 14-1: WDT is vector 13, counted from 1.
             Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
+            // Table 14-1: SPM READY is vector 41, counted from 1. Table 30-7:
+            // pages of 128 words. Table 29-14: the NRWW section is the last
+            // 4096 words.
+            Model::Spm { vector, flash, .. } => {
+                assert_eq!(*vector, 40);
+                assert_eq!(
+                    (flash.page_words, flash.words, flash.rww_words),
+                    (128, 0x2_0000, 0x1_F000)
+                );
+            }
             Model::System { .. } | Model::Gpior { .. } => {}
             other => panic!("{other:?}"),
         }
@@ -164,7 +174,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "XMEM", "EXINT", "EEPROM", "TC0", "TC2", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1",
-        "USART2", "USART3", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
+        "USART2", "USART3", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR", "SPM",
     ];
     assert_eq!(names, expected);
 }

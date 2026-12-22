@@ -30,7 +30,7 @@ use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use super::{jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::chip::oscillator;
 use microsim_core::chip::{
@@ -39,9 +39,9 @@ use microsim_core::chip::{
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
-use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
-use microsim_core::sim::{Builder, Sim};
+use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_desc::{Pulls, set_param};
 use microsim_loader::{LoadError, Segment};
@@ -295,6 +295,21 @@ impl Config {
         Ok((pulls, reset))
     }
 
+    /// tSPM, how long a page erase or write by SPM takes, for the chip that
+    /// `sim` builds, if it has a model of self-programming: its description's
+    /// checked parameter of that name.
+    fn spm_time(&self, sim: &Builder) -> Result<Option<Time>, String> {
+        if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Spm { .. })) {
+            return Ok(None);
+        }
+        let mut parameters = self.device.parameters.iter();
+        let tspm = parameters.find(|parameter| parameter.symbol == "tSPM");
+        let Some(tspm) = tspm.filter(|parameter| parameter.time().is_some()) else {
+            return Err("its description needs a checked parameter tSPM, a time".to_owned());
+        };
+        tspm.time_in(&self.params, sim, sim.component()).map(Some)
+    }
+
     /// The clock source the fuses select, with a watchdog oscillator of
     /// `watchdog_hz`, or why the chip would not run as they ask.
     pub(crate) fn clock_source(&self, watchdog_hz: u64) -> Result<Selected, String> {
@@ -482,6 +497,22 @@ pub struct Memory {
     xmem: Option<PeripheralId>,
     /// The watchdog, if it has a model, which WDR restarts.
     watchdog: Option<PeripheralId>,
+    /// Self-programming, if it has a model, which SPM reaches.
+    spm: Option<SelfProgramming>,
+}
+
+/// What the flash is to self-programming.
+#[derive(Clone, Copy)]
+struct SelfProgramming {
+    /// The model.
+    id: PeripheralId,
+    /// The word address of the boot loader section, from which SPM acts.
+    boot: u32,
+    /// The words of the Read-While-Write section, from 0.
+    rww_words: u32,
+    /// The model has the Read-While-Write section closed, while RWWSB is
+    /// set.
+    closed: bool,
 }
 
 impl Memory {
@@ -495,6 +526,7 @@ impl Memory {
             plain_io: None,
             xmem: None,
             watchdog: None,
+            spm: None,
         }
     }
 
@@ -544,6 +576,30 @@ impl Memory {
     /// Read one word of flash.
     pub fn flash_word(&self, word_addr: u32) -> Option<u16> {
         self.flash.get(word_addr as usize).copied()
+    }
+
+    /// Read one word of flash for the core, which cannot read the
+    /// Read-While-Write section while self-programming has it closed:
+    /// "the software might end up in an unknown state" (DS40002211A section
+    /// 29.3.1).
+    fn core_word(&self, word_addr: u32) -> Result<u16, ComponentFault> {
+        if self.spm.is_some_and(|spm| spm.closed && word_addr < spm.rww_words) {
+            return Err(ComponentFault::Undefined {
+                what: "a read of the Read-While-Write section while RWWSB is set",
+            });
+        }
+        self.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })
+    }
+
+    /// The words of flash from the byte address `addr` for `len` bytes, all
+    /// of which a page erase or write reaches.
+    fn page(&mut self, addr: u32, len: usize) -> Result<&mut [u16], ComponentFault> {
+        let start = addr as usize / 2;
+        let words = Arc::make_mut(&mut self.flash);
+        (addr.is_multiple_of(2) && len.is_multiple_of(2))
+            .then(|| words.get_mut(start..start + len / 2))
+            .flatten()
+            .ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     /// The SRAM bytes an access of `size` at `addr` covers, if all of them
@@ -599,6 +655,35 @@ impl chip::Memory for Memory {
             *byte = (value >> (8 * i)) as u8;
         }
         Some(Ok(()))
+    }
+
+    /// What self-programming asks of the flash: to close and open the
+    /// Read-While-Write section, which the address 0 names, and to erase and
+    /// write a page. Flash erases to all ones. A page write to flash that is
+    /// not erased faults: "Before programming a page with the data stored in
+    /// the temporary page buffer, the page must be erased" (DS40002211A
+    /// section 29.6).
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        let refused = || ComponentFault::Unmodelled { what: "a request to the flash" };
+        let spm = self.spm.as_mut().ok_or_else(refused)?;
+        match request {
+            MemoryRequest::Close(0) => spm.closed = true,
+            MemoryRequest::Open(0) => spm.closed = false,
+            MemoryRequest::Close(_) | MemoryRequest::Open(_) => return Err(refused()),
+            MemoryRequest::Erase { addr, len } => self.page(addr, len as usize)?.fill(0xFFFF),
+            MemoryRequest::Program { addr, data } => {
+                let page = self.page(addr, data.len())?;
+                if page.iter().any(|&word| word != 0xFFFF) {
+                    return Err(ComponentFault::Undefined {
+                        what: "a page write to flash that is not erased",
+                    });
+                }
+                for (word, bytes) in page.iter_mut().zip(data.chunks(2)) {
+                    *word = u16::from_le_bytes([bytes[0], bytes[1]]);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// An I/O register that no peripheral has: plain memory if unmodelled
@@ -812,7 +897,7 @@ impl Bus for InstructionBus<'_> {
     type Error = Stopped;
 
     fn fetch(&mut self, word_addr: u32) -> Result<u16, Stopped> {
-        Ok(self.mem.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })?)
+        Ok(self.mem.core_word(word_addr)?)
     }
 
     fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Stopped> {
@@ -880,6 +965,17 @@ impl Bus for InstructionBus<'_> {
         let (_, wake) = modes.iter().find(|&&(of, _)| of == mode).expect("SLEEP faults otherwise");
         self.slept = Some(Asleep::In { mode, wake: *wake });
         Ok(true)
+    }
+
+    /// A chip without a model of self-programming faults, as SPM is not
+    /// modelled there. The model hears of every SPM, which acts only from
+    /// the boot loader section.
+    fn spm(&mut self, at: u32, z: u32, data: u16) -> Result<(), Stopped> {
+        let Some(spm) = self.mem.spm else {
+            return Err(ComponentFault::Unsupported { pc: at, what: "SPM" }.into());
+        };
+        let signal = spm::store(z, data, at >= spm.boot);
+        self.request(self.start, Request::Signal(spm.id, signal)).map(|_| ())
     }
 
     /// A watchdog without a model cannot run, as its registers fault, and
@@ -1356,6 +1452,9 @@ struct Wiring<'a> {
     wdton: bool,
     /// The frequency of the watchdog oscillator.
     watchdog_hz: u64,
+    /// tSPM, how long a page erase or write by SPM takes, where the chip
+    /// has a model of self-programming.
+    spm_time: Option<Time>,
 }
 
 impl Wiring<'_> {
@@ -1414,6 +1513,8 @@ struct Reached {
     /// The external memory interface.
     xmem: Option<PeripheralId>,
     watchdog: Option<PeripheralId>,
+    /// Self-programming, with the words of the Read-While-Write section.
+    spm: Option<(PeripheralId, u32)>,
 }
 
 /// Add the device's models and give them their addresses.
@@ -1436,6 +1537,9 @@ fn add_models(
             claim(map, external..=0xFFFF, id);
             reached.xmem = Some(id);
         }
+        if let Model::Spm { flash, .. } = planned.model {
+            reached.spm = Some((id, flash.rww_words));
+        }
     }
     reached
 }
@@ -1444,7 +1548,8 @@ fn add_models(
 /// 9.1.2: it "is used by the majority of the I/O modules, like
 /// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
 /// ports and the external interrupts see their pins in sleep, and the TWI
-/// its address, and the watchdog counts on.
+/// its address, and the watchdog counts on. Self-programming is timed by the
+/// calibrated RC oscillator, and halts the core.
 fn on_io_clock(model: &Model) -> bool {
     match model {
         Model::Timer8 { .. }
@@ -1455,6 +1560,7 @@ fn on_io_clock(model: &Model) -> bool {
         Model::Usb { .. }
         | Model::Twi { .. }
         | Model::Wdt { .. }
+        | Model::Spm { .. }
         | Model::System { .. }
         | Model::Gpior { .. }
         | Model::Exint { .. }
@@ -1520,6 +1626,7 @@ fn clocked(
 }
 
 /// Add the model `planned` of `device`, as `wiring` wires it.
+#[expect(clippy::too_many_lines, reason = "one match over the models")]
 fn add_model(
     peripherals: &mut Peripherals,
     planned: &Planned,
@@ -1588,6 +1695,10 @@ fn add_model(
             peripherals.push(name, system)
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+        Model::Spm { layout, vector, flash } => {
+            let duration = wiring.spm_time.expect("the chip has tSPM");
+            peripherals.push(name, spm::placed(layout.clone(), *vector, *flash, duration))
+        }
         Model::Xmem { layout, external, .. } => {
             let wires = wiring.xmem.expect("the interface is wired");
             peripherals.push(name, xmem::placed(wires, layout.clone(), *external))
@@ -1635,6 +1746,7 @@ impl Core for Cpu {
     /// read 0." Atmel-7799E does not say what PC0, which is XTAL2 on the
     /// ATmega16U2, reads as. The model has it read 0 too. Pins of their own are
     /// named `XTAL1` and `XTAL2`.
+    #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let Clocking { watchdog_hz, selected, clock, delay } =
@@ -1642,6 +1754,7 @@ impl Core for Cpu {
         let (pulls, reset_electrical) = config.pulls(sim, sim.component()).map_err(refused)?;
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
+        let spm_time = config.spm_time(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, external, .. } = config;
@@ -1692,6 +1805,7 @@ impl Core for Cpu {
             twi,
             wdton: fuses::programmed(device, &fuses, "WDTON"),
             watchdog_hz,
+            spm_time,
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
@@ -1718,6 +1832,12 @@ impl Core for Cpu {
         let mut memory = Memory::new(device, fuses);
         memory.xmem = reached.xmem;
         memory.watchdog = reached.watchdog;
+        memory.spm = reached.spm.map(|(id, rww_words)| SelfProgramming {
+            id,
+            boot: fuses::boot_reset(device, &memory.fuses),
+            rww_words,
+            closed: false,
+        });
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {
             sim.drive(driver, Drive::PullUp);

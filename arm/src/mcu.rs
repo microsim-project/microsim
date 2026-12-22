@@ -194,7 +194,8 @@ impl chip::Memory for Memory {
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         let (MemoryRequest::Close(addr)
         | MemoryRequest::Open(addr)
-        | MemoryRequest::Program { addr, .. }) = request;
+        | MemoryRequest::Program { addr, .. }
+        | MemoryRequest::Erase { addr, .. }) = request;
         let (region, offset) = self
             .locate(addr, Size::Byte)
             .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
@@ -208,6 +209,12 @@ impl chip::Memory for Memory {
                 .get_mut(offset..offset + data.len())
                 .ok_or(ComponentFault::BadDataAddress { addr })?
                 .copy_from_slice(&data),
+            // Flash erases to all ones.
+            MemoryRequest::Erase { len, .. } => region
+                .data
+                .get_mut(offset..offset + len as usize)
+                .ok_or(ComponentFault::BadDataAddress { addr })?
+                .fill(0xFF),
         }
         Ok(())
     }

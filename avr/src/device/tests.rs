@@ -85,6 +85,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::Wdt { layout, vector } => {
                 assert_eq!((layout, *vector), (&Layout::default(), 6));
             }
+            Model::Spm { .. } => panic!("self-programming on the ATmega328P is modelled"),
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
@@ -1022,4 +1023,51 @@ fn the_atmega16u2_wakes_by_the_interrupts_of_its_sleep_table() {
         assert_eq!(waking(&chip, mode), pins, "{mode}");
     }
     assert_eq!(waking(&chip, "adc"), Vec::<String>::new());
+}
+
+/// Why the ATmega2560 cannot be built with its pages and NRWW section of
+/// `page_words` and `nrww_words`, from DS40002211A table 30-7 and table
+/// 29-14 on its own.
+fn unsupported_pages(page_words: u32, nrww_words: u32) -> String {
+    use crate::atmega640::{ATMEGA2560, chip};
+    let core = "page_words = 128\nnrww_words = 4096";
+    assert_eq!(ATMEGA2560.matches(core).count(), 1);
+    let text =
+        ATMEGA2560.replace(core, &format!("page_words = {page_words}\nnrww_words = {nrww_words}"));
+    match Device::new(&chip(&text).unwrap(), crate::atmega2560::PART) {
+        Err(Error::Unsupported(why)) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Pages that are not a power of two, or do not divide the flash, are
+/// unsupported.
+#[test]
+fn pages_that_do_not_divide_the_flash_are_unsupported() {
+    assert_eq!(unsupported_pages(96, 4096), "pages of 96 words, in flash of 131072");
+}
+
+/// A No Read-While-Write section that is not whole pages, or is larger than
+/// the flash, is unsupported.
+#[test]
+fn an_nrww_section_of_part_of_a_page_is_unsupported() {
+    let why = "a No Read-While-Write section of 4032 words";
+    assert_eq!(unsupported_pages(128, 4032), why);
+    let why = "a No Read-While-Write section of 262144 words";
+    assert_eq!(unsupported_pages(128, 262_144), why);
+}
+
+/// A boot loader section larger than the NRWW section would run from the
+/// RWW section, which self-programming closes. That is unsupported.
+#[test]
+fn a_boot_section_past_the_nrww_section_is_unsupported() {
+    let why = "a boot section of 4096 words, past the NRWW section";
+    assert_eq!(unsupported_pages(128, 2048), why);
+}
+
+/// A chip whose core does not describe its pages has no model of
+/// self-programming, and SPM faults there: the ATmega328P.
+#[test]
+fn a_chip_without_flash_pages_has_no_self_programming() {
+    assert!(atmega328p::device().models.iter().all(|planned| planned.name != "SPM"));
 }

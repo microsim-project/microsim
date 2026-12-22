@@ -126,6 +126,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
             Model::Wdt { .. } => panic!("the ATmega16U2's watchdog has no model"),
+            Model::Spm { .. } => panic!("self-programming on the ATmega16U2 is modelled"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();

@@ -617,8 +617,8 @@ fn only_the_core_can_wait_for_an_answer() {
 }
 
 /// A flash controller. A write to the flash closes it, and 25 cycles later
-/// the word is programmed and the flash opens. An access to it before then is
-/// answered as it opens.
+/// the word is programmed, or erased if the write was of 0, and the flash
+/// opens. An access to it before then is answered as it opens.
 #[derive(Clone, Default)]
 struct FlashRegs {
     written: Option<(u32, u32)>,
@@ -655,7 +655,10 @@ async fn program(cx: Cx<FlashRegs>) {
         cx.access(|_, bus| bus.memory(MemoryRequest::Close(addr)));
         cx.clocks(25).await;
         cx.access(|_, bus| {
-            bus.memory(MemoryRequest::Program { addr, data: value.to_le_bytes().to_vec() });
+            bus.memory(match value {
+                0 => MemoryRequest::Erase { addr, len: 4 },
+                _ => MemoryRequest::Program { addr, data: value.to_le_bytes().to_vec() },
+            });
             bus.memory(MemoryRequest::Open(addr));
         });
         if cx.regs(|regs| std::mem::take(&mut regs.waiting)) {
@@ -706,6 +709,25 @@ fn the_core_waits_for_code_in_a_memory_that_is_being_programmed() {
         assert_eq!(mcu.cpu.r[2], 0x1234_5678);
         assert_eq!(mcu.read(FLASH + 0x800, Size::Word), Ok(0x1234_5678));
     }
+}
+
+#[test]
+fn an_erased_word_of_flash_reads_as_all_ones() {
+    let mut mcu = flash_chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0]
+            str r2, [r0]
+            ldr r3, [r0]
+            b .
+        "
+    ));
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2]) = (FLASH + 0x800, 0x1234_5678, 0);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[3], 0xFFFF_FFFF);
+    assert_eq!(mcu.read(FLASH + 0x800, Size::Word), Ok(0xFFFF_FFFF));
 }
 
 /// Code in RAM runs on while the flash is programmed, until it reads the

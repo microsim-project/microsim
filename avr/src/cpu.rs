@@ -645,7 +645,12 @@ impl Cpu {
                         Ok(1)
                     }
                     0x9598 => Err(unsupported("BREAK").into()),
-                    0x95E8 => Err(unsupported("SPM").into()),
+                    0x95E8 => {
+                        // SPM. DS40002198B section 6.112 gives no cycles: see
+                        // `crate::spm`.
+                        bus.spm(at, self.extended_z_byte(), self.reg16(0))?;
+                        Ok(4)
+                    }
                     _ => Err(invalid.into()),
                 },
                 // IJMP and ICALL jump to Z, and clear the bits above it:

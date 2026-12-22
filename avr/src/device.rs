@@ -29,7 +29,7 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
-use crate::{exint, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use crate::{exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -255,6 +255,11 @@ pub(crate) enum Model {
     },
     Gpior {
         layout: Layout,
+    },
+    Spm {
+        layout: Layout,
+        vector: u32,
+        flash: spm::Flash,
     },
     Exint {
         layout: Layout,
@@ -770,6 +775,37 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
+    if has("SPMCSR") {
+        plan_spm(planner, peripheral)?;
+    }
+    Ok(())
+}
+
+/// Self-programming, where the description gives the flash's pages and its
+/// No Read-While-Write section. Elsewhere SPMCSR is left to no model, so that
+/// firmware that touches it faults, and so does SPM.
+///
+/// DS40002211A section 29.3.1: "The Boot Loader section is always located in
+/// the NRWW section."
+fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let (core, _) = avr_core(planner.chip)?;
+    let (Some(page_words), Some(nrww_words)) = (core.page_words, core.nrww_words) else {
+        return Ok(());
+    };
+    let words = planner.flash_words;
+    if !page_words.is_power_of_two() || !words.is_multiple_of(page_words) {
+        return unsupported(format!("pages of {page_words} words, in flash of {words}"));
+    }
+    if !nrww_words.is_multiple_of(page_words) || nrww_words > words {
+        return unsupported(format!("a No Read-While-Write section of {nrww_words} words"));
+    }
+    if let Some(boot) = planner.boot_words.iter().find(|&&boot| boot > nrww_words) {
+        return unsupported(format!("a boot section of {boot} words, past the NRWW section"));
+    }
+    let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
+    let vector = planner.vector(peripheral, "SPM_READY")?;
+    let flash = spm::Flash { page_words, words, rww_words: words - nrww_words };
+    planner.add("SPM", addresses, Model::Spm { layout, vector, flash });
     Ok(())
 }
 

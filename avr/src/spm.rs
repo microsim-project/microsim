@@ -1,0 +1,443 @@
+//! Self-programming with SPM in the Read-While-Write section: SPMCSR, the
+//! temporary page buffer, page erase and page write, and the SPM Ready
+//! interrupt. DS40002211A chapter 29.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]). The core
+//! tells it of each SPM with [`store`], and it times each operation and then
+//! has the chip's memory erase or program the page, as a bus master does.
+//!
+//! # The timed sequence
+//!
+//! A write of SPMCSR with SPMEN set, alone or with one of RWWSRE, BLBSET,
+//! PGWRT and PGERS, or with SIGRD, enables SPM for that command for four
+//! cycles from the edge of the write (section 29.7.1). Any other combination
+//! has no effect. SPMEN and the command's bit read as set for those cycles,
+//! and clear again after them, or as an SPM takes the command. A write of
+//! SPMCSR while a command waits for its SPM faults, as the datasheet does not
+//! say what it does.
+//!
+//! An SPM only acts from the boot loader section (section 29.2.1), within the
+//! four cycles. Otherwise it does nothing.
+//!
+//! - With SPMEN alone, it stores R1:R0 in the temporary page buffer, at the
+//!   word that Z addresses within a page (section 29.6.2). A word is written
+//!   once until the buffer is erased: a second write of it faults, as "it is
+//!   not possible to write more than one time to each address". It also clears
+//!   RWWSB (section 29.7.1).
+//! - With PGERS, it erases the page that Z addresses (section 29.6.1).
+//! - With PGWRT, it writes the buffer to that page, and erases the buffer
+//!   (section 29.6.3). The words of the buffer that were not written are
+//!   0xFFFF, as erased flash. The rest of Z "must be written to zero":
+//!   otherwise it faults. So does a page that is not erased, as "the page must
+//!   be erased" first (section 29.6).
+//! - With RWWSRE, it clears RWWSB and erases the buffer (section 29.7.1). While
+//!   an erase or a write is under way that does nothing: "The RWW section
+//!   cannot be re-enabled while the Flash is busy".
+//! - With SIGRD, it does nothing.
+//!
+//! A page erase or write takes the parameter tSPM, which the calibrated RC
+//! oscillator times, whatever the system clock (section 29.6.12). SPMEN and
+//! PGERS or PGWRT stay set until it is over. It sets RWWSB, and while RWWSB is
+//! set the Read-While-Write section cannot be read: a fetch or LPM from it
+//! faults (section 29.3.1), until RWWSRE or a page load clears RWWSB. Another
+//! SPM while the flash is busy faults: "only one SPM instruction should be
+//! active at any time".
+//!
+//! The SPM Ready interrupt is requested while SPMIE is set and SPMEN clear
+//! (section 29.6.4).
+//!
+//! # Not modelled
+//!
+//! A fault: an erase or a write of a page in the No Read-While-Write section,
+//! which halts the CPU (section 29.3.2), setting the lock bits with BLBSET
+//! (section 29.6.7), and a reset while the flash is busy, which "will be
+//! completed provided that the power supply voltage is sufficient" (section
+//! 29.6.11).
+//!
+//! The EEPROM has no writes, so none blocks SPM (section 29.6.8).
+// TODO: measure on hardware how many cycles SPM takes. DS40002198B section
+// 6.112 says only that it "varies with the programming time of the device".
+// The model follows Microchip's simulator core for the ATmega2560: 4 cycles,
+// and 6 when it stores a word, starts an erase or a write, or clears RWWSB.
+
+use crate::layout::{Layout, ModelledRegister};
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Signal, Size};
+use microsim_core::sim::{Time, first};
+
+/// Store Program Memory Control and Status Register.
+pub const SPMCSR: u16 = 0x57;
+
+/// SPM Interrupt Enable.
+const SPMIE: u8 = 1 << 7;
+/// Read-While-Write Section Busy, which only the hardware sets.
+const RWWSB: u8 = 1 << 6;
+/// Signature Row Read.
+const SIGRD: u8 = 1 << 5;
+/// Read-While-Write Section Read Enable.
+const RWWSRE: u8 = 1 << 4;
+/// Boot Lock Bit Set.
+const BLBSET: u8 = 1 << 3;
+/// Page Write.
+const PGWRT: u8 = 1 << 2;
+/// Page Erase.
+const PGERS: u8 = 1 << 1;
+/// Store Program Memory Enable.
+const SPMEN: u8 = 1 << 0;
+
+/// The commands a write of SPMCSR can give SPM, as its bits: "Writing any
+/// other combination than "10001", "01001", "00101", "00011" or "00001" in the
+/// lower five bits will have no effect", and SIGRD with SPMEN (section
+/// 29.7.1).
+const LOAD: u8 = SPMEN;
+const ERASE: u8 = PGERS | SPMEN;
+const WRITE: u8 = PGWRT | SPMEN;
+const LOCK: u8 = BLBSET | SPMEN;
+const ENABLE_RWW: u8 = RWWSRE | SPMEN;
+const SIGNATURE: u8 = SIGRD | SPMEN;
+const COMMANDS: [u8; 6] = [LOAD, ERASE, WRITE, LOCK, ENABLE_RWW, SIGNATURE];
+
+/// The cycles after the edge of the write of SPMCSR in which an SPM still
+/// takes its command: "within four clock cycles after writing SPMCSR"
+/// (section 29.6.1). The edge is the first.
+const WINDOW: u64 = 3;
+
+/// The cycles that SPM takes beyond its four when it acts. See the TODO
+/// above.
+const ACTING: u64 = 2;
+
+/// The register the model implements.
+pub const REGISTERS: [ModelledRegister; 1] =
+    [ModelledRegister { name: "SPMCSR", bytes: &[SPMCSR], reset: Some(0) }];
+
+/// What the core tells the model of an SPM: the byte address in RAMPZ:Z, the
+/// word in R1:R0, and whether it came from the boot loader section.
+pub fn store(z: u32, data: u16, from_boot: bool) -> Signal {
+    Signal { number: 0, data: [z, u32::from(data) | u32::from(from_boot) << 16] }
+}
+
+/// The flash, as self-programming sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Flash {
+    /// The words of a page.
+    pub page_words: u32,
+    /// The words of the whole flash.
+    pub words: u32,
+    /// The words of the Read-While-Write section, from 0.
+    pub rww_words: u32,
+}
+
+/// What a page erase or write does to the flash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Operation {
+    Erase { page: u32 },
+    Write { page: u32, words: Vec<u16> },
+}
+
+impl Operation {
+    fn page(&self) -> u32 {
+        match self {
+            Operation::Erase { page } | Operation::Write { page, .. } => *page,
+        }
+    }
+
+    /// Its bit in SPMCSR, which reads as set with SPMEN while it is under way.
+    fn bit(&self) -> u8 {
+        match self {
+            Operation::Erase { .. } => PGERS,
+            Operation::Write { .. } => PGWRT,
+        }
+    }
+}
+
+/// A command that waits for its SPM.
+#[derive(Clone, Copy, Debug)]
+struct Armed {
+    /// SPMCSR's bits for it, SPMEN among them.
+    bits: u8,
+    /// The edge of the write, and the last cycle an SPM takes it in.
+    from: u64,
+    until: u64,
+}
+
+/// SPMCSR, the temporary page buffer and the operation under way.
+#[derive(Clone, Debug)]
+pub struct Regs {
+    layout: Layout,
+    vector: u32,
+    flash: Flash,
+    /// tSPM, how long a page erase or write takes.
+    duration: Time,
+    spmie: bool,
+    /// SPMIE before the last write of SPMCSR, and the edge of that write.
+    spmie_before: bool,
+    written_at: u64,
+    rwwsb: bool,
+    /// Whether the chip's memory has the Read-While-Write section closed.
+    closed: bool,
+    armed: Option<Armed>,
+    /// The cycle in which SPMEN last cleared. The interrupt is requested from
+    /// the next.
+    cleared_at: u64,
+    /// The words of the temporary page buffer that were written.
+    buffer: Vec<Option<u16>>,
+    /// The operation an SPM started, for the function to see through.
+    started: Option<Operation>,
+    /// The operation under way.
+    busy: Option<Operation>,
+    /// A reset came while the flash was busy.
+    reset_while_busy: bool,
+}
+
+pub type Spm = Async<Regs>;
+
+/// SPMCSR where a device has it, with the SPM Ready interrupt at `vector`,
+/// for `flash`, whose pages take `duration` to erase or write.
+pub fn placed(layout: Layout, vector: u32, flash: Flash, duration: Time) -> Spm {
+    assert!(flash.page_words.is_power_of_two(), "pages of {} words", flash.page_words);
+    let regs = Regs {
+        layout,
+        vector,
+        flash,
+        duration,
+        spmie: false,
+        spmie_before: false,
+        written_at: 0,
+        rwwsb: false,
+        closed: false,
+        armed: None,
+        cleared_at: 0,
+        buffer: vec![None; flash.page_words as usize],
+        started: None,
+        busy: None,
+        reset_while_busy: false,
+    };
+    Async::new(regs, behaviour)
+}
+
+/// Keep the Read-While-Write section closed while RWWSB is set, see each
+/// erase or write through, and wake as SPMEN clears, for the interrupt.
+async fn behaviour(cx: Cx<Regs>) {
+    if cx.regs(|regs| regs.reset_while_busy) {
+        return cx.fault(PeripheralFault::Unmodelled {
+            what: "a reset while a page erase or write is under way",
+        });
+    }
+    loop {
+        cx.access(Regs::close_or_open);
+        if let Some(operation) = cx.regs(|regs| regs.started.take()) {
+            run(&cx, operation).await;
+            continue;
+        }
+        let clears = cx.regs(|regs| regs.armed.map(|armed| armed.until + 1));
+        let clears = clears.filter(|&cycle| cycle > cx.now()).map(|cycle| cx.until(cycle));
+        first(std::iter::once(cx.written()).chain(clears)).await;
+        cx.access(|regs, bus| regs.expire(bus.cycle));
+    }
+}
+
+/// See an erase or a write through: it ends tSPM after it started, however
+/// the clock changes meanwhile.
+async fn run(cx: &Cx<Regs>, operation: Operation) {
+    let start = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
+    let end = start + cx.regs(|regs| regs.duration);
+    loop {
+        let cycle = cx.nets(|_, clock| clock.edge_at_or_after(end));
+        if cx.now() >= cycle {
+            break;
+        }
+        first([cx.until(cycle), cx.clock_changed()]).await;
+    }
+    cx.access(|regs, bus| regs.finish(&operation, bus));
+}
+
+impl Regs {
+    /// Have the chip's memory close the Read-While-Write section while RWWSB
+    /// is set, and open it again once it is clear.
+    fn close_or_open(&mut self, cx: &mut BusCx) {
+        if self.closed != self.rwwsb {
+            self.closed = self.rwwsb;
+            let request =
+                if self.closed { MemoryRequest::Close(0) } else { MemoryRequest::Open(0) };
+            cx.memory(request);
+        }
+    }
+
+    /// The command that an SPM at `cycle` takes, if one waits for it.
+    fn armed_at(&self, cycle: u64) -> Option<Armed> {
+        self.armed.filter(|armed| (armed.from..=armed.until).contains(&cycle))
+    }
+
+    /// Forget a command whose cycles are over by `cycle`.
+    fn expire(&mut self, cycle: u64) {
+        if let Some(armed) = self.armed.filter(|armed| cycle > armed.until) {
+            self.armed = None;
+            self.cleared_at = armed.until;
+        }
+    }
+
+    /// Whether SPMIE is set at the edge `cycle`.
+    fn spmie(&self, cycle: u64) -> bool {
+        if cycle > self.written_at { self.spmie } else { self.spmie_before }
+    }
+
+    fn read_spmcsr(&self, cycle: u64) -> u8 {
+        let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+        let armed = self.armed_at(cycle).map_or(0, |armed| armed.bits);
+        let busy = self.busy.as_ref().map_or(0, |operation| operation.bit() | SPMEN);
+        bit(self.spmie, SPMIE) | bit(self.rwwsb, RWWSB) | armed | busy
+    }
+
+    fn write_spmcsr(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.armed_at(cx.cycle).is_some() {
+            return Err(PeripheralFault::Undefined {
+                what: "a write of SPMCSR while a command waits for its SPM",
+            });
+        }
+        self.expire(cx.cycle);
+        self.spmie_before = self.spmie(cx.cycle);
+        self.written_at = cx.cycle;
+        self.spmie = value & SPMIE != 0;
+        let bits = value & !(SPMIE | RWWSB);
+        if COMMANDS.contains(&bits) {
+            self.armed = Some(Armed { bits, from: cx.cycle, until: cx.cycle + WINDOW });
+        }
+        Ok(())
+    }
+
+    /// An SPM at `cx.cycle`, of the word `data` to the byte address `z`.
+    fn spm(
+        &mut self,
+        z: u32,
+        data: u16,
+        from_boot: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let Some(armed) = self.armed_at(cx.cycle).filter(|_| from_boot) else {
+            return Ok(());
+        };
+        self.armed = None;
+        self.cleared_at = cx.cycle;
+        let busy = self.busy.is_some();
+        let word = z / 2 % self.flash.words;
+        let page = word / self.flash.page_words;
+        match armed.bits {
+            SIGNATURE => return Ok(()),
+            ENABLE_RWW if busy => return Ok(()),
+            _ if busy => {
+                return Err(PeripheralFault::Undefined {
+                    what: "an SPM while a page erase or write is under way",
+                });
+            }
+            LOAD => {
+                let slot = &mut self.buffer[(word % self.flash.page_words) as usize];
+                if slot.is_some() {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a second write of a word of the temporary page buffer",
+                    });
+                }
+                *slot = Some(data);
+                self.rwwsb = false;
+            }
+            ENABLE_RWW => {
+                self.rwwsb = false;
+                self.buffer.fill(None);
+            }
+            ERASE => self.start(Operation::Erase { page })?,
+            WRITE => {
+                if !z.is_multiple_of(self.flash.page_words * 2) {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a page write with Z not zero below the page",
+                    });
+                }
+                let words = self.buffer.iter().map(|word| word.unwrap_or(0xFFFF)).collect();
+                self.start(Operation::Write { page, words })?;
+                self.buffer.fill(None);
+            }
+            LOCK => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "setting the lock bits by SPM (SPMCSR BLBSET)",
+                });
+            }
+            bits => unreachable!("not a command: {bits:#04x}"),
+        }
+        cx.halt_core(ACTING);
+        Ok(())
+    }
+
+    /// Start an erase or a write of a page.
+    fn start(&mut self, operation: Operation) -> Result<(), PeripheralFault> {
+        if operation.page() * self.flash.page_words >= self.flash.rww_words {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a page erase or write in the No Read-While-Write section",
+            });
+        }
+        self.rwwsb = true;
+        self.busy = Some(operation.clone());
+        self.started = Some(operation);
+        Ok(())
+    }
+
+    /// An erase or a write is over: change the flash.
+    fn finish(&mut self, operation: &Operation, cx: &mut BusCx) {
+        let bytes = self.flash.page_words * 2;
+        let addr = operation.page() * bytes;
+        cx.memory(match operation {
+            Operation::Erase { .. } => MemoryRequest::Erase { addr, len: bytes },
+            Operation::Write { words, .. } => {
+                let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                MemoryRequest::Program { addr, data }
+            }
+        });
+        self.busy = None;
+        self.cleared_at = cx.cycle;
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        debug_assert_eq!(self.layout.model(addr as u16), SPMCSR);
+        Ok(self.read_spmcsr(cx.cycle).into())
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        debug_assert_eq!(self.layout.model(addr as u16), SPMCSR);
+        self.write_spmcsr(value as u8, cx)
+    }
+}
+
+impl Registers for Regs {
+    /// SPM Ready, while SPMIE is set and SPMEN clear, from the cycle after
+    /// SPMEN cleared.
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let spmen = self.armed_at(cycle).is_some() || self.busy.is_some();
+        let ready = self.spmie(cycle) && !spmen && cycle > self.cleared_at;
+        u64::from(ready) << self.vector
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let [z, data] = signal.data;
+        debug_assert_eq!(signal.number, 0, "the core has no other signal for SPM");
+        self.spm(z, data as u16, data >> 16 != 0, cx)
+    }
+
+    /// SPMCSR clears, and the temporary page buffer is erased (section
+    /// 29.6.2). The flash's state is what the reset leaves to the memory.
+    fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
+        let (closed, reset_while_busy) = (self.closed, self.busy.is_some());
+        self.clone_from(initial);
+        (self.closed, self.reset_while_busy) = (closed, reset_while_busy);
+    }
+}
+
+#[cfg(test)]
+mod tests;
