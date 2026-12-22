@@ -49,11 +49,14 @@ pub enum FindingKind {
     /// output. On hardware it heats up and may be damaged: briefly and a
     /// little over may do no harm, a short circuit will.
     Overcurrent,
-    /// A supply that a chip needs had no voltage above the chip's ground, or
-    /// none that is known, such as on a net that only a driver holds high.
-    /// On hardware a chip without power does not run, and nobody can say
-    /// whether one at an unknown voltage does.
+    /// A supply that a chip or part needs was off, at 0 V above its ground.
+    /// On hardware one without power does nothing. A test that switches a
+    /// part off allows it.
     Unpowered,
+    /// A supply that a chip or part needs had no voltage that is known, such
+    /// as on a net that nothing drives, or that only a driver holds high. On
+    /// hardware it may run or not, and nobody can say which.
+    UnknownVoltage,
     /// A supply that a chip needs was at a voltage outside the operating
     /// range that its datasheet gives. On hardware the chip may not run, or
     /// not as the datasheet says, and too high a voltage may damage it.
@@ -116,7 +119,8 @@ impl fmt::Display for FindingKind {
             FindingKind::ClockFrequency => "was clocked faster than its maximum clock frequency",
             FindingKind::Contention => "drove a net that another driver drove too",
             FindingKind::Overcurrent => "carried more current than its absolute maximum rating",
-            FindingKind::Unpowered => "had no known voltage",
+            FindingKind::Unpowered => "was at 0 V",
+            FindingKind::UnknownVoltage => "had no known voltage",
             FindingKind::SupplyRange => "was outside its operating range",
             FindingKind::SpeedGrade => "was faster than the supply allows",
             FindingKind::ReservedOpcode => "ran a reserved opcode",

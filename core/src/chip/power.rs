@@ -67,9 +67,13 @@ pub struct Supplied {
 /// The comparators that watch one supply.
 struct Watched {
     supply: Supplied,
-    /// High while the supply is at its minimum or above, or has any voltage
-    /// if it has no minimum.
-    enough: InputId,
+    /// High while the supply is not below 0 V, as one the wrong way around
+    /// is.
+    forward: InputId,
+    /// High while the supply has any voltage above 0 V.
+    on: InputId,
+    /// High while the supply is at its minimum or above, if it has one.
+    enough: Option<InputId>,
     /// High while the supply is above its maximum, if it has one.
     over: Option<InputId>,
 }
@@ -83,21 +87,25 @@ impl Watched {
         let now = sim.now();
         let mut at =
             |volts: Voltage| sim.nets_mut().add_crossing(supply.net, gnd, volts.as_volts(), now);
-        let enough = at(supply.range.and_then(|range| range.minimum).unwrap_or(STEP));
+        let (forward, on) = (at(Voltage::from_uv(0)), at(STEP));
+        let enough = supply.range.and_then(|range| range.minimum).map(&mut at);
         let maximum = supply.range.and_then(|range| range.maximum);
         let over = maximum.map(|volts| at(Voltage::from_uv(volts.as_uv() + STEP.as_uv())));
-        Watched { supply, enough, over }
+        Watched { supply, forward, on, enough, over }
     }
 
     /// What is wrong with the supply now, if anything.
     fn wrong(&self, nets: &Nets) -> Option<FindingKind> {
-        let over = self.over.is_some_and(|over| nets.reading(over) == Level::High);
-        let minimum = self.supply.range.and_then(|range| range.minimum);
-        match nets.reading(self.enough) {
-            Level::High if over => Some(FindingKind::SupplyRange),
+        let is =
+            |input: Option<InputId>, level| input.is_some_and(|input| nets.reading(input) == level);
+        match nets.reading(self.on) {
+            Level::High if is(self.enough, Level::Low) || is(self.over, Level::High) => {
+                Some(FindingKind::SupplyRange)
+            }
             Level::High => None,
-            Level::Low if minimum.is_some() => Some(FindingKind::SupplyRange),
-            _ => Some(FindingKind::Unpowered),
+            Level::Low if is(Some(self.forward), Level::Low) => Some(FindingKind::SupplyRange),
+            Level::Low => Some(FindingKind::Unpowered),
+            _ => Some(FindingKind::UnknownVoltage),
         }
     }
 
@@ -115,9 +123,9 @@ impl Watched {
     }
 }
 
-/// Watch `supplies` for as long as the chip runs, and report each that has
-/// no known voltage above `gnd`, or one outside its range, whenever that
-/// begins.
+/// Watch `supplies` for as long as the chip runs, and report each that is
+/// off, that has no known voltage above `gnd`, or that is outside its range,
+/// whenever that begins.
 pub(super) fn watch(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
     if supplies.is_empty() {
         return;

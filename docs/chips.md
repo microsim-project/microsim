@@ -124,12 +124,15 @@ regulator, by wiring it to VREG_VOUT.
 
 The supplies need a voltage, which `Sim::add_supply` holds between the rails it
 adds. While a chip runs, each supply is checked against the operating range that
-the part's datasheet gives. A supply without a known voltage is a finding of the
-kind `Unpowered`, and one outside its range a finding of the kind `SupplyRange`,
+the part's datasheet gives. A supply at 0 V is a finding of the kind
+`Unpowered`, one whose voltage nobody knows a finding of the kind
+`UnknownVoltage`, and one outside its range a finding of the kind `SupplyRange`,
 at the start or whenever it happens. A clock that is faster than the datasheet
 allows at the supply's voltage, as 16 MHz is for an ATmega328P at 3.3 V, is a
 finding of the kind `SpeedGrade`, but not while the chip is held in reset or
-sleeps in a mode that stops the clock. `Sim::allow` lets any of them pass.
+sleeps in a mode that stops the clock. `Sim::allow` lets any of them pass, and
+`Sim::allow_on` those on one net, as for a supply that a test switches off. The
+chip runs on as if it had power.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

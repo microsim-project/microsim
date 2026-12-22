@@ -604,6 +604,7 @@ fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
     let toy = Machine::<Toy>::builder("U1", config).rails(rails).supply("4", core);
     toy.build(&mut sim).expect("the chip builds");
     sim.allow(FindingKind::Unpowered);
+    sim.allow(FindingKind::UnknownVoltage);
     sim.allow(FindingKind::SupplyRange);
     hold(&mut sim, rails, core);
     sim.run_to(Time::from_us(5)).unwrap();
@@ -619,16 +620,11 @@ fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
 /// knows its voltage. A driver that holds the net high does not say either.
 #[test]
 fn a_supply_without_a_known_voltage_is_a_finding() {
-    let unpowered = "VCORE had no known voltage on 1V1 at 0 s";
+    let unknown = "VCORE had no known voltage on 1V1 at 0 s";
     let powered = |sim: &mut Sim, rails: Rails| _ = sim.add_source(rails.vcc, rails.gnd, 3.3);
-    assert_eq!(findings(|sim, rails, _| powered(sim, rails)), [unpowered]);
+    assert_eq!(findings(|sim, rails, _| powered(sim, rails)), [unknown]);
     let on_vcc = findings(|sim, rails, core| _ = sim.add_source(core, rails.gnd, 1.1));
     assert_eq!(on_vcc, ["VCC had no known voltage on 3V3 at 0 s"], "once for both its pins");
-    let ground = findings(|sim, rails, core| {
-        powered(sim, rails);
-        sim.add_source(core, rails.gnd, 0.0);
-    });
-    assert_eq!(ground, [unpowered]);
     let high = |sim: &mut Sim, rails, core| {
         let mut bench = sim.build_component("bench", None).on(rails);
         let driver = bench.add_driver(core, Electrical::PLACEHOLDER);
@@ -641,6 +637,26 @@ fn a_supply_without_a_known_voltage_is_a_finding() {
         high(sim, rails, core);
     });
     assert_eq!(supplied, [""; 0], "the driver connects it to VCC, whose voltage is known");
+}
+
+/// A supply at 0 V is off, whether or not the datasheet gives it a range.
+#[test]
+fn a_supply_that_is_off_is_a_finding() {
+    let off = findings(|sim, rails, core| {
+        sim.add_source(rails.vcc, rails.gnd, 0.0);
+        sim.add_source(core, rails.gnd, 0.0);
+    });
+    assert_eq!(off, ["VCC was at 0 V on 3V3 at 0 s", "VCORE was at 0 V on 1V1 at 0 s"]);
+}
+
+/// Without a range there is nothing below 0 V that a chip runs at either.
+#[test]
+fn a_supply_the_wrong_way_around_is_outside_its_range() {
+    let reversed = findings(|sim, rails, core| {
+        sim.add_source(rails.vcc, rails.gnd, 3.3);
+        sim.add_source(core, rails.gnd, -1.1);
+    });
+    assert_eq!(reversed, ["VCORE was outside its operating range on 1V1 at 0 s"]);
 }
 
 /// The limits themselves are in the range.
@@ -656,7 +672,7 @@ fn a_supply_outside_its_operating_range_is_a_finding() {
     for volts in [1.8, 3.3, 5.5] {
         assert_eq!(at(volts), [""; 0], "{volts} V");
     }
-    for volts in [-1.0, 0.0, 1.79, 5.51] {
+    for volts in [-1.0, 0.1, 1.79, 5.51] {
         assert_eq!(at(volts), outside, "{volts} V");
     }
 }

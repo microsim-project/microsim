@@ -69,14 +69,16 @@ impl<C: Core> MachineBuilder<C> {
     /// put on them. Building the chip fails if a supply or a ground is on
     /// no net, as nothing powers a chip unless the board does.
     ///
-    /// While the chip runs, a supply without a known voltage is a
-    /// [`FindingKind::Unpowered`], and one outside the range that the chip's
-    /// description gives a [`FindingKind::SupplyRange`]. A clock that is
+    /// While the chip runs, a supply at 0 V is a [`FindingKind::Unpowered`],
+    /// one without a known voltage a [`FindingKind::UnknownVoltage`], and one
+    /// outside the range that the chip's description gives a
+    /// [`FindingKind::SupplyRange`]. A clock that is
     /// faster than the voltage allows is a [`FindingKind::SpeedGrade`]. So the
     /// board needs a source between its rails: see [`Sim::add_supply`].
     ///
     /// [`FindingKind::SpeedGrade`]: crate::FindingKind::SpeedGrade
     /// [`FindingKind::Unpowered`]: crate::FindingKind::Unpowered
+    /// [`FindingKind::UnknownVoltage`]: crate::FindingKind::UnknownVoltage
     /// [`FindingKind::SupplyRange`]: crate::FindingKind::SupplyRange
     #[must_use]
     pub fn rails(mut self, rails: Rails) -> Self {
