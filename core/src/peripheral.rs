@@ -138,6 +138,26 @@ pub enum MemoryRequest {
     /// The supply of the memory at this address goes off, and it loses what it
     /// holds. What it holds then is what it held at power-on.
     PowerOff(u32),
+    /// Have the guard of the memory at this address be `guard`, in place of
+    /// the one it has. `None` lets every access through.
+    Guard { addr: u32, guard: Option<Guard> },
+}
+
+/// Who may reach a memory, by where the code runs that asks: see
+/// [`MemoryRequest::Guard`].
+///
+/// It covers the data that the core and the bus masters read and write, also
+/// while the memory is closed. It leaves alone the core's fetches, the reads
+/// and writes of a test, and what the peripheral that programs the memory asks
+/// for by a [`MemoryRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guard {
+    /// The first and the last address of an area that only code in it reaches.
+    pub private: Option<(u32, u32)>,
+    /// Only code in the memory reaches any of it.
+    pub own_code: bool,
+    /// What an access that the guard stops faults with.
+    pub what: &'static str,
 }
 
 /// What a wait of a peripheral asks its chip to arrange. The number tells

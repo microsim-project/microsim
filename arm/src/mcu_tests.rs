@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset};
+use microsim_core::peripheral::{
+    BusCx, Guard, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset,
+};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
@@ -762,6 +764,123 @@ const BX_R4: &[u8] = thumb_asm!(
         bx r4
     "
 );
+
+/// Guards the flash from the chip's start. The word at the address that is
+/// written to it, it reads as a bus master.
+#[derive(Clone)]
+struct GuardRegs {
+    guard: Guard,
+    read: Option<u32>,
+}
+
+impl MemoryMapped for GuardRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        // The flash's writes come here too.
+        if addr == LED {
+            self.read = Some(value);
+        }
+        Ok(())
+    }
+}
+
+impl Registers for GuardRegs {}
+
+async fn guarding(cx: Cx<GuardRegs>) {
+    cx.access(|regs, bus| {
+        let guard = Some(regs.guard.clone());
+        bus.memory(MemoryRequest::Guard { addr: FLASH, guard });
+    });
+    loop {
+        cx.written().await;
+        if let Some(addr) = cx.regs(|regs| regs.read.take()) {
+            cx.bus_read(addr, Size::Word).await.unwrap();
+        }
+    }
+}
+
+const GUARDED: &str = "an access that the guard stops";
+
+/// Has code at `code` read the word at `addr` of a flash with a guard, and
+/// then write to it if `writes`, or has a bus master read it for `None`.
+/// Whether that went through.
+fn reach(guard: (Option<(u32, u32)>, bool), code: Option<u32>, addr: u32, writes: bool) -> bool {
+    let guard = Guard { private: guard.0, own_code: guard.1, what: GUARDED };
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let regs = GuardRegs { guard, read: None };
+    let id = builder.peripheral("GUARD", LED, LED + 3, Async::new(regs, guarding));
+    builder.programs(id, "flash");
+    let mut mcu = Standalone::new(builder).unwrap();
+    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    // LDR R2, [R0] or STR R1, [R0], and B . after it.
+    let load = if writes { 0x6001_u16 } else { 0x6802 };
+    let data: Vec<u8> = [load, 0xE7FE].iter().flat_map(|half| half.to_le_bytes()).collect();
+    let start = code.unwrap_or(RAM);
+    // The core runs code at 0 from the flash.
+    let place = if start < 0x1000 { FLASH + start } else { start };
+    mcu.load(&[Segment { addr: place, data }]).unwrap();
+    (mcu.cpu.r[0], mcu.cpu.r[4]) = (addr, start | 1);
+    if code.is_none() {
+        mcu.cpu.r[0] = RAM + 0x100;
+        mcu.write(LED, Size::Word, addr).unwrap();
+    }
+    match mcu.run(1_000) {
+        Ok(_) => true,
+        Err(fault) => {
+            assert_eq!(fault, in_u1(ComponentFault::Unmodelled { what: GUARDED }));
+            false
+        }
+    }
+}
+
+/// The area is 0x800 to 0xBFF of the flash, which 0 shows too.
+#[test]
+fn only_code_in_a_private_area_reaches_it() {
+    let guard = (Some((FLASH + 0x800, FLASH + 0xBFF)), false);
+    for writes in [false, true] {
+        for base in [FLASH, 0] {
+            let inside = Some(base + 0x900);
+            assert!(reach(guard, inside, FLASH + 0x800, writes));
+            assert!(reach(guard, inside, 0xBFC, writes));
+            assert!(reach(guard, inside, FLASH + 0x400, writes));
+            let outside = Some(base + 0x400);
+            assert!(!reach(guard, outside, FLASH + 0x800, writes));
+            assert!(!reach(guard, outside, 0xBFC, writes));
+            assert!(reach(guard, outside, FLASH + 0x7FC, writes));
+            assert!(reach(guard, outside, FLASH + 0xC00, writes));
+        }
+        assert!(!reach(guard, Some(RAM), FLASH + 0x800, writes));
+        assert!(reach(guard, Some(RAM), FLASH + 0x7FC, writes));
+    }
+    assert!(!reach(guard, None, FLASH + 0x800, false));
+    assert!(reach(guard, None, FLASH + 0x7FC, false));
+}
+
+#[test]
+fn only_its_own_code_reaches_a_memory_whose_guard_says_so() {
+    let guard = (None, true);
+    for writes in [false, true] {
+        assert!(reach(guard, Some(FLASH + 0x400), FLASH + 0x800, writes));
+        assert!(!reach(guard, Some(RAM), FLASH + 0x800, writes));
+        // The guard is the flash's alone.
+        assert!(reach(guard, Some(RAM), RAM + 0x100, writes));
+    }
+    assert!(!reach(guard, None, FLASH + 0x800, false));
+    assert!(reach(guard, None, RAM + 0x100, false));
+}
 
 #[test]
 fn the_core_runs_code_that_a_peripheral_holds() {

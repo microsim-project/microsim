@@ -21,7 +21,9 @@ use microsim_core::ComponentFault;
 use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
 };
-use microsim_core::peripheral::{AddressMap, MemoryRequest, Peripheral, PeripheralId, Peripherals};
+use microsim_core::peripheral::{
+    AddressMap, Guard, MemoryRequest, Peripheral, PeripheralId, Peripherals,
+};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self};
 use microsim_loader::{LoadError, Segment};
@@ -79,9 +81,37 @@ pub struct Memory {
     regions: Vec<Region>,
     /// Another address range that shows a region: base, and the region.
     aliases: Vec<(u32, usize)>,
+    /// The guards of the regions that have one, by the region.
+    guards: Vec<(usize, Guard)>,
+    /// Where the core last fetched an instruction from.
+    code: u32,
 }
 
 impl Memory {
+    /// Whether the guard of the memory at `addr` lets an access through that
+    /// code at `code` makes, or a bus master, which runs none.
+    fn check(&self, addr: u32, size: Size, code: Option<u32>) -> Result<(), ComponentFault> {
+        if self.guards.is_empty() {
+            return Ok(());
+        }
+        let Some((region, offset)) = self.locate(addr, size) else { return Ok(()) };
+        let Some((_, guard)) = self.guards.iter().find(|&&(guarded, _)| guarded == region) else {
+            return Ok(());
+        };
+        let code = code.and_then(|code| self.locate(code, Size::Half));
+        let code = code.filter(|&(running, _)| running == region).map(|(_, offset)| offset);
+        let base = self.regions[region].base;
+        let private = guard.private.is_some_and(|(first, last)| {
+            let area = (first - base) as usize..=(last - base) as usize;
+            let reaches = offset <= *area.end() && offset + size.bytes() as usize > *area.start();
+            reaches && !code.is_some_and(|code| area.contains(&code))
+        });
+        if private || guard.own_code && code.is_none() {
+            return Err(ComponentFault::Unmodelled { what: guard.what });
+        }
+        Ok(())
+    }
+
     /// The region and offset an access of `size` at `addr` lands in.
     fn locate(&self, addr: u32, size: Size) -> Option<(usize, usize)> {
         let inside = |base: u32, region: &Region| {
@@ -184,6 +214,9 @@ impl chip::Memory for Memory {
 
     /// A bus master reads as the core does.
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
+        if let Err(fault) = self.check(addr, size, None) {
+            return Some(Err(fault));
+        }
         self.fetch(addr, size).map(Ok)
     }
 
@@ -194,6 +227,9 @@ impl chip::Memory for Memory {
         size: Size,
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
+        if let Err(fault) = self.check(addr, size, None) {
+            return Some(Err(fault));
+        }
         self.store(addr, size, value)
     }
 
@@ -212,12 +248,13 @@ impl chip::Memory for Memory {
         | MemoryRequest::Open(addr)
         | MemoryRequest::Program { addr, .. }
         | MemoryRequest::Erase { addr, .. }
+        | MemoryRequest::Guard { addr, .. }
         | MemoryRequest::PowerOff(addr)) = request;
-        let (region, offset) = self
+        let (index, offset) = self
             .locate(addr, Size::Byte)
             .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
             .ok_or(ComponentFault::BadDataAddress { addr })?;
-        let region = &mut self.regions[region];
+        let region = &mut self.regions[index];
         match request {
             MemoryRequest::Close(_) => region.closed = true,
             MemoryRequest::Open(_) => region.closed = false,
@@ -232,6 +269,10 @@ impl chip::Memory for Memory {
                 .get_mut(offset..offset + len as usize)
                 .ok_or(ComponentFault::BadDataAddress { addr })?
                 .fill(0xFF),
+            MemoryRequest::Guard { guard, .. } => {
+                self.guards.retain(|&(guarded, _)| guarded != index);
+                self.guards.extend(guard.map(|guard| (index, guard)));
+            }
             MemoryRequest::PowerOff(_) => unreachable!("it is served above"),
         }
         Ok(())
@@ -261,6 +302,7 @@ impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
     fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, ComponentFault> {
+        self.mem.code = addr;
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));
         }
@@ -277,6 +319,7 @@ impl Bus for InstructionBus<'_> {
         size: Size,
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
+        self.mem.check(addr, size, Some(self.mem.code))?;
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
@@ -294,6 +337,7 @@ impl Bus for InstructionBus<'_> {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), IoRequest>, ComponentFault> {
+        self.mem.check(addr, size, Some(self.mem.code))?;
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
