@@ -703,6 +703,8 @@ impl Memory {
     /// The byte at the byte address `z` of `row`, which an LPM reads after a
     /// write of SPMCSR asks for it.
     ///
+    /// The unique serial number, where a chip has one, is not modelled.
+    ///
     /// DS40002211A section 29.6.9 has the fuses and lock bits at 0 to 3: the
     /// low fuse byte, the lock bits, the extended and the high fuse byte, as
     /// DS40002061B section 27.8.9 has them on the ATmega328P. Table 29-5 has
@@ -720,6 +722,16 @@ impl Memory {
                 // the model does not decide yet.
                 return Err(ComponentFault::Unmodelled {
                     what: "a read of the RC oscillator's calibration byte",
+                });
+            }
+            (spm::Row::Signature, z)
+                if self
+                    .device
+                    .serial_number
+                    .is_some_and(|(first, last)| (first..=last).contains(&z)) =>
+            {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the unique serial number in the signature row",
                 });
             }
             _ => None,
@@ -826,11 +838,10 @@ impl chip::Memory for Memory {
                 return Err(refused());
             }
             MemoryRequest::Erase { addr, len } => self.page(addr, len as usize)?.fill(0xFFFF),
-            // DS40002211A section 29.6.7: "If bits 5:0 in R0 are cleared
-            // (zero), the corresponding Lock bit will be programmed". None is
-            // unprogrammed but by a chip erase (section 29.4).
+            // The lock bits that are clear are programmed. None is
+            // unprogrammed but by a chip erase (DS40002211A section 29.4).
             MemoryRequest::Program { addr: fuses::LOCK_ADDRESS, data } => {
-                self.locks[0] &= data[0] | 0xC0;
+                self.locks[0] &= data[0];
             }
             MemoryRequest::Program { addr, data } => {
                 let page = self.page(addr, data.len())?;

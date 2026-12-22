@@ -143,7 +143,14 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 assert_eq!(planned.addresses, [0x60, 0x62]);
                 assert_eq!((*kind, *vector), (wdt::Kind::EarlyWarning, 13));
             }
-            Model::Spm { .. } => panic!("self-programming on the ATmega16U2 is modelled"),
+            // Table 11-1: SPM READY is vector 29, counted from 1. Tables
+            // 23-11 and 23-12: 128 pages of 64 words, 96 of them in the
+            // RWW section.
+            Model::Spm { vector, flash, .. } => {
+                assert_eq!(*vector, 28);
+                let (pages, rww) = (flash.words / flash.page_words, flash.rww_words);
+                assert_eq!((flash.page_words, pages, rww), (64, 128, 96 * 64));
+            }
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
@@ -159,6 +166,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
         "USB_DEVICE",
         "SYSTEM",
         "GPIOR",
+        "SPM",
     ];
     assert_eq!(names, expected);
 }
@@ -317,12 +325,12 @@ fn port_c_has_no_pc3() {
 }
 
 /// What the model does not have faults, naming the register: here
-/// SPMCSR, of self-programming (section 23.9.1).
+/// DWDR, of debugWIRE (section 24.6.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0x57, Size::Byte), unmodelled("SPMCSR"));
+    assert_eq!(mcu.read(0x51, Size::Byte), unmodelled("DWDR"));
 }
 
 /// Chapter 28 has nothing at 0x67, where the ATmega32U4 has RCCTRL.

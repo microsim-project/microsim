@@ -338,6 +338,12 @@ pub struct AvrCore {
     /// The size in words of the No Read-While-Write section at the end of
     /// the flash, which the CPU halts to program, if described.
     pub nrww_words: Option<u32>,
+    /// The bits of the lock byte that self-programming can program, if
+    /// described.
+    pub spm_lock_bits: Option<u8>,
+    /// The first and the last address of the chip's unique serial number in
+    /// its signature row, if it has one.
+    pub serial_number: Option<(u32, u32)>,
     /// The clock sources that the CKSEL fuses select from, if described.
     pub clocks: Option<AvrClocks>,
     pub checked: bool,
@@ -1220,6 +1226,26 @@ struct Loader<'a> {
     kinds: &'a BTreeMap<&'a str, Kind>,
 }
 
+/// The AVR core that the file describes.
+fn avr(core: &file::AvrCore) -> Core {
+    Core::Avr(AvrCore {
+        instruction_set: core.instruction_set.clone(),
+        signature: core.signature.clone(),
+        boot_words: core.boot_words.clone(),
+        page_words: core.page_words,
+        nrww_words: core.nrww_words,
+        spm_lock_bits: core.spm_lock_bits,
+        serial_number: core.serial_number.map(|[first, last]| (first, last)),
+        clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
+            cksel: clocks.cksel.clone(),
+            external_max_hz: clocks.external_max_hz,
+            full_swing_crystal_hz: clocks.full_swing_crystal_hz.map(|[low, high]| (low, high)),
+            low_frequency_crystal_ck: clocks.low_frequency_crystal_ck,
+        }),
+        checked: core.checked,
+    })
+}
+
 /// An ARMv7-M core, as its chip file gives it.
 fn armv7m(core: &file::Armv7mCore) -> Result<Core, Error> {
     if !(3..=8).contains(&core.priority_bits) {
@@ -1267,22 +1293,7 @@ impl Loader<'_> {
                 checked: core.checked,
             }),
             file::Core::Armv7m(core) => armv7m(core)?,
-            file::Core::Avr(core) => Core::Avr(AvrCore {
-                instruction_set: core.instruction_set.clone(),
-                signature: core.signature.clone(),
-                boot_words: core.boot_words.clone(),
-                page_words: core.page_words,
-                nrww_words: core.nrww_words,
-                clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
-                    cksel: clocks.cksel.clone(),
-                    external_max_hz: clocks.external_max_hz,
-                    full_swing_crystal_hz: clocks
-                        .full_swing_crystal_hz
-                        .map(|[low, high]| (low, high)),
-                    low_frequency_crystal_ck: clocks.low_frequency_crystal_ck,
-                }),
-                checked: core.checked,
-            }),
+            file::Core::Avr(core) => avr(core),
             file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
             file::Core::Stm8(core) => {
                 Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })

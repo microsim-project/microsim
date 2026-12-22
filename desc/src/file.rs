@@ -266,6 +266,8 @@ pub struct AvrCore {
     pub boot_words: Vec<u32>,
     pub page_words: Option<u32>,
     pub nrww_words: Option<u32>,
+    pub spm_lock_bits: Option<u8>,
+    pub serial_number: Option<[u32; 2]>,
     pub clocks: Option<AvrClocks>,
     #[serde(default)]
     pub checked: bool,

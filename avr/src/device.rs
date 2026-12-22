@@ -92,6 +92,9 @@ pub struct Device {
     pub locks: Vec<FuseByte>,
     /// The signature bytes, from the one at address 0.
     pub signature: Vec<u8>,
+    /// The first and the last address of the unique serial number in the
+    /// signature row, where the chip has one.
+    pub serial_number: Option<(u32, u32)>,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<desc::Parameter>,
     /// What the pads drive through.
@@ -900,6 +903,9 @@ fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (Some(page_words), Some(nrww_words)) = (core.page_words, core.nrww_words) else {
         return Ok(());
     };
+    let Some(lock_bits) = core.spm_lock_bits else {
+        return unsupported("flash pages without the lock bits that SPM programs");
+    };
     let words = planner.flash_words;
     if !page_words.is_power_of_two() || !words.is_multiple_of(page_words) {
         return unsupported(format!("pages of {page_words} words, in flash of {words}"));
@@ -912,7 +918,7 @@ fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
     let vector = planner.vector(peripheral, "SPM_READY")?;
-    let flash = spm::Flash { page_words, words, rww_words: words - nrww_words };
+    let flash = spm::Flash { page_words, words, rww_words: words - nrww_words, lock_bits };
     planner.add("SPM", addresses, Model::Spm { layout, vector, flash });
     Ok(())
 }
@@ -1234,6 +1240,7 @@ struct Planner<'a> {
     fuses: Vec<FuseByte>,
     locks: Vec<FuseByte>,
     signature: Vec<u8>,
+    serial_number: Option<(u32, u32)>,
     boot_words: Vec<u32>,
     eind_mask: u8,
     rampz_mask: u8,
@@ -1278,6 +1285,7 @@ impl<'a> Planner<'a> {
             fuses: Vec::new(),
             locks: Vec::new(),
             signature: core.signature.clone(),
+            serial_number: core.serial_number,
             boot_words: Vec::new(),
             eind_mask: 0,
             rampz_mask: 0,
@@ -1625,6 +1633,7 @@ impl<'a> Planner<'a> {
             fuses: self.fuses,
             locks: self.locks,
             signature: self.signature,
+            serial_number: self.serial_number,
             parameters: self.chip.checked_parameters(),
             outputs: self.chip.checked_outputs().or_else(unsupported)?,
             eind_mask: self.eind_mask,

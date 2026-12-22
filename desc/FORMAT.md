@@ -162,6 +162,8 @@ reset_hz = 12_000_000
 # boot_words = [2048, 1024, 512, 256]
 # page_words = 64
 # nrww_words = 2048
+# spm_lock_bits = 0x3F
+# serial_number = [0x0E, 0x18]
 #
 # [core.avr.clocks]
 # cksel = ["external", "reserved", "rc", "reserved", "reserved", "reserved",
@@ -176,12 +178,14 @@ reset_hz = 12_000_000
 # section's size in words for each value of the BOOTSZ fuse, from 0. page_words
 # is the size of a flash page in words, which self-programming erases and writes
 # at once, and nrww_words the size in words of the No Read-While-Write section
-# at the end of the flash. All four are optional. clocks, also optional, gives
-# the clock source each value of the CKSEL fuses selects, from 0, and the
-# fastest clock that may be driven into XTAL1. full_swing_crystal_hz gives the
-# range of a crystal for the full swing crystal oscillator, and
-# low_frequency_crystal_ck how many cycles of the low-frequency crystal
-# oscillator the delay from reset takes, for chips that have them.
+# at the end of the flash. spm_lock_bits is the mask of the lock bits that
+# self-programming can program, and serial_number the first and the last address
+# of the unique serial number in the signature row. All six are optional.
+# clocks, also optional, gives the clock source each value of the CKSEL fuses
+# selects, from 0, and the fastest clock that may be driven into XTAL1.
+# full_swing_crystal_hz gives the range of a crystal for the full swing crystal
+# oscillator, and low_frequency_crystal_ck how many cycles of the low-frequency
+# crystal oscillator the delay from reset takes, for chips that have them.
 #
 # For a WDC W65C02S, which has no options:
 # [core.w65c02s]

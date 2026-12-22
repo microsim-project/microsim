@@ -1060,11 +1060,16 @@ fn the_atmega16u2_wakes_by_the_interrupts_of_its_sleep_table() {
 /// `page_words` and `nrww_words`, from DS40002211A table 30-7 and table
 /// 29-14 on its own.
 fn unsupported_pages(page_words: u32, nrww_words: u32) -> String {
-    use crate::atmega640::{ATMEGA2560, chip};
     let core = "page_words = 128\nnrww_words = 4096";
+    unsupported_core(core, &format!("page_words = {page_words}\nnrww_words = {nrww_words}"))
+}
+
+/// Why the ATmega2560 cannot be built with `with` in place of `core` in its
+/// description.
+fn unsupported_core(core: &str, with: &str) -> String {
+    use crate::atmega640::{ATMEGA2560, chip};
     assert_eq!(ATMEGA2560.matches(core).count(), 1);
-    let text =
-        ATMEGA2560.replace(core, &format!("page_words = {page_words}\nnrww_words = {nrww_words}"));
+    let text = ATMEGA2560.replace(core, with);
     match Device::new(&chip(&text).unwrap(), crate::atmega2560::PART) {
         Err(Error::Unsupported(why)) => why,
         other => panic!("{other:?}"),
@@ -1086,6 +1091,14 @@ fn an_nrww_section_of_part_of_a_page_is_unsupported() {
     assert_eq!(unsupported_pages(128, 4032), why);
     let why = "a No Read-While-Write section of 262144 words";
     assert_eq!(unsupported_pages(128, 262_144), why);
+}
+
+/// Which lock bits SPM programs differs between chips, so a chip with
+/// self-programming has to say.
+#[test]
+fn flash_pages_without_the_lock_bits_that_spm_programs_are_unsupported() {
+    let why = "flash pages without the lock bits that SPM programs";
+    assert_eq!(unsupported_core("spm_lock_bits = 0x3F\n", ""), why);
 }
 
 /// A boot loader section larger than the NRWW section would run from the

@@ -12,13 +12,14 @@ signals = ["RESET"]
 # chapter 34 gives this chip. Table 30-6: the signature bytes. Table 29-13:
 # the boot loader section's size in words, by BOOTSZ. Table 30-7: pages of 128
 # words. Table 29-14: the No Read-While-Write section is the last 32 pages,
-# from word 0x1F000.
+# from word 0x1F000. Section 29.6.7: SPM programs the lock bits 5 to 0.
 [core.avr]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x98, 0x01]
 boot_words = [4096, 2048, 1024, 512]
 page_words = 128
 nrww_words = 4096
+spm_lock_bits = 0x3F
 checked = true
 
 # Table 10-1: the clock sources by CKSEL, as on the ATmega328P. Table 10-13:

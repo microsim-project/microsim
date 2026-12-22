@@ -1,6 +1,9 @@
 //! Self-programming of the flash with SPM: SPMCSR, the temporary page buffer,
-//! page erase and page write, and the SPM Ready interrupt. DS40002211A
-//! chapter 29.
+//! page erase and page write, and the SPM Ready interrupt.
+//!
+//! That is DS40002211A chapter 29, whose sections are those below, and
+//! Atmel-7799E chapter 23. They differ in the sizes of [`Flash`] and in the
+//! lock bits that SPM reaches.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). The core
 //! tells it of each SPM with [`store`], and it times each operation and then
@@ -27,14 +30,15 @@
 //! - With PGERS, it erases the page that Z addresses (section 29.6.1).
 //! - With PGWRT, it writes the buffer to that page, and erases the buffer
 //!   (section 29.6.3). The words of the buffer that were not written are
-//!   0xFFFF, as erased flash. The rest of Z "must be written to zero":
-//!   otherwise it faults. So does a page that is not erased, as "the page must
-//!   be erased" first (section 29.6).
+//!   0xFFFF, as erased flash. The rest of Z "must be written to zero", below
+//!   the page and beyond the flash: otherwise it faults. So does a page that is
+//!   not erased, as "the page must be erased" first (section 29.6).
 //! - With RWWSRE, it clears RWWSB and erases the buffer (section 29.7.1). While
 //!   an erase or a write is under way that does nothing: "The RWW section
 //!   cannot be re-enabled while the Flash is busy".
 //! - With BLBSET, it programs the lock bits that are clear in R0 (section
-//!   29.6.7). The chip's memory keeps them.
+//!   29.6.7), all of them on the ATmega2560, and only the boot lock bits on the
+//!   ATmega16U2 (Atmel-7799E section 23.8.7). The chip's memory keeps them.
 //! - With SIGRD, it does nothing (section 29.7.1).
 //!
 //! The boot lock bits protect the application section, BLB0, and the boot
@@ -50,7 +54,8 @@
 //! at Z, instead of the flash (sections 29.6.9 and 29.6.10). That clears
 //! SPMEN and the command's bit. The chip's memory has the bytes: the
 //! calibration byte of the RC oscillator faults, as what OSCCAL resets to is
-//! not decided, and so do the reserved addresses.
+//! not decided, and so do the reserved addresses and the unique serial number
+//! of the ATmega16U2.
 //!
 //! A page erase or write, or a write of the lock bits, takes the parameter
 //! tSPM, which the calibrated RC oscillator times, whatever the system clock
@@ -168,6 +173,8 @@ pub struct Flash {
     pub words: u32,
     /// The words of the Read-While-Write section, from 0.
     pub rww_words: u32,
+    /// The bits of the lock byte that SPM can program.
+    pub lock_bits: u8,
 }
 
 /// What a page erase or write does to the flash, or a write of the lock
@@ -181,7 +188,7 @@ enum Operation {
         page: u32,
         words: Vec<u16>,
     },
-    /// The lock bits to program, those that are clear.
+    /// The lock bits, with those to program clear.
     Lock {
         bits: u8,
     },
@@ -430,11 +437,19 @@ impl Regs {
                         what: "a page write with Z not zero below the page",
                     });
                 }
+                if z / 2 >= self.flash.words {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a page write with Z beyond the flash",
+                    });
+                }
                 let words = self.buffer.iter().map(|word| word.unwrap_or(0xFFFF)).collect();
                 self.start(Operation::Write { page, words }, cx)?;
                 self.buffer.fill(None);
             }
-            LOCK => self.start(Operation::Lock { bits: data as u8 }, cx)?,
+            LOCK => {
+                let bits = data as u8 | !self.flash.lock_bits;
+                self.start(Operation::Lock { bits }, cx)?;
+            }
             bits => unreachable!("not a command: {bits:#04x}"),
         }
         cx.halt_core(ACTING);

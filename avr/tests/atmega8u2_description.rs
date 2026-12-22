@@ -335,6 +335,23 @@ fn there_is_no_rcctrl() {
     assert!(cpu.registers.iter().all(|register| register.name != "RCCTRL"));
 }
 
+/// Table 25-7: the flash has 128 pages of 64 words. The ATDF gives the page in
+/// bytes.
+#[test]
+fn a_flash_page_has_64_words_as_in_table_25_7() {
+    assert_eq!(avr_core(&atmega16u2()).page_words, Some(64));
+    let atdf = atdf("ATmega16U2");
+    let flash = atdf.address_space("prog").unwrap().segment("FLASH").unwrap();
+    assert_eq!(flash.page_size, Some(128));
+}
+
+/// Table 23-12: the No Read-While-Write section is the last 32 pages, from word
+/// 0x1800 to 0x1FFF. The ATDF does not give it.
+#[test]
+fn the_no_read_while_write_section_is_that_of_table_23_12() {
+    assert_eq!(avr_core(&atmega16u2()).nrww_words, Some(0x1FFF - 0x1800 + 1));
+}
+
 /// The whole description is checked against the datasheet.
 #[test]
 fn everything_is_checked() {

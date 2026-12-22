@@ -11,12 +11,19 @@ signals = ["RESET", "HWB"]
 
 # DS40002198B table 5-1: AVRe has no multiply instructions, and chapter 29,
 # the instruction set summary, lists none. Section 25.3: the signature bytes.
-# Table 23-8: the boot loader section's size in words, by BOOTSZ. The table's
-# addresses are those of the ATmega8U2's 4K words of flash.
+# Table 23-11: the boot loader section's size in words, by BOOTSZ, and pages of
+# 64 words. Table 23-12: the No Read-While-Write section is the last 32 pages,
+# from word 0x1800. Section 23.8.7: SPM programs the lock bits 5 to 2, the boot
+# lock bits. Table 23-6: the unique serial number in the signature row. The
+# table gives it eleven addresses, and section 23.8.10 ten bytes.
 [core.avr]
 instruction_set = "AVRe"
 signature = [0x1E, 0x94, 0x89]
 boot_words = [2048, 1024, 512, 256]
+page_words = 64
+nrww_words = 2048
+spm_lock_bits = 0x3C
+serial_number = [0x0E, 0x18]
 checked = true
 
 # Table 8-1: the clock sources by CKSEL, without the low-frequency crystal
@@ -472,6 +479,15 @@ checked = true
 [parameter.fWDT]
 type = "frequency"
 typical = "128 kHz"
+checked = true
+
+# How long a page erase, a page write or a write of the lock bits by SPM
+# takes, for which the datasheet has no symbol. Section 23.8.12 and table
+# 23-7: the calibrated RC oscillator times it.
+[parameter.tSPM]
+type = "time"
+minimum = "3.7 ms"
+maximum = "4.5 ms"
 checked = true
 
 # Table 26-3: the bandgap reference, which the analog comparator can compare
