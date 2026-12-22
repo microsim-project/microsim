@@ -149,6 +149,10 @@ pub fn new(
         };
         registers.push((register.address, which));
     }
+    let vector = |interrupt: &str| {
+        let found = description.interrupts.iter().find(|i| i.name == interrupt);
+        found.map(|i| i.number).ok_or(format!("{name} has no interrupt {interrupt}"))
+    };
     let regs = Regs {
         name: name.clone(),
         registers,
@@ -166,6 +170,7 @@ pub fn new(
         i2c: I2c::new(
             ["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins)),
             (RX, TX),
+            (vector("rx")?, vector("tx")?),
         ),
     };
     Ok(Async::new(regs, move |cx| behaviour(cx, drivers, i2c_drivers)))
@@ -326,6 +331,7 @@ impl Regs {
             shared.undefined[IFG2] |= TX;
         }
         shared.clocks.count(&self.name, None);
+        self.i2c.tx_set(cx.time());
     }
 
     /// Check what the registers set up, as UCSWRST is cleared.
@@ -403,6 +409,7 @@ impl Regs {
     fn write_ctl0(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.ctl0 = self.configure(self.ctl0, value)?;
         if self.i2c_mode() {
+            self.i2c.tx_set(cx.time());
             let shared = cx.shared_mut::<Shared>();
             shared.sfr[IFG2] |= TX;
             shared.undefined[IFG2] &= !TX;

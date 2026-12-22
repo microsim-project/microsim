@@ -19,7 +19,8 @@
 //! mode, and is cleared as the core enters its handler then, SLAU144K
 //! section 10.2.3. Entering the NMI's handler clears NMIIE, OFIE and
 //! ACCVIE, section 2.2.1. GIE masks all but the NMI's, see
-//! [`crate::chip`].
+//! [`crate::chip`]. The SFRs keep when the core last entered each handler,
+//! for [`crate::i2c`] to tell whether a request was taken.
 //!
 //! "SFRs must be accessed using byte instructions only", SLAU144K section
 //! 1.4.4: a word access faults.
@@ -40,6 +41,7 @@ use std::collections::BTreeSet;
 
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
@@ -116,6 +118,9 @@ pub struct Shared {
     /// The NMI function of RST/NMI, if WDTCTL selects it: see
     /// [`crate::reset`].
     pub nmi: Option<Nmi>,
+    /// When the core last entered each vector's handler: see
+    /// [`crate::i2c`].
+    pub entered: [Option<Time>; 32],
 }
 
 impl Shared {
@@ -152,6 +157,7 @@ impl Shared {
             accvifg: false,
             rst,
             nmi: None,
+            entered: [None; 32],
         })
     }
 }
@@ -576,7 +582,11 @@ impl Peripheral for Sfr {
     }
 
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+        let time = cx.time();
         let shared = cx.shared_mut::<Shared>();
+        if let Some(entered) = shared.entered.get_mut(vector as usize) {
+            *entered = Some(time);
+        }
         if vector == NMI {
             shared.sfr[IE1] &= !(ie1::NMIIE | ie1::OFIE | ie1::ACCVIE);
         }

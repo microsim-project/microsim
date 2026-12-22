@@ -101,6 +101,17 @@
 //! USCI30, a read of UCBxRXBUF from the fall of SCL after the 6th bit of the
 //! next character to the fall after the 7th.
 //!
+//! USCI20, undefined too: a master transmitter with UCMM set waits for
+//! UCBxTXBUF after an acknowledge in which, once it let SCL go, another
+//! device held SCL low and SDA fell, a slave that stretched a NACK and then
+//! gave an ACK. UCMM stands in for the erratum's two masters generating
+//! SCL. USCI29, undefined: UCBxTXIFG cleared by a NACK, or UCSTPIFG,
+//! UCSTTIFG or UCNACKIFG cleared by a START or STOP, while the flag and its
+//! enable are set and the core's handler for it has not started since the
+//! flag was set. SLAZ440K gives the window as "~6 CPU clock cycles" after
+//! the request, but the model knows neither GIE nor how far the core is, so
+//! it faults whenever such a clear comes before the handler starts.
+//!
 //! # Interrupts
 //!
 //! UCALIFG, UCNACKIFG, UCSTTIFG and UCSTPIFG with their enables in
@@ -193,6 +204,8 @@ pub mod stat {
     pub const WRITABLE: u8 = 0x80 | UCGC | UCNACKIFG | UCSTPIFG | UCSTTIFG | UCALIFG;
     /// The flags that request the state change interrupt.
     pub const FLAGS: u8 = UCNACKIFG | UCSTPIFG | UCSTTIFG | UCALIFG;
+    /// The flags that SLAZ440K USCI29 is about.
+    pub const USCI29: u8 = UCNACKIFG | UCSTPIFG | UCSTTIFG;
 }
 
 /// UCBxI2CIE's UCSTTIE. SLAU144K section 17.4.10.
@@ -395,6 +408,10 @@ struct Master {
     /// The slave answered the second byte of a 10-bit receiver's address
     /// with a NACK, after which SLAZ440K USCI22 rules out a repeated START.
     nacked_10_bit: bool,
+    /// With UCMM set, SDA fell in the acknowledge of the master's byte while
+    /// another device held SCL low after the master let it go: SLAZ440K
+    /// USCI20's slave that stretches a NACK and then answers with an ACK.
+    ack_late: bool,
 }
 
 impl Master {
@@ -412,6 +429,7 @@ impl Master {
             transmitter: false,
             plan: VecDeque::new(),
             nacked_10_bit: false,
+            ack_late: false,
         }
     }
 
@@ -490,12 +508,17 @@ pub struct I2c {
     unread: bool,
     /// UCSTTIFG holds no defined value.
     stt_unsettled: bool,
+    /// The vectors of the receive and transmit interrupts.
+    vectors: (u32, u32),
+    /// When UCBxTXIFG, and each flag of UCBxSTAT by its bit, was last set.
+    tx_set: Time,
+    stat_set: [Time; 8],
 }
 
 impl I2c {
     /// The I2C module on SCL and SDA, `signals`, whose flags in IFG2 are
-    /// `flags`, receive and transmit.
-    pub fn new(signals: [Signal; 2], flags: (u8, u8)) -> I2c {
+    /// `flags`, receive and transmit, and whose interrupts are `vectors`.
+    pub fn new(signals: [Signal; 2], flags: (u8, u8), vectors: (u32, u32)) -> I2c {
         I2c {
             signals: Arc::new(signals),
             flags,
@@ -521,7 +544,64 @@ impl I2c {
             pending: false,
             unread: false,
             stt_unsettled: false,
+            vectors,
+            tx_set: Time::ZERO,
+            stat_set: [Time::ZERO; 8],
         }
+    }
+
+    /// UCBxTXIFG was set at `time`, outside the module.
+    pub fn tx_set(&mut self, time: Time) {
+        self.tx_set = time;
+    }
+
+    /// Set UCBxTXIFG.
+    fn set_tx(&mut self, cx: &mut BusCx) {
+        self.tx_set = cx.time();
+        flag(cx, self.flags.1, true);
+    }
+
+    /// Set the flags `bits` of UCBxSTAT at `time`.
+    fn set_stat(&mut self, bits: u8, time: Time, regs: &mut Registers) {
+        *regs.stat |= bits;
+        for bit in (0..8).filter(|bit| bits & 1 << bit != 0) {
+            self.stat_set[bit] = time;
+        }
+    }
+
+    /// SLAZ440K USCI29: one of `bits` of UCBxSTAT, or UCBxTXIFG with `tx`,
+    /// clears itself at `time` while it requests its interrupt, and the
+    /// core's handler for it has not started since the flag was set. The
+    /// core enters a handler in 6 cycles, and the window is "~6 CPU clock
+    /// cycles" after the request, but GIE is not known here: any such clear
+    /// faults.
+    fn usci29(
+        &self,
+        bits: u8,
+        tx: bool,
+        time: Time,
+        regs: &Registers,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let taken = |vector: u32, set: Time| {
+            let entered = shared.entered.get(vector as usize).copied().flatten();
+            entered.is_some_and(|at| at >= set && time >= at)
+        };
+        let requesting = *regs.stat & regs.i2cie & bits & stat::USCI29;
+        let mut stat = (0..8).filter(|bit| requesting & 1 << bit != 0);
+        let stat = stat.any(|bit| !taken(self.vectors.0, self.stat_set[bit]));
+        let mask = self.flags.1;
+        let tx = tx
+            && shared.sfr[IFG2] & shared.sfr[IE2] & mask != 0
+            && !taken(self.vectors.1, self.tx_set);
+        if stat || tx {
+            return Err(PeripheralFault::Undefined {
+                what: "an I2C flag that clears itself while it requests its interrupt, before the \
+                       core takes it, which SLAZ440K USCI29 says can call TRAPINT",
+            });
+        }
+        Ok(())
     }
 
     /// Check what the registers set up, as UCSWRST is cleared with BRCLK
@@ -591,7 +671,7 @@ impl I2c {
     /// Stop, as UCSWRST is set: the module lets the bus go.
     pub fn stop(&mut self) {
         let signals = Arc::clone(&self.signals);
-        *self = I2c::new((*signals).clone(), self.flags);
+        *self = I2c::new((*signals).clone(), self.flags, self.vectors);
     }
 
     /// Whether the master needs BRCLK.
@@ -749,16 +829,37 @@ impl I2c {
         self.bus[line as usize] = high;
         let scl = self.bus[Line::Scl as usize];
         match (line, high) {
-            (Line::Sda, false) if scl => self.started(regs),
-            (Line::Sda, true) if scl => self.stopped(time, regs),
-            (Line::Sda, _) => Ok(()),
+            (Line::Sda, false) if scl => self.started(time, regs, cx),
+            (Line::Sda, true) if scl => self.stopped(time, regs, cx),
+            (Line::Sda, false) => {
+                self.sda_fell(regs);
+                Ok(())
+            }
+            (Line::Sda, true) => Ok(()),
             (Line::Scl, true) => self.rise(time, regs),
             (Line::Scl, false) => self.fall(time, regs, cx),
         }
     }
 
+    /// SDA fell while SCL is low. In the acknowledge of a byte that a master
+    /// with UCMM set sends, after it let SCL go, that is SLAZ440K USCI20's
+    /// conditions 2 and 3: a slave that stretched the low half while it gave
+    /// a NACK, and gives an ACK.
+    fn sda_fell(&mut self, regs: &Registers) {
+        let Some(master) = self.master.as_mut() else { return };
+        let ack = matches!(master.symbol, Symbol::Bit(_)) && master.bits == 8;
+        if ack && master.rising && master.kind != Kind::Receive && regs.multi() {
+            master.ack_late = true;
+        }
+    }
+
     /// A START, or a repeated START.
-    fn started(&mut self, regs: &mut Registers) -> Result<(), PeripheralFault> {
+    fn started(
+        &mut self,
+        time: Time,
+        regs: &mut Registers,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
         let expected = self
             .master
             .as_ref()
@@ -773,6 +874,7 @@ impl I2c {
             return Err(usci26());
         }
         self.busy = true;
+        self.usci29(stat::UCSTPIFG | stat::UCNACKIFG, false, time, regs, cx)?;
         *regs.stat &= !(stat::UCSTPIFG | stat::UCNACKIFG | stat::UCGC);
         (self.byte, self.count, self.rose) = (0, 0, false);
         self.slave = Slave::Address(1);
@@ -781,7 +883,12 @@ impl I2c {
     }
 
     /// A STOP.
-    fn stopped(&mut self, time: Time, regs: &mut Registers) -> Result<(), PeripheralFault> {
+    fn stopped(
+        &mut self,
+        time: Time,
+        regs: &mut Registers,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
         if self.master.is_some() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a STOP of another device in the middle of the master's transfer, which \
@@ -789,10 +896,11 @@ impl I2c {
             });
         }
         (self.busy, self.stopped) = (false, Some(time));
+        self.usci29(stat::UCSTTIFG, false, time, regs, cx)?;
         *regs.stat &= !stat::UCSTTIFG;
         self.stt_unsettled = false;
         if !regs.master() {
-            *regs.stat |= stat::UCSTPIFG;
+            self.set_stat(stat::UCSTPIFG, time, regs);
         }
         (self.slave, self.tenbit) = (Slave::Idle, false);
         self.release_slave();
@@ -967,11 +1075,11 @@ impl I2c {
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        *regs.stat |= stat::UCSTTIFG;
+        self.set_stat(stat::UCSTTIFG, time, regs);
         self.stt_unsettled = false;
         if transmit {
             *regs.ctl1 |= ctl1::UCTR;
-            flag(cx, self.flags.1, true);
+            self.set_tx(cx);
             self.pending = false;
             self.slave = Slave::Transmitting;
             self.slave_stall(time, Stall::Addressed, cx);
@@ -1016,7 +1124,7 @@ impl I2c {
     /// which sets UCBxTXIFG.
     fn load(&mut self, regs: &Registers, cx: &mut BusCx) {
         (self.out, self.pending) = (regs.txbuf, false);
-        flag(cx, self.flags.1, true);
+        self.set_tx(cx);
     }
 
     /// Put a character in UCBxRXBUF, which sets UCBxRXIFG.
@@ -1052,7 +1160,7 @@ impl I2c {
                     master.transmitter = regs.ctl1(ctl1::UCTR);
                     master.plan = plan(regs);
                     if master.transmitter {
-                        self.pending = false;
+                        (self.pending, self.tx_set) = (false, cx.time());
                         flag(cx, self.flags.1, true);
                     }
                 }
@@ -1177,6 +1285,7 @@ impl I2c {
     fn begin(&mut self, kind: Kind, byte: u8, time: Time) {
         let master = self.master.as_mut().expect("a master begins a byte");
         (master.kind, master.byte, master.bits, master.ack) = (kind, byte, 0, false);
+        master.ack_late = false;
         let symbol = master.bit();
         master.next(symbol, time);
     }
@@ -1258,12 +1367,16 @@ impl I2c {
         let master = self.master.as_mut().expect("a master was answered");
         let address = master.kind == Kind::Address;
         master.nacked_10_bit = address && master.plan.front() == Some(&Planned::Restart);
-        *regs.stat |= stat::UCNACKIFG;
+        let transmitter = master.transmitter;
+        self.set_stat(stat::UCNACKIFG, time, regs);
         *regs.ctl1 &= !ctl1::UCTXSTT;
         self.pending = false;
         let tx = self.flags.1;
-        match (restart && master.transmitter, address) {
-            (false, _) => flag(cx, tx, false),
+        match (restart && transmitter, address) {
+            (false, _) => {
+                self.usci29(0, true, time, regs, cx)?;
+                flag(cx, tx, false);
+            }
             // SLAZ440K USCI25: "TXIFG is not reset after a NACK is received
             // if the master is configured to send a restart".
             (true, false) => {}
@@ -1313,11 +1426,18 @@ impl I2c {
             self.end(time, regs);
         } else if self.pending {
             self.pending = false;
-            flag(cx, self.flags.1, true);
+            self.set_tx(cx);
             self.begin(Kind::Transmit, regs.txbuf, time);
         } else {
             let master = self.master.as_mut().expect("a master transmits");
             (master.stall, master.reference) = (Some(Stall::TxEmpty), time);
+            if master.ack_late {
+                return Err(PeripheralFault::Undefined {
+                    what: "a multi-master transmitter waiting for UCBxTXBUF after its slave held \
+                           SCL low through the acknowledge and turned its NACK into an ACK, \
+                           which SLAZ440K USCI20 says can upset the bus",
+                });
+            }
         }
         Ok(())
     }

@@ -1003,3 +1003,149 @@ fn reading_ucbxrxbuf_during_the_7th_bit_of_the_next_character_faults() {
     run_to(&mut mcu, Time::from_ms(1));
     assert_eq!(r(&mcu, 5), 0x12);
 }
+
+/// A master transmitter with `ctl0` in UCB0CTL0 that sends the address 7Fh
+/// and never writes UCB0TXBUF, and a slave that holds SCL low through the
+/// acknowledge, with SDA left high for a NACK, then pulls SDA low for an ACK
+/// 20 µs on, after the master has let SCL go, and lets SCL go 2 µs later.
+fn late_ack(ctl0: u8) -> Standalone {
+    let program = match ctl0 {
+        0x2f => msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0xc0, &0x0026
+             bis.b #0xc0, &0x0041
+             mov.b #0x2f, &0x0068
+             mov.b #0x81, &0x0069
+             mov.b #10, &0x006a
+             mov #0x7f, &0x011a
+             bic.b #0x01, &0x0069
+             bis.b #0x12, &0x0069
+             jmp ."
+        ),
+        _ => msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0xc0, &0x0026
+             bis.b #0xc0, &0x0041
+             mov.b #0x0f, &0x0068
+             mov.b #0x81, &0x0069
+             mov.b #10, &0x006a
+             mov #0x7f, &0x011a
+             bic.b #0x01, &0x0069
+             bis.b #0x12, &0x0069
+             jmp ."
+        ),
+    };
+    let mut mcu = board(program);
+    let (scl, sda) = (mcu.pin("P1.6").unwrap(), mcu.pin("P1.7").unwrap());
+    let mut bench = mcu.sim.build_component("stretching slave", None).on(mcu.rails);
+    let hold = bench.add_driver(scl, Electrical::PLACEHOLDER);
+    let answer = bench.add_driver(sda, Electrical::PLACEHOLDER);
+    bench.spawn(move |cx| async move {
+        // Wait until SCL is `$high`, from the other level.
+        macro_rules! edge {
+            ($high:expr) => {
+                while (cx.level(scl) == Level::High) == $high {
+                    cx.changed(scl).await;
+                }
+                while (cx.level(scl) == Level::High) != $high {
+                    cx.changed(scl).await;
+                }
+            };
+        }
+        while cx.level(sda) != Level::Low {
+            cx.changed(sda).await;
+        }
+        for _ in 0..8 {
+            edge!(true);
+        }
+        edge!(false);
+        cx.drive(hold, Drive::Low);
+        cx.delay(Time::from_us(20)).await;
+        cx.drive(answer, Drive::Low);
+        cx.delay(Time::from_us(2)).await;
+        cx.drive(hold, Drive::HighZ);
+        edge!(false);
+        cx.delay(Time::from_us(1)).await;
+        cx.drive(answer, Drive::HighZ);
+    });
+    mcu
+}
+
+/// SLAZ440K USCI20: a master transmitter with UCMM set "can cause
+/// unpredictable bus behavior" when the slave stretches "the SCL low phase
+/// of an ACK period while outputting NACK", "drives ACK on SDA after the
+/// USCI has already released SCL", and "the transmit buffer has not been
+/// loaded" in time. That is undefined.
+#[test]
+fn a_late_ack_to_a_multi_master_transmitter_waiting_for_ucb0txbuf_is_undefined() {
+    let mut mcu = late_ack(0x2f);
+    assert!(by_erratum(&usci_fault_by(&mut mcu, Time::from_ms(1)), "USCI20"));
+}
+
+/// Without UCMM the late ACK is only a stretched clock: the master takes
+/// the ACK and waits for UCB0TXBUF with SCL low. SLAU144K section
+/// 17.3.4.2.1.
+#[test]
+fn a_late_ack_without_ucmm_is_a_stretched_acknowledge() {
+    let mut mcu = late_ack(0x0f);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(decoded(&mcu), ["S", "FE+"]);
+    assert_eq!(mcu.nets().level(mcu.pin("P1.6").unwrap()), Level::Low);
+}
+
+/// A slave at 48h with UCSTPIE and GIE set, whose handler clears
+/// UCSTPIFG and counts in R5, and a controller that addresses it, makes a
+/// STOP, and a START again `gap` after it.
+fn stop_then_start(gap: Time) -> Standalone {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x07, &0x0068
+         mov #0x48, &0x0118
+         bic.b #0x01, &0x0069
+         mov.b #0x04, &0x006c
+         clr r5
+         eint
+         jmp .
+     isr:
+         bic.b #0x04, &0x006d
+         inc r5
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 23
+         .word isr"
+    ));
+    with_controller(&mut mcu, move |bus| async move {
+        bus.start().await;
+        bus.send(0x90).await;
+        bus.stop().await;
+        bus.cx.delay(gap).await;
+        Controller { quarter: Time::from_ns(500), ..bus }.start().await;
+        bus.stop().await;
+    });
+    mcu
+}
+
+/// SLAZ440K USCI29: "A pending UCSTPIFG, UCSTTIFG, or UCNACKIFG interrupt
+/// request is cleared by a following Start condition", and if that comes
+/// "within a critical time window (~6 CPU clock cycles) after a USCI
+/// interrupt request occurs and before the interrupt servicing is
+/// initiated" the device calls TRAPINT. A START 3.5 µs after the STOP comes
+/// before the core, which takes 6 cycles of 1 µs to enter a handler, can
+/// start it. That is undefined.
+#[test]
+fn a_start_that_clears_a_pending_ucstpifg_is_undefined() {
+    let mut mcu = stop_then_start(Time::ZERO);
+    assert!(by_erratum(&usci_fault_by(&mut mcu, Time::from_ms(1)), "USCI29"));
+}
+
+/// A START 50 µs after the STOP comes once the handler has cleared
+/// UCSTPIFG. SLAZ440K USCI29.
+#[test]
+fn a_start_after_the_handler_cleared_ucstpifg_is_no_usci29() {
+    let mut mcu = stop_then_start(Time::from_us(50));
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(r(&mcu, 5), 2);
+}
