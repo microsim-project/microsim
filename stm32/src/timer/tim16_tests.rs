@@ -549,6 +549,39 @@ fn bkinp_inverts_the_break_input_before_bkp_selects_its_active_level() {
     }
 }
 
+/// RM0490 rev 6 section 20.6.14: with BKF at 0001 the filter samples at CK_INT
+/// with N = 2, and at 0100 at fDTS / 2 with N = 6: "N consecutive events are
+/// needed to validate a transition on the output". A shorter pulse is no break.
+/// The sample at a cycle has the level from before it.
+#[test]
+fn bkf_filters_the_break_input() {
+    for (bkf, first, last) in [(0b0000, 100, 100), (0b0001, 101, 102), (0b0100, 102, 112)] {
+        let mut b = bench();
+        b.drive_break(Drive::High, 40).at(50).set(reg::BDTR, MOE | BKE | bkf << 16);
+        b.drive_break(Drive::Low, 80);
+        b.drive_break(Drive::High, 80 + (last - first).max(1)).at(99);
+        let flag = if bkf == 0 { BIF } else { 0 };
+        assert_eq!(b.read(reg::SR), flag, "BKF {bkf:04b} and a pulse too short for it");
+        if bkf == 0 {
+            continue;
+        }
+        b.drive_break(Drive::Low, 100);
+        assert_eq!(b.at(last - 1).read(reg::SR), 0, "BKF {bkf:04b}");
+        assert_eq!(b.at(last).read(reg::SR), BIF, "BKF {bkf:04b}");
+        assert_eq!(b.read(reg::BDTR) & MOE, 0);
+    }
+}
+
+/// RM0490 rev 6 section 20.6.14, BKF 0000: "No filter, BRK acts
+/// asynchronously", also with CKD dividing fDTS, unlike TIx.
+#[test]
+fn a_break_without_a_filter_is_immediate_whatever_ckd() {
+    let mut b = bench();
+    b.set(reg::CR1, 0b10 << 8).drive_break(Drive::High, 40).at(50).set(reg::BDTR, MOE | BKE);
+    b.drive_break(Drive::Low, 101);
+    assert_eq!(b.at(101).read(reg::SR), BIF);
+}
+
 /// RM0490 rev 6 section 20.6.17: with BKINE clear, "BKIN input disabled".
 #[test]
 fn bkine_clear_disconnects_the_break_input() {
@@ -697,10 +730,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.set(reg::CCMR1, 0b01);
     assert_eq!(b.write(reg::CCER, CC1NE), refused("TIMx_CCER CCxNE on a channel that captures"));
     b.set(reg::CCMR1, 0);
-    assert_eq!(
-        b.write(reg::BDTR, 0b0001 << 16),
-        refused("the timer break input filters (BKF, BK2F)")
-    );
     let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
     assert_eq!(b.write(reg::BDTR, 1 << 26), refused(bidirectional), "BKDSRM");
     assert_eq!(b.write(reg::BDTR, 1 << 28), refused(bidirectional), "BKBID");

@@ -1,5 +1,5 @@
-//! The digital filters of TIx and ETR (RM0490 rev 6 sections 18.4.3 and
-//! 18.4.7).
+//! The digital filters of TIx, ETR and the break inputs (RM0490 rev 6 sections
+//! 17.4.20, 18.4.3 and 18.4.7).
 //!
 //! A filter samples its input at CK_INT, or at a part of fDTS, which CKD
 //! divides from CK_INT, and "N consecutive events are needed to validate a
@@ -7,7 +7,7 @@
 //! with the new level. A sample at a cycle has the level from before it, as a
 //! flip-flop does, so a change is in the next sample. With the filter off,
 //! every change passes at once if CKD is 00, and else at the next sample at
-//! fDTS.
+//! fDTS. A break input without a filter passes at once in either case.
 // TODO: measure on hardware the phase of the samples (the model: the cycles
 // that the sampling period divides), and whether the output changes with the
 // Nth sample or later.
@@ -25,8 +25,8 @@ impl Sampling {
     /// Every change passes at once.
     pub(super) const DIRECT: Sampling = Sampling { period: 1, count: 1 };
 
-    /// The sampling for `bits`, ICxF or ETF, with CKD as in `cr1`, and with
-    /// `ck_int` HCLK cycles per timer clock cycle.
+    /// The sampling for `bits`, ICxF, ETF or BKF, with CKD as in `cr1`, and
+    /// with `ck_int` HCLK cycles per timer clock cycle.
     pub(super) fn new(bits: u32, cr1: u32, ck_int: u64) -> Self {
         let dts = ck_int << ((cr1 & CKD) >> 8);
         let (period, count) = match bits {

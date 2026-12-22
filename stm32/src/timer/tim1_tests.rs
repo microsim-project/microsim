@@ -345,6 +345,22 @@ fn bk2inp_and_bk2p_select_the_active_level_of_bkin2() {
     }
 }
 
+/// RM0490 rev 6 section 17.4.20: BK2F filters BKIN2 and BKF BKIN, each on its
+/// own. 0010 is 4 samples at CK_INT.
+#[test]
+fn each_break_input_has_its_filter() {
+    for (which, field, flag) in [(0, 16, BIF), (1, 20, B2IF)] {
+        for (filtered, at) in [(field, 104), (36 - field, 100)] {
+            let mut b = bench();
+            b.drive_break(0, Drive::High, 40).drive_break(1, Drive::High, 40).at(50);
+            b.set(reg::BDTR, MOE | OSSI | OSSR | BKE | BK2E | 0b0010 << filtered);
+            b.drive_break(which, Drive::Low, 100);
+            assert_eq!(b.at(at - 1).read(reg::SR), 0, "BKIN{which} and bit {filtered}");
+            assert_eq!(b.at(at).read(reg::SR), flag, "BKIN{which} and bit {filtered}");
+        }
+    }
+}
+
 /// RM0490 rev 6 section 17.4.6: B2G, bit 8 of TIM1_EGR: "A break 2 event is
 /// generated. MOE bit is cleared and B2IF flag is set."
 #[test]
@@ -491,11 +507,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         refused("a timer output idle level (OISx, OISxN) other than the inactive level")
     );
     b.set(reg::CR2, 0).set(reg::CCER, 0).set(reg::BDTR, 0);
-    assert_eq!(
-        b.write(reg::BDTR, 0b0001 << 20),
-        refused("the timer break input filters (BKF, BK2F)"),
-        "BK2F"
-    );
     let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
     assert_eq!(b.write(reg::BDTR, 1 << 27), refused(bidirectional), "BK2DSRM");
     assert_eq!(b.write(reg::BDTR, 1 << 29), refused(bidirectional), "BK2BID");

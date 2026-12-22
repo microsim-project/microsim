@@ -110,12 +110,13 @@
 //! break that becomes requested clears MOE and sets BIF or B2IF at the edge
 //! where the GPIO port passes the change. While it is requested, MOE cannot
 //! be set, by software or by AOE, and BIF or B2IF cannot be cleared (section
-//! 17.3.16). BIE enables the interrupt of both flags. A write of BKE, BKP,
-//! BK2E or BK2P acts from the cycle at which a read shows it, one APB clock
-//! cycle after the write. Neither break forces another level on the outputs
-//! than MOE clear does, as the model keeps OISx and OISxN at the inactive
-//! levels that break 2 forces. On a chip that ORs its internal break sources
-//! with BKIN after BKP, they reach the timer on the signal `<TIMx>_BRK_ACTH`
+//! 17.3.16). BKF and BK2F filter the inputs (see `timer/filter.rs`). BIE
+//! enables the interrupt of both flags. A write of BKE, BKP, BK2E or BK2P acts
+//! from the cycle at which a read shows it, one APB clock cycle after the
+//! write. Neither break forces another level on the outputs than MOE clear
+//! does, as the model keeps OISx and OISxN at the inactive levels that break 2
+//! forces. On a chip that ORs its internal break sources with BKIN after BKP,
+//! they reach the timer on the signal `<TIMx>_BRK_ACTH`
 //! (see [`internal_break_of`]).
 //!
 //! In one-pulse mode (OPM) the counter stops "at the next update event
@@ -255,7 +256,7 @@
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
 //! narrow for, writing TIM2's TIMx_CNT with UIFREMAP set while `CNT[31]` is 1,
 //! as UIFCPY hides what happens to it, CCxNE on a channel that captures, the
-//! break input filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM),
+//! bidirectional break inputs (BKBID, BKDSRM),
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
@@ -1676,6 +1677,19 @@ impl BreakSource {
     fn flag(self) -> u32 {
         if self == BreakSource::Bkin2 { B2IF } else { BIF }
     }
+
+    /// How its filter samples, with TIMx_BDTR and TIMx_CR1 at `bdtr` and `cr1`,
+    /// and `ck_int` HCLK cycles per timer clock cycle. Without a filter, the
+    /// input acts "asynchronously" (section 17.4.20), whatever CKD says. The
+    /// internal sources join after the filter (figure 100).
+    fn sampling(self, bdtr: u32, cr1: u32, ck_int: u64) -> Sampling {
+        let bits = match self {
+            BreakSource::Bkin => (bdtr & BKF) >> BKF.trailing_zeros(),
+            BreakSource::Bkin2 => (bdtr & BK2F) >> BK2F.trailing_zeros(),
+            BreakSource::Internal => 0,
+        };
+        if bits == 0 { Sampling::DIRECT } else { Sampling::new(bits, cr1, ck_int) }
+    }
 }
 
 /// A break input, and the break it requests.
@@ -1687,6 +1701,8 @@ struct Break {
     /// the level after them.
     seen: Cursor,
     level: Level,
+    /// The filter of BKF or BK2F.
+    filter: Filter,
     /// Whether the break was enabled and requested at the last look.
     enabled: bool,
     active: bool,
@@ -1694,8 +1710,9 @@ struct Break {
 
 impl Break {
     fn new(source: BreakSource, net: NetId) -> Self {
-        let seen = Cursor::START;
-        Break { source, net, seen, level: Level::Floating, enabled: false, active: false }
+        let level = Level::Floating;
+        let filter = Filter::new(level);
+        Break { source, net, seen: Cursor::START, level, filter, enabled: false, active: false }
     }
 }
 
@@ -2445,8 +2462,11 @@ impl Regs {
             }
         }
         for (which, brk) in self.breaks.iter_mut().enumerate() {
-            for change in nets.changes_since(brk.net, &mut brk.seen, now) {
-                events.push((change.time, Event::Break(which, change.to)));
+            let changes = nets.changes_since(brk.net, &mut brk.seen, now);
+            let changes = changes.map(|change| (clock.edge_at_or_after(change.time), change.to));
+            let sampling = brk.source.sampling(self.bdtr, self.cr1, unit);
+            for (cycle, level) in brk.filter.follow(changes, cx.cycle, sampling) {
+                events.push((clock.time_of_edge(cycle), Event::Break(which, level)));
             }
         }
         if self.breaks_pending && self.breaks_at <= cx.cycle {
@@ -2649,7 +2669,8 @@ impl Regs {
         let pulse = self.pulse_ends().filter(|&end| end > cycle).min();
         let captures = self.capturing().map(|index| &self.channels[index].filter);
         let triggers = self.slave.inputs.iter().filter(|input| input.used);
-        let filters = captures.chain(triggers.map(|input| &input.filter));
+        let breaks_in = self.breaks.iter().map(|brk| &brk.filter);
+        let filters = captures.chain(triggers.map(|input| &input.filter)).chain(breaks_in);
         let filtered = filters.filter_map(|filter| filter.due).min();
         let event = event.into_iter().chain(filtered).min();
         event.into_iter().chain(pending).chain(settled).chain(breaks).chain(pulse).min()
@@ -3147,11 +3168,6 @@ impl Regs {
         }
         if value & LOCK != 0 {
             return Err(PeripheralFault::Unmodelled { what: "timer register locking (LOCK)" });
-        }
-        if value & (BKF | BK2F) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the timer break input filters (BKF, BK2F)",
-            });
         }
         if value & (BKDSRM | BKBID | BK2DSRM | BK2BID) != 0 {
             return Err(PeripheralFault::Unmodelled {
