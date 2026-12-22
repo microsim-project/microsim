@@ -29,8 +29,10 @@
 //! channel is paced by it, which a second net says, so that it need not
 //! wake at every wrap otherwise.
 
+use std::ops::Bound;
+
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock};
 
 use crate::pio::just_before;
@@ -169,10 +171,9 @@ impl Pulse {
             return 0;
         }
         let (start, end) = (clock.time_of_edge(from), clock.time_of_edge(to - 1));
-        let history = nets.history(self.pulse.0);
-        let first = history.partition_point(|&(time, _)| time <= start);
         let (mut high, mut at, mut pulses) = (nets.level_at(self.pulse.0, start), from, 0);
-        for &(time, level) in history[first..].iter().take_while(|&&(time, _)| time <= end) {
+        let window = (Bound::Excluded(start), Bound::Included(end));
+        for Change { time, to: level, .. } in nets.changes_in(self.pulse.0, window) {
             let edge = clock.edge_at_or_after(time);
             if high == Level::High {
                 pulses += edge - at;

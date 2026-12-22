@@ -235,7 +235,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Cursor, Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
@@ -1325,7 +1325,7 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
                 net,
                 acknowledge: cx.signal(&dmamux::acknowledge_of(&signal)),
                 ready: cx.signal(&dmamux::ready_of(&signal)),
-                seen: 0,
+                seen: Cursor::START,
                 raised: false,
                 driven: None,
                 overrun: false,
@@ -1372,9 +1372,9 @@ struct Pins {
 #[derive(Clone)]
 struct Break {
     net: NetId,
-    /// How many entries of the input's history are seen, as for a channel's
-    /// input, and the level after them.
-    seen: usize,
+    /// How far the input's changes are seen, as for a channel's input, and
+    /// the level after them.
+    seen: Cursor,
     level: Level,
     /// Whether the break was enabled and requested at the last look.
     enabled: bool,
@@ -1386,10 +1386,10 @@ struct Break {
 struct Request {
     driver: DriverId,
     net: NetId,
-    /// The signal on which the DMA acknowledges it, and how many entries of
-    /// its history are seen. Each change is an acknowledge.
+    /// The signal on which the DMA acknowledges it, and how far its changes
+    /// are seen. Each change is an acknowledge.
     acknowledge: NetId,
-    seen: usize,
+    seen: Cursor,
     /// The signal that is high while a DMA channel waits for it.
     ready: NetId,
     /// Raised by its event, and not acknowledged yet.
@@ -1428,11 +1428,11 @@ struct Channel {
     /// level, from which the dead-time counts.
     ref_seen: bool,
     ref_at: u64,
-    /// Input capture: how many entries of the input's history are seen,
-    /// whether it was high after them, and the active edges the prescaler
-    /// has counted. A count of entries rather than a time, as a change can
-    /// reach the input at the edge being processed after the timer saw it.
-    seen: usize,
+    /// Input capture: how far the input's changes are seen, whether it was
+    /// high after them, and the active edges the prescaler has counted. A
+    /// cursor rather than a time, as a change can reach the input at the edge
+    /// being processed after the timer saw it.
+    seen: Cursor,
     high: bool,
     events: u32,
 }
@@ -1538,7 +1538,7 @@ impl Regs {
             .into_iter()
             .map(|net| Break {
                 net,
-                seen: 0,
+                seen: Cursor::START,
                 level: Level::Floating,
                 enabled: false,
                 active: false,
@@ -1557,7 +1557,7 @@ impl Regs {
                 driven_n: Drive::HighZ,
                 ref_seen: false,
                 ref_at: 0,
-                seen: 0,
+                seen: Cursor::START,
                 high: false,
                 events: 0,
             })
@@ -1689,10 +1689,7 @@ impl Regs {
     fn follow_acknowledges(&mut self, cx: &BusCx) {
         let now = cx.time();
         for (index, request) in self.requests.iter_mut().enumerate() {
-            let history = cx.nets.history(request.acknowledge);
-            let seen = request.seen + history[request.seen..].partition_point(|&(t, _)| t <= now);
-            if seen > request.seen {
-                request.seen = seen;
+            if cx.nets.changes_since(request.acknowledge, &mut request.seen, now).next().is_some() {
                 request.raised = false;
                 self.acknowledged = Some(index);
             }
@@ -1971,22 +1968,15 @@ impl Regs {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut events = Vec::new();
         let nets = cx.nets;
-        let unseen = |seen: &mut usize, net: NetId| {
-            let history = nets.history(net);
-            let end = *seen + history[*seen..].partition_point(|&(time, _)| time <= now);
-            let entries = &history[*seen..end];
-            *seen = end;
-            entries
-        };
         for index in self.capturing().collect::<Vec<_>>() {
             let net = self.input_of(index);
-            for &(time, level) in unseen(&mut self.channels[index].seen, net) {
-                events.push((time, Event::Capture(index, net, level)));
+            for change in nets.changes_since(net, &mut self.channels[index].seen, now) {
+                events.push((change.time, Event::Capture(index, net, change.to)));
             }
         }
         for (which, brk) in self.breaks.iter_mut().enumerate() {
-            for &(time, level) in unseen(&mut brk.seen, brk.net) {
-                events.push((time, Event::Break(which, level)));
+            for change in nets.changes_since(brk.net, &mut brk.seen, now) {
+                events.push((change.time, Event::Break(which, change.to)));
             }
         }
         if self.breaks_pending && self.breaks_at <= cx.cycle {
@@ -2147,7 +2137,7 @@ impl Regs {
         if let Some(finding) = Finding::unclear_input(level, net, now, "a timer's input capture") {
             cx.report(finding);
         }
-        let seen = cx.nets.history(net).partition_point(|&(time, _)| time <= now);
+        let seen = cx.nets.cursor(net, now);
         let channel = &mut self.channels[index];
         (channel.seen, channel.high, channel.events) = (seen, level == Level::High, 0);
     }

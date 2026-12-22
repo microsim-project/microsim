@@ -27,11 +27,13 @@
 // whether T2's low counter runs freely in the T2 modes rather than starting
 // at the access, as the datasheet does not say.
 
+use std::ops::Bound;
+
 use microsim_core::PeripheralFault;
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Change, Drive, Level};
 
 use super::{CB1, CB2, SR, Via};
 
@@ -176,8 +178,7 @@ impl Via {
         if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
             cx.report(finding);
         }
-        let history = cx.nets.history(net);
-        let last = history[history.partition_point(|&(at, _)| at <= time) - 1].0;
+        let (last, _) = cx.nets.stretch_at(net, time);
         if last != Time::ZERO && last + T_SR2 > time {
             cx.report(Finding::setup_time(net, time, BY));
         }
@@ -244,15 +245,12 @@ impl Via {
     fn run_external(&mut self, mode: Mode, cx: &mut BusCx) {
         let Some(mut external) = self.shift.external.take() else { return };
         let net = self.pins.control[2];
-        let history = cx.nets.history(net);
         let two_cycles = 2_000_000_000_000 / cx.clock.hz();
         let short = |since: Option<Time>, time: Time| {
             since.is_some_and(|since| time.as_ps() - since.as_ps() < two_cycles)
         };
-        let first = history.partition_point(|&(at, _)| at <= external.seen).max(1);
-        let last = history.partition_point(|&(at, _)| at <= cx.time());
-        for index in first..last {
-            let (before, (time, level)) = (history[index - 1].1, history[index]);
+        let unseen = (Bound::Excluded(external.seen), Bound::Included(cx.time()));
+        for Change { time, from: before, to: level } in cx.nets.changes_in(net, unseen) {
             match (before, level) {
                 // tICS and tICW, table 4-4b and figure 4-10.
                 (Level::High, Level::Low) => {

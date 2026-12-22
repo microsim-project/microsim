@@ -429,9 +429,10 @@ impl<'a> Controller<'a> {
     fn check_set_up(&self) -> Result<(), Stopped> {
         let late = self.cx.nets(|nets, clock| {
             let now = self.cx.now();
-            let period = clock.time_of_edge(now) - clock.time_of_edge(now - self.i2cclk);
-            let rose = nets.history(self.scl.input).last()?.0;
-            let changed = nets.history(self.sda.input).last()?.0;
+            let at = clock.time_of_edge(now);
+            let period = at - clock.time_of_edge(now - self.i2cclk);
+            let rose = nets.stretch_at(self.scl.input, at).0;
+            let changed = nets.stretch_at(self.sda.input, at).0;
             (changed + period > rose).then_some(rose)
         });
         match late {

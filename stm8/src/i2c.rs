@@ -96,8 +96,8 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Time, first, join};
+use microsim_core::sim::net::{Cursor, Drive, DriverId, Level, NetId};
+use microsim_core::sim::{first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
@@ -259,12 +259,12 @@ pub struct Regs {
     tra: bool,
     /// SR1 was read since the last access that a clearing sequence ends.
     sr1_read: bool,
-    /// The bus: BUSY, the levels of the lines as last seen, and the time of
-    /// the last change taken.
+    /// The bus: BUSY, the levels of the lines as last seen, and how far the
+    /// changes of SCL and SDA are taken.
     busy: bool,
     scl_level: Level,
     sda_level: Level,
-    seen: Option<Time>,
+    seen: [Cursor; 2],
     /// The cycle of the last STOP on the bus.
     free_at: u64,
     /// The master is on the bus, from its START to its STOP.
@@ -325,7 +325,7 @@ pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c
         busy: false,
         scl_level: Level::Floating,
         sda_level: Level::Floating,
-        seen: None,
+        seen: [Cursor::START; 2],
         free_at: 0,
         own: false,
         held: false,
@@ -879,15 +879,13 @@ impl Regs {
         let now = cx.time();
         let mut changes = Vec::new();
         for (net, sda) in [(self.pins.scl_pin, false), (self.pins.sda_pin, true)] {
-            for &(time, level) in cx.nets.history(net) {
-                if self.seen.is_none_or(|seen| time > seen) && time <= now {
-                    changes.push((time, sda, level));
-                }
+            let seen = &mut self.seen[usize::from(sda)];
+            for change in cx.nets.changes_since(net, seen, now) {
+                changes.push((change.time, sda, change.to));
             }
         }
         changes.sort_by_key(|&(time, sda, _)| (time, sda));
         for (time, sda, level) in changes {
-            self.seen = Some(time);
             if level == Level::Low {
                 self.busy = true;
             }

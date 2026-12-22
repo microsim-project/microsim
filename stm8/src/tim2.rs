@@ -129,7 +129,7 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -663,8 +663,10 @@ async fn behaviour(cx: Cx<Regs>) {
         for (driver, drive) in drives {
             cx.drive(driver, drive);
         }
+        let cycle = cx.now();
         for &net in &inputs {
-            let (time, level) = cx.nets(|nets, _| *nets.history(net).last().unwrap());
+            let (time, level) =
+                cx.nets(|nets, clock| nets.stretch_at(net, clock.time_of_edge(cycle)));
             if cx.regs(|regs| regs.unclear.is_none_or(|seen| seen < time))
                 && let Some(finding) = Finding::unclear_input(level, net, time, BY)
             {
@@ -960,14 +962,11 @@ impl Regs {
     fn next_break(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, bool, bool)> {
         let net = self.break_input()?;
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
-        let history = nets.history(net);
-        let start = history.partition_point(|&(time, _)| time < from);
-        let mut changes = history[start..].iter().take_while(|&&(time, _)| time < to);
-        let &(time, level) =
-            changes.find(|&&(_, level)| self.break_level(level) != self.breaking)?;
+        let mut changes = nets.changes_in(net, from..to);
+        let Change { time, to: level, .. } =
+            changes.find(|change| self.break_level(change.to) != self.breaking)?;
         let at = clock.edge_at_or_after(time + Time::from_ps(1));
-        let end = clock.time_of_edge(at);
-        let last = history[history.partition_point(|&(time, _)| time < end) - 1].1;
+        let last = nets.level_before(net, clock.time_of_edge(at));
         Some((at, self.break_level(level), self.break_level(last)))
     }
 
@@ -1057,15 +1056,11 @@ impl Regs {
         let edges = |index: usize| {
             let net = self.input(index).flatten()?;
             let falling = self.channels[index].ccer & CCP != 0;
-            let history = nets.history(net);
-            let start = history.partition_point(|&(time, _)| time < from).max(1);
-            let edges = history[start..].iter().zip(&history[start - 1..]);
-            let edges = edges.take_while(|((time, _), _)| *time < to);
             let wanted =
                 if falling { (Level::High, Level::Low) } else { (Level::Low, Level::High) };
-            let cycles =
-                edges.filter(move |&(&(_, level), &(_, before))| (before, level) == wanted);
-            Some(cycles.map(move |((time, _), _)| clock.edge_at_or_after(*time + Time::from_ps(1))))
+            let edges = nets.changes_in(net, from..to);
+            let edges = edges.filter(move |change| (change.from, change.to) == wanted);
+            Some(edges.map(move |change| clock.edge_at_or_after(change.time + Time::from_ps(1))))
         };
         let earliest = (0..self.channels.len()).filter_map(|i| edges(i)?.next()).min()?;
         let counts = (0..self.channels.len())
@@ -1112,9 +1107,8 @@ impl Regs {
     fn next_wake(&self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
         let end = clock.time_of_edge(cycle);
         let changes = self.inputs().into_iter().filter_map(|net| {
-            let history = nets.history(net);
-            let &(time, _) = history.get(history.partition_point(|&(time, _)| time < end))?;
-            Some(clock.edge_at_or_after(time + Time::from_ps(1)))
+            let change = nets.changes_in(net, end..).next()?;
+            Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         });
         let enabled = self.sr1 & self.ier;
         let pending = (0..8)

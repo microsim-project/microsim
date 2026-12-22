@@ -41,12 +41,13 @@
 //! note 2).
 
 use std::iter;
+use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Change, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::{
@@ -217,10 +218,9 @@ impl Regs {
             if inputs.analog >> line & 1 != 0 {
                 continue;
             }
-            let history = cx.nets.history(net);
-            let start = history.partition_point(|&(time, _)| time <= self.seen);
-            let mut high = history[start.saturating_sub(1)].1 == Level::High;
-            for &(time, level) in history[start..].iter().take_while(|&&(time, _)| time <= until) {
+            let mut high = cx.nets.level_at(net, self.seen) == Level::High;
+            let unseen = (Bound::Excluded(self.seen), Bound::Included(until));
+            for Change { time, to: level, .. } in cx.nets.changes_in(net, unseen) {
                 findings.extend(Finding::unclear_input(level, net, time, BY));
                 let now_high = level == Level::High;
                 let selected = if now_high { self.rtsr } else { self.ftsr };

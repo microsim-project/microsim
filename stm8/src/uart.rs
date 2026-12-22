@@ -542,9 +542,8 @@ async fn receive(cx: &Cx<Regs>) {
         // Find a falling edge since the receiver started looking, and set
         // IDLE if the line stays high for a frame first.
         let first = loop {
-            let (found, idle_at) = cx.nets(|nets, clock| {
-                cx.regs(|regs| (regs.start_edge(nets, clock), regs.idle_at(nets, clock)))
-            });
+            let cycle = cx.now();
+            let (found, idle_at) = cx.nets(|nets, clock| cx.regs(|r| r.look(nets, clock, cycle)));
             if let Some(first) = found {
                 break first;
             }
@@ -564,7 +563,7 @@ async fn receive(cx: &Cx<Regs>) {
         let level_at = |cycle: u64| {
             let (time, level) = cx.nets(|nets, clock| {
                 let time = clock.time_of_edge(cycle);
-                (time, level_before(nets, rx, time))
+                (time, nets.level_before(rx, time))
             });
             if let Some(finding) = Finding::unclear_input(level, rx, time, "a UART's receiver") {
                 cx.report(finding);
@@ -622,15 +621,6 @@ async fn receive(cx: &Cx<Regs>) {
             regs.receive(word, format, noise, !stop, now);
         });
     }
-}
-
-/// The level a net had just before `time`, leaving out a change at `time`
-/// itself, so that a sample does not depend on what else happens at the
-/// same instant.
-fn level_before(nets: &Nets, net: NetId, time: Time) -> Level {
-    let history = nets.history(net);
-    let index = history.partition_point(|&(changed, _)| changed < time);
-    history[index.saturating_sub(1)].1
 }
 
 impl Regs {
@@ -706,24 +696,32 @@ impl Regs {
         }
     }
 
+    /// What the receiver finds on RX at `cycle`: [`Regs::start_edge`] and
+    /// [`Regs::idle_at`].
+    fn look(&self, nets: &Nets, clock: &Clock, cycle: u64) -> (Option<u64>, Option<u64>) {
+        let now = clock.time_of_edge(cycle);
+        (self.start_edge(nets, clock, now), self.idle_at(nets, clock, now))
+    }
+
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell
-    /// since the receiver started looking and the receiver is on.
-    fn start_edge(&self, nets: &Nets, clock: &Clock) -> Option<u64> {
+    /// since the receiver started looking, by `now`, and the receiver is on.
+    fn start_edge(&self, nets: &Nets, clock: &Clock, now: Time) -> Option<u64> {
         if !self.receiver_on() {
             return None;
         }
-        let [.., (_, previous), (changed, level)] = *nets.history(self.rx) else { return None };
-        let edge = clock.edge_at_or_after(changed + Time::from_ps(1));
-        (level == Level::Low && previous == Level::High && edge >= self.search_from).then_some(edge)
+        let last = nets.changes_in(self.rx, ..=now).next_back()?;
+        let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
+        let fell = (last.from, last.to) == (Level::High, Level::Low);
+        (fell && edge >= self.search_from).then_some(edge)
     }
 
     /// The cycle at which IDLE is set if RX stays high, if a byte reached
-    /// DR since the last idle line and RX is high now.
-    fn idle_at(&self, nets: &Nets, clock: &Clock) -> Option<u64> {
+    /// DR since the last idle line and RX is high at `now`.
+    fn idle_at(&self, nets: &Nets, clock: &Clock, now: Time) -> Option<u64> {
         if !self.idle_armed || !self.receiver_on() {
             return None;
         }
-        let &(changed, level) = nets.history(self.rx).last()?;
+        let (changed, level) = nets.stretch_at(self.rx, now);
         if level != Level::High {
             return None;
         }

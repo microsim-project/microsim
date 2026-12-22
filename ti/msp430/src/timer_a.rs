@@ -82,11 +82,12 @@
 // TAR reads after a write of 0 to TACCR0 has stopped it.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
@@ -621,11 +622,8 @@ impl Regs {
                            internal signal",
                 });
             };
-            let history = cx.nets.history(net);
-            let start = history.partition_point(|&(time, _)| time <= from).max(1);
-            let changes = history[start..].iter().zip(&history[start - 1..]);
-            let changes = changes.take_while(|((time, _), _)| *time <= to);
-            for (&(time, level), &(_, before)) in changes {
+            let window = (Bound::Excluded(from), Bound::Included(to));
+            for Change { time, from: before, to: level } in cx.nets.changes_in(net, window) {
                 let level = match level {
                     Level::High => true,
                     Level::Low => false,

@@ -19,12 +19,14 @@
 //! the model looks at every edge in TCK's history, also those between two
 //! of its polls.
 
+use std::ops::Bound;
+
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Level, NetId, Nets};
 
 /// What reports TCK and TMS at an unclear level.
 const BY_TAP: &str = "the JTAG TAP controller";
@@ -66,7 +68,9 @@ async fn behaviour(cx: Cx<Tap>) {
     let now = cx.now();
     let mut since = cx.nets(|_, clock| clock.time_of_edge(now));
     loop {
-        let (result, findings) = cx.nets(|nets, _| tap.edges(nets, since));
+        let cycle = cx.now();
+        let (result, findings) =
+            cx.nets(|nets, clock| tap.edges(nets, since, clock.time_of_edge(cycle)));
         for finding in findings {
             cx.report(finding);
         }
@@ -82,19 +86,21 @@ async fn behaviour(cx: Cx<Tap>) {
 }
 
 impl Tap {
-    /// What the changes of TCK after `since` do: when the last of them was,
-    /// or the fault of a rising edge that leaves Test-Logic-Reset. Also what
-    /// to report of them: an unclear TCK, or an unclear TMS at a rising edge,
-    /// after which the model takes the controller to have stayed where it
-    /// was.
-    fn edges(&self, nets: &Nets, since: Time) -> (Result<Time, PeripheralFault>, Vec<Finding<()>>) {
-        let history = nets.history(self.tck);
-        // Changes are looked at as they come, so the new ones are at the end.
-        let start = history.iter().rposition(|&(at, _)| at <= since).unwrap_or(0);
+    /// What the changes of TCK after `since` and up to `now` do: when the last
+    /// of them was, or the fault of a rising edge that leaves Test-Logic-Reset.
+    /// Also what to report of them: an unclear TCK, or an unclear TMS at a
+    /// rising edge, after which the model takes the controller to have stayed
+    /// where it was.
+    fn edges(
+        &self,
+        nets: &Nets,
+        since: Time,
+        now: Time,
+    ) -> (Result<Time, PeripheralFault>, Vec<Finding<()>>) {
         let mut findings = Vec::new();
         let mut last = since;
-        for pair in history[start..].windows(2) {
-            let [(_, before), (at, level)] = [pair[0], pair[1]];
+        let unseen = (Bound::Excluded(since), Bound::Included(now));
+        for Change { time: at, from: before, to: level } in nets.changes_in(self.tck, unseen) {
             last = at;
             if nets.level_at(self.enabled, at) != Level::High {
                 continue;
@@ -154,12 +160,15 @@ mod tests {
         let (mut sim, tap, tck, tms) = bench();
         let nets = sim.nets_mut();
         nets.drive(tck, Drive::High, ns(100));
-        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO, Time::MAX), (Ok(ns(100)), vec![]));
         nets.drive(tck, Drive::Low, ns(200));
         nets.drive(tms, Drive::Low, ns(250));
         nets.drive(tck, Drive::High, ns(300));
         let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-        assert_eq!(tap.edges(nets, ns(100)), (Err(PeripheralFault::Unmodelled { what }), vec![]));
+        assert_eq!(
+            tap.edges(nets, ns(100), Time::MAX),
+            (Err(PeripheralFault::Unmodelled { what }), vec![])
+        );
     }
 
     /// Section 25.3: the state changes at the rising edge of TCK. A falling
@@ -171,7 +180,7 @@ mod tests {
         nets.drive(tck, Drive::High, ns(100));
         nets.drive(tms, Drive::Low, ns(150));
         nets.drive(tck, Drive::Low, ns(200));
-        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(200)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO, Time::MAX), (Ok(ns(200)), vec![]));
     }
 
     /// Only the changes after the time given count: the model has seen
@@ -183,7 +192,7 @@ mod tests {
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));
         nets.drive(tck, Drive::Low, ns(200));
-        assert_eq!(tap.edges(nets, ns(100)), (Ok(ns(200)), vec![]));
+        assert_eq!(tap.edges(nets, ns(100), Time::MAX), (Ok(ns(200)), vec![]));
     }
 
     /// Section 26.5.1: with the interface disabled the pins are the port's,
@@ -197,7 +206,7 @@ mod tests {
         nets.drive(off, Drive::Low, ns(10));
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));
-        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO, Time::MAX), (Ok(ns(100)), vec![]));
     }
 
     /// TMS at a level nobody knows at a rising edge is a finding: where the
@@ -209,7 +218,7 @@ mod tests {
         nets.drive(tms, Drive::Unknown, ns(50));
         nets.drive(tck, Drive::High, ns(100));
         let finding = Finding::unknown_input(tap.tms, ns(100), BY_TAP);
-        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
+        assert_eq!(tap.edges(nets, Time::ZERO, Time::MAX), (Ok(ns(100)), vec![finding]));
     }
 
     /// TCK at a level nobody knows is a finding: whether it rose is not
@@ -220,6 +229,6 @@ mod tests {
         let nets = sim.nets_mut();
         nets.drive(tck, Drive::Unknown, ns(100));
         let finding = Finding::unknown_input(tap.tck, ns(100), BY_TAP);
-        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
+        assert_eq!(tap.edges(nets, Time::ZERO, Time::MAX), (Ok(ns(100)), vec![finding]));
     }
 }

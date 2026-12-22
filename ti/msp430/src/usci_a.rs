@@ -89,6 +89,7 @@
 // the flags set, and a break of all the frame's bits.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -586,13 +587,13 @@ impl Regs {
     /// to it while idle: a falling edge, or a change to a level it does not
     /// know. With the level before and after.
     fn next_change(&self, cx: &BusCx) -> Option<(Time, Level, Level)> {
-        let history = cx.nets.history(self.rx_net()?);
-        let start = history.partition_point(|&(time, _)| time <= self.seen).max(1);
-        let changes = history[start..].iter().zip(&history[start - 1..]);
-        changes.map(|(&(time, level), &(_, before))| (time, before, level)).find(|&(_, b, l)| {
-            matches!((b, l), (Level::High, Level::Low))
-                || matches!(l, Level::Floating | Level::Unknown | Level::Conflict)
-        })
+        let after = (Bound::Excluded(self.seen), Bound::Unbounded);
+        let mut changes = cx.nets.changes_in(self.rx_net()?, after);
+        let change = changes.find(|change| {
+            matches!((change.from, change.to), (Level::High, Level::Low))
+                || matches!(change.to, Level::Floating | Level::Unknown | Level::Conflict)
+        })?;
+        Some((change.time, change.from, change.to))
     }
 
     /// The time of the receiver's next step: the start bit's vote, the end
@@ -636,11 +637,10 @@ impl Regs {
                     what: "USCI turning on SMCLK, which SCG1 stops, to receive",
                 });
             }
-            let history = cx.nets.history(net);
-            let after = history.partition_point(|&(t, _)| t <= at);
-            match history.get(after) {
-                Some(&(rise, _)) if rise < at + DEGLITCH.0 => self.seen = rise,
-                Some(&(rise, _)) if rise < at + DEGLITCH.1 => {
+            let next = cx.nets.changes_in(net, (Bound::Excluded(at), Bound::Unbounded)).next();
+            match next.map(|change| change.time) {
+                Some(rise) if rise < at + DEGLITCH.0 => self.seen = rise,
+                Some(rise) if rise < at + DEGLITCH.1 => {
                     cx.report(Finding::pulse_duration(net, at, BY));
                     self.seen = rise;
                 }

@@ -137,6 +137,7 @@
 // documentation.
 
 use std::collections::VecDeque;
+use std::ops::Bound;
 use std::sync::Arc;
 
 use microsim_core::peripheral::BusCx;
@@ -646,10 +647,9 @@ impl I2c {
         let lines = [Line::Scl, Line::Sda];
         let changes = lines.into_iter().filter(|_| self.on).filter_map(|line| {
             let net = self.signals[line as usize].pin?;
-            let history = cx.nets.history(net);
             let seen = self.seen[line as usize].0;
-            let after = history.partition_point(|&(time, _)| time <= seen);
-            history.get(after).map(|&(time, level)| (time, line, level))
+            let mut changes = cx.nets.changes_in(net, (Bound::Excluded(seen), Bound::Unbounded));
+            changes.next().map(|change| (change.time, line, change.to))
         });
         changes.min_by_key(|&(time, _, _)| time)
     }

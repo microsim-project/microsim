@@ -75,15 +75,17 @@ impl In {
 
     /// When the level last changed: the start of the level it has now.
     pub fn changed_at(self) -> Time {
-        self.cx.nets(|nets| nets.history(self.net).last().expect("never empty").0)
+        let now = self.cx.now();
+        self.cx.nets(|nets| nets.stretch_at(self.net, now).0)
     }
 
     /// The level before the one it has now, and when that began, if it has
     /// changed at all.
     pub fn previous(self) -> Option<(Time, Level)> {
+        let now = self.cx.now();
         self.cx.nets(|nets| {
-            let history = nets.history(self.net);
-            history.len().checked_sub(2).map(|index| history[index])
+            let last = nets.changes_in(self.net, ..=now).next_back()?;
+            Some(nets.stretch_at(self.net, last.time - Time::from_ps(1)))
         })
     }
 

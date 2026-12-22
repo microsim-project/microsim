@@ -207,7 +207,10 @@ async fn receive(cx: &Cx<Regs>) {
     loop {
         // Find a falling edge since the receiver started looking.
         let first = loop {
-            let found = cx.nets(|nets, clock| cx.regs(|regs| regs.start_edge(nets, clock)));
+            let now = cx.now();
+            let found = cx.nets(|nets, clock| {
+                cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
+            });
             if let Some(first) = found {
                 break first;
             }
@@ -297,9 +300,7 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
         let time = clock.time_of_edge(cycle);
         // Without a change at the edge itself, so that a sample does not
         // depend on what else happens at the same instant.
-        let history = nets.history(rx);
-        let index = history.partition_point(|&(changed, _)| changed < time);
-        (time, history[index.saturating_sub(1)].1)
+        (time, nets.level_before(rx, time))
     });
     if let Some(finding) = Finding::unclear_input(level, rx, time, "a USART receiver") {
         cx.report(finding);
@@ -474,14 +475,15 @@ impl Regs {
     }
 
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell since
-    /// the receiver started looking and the receiver is on.
-    fn start_edge(&self, nets: &Nets, clock: &Clock) -> Option<u64> {
+    /// the receiver started looking, by `now`, and the receiver is on.
+    fn start_edge(&self, nets: &Nets, clock: &Clock, now: Time) -> Option<u64> {
         if !self.receiver_on() {
             return None;
         }
-        let [.., (_, previous), (changed, level)] = *nets.history(self.rx) else { return None };
-        let edge = clock.edge_at_or_after(changed + Time::from_ps(1));
-        (level == Level::Low && previous == Level::High && edge >= self.search_from).then_some(edge)
+        let last = nets.changes_in(self.rx, ..=now).next_back()?;
+        let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
+        let fell = (last.from, last.to) == (Level::High, Level::Low);
+        (fell && edge >= self.search_from).then_some(edge)
     }
 
     /// Take a received frame into USART_DR, or lose it to an overrun.

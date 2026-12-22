@@ -39,12 +39,14 @@
 //! went between two of its polls, which is one shorter than a cycle of the
 //! chip.
 
+use std::ops::Bound;
+
 use microsim_arm::mcu::Layout;
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
 
 /// The electrical characteristics of the model's drivers.
@@ -218,12 +220,13 @@ struct Seen {
     unclear: Option<(Level, Time)>,
 }
 
-/// What is to be done at cycle `now` of `clock`, with `history` the
-/// history of the pin's net, the option bytes loaded at cycle `loaded`
+/// What is to be done at cycle `now` of `clock`, with `net` the pin's
+/// net, the option bytes loaded at cycle `loaded`
 /// unless the chip skipped the wait after power-on, and `resets` whether a
 /// low level on the pin resets the chip once it has been let go.
 fn seen(
-    history: &[(Time, Level)],
+    nets: &Nets,
+    net: NetId,
     clock: &Clock,
     loaded: Option<u64>,
     resets: bool,
@@ -236,12 +239,12 @@ fn seen(
     // RM0490 rev 6 section 8.3.15.
     let power_on = |fell: Time| loaded.is_some_and(|loaded| fell <= loaded);
     let mut seen = Seen { state: State::Running, pulse: None, unclear: None };
-    let &(at, level) = history.last().expect("a net's history is never empty");
+    let (at, level) = nets.stretch_at(net, clock.time_of_edge(now));
     match level {
         Level::Low if power_on(at) => seen.state = State::Low(Reset::PowerOn),
         Level::Low if resets => seen.state = State::Low(Reset::External),
         Level::High => {
-            let before = history.len().checked_sub(2).map(|before| history[before]);
+            let before = (at > Time::ZERO).then(|| nets.stretch_at(net, at - Time::from_ps(1)));
             let Some((fell, Level::Low)) = before else { return seen };
             let cause = if power_on(fell) { Reset::PowerOn } else { Reset::External };
             if cause == Reset::External && !resets {
@@ -299,8 +302,7 @@ async fn behaviour(cx: Cx<Logic>) {
     loop {
         let changed = cx.changed(net);
         let now = cx.now();
-        let seen =
-            cx.nets(|nets, clock| seen(nets.history(net), clock, loaded, mode.resets(), now));
+        let seen = cx.nets(|nets, clock| seen(nets, net, clock, loaded, mode.resets(), now));
         if let Some((level, at)) = seen.unclear
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {
@@ -370,10 +372,11 @@ async fn internal(
     // RM0490 rev 6 section 4.7.6, IRHEN: "Internal resets drives NRST pin low
     // until it is seen as low level".
     let seen_low = || {
-        cx.nets(|nets, _| {
-            let history = nets.history(net);
-            let since = history.partition_point(|&(time, _)| time <= began).saturating_sub(1);
-            history[since..].iter().any(|&(_, level)| level == Level::Low)
+        let now = cx.now();
+        cx.nets(|nets, clock| {
+            let since = (Bound::Excluded(began), Bound::Included(clock.time_of_edge(now)));
+            nets.stretch_at(net, began).1 == Level::Low
+                || nets.changes_in(net, since).any(|change| change.to == Level::Low)
         })
     };
     while irhen && !seen_low() {

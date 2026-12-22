@@ -29,7 +29,7 @@ use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// The electrical characteristics of the model's drivers.
@@ -110,21 +110,21 @@ struct Seen {
     unclear: Option<(Level, Time)>,
 }
 
-/// What is to be done at cycle `now` of `clock`, with `history` the
-/// history of NRST's net, and the power-on delay over at cycle `powered`
-/// unless the chip skipped it.
-fn seen(history: &[(Time, Level)], clock: &Clock, powered: Option<u64>, now: u64) -> Seen {
+/// What is to be done at cycle `now` of `clock`, with `net` NRST's net,
+/// and the power-on delay over at cycle `powered` unless the chip skipped
+/// it.
+fn seen(nets: &Nets, net: NetId, clock: &Clock, powered: Option<u64>, now: u64) -> Seen {
     let powered = powered.map(|cycle| clock.time_of_edge(cycle));
     // NRST low since before the power-on delay ended holds the power-on
     // reset.
     let power_on = |fell: Time| powered.is_some_and(|powered| fell <= powered);
     let cause = |fell: Time| if power_on(fell) { Reset::PowerOn } else { Reset::External };
     let mut seen = Seen { state: State::Running, pulse: None, unclear: None };
-    let &(at, level) = history.last().expect("a net's history is never empty");
+    let (at, level) = nets.stretch_at(net, clock.time_of_edge(now));
     match level {
         Level::Low => seen.state = State::Low(cause(at)),
         Level::High => {
-            let before = history.len().checked_sub(2).map(|before| history[before]);
+            let before = (at > Time::ZERO).then(|| nets.stretch_at(net, at - Time::from_ps(1)));
             let Some((fell, Level::Low)) = before else { return seen };
             // The chip is in reset for a cycle at least.
             let release = clock.edge_at_or_after(at).max(clock.edge_at_or_after(fell) + 1);
@@ -162,7 +162,7 @@ async fn behaviour(cx: Cx<Logic>) {
     loop {
         let changed = cx.changed(net);
         let now = cx.now();
-        let seen = cx.nets(|nets, clock| seen(nets.history(net), clock, powered, now));
+        let seen = cx.nets(|nets, clock| seen(nets, net, clock, powered, now));
         if let Some((level, at)) = seen.unclear
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {

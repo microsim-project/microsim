@@ -37,6 +37,8 @@
 //! timing: tRSTH after a reset, tSLOT and tREC between slots, the low time
 //! of a slot, and lows too long for a slot and too short for a reset.
 
+use std::ops::Bound;
+
 use crate::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
@@ -412,7 +414,8 @@ impl Target {
         let net = self.dq.net();
         let [from, to] = self.timing.sample.map(|time| fell + time);
         let (level, changes) = self.cx.nets(|nets| {
-            let changes = nets.history(net).iter().any(|&(time, _)| from < time && time < to);
+            let between = (Bound::Excluded(from), Bound::Excluded(to));
+            let changes = nets.changes_in(net, between).next().is_some();
             (nets.level_at(net, from), changes)
         });
         let finding = if changes {

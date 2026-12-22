@@ -71,6 +71,7 @@
 //! change at once, the brief SE0 of a slow transition (TFST), and hubs.
 
 use std::iter;
+use std::ops::Bound;
 
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
@@ -630,10 +631,8 @@ impl Transceiver {
     fn end_of_se0(&self, since: Time) -> Time {
         let left = |net| {
             self.cx.nets(|nets| {
-                nets.history(net)
-                    .iter()
-                    .find(|&&(at, level)| at > since && level != Level::Low)
-                    .map(|&(at, _)| at)
+                let after = (Bound::Excluded(since), Bound::Unbounded);
+                nets.changes_in(net, after).find(|change| change.to != Level::Low).map(|c| c.time)
             })
         };
         let (dp, dm) = (left(self.pins.dp), left(self.pins.dm));
@@ -675,7 +674,8 @@ impl Transceiver {
     fn next_change(&self, after: Time) -> Option<Time> {
         let next = |net| {
             self.cx.nets(|nets| {
-                nets.history(net).iter().find(|&&(at, _)| at > after).map(|&(at, _)| at)
+                let after = (Bound::Excluded(after), Bound::Unbounded);
+                nets.changes_in(net, after).next().map(|change| change.time)
             })
         };
         next(self.pins.dp).into_iter().chain(next(self.pins.dm)).min()
@@ -684,9 +684,8 @@ impl Transceiver {
     /// The last time before `before` that D+ or D− changed, or zero.
     fn last_change_before(&self, before: Time) -> Time {
         let last = |net| {
-            self.cx.nets(|nets| {
-                nets.history(net).iter().rev().find(|&&(at, _)| at < before).map(|&(at, _)| at)
-            })
+            self.cx
+                .nets(|nets| nets.changes_in(net, ..before).next_back().map(|change| change.time))
         };
         last(self.pins.dp).into_iter().chain(last(self.pins.dm)).max().unwrap_or(Time::ZERO)
     }

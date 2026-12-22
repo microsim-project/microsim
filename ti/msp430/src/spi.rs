@@ -66,6 +66,7 @@
 // UCBRx BRCLKs high.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::Arc;
 
 use microsim_core::peripheral::BusCx;
@@ -401,9 +402,9 @@ impl Spi {
     /// with the net and the level.
     fn next_change(&self, regs: &Registers, cx: &BusCx) -> Option<(Time, NetId, Level)> {
         let changes = self.watched(regs).into_iter().filter_map(|net| {
-            let history = cx.nets.history(net);
-            let after = history.partition_point(|&(time, _)| time <= self.seen);
-            history.get(after).map(|&(time, level)| (time, net, level))
+            let mut changes =
+                cx.nets.changes_in(net, (Bound::Excluded(self.seen), Bound::Unbounded));
+            changes.next().map(|change| (change.time, net, change.to))
         });
         changes.min_by_key(|&(time, _, _)| time)
     }

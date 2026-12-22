@@ -84,10 +84,12 @@
 //! on no pin, and a read of RXCRCR or TXCRCR, whose reset values the sources
 //! disagree on, are undefined.
 
+use std::ops::Bound;
+
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -463,14 +465,6 @@ impl<'a> Shifter<'a> {
     }
 }
 
-/// The level a net had just before `time`, leaving out a change at `time`
-/// itself.
-fn level_before(nets: &Nets, net: NetId, time: Time) -> Level {
-    let history = nets.history(net);
-    let index = history.partition_point(|&(changed, _)| changed < time);
-    history[index.saturating_sub(1)].1
-}
-
 /// A bit as a drive.
 fn drive_of(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
@@ -630,14 +624,9 @@ impl Regs {
     /// says.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let now = cx.time();
-        let changes: Vec<(Time, Level)> = cx
-            .nets
-            .history(self.pins.sck_pin)
-            .iter()
-            .copied()
-            .filter(|&(time, _)| time > self.slave.seen && time <= now)
-            .collect();
-        for (time, level) in changes {
+        let unseen = (Bound::Excluded(self.slave.seen), Bound::Included(now));
+        let changes: Vec<Change> = cx.nets.changes_in(self.pins.sck_pin, unseen).collect();
+        for Change { time, to: level, .. } in changes {
             self.slave.seen = time;
             let previous = std::mem::replace(&mut self.slave.sck, level);
             if level == previous {
@@ -719,7 +708,7 @@ impl Regs {
                 self.slave.miso = bit(index + 1);
             }
         } else {
-            let level = level_before(cx.nets, self.pins.mosi_pin, time);
+            let level = cx.nets.level_before(self.pins.mosi_pin, time);
             if let Some(finding) = Finding::unclear_input(level, self.pins.mosi_pin, time, BY) {
                 cx.report(finding);
             }

@@ -30,6 +30,7 @@
 //! and X.
 
 use std::collections::VecDeque;
+use std::ops::{Bound, RangeBounds};
 use std::sync::OnceLock;
 
 use super::Time;
@@ -215,6 +216,74 @@ impl Level {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NetId(u32);
+
+/// A change of a net's level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub time: Time,
+    /// The level before.
+    pub from: Level,
+    /// The level from `time` on.
+    pub to: Level,
+}
+
+/// The changes of a net's level in a stretch of time, oldest first: see
+/// [`Nets::changes_in`].
+#[derive(Clone, Debug)]
+pub struct Changes<'a> {
+    history: &'a [(Time, Level)],
+    /// The indices into `history` of the changes not yet taken, from the
+    /// front and from the back. `first` is at least 1.
+    first: usize,
+    end: usize,
+}
+
+impl Changes<'_> {
+    fn at(&self, index: usize) -> Change {
+        let (time, to) = self.history[index];
+        Change { time, from: self.history[index - 1].1, to }
+    }
+}
+
+impl Iterator for Changes<'_> {
+    type Item = Change;
+
+    fn next(&mut self) -> Option<Change> {
+        (self.first < self.end).then(|| {
+            self.first += 1;
+            self.at(self.first - 1)
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.end - self.first;
+        (len, Some(len))
+    }
+}
+
+impl DoubleEndedIterator for Changes<'_> {
+    fn next_back(&mut self) -> Option<Change> {
+        (self.first < self.end).then(|| {
+            self.end -= 1;
+            self.at(self.end)
+        })
+    }
+}
+
+/// How far a reader has read a net's changes: up to a time, and the level
+/// it read there. See [`Nets::changes_since`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    time: Time,
+    level: Level,
+}
+
+impl Cursor {
+    /// A cursor that has read nothing: only that a net floats before
+    /// anything drives it. A net driven at time zero has a change for it
+    /// there.
+    pub const START: Cursor = Cursor { time: Time::ZERO, level: Level::Floating };
+}
 
 impl NetId {
     /// Nets are numbered from zero in the order they were added.
@@ -992,7 +1061,69 @@ impl Nets {
             .map_or(Level::Floating, |&(_, level)| level)
     }
 
+    /// The level just before `time`, leaving out a change at `time` itself,
+    /// so that a sample does not depend on what else happens at the same
+    /// instant.
+    pub fn level_before(&self, net: NetId, time: Time) -> Level {
+        let history = &self.nets[net.0 as usize].history;
+        let index = history.partition_point(|&(since, _)| since < time);
+        history[index.saturating_sub(1)].1
+    }
+
+    /// The stretch of one level that `net` is in at `time`: when it began,
+    /// time zero if the net had not changed by then, and the level.
+    pub fn stretch_at(&self, net: NetId, time: Time) -> (Time, Level) {
+        let history = &self.nets[net.0 as usize].history;
+        history[history.partition_point(|&(since, _)| since <= time).saturating_sub(1)]
+    }
+
+    /// The changes of `net`'s level at times in `range`, oldest first.
+    ///
+    /// The level a net starts with at time zero is not a change.
+    pub fn changes_in(&self, net: NetId, range: impl RangeBounds<Time>) -> Changes<'_> {
+        let history = &self.nets[net.0 as usize].history;
+        let first = match range.start_bound() {
+            Bound::Included(&from) => history.partition_point(|&(time, _)| time < from),
+            Bound::Excluded(&from) => history.partition_point(|&(time, _)| time <= from),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&to) => history.partition_point(|&(time, _)| time <= to),
+            Bound::Excluded(&to) => history.partition_point(|&(time, _)| time < to),
+            Bound::Unbounded => history.len(),
+        };
+        let first = first.max(1);
+        Changes { history, first, end: end.max(first) }
+    }
+
+    /// A cursor that has read the changes of `net` up to `time`.
+    pub fn cursor(&self, net: NetId, time: Time) -> Cursor {
+        Cursor { time, level: self.level_at(net, time) }
+    }
+
+    /// The changes of `net` after `cursor` and up to `now`, oldest first,
+    /// with `cursor` moved on to `now`.
+    ///
+    /// A change at the cursor's time that came after it read there, in a
+    /// later round of that instant, is one of them: the level there differs
+    /// from what the cursor read.
+    pub fn changes_since(
+        &self,
+        net: NetId,
+        cursor: &mut Cursor,
+        now: Time,
+    ) -> impl DoubleEndedIterator<Item = Change> + use<'_> {
+        let Cursor { time, level } = *cursor;
+        let late = self.level_at(net, time);
+        let late = (late != level).then_some(Change { time, from: level, to: late });
+        *cursor = self.cursor(net, now.max(time));
+        late.into_iter().chain(self.changes_in(net, (Bound::Excluded(time), Bound::Included(now))))
+    }
+
     /// Every level the net has had, oldest first, starting at time zero.
+    ///
+    /// For tests and waveforms. Models read with [`Nets::changes_in`],
+    /// [`Nets::changes_since`], [`Nets::stretch_at`] and [`Nets::level_at`].
     pub fn history(&self, net: NetId) -> &[(Time, Level)] {
         &self.nets[net.0 as usize].history
     }
@@ -1114,6 +1245,125 @@ mod tests {
             nets.drive(driver, drive, Time::ZERO);
         }
         assert_eq!(nets.forcing(net), [a, b]);
+    }
+
+    /// A net driven high at 10 ns, low at 20 ns and high at 30 ns.
+    fn three_changes() -> (Nets, NetId) {
+        let mut nets = Nets::new();
+        let net = nets.add("CLK");
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        for (drive, ns) in [(Drive::High, 10), (Drive::Low, 20), (Drive::High, 30)] {
+            nets.drive(driver, drive, Time::from_ns(ns));
+        }
+        (nets, net)
+    }
+
+    /// The times of the changes of `net` in `range`.
+    fn times(nets: &Nets, net: NetId, range: impl RangeBounds<Time>) -> Vec<u64> {
+        nets.changes_in(net, range).map(|change| change.time.as_ps() / 1000).collect()
+    }
+
+    #[test]
+    fn the_changes_in_a_range_are_those_at_times_within_it() {
+        let (nets, net) = three_changes();
+        let ns = Time::from_ns;
+        assert_eq!(times(&nets, net, ..), [10, 20, 30]);
+        assert_eq!(times(&nets, net, ns(10)..ns(30)), [10, 20]);
+        assert_eq!(times(&nets, net, ns(10)..=ns(30)), [10, 20, 30]);
+        assert_eq!(times(&nets, net, (Bound::Excluded(ns(10)), Bound::Unbounded)), [20, 30]);
+        assert_eq!(times(&nets, net, ..=ns(25)), [10, 20]);
+        assert_eq!(times(&nets, net, ns(21)..ns(29)), Vec::<u64>::new());
+        assert_eq!(times(&nets, net, ns(31)..), Vec::<u64>::new());
+        assert_eq!(times(&nets, net, ns(30)..ns(10)), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_change_gives_the_level_before_it_and_after_it() {
+        let (nets, net) = three_changes();
+        let changes: Vec<_> = nets.changes_in(net, ..).collect();
+        assert_eq!(
+            changes[..2],
+            [
+                Change { time: Time::from_ns(10), from: Level::Floating, to: Level::High },
+                Change { time: Time::from_ns(20), from: Level::High, to: Level::Low },
+            ]
+        );
+        assert_eq!(
+            nets.changes_in(net, ..=Time::from_ns(25)).next_back(),
+            Some(Change { time: Time::from_ns(20), from: Level::High, to: Level::Low }),
+            "the last change by a time"
+        );
+        let mut both = nets.changes_in(net, ..);
+        assert_eq!(both.next().map(|c| c.time), Some(Time::from_ns(10)));
+        assert_eq!(both.next_back().map(|c| c.time), Some(Time::from_ns(30)));
+        assert_eq!(both.next().map(|c| c.time), Some(Time::from_ns(20)));
+        assert_eq!(both.next_back(), None);
+    }
+
+    #[test]
+    fn the_level_a_net_starts_with_is_no_change() {
+        let mut nets = Nets::new();
+        let net = nets.add("IDLE");
+        assert_eq!(nets.changes_in(net, ..).count(), 0);
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::High, Time::ZERO);
+        assert_eq!(nets.changes_in(net, ..).count(), 0, "driven before time began");
+        assert_eq!(nets.stretch_at(net, Time::from_ns(5)), (Time::ZERO, Level::High));
+    }
+
+    #[test]
+    fn a_stretch_is_the_level_at_a_time_and_when_it_began() {
+        let (nets, net) = three_changes();
+        let ns = Time::from_ns;
+        assert_eq!(nets.stretch_at(net, ns(5)), (Time::ZERO, Level::Floating));
+        assert_eq!(nets.stretch_at(net, ns(20)), (ns(20), Level::Low));
+        assert_eq!(nets.stretch_at(net, ns(29)), (ns(20), Level::Low));
+        assert_eq!(nets.stretch_at(net, ns(99)), (ns(30), Level::High));
+    }
+
+    #[test]
+    fn the_level_before_a_time_leaves_out_a_change_at_it() {
+        let (nets, net) = three_changes();
+        let ns = Time::from_ns;
+        assert_eq!(nets.level_before(net, ns(20)), Level::High);
+        assert_eq!(nets.level_at(net, ns(20)), Level::Low);
+        assert_eq!(nets.level_before(net, ns(21)), Level::Low);
+        assert_eq!(nets.level_before(net, Time::ZERO), Level::Floating);
+    }
+
+    #[test]
+    fn a_cursor_reads_each_change_once() {
+        let (nets, net) = three_changes();
+        let ns = Time::from_ns;
+        let mut cursor = nets.cursor(net, ns(10));
+        let read = |cursor: &mut Cursor, now| {
+            nets.changes_since(net, cursor, now)
+                .map(|change| change.time.as_ps() / 1000)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(&mut cursor, ns(25)), [20]);
+        assert_eq!(read(&mut cursor, ns(25)), Vec::<u64>::new());
+        assert_eq!(read(&mut cursor, ns(30)), [30]);
+        assert_eq!(read(&mut cursor, ns(99)), Vec::<u64>::new());
+    }
+
+    /// A change at the time a cursor read up to, in a later round of that
+    /// instant, comes after the cursor read there.
+    #[test]
+    fn a_cursor_reads_a_change_that_came_later_at_its_time() {
+        let mut nets = Nets::new();
+        let net = nets.add("ACK");
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::Low, Time::ZERO);
+        let ns = Time::from_ns;
+        let mut cursor = nets.cursor(net, ns(10));
+        nets.drive(driver, Drive::High, ns(10));
+        let changes: Vec<_> = nets.changes_since(net, &mut cursor, ns(20)).collect();
+        assert_eq!(changes, [Change { time: ns(10), from: Level::Low, to: Level::High }]);
+        assert_eq!(nets.changes_since(net, &mut cursor, ns(30)).count(), 0);
+        let mut start = Cursor::START;
+        let changes: Vec<_> = nets.changes_since(net, &mut start, ns(5)).collect();
+        assert_eq!(changes, [Change { time: Time::ZERO, from: Level::Floating, to: Level::Low }]);
     }
 
     #[test]

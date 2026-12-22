@@ -23,6 +23,7 @@
 //! the last has gone out is a finding.
 
 use std::iter;
+use std::ops::Bound;
 
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
@@ -329,7 +330,7 @@ impl Acia {
         loop {
             match self.receiving.expect("the receiver starts before it receives") {
                 Receiving::Idle { after } => {
-                    let Some(fell) = fall(cx.nets.history(self.pins.rxd), after, now) else {
+                    let Some(fell) = fall(cx.nets, self.pins.rxd, after, now) else {
                         return;
                     };
                     let start = cx.clock.edge_at_or_after(fell);
@@ -600,14 +601,11 @@ impl Acia {
     }
 }
 
-/// When `history` first fell to low after `after`, up to `now`.
-fn fall(history: &[(Time, Level)], after: Time, now: Time) -> Option<Time> {
-    let first = history.partition_point(|&(time, _)| time <= after).max(1);
-    (first..history.len()).map(|index| (history[index - 1].1, history[index])).find_map(
-        |(before, (time, level))| {
-            (time <= now && level == Level::Low && before != Level::Low).then_some(time)
-        },
-    )
+/// When `net` first fell to low after `after`, up to `now`.
+fn fall(nets: &Nets, net: NetId, after: Time, now: Time) -> Option<Time> {
+    let window = (Bound::Excluded(after), Bound::Included(now));
+    let mut changes = nets.changes_in(net, window);
+    changes.find(|change| change.to == Level::Low && change.from != Level::Low).map(|c| c.time)
 }
 
 impl MemoryMapped for Acia {

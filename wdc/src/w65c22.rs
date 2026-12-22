@@ -21,12 +21,13 @@
 // hardware.
 
 use std::iter;
+use std::ops::Bound;
 
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
 
@@ -343,15 +344,12 @@ impl Via {
     fn count_pulses(&mut self, cx: &mut BusCx) {
         let Some(mut pb6) = self.pb6 else { return };
         let net = self.pins.pb[6];
-        let history = cx.nets.history(net);
         let two_cycles = 2_000_000_000_000 / cx.clock.hz();
         let short = |since: Option<Time>, time: Time| {
             since.is_some_and(|since| time.as_ps() - since.as_ps() < two_cycles)
         };
-        let first = history.partition_point(|&(at, _)| at <= pb6.seen).max(1);
-        let last = history.partition_point(|&(at, _)| at <= cx.time());
-        for index in first..last {
-            let (before, (time, level)) = (history[index - 1].1, history[index]);
+        let unseen = (Bound::Excluded(pb6.seen), Bound::Included(cx.time()));
+        for Change { time, from: before, to: level } in cx.nets.changes_in(net, unseen) {
             match (before, level) {
                 (Level::High, Level::Low) => {
                     if short(pb6.rise, time) {
@@ -453,8 +451,7 @@ impl Via {
     /// "Input latching" and figures 2-1, 2-2, 4-4 and 4-6.
     fn active_edge(&mut self, port: usize, net: NetId, cx: &mut BusCx) {
         // The edge is the net's latest change: the function wakes for each.
-        let history = cx.nets.history(net);
-        let time = history[history.partition_point(|&(at, _)| at <= cx.time()) - 1].0;
+        let (time, _) = cx.nets.stretch_at(net, cx.time());
         if self.latch[port].is_some() {
             let (pins, by) = if port == 0 {
                 (self.pins.pa, "the W65C22's input latch on PA")
@@ -467,8 +464,7 @@ impl Via {
                 if let Some(finding) = Finding::unclear_input(level, pin, time, by) {
                     cx.report(finding);
                 }
-                let changes = cx.nets.history(pin);
-                let last = changes[changes.partition_point(|&(at, _)| at <= time) - 1].0;
+                let (last, _) = cx.nets.stretch_at(pin, time);
                 if last != Time::ZERO && last + T_IL > time {
                     cx.report(Finding::setup_time(pin, time, by));
                 }
