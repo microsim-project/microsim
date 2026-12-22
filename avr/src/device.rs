@@ -278,11 +278,15 @@ pub(crate) enum Model {
         size: usize,
         eear_bits: u16,
     },
+    /// The ADC, with the analog comparator, which shares its multiplexer.
     Adc {
         layout: Layout,
         vector: u32,
         /// The pins of ADC0 to ADC15.
         inputs: [Pin; 16],
+        /// The comparator's vector, and the pins of AIN0 and AIN1.
+        comparator: u32,
+        ain: [Pin; 2],
     },
     Xmem {
         layout: Layout,
@@ -552,11 +556,13 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 }
 
 /// The ADC of the ATmega640 family, with sixteen single-ended channels and
-/// MUX5 in ADCSRB, by its channel table (DS40002211A table 26-4).
+/// MUX5 in ADCSRB, by its channel table (DS40002211A table 26-4), and the
+/// analog comparator, the peripheral of kind `ac`, which shares its
+/// multiplexer (section 25.1).
 ///
 /// The ATmega48 family's ADC, without DIDR2, has eight channels and a
 /// temperature sensor, and the ATmega32U4's is not checked. Neither has a
-/// model, so their registers fault.
+/// model, so their registers fault, and their comparators' too.
 fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     if !peripheral.checked || !peripheral.registers.iter().any(|r| r.name == "DIDR2") {
@@ -568,9 +574,17 @@ fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         return unsupported(format!("{name} has the channels {numbers:?}, not ADC0 to ADC15"));
     }
     let inputs = std::array::from_fn(|channel| channels[channel].1);
-    let (layout, addresses) = planner.layout(peripheral, name, &adc::REGISTERS)?;
+    let chip = planner.chip;
+    let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
+        return unsupported(format!("{} has no analog comparator for {name}", chip.name));
+    };
+    let parts = [(peripheral, &adc::REGISTERS[..]), (ac, &adc::comparator::REGISTERS[..])];
+    let (layout, addresses) = planner.layout_of(name, &parts)?;
     let vector = planner.vector(peripheral, "ADC")?;
-    planner.add(name, addresses, Model::Adc { layout, vector, inputs });
+    let comparator = planner.vector(ac, "ANALOG_COMP")?;
+    let [ain0, ain1] = ["AIN0", "AIN1"].map(|signal| planner.signal(ac, signal));
+    let ain = [ain0?, ain1?];
+    planner.add(name, addresses, Model::Adc { layout, vector, inputs, comparator, ain });
     Ok(())
 }
 

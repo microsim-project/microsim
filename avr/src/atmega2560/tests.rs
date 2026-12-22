@@ -141,12 +141,14 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Eeprom { vector, size, eear_bits, .. } => {
                 assert_eq!((*vector, *size, *eear_bits), (30, 4096, 0x0FFF));
             }
-            // Table 14-1: ADC is vector 30, counted from 1. Tables 13-18 and
-            // 13-30: ADC0 to ADC7 on port F and ADC8 to ADC15 on port K.
-            Model::Adc { vector, inputs, .. } => {
+            // Table 14-1: ADC is vector 30 and ANALOG COMP 29, counted from
+            // 1. Tables 13-18 and 13-30: ADC0 to ADC7 on port F and ADC8 to
+            // ADC15 on port K. Table 13-15: AIN0 on PE2 and AIN1 on PE3.
+            Model::Adc { vector, inputs, comparator, ain, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
                 let expected = std::array::from_fn(|n| pin(port(n as u8), n as u8 % 8));
                 assert_eq!((*vector, *inputs), (29, expected));
+                assert_eq!((*comparator, *ain), (28, [pin('E', 2), pin('E', 3)]));
             }
             // Tables 13-3, 13-9 and 13-21: AD0 to AD7 on port A, A8 to A15
             // on port C, and WR, RD and ALE on PG0 to PG2. Section 9.1:

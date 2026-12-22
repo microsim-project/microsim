@@ -608,3 +608,245 @@ fn clearing_aden_ends_a_conversion() {
     assert_eq!(mcu.cpu.r[24], BY_128);
     assert_eq!(adc(&mcu, |regs| (regs.adif, regs.result)), (false, Some(0)));
 }
+
+// ---- the analog comparator ----
+
+/// ACSR's bits (DS40002211A section 25.2.2).
+const ACD: u8 = 1 << 7;
+const ACBG: u8 = 1 << 6;
+const ACO: u8 = 1 << 5;
+const ACI: u8 = 1 << 4;
+const ACIE: u8 = 1 << 3;
+const ACIC: u8 = 1 << 2;
+/// ACIS for the falling and the rising edge (table 25-2).
+const FALLING: u8 = 0b10;
+const RISING: u8 = 0b11;
+/// ADCSRB's ACME.
+const ACME: u8 = 1 << 6;
+
+/// Write ADCSRB, ADMUX and ADCSRA, then ACSR from r19, and read ACSR into r24
+/// a little later. The comparator's interrupt counts in r20 and reads ACSR
+/// into r25.
+const COMPARE: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        jmp main
+        .org 4 * ANALOG_COMP_vect_num, 0xff
+        jmp isr
+        .org _VECTORS_SIZE, 0xff
+    main:
+        sts ADCSRB, r18
+        sts ADMUX, r17
+        sts ADCSRA, r16
+        sei
+        out ACSR, r19
+        .rept 20
+        nop
+        .endr
+        in r24, ACSR
+    compared:
+        .rept 4000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    isr:
+        in r25, ACSR
+        inc r20
+        reti
+    "
+);
+
+/// A chip that runs [`COMPARE`] with ACSR at `acsr`, AIN0 at `ain0` volts and
+/// AIN1 at `ain1`, if they are given.
+fn comparing(board: Board, acsr: u8, ain0: Option<f64>, ain1: Option<f64>) -> Standalone {
+    let mut mcu = chip(board, COMPARE, 0, 0, 0);
+    mcu.cpu.r[19] = acsr;
+    for (pin, volts) in [("PE2", ain0), ("PE3", ain1)] {
+        if let Some(volts) = volts {
+            hold(&mut mcu, pin, volts);
+        }
+    }
+    mcu
+}
+
+/// ACSR as the program read it after writing it.
+fn acsr_read(mut mcu: Standalone) -> u8 {
+    step_to(&mut mcu, COMPARE, "compared");
+    mcu.cpu.r[24]
+}
+
+/// Chapter 25: "When the voltage on the positive pin AIN0 is higher than the
+/// voltage on the negative pin AIN1, the Analog Comparator output, ACO, is
+/// set."
+#[test]
+fn aco_is_set_while_ain0_is_above_ain1() {
+    assert_eq!(acsr_read(comparing(board(), 0, Some(2.0), Some(1.0))) & ACO, ACO);
+    assert_eq!(acsr_read(comparing(board(), 0, Some(1.0), Some(2.0))) & ACO, 0);
+}
+
+/// Section 25.2.2: with ACBG "a fixed bandgap reference voltage replaces the
+/// positive input". It is VBG, of table 31-3. The brown-out detector keeps it
+/// on, so that it has started.
+#[test]
+fn acbg_compares_the_bandgap_with_ain1() {
+    let bod = || board().fuse("BODLEVEL", 0b101);
+    assert_eq!(acsr_read(comparing(bod(), ACBG, Some(0.0), Some(1.0))) & ACO, ACO);
+    assert_eq!(acsr_read(comparing(bod(), ACBG, Some(5.0), Some(1.2))) & ACO, 0);
+}
+
+/// Table 25-1: with ACME set and ADEN clear, MUX5 and MUX2:0 select the
+/// negative input from ADC0 to ADC15. With ADEN set it is AIN1 again.
+#[test]
+fn acme_has_the_adcs_multiplexer_select_the_negative_input() {
+    for (adcsra, adcsrb, admux, aco) in [
+        (0, ACME, 2, ACO),
+        (0, ACME, 0b11_010, ACO),
+        (0, ACME | MUX5, 2, 0),
+        (ADEN | BY_128, ACME, 2, 0),
+        (0, 0, 2, 0),
+    ] {
+        let mut mcu = chip(board(), COMPARE, adcsra, admux, adcsrb);
+        hold(&mut mcu, "PE2", 2.0);
+        hold(&mut mcu, "PE3", 3.0);
+        hold(&mut mcu, "PF2", 1.0);
+        hold(&mut mcu, "PK2", 3.0);
+        assert_eq!(acsr_read(mcu) & ACO, aco, "ADCSRA {adcsra:#x} ADCSRB {adcsrb:#x}");
+    }
+}
+
+/// Pins that nothing is on float, and the comparison is low, without a
+/// finding: firmware that reads ACSR for its other bits sees ACO.
+#[test]
+fn unconnected_inputs_compare_low_without_a_finding() {
+    let mcu = comparing(board(), 0, None, None);
+    let findings = mcu.sim.findings().len();
+    assert_eq!(acsr_read(mcu) & ACO, 0);
+    assert_eq!(findings, 0);
+}
+
+/// Section 25.2.2: ACD switches the comparator off. The model's ACO is then
+/// 0.
+#[test]
+fn acd_switches_the_comparator_off() {
+    assert_eq!(acsr_read(comparing(board(), ACD, Some(2.0), Some(1.0))), ACD);
+}
+
+/// Section 25.2.2: ACO is "synchronized and then directly connected to ACO.
+/// The synchronization introduces a delay of 1 - 2 clock cycles." In the
+/// model ACO follows at the second edge at or after the change.
+#[test]
+fn aco_follows_the_comparison_one_to_two_cycles_later() {
+    let mut mcu = comparing(board(), 0, Some(2.0), None);
+    let ain1 = hold(&mut mcu, "PE3", 1.0);
+    step_to(&mut mcu, COMPARE, "compared");
+    let aco = |mcu: &Standalone| adc(mcu, |regs| regs.read_acsr_bits() & ACO);
+    assert_eq!(aco(&mcu), ACO);
+    mcu.sim.set_source(ain1, 3.0);
+    let changed = mcu.cycles();
+    let mut followed = None;
+    for _ in 0..10 {
+        mcu.step().unwrap();
+        if aco(&mcu) == 0 && followed.is_none() {
+            followed = Some(mcu.cycles());
+        }
+    }
+    let delay = followed.unwrap() - changed;
+    assert!((1..=2).contains(&delay), "ACO followed {delay} cycles later");
+}
+
+/// Table 25-2: ACI is set on a toggle of the output, on its falling edge or
+/// on its rising edge, as ACIS selects, and its interrupt then runs. Entering
+/// it clears ACI (section 25.2.2).
+#[test]
+fn aci_is_set_by_the_edges_that_acis_selects() {
+    for (acis, interrupts) in [(0, [1, 2]), (FALLING, [1, 1]), (RISING, [0, 1])] {
+        let mut mcu = comparing(board(), ACIE | acis, Some(2.0), None);
+        let ain1 = hold(&mut mcu, "PE3", 1.0);
+        step_to(&mut mcu, COMPARE, "compared");
+        let mut counted = Vec::new();
+        for volts in [3.0, 1.0] {
+            mcu.sim.set_source(ain1, volts);
+            for _ in 0..100 {
+                mcu.step().unwrap();
+            }
+            counted.push(mcu.cpu.r[20]);
+        }
+        assert_eq!(counted, interrupts, "ACIS {acis}");
+        assert_eq!(adc(&mcu, |regs| regs.read_acsr_bits() & ACI), 0, "ACIS {acis}");
+    }
+}
+
+/// Section 12.3.1: "after setting the ACBG bit [...] the user must always
+/// allow the reference to start up before the output from the Analog
+/// Comparator [...] is used". The program reads ACO 22 cycles, 1.4 us, after
+/// it sets ACBG, well within tBG.
+#[test]
+fn reading_aco_within_tbg_of_acbg_is_a_finding() {
+    let mcu = comparing(board(), ACBG, Some(0.0), Some(1.0));
+    let mut mcu = mcu;
+    step_to(&mut mcu, COMPARE, "compared");
+    assert_eq!(kinds(&mcu), [FindingKind::SetupTime]);
+}
+
+/// Section 25.2.2: ACIC connects the comparator to Timer/Counter1's input
+/// capture, which has no model.
+#[test]
+fn acic_faults() {
+    let what = "the analog comparator as Timer/Counter1's input capture (ACIC)";
+    let mcu = comparing(board(), ACIC, Some(2.0), Some(1.0));
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}
+
+/// Table 25-2: ACIS 01 is reserved.
+#[test]
+fn the_reserved_acis_faults() {
+    let what = "the analog comparator's reserved ACIS 01";
+    let mcu = comparing(board(), 0b01, Some(2.0), Some(1.0));
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Section 25.2.2: "When changing the ACIS1/ACIS0 bits, the Analog
+/// Comparator Interrupt must be disabled by clearing its Interrupt Enable
+/// bit in the ACSR Register. Otherwise an interrupt can occur when the bits
+/// are changed."
+#[test]
+fn changing_acis_with_acie_set_faults() {
+    let mut mcu = load_elf_for(
+        board(),
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+            ldi r16, 1 << ACIE
+            out ACSR, r16
+            ldi r16, (1 << ACIE) | (1 << ACIS1)
+            out ACSR, r16
+        halt:
+            rjmp halt
+            "
+        ),
+    );
+    mcu.set_volts(VCC);
+    let what = "a change of the analog comparator's ACD or ACIS with ACIE set";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Section 25.2.3: disabling the digital inputs has no model.
+#[test]
+fn disabling_the_digital_inputs_of_ain0_and_ain1_faults() {
+    let mut mcu = load_elf_for(
+        board(),
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+            ldi r16, 1 << AIN0D
+            sts DIDR1, r16
+        halt:
+            rjmp halt
+            "
+        ),
+    );
+    mcu.set_volts(VCC);
+    let what = "disabling the digital inputs of AIN0 and AIN1 (DIDR1)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+}

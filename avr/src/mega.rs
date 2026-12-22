@@ -1380,20 +1380,21 @@ fn chip_pins(
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
 }
 
-/// The nets of the ADC's channels, ADC0 to ADC15, and the chip's rails.
-fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &Builder) -> adc::Wires {
-    let Model::Adc { inputs, .. } = &device
-        .models
-        .iter()
-        .find(|planned| matches!(planned.model, Model::Adc { .. }))
-        .unwrap()
-        .model
-    else {
-        unreachable!("found above");
+/// The nets of the ADC's channels, ADC0 to ADC15, and of the comparator's
+/// AIN0 and AIN1, the comparator's crossing, and the chip's rails.
+fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &mut Builder) -> adc::Wires {
+    let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
+    let Some(Model::Adc { inputs, ain, .. }) = planned.map(|planned| &planned.model) else {
+        unreachable!("the chip has a model of the ADC");
     };
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let crossing = sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+    let net = |pin: &Pin| names[&port_pin_name(pin)];
     adc::Wires {
-        inputs: inputs.map(|pin| names[&port_pin_name(&pin)]),
-        rails: sim.rails(sim.component()),
+        inputs: inputs.map(|pin| net(&pin)),
+        ain: ain.map(|pin| net(&pin)),
+        crossing,
+        rails,
     }
 }
 
@@ -1951,9 +1952,10 @@ fn add_model(
             let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
         }
-        Model::Adc { layout, vector, .. } => {
+        Model::Adc { layout, vector, comparator, .. } => {
             let (wires, references) = wiring.adc.expect("the ADC is wired");
-            peripherals.push(name, adc::placed(layout.clone(), *vector, wires, references))
+            let adc = adc::placed(layout.clone(), *vector, *comparator, wires, references);
+            peripherals.push(name, adc)
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));

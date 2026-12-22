@@ -1,9 +1,12 @@
-//! The analog-to-digital converter of the ATmega640 family, DS40002211A
-//! chapter 26: single-ended conversions of ADC0 to ADC15, the bandgap
-//! reference and GND.
+//! The analog-to-digital converter of the ATmega640 family, and its analog
+//! comparator.
+//!
+//! The converter is that of DS40002211A chapter 26: single-ended conversions of
+//! ADC0 to ADC15, the bandgap reference and GND. The analog comparator of
+//! chapter 25 shares its multiplexer: see [`comparator`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], and the function converts.
+//! registers are [`Regs`], and the function converts and compares.
 //!
 //! The ADC runs on the chip's clock, so that it converts in ADC noise
 //! reduction mode, which stops clkI/O. ADEN starts the prescaler, and the ADC's
@@ -69,9 +72,13 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::Mode;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::net::{InputId, Level, NetId, Rails};
+use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
+
+pub mod comparator;
+
+use comparator::{ACSR, Comparator, DIDR1};
 
 pub const ADCL: u16 = 0x78;
 pub const ADCH: u16 = 0x79;
@@ -127,13 +134,18 @@ pub const REGISTERS: [ModelledRegister; 6] = [
     ModelledRegister { name: "DIDR2", bytes: &[DIDR2], reset: Some(0) },
 ];
 
-/// The nets the ADC converts.
+/// The nets the ADC converts and the comparator compares.
 #[derive(Clone, Copy, Debug)]
 pub struct Wires {
     /// The nets of ADC0 to ADC15.
     pub inputs: [NetId; 16],
-    /// The chip's rails, VCC and GND, if it has them.
-    pub rails: Option<Rails>,
+    /// The nets of AIN0 and AIN1.
+    pub ain: [NetId; 2],
+    /// The comparator's crossing, which `Nets::add_movable_crossing`
+    /// registered.
+    pub crossing: InputId,
+    /// The chip's rails, VCC and GND.
+    pub rails: Rails,
 }
 
 /// The internal references, as the chip's parameters have them for the run.
@@ -146,8 +158,8 @@ pub struct References {
     pub vbg: f64,
     /// tBG, how long the bandgap reference takes to start.
     pub tbg: Time,
-    /// Whether the bandgap reference is on whatever the ADC does, as it is
-    /// while the brown-out detector is enabled.
+    /// Whether the bandgap reference is on whatever the ADC and the
+    /// comparator do, as it is while the brown-out detector is enabled.
     pub bandgap_on: bool,
 }
 
@@ -185,6 +197,7 @@ pub struct Regs {
     layout: Layout,
     vector: u32,
     wires: Wires,
+    comparator: Comparator,
     references: References,
     aden: bool,
     adate: bool,
@@ -215,13 +228,21 @@ pub struct Regs {
 
 pub type Adc = Async<Regs>;
 
-/// The ADC with its registers where a device has them, its interrupt at
-/// `vector`, converting `wires` against `references`.
-pub fn placed(layout: Layout, vector: u32, wires: Wires, references: References) -> Adc {
+/// The ADC with its registers and the comparator's where a device has them,
+/// its interrupt at `vector` and the comparator's at `comparator`,
+/// converting and comparing `wires` against `references`.
+pub fn placed(
+    layout: Layout,
+    vector: u32,
+    comparator: u32,
+    wires: Wires,
+    references: References,
+) -> Adc {
     let regs = Regs {
         layout,
         vector,
         wires,
+        comparator: Comparator::new(comparator),
         references,
         aden: false,
         adate: false,
@@ -243,15 +264,20 @@ pub fn placed(layout: Layout, vector: u32, wires: Wires, references: References)
     Async::new(regs, behaviour)
 }
 
-/// Wait for a conversion to be asked for, and convert.
+/// Convert, and compare.
 async fn behaviour(cx: Cx<Regs>) {
+    join(converter(&cx), comparator::behaviour(&cx)).await;
+}
+
+/// Wait for a conversion to be asked for, and convert.
+async fn converter(cx: &Cx<Regs>) {
     loop {
         let request = cx.regs(|regs| regs.requested.map(|at| (at, regs.disabled)));
         let Some((at, disabled)) = request else {
             cx.written().await;
             continue;
         };
-        if let Err(fault) = convert(&cx, at, disabled).await {
+        if let Err(fault) = convert(cx, at, disabled).await {
             return cx.fault(fault);
         }
     }
@@ -377,7 +403,7 @@ impl Regs {
             Reference::Vint2 => references.vint2,
         };
         if latched.reference != Reference::Avcc || latched.input == Input::Bandgap {
-            self.check_bandgap(cx);
+            self.check_bandgap("an ADC conversion with the bandgap reference within tBG", cx);
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
@@ -400,14 +426,15 @@ impl Regs {
 
     /// AVCC, which is on VCC's net, where a source holds it.
     fn vcc(&self, cx: &BusCx) -> Result<f64, PeripheralFault> {
-        let volts = self.wires.rails.and_then(|rails| cx.nets.voltage(rails.vcc, rails.gnd));
+        let rails = self.wires.rails;
+        let volts = cx.nets.voltage(rails.vcc, rails.gnd);
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for AVCC" })
     }
 
     /// The voltage of ADC0 to ADC15, if it is known.
     fn pin(&self, pin: usize, cx: &mut BusCx) -> Option<f64> {
         let net = self.wires.inputs[pin];
-        let volts = self.wires.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
+        let volts = cx.nets.voltage(net, self.wires.rails.gnd);
         if volts.is_none() {
             cx.report(match cx.nets.level(net) {
                 Level::Floating => Finding::floating_input(net, cx.time(), BY),
@@ -417,14 +444,22 @@ impl Regs {
         volts
     }
 
-    /// Report a conversion that samples before the bandgap reference has
-    /// started.
-    fn check_bandgap(&self, cx: &mut BusCx) {
-        let enabled_at = self.enabled_at.expect("a conversion runs with ADEN set");
-        let started = cx.clock.time_of_edge(enabled_at) + self.references.tbg;
-        if !self.references.bandgap_on && cx.time() < started {
+    /// When the ADC or the comparator started the bandgap reference, if it is
+    /// on for them: as the ADC was enabled or ACBG set (section 12.3.1).
+    fn bandgap_since(&self, cx: &BusCx) -> Option<Time> {
+        let enabled = self.enabled_at.map(|edge| cx.clock.time_of_edge(edge));
+        [enabled, self.comparator.acbg_since].into_iter().flatten().min()
+    }
+
+    /// Report a use of the bandgap reference by `by` before it has started,
+    /// unless the brown-out detector keeps it on.
+    fn check_bandgap(&self, by: &'static str, cx: &mut BusCx) {
+        if self.references.bandgap_on {
+            return;
+        }
+        let since = self.bandgap_since(cx).expect("the bandgap is on while it is used");
+        if cx.time() < since + self.references.tbg {
             let (kind, time) = (FindingKind::SetupTime, cx.time());
-            let by = "an ADC conversion with the bandgap reference within tBG of ADEN";
             cx.report(Finding { kind, net: None, time, by, component: () });
         }
     }
@@ -525,7 +560,8 @@ impl MemoryMapped for Regs {
                 bit(self.acme, ACME) | bit(self.mux5, MUX5) | self.adts
             }
             ADMUX => self.admux,
-            DIDR0 | DIDR2 => 0,
+            ACSR => self.read_acsr(cx),
+            DIDR0 | DIDR1 | DIDR2 => 0,
             addr => unreachable!("not an ADC register: {addr:#x}"),
         }))
     }
@@ -547,28 +583,33 @@ impl MemoryMapped for Regs {
                 self.admux = value;
                 Ok(())
             }
+            ACSR => self.write_acsr(value, cx),
             DIDR0 | DIDR2 if value != 0 => {
                 unmodelled("disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)")
             }
-            ADCL | ADCH | DIDR0 | DIDR2 => Ok(()),
+            DIDR1 if value != 0 => {
+                unmodelled("disabling the digital inputs of AIN0 and AIN1 (DIDR1)")
+            }
+            ADCL | ADCH | DIDR0 | DIDR1 | DIDR2 => Ok(()),
             addr => unreachable!("not an ADC register: {addr:#x}"),
         }
     }
 }
 
 impl Registers for Regs {
-    /// The ADC's interrupt, while ADIF and ADIE are set.
+    /// The ADC's interrupt, while ADIF and ADIE are set, and the
+    /// comparator's, while ACI and ACIE are.
     fn interrupts(&self, _: u64) -> u64 {
-        u64::from(self.adif && self.adie) << self.vector
+        u64::from(self.adif && self.adie) << self.vector | self.comparator.interrupts()
     }
 
-    /// Entering the handler clears ADIF.
+    /// Entering the handler clears ADIF, or ACI (section 25.2.2).
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
-        let ours = vector == self.vector;
-        if ours {
+        if vector == self.vector {
             self.adif = false;
+            return true;
         }
-        ours
+        self.comparator.acknowledge(vector)
     }
 
     /// The noise canceler starts a conversion in ADC noise reduction mode.
