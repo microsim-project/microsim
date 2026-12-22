@@ -239,7 +239,8 @@ const MSP430X_UPPER: u32 = 0x1_0000;
 /// there. The section `.vectors` goes at 0FFC0h, for the vectors below
 /// reset's: vector n is at offset 2n, 0FFC0h + 2n, which `.org` reaches.
 /// For `msp430x`, the section `.upper` goes at 10000h, above the lower 64
-/// KB.
+/// KB, and the program is of the large code model, so that GDB takes its
+/// addresses as 20 bits.
 ///
 /// ```ignore
 /// let elf = msp430_asm!("
@@ -251,8 +252,8 @@ const MSP430X_UPPER: u32 = 0x1_0000;
 /// ");
 /// ```
 ///
-/// The assembly goes through the C preprocessor. In an operand, `.` and
-/// `$` are the address of the instruction: `jmp .` jumps to itself. gas
+/// The assembly goes through the C preprocessor. In an operand, `.` is the
+/// address of the instruction: `jmp .` jumps to itself. gas
 /// uses the constant generator where it can: `mov #1, r5` is one word.
 ///
 /// Assembler and linker warnings are errors.
@@ -271,26 +272,33 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             );
             return Err(Error::new(input.source.span(), message));
         };
+        let mut flags = vec![
+            format!("-mcpu={cpu}"),
+            // Tests change GIE on purpose, without the NOPs that gas asks
+            // for after it.
+            "-Wa,-mY".into(),
+            // For the link only. gcc ignores them when it assembles.
+            "-Wl,--fatal-warnings".into(),
+            // Without page alignment, which would pad the file.
+            "-Wl,--nmagic".into(),
+            format!("-Wl,-e,{base:#x}"),
+        ];
         // Only for CPUX, so that the MSP430's programs keep their keys.
         let upper = match cpu.as_str() {
-            "msp430x" => format!("\t.upper {MSP430X_UPPER:#x} : {{ *(.upper .upper.*) }}\n"),
+            "msp430x" => {
+                flags.push("-mlarge".into());
+                // gcc links the large code model with --gc-sections, which
+                // drops all of a program without start files.
+                flags.push("-Wl,--no-gc-sections".into());
+                format!("\t.upper {MSP430X_UPPER:#x} : {{ *(.upper .upper.*) }}\n")
+            }
             _ => String::new(),
         };
         let toolchain = Toolchain {
             name: "msp430_asm",
             gcc: "msp430-elf-gcc",
             also: &[],
-            flags: vec![
-                format!("-mcpu={cpu}"),
-                // Tests change GIE on purpose, without the NOPs that gas
-                // asks for after it.
-                "-Wa,-mY".into(),
-                // For the link only. gcc ignores them when it assembles.
-                "-Wl,--fatal-warnings".into(),
-                // Without page alignment, which would pad the file.
-                "-Wl,--nmagic".into(),
-                format!("-Wl,-e,{base:#x}"),
-            ],
+            flags,
             prelude: "\t.section .resetvec, \"a\"\n\t.word __msp430_asm_start\n\
                       \t.text\n__msp430_asm_start:\n",
             // The default script's regions would refuse a base below 8000h

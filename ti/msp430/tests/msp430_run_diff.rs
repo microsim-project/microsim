@@ -13,112 +13,25 @@
 //! are compared in their low 16 bits. It takes the words that are no
 //! instruction of the CPU as CPUX's, so illegal words are not compared.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod trace;
 
 use microsim_asm::msp430_asm;
 use microsim_loader::{EM_MSP430, parse_elf};
-use microsim_msp430::bare::{Machine, RAM_BASE, RAM_SIZE, Stepped};
+use microsim_msp430::bare::{Machine, RAM_SIZE, Stepped};
 use microsim_msp430::{Registers, flag};
-
-const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+use trace::{Record, disagreement, simulator_sr, trace};
 
 /// The most steps a program runs.
 const MAX_STEPS: u32 = 100_000;
 
-fn tracer() -> PathBuf {
-    let path = match std::env::var_os("MSP430_TRACE") {
-        Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../../tools/msp430-trace/msp430-trace"),
-    };
-    assert!(path.exists(), "{} not found", path.display());
-    path
+/// Registers of the simulator, cut to 16 bits.
+fn registers(r: [u32; 16]) -> Registers {
+    Registers { r: r.map(|r| r as u16) }
 }
 
-/// A record of the trace.
-enum Record {
-    /// The registers after an instruction.
-    Step(Registers),
-    /// The simulator stopped the run at the PC, with this message.
-    Stop(u16, String),
-}
-
-/// Run a program on the simulator, and return its records and RAM at the
-/// end.
-fn trace(name: &str, elf: &[u8], steps: u32) -> (Vec<Record>, Vec<u8>) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("msp430-{name}.elf"));
-    std::fs::write(&path, elf).unwrap();
-    let output = Command::new(tracer()).arg(&path).arg(steps.to_string()).output().unwrap();
-    assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
-    let text = String::from_utf8(output.stdout).unwrap();
-    let hex = |s: &str| u32::from_str_radix(s, 16).unwrap() as u16;
-    let (mut records, mut ram) = (Vec::new(), Vec::new());
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        match fields[0] {
-            "step" => {
-                let mut r = [0; 16];
-                for (n, field) in fields[1..17].iter().enumerate() {
-                    r[n] = hex(field);
-                }
-                records.push(Record::Step(Registers { r }));
-            }
-            "stop" => records.push(Record::Stop(hex(fields[1]), fields[2..].join(" "))),
-            "ram" => ram.extend(fields[2..].iter().map(|byte| hex(byte) as u8)),
-            _ => panic!("{name}: a record the tracer does not write: {line}"),
-        }
-    }
-    assert_eq!(ram.len(), RAM_SIZE as usize, "{name}: RAM");
-    (records, ram)
-}
-
-/// The simulator's SR as SLAU144K lays it out.
-///
-/// The simulator keeps V in bit 7, where SLAU144K figure 3-6 has SCG1 and
-/// puts V in bit 8: its arithmetic sets bit 7 on an overflow, its JGE and
-/// JL test bit 7, and its RETI drops bit 8. So bit 7 of its SR is taken as
-/// V, and SCG1 is not compared. The programs here set neither SCG1 nor V
-/// through SR as an operand, where the two layouts cannot be matched.
-fn simulator_sr(sr: u16) -> u16 {
-    (sr & 0x7F) | if sr & 0x80 != 0 { flag::V } else { 0 }
-}
-
-/// An instruction for which the simulator sets some status bits otherwise
-/// than SLAU144K.
-struct Disagreement {
-    /// Whether an instruction word is the one.
-    is: fn(u16) -> bool,
-    /// The bits of SR in which they may differ.
-    bits: u16,
-}
-
-/// Where the simulator disagrees with SLAU144K, other than in where it
-/// keeps V. The core follows SLAU144K, which its own tests check, and on
-/// these instructions takes the simulator's registers so that the runs go
-/// on together:
-///
-/// - SXT leaves C clear on the simulator. SLAU144K section 3.4.6.49: "C: Set if
-///   result is not zero".
-/// - RRC sets V on the simulator when it rotates a carry into a positive value.
-///   SLAU144K's description of RRC says "V: Reset", section 3.4.6.41, as
-///   SLAU445I's does, section 4.6.2.41, but its table 3-12 marks V as affected.
-///   The core follows the description until a test on hardware settles it.
-/// - SUB leaves V clear on the simulator where a difference overflows, as 8115h
-///   taken from 0EC4h does. SLAU144K section 3.4.6.46: "V: Set if an arithmetic
-///   overflow occurs", and table 3-1. SUBC and CMP agree.
-const DISAGREEMENTS: &[Disagreement] = &[
-    Disagreement { is: |word| word >> 12 == 0x8, bits: flag::V },
-    Disagreement { is: |word| word & 0xFFC0 == 0x1180, bits: flag::C },
-    Disagreement { is: |word| word & 0xFF80 == 0x1000, bits: flag::V },
-];
-
-/// Whether `got` and `want` differ only where the simulator disagrees with
-/// SLAU144K on the instruction `word`.
-fn disagreement(word: u16, got: &Registers, want: &Registers) -> bool {
-    let mut others = *got;
-    others.r[2] = want.r[2];
-    let bits = got.r[2] ^ want.r[2];
-    others == *want && DISAGREEMENTS.iter().any(|d| (d.is)(word) && bits & !d.bits == 0)
+/// Registers of the core, as the simulator's.
+fn wide(registers: &Registers) -> [u32; 16] {
+    registers.r.map(u32::from)
 }
 
 /// Run a program on the simulator and on the bare machine, until it
@@ -146,28 +59,30 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
         length += 1;
     }
     assert!(length < MAX_STEPS, "{name}: the program did not reach its end");
-    let (records, ram) = trace(name, elf, length + 1);
+    let trace = trace(name, elf, length + 1, false);
+    assert_eq!(trace.ram.len(), RAM_SIZE as usize, "{name}: RAM");
     let mut machine = machine();
     let mut steps = 0;
-    for record in records {
+    for record in trace.records {
         let before = machine.cpu.registers();
         let pc = before.pc();
         let words: Vec<u16> =
             (0..3).filter_map(|i| machine.mem.peek_word(u32::from(pc) + 2 * i)).collect();
         match record {
-            Record::Step(mut want) => {
+            Record::Step(want) => {
+                let mut want = registers(want);
                 machine.step().unwrap_or_else(|fault| {
                     panic!("{name}: step {steps}: {words:04x?} at {pc:#06x} faulted: {fault}")
                 });
                 let mut got = machine.cpu.registers();
                 got.r[2] &= !flag::SCG1;
-                want.r[2] = simulator_sr(want.r[2]);
+                want.r[2] = simulator_sr(u32::from(want.r[2])) as u16;
                 // DADD leaves V undefined, SLAU144K section 3.4.6.16.
                 if !machine.cpu.v_defined() {
                     got.r[2] &= !flag::V;
                     want.r[2] &= !flag::V;
                 }
-                if got != want && disagreement(words[0], &got, &want) {
+                if got != want && disagreement(words[0], &wide(&got), &wide(&want)) {
                     machine.cpu.set_registers(want);
                     got = want;
                 }
@@ -183,8 +98,7 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
         }
     }
     assert_eq!(steps, length, "{name}: the simulator ran {steps} steps");
-    for (offset, &want) in ram.iter().enumerate() {
-        let addr = RAM_BASE + offset as u32;
+    for &(addr, want) in &trace.ram {
         let got = machine.mem.peek(addr).unwrap();
         assert_eq!(got, want, "{name}: RAM differs at {addr:#06x} after {steps} steps");
     }
