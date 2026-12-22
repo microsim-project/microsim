@@ -88,13 +88,24 @@
 //! the cycle on, but the chip answers nothing on the bus until the cycle
 //! is over. WP is checked for its set-up time before that STOP, where the
 //! data sheet gives one, and not for its hold time after it.
+//!
+//! # Power
+//!
+//! The memory keeps what it holds without power, and the address counter is
+//! lost. The data sheets do not say what a write cycle does that a loss of
+//! power cuts short, so the run stops when the power returns after one.
 
+use microsim_core::param::Parameters;
 use microsim_core::sim::net::{Electrical, NetId};
-use microsim_core::sim::{Builder, Sim, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, task::Signal};
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
 use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
+
+mod described;
+
+pub use described::*;
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -219,6 +230,29 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// The 24AA parts from 32 Kbit up below 2.5 V, where SCL runs at up to
+    /// 100 kHz, and the 24LC1025 at extended temperatures below 4.5 V.
+    pub const VCC_1V7: Timing = Timing {
+        bus: i2c::Timing {
+            output_valid: Time::from_ns(3500),
+            requirements: Requirements {
+                clock_period: Time::from_us(10),
+                clock_high: Time::from_ns(4000),
+                clock_low: Time::from_ns(4700),
+                start_hold: Time::from_ns(4000),
+                start_setup: Time::from_ns(4700),
+                data_setup: Time::from_ns(250),
+                stop_setup: Time::from_ns(4000),
+                bus_free: Time::from_ns(4700),
+            },
+        },
+        wp_setup: Some(Time::from_ns(4000)),
+        write_cycle: Time::from_ms(5),
+    };
+
+    /// The 24AA parts up to 16 Kbit below 2.5 V, without a TSU:WP.
+    pub const VCC_1V7_UP_TO_16_KBIT: Timing = Timing { wp_setup: None, ..Timing::VCC_1V7 };
+
     /// The 24AA and 24LC parts from 32 Kbit up at VCC = 2.5 V to 5.5 V,
     /// where SCL runs at up to 400 kHz.
     ///
@@ -248,6 +282,55 @@ impl Timing {
     /// data sheets gives TSU:WP for the 24FC parts only, so WP is not
     /// checked.
     pub const VCC_2V5_UP_TO_16_KBIT: Timing = Timing { wp_setup: None, ..Timing::VCC_2V5 };
+
+    /// The 24FC parts from 64 Kbit up below 2.5 V, where SCL runs at up to
+    /// 400 kHz. The same as [`Timing::VCC_2V5`].
+    pub const FC_1V7: Timing = Timing::VCC_2V5;
+
+    /// The 24FC parts from 64 Kbit up at VCC = 2.5 V to 5.5 V, where SCL runs
+    /// at up to 1 MHz.
+    pub const FC_2V5: Timing = Timing {
+        bus: i2c::Timing {
+            output_valid: Time::from_ns(400),
+            requirements: Requirements {
+                clock_period: Time::from_ns(1000),
+                clock_high: Time::from_ns(500),
+                clock_low: Time::from_ns(500),
+                start_hold: Time::from_ns(250),
+                start_setup: Time::from_ns(250),
+                data_setup: Time::from_ns(100),
+                stop_setup: Time::from_ns(250),
+                bus_free: Time::from_ns(500),
+            },
+        },
+        wp_setup: Some(Time::from_ns(600)),
+        write_cycle: Time::from_ms(5),
+    };
+
+    /// The 24FC04, 24FC08 and 24FC16, at 1 MHz over their whole supply range.
+    pub const FC_4_TO_16_KBIT: Timing = Timing {
+        bus: i2c::Timing {
+            output_valid: Time::from_ns(450),
+            requirements: Requirements {
+                clock_high: Time::from_ns(260),
+                data_setup: Time::from_ns(50),
+                ..Timing::FC_2V5.bus.requirements
+            },
+        },
+        ..Timing::FC_2V5
+    };
+
+    /// The 24FC01 and 24FC02, whose WP needs no set-up time.
+    pub const FC_UP_TO_2_KBIT: Timing =
+        Timing { wp_setup: Some(Time::ZERO), ..Timing::FC_4_TO_16_KBIT };
+
+    /// This timing with the TAA and TWC of `parameters`, for the component
+    /// that `sim` builds.
+    fn with(self, parameters: &Parameters, sim: &Builder) -> Timing {
+        let output_valid = parameters.time("TAA", sim);
+        let bus = i2c::Timing { output_valid, ..self.bus };
+        Timing { bus, write_cycle: parameters.time("TWC", sim), ..self }
+    }
 }
 
 const LABELS: Labels = Labels {
@@ -263,22 +346,32 @@ const LABELS: Labels = Labels {
     bus_free: "24XX TBUF, STOP to START",
 };
 
+/// What the chip holds.
+#[derive(Clone, Debug)]
+struct Memory {
+    bytes: Vec<u8>,
+    /// Whether a write cycle has started and not ended, which a loss of power
+    /// cuts short.
+    writing: bool,
+}
+
 /// A 24XX EEPROM on the board, as seen by a test.
 #[derive(Clone, Debug)]
 pub struct Eeprom {
-    memory: State<Vec<u8>>,
+    memory: State<Memory>,
 }
 
 impl Eeprom {
     /// What the memory holds.
     pub fn memory(&self, sim: &mut Sim) -> Vec<u8> {
-        sim.with_state(&self.memory, |memory| memory.clone())
+        sim.with_state(&self.memory, |memory| memory.bytes.clone())
     }
 }
 
 /// Put a 24XX EEPROM of `size` on the board, holding `memory`.
 ///
-/// The data sheets do not say what a new chip holds, so the test says.
+/// Up to 16 Kbit, a new chip holds FFh. The data sheets of the others do not
+/// say what theirs do.
 ///
 /// # Panics
 ///
@@ -286,8 +379,9 @@ impl Eeprom {
 pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Vec<u8>) -> Eeprom {
     let bytes = size.bytes();
     assert_eq!(memory.len(), bytes, "a {size:?} 24XX EEPROM holds {bytes} bytes");
-    let memory = sim.state(memory);
-    let mut chip = Chip {
+    let memory = sim.state(Memory { bytes: memory, writing: false });
+    let writes = sim.signal();
+    let chip = Chip {
         cx: sim.cx(),
         bus: Target::new(
             sim,
@@ -307,22 +401,42 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
         address_mask: bytes - 1,
         page_mask: size.page() - 1,
         memory: memory.clone(),
+        writes,
         counter: None,
         control: 0,
         busy_until: Time::ZERO,
         busy_control: 0,
     };
-    sim.spawn(move |cx| async move {
-        loop {
-            chip.bus.start().await;
-            if let Err(what) = chip.transfer().await {
-                cx.fault(ComponentFault::Undefined { what });
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            if chip.memory.get(|memory| memory.writing) {
+                let what = "a write that a loss of power cut short";
+                cx.fault(ComponentFault::Unmodelled { what });
+            }
+            loop {
+                chip.bus.start().await;
+                if let Err(what) = chip.transfer().await {
+                    cx.fault(ComponentFault::Undefined { what });
+                }
+            }
+        }
+    });
+    let written = memory.clone();
+    sim.spawn_powered(move |cx| {
+        let mut memory = written.clone();
+        async move {
+            loop {
+                writes.wait().await;
+                cx.delay(timing.write_cycle).await;
+                memory.with(|memory| memory.writing = false);
             }
         }
     });
     Eeprom { memory }
 }
 
+#[derive(Clone)]
 struct Chip {
     cx: TaskCx,
     bus: Target,
@@ -337,7 +451,9 @@ struct Chip {
     /// The bits of the address counter that count within a page (section
     /// 6.2).
     page_mask: usize,
-    memory: State<Vec<u8>>,
+    memory: State<Memory>,
+    /// Raised when a write cycle starts.
+    writes: Signal,
     /// The address counter, if anything has set it (section 8.1). Past the
     /// last address, up to 16 Kbit, it is the size of the memory.
     counter: Option<usize>,
@@ -421,7 +537,7 @@ impl Chip {
             let Some(address) = self.counter else {
                 return Err("what a 24XX EEPROM reads before its address counter is set");
             };
-            let byte = self.memory.get(|memory| memory.get(address).copied());
+            let byte = self.memory.get(|memory| memory.bytes.get(address).copied());
             let sent = match byte {
                 Some(byte) => self.bus.send(byte).await,
                 None => match self.bus.transmit(0, 0xFF).await {
@@ -525,9 +641,11 @@ impl Chip {
         }
         self.memory.with(|memory| {
             for &(address, byte) in page {
-                memory[address] = byte;
+                memory.bytes[address] = byte;
             }
+            memory.writing = true;
         });
+        self.writes.raise();
         self.busy_until = now + self.timing.write_cycle;
         self.busy_control = self.control;
     }

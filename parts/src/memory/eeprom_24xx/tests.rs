@@ -72,6 +72,7 @@ struct Bench {
     wp: DriverId,
 }
 
+mod described;
 mod kbit1024;
 mod sizes;
 mod small;

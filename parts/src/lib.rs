@@ -151,6 +151,72 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "memory")]
     &memory::at28c256::AT28C256F_15,
     #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA01,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC01B,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC01,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA02,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC02B,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC02,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA04,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC04B,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC04,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA08,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC08B,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC08,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA16,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC16B,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC16,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA32A,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC32A,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA64,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC64,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC64,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA128,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC128,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC128,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA256,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC256,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC256,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA512,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC512,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC512,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24AA1025,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC1025_I,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24LC1025_E,
+    #[cfg(feature = "memory")]
+    &memory::eeprom_24xx::EEPROM_24FC1025,
+    #[cfg(feature = "memory")]
     &memory::f189::F189,
     #[cfg(feature = "memory")]
     &memory::m27c322::M27C322_80,

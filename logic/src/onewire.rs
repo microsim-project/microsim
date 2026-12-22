@@ -175,6 +175,7 @@ enum Rom {
 /// A part's connection to the bus.
 ///
 /// Its methods are for use inside the part's task.
+#[derive(Clone)]
 pub struct Target {
     cx: TaskCx,
     dq: In,

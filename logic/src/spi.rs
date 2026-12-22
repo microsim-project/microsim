@@ -120,6 +120,7 @@ enum Edge {
 
 /// A part's connection to the bus. Its methods are for use inside the
 /// part's task.
+#[derive(Clone)]
 pub struct Target {
     cx: TaskCx,
     cs: In,
@@ -140,6 +141,7 @@ pub struct Target {
 }
 
 /// What a target with four data lines has besides DI and DO.
+#[derive(Clone)]
 struct Quad {
     /// IO0 to IO3 as inputs.
     inputs: [In; 4],
