@@ -103,6 +103,7 @@ use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDe
 
 use crate::bcs::{Line, Tick};
 use crate::port::{Pin, Pins};
+use crate::reset;
 use crate::sfr::Shared;
 
 /// TACTL's bits. SLAU144K section 12.3.1, table 12-4.
@@ -974,7 +975,7 @@ impl Registers for Regs {
     /// The registers are "00h with POR", SLAU144K table 12-3: a PUC leaves
     /// them alone.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if cause == Reset::PowerOn {
+        if reset::por(cause) {
             self.clone_from(initial);
             return;
         }

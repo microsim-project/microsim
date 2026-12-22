@@ -14,7 +14,7 @@ use microsim_loader::{EM_MSP430, Segment, parse_elf};
 
 use super::{cycles, fctl3};
 use crate::bcs::Calibrated;
-use crate::chip::tests::{chip, config, of_u1, r};
+use crate::chip::tests::{chip, config, of_u1, r, standalone};
 use crate::chip::{Config, Standalone};
 use crate::usci_a::tests::run_to;
 
@@ -30,7 +30,7 @@ const CYCLES: u64 = 40_000;
 /// The chip with `elf` loaded, and the parts of it at 0200h and above in
 /// RAM.
 fn in_ram(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     for segment in parse_elf(elf, EM_MSP430).unwrap() {
         if (0x0200..0x0400).contains(&segment.addr) {
             for (addr, &byte) in (segment.addr..).zip(&segment.data) {
@@ -111,7 +111,7 @@ const WAIT: u8 = fctl3::WAIT;
 /// the upper byte. SLAU144K table 7-4 and section 7.3.7.
 #[test]
 fn the_registers_reset_as_slau144k_gives_them() {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     let words = [0x0128, 0x012A, 0x012C].map(|addr| word(&mut mcu, addr));
     assert_eq!(words, [0x9600, 0x9642, 0x9658]);
 }

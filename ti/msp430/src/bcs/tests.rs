@@ -15,14 +15,14 @@ use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::Calibrated;
 use crate::chip::tests::{
-    MAX_CYCLES, config, finish, named, of_u1, place_crystal, r, watch_crystal,
+    MAX_CYCLES, config, finish, named, of_u1, place_crystal, r, standalone, watch_crystal,
 };
 use crate::chip::{Config, Standalone};
 use crate::sfr::{IFG1, Shared, ifg1};
 
 /// The chip built from `config`, with `elf` loaded.
 fn built(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
@@ -65,7 +65,7 @@ fn ofifg(mcu: &Standalone) -> bool {
 
 /// Why the chip `config` cannot be built.
 fn refused(config: Config) -> String {
-    match Standalone::new(config) {
+    match standalone(config) {
         Err(BuildError::Config { why, .. }) => why,
         Err(error) => panic!("{error:?}"),
         Ok(_) => panic!("built"),

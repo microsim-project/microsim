@@ -16,7 +16,7 @@ use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::ctl1;
 use crate::chip::Standalone;
-use crate::chip::tests::{config, of_u1, r};
+use crate::chip::tests::{config, of_u1, r, standalone};
 
 const ADC10CTL1: u32 = 0x01B2;
 
@@ -25,7 +25,7 @@ const CYCLES: u64 = 20_000;
 
 /// The chip on 3 V with `elf` loaded.
 fn chip(elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     mcu.set_volts(3.0);
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu

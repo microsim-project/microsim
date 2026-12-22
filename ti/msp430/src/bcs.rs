@@ -100,6 +100,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::{Clock, Time};
 use microsim_desc::Peripheral as Description;
 
+use crate::reset;
 use crate::sfr::{IFG1, Shared, ifg1};
 
 /// The bits of DCOCTL. SLAU144K section 5.3.1.
@@ -782,7 +783,7 @@ impl Peripheral for Bcs {
     /// The chip has put its clock back to fDCO(7,3).
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let [dcoctl, bcsctl1, bcsctl2, bcsctl3] = RESET;
-        if cause == Reset::PowerOn {
+        if reset::por(cause) {
             self.bcsctl1 = bcsctl1;
             self.connected = None;
         } else {

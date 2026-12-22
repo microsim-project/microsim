@@ -123,11 +123,13 @@ fn msp430_flash(code: &[u16]) -> Vec<u8> {
     flash
 }
 
+/// RST/NMI is on VCC, as SLAU144K table 2-3 has a board pull it up.
 #[test]
 fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {
     let (mut sim, rails, led) = board();
     let u1 = part("msp430g2553in20")
         .and_then(|part| part.pad("P1.0", led))
+        .and_then(|part| part.pad("RST", rails.vcc))
         .and_then(|part| part.memory("flash", &toggler()))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
@@ -157,6 +159,7 @@ fn an_msp430_built_by_name_runs_from_the_crystal_on_its_pins() {
     let run = |crystal: Option<Crystal>| {
         let (mut sim, rails, led) = board();
         let u1 = part("MSP430G2553IN20").unwrap().pad("P1.0", led).unwrap();
+        let u1 = u1.pad("RST", rails.vcc).unwrap();
         let u1 = u1.memory("flash", &flash).unwrap().rails(rails).build("U1", &mut sim).unwrap();
         if let Some(crystal) = crystal {
             place_crystal(&mut sim, &u1, ["P2.6", "P2.7"], crystal);

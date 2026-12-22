@@ -39,9 +39,15 @@ pub(crate) fn config() -> Config {
     config.param(FDCO, Frequency::from_hz(HZ)).unwrap()
 }
 
+/// The chip `config` builds, on its own, with RST/NMI on VCC, as a board
+/// with the pull-up that SLAU144K table 2-3 asks for has it.
+pub(crate) fn standalone(config: Config) -> Result<Standalone, BuildError> {
+    Standalone::wired(config, |_, rails, chip| chip.connect("RST", rails.vcc))
+}
+
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
 pub(crate) fn chip(elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
@@ -185,7 +191,7 @@ fn the_information_memory_faults_until_firmware_is_loaded_there() {
 
 #[test]
 fn firmware_goes_only_into_flash_and_information_memory() {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     for addr in [0x0200, 0x0400, 0x10FF, 0xBFFF] {
         let segment = Segment { addr, data: vec![0, 0] };
         assert_eq!(mcu.load(&[segment]), Err(LoadError::OutOfRange { addr, len: 2 }), "{addr:#x}");
@@ -263,7 +269,7 @@ fn a_fetch_from_the_peripherals_or_an_unused_address_resets_the_chip() {
 #[test]
 fn the_chip_starts_td_bor_after_power_on() {
     let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_us(1999)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
@@ -304,7 +310,7 @@ fn td_bor_can_be_given_a_value_of_its_own() {
 /// Assert that a chip built from `config` stays in reset until `delay`
 /// after power-on, and runs soon after.
 fn starts_after(config: Config, delay: Time) {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(delay - Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
@@ -327,7 +333,7 @@ fn unchecked(symbol: &str) -> String {
     let parameter = chip.parameters.iter_mut().find(|parameter| parameter.symbol == symbol);
     parameter.unwrap().checked = false;
     let config = Config::new(Box::leak(Box::new(chip))).part(PART);
-    let Err(BuildError::Config { why, .. }) = Standalone::new(config) else {
+    let Err(BuildError::Config { why, .. }) = standalone(config) else {
         panic!("built");
     };
     why
@@ -347,7 +353,7 @@ fn a_chip_needs_its_parameters_checked() {
 /// after 32768 cycles of it, section 10.2.2, again and again.
 #[test]
 fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(32767)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers(), Default::default());
     assert_eq!(mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG, 0);
@@ -381,7 +387,7 @@ fn the_dco_after_reset_is_within_the_datasheet_s_range() {
         assert!(error.contains("outside the datasheet's limits, 800 kHz to 1.5 MHz"), "{error}");
     }
     for (text, cycles) in [("800 kHz", 800), ("1.5 MHz", 1500)] {
-        let mut mcu = Standalone::new(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
+        let mut mcu = standalone(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
         mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
         assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
         assert_eq!(mcu.cycles(), cycles, "{text}");
@@ -393,13 +399,13 @@ fn the_dco_after_reset_is_within_the_datasheet_s_range() {
 /// middle of the range.
 #[test]
 fn the_dco_after_reset_is_as_the_simulation_chooses() {
-    let mcu = Standalone::new(Config::new(device()).part(PART).skip_start_up()).unwrap();
+    let mcu = standalone(Config::new(device()).part(PART).skip_start_up()).unwrap();
     let limits = device().parameter(FDCO).unwrap().frequency().unwrap();
     let draw = microsim_core::param::draw(mcu.sim.seed(), "U1", FDCO);
     let hz = limits.nearest(Param::Random, draw).unwrap().as_hz();
     assert_eq!(mcu.time_of_cycle(hz), Time::from_ms(1000), "the core runs at {hz} Hz");
     let typical = Config::new(device()).part(PART).params(Param::Typical).skip_start_up();
-    let mcu = Standalone::new(typical).unwrap();
+    let mcu = standalone(typical).unwrap();
     assert_eq!(mcu.time_of_cycle(1_150), Time::from_ms(1));
     let error = Config::new(device()).param(FDCO, Param::Typical).unwrap_err();
     assert_eq!(
@@ -411,7 +417,7 @@ fn the_dco_after_reset_is_as_the_simulation_chooses() {
 /// MCLK runs from the DCO after reset. SLAU144K section 5.2.
 #[test]
 fn the_core_runs_at_the_dco_s_frequency() {
-    let mut mcu = Standalone::new(config().param(FDCO, "1.5 MHz").unwrap()).unwrap();
+    let mut mcu = standalone(config().param(FDCO, "1.5 MHz").unwrap()).unwrap();
     assert_eq!(mcu.time_of_cycle(3), Time::from_us(2));
     mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
@@ -423,7 +429,7 @@ fn the_core_runs_at_the_dco_s_frequency() {
 /// Every register of a peripheral without a model faults, naming it.
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
-    let mut mcu = Standalone::new(config()).unwrap();
+    let mut mcu = standalone(config()).unwrap();
     let unmodelled = |p: &&Peripheral| {
         let modelled = [
             "sfr",
@@ -517,7 +523,7 @@ fn the_sfrs_are_as_the_datasheet_gives_them_after_power_on_and_a_puc() {
     expected[IFG1] = ifg1::PORIFG | ifg1::OFIFG;
     expected[IFG2] = 0x0A;
     assert_eq!((expected[IE1], expected[IE2]), (0, 0));
-    let mcu = Standalone::new(config()).unwrap();
+    let mcu = standalone(config()).unwrap();
     assert_eq!(mcu.chip.shared::<Shared>().sfr, expected);
     let mut mcu = chip(msp430_asm!(
         "cmp #1, &0x0300

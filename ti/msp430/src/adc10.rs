@@ -124,6 +124,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::Peripheral as Description;
 
 use crate::bcs::{Line, Tick};
+use crate::reset;
 use crate::sfr::Shared;
 
 /// ADC10CTL0's bits. SLAU144K section 22.3.1, table 22-4.
@@ -1163,7 +1164,7 @@ impl Registers for Regs {
     /// The registers are "00h with POR", SLAU144K table 22-3: a PUC leaves
     /// them alone. ADC10MEM is unchanged by both.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if cause == Reset::PowerOn {
+        if reset::por(cause) {
             let halts = self.halts;
             self.clone_from(initial);
             self.halts = halts;

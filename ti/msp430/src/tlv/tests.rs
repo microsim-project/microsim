@@ -7,7 +7,7 @@ use super::{Adc10Calibration, SEGMENT_A, SIZE, TAG_ADC10_1, TAG_DCO_30, TAG_EMPT
 use crate::bcs::Calibrated;
 use crate::chip::Config;
 use crate::chip::Standalone;
-use crate::chip::tests::{config, finish, r};
+use crate::chip::tests::{config, finish, r, standalone};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 /// The DCO's calibration constants of a chip: CALBC1_xMHZ, CALDCO_xMHZ and
@@ -46,7 +46,7 @@ fn calibrated() -> Config {
 
 /// `elf` run to its end on a chip built with `config`.
 fn ran(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     finish(&mut mcu);
     mcu

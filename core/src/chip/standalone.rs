@@ -3,7 +3,7 @@
 use std::ops::{Deref, DerefMut};
 
 use super::power::nominal;
-use super::{BuildError, Core, IoAccess, Machine, Memory};
+use super::{BuildError, Core, IoAccess, Machine, MachineBuilder, Memory};
 use crate::fault::Fault;
 use crate::peripheral::{Reset, Size};
 use crate::sim::net::{Drive, DriverId, Nets, Rails};
@@ -29,13 +29,26 @@ impl<C: Core> Standalone<C> {
     /// none, no source holds a voltage between the rails. See
     /// [`Standalone::set_volts`].
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
+        Standalone::wired(config, |_, _, chip| chip)
+    }
+
+    /// Put a chip built from `config` into a simulation of its own, as
+    /// [`Standalone::new`] does, with its pins connected as `wire` says
+    /// first: for a pin that the chip needs on a level, as a reset pin
+    /// without a pull-up of its own. `wire` has the simulation and the
+    /// rails.
+    pub fn wired(
+        config: impl Into<C::Config>,
+        wire: impl FnOnce(&mut Sim, Rails, MachineBuilder<C>) -> MachineBuilder<C>,
+    ) -> Result<Self, BuildError> {
         let config = config.into();
         let mut sim = Sim::new();
         let rails = match nominal(&C::supplies(&config)) {
             Some(volts) => sim.add_supply("VCC", "GND", volts.as_volts()),
             None => sim.add_rails("VCC", "GND"),
         };
-        let id = Machine::builder("U1", config).rails(rails).build(&mut sim)?;
+        let chip = wire(&mut sim, rails, Machine::builder("U1", config).rails(rails));
+        let id = chip.build(&mut sim)?;
         Ok(Standalone { sim, id, rails })
     }
 

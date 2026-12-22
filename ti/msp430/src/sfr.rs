@@ -9,7 +9,9 @@
 //! no model, a write that changes one of its bits faults, naming the bit.
 //! Reads do not: an owner without a model never runs, as touching its
 //! registers faults, so its flags keep the values a reset gives them.
-//! PORIFG and RSTIFG are the reset logic's, which the SFRs set themselves.
+//! PORIFG and RSTIFG are the reset logic's, which the SFRs set themselves:
+//! a POR, at power-on or by RST/NMI, sets PORIFG, and one by RST/NMI sets
+//! RSTIFG too (see [`crate::reset`]).
 //!
 //! A flag whose enable is set requests its owner's interrupt, which the
 //! description numbers, and so does the flash controller's ACCVIFG, which
@@ -42,6 +44,8 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::Clocks;
+use crate::port::Pin;
+use crate::reset::Nmi;
 
 /// IE1's index among the SFRs, which is its address.
 pub const IE1: usize = 0;
@@ -107,16 +111,22 @@ pub struct Shared {
     /// The flash controller's ACCVIFG, in FCTL3, which requests the NMI
     /// with ACCVIE set: see [`crate::flash`].
     pub accvifg: bool,
+    /// The RST/NMI pin, if the package has it: see [`crate::reset`].
+    pub rst: Option<Pin>,
+    /// The NMI function of RST/NMI, if WDTCTL selects it: see
+    /// [`crate::reset`].
+    pub nmi: Option<Nmi>,
 }
 
 impl Shared {
     /// The SFRs as the description's reset values give them, which are
-    /// those after power-on, the clocks `clocks`, and XIN and XOUT on the nets
-    /// of `oscillator`.
+    /// those after power-on, the clocks `clocks`, XIN and XOUT on the nets of
+    /// `oscillator`, and RST/NMI on `rst`.
     pub fn new(
         description: &Description,
         clocks: Clocks,
         oscillator: Option<Pins>,
+        rst: Option<Pin>,
     ) -> Result<Shared, String> {
         let mut sfr = [0; 4];
         for (value, name) in sfr.iter_mut().zip(NAMES) {
@@ -140,6 +150,8 @@ impl Shared {
             i2c: false,
             i2c_state: false,
             accvifg: false,
+            rst,
+            nmi: None,
         })
     }
 }
@@ -580,13 +592,14 @@ impl Peripheral for Sfr {
         let puc = match cause {
             Reset::PowerOn => false,
             Reset::Software | Reset::Watchdog => true,
-            // SLAS735J table 7 marks PORIFG rw-(1), set by a POR, which a
-            // reset on RST/NMI is, SLAU144K section 2.1, but says it is
-            // "Set on VCC power-up".
+            // A reset on RST/NMI is a POR, SLAU144K section 2.1, which sets
+            // PORIFG: figure 2-4 has the POR set it, and SLAS735J table 7
+            // marks it rw-(1), "set by POR", although the table says it is
+            // "Set on VCC power-up". It clears WDTIFG and sets RSTIFG, as
+            // the table says.
             Reset::External => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a reset on RST/NMI, after which SLAS735J table 7 leaves PORIFG open",
-                });
+                cx.shared_mut::<Shared>().sfr[IFG1] |= ifg1::RSTIFG;
+                false
             }
             Reset::WindowWatchdog => {
                 return Err(PeripheralFault::Unmodelled {

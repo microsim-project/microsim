@@ -27,24 +27,33 @@
 //! interval timer mode, "there is no fail-safe feature for the clock
 //! source".
 //!
+//! WDTNMI selects the NMI function of the RST/NMI pin, and WDTNMIES its
+//! edge: see [`crate::reset`]. Clearing WDTNMI while the pin is low resets
+//! the chip, as the pin is in reset mode then. Changing WDTNMIES in NMI mode
+//! faults, as section 2.2.1.1 says that it "can" generate an NMI,
+//! "depending on the actual level at the RST/NMI pin". Changing it as the
+//! same write selects NMI mode does not, as "When the NMI edge select bit
+//! is changed before selecting the NMI mode, no NMI is generated".
+//!
 //! Not modelled, and a fault: the fail-safe's switch to MCLK in watchdog
-//! mode for a clock with no oscillator, counting a clock while its crystal
-//! starts, and the NMI function of the RST/NMI pin, WDTNMI. The basic clock
-//! module faults when the clock that the counter counts changes. Changing
-//! the interval without WDTCNTCL while the counter is not 0 faults too, as
-//! section 10.2.3 warns that it may cause "an unexpected immediate PUC or
-//! interrupt".
+//! mode for a clock with no oscillator, and counting a clock while its
+//! crystal starts. The basic clock module faults when the clock that the
+//! counter counts changes. Changing the interval without WDTCNTCL while the
+//! counter is not 0 faults too, as section 10.2.3 warns that it may cause
+//! "an unexpected immediate PUC or interrupt".
 
 // TODO: measure on an MSP430G2553 at which cycle of SMCLK after the write
 // that clears it WDTCNT starts to count, and how many cycles after the
 // interval's end the PUC or WDTIFG comes.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::Level;
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::bcs::{Line, Tick};
+use crate::reset::{BY, Nmi};
 use crate::sfr::{IFG1, Shared, ifg1};
 
 /// WDTCTL's bits. SLAU144K section 10.3.1, table 10-2.
@@ -202,6 +211,31 @@ impl Regs {
         Some(cx.clock.edge_at_or_after(clock.nth_after(from, self.next - count_from)))
     }
 
+    /// Give RST/NMI the function that WDTNMI selects, `nmi` being whether
+    /// it did before and does now, with WDTNMIES `falling`. Reset mode
+    /// with the pin low resets the chip, see [`crate::reset`].
+    fn select_nmi(nmi: (bool, bool), falling: bool, cx: &mut BusCx) {
+        let time = cx.time();
+        match nmi {
+            (false, true) => cx.shared_mut::<Shared>().nmi = Some(Nmi { falling, since: time }),
+            (true, false) => {
+                let shared = cx.shared_mut::<Shared>();
+                shared.nmi = None;
+                let Some(pin) = shared.rst else { return };
+                match cx.nets.reading_at(pin.input, time) {
+                    Level::High => {}
+                    Level::Low => cx.hold_in_reset(Reset::External),
+                    level => {
+                        if let Some(finding) = Finding::unclear_input(level, pin.net, time, BY) {
+                            cx.report(finding);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Check an access, which has to be a word.
     fn check(size: Size) -> Result<(), PeripheralFault> {
         match size {
@@ -233,9 +267,11 @@ impl MemoryMapped for Regs {
             return Ok(());
         }
         let value = value as u8;
-        if value & ctl::WDTNMI != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the NMI function of the RST/NMI pin (WDTNMI)",
+        let nmi = (self.ctl & ctl::WDTNMI != 0, value & ctl::WDTNMI != 0);
+        if nmi == (true, true) && (value ^ self.ctl) & ctl::WDTNMIES != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "changing WDTNMIES in NMI mode, which SLAU144K section 2.2.1.1 says can \
+                       generate an NMI, depending on the level at RST/NMI",
             });
         }
         let now = cx.time();
@@ -256,6 +292,7 @@ impl MemoryMapped for Regs {
             self.next = self.interval();
         }
         self.follow(cx)?;
+        Regs::select_nmi(nmi, value & ctl::WDTNMIES != 0, cx);
         let interval = self.interval_mode();
         if cx.shared::<Shared>().wdt_interval != interval {
             cx.shared_mut::<Shared>().wdt_interval = interval;

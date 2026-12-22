@@ -220,10 +220,6 @@ fn interval_mode_counts_in_lpm0_and_stops_in_lpm3() {
 #[test]
 fn what_the_model_does_not_settle_faults() {
     let unmodelled = |what| named("WDT", PeripheralFault::Unmodelled { what });
-    assert_eq!(
-        fault(msp430_asm!("mov #0x5aa0, &0x0120\n jmp .")),
-        unmodelled("the NMI function of the RST/NMI pin (WDTNMI)")
-    );
     let aclk = unmodelled(
         "the WDT+'s fail-safe, which counts MCLK in watchdog mode in place of a clock that has no \
          oscillator",
@@ -243,4 +239,27 @@ fn what_the_model_does_not_settle_faults() {
          jmp ."
     ));
     assert_eq!(r(&mcu, 5), 0x6983);
+}
+
+/// "When NMI mode is selected and the WDTNMIES bit is changed, an NMI can be
+/// generated, depending on the actual level at the RST/NMI pin. When the NMI
+/// edge select bit is changed before selecting the NMI mode, no NMI is
+/// generated." SLAU144K section 2.2.1.1. The first is undefined, and a write
+/// that selects NMI mode and its edge together is the second.
+#[test]
+fn changing_wdtnmies_in_nmi_mode_is_undefined() {
+    let ComponentFault::Peripheral { fault: PeripheralFault::Undefined { what }, .. } =
+        fault(msp430_asm!("mov #0x5aa0, &0x0120\n mov #0x5ae0, &0x0120\n jmp ."))
+    else {
+        panic!("not undefined");
+    };
+    assert!(what.starts_with("changing WDTNMIES in NMI mode"), "{what}");
+    let mcu = run(msp430_asm!(
+        "mov #0x5ae0, &0x0120
+         mov #0x5ae0, &0x0120
+         mov.b &0x0002, r5
+         mov &0x0120, r6
+         jmp ."
+    ));
+    assert_eq!((r(&mcu, 5) & u16::from(ifg1::NMIIFG), r(&mcu, 6)), (0, 0x69E0));
 }

@@ -5,7 +5,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
-use crate::chip::tests::config;
+use crate::chip::tests::{config, standalone};
 use crate::chip::{Config, Standalone};
 
 /// P1OUT and P1REN: SLAS735J table 15.
@@ -28,7 +28,7 @@ fn measured(mcu: &mut Standalone, pin: &str, up: bool) -> f64 {
 /// What P1.0 of the chip that `config` builds pulls through to VCC, if `up`, or
 /// to GND: SLAU144K section 8.2.4.
 fn p1_0(config: Config, up: bool) -> f64 {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.write(P1OUT, Size::Byte, up.into()).unwrap();
     mcu.write(P1REN, Size::Byte, 1).unwrap();
     measured(&mut mcu, "P1.0", up)

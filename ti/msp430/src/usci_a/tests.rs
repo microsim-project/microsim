@@ -18,7 +18,7 @@ use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use crate::bcs::Calibrated;
-use crate::chip::tests::{chip, config, fault, of_u1, r, run};
+use crate::chip::tests::{chip, config, fault, of_u1, r, run, standalone};
 use crate::chip::{Config, Standalone};
 
 const UCA0CTL1: u32 = 0x0061;
@@ -32,7 +32,7 @@ const BIT: Time = Time::from_ps(1_000_000_000_000 / 9600);
 
 /// The chip built as `config`, with `elf` loaded.
 fn built(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }

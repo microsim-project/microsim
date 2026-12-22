@@ -3,8 +3,9 @@
 //! USCI_A0 and blinks P1.0. Rebuild the firmware with
 //! `tests/firmware/build.sh`.
 
+use microsim_core::chip::MachineBuilder;
 use microsim_core::param::Param;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Level, Rails};
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_MSP430, parse_elf};
@@ -16,10 +17,13 @@ use microsim_msp430::msp430g2553::device;
 const RUN: Time = Time::from_ms(400);
 
 /// The chip, with its DCO calibrated to `hz` at `at` with the constants
-/// `bcsctl1` and `dcoctl`, running the firmware `name`.
+/// `bcsctl1` and `dcoctl`, running the firmware `name`, with RST/NMI on
+/// VCC as the LaunchPad's pull-up holds it.
 fn chip(name: &str, (at, bcsctl1, dcoctl, hz): (Calibrated, u8, u8, u64)) -> Standalone {
     let config = Config::new(device()).part("MSP430G2553IN20").params(Param::Typical);
-    let mut mcu = Standalone::new(config.calibrated(at, bcsctl1, dcoctl, hz)).unwrap();
+    let config = config.calibrated(at, bcsctl1, dcoctl, hz);
+    let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.connect("RST", rails.vcc);
+    let mut mcu = Standalone::wired(config, wire).unwrap();
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_MSP430).unwrap()).unwrap();
     mcu

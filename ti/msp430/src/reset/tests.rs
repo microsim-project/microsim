@@ -1,0 +1,309 @@
+//! The RST/NMI pin, driven by a test bench on a net of the board.
+//!
+//! Most programs stop the watchdog, read IFG1 into r5, clear its reset
+//! flags and drive P1.0 high, so that P1.0 says whether the chip runs.
+
+use microsim_asm::msp430_asm;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_loader::{EM_MSP430, parse_elf};
+
+use super::BY;
+use crate::chip::tests::{config, of_u1, r};
+use crate::chip::{Config, Standalone};
+use crate::sfr::ifg1;
+
+/// Stops the watchdog, keeps IFG1 in r5, clears PORIFG and RSTIFG, and
+/// drives P1.0 high, writing P1OUT whole, as a POR leaves it unknown.
+const RUNS: &[u8] = msp430_asm!(
+    "mov #0x5a80, &0x0120
+     mov.b &0x0002, r5
+     bic.b #0x0c, &0x0002
+     mov.b #1, &0x0021
+     mov.b #1, &0x0022
+     jmp ."
+);
+
+/// The chip `config` builds, running `elf`, with RST/NMI on a net of the
+/// board that a test bench drives as `rst` from power-on, and that driver.
+fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
+    let mut bench = None;
+    let mut mcu = Standalone::wired(config, |sim, rails, chip| {
+        let net = sim.add_net("RST");
+        let mut component = sim.build_component("bench", None).on(rails);
+        let driver = component.add_driver(net, Electrical::PLACEHOLDER);
+        sim.drive(driver, rst);
+        bench = Some(driver);
+        chip.connect("RST", net)
+    })
+    .unwrap();
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    (mcu, bench.unwrap())
+}
+
+fn p10(mcu: &Standalone) -> Level {
+    mcu.nets().level(mcu.pin("P1.0").unwrap())
+}
+
+/// IFG1's reset flags in r5, as the program read them.
+fn reset_flags(mcu: &Standalone) -> u8 {
+    r(mcu, 5) as u8 & (ifg1::WDTIFG | ifg1::PORIFG | ifg1::RSTIFG)
+}
+
+/// The finding that the run to `time` stops with: its kind, net and what
+/// noticed it.
+fn finding(mcu: &mut Standalone, time: Time) -> (FindingKind, Option<String>, &'static str) {
+    let Err(fault) = mcu.run_to(time) else { panic!("no finding") };
+    let ComponentFault::Finding { kind, net, by, .. } = of_u1(fault) else {
+        panic!("not a finding")
+    };
+    (kind, net, by)
+}
+
+fn run_to(mcu: &mut Standalone, us: u64) {
+    assert_eq!(mcu.run_to(Time::from_us(us)), Ok(Stop::Deadline));
+}
+
+/// "If the RST/NMI pin is set to the reset function, the CPU is held in the
+/// reset state as long as the RST/NMI pin is held low. After the input
+/// changes to a high state, the CPU starts program execution at the word
+/// address stored in the reset vector, 0FFFEh, and the RSTIFG flag is set."
+/// SLAU144K section 2.2.1.1. A low RST/NMI is a POR, section 2.1, which sets
+/// PORIFG: see [`crate::sfr`].
+#[test]
+fn rst_low_holds_the_chip_in_reset_until_it_rises() {
+    let (mut mcu, bench) = board(config(), RUNS, Drive::Low);
+    run_to(&mut mcu, 100);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(p10(&mcu), Level::Floating);
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(100));
+    run_to(&mut mcu, 200);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG | ifg1::RSTIFG);
+}
+
+/// A low pulse on RST/NMI resets the running chip, which sets RSTIFG and
+/// PORIFG and clears WDTIFG. SLAU144K section 2.2.1.1, SLAS735J table 7:
+/// WDTIFG is "Reset on VCC power-on or a reset condition at the RST/NMI pin
+/// in reset mode".
+#[test]
+fn a_low_pulse_on_rst_resets_the_running_chip() {
+    let (mut mcu, bench) = board(config(), RUNS, Drive::High);
+    run_to(&mut mcu, 50);
+    assert_eq!((p10(&mcu), reset_flags(&mcu)), (Level::High, ifg1::PORIFG));
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(60));
+    run_to(&mut mcu, 55);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(p10(&mcu), Level::Floating);
+    run_to(&mut mcu, 150);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG | ifg1::RSTIFG);
+}
+
+/// A reset on RST/NMI is a POR, SLAU144K section 2.1, which resets
+/// Timer_A's registers, "00h with POR" (table 12-3), as a PUC does not.
+#[test]
+fn a_reset_on_rst_clears_what_only_a_por_resets() {
+    let program = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov &0x0172, r6
+         mov #0x1234, &0x0172
+         jmp ."
+    );
+    let (mut mcu, bench) = board(config(), program, Drive::High);
+    run_to(&mut mcu, 50);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(60));
+    run_to(&mut mcu, 150);
+    assert_eq!(r(&mcu, 6), 0);
+}
+
+/// SLAS735J, "POR, BOR": t(reset), the "Pulse duration needed at RST/NMI pin
+/// to accepted reset internally", is at least 2 µs. A shorter pulse may or
+/// may not reset the chip.
+#[test]
+fn a_pulse_on_rst_shorter_than_t_reset_is_a_finding() {
+    let (mut mcu, bench) = board(config(), RUNS, Drive::High);
+    run_to(&mut mcu, 50);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(51));
+    let rst = Some("RST".to_owned());
+    assert_eq!(finding(&mut mcu, Time::from_us(100)), (FindingKind::PulseDuration, rst, BY));
+    let (mut mcu, bench) = board(config(), RUNS, Drive::High);
+    run_to(&mut mcu, 50);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(52));
+    run_to(&mut mcu, 100);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG | ifg1::RSTIFG);
+}
+
+/// RST/NMI has no pull-up of its own: SLAU144K table 2-3 has the board pull
+/// it up with 47 kΩ. Left open it floats, and nobody knows whether the chip
+/// is in reset.
+#[test]
+fn an_open_rst_is_a_finding() {
+    let mut mcu = Standalone::new(config()).unwrap();
+    mcu.load(&parse_elf(RUNS, EM_MSP430).unwrap()).unwrap();
+    let rst = Some("RST".to_owned());
+    assert_eq!(finding(&mut mcu, Time::from_us(10)), (FindingKind::FloatingInput, rst, BY));
+}
+
+/// An RST/NMI whose level nobody knows is a finding too.
+#[test]
+fn an_rst_whose_level_nobody_knows_is_a_finding() {
+    let (mut mcu, bench) = board(config(), RUNS, Drive::High);
+    mcu.schedule_drive(bench, Drive::Unknown, Time::from_us(50));
+    let rst = Some("RST".to_owned());
+    assert_eq!(finding(&mut mcu, Time::from_us(100)), (FindingKind::UnknownInput, rst, BY));
+}
+
+/// The chip with the power-on reset of td(BOR), 2000 µs typically.
+/// SLAS735J, "POR, BOR".
+fn powering_up() -> Config {
+    let config = Config::new(crate::msp430g2553::device()).part("MSP430G2553IN20");
+    let config = config.params(microsim_core::param::Param::Typical);
+    config.param("fDCO(7,3)", microsim_core::units::Frequency::from_hz(1_000_000)).unwrap()
+}
+
+/// An RST/NMI on VCC from power-on leaves the power-on reset alone: the chip
+/// starts after td(BOR), with PORIFG set and RSTIFG clear. SLAS735J table 7.
+#[test]
+fn an_rst_high_from_power_on_leaves_the_power_on_reset_alone() {
+    let (mut mcu, _) = board(powering_up(), RUNS, Drive::High);
+    run_to(&mut mcu, 1_900);
+    assert!(mcu.chip.held_in_reset());
+    run_to(&mut mcu, 2_100);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
+}
+
+/// SLAS735J table 7 has RSTIFG both "Set on a reset condition at RST/NMI
+/// pin" and "Reset on VCC power-up", so after an RST/NMI low during the
+/// power-on reset, which a low RST/NMI then extends, it holds no defined
+/// value, and reading IFG1 is a finding.
+#[test]
+fn rstifg_after_an_rst_low_during_power_on_is_undefined() {
+    for (rises, starts) in [(1_000, 2_100), (3_000, 3_100)] {
+        let (mut mcu, bench) = board(powering_up(), RUNS, Drive::Low);
+        mcu.schedule_drive(bench, Drive::High, Time::from_us(rises));
+        run_to(&mut mcu, starts - 200);
+        assert!(mcu.chip.held_in_reset(), "{rises} µs");
+        let (kind, _, _) = finding(&mut mcu, Time::from_us(starts));
+        assert_eq!(kind, FindingKind::UndefinedRegister, "{rises} µs");
+    }
+}
+
+// ---- NMI mode ----
+
+/// Selects NMI mode on the falling edge, with the watchdog stopped, and
+/// enables the NMI, whose handler keeps IFG1 in r5 and sets r15.
+const NMI_FALLING: &[u8] = msp430_asm!(
+    "mov #0x0400, sp
+     mov #0, r15
+     mov #0x5ae0, &0x0120
+     bis.b #0x10, &0x0000
+     jmp .
+ nmi:
+     mov.b &0x0002, r5
+     mov #1, r15
+     reti
+     .section .vectors, \"a\"
+     .space 2 * 30
+     .word nmi
+     "
+);
+
+/// [`NMI_FALLING`], on the rising edge.
+const NMI_RISING: &[u8] = msp430_asm!(
+    "mov #0x0400, sp
+     mov #0, r15
+     mov #0x5aa0, &0x0120
+     bis.b #0x10, &0x0000
+     jmp .
+ nmi:
+     mov.b &0x0002, r5
+     mov #1, r15
+     reti
+     .section .vectors, \"a\"
+     .space 2 * 30
+     .word nmi
+     "
+);
+
+/// "If the RST/NMI pin is configured by user software to the NMI function, a
+/// signal edge selected by the WDTNMIES bit generates an NMI interrupt if
+/// the NMIIE bit is set. The RST/NMI flag NMIIFG is also set." SLAU144K
+/// section 2.2.1.1. WDTNMIES set selects the falling edge, section 10.3.1,
+/// and the pin's low level does not reset the chip.
+#[test]
+fn in_nmi_mode_a_falling_edge_with_wdtnmies_set_requests_the_nmi() {
+    let (mut mcu, bench) = board(config(), NMI_FALLING, Drive::High);
+    run_to(&mut mcu, 50);
+    assert_eq!(r(&mcu, 15), 0);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    run_to(&mut mcu, 100);
+    assert!(!mcu.chip.held_in_reset());
+    assert_eq!((r(&mcu, 15), r(&mcu, 5) as u8 & ifg1::NMIIFG), (1, ifg1::NMIIFG));
+}
+
+/// With WDTNMIES clear, the NMI is on the rising edge, not the falling one.
+/// SLAU144K section 10.3.1: "0b = NMI on rising edge".
+#[test]
+fn in_nmi_mode_a_rising_edge_with_wdtnmies_clear_requests_the_nmi() {
+    let (mut mcu, bench) = board(config(), NMI_RISING, Drive::High);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    run_to(&mut mcu, 100);
+    assert_eq!(r(&mcu, 15), 0);
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(100));
+    run_to(&mut mcu, 150);
+    assert_eq!(r(&mcu, 15), 1);
+}
+
+/// "If a PUC occurs from a different source while the NMI signal is low,
+/// the device will be held in the reset state because a PUC changes the
+/// RST/NMI pin to the reset function." SLAU144K section 2.2.1.1. A low
+/// RST/NMI in reset mode is a POR, section 2.1, which the model cannot start
+/// while the PUC holds the chip, so that is a fault. Here the watchdog's PUC
+/// comes after 64 cycles of SMCLK, WDTISx = 3, with WDTCNTCL.
+#[test]
+fn a_puc_while_rst_is_low_in_nmi_mode_is_not_modelled() {
+    let program = msp430_asm!(
+        "mov #0x5a6b, &0x0120
+         mov.b #1, &0x0021
+         mov.b #1, &0x0022
+         jmp ."
+    );
+    let (mut mcu, bench) = board(config(), program, Drive::High);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(30));
+    run_to(&mut mcu, 50);
+    assert_eq!(p10(&mcu), Level::High);
+    let fault = of_u1(mcu.run_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { what }, .. } = fault
+    else {
+        panic!("not unmodelled: {fault:?}");
+    };
+    assert!(what.starts_with("RST/NMI low after a PUC"), "{what}");
+}
+
+/// Clearing WDTNMI gives RST/NMI the reset function again, so a low pin
+/// resets the chip then. SLAU144K section 10.3.1.
+#[test]
+fn clearing_wdtnmi_while_rst_is_low_resets_the_chip() {
+    let program = msp430_asm!(
+        "mov #0x5aa0, &0x0120
+         mov #100, r4
+     wait:
+         dec r4
+         jnz wait
+         mov #0x5a80, &0x0120
+         jmp ."
+    );
+    let (mut mcu, bench) = board(config(), program, Drive::High);
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(20));
+    run_to(&mut mcu, 100);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, 1_000);
+    assert!(mcu.chip.held_in_reset());
+}

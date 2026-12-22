@@ -13,7 +13,8 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use crate::chip::tests::{
-    MAX_CYCLES, chip, config, fault, finish, of_u1, place_crystal, r, run, watch_crystal,
+    MAX_CYCLES, chip, config, fault, finish, of_u1, place_crystal, r, run, standalone,
+    watch_crystal,
 };
 use crate::chip::{Config, Standalone};
 use crate::msp430g2553::device;
@@ -53,16 +54,17 @@ fn port_fault(elf: &[u8]) -> PeripheralFault {
 }
 
 /// SLAS735J table 2: the 20-pin packages bond P1 and P2, and the 28-pin
-/// TSSOP P3 too.
+/// TSSOP P3 too, and all of them RST/NMI.
 #[test]
 fn the_chip_has_a_pin_for_each_pad_its_package_bonds() {
     let mcu = chip(msp430_asm!("jmp ."));
     let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
     let ports = |ports: &[u8]| -> Vec<String> {
-        ports.iter().flat_map(|port| (0..8).map(move |bit| format!("P{port}.{bit}"))).collect()
+        let bits = ports.iter().flat_map(|port| (0..8).map(move |bit| format!("P{port}.{bit}")));
+        bits.chain(["RST".to_owned()]).collect()
     };
     assert_eq!(pins, ports(&[1, 2]));
-    let mcu = Standalone::new(config().part("MSP430G2553IPW28")).unwrap();
+    let mcu = standalone(config().part("MSP430G2553IPW28")).unwrap();
     let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
     assert_eq!(pins, ports(&[1, 2, 3]));
 }
@@ -70,7 +72,7 @@ fn the_chip_has_a_pin_for_each_pad_its_package_bonds() {
 /// The part decides the package, so a chip is built with one.
 #[test]
 fn a_chip_is_built_with_one_of_its_parts() {
-    let why = |config: Config| match Standalone::new(config) {
+    let why = |config: Config| match standalone(config) {
         Err(BuildError::Config { why, .. }) => why,
         other => panic!("{:?}", other.err()),
     };

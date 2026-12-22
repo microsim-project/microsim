@@ -66,7 +66,9 @@
 //! value. It is the parameter fDCO(7,3) of the chip's description, so it
 //! lies anywhere in that range unless set, see [`Config::param`]. LFXT1 runs
 //! from the crystal on the nets of XIN and XOUT, if the board has one. The
-//! chip stays in reset for td(BOR) after power-on, see [`crate::reset`].
+//! chip stays in reset for td(BOR) after power-on, and while RST/NMI is low
+//! in reset mode, see [`crate::reset`]. RST/NMI has no pull-up of its own,
+//! so a board leaves it open only at the cost of a finding.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -76,6 +78,7 @@ use microsim_core::chip::{
     SharedState, Step as CoreStep, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
@@ -457,10 +460,10 @@ fn package<'a>(
     Ok(&package.pins)
 }
 
-/// Each pad of a port that `package` bonds to a pin, by the pad's name: on
-/// the board's net, where `board` puts it on one, or else on one of its
-/// own, read by the ports' thresholds. A pin of the board's that is no such
-/// pad is refused.
+/// Each pad of a port, and RST/NMI, that `package` bonds to a pin, by the
+/// pad's name: on the board's net, where `board` puts it on one, or else on
+/// one of its own, read by the ports' thresholds. A pin of the board's that
+/// is no such pad is refused.
 fn pin_nets(
     device: &Description,
     package: &[(String, Vec<String>)],
@@ -469,7 +472,8 @@ fn pin_nets(
     sim: &mut Builder,
 ) -> Result<Pins, NoSuchPin> {
     let bonded = |pad: &String| package.iter().any(|(_, pads)| pads.contains(pad));
-    let pads = device.pads.iter().filter(|pad| pad.port.is_some() && bonded(&pad.name));
+    let wired = |pad: &&Pad| pad.port.is_some() || is_rst(pad);
+    let pads = device.pads.iter().filter(|pad| wired(pad) && bonded(&pad.name));
     let names: Vec<String> = pads.map(|pad| pad.name.clone()).collect();
     if let Some(pin) = board.keys().find(|pin| !names.contains(pin)) {
         let (chip, pin, pins) = (device.name.clone(), pin.clone(), names);
@@ -484,6 +488,34 @@ fn pin_nets(
         pins.insert(name, Pin { net, input });
     }
     Ok(pins)
+}
+
+/// Whether `pad` is RST/NMI: the pad of the signal RST, which is no
+/// peripheral's.
+fn is_rst(pad: &Pad) -> bool {
+    pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == "RST")
+}
+
+/// RST/NMI among `pins`, if the package has it.
+fn rst_pin(device: &Description, pins: &Pins) -> Option<Pin> {
+    pins.get(&device.pads.iter().find(|pad| is_rst(pad))?.name).copied()
+}
+
+/// The reset logic of `device`, the component being built in `sim`, with
+/// RST/NMI on `rst`. It holds the chip in reset for td(BOR) after power-on,
+/// as `params` choose it, unless the start-up is skipped.
+fn reset_logic(
+    device: &Description,
+    (skip_start_up, params): (bool, &Params),
+    rst: Option<Pin>,
+    sim: &Builder,
+) -> Result<Async<reset::Logic>, String> {
+    let Some(rst) = rst else { return Err("its package bonds no RST/NMI pin".to_owned()) };
+    let delay = match skip_start_up {
+        true => None,
+        false => Some(reset::delay(device, params, sim, sim.component())?),
+    };
+    Ok(reset::new(delay, rst, reset::shortest_pulse(device)?))
 }
 
 /// The nets of XIN and XOUT among `pins`, if the package has both, with the
@@ -976,8 +1008,10 @@ impl Core for Processor {
         mode & both == both
     }
 
-    /// The chip adds a net to `sim` for each pin of a port that `wiring`
-    /// does not put on a net of the board, named like `P1.3`.
+    /// The chip adds a net to `sim` for each pin of a port, and for RST/NMI,
+    /// that `wiring` does not put on a net of the board, named like `P1.3`
+    /// or `RST`. RST/NMI has no pull-up of its own, so the board needs one:
+    /// see [`crate::reset`].
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, part, params, skip_start_up, settings, calibrated, adc10 } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
@@ -987,10 +1021,7 @@ impl Core for Processor {
         let pins =
             pin_nets(device, package, &wiring.pins, rails, sim).map_err(BuildError::NoSuchPin)?;
         let oscillator = oscillator_pins(device, &pins, rails.gnd);
-        let delay = match skip_start_up {
-            true => None,
-            false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
-        };
+        let rst = rst_pin(device, &pins);
         // fDCO(7,3) is the DCO's frequency after a PUC: BCSCTL1 resets to 87h
         // and DCOCTL to 60h, SLAU144K table 5-1, which are RSELx = 7, DCOx = 3
         // and MODx = 0.
@@ -1008,7 +1039,8 @@ impl Core for Processor {
             let id = match &peripheral.kind[..] {
                 "sfr" => {
                     let clocks = Clocks::new(hz);
-                    shared = Some(Shared::new(peripheral, clocks, oscillator).map_err(refuse)?);
+                    shared =
+                        Some(Shared::new(peripheral, clocks, oscillator, rst).map_err(refuse)?);
                     peripherals.push(name, Sfr::new(device, MODELLED).map_err(refuse)?)
                 }
                 "bcs_plus" => {
@@ -1054,7 +1086,8 @@ impl Core for Processor {
                 map.claim(register.address, register.address + register.size / 8 - 1, id);
             }
         }
-        peripherals.push("RESET", reset::new(delay));
+        let logic = reset_logic(device, (skip_start_up, &params), rst, sim).map_err(refuse)?;
+        peripherals.push("RESET", logic);
         let Some(shared) = shared else {
             return Err(refuse("it has no SFRs".to_owned()));
         };

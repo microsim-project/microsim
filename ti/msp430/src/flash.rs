@@ -119,6 +119,7 @@ use microsim_core::sim::{Time, first};
 use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription};
 
 use crate::bcs::{Line, Tick};
+use crate::reset;
 use crate::sfr::Shared;
 
 /// The bits of FCTL1. SLAU144K table 7-5.
@@ -841,7 +842,7 @@ impl Registers for Regs {
         let programmed = std::mem::take(&mut self.programmed);
         self.clone_from(initial);
         (self.writes, self.programmed, self.aborted) = (writes, programmed, aborted);
-        if cause != Reset::PowerOn {
+        if !reset::por(cause) {
             self.fctl3 |= keyv;
         }
     }
