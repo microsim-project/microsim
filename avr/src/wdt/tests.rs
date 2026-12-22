@@ -256,6 +256,24 @@ fn the_interrupt_and_system_reset_mode_interrupts_and_then_resets() {
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
 }
 
+/// Section 11.9.2: it is the watchdog's own vector that clears WDIE and WDIF.
+/// The overflows of Timer/Counter0 leave them alone.
+#[test]
+fn the_handler_of_another_interrupt_leaves_wdie_and_wdif_set() {
+    const TCCR0B: u16 = 0x45;
+    const TIMSK0: u16 = 0x6E;
+    let mut mcu = chip(|a| {
+        a.ldi(18, 1).sts(TIMSK0, 18).sts(TCCR0B, 18);
+        set(a, WDE | WDIE);
+        a.sei();
+    });
+    run_to(&mut mcu, MS_16 - MARGIN);
+    assert_ne!(mcu.cpu.r[20], 0);
+    assert_eq!(wdtcsr(&mut mcu), WDE | WDIE);
+    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert_eq!((mcu.cpu.r[21], wdtcsr(&mut mcu)), (1, WDE));
+}
+
 /// Section 11.9.2: "To stay in Interrupt and System Reset Mode, WDIE must be
 /// set after each interrupt." Any write sets it.
 #[test]

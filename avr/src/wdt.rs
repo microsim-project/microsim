@@ -255,7 +255,10 @@ impl Registers for Regs {
     /// "Executing the corresponding interrupt vector will clear WDIE and WDIF
     /// automatically by hardware (the Watchdog goes to System Reset Mode)":
     /// section 11.9.2.
-    fn acknowledge(&mut self, _: u32, _: &mut BusCx) -> bool {
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+        if vector != self.vector {
+            return false;
+        }
         self.wdif = false;
         self.wdie &= !self.wde;
         true
