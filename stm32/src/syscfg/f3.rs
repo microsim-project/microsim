@@ -5,8 +5,8 @@
 //! own registers only.
 //!
 //! SYSCFG_EXTICR1 to SYSCFG_EXTICR4 select the port of each GPIO line of EXTI
-//! (sections 12.1.3 to 12.1.6), which EXTI reads from [`Shared::exticr`]. A
-//! line that EXTI watches may not move to another port,
+//! (sections 12.1.3 to 12.1.6), which [EXTI](crate::exti::f3) reads from
+//! [`Shared::exticr`]. A line that EXTI watches may not move to another port,
 //! as neither document says whether the move is an edge. Port H is there for
 //! lines 0 to 2 only.
 //!

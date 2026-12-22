@@ -197,6 +197,14 @@ const DIFFERENCES: &[&str] = &[
     // EXTI_PR flags, as PWR has no flag. Vectors 2 and 76 are RTC's tamper and
     // timestamp and the USB's remapped wakeup, which RTC_ISR and USB_ISTR flag.
     "EXTI: interrupts [1, 6, 7, 8, 9, 10, 23, 40, 64, 65, 66], SVD [2, 6, 7, 8, 9, 10, 23, 40, 76]",
+    // RM0316 rev 10 sections 14.3.7 to 14.3.12 and table 84: EXTI_IMR2 to
+    // EXTI_PR2 are at 0x20 to 0x34. The SVD has them at 0x18 to 0x2C, so
+    // its RTSR2 is at the manual's IMR2.
+    "EXTI.IMR2: reset 0xFFFFFFFC/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "EXTI.SWIER2: not in the SVD",
+    "EXTI.PR2: not in the SVD",
+    "EXTI: SVD has IMR2 at 0x18",
+    "EXTI: SVD has EMR2 at 0x1C",
     // Sections 4.5.2 and 4.5.3: "Reset value: 0xXXXX XXXX". Section 4.5.7:
     // FLASH_OBR "0xXXXX XX0X", as programmed in the option bytes.
     "FLASH.KEYR: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",

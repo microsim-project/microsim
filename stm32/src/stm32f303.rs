@@ -1,7 +1,7 @@
 //! The STM32F303xD/E, built from its description in `chips/f3`.
 //!
-//! A peripheral without a model stops the run when touched, naming the
-//! register. None of the series' peripherals has a model yet.
+//! RCC, FLASH, PWR, the GPIO ports, SYSCFG and EXTI have models. A peripheral
+//! without a model stops the run when touched, naming the register.
 //!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 
