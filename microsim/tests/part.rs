@@ -886,3 +886,23 @@ fn a_part_with_a_second_supply_is_on_the_one_it_is_wired_to() {
     assert!((high(false) - 5.0).abs() < 1e-3);
     assert!((high(true) - 3.3).abs() < 1e-3);
 }
+
+/// 19-5170 rev 10, table 1: the clock runs on VBAT, pin 14, while VCC is off.
+#[test]
+fn a_clock_with_a_battery_keeps_the_time_it_is_given() {
+    use microsim::parts::rtc::ds3231::{DateTime, Rtc};
+
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let vcc = sim.add_source(rails.vcc, rails.gnd, 3.3);
+    let battery = sim.add_net("VBAT");
+    sim.add_source(battery, rails.gnd, 3.0);
+    let clock = part("DS3231SN").unwrap().rails(rails).pin("14", battery).unwrap();
+    let u3 = clock.build("U3", &mut sim).unwrap();
+    let rtc = u3.handle::<Rtc>().unwrap().clone();
+    let noon = DateTime { year: 2026, month: 12, date: 22, day: 2, hour: 12, minute: 0, second: 0 };
+    rtc.set_time(&mut sim, noon);
+    sim.set_source(vcc, 0.0);
+    assert_eq!(sim.run_until(Time::from_secs(30)), Ok(Stop::Deadline));
+    assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 30, ..noon }));
+}

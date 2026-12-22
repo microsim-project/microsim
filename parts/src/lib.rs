@@ -29,8 +29,8 @@
 //!
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply, its parameters and whether it
-//! has contents. It places the part with its supply checked. The parts of
-//! [`DESCRIBED`] have one. Nothing checks the supplies of the others.
+//! has contents. It places the part with its supplies checked. The parts of
+//! [`DESCRIBED`] have one, which are all but the passive ones.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
@@ -241,6 +241,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::w25q16jv::W25Q16JV_Q,
     #[cfg(feature = "memory")]
     &memory::w25q16jv::W25Q16JV_M,
+    #[cfg(feature = "rtc")]
+    &rtc::ds3231::DS3231S,
+    #[cfg(feature = "rtc")]
+    &rtc::ds3231::DS3231SN,
     #[cfg(feature = "sensor")]
     &sensor::ds18b20::DS18B20,
     #[cfg(feature = "sensor")]

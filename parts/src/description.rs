@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, NoSuchPin, Supply as Kind, SupplyPin, Wiring, power, watch_supplies,
+    BuildError, NoSuchPin, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
+    watch_supplies,
 };
 use microsim_core::param::{Limits, Parameters, Table};
 use microsim_core::part::{Handle, Part};
@@ -91,6 +92,9 @@ pub struct Supply {
     /// VCC. It is on the supply that the board gives VCC, unless its pin is
     /// wired to another.
     pub io: Option<Second>,
+    /// The supply that the part runs on when VCC is off, such as a battery. It
+    /// may be off, and is if its pin is not wired: it is on GND then.
+    pub backup: Option<Second>,
 }
 
 /// A supply that a part has next to its VCC, above the same ground.
@@ -131,10 +135,10 @@ impl Description {
 
     /// Whether `name` is of a pin that is connected, and is no supply.
     fn is_signal(&self, name: &str) -> bool {
-        let Supply { vcc, gnd, io, .. } = self.supply;
+        let Supply { vcc, gnd, io, backup, .. } = self.supply;
         let others = [vcc, gnd, UNCONNECTED];
-        let is_io = io.is_some_and(|io| io.name == name);
-        self.pins.contains(&name) && !others.contains(&name) && !is_io
+        let is_second = io.iter().chain(&backup).any(|second| second.name == name);
+        self.pins.contains(&name) && !others.contains(&name) && !is_second
     }
 
     /// Its pins that are connected, and are no supply, by name.
@@ -158,7 +162,7 @@ impl Description {
 
     /// Its supply pins, as a chip has them.
     fn supply_pins(&self) -> Vec<SupplyPin> {
-        let Supply { vcc, gnd, range, io } = self.supply;
+        let Supply { vcc, gnd, range, io, backup } = self.supply;
         let pin = |name: &str, kind, range| {
             let name = name.to_owned();
             move |number: u8| SupplyPin {
@@ -172,10 +176,13 @@ impl Description {
         };
         let positive = self.numbers(vcc).map(pin(vcc, Kind::Positive, Some(range)));
         let ground = self.numbers(gnd).map(pin(gnd, Kind::Ground, None));
-        let io = io.into_iter().flat_map(|Second { name, range }| {
-            self.numbers(name).map(pin(name, Kind::Separate, Some(range)))
-        });
-        positive.chain(ground).chain(io).collect()
+        let second = |second: Option<Second>, kind| {
+            second.into_iter().flat_map(move |Second { name, range }| {
+                self.numbers(name).map(pin(name, kind, Some(range)))
+            })
+        };
+        let seconds = second(io, Kind::Separate).chain(second(backup, Kind::Optional));
+        positive.chain(ground).chain(seconds).collect()
     }
 
     /// The column for a part wired as `wiring` says, by the supply it has now.
@@ -246,10 +253,18 @@ impl Description {
         let io = self.supply.io.and_then(|io| supply(io.name)).unwrap_or(vcc);
         let component = sim.add_component(reference, Some(name));
         let mut part = sim.build(component).on(Rails { vcc: io, gnd });
-        part.power_from(vcc, gnd);
-        watch_supplies(&mut part, power.supplies, gnd);
+        if let Some(Second { name, range }) = self.supply.backup {
+            let net = supply(name).unwrap_or(gnd);
+            let backup = Supplied { name: name.to_owned(), net, range: Some(range), speed: None };
+            part.power_from_any(&[vcc, net], gnd);
+            watch_backed_up(&mut part, power.supplies, backup, gnd);
+        } else {
+            part.power_from(vcc, gnd);
+            watch_supplies(&mut part, power.supplies, gnd);
+        }
         self.supply.watch_timing(column.from, &mut part, power.rails);
-        let net = |pin: &str| pins.get(pin).copied().or_else(|| supply(pin)).expect("a pin");
+        // A supply that is on no net is a backup that the part does without.
+        let net = |pin: &str| pins.get(pin).copied().or_else(|| supply(pin)).unwrap_or(gnd);
         let handle = (column.add)(&mut part, &net, parameters, &contents);
         Ok(Part::new(component, name, pins, None).with_handle(handle))
     }
@@ -280,7 +295,7 @@ impl Supply {
             typical: Some(Voltage::from_mv(typical)),
             maximum: Some(Voltage::from_mv(maximum)),
         };
-        Supply { vcc: "VCC", gnd: "GND", range, io: None }
+        Supply { vcc: "VCC", gnd: "GND", range, io: None, backup: None }
     }
 
     /// A supply between VCC and GND, in millivolts, whose datasheet names no

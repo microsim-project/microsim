@@ -434,6 +434,7 @@ const SUPPLY: Supply = Supply {
         maximum: Some(Voltage::from_volts(18)),
     },
     io: None,
+    backup: None,
 };
 
 /// TI's CD4017B, from pages 3-51 and 3-54 of its datasheet.

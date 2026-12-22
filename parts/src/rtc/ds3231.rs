@@ -5,15 +5,25 @@
 //! writes data from there. A read sends from the pointer. The registers are
 //! those of figure 1, and the pointer wraps from 12h to 00h (Address Map).
 //!
-//! # The chip at time zero
+//! # The supplies
 //!
-//! The chip comes onto VCC at time zero, after keeping time on its battery.
-//! Its oscillator runs, and it holds the date and time [`add`] is given, at
-//! the start of a second. OSF is clear, and the control register and
-//! EN32kHz have their power-on values, as after firmware that set only the
-//! time. VBAT and the switch between supplies are not modelled, nor are
-//! EOSC and BBSQW, which only act on the battery. They hold what is
-//! written.
+//! The chip runs on VCC, or on VBAT while VCC is below both VPF and VBAT (table
+//! 1). It can do without either. While VCC is below VPF it holds RST low, and
+//! INT/SQW is high impedance unless BBSQW is set (Control Register). On VBAT
+//! the oscillator stops if EOSC is set, and the clock stands still. OSF is set
+//! once that has taken tOSF, typically 100 ms, and unknown before. The I²C
+//! interface works on either (I2C Interface).
+//!
+//! When power is first applied, the registers have their power-on values, with
+//! OSF set and the date and time at 01/01/00 01 00:00:00 (Power Control). The
+//! oscillator starts when VCC exceeds VPF, or on VBAT when the chip is
+//! addressed. It typically takes less than a second to start, which the model
+//! takes to be none. Without both supplies the chip forgets everything.
+//!
+//! [`Rtc::set_time`] makes it a chip that has kept time since firmware set it.
+//!
+//! How fast VCC falls is not checked against tVCCF, as a supply in a
+//! simulation steps.
 //!
 //! The oscillator runs at exactly 32.768 kHz. How its frequency moves with
 //! temperature and the aging offset, by a few ppm, is not modelled. The
@@ -49,6 +59,11 @@
 //! does not say: the bits in which the two nearest quarters differ read as
 //! unknown.
 //!
+//! The registers hold 0 °C when power is first applied. The first conversion is
+//! "approximately 2 seconds" after the oscillator starts (Power Control), but
+//! "upon power reset" by Temperature Registers, so that until 2 seconds and
+//! the longest tCONV have passed they hold either 0 °C or a temperature.
+//!
 //! The chip converts every 64 seconds, from a time the data sheet does not
 //! give, and when CONV is set, taking tCONV of 125 ms to 200 ms (AC
 //! Electrical Characteristics). The registers hold a temperature from any
@@ -59,7 +74,8 @@
 //! that CONV starts while one of the 64-second conversions runs is taken
 //! to start all the same.
 //!
-//! RST is held low for tREC from time zero. After that, a press of a
+//! RST is held low for tREC after VCC exceeds VPF, or let go at once if the
+//! oscillator was not running then. After that, a press of a
 //! pushbutton on it is debounced as Pushbutton Reset Function describes.
 //!
 //! # What the datasheet leaves open
@@ -76,7 +92,9 @@
 //!   describe;
 //! - CONV set while a conversion it started may still run, which the data sheet
 //!   says to avoid;
-//! - a temperature outside the operating range of -40 °C to +85 °C.
+//! - a temperature outside the operating range;
+//! - a temperature that the test has not set;
+//! - VCC between the lowest and the highest VPF, 2.45 V and 2.70 V.
 //!
 //! These read as bits nobody knows. An unknown A1F or A2F makes INT/SQW
 //! unknown while its interrupt is enabled.
@@ -88,20 +106,40 @@
 //! - A1F and A2F after a check against an alarm that is not all written, whose
 //!   mask bits table 2 does not list, or whose hours are in the other of
 //!   12-hour and 24-hour mode from the clock's;
+//! - OSF, once the oscillator has stopped for less than tOSF;
+//! - an INT/SQW that an alarm would pull low while VCC is below VPF with BBSQW
+//!   set, as the data sheet describes only the square wave;
+//! - 32kHz while the oscillator is stopped;
 //! - BSY, as temperature conversions run every 64 seconds from a time the data
 //!   sheet does not give.
 
+use std::future::{Future, pending};
+use std::ops::RangeInclusive;
+use std::pin::Pin;
+
 use microsim_core::ComponentFault;
+use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Handle;
 use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
 use microsim_logic::i2c::{self, Labels, Requirements, Target};
 
+use crate::description::{Column, Description, Second, Supply};
+
+mod power;
+
+pub use power::Supplies;
+use power::{Condition, Switch};
+
 /// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+///
+/// The pull-up is that of RST, nominally 50 kΩ (note 6).
+// TODO: the other values from the datasheet.
+const ELECTRICAL: Electrical = Electrical { pull_up: 50_000.0, ..Electrical::PLACEHOLDER };
 
 /// The nets the chip's pins are on, by their names in Pin Description.
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +152,7 @@ pub struct Pins {
     pub out_32khz: NetId,
     /// RST, active low.
     pub rst: NetId,
+    pub supplies: Supplies,
 }
 
 /// The chip's timing, from AC Electrical Characteristics and
@@ -298,6 +337,8 @@ const PM: u8 = 1 << 5;
 const FIXED_ZERO: [u8; 7] = [0x80, 0x80, 0x80, 0xF8, 0xC0, 0x60, 0x00];
 
 /// The control register's bits (Control Register).
+const EOSC: u8 = 1 << 7;
+const BBSQW: u8 = 1 << 6;
 const CONV: u8 = 1 << 5;
 const INTCN: u8 = 1 << 2;
 const A2IE: u8 = 1 << 1;
@@ -319,6 +360,13 @@ const CONVERSION: [Time; 2] = [Time::from_ms(125), Time::from_ms(200)];
 /// How often the chip converts by itself (32kHz TCXO).
 const CONVERSION_PERIOD: Time = Time::from_secs(64);
 
+/// How long the first conversion comes after the oscillator starts, about
+/// (Power Control).
+const FIRST_CONVERSION: Time = Time::from_secs(2);
+/// tOSF, for which the oscillator has to stop for OSF to be set, typically (AC
+/// Electrical Characteristics).
+const STOP_FLAGGED: Time = Time::from_ms(100);
+
 const SECOND: Time = Time::from_secs(1);
 const PS_PER_SECOND: u64 = 1_000_000_000_000;
 
@@ -332,7 +380,9 @@ struct Registers {
     /// The alarm registers 07h to 0Dh, once written.
     alarms: [Option<u8>; 7],
     control: u8,
-    osf: bool,
+    /// OSF, where known. While the oscillator is stopped, see
+    /// [`Registers::osf`].
+    osf: Option<bool>,
     en32khz: bool,
     /// A1F and A2F, where known.
     flags: [Option<bool>; 2],
@@ -342,9 +392,170 @@ struct Registers {
     /// When the second the time registers hold began.
     second_began: Time,
     pointer: Option<u8>,
+    condition: Condition,
+    oscillator: Oscillator,
+    /// Whether the oscillator was running when VCC last exceeded VPF, so that
+    /// RST is held low for tREC.
+    recovers: bool,
 }
 
+/// The oscillator, and with it what the temperature registers can hold.
+#[derive(Clone, Copy, Debug)]
+struct Oscillator {
+    /// When it started for the first time.
+    started: Option<Time>,
+    /// When it stopped, unless it runs.
+    stopped: Option<Time>,
+    /// When it last started again.
+    resumed: Time,
+    /// The earliest time that the temperature registers could have been
+    /// measured at when it last stopped.
+    measured: Time,
+    /// Until when the temperature registers may hold the 0 °C of power-on.
+    zero_until: Time,
+}
+
+impl Oscillator {
+    /// Of a chip that has just got power.
+    const NEW: Oscillator = Oscillator {
+        started: None,
+        stopped: None,
+        resumed: Time::ZERO,
+        measured: Time::ZERO,
+        zero_until: Time::ZERO,
+    };
+
+    fn is_running(&self) -> bool {
+        self.started.is_some() && self.stopped.is_none()
+    }
+
+    /// Until when the first conversion may last, if the oscillator starts at
+    /// `now`.
+    fn first_conversion(now: Time) -> Time {
+        now + FIRST_CONVERSION + CONVERSION[1]
+    }
+
+    fn start(&mut self, now: Time) {
+        self.started = Some(now);
+        self.zero_until = Oscillator::first_conversion(now);
+    }
+
+    fn stop(&mut self, now: Time) {
+        self.measured = self.measured_from(now);
+        self.stopped = Some(now);
+    }
+
+    /// Run again after a stop at `stopped`.
+    fn resume(&mut self, stopped: Time, now: Time) {
+        self.stopped = None;
+        self.resumed = now;
+        if stopped < self.zero_until {
+            self.zero_until = Oscillator::first_conversion(now);
+        }
+    }
+
+    /// The earliest time that the last of the 64-second conversions could have
+    /// measured the temperature at, by `now`.
+    fn measured_from(&self, now: Time) -> Time {
+        let span = CONVERSION_PERIOD + CONVERSION[1];
+        let earliest = if now > self.resumed + span && self.stopped.is_none() {
+            now - span
+        } else {
+            self.measured
+        };
+        earliest.max(self.started.unwrap_or(Time::ZERO))
+    }
+
+    /// Whether the temperature registers may hold the 0 °C of power-on, and
+    /// whether they can hold anything else.
+    fn zero(&self, now: Time) -> (bool, bool) {
+        let Some(started) = self.started else { return (true, false) };
+        let may_be = self.stopped.unwrap_or(now) < self.zero_until;
+        (may_be, !may_be || now >= started + CONVERSION[0])
+    }
+}
+
+/// What the date and time registers are reset to: 01/01/00 01 00:00:00 (Power
+/// Control).
+const TIME_AT_POWER_ON: DateTime =
+    DateTime { year: 2000, month: 1, date: 1, day: 1, hour: 0, minute: 0, second: 0 };
+
 impl Registers {
+    /// The chip when power is first applied, as if VCC were below VPF.
+    fn new() -> Registers {
+        let time = TIME_AT_POWER_ON.encode(false);
+        Registers {
+            time,
+            user: time,
+            alarms: [None; 7],
+            control: CONTROL_AT_POWER_ON,
+            osf: Some(true),
+            en32khz: true,
+            flags: [None; 2],
+            aging: 0,
+            conversion: None,
+            second_began: Time::ZERO,
+            pointer: None,
+            condition: Condition { power_fail: true, battery: false },
+            oscillator: Oscillator::NEW,
+            recovers: false,
+        }
+    }
+
+    /// Hold `time` at `now`, in 24-hour mode, as a chip that has kept it since
+    /// firmware set it.
+    fn keep(&mut self, time: DateTime, now: Time) {
+        self.time = time.encode(false);
+        self.user = self.time;
+        self.osf = Some(false);
+        self.second_began = now;
+        let stopped = self.oscillator.stopped;
+        self.oscillator = Oscillator { started: Some(Time::ZERO), stopped, ..Oscillator::NEW };
+    }
+
+    /// Start the oscillator for the first time (Power Control).
+    fn start(&mut self, now: Time) {
+        self.oscillator.start(now);
+        self.second_began = now;
+    }
+
+    /// Be supplied as `condition` says from `now` on.
+    fn supply(&mut self, condition: Condition, now: Time) {
+        if self.condition.power_fail && !condition.power_fail {
+            self.recovers = self.oscillator.is_running();
+        }
+        self.condition = condition;
+        if !condition.power_fail && self.oscillator.started.is_none() {
+            self.start(now);
+        }
+        self.enable(now);
+    }
+
+    /// Stop the oscillator on VBAT if EOSC is set, or start it again (Control
+    /// Register). "When EOSC is disabled, all register data is static", so the
+    /// clock goes on from its second.
+    fn enable(&mut self, now: Time) {
+        let enabled = !self.condition.battery || self.control & EOSC == 0;
+        match self.oscillator.stopped {
+            None if !enabled && self.oscillator.started.is_some() => self.oscillator.stop(now),
+            Some(stopped) if enabled => {
+                self.osf = self.osf(now);
+                self.oscillator.resume(stopped, now);
+                self.second_began = now;
+            }
+            _ => {}
+        }
+    }
+
+    /// OSF at `now`, where known.
+    fn osf(&self, now: Time) -> Option<bool> {
+        match self.oscillator.stopped {
+            Some(stopped) if now >= stopped + STOP_FLAGGED => Some(true),
+            Some(_) => self.osf.filter(|&set| set),
+            None => self.osf,
+        }
+    }
+
     /// Count a second, then check the alarms against the new time (Alarms:
     /// "The match is tested on the once-per-second update").
     fn tick(&mut self) -> Result<(), ComponentFault> {
@@ -399,14 +610,21 @@ impl Registers {
 
     /// What drives INT/SQW at `now`, which is within the current second.
     fn int_sqw(&self, now: Time) -> Drive {
+        if self.condition.power_fail && self.control & BBSQW == 0 {
+            return Drive::HighZ;
+        }
         if self.control & INTCN == 0 {
-            return open_drain(square(self.second_began, now, self.rate()).0);
+            return match self.oscillator.is_running() {
+                true => open_drain(square(self.second_began, now, self.rate()).0),
+                false => Drive::Unknown,
+            };
         }
         let enabled = [self.control & A1IE != 0, self.control & A2IE != 0];
         let mut drive = Drive::HighZ;
         for (flag, enabled) in self.flags.into_iter().zip(enabled) {
             match flag {
                 _ if !enabled => {}
+                Some(true) if self.condition.power_fail => drive = Drive::Unknown,
                 Some(true) => return Drive::Low,
                 Some(false) => {}
                 None => drive = Drive::Unknown,
@@ -415,20 +633,25 @@ impl Registers {
         drive
     }
 
-    /// When the clock next has something to do: count a second, or change
-    /// the square wave.
-    fn next_event(&self, now: Time) -> Time {
+    /// When the clock next has something to do, if it runs: count a second, or
+    /// change the square wave.
+    fn next_event(&self, now: Time) -> Option<Time> {
         let tick = self.second_began + SECOND;
-        if self.control & INTCN == 0 {
-            tick.min(square(self.second_began, now, self.rate()).1)
-        } else {
-            tick
-        }
+        self.oscillator.is_running().then(|| {
+            if self.control & INTCN == 0 {
+                tick.min(square(self.second_began, now, self.rate()).1)
+            } else {
+                tick
+            }
+        })
     }
 
-    fn status(&self) -> Byte {
-        let mut byte = Byte { value: 0, unknown: BSY };
-        byte.value |= u8::from(self.osf) << 7 | u8::from(self.en32khz) << 3;
+    fn status(&self, now: Time) -> Byte {
+        let mut byte = Byte { value: u8::from(self.en32khz) << 3, unknown: BSY };
+        match self.osf(now) {
+            Some(set) => byte.value |= u8::from(set) << 7,
+            None => byte.unknown |= OSF,
+        }
         for (bit, flag) in self.flags.into_iter().enumerate() {
             match flag {
                 Some(set) => byte.value |= u8::from(set) << bit,
@@ -445,8 +668,8 @@ impl Registers {
             return Err(FIXED);
         }
         if value & OSF == 0 {
-            self.osf = false;
-        } else if !self.osf {
+            self.osf = Some(false);
+        } else if self.osf == Some(false) {
             return Err(ComponentFault::Undefined {
                 what: "a 1 written to the DS3231's OSF while clear",
             });
@@ -481,9 +704,13 @@ fn square(start: Time, now: Time, hz: u64) -> (bool, Time) {
     (half % 2 == 1, second + Time::from_ps(next))
 }
 
-/// A DS3231 on the board, for a test to look at.
+/// A DS3231 on the board, for a test to look at, and to give its time and its
+/// temperature.
+#[derive(Clone, Debug)]
 pub struct Rtc {
     registers: State<Registers>,
+    wake: Signal,
+    temperature: Quantity<f64>,
 }
 
 impl Rtc {
@@ -491,61 +718,167 @@ impl Rtc {
     pub fn time(&self, sim: &mut Sim) -> Option<DateTime> {
         sim.with_state(&self.registers, |r| DateTime::decode(&r.time).map(|(time, _)| time))
     }
+
+    /// Have the chip hold `time` now, in 24-hour mode and at the start of a
+    /// second, as one that has kept it since firmware set it: its oscillator
+    /// has been running, and OSF is clear.
+    ///
+    /// # Panics
+    ///
+    /// If `time` is illogical, such as 30 February.
+    pub fn set_time(&self, sim: &mut Sim, time: DateTime) {
+        let encoded = DateTime::decode(&time.encode(false));
+        assert_eq!(encoded, Some((time, false)), "{time:?} is illogical");
+        let now = sim.now();
+        sim.with_state(&self.registers, |r| r.keep(time, now));
+        sim.raise(self.wake);
+    }
+
+    /// Have the chip measure `celsius` from now on.
+    pub fn set_temperature(&self, sim: &mut Sim, celsius: f64) {
+        self.temperature.set_now(sim, celsius);
+    }
+
+    /// The temperature it measures, in °C, to set it for later times.
+    pub fn temperature(&self) -> &Quantity<f64> {
+        &self.temperature
+    }
 }
 
-/// Put a DS3231 on the board that holds `time`, in 24-hour mode, at time
-/// zero, and measures `temperature`, in °C.
+/// Put a DS3231 on the board that has never had power, and that measures
+/// `temperature`, in °C, which has to stay within `operating`.
 ///
-/// # Panics
-///
-/// If `time` is illogical, such as 30 February.
+/// The component's rails are its supplies, whatever they were.
 pub fn add(
     sim: &mut Builder,
     pins: Pins,
     timing: Timing,
-    time: DateTime,
+    operating: RangeInclusive<f64>,
     temperature: Quantity<f64>,
 ) -> Rtc {
-    let registers = time.encode(false);
-    assert_eq!(DateTime::decode(&registers), Some((time, false)), "{time:?} is illogical");
-    let registers = sim.state(Registers {
-        time: registers,
-        user: registers,
-        alarms: [None; 7],
-        control: CONTROL_AT_POWER_ON,
-        osf: false,
-        en32khz: true,
-        flags: [None; 2],
-        aging: 0,
-        conversion: None,
-        second_began: Time::ZERO,
-        pointer: None,
-    });
+    let switch = Switch::new(sim, pins.supplies);
+    let registers = sim.state(Registers::new());
     let wake = sim.signal();
-    let mut chip = Chip { cx: sim.cx(), registers: registers.clone(), wake, temperature };
-    let mut bus = Target::new(
-        sim,
-        i2c::Pins { scl: pins.scl, sda: pins.sda },
-        timing.bus,
-        &LABELS,
-        ELECTRICAL,
-    );
-    sim.spawn(move |cx| async move { registers::serve(cx, &mut bus, &mut chip).await });
+    let rtc = Rtc { registers: registers.clone(), wake, temperature: temperature.clone() };
+    // Before the tasks of the pins, which go by what this finds.
+    let supplied = registers.clone();
+    sim.spawn_powered(move |cx| switch.follow(cx, supplied.clone(), wake));
+    let chip = Chip { cx: sim.cx(), registers: registers.clone(), wake, operating, temperature };
+    let i2c = i2c::Pins { scl: pins.scl, sda: pins.sda };
+    let bus = Target::new(sim, i2c, timing.bus, &LABELS, ELECTRICAL);
+    sim.spawn_powered(move |cx| {
+        let (mut bus, mut chip) = (bus.clone(), chip.clone());
+        async move { registers::serve(cx, &mut bus, &mut chip).await }
+    });
     let int_sqw = Out::new(sim, pins.int_sqw, ELECTRICAL);
-    let clock_registers = registers.clone();
-    sim.spawn(move |cx| clock(cx, clock_registers, wake, int_sqw));
+    let of_clock = registers.clone();
+    sim.spawn_powered(move |cx| clock(cx, of_clock.clone(), wake, int_sqw.clone()));
     let out_32khz = Out::new(sim, pins.out_32khz, ELECTRICAL);
-    let khz_registers = registers.clone();
-    sim.spawn(move |cx| oscillator(cx, khz_registers, wake, out_32khz));
-    let rst = (In::new(sim, pins.rst).named("RST"), Out::new(sim, pins.rst, ELECTRICAL));
-    sim.spawn(move |cx| reset(cx, rst.0, rst.1, timing));
-    Rtc { registers }
+    let of_32khz = registers.clone();
+    sim.spawn_powered(move |cx| oscillator(cx, of_32khz.clone(), wake, out_32khz.clone()));
+    let rst = Reset {
+        input: In::new(sim, pins.rst).named("RST"),
+        out: Out::new(sim, pins.rst, ELECTRICAL),
+        timing,
+        registers: registers.clone(),
+        wake,
+    };
+    sim.spawn_powered(move |cx| rst.clone().run(cx));
+    sim.spawn(move |cx| forget(cx, registers));
+    rtc
+}
+
+/// Reset the registers whenever the chip loses its power.
+async fn forget(cx: TaskCx, mut registers: State<Registers>) {
+    loop {
+        cx.while_powered(pending::<()>()).await;
+        registers.with(|registers| *registers = Registers::new());
+        cx.power_on().await;
+    }
+}
+
+/// Describes the DS3231 of one temperature range, in °C, by its ordering codes.
+///
+/// The supplies are those of Recommended Operating Conditions, and the
+/// parameters those of AC Electrical Characteristics and Power-Switch
+/// Characteristics.
+macro_rules! ds3231 {
+    ($(#[$doc:meta])* $part:ident, $code:literal, $operating:expr) => {
+        $(#[$doc])*
+        pub static $part: Description = Description {
+            names: &[($code, "SO"), (concat!($code, "#"), "SO")],
+            pins: &[
+                "32kHz", "VCC", "INT/SQW", "RST", "NC", "NC", "NC", "NC", "NC", "NC", "NC", "NC",
+                "GND", "VBAT", "SDA", "SCL",
+            ],
+            supply: Supply {
+                backup: Some(Second {
+                    name: "VBAT",
+                    range: Supply::vcc_to_gnd(2_300, 3_000, 5_500).range,
+                }),
+                ..Supply::vcc_to_gnd(2_300, 3_300, 5_500)
+            },
+            contents: None,
+            columns: &[Column {
+                from: Voltage::from_mv(2_300),
+                parameters: Table {
+                    rows: &[
+                        Row::between("tHD:DAT", Time::ZERO, Timing::FAST_MODE.bus.output_valid),
+                        Row::delay("tREC", Time::from_ms(250), Timing::FAST_MODE.recovery),
+                        Row::typical("PBDB", Timing::FAST_MODE.debounce),
+                        Row::typical("tRST", Timing::FAST_MODE.reset_active),
+                    ],
+                },
+                add: |sim, pin, parameters, _| Some(place(sim, pin, parameters, $operating)),
+            }],
+        };
+    };
+}
+
+ds3231!(
+    /// The DS3231S, for 0 °C to +70 °C.
+    DS3231S,
+    "DS3231S",
+    0.0..=70.0
+);
+ds3231!(
+    /// The DS3231SN, for -40 °C to +85 °C.
+    DS3231SN,
+    "DS3231SN",
+    -40.0..=85.0
+);
+
+/// Add a DS3231 with the times of `parameters`, which measures no temperature
+/// until the test sets one.
+fn place(
+    sim: &mut Builder,
+    pin: &dyn Fn(&str) -> NetId,
+    parameters: &Parameters,
+    operating: RangeInclusive<f64>,
+) -> Handle {
+    let pins = Pins {
+        scl: pin("SCL"),
+        sda: pin("SDA"),
+        int_sqw: pin("INT/SQW"),
+        out_32khz: pin("32kHz"),
+        rst: pin("RST"),
+        supplies: Supplies { vcc: pin("VCC"), vbat: pin("VBAT"), gnd: pin("GND") },
+    };
+    let output_valid = parameters.time("tHD:DAT", sim);
+    let timing = Timing {
+        bus: i2c::Timing { output_valid, ..Timing::FAST_MODE.bus },
+        recovery: parameters.time("tREC", sim),
+        debounce: parameters.time("PBDB", sim),
+        reset_active: parameters.time("tRST", sim),
+    };
+    let temperature = Quantity::unset(sim);
+    Handle::new(add(sim, pins, timing, operating, temperature))
 }
 
 /// Count the seconds and drive INT/SQW.
 async fn clock(cx: TaskCx, mut registers: State<Registers>, wake: Signal, mut int_sqw: Out) {
     loop {
-        while cx.now() >= registers.get(|r| r.second_began) + SECOND {
+        while registers.get(|r| r.oscillator.is_running() && cx.now() >= r.second_began + SECOND) {
             if let Err(fault) = registers.with(Registers::tick) {
                 cx.fault(fault);
                 return;
@@ -554,50 +887,91 @@ async fn clock(cx: TaskCx, mut registers: State<Registers>, wake: Signal, mut in
         let now = cx.now();
         let (drive, next) = registers.get(|r| (r.int_sqw(now), r.next_event(now)));
         int_sqw.drive(drive);
-        first([cx.until(next), wake.wait()]).await;
+        first(next.map(|next| cx.until(next)).into_iter().chain([wake.wait()])).await;
     }
 }
 
-/// Drive 32kHz while EN32kHz is set (Status Register).
+/// Drive 32kHz while EN32kHz is set (Status Register) and the oscillator runs.
 async fn oscillator(cx: TaskCx, registers: State<Registers>, wake: Signal, mut out: Out) {
     loop {
-        if registers.get(|r| r.en32khz) {
-            let (high, next) = square(Time::ZERO, cx.now(), 32_768);
-            out.drive(open_drain(high));
-            first([cx.until(next), wake.wait()]).await;
-        } else {
-            out.drive(Drive::HighZ);
-            wake.wait().await;
+        match registers.get(|r| (r.en32khz, r.oscillator.is_running())) {
+            (true, true) => {
+                let (high, next) = square(Time::ZERO, cx.now(), 32_768);
+                out.drive(open_drain(high));
+                first([cx.until(next), wake.wait()]).await;
+            }
+            (true, false) => {
+                out.drive(Drive::Unknown);
+                wake.wait().await;
+            }
+            (false, _) => {
+                out.drive(Drive::HighZ);
+                wake.wait().await;
+            }
         }
     }
 }
 
-/// Drive RST: low for tREC from power-on, then through its internal
-/// pull-up, and low again after a press of a pushbutton (Pushbutton Reset
-/// Function).
-async fn reset(cx: TaskCx, rst: In, mut out: Out, timing: Timing) {
-    out.drive(Drive::Low);
-    cx.delay(timing.recovery).await;
-    out.drive(Drive::PullUp);
-    loop {
-        rst.falling().await;
-        out.drive(Drive::Low);
-        cx.delay(timing.debounce).await;
+/// What drives RST.
+#[derive(Clone)]
+struct Reset {
+    input: In,
+    out: Out,
+    timing: Timing,
+    registers: State<Registers>,
+    wake: Signal,
+}
+
+impl Reset {
+    /// Hold RST low while VCC is below VPF, and for tREC after that if the
+    /// oscillator was running (note 13). Then watch the pushbutton.
+    async fn run(self, cx: TaskCx) {
+        loop {
+            self.out.clone().drive(Drive::Low);
+            self.power_fail(false).await;
+            let failed: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(self.power_fail(true));
+            first([failed, Box::pin(self.pushbutton(cx))]).await;
+        }
+    }
+
+    /// Wait until VCC is below VPF, or is not.
+    async fn power_fail(&self, fails: bool) {
+        while self.registers.get(|r| r.condition.power_fail) != fails {
+            self.wake.wait().await;
+        }
+    }
+
+    /// Drive RST through its internal pull-up, and low after a press of a
+    /// pushbutton (Pushbutton Reset Function).
+    async fn pushbutton(&self, cx: TaskCx) {
+        let (rst, timing, mut out) = (self.input, self.timing, self.out.clone());
+        if self.registers.get(|r| r.recovers) {
+            cx.delay(timing.recovery).await;
+        }
         out.drive(Drive::PullUp);
-        // A press already over makes RST rise as the chip lets go.
-        rst.rising().await;
-        out.drive(Drive::Low);
-        cx.delay(timing.reset_active).await;
-        out.drive(Drive::PullUp);
+        loop {
+            rst.falling().await;
+            out.drive(Drive::Low);
+            cx.delay(timing.debounce).await;
+            out.drive(Drive::PullUp);
+            // A press already over makes RST rise as the chip lets go.
+            rst.rising().await;
+            out.drive(Drive::Low);
+            cx.delay(timing.reset_active).await;
+            out.drive(Drive::PullUp);
+        }
     }
 }
 
 /// The chip as the bus sees it.
+#[derive(Clone)]
 struct Chip {
     cx: TaskCx,
     registers: State<Registers>,
     /// Tells the clock and the oscillator that a register changed.
     wake: Signal,
+    /// The temperatures it operates at, in °C.
+    operating: RangeInclusive<f64>,
     temperature: Quantity<f64>,
 }
 
@@ -617,16 +991,27 @@ impl Chip {
     /// of a degree, from any time a conversion could have measured it.
     fn temperature(&self) -> Result<[Byte; 2], ComponentFault> {
         let now = self.cx.now();
-        let span = CONVERSION_PERIOD + CONVERSION[1];
-        let mut from = if now > span { now - span } else { Time::ZERO };
-        if let Some(began) = self.registers.get(|r| r.conversion)
+        let (oscillator, conversion) = self.registers.get(|r| (r.oscillator, r.conversion));
+        let mut from = oscillator.measured_from(now);
+        let (mut zero, mut measured) = oscillator.zero(now);
+        if let Some(began) = conversion
             && now >= began + CONVERSION[1]
         {
             from = from.max(began);
+            (zero, measured) = (false, true);
         }
         let mut codes = Vec::new();
-        for celsius in self.temperature.during(from, now) {
-            if !(-40.0..=85.0).contains(&celsius) {
+        if zero {
+            codes.push(0);
+        }
+        let temperatures = if measured { self.temperature.during(from, now) } else { Vec::new() };
+        if measured && temperatures.is_empty() {
+            return Err(ComponentFault::Undefined {
+                what: "the temperature of a DS3231 for which the test has set none",
+            });
+        }
+        for celsius in temperatures {
+            if !self.operating.contains(&celsius) {
                 return Err(ComponentFault::Undefined {
                     what: "a DS3231 temperature outside its operating range",
                 });
@@ -662,8 +1047,16 @@ impl RegisterMap for Chip {
         self.registers.with(|r| r.user = r.time);
     }
 
+    /// Power Control: an address starts the oscillator of a chip that has only
+    /// had VBAT.
     fn answers_to(&mut self, address: u8) -> Result<bool, ComponentFault> {
-        Ok(address == 0b110_1000)
+        let answers = address == 0b110_1000;
+        if answers && self.registers.get(|r| r.oscillator.started.is_none()) {
+            let now = self.cx.now();
+            self.registers.with(|r| r.start(now));
+            self.wake.raise();
+        }
+        Ok(answers)
     }
 
     fn pointer(&self) -> Option<u8> {
@@ -705,6 +1098,7 @@ impl RegisterMap for Chip {
                         r.conversion = Some(now);
                     }
                     r.control = value & !CONV;
+                    r.enable(now);
                 }
                 0x0F => r.set_status(value)?,
                 0x10 => r.aging = value,
@@ -729,13 +1123,13 @@ impl RegisterMap for Chip {
             0x12 => return Ok(self.temperature()?[1]),
             _ => {}
         }
+        let once_written =
+            |value: Option<u8>| value.map_or(Byte { value: 0, unknown: 0xFF }, Byte::from);
+        let now = self.cx.now();
         self.registers.get(|r| match register {
             0x00..=0x06 => Ok(r.user[usize::from(register)].into()),
-            0x07..=0x0D => Ok(match r.alarms[usize::from(register - 0x07)] {
-                Some(value) => value.into(),
-                None => Byte { value: 0, unknown: 0xFF },
-            }),
-            0x0F => Ok(r.status()),
+            0x07..=0x0D => Ok(once_written(r.alarms[usize::from(register - 0x07)])),
+            0x0F => Ok(r.status(now)),
             0x10 => Ok(r.aging.into()),
             _ => Err(PAST_12H),
         })
