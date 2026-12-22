@@ -1199,9 +1199,46 @@ fn scl_between_the_thresholds_is_a_finding() {
     let fault = of_u1(b.mcu.run_to(later).unwrap_err());
     assert_eq!(Err(fault), refused("a START while another device holds the I2C bus"));
     let findings = b.mcu.sim.findings();
-    assert!(!findings.is_empty());
+    assert!(findings.iter().any(|finding| finding.by == "an I2C master"), "{findings:?}");
     for finding in findings {
-        let seen = (finding.kind, finding.net, finding.by);
-        assert_eq!(seen, (FindingKind::UnknownInput, Some(b.scl), "an I2C master"));
+        assert_eq!((finding.kind, finding.net), (FindingKind::UnknownInput, Some(b.scl)));
     }
+}
+
+/// With PE set, the interface watches the bus for another device, so a
+/// line between the thresholds is a finding when it changes to that level
+/// and when PE is set while it is there. With PE clear it is none, so that
+/// unused, floating pins on a board without I2C are none.
+///
+/// DS6120 rev 15 table 38: VIL at most 0.3 VDD, VIH at least 0.7 VDD, so
+/// 2.5 V on a chip on 5 V is neither.
+#[test]
+fn sda_between_the_thresholds_with_pe_set_is_a_finding() {
+    let mut b = bench(false);
+    b.mcu.set_volts(5.0);
+    b.mcu.sim.allow(FindingKind::UnknownInput);
+    let gnd = b.mcu.rails.gnd;
+    b.mcu.sim.add_source(b.sda, gnd, 2.5);
+    let later = b.now() + 10;
+    b.at(later);
+    let seen: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.net, f.by)).collect();
+    assert_eq!(seen, [(FindingKind::UnknownInput, Some(b.sda), "an I2C slave")]);
+}
+
+/// See [`sda_between_the_thresholds_with_pe_set_is_a_finding`].
+#[test]
+fn sda_between_the_thresholds_is_a_finding_once_pe_is_set() {
+    let mut b = board(stm8_asm!("wfi"), false);
+    b.mcu.set_volts(5.0);
+    b.mcu.sim.allow(FindingKind::UnknownInput);
+    let gnd = b.mcu.rails.gnd;
+    b.mcu.sim.add_source(b.sda, gnd, 2.5);
+    let later = b.now() + 10;
+    b.at(later);
+    assert_eq!(b.findings(), []);
+    b.standard_mode();
+    let later = b.now() + 10;
+    b.at(later);
+    let seen: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.net, f.by)).collect();
+    assert_eq!(seen, [(FindingKind::UnknownInput, Some(b.sda), "an I2C slave")]);
 }

@@ -67,6 +67,8 @@
 //! A NACK sets AF, and SCL stays low until STOP or START is set (section
 //! 21.4.3). BUSY is set while either line is low, and cleared by a STOP on
 //! the bus, whatever drives it, and even with PE clear (section 21.7.9).
+//! With PE set, a line that floats or is between VIL and VIH is a finding.
+//! With PE clear it counts as high, so that unused, floating pins are none.
 // TODO: check on hardware whether BTF is set while a master transmitter
 // waits for its first byte after ADDR, as section 21.4.2 does not say, and
 // whether a master receiver begins its first byte as ADDR is cleared.
@@ -139,7 +141,7 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Cursor, Drive, DriverId, Level};
+use microsim_core::sim::net::{Cursor, Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 use std::ops::Bound;
@@ -315,6 +317,8 @@ pub struct Regs {
     scl_level: Level,
     sda_level: Level,
     seen: [Cursor; 2],
+    /// PE was set when the lines were last taken.
+    watching: bool,
     /// The cycle of the last STOP on the bus.
     free_at: u64,
     /// The master is on the bus, from its START to its STOP.
@@ -418,6 +422,7 @@ pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c
         scl_level: Level::Floating,
         sda_level: Level::Floating,
         seen: [Cursor::START; 2],
+        watching: false,
         free_at: 0,
         own: false,
         held: false,
@@ -1003,9 +1008,23 @@ impl Regs {
 
     /// Take the changes of the lines up to now: BUSY, and as slave the
     /// clocks, STARTs and STOPs of another device.
+    ///
+    /// With PE set, a line that floats or is between VIL and VIH is a
+    /// finding, as it is when PE is set or the line changes to it. With PE
+    /// clear such a line counts as high, so that unused, floating pins on a
+    /// board without I2C are none.
     fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let now = cx.time();
+        let pe = self.cr1 & PE != 0;
+        if pe && !self.watching {
+            for (pin, level) in
+                [(self.pins.scl_pin, self.scl_level), (self.pins.sda_pin, self.sda_level)]
+            {
+                self.report_unclear(level, pin.net, now, cx);
+            }
+        }
+        self.watching = pe;
         let mut changes = Vec::new();
         for (pin, sda) in [(self.pins.scl_pin, false), (self.pins.sda_pin, true)] {
             let seen = &mut self.seen[usize::from(sda)];
@@ -1015,6 +1034,10 @@ impl Regs {
         }
         changes.sort_by_key(|&(time, sda, _)| (time, sda));
         for (time, sda, level) in changes {
+            if pe {
+                let pin = if sda { self.pins.sda_pin } else { self.pins.scl_pin };
+                self.report_unclear(level, pin.net, time, cx);
+            }
             if level == Level::Low {
                 self.busy = true;
             }
@@ -1046,6 +1069,15 @@ impl Regs {
             }
         }
         Ok(())
+    }
+
+    /// Report a line at `level` that floats or is unclear, by the master or
+    /// the slave as the interface is one or the other.
+    fn report_unclear(&self, level: Level, net: NetId, time: Time, cx: &mut BusCx) {
+        let by = if self.own { BY } else { BY_SLAVE };
+        if let Some(finding) = Finding::unclear_input(level, net, time, by) {
+            cx.report(finding);
+        }
     }
 
     // ---- slave ----

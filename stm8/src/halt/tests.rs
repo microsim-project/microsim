@@ -274,14 +274,16 @@ fn halt_while_a_peripheral_does_what_the_model_cannot_stop_faults() {
     let slave = stm8_asm!("mov 0x5201, #0x02\n mov 0x5200, #0x40\n halt");
     let what = "stopping the SPI's clock in slave mode";
     assert_eq!(halts(stm8s103::device(), slave), unmodelled_in("SPI", what));
-    // The I2C enabled, for 100 kHz at 2 MHz.
+    // The I2C enabled, for 100 kHz at 2 MHz, with SCL and SDA floating
+    // without pull-ups, a finding allowed here.
     let i2c = stm8_asm!(
         "mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n halt"
     );
     let what = "Halt mode with the I2C enabled and idle, which RM0016 rev 14 table 48 has wake \
                 the chip on its address as a slave";
-    let fault = unmodelled_in("I2C", what);
-    assert_eq!(halts(stm8s103::device(), i2c), fault);
+    let mut mcu = chip_of(stm8s103::device(), i2c);
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("I2C", what));
     // The FLASH programming the data EEPROM, while the STM8S105 reads on.
     let programming = stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4000, #0x55\n halt");
     let fault = unmodelled_in("FLASH", "Halt mode while a memory is programmed");
