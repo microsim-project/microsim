@@ -835,8 +835,8 @@ fn the_pinout_follows_the_datasheet() {
     );
 }
 
-/// Tables 6-2 and 6-4: the longest times, which are those of the timings, and the
-/// shortest tOE and tDF. The tables give no typical times.
+/// Tables 6-2 and 6-4: the longest times, which are those of the timings, and
+/// the shortest tOE and tDF. The tables give no typical times.
 #[test]
 fn each_time_has_a_parameter() {
     use microsim_core::param::{Param, Parameters};
@@ -871,7 +871,8 @@ fn switched(sim: &mut Sim) -> (Controls, Pins, Eeprom, SourceId) {
 /// The memory keeps what was written to it without power. When the power
 /// returns, the outputs show it as after a change of every input.
 ///
-/// Section 1: "Data Retention: 10 years". Table 6-2: tACC and tCE, 150 ns at most.
+/// Section 1: "Data Retention: 10 years". Table 6-2: tACC and tCE, 150 ns at
+/// most.
 #[test]
 fn the_memory_keeps_what_was_written_without_power() {
     let mut sim = Sim::new();
@@ -917,8 +918,8 @@ fn a_write_cut_short_stops_the_run() {
 
 /// The chip waits for 5 ms before it takes a write each time the power comes.
 ///
-/// Section 6: "once VCC has reached 3.8V, the device will automatically time out
-/// 5 ms (typical) before allowing a write".
+/// Section 6: "once VCC has reached 3.8V, the device will automatically time
+/// out 5 ms (typical) before allowing a write".
 #[test]
 fn a_write_soon_after_the_power_returns_is_a_finding() {
     let mut sim = Sim::new();

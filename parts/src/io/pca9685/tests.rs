@@ -1075,8 +1075,8 @@ fn in_u1(fault: ComponentFault) -> Fault {
 }
 
 /// A0 to A4 are on pins 1 to 5, LED0 to LED7 on 6 to 13, LED8 to LED15 on 15 to
-/// 22, OE on 23, A5 on 24, EXTCLK on 25, SCL on 26 and SDA on 27, with VSS on 14
-/// and VDD on 28.
+/// 22, OE on 23, A5 on 24, EXTCLK on 25, SCL on 26 and SDA on 27, with VSS on
+/// 14 and VDD on 28.
 ///
 /// Table 3, TSSOP28.
 #[test]
@@ -1113,9 +1113,9 @@ fn each_delay_has_a_parameter() {
     assert_eq!(of(Param::Minimum).bus.output_valid, ns(50));
 }
 
-/// Section 7.5: the registers "are initialized to their default states" when the
-/// power returns. Table 5: the chip is asleep then. The channel runs before,
-/// always on, and not after.
+/// Section 7.5: the registers "are initialized to their default states" when
+/// the power returns. Table 5: the chip is asleep then. The channel runs
+/// before, always on, and not after.
 #[test]
 fn a_loss_of_power_resets_the_registers_and_stops_the_pwm() {
     let mut bench = testing::Bench::new(&PCA9685, None);

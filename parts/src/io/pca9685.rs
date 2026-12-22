@@ -74,8 +74,8 @@
 //! At power-on and after a Software Reset (section 7.6), the registers
 //! are as tables 5 to 10 give them and the outputs low. The Software Reset
 //! is the General Call address with data 06h, and acts at the STOP after
-//! it. Without power the chip forgets its registers, and the power-on reset sets
-//! them when the power returns (section 7.5).
+//! it. Without power the chip forgets its registers, and the power-on reset
+//! sets them when the power returns (section 7.5).
 //!
 //! The bus interface resets itself if SDA or SCL is held low for "a
 //! minimum of 25 ms" (table 15 note 1), how much more nobody says. A line

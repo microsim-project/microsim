@@ -550,7 +550,8 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
     assert_eq!(settled(sim, net), Level::High);
 }
 
-/// R1 of `value`, drawn as `symbol` of KiCad's library `Device`, from VCC to /A.
+/// R1 of `value`, drawn as `symbol` of KiCad's library `Device`, from VCC to
+/// /A.
 fn pull_up(symbol: &str, value: &str) -> Netlist {
     read_kicad(&format!(
         "(export (version D)

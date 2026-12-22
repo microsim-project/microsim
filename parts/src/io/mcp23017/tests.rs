@@ -707,8 +707,8 @@ fn of_u1(fault: Fault) -> ComponentFault {
 }
 
 /// GPB0 to GPB7 are on pins 1 to 8, SCL on 12, SDA on 13, A0 to A2 on 15 to 17,
-/// RESET on 18, INTB on 19, INTA on 20 and GPA0 to GPA7 on 21 to 28, with VDD on
-/// 9 and VSS on 10. Pins 11 and 14 are not connected.
+/// RESET on 18, INTB on 19, INTA on 20 and GPA0 to GPA7 on 21 to 28, with VDD
+/// on 9 and VSS on 10. Pins 11 and 14 are not connected.
 ///
 /// Table 2-1, SOIC, SPDIP and SSOP.
 #[test]
@@ -740,8 +740,8 @@ fn each_delay_has_a_parameter() {
     assert_eq!(MCP23017.columns[1].from.as_volts(), 2.7);
 }
 
-/// Table 1-3: SCL runs at up to 100 kHz below 2.7 V, and 400 kHz from there. The
-/// controller runs it at 200 kHz.
+/// Table 1-3: SCL runs at up to 100 kHz below 2.7 V, and 400 kHz from there.
+/// The controller runs it at 200 kHz.
 #[test]
 fn a_clock_too_fast_for_the_supply_is_a_finding() {
     let too_fast = |volts| {

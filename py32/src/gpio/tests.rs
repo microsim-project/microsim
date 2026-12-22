@@ -269,9 +269,9 @@ fn boot0_is_read_by_its_voltage() {
     }
 }
 
-/// DS tables 5-22 and 5-24, the PY32F003 Datasheet V1.9 tables 5-19 and 5-21, and
-/// the PY32F002A Datasheet V0.2 tables 5-18 and 5-20: RPU and RPD are from 30 kΩ
-/// to 70 kΩ, and 50 kΩ typically.
+/// DS tables 5-22 and 5-24, the PY32F003 Datasheet V1.9 tables 5-19 and 5-21,
+/// and the PY32F002A Datasheet V0.2 tables 5-18 and 5-20: RPU and RPD are from
+/// 30 kΩ to 70 kΩ, and 50 kΩ typically.
 #[test]
 fn every_chip_has_the_pulls_of_its_datasheet() {
     use microsim_core::param::Limits;

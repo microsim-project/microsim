@@ -9,8 +9,8 @@ use crate::atmega328p::Standalone;
 use crate::testing::{Board, build_for, crystal, run_to_halt};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 
-/// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor to GND
-/// makes a divider with it.
+/// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor
+/// to GND makes a divider with it.
 fn measured(mcu: &mut Standalone, pin: &str) -> f64 {
     let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);

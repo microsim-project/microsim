@@ -12,8 +12,8 @@ use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 /// PC_CR1 of the STM8S103: DS6120 rev 15 table 7.
 const PC_CR1: u32 = 0x500D;
 
-/// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor to GND
-/// makes a divider with it.
+/// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor
+/// to GND makes a divider with it.
 fn measured(mcu: &mut Standalone, pin: &str) -> f64 {
     let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);

@@ -163,8 +163,8 @@ impl<T: Quantity> Limits<T> {
     /// - A random value is between the minimum and the maximum, each as likely
     ///   as the next, chosen by `draw`: see [`draw`]. A missing bound is
     ///   replaced as above, so a parameter with one value has that value.
-    /// - A corner is the minimum for the lower half of the draws, and the maximum
-    ///   for the upper half, with a missing bound replaced as above.
+    /// - A corner is the minimum for the lower half of the draws, and the
+    ///   maximum for the upper half, with a missing bound replaced as above.
     ///
     /// The error is for limits without any value.
     pub fn nearest(&self, param: Param, draw: u64) -> Result<T, NotGiven> {

@@ -122,8 +122,8 @@ fn a_clock_too_fast_for_the_supply_is_a_finding() {
 }
 
 /// DS20001711P section 3.1: "The 24XX01 is shipped to the customer with the
-/// EEPROM array set to FFh data pattern". The same is in the data sheets up to 16 Kbit. DS20001203W does
-/// not say what a new 24XX256 holds.
+/// EEPROM array set to FFh data pattern". The same is in the data sheets up to
+/// 16 Kbit. DS20001203W does not say what a new 24XX256 holds.
 #[test]
 fn a_new_part_holds_ff_where_the_datasheet_says_so() {
     for part in described() {

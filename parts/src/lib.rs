@@ -28,8 +28,8 @@
 //!
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply, its parameters and whether it
-//! has contents. It places the part with its supply checked. The parts of [`DESCRIBED`] have one.
-//! Nothing checks the supplies of the others.
+//! has contents. It places the part with its supply checked. The parts of
+//! [`DESCRIBED`] have one. Nothing checks the supplies of the others.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)

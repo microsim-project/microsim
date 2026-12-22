@@ -682,7 +682,8 @@ fn the_pinout_follows_the_datasheet() {
 }
 
 /// Pages 5 and 6: the longest times, which are those of the timings, and the
-/// shortest tOE and tDF. tWC is typically half of its maximum, 500 µs and 100 µs.
+/// shortest tOE and tDF. tWC is typically half of its maximum, 500 µs and 100
+/// µs.
 #[test]
 fn each_time_has_a_parameter() {
     use microsim_core::param::{Param, Parameters};
@@ -765,8 +766,8 @@ fn a_write_cut_short_stops_the_run() {
 
 /// The chip waits for 5 ms before it takes a write each time the power comes.
 ///
-/// Page 3: "once VCC has reached 3.8V the device will automatically time out 5 ms
-/// (typical) before allowing a byte write".
+/// Page 3: "once VCC has reached 3.8V the device will automatically time out 5
+/// ms (typical) before allowing a byte write".
 #[test]
 fn a_write_soon_after_the_power_returns_is_a_finding() {
     let mut sim = Sim::new();

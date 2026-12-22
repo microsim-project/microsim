@@ -94,9 +94,9 @@ use microsim_desc::{Chip, Direction, Peripheral as Description, Pulls};
 use crate::sfr::Shared;
 
 /// The pins' drivers: 0.3 V from the rail at 6 mA, VOH and VOL, SLAS735J
-/// "Outputs, Ports Px". Their pulls are the parameter RPull. SLAS735J gives no absolute maximum
-/// current for a pin, only ±48 mA for all outputs together to hold VOH and
-/// VOL, so there is no limit.
+/// "Outputs, Ports Px". Their pulls are the parameter RPull. SLAS735J gives no
+/// absolute maximum current for a pin, only ±48 mA for all outputs together to
+/// hold VOH and VOL, so there is no limit.
 const ELECTRICAL: Electrical =
     Electrical { low: 0.3 / 0.006, high: 0.3 / 0.006, ..Electrical::PLACEHOLDER };
 

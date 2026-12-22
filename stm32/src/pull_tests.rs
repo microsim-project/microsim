@@ -1,5 +1,5 @@
-//! What the pads pull through, measured at the pins: a resistor against the pull
-//! makes a divider with it.
+//! What the pads pull through, measured at the pins: a resistor against the
+//! pull makes a divider with it.
 
 use microsim_core::param::{Limits, Param};
 use microsim_core::peripheral::Size;
@@ -41,8 +41,8 @@ fn pa0(config: Config, pull: u32) -> f64 {
     measured(&mut mcu, "PA0", pull == PULL_UP)
 }
 
-/// DS13867 rev 4 table 50 and DS12232 rev 5 table 51: RPU and RPD are from 25 kΩ
-/// to 55 kΩ, and 40 kΩ typically.
+/// DS13867 rev 4 table 50 and DS12232 rev 5 table 51: RPU and RPD are from 25
+/// kΩ to 55 kΩ, and 40 kΩ typically.
 #[test]
 fn a_pad_pulls_through_the_resistance_of_the_datasheet() {
     for device in [stm32c031::device(), stm32g071::device()] {

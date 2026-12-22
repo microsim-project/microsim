@@ -25,8 +25,9 @@ pub(crate) struct Bench {
 }
 
 impl Bench {
-    /// The part that `description` describes, at its typical supply, or else its
-    /// highest, with the longest times and `contents`. The drivers drive nothing yet.
+    /// The part that `description` describes, at its typical supply, or else
+    /// its highest, with the longest times and `contents`. The drivers drive
+    /// nothing yet.
     pub fn new(description: &'static Description, contents: Option<&[u8]>) -> Bench {
         let range = description.supply.range;
         let volts = range.typical.or(range.maximum).expect("a supply").as_volts();

@@ -29,8 +29,8 @@
 //!
 //! - A component whose value the catalogue does not know, unless it is placed
 //!   or left out. Leaving it out takes a reason, which the board keeps.
-//! - A resistor whose value cannot be read, if the catalogue
-//!   [reads them](Catalogue::read_resistors).
+//! - A resistor whose value cannot be read, if the catalogue [reads
+//!   them](Catalogue::read_resistors).
 //! - A pin the netlist puts a placed component's pin on that its package does
 //!   not have.
 //! - A chip whose VCC or GND pins are not on the supply nets of those names.
@@ -261,8 +261,8 @@ impl Catalogue {
     /// resistance that its value says, such as `10K`, `4k7` or `330R`, within
     /// `tolerance`, in percent. Without a tolerance they are exact.
     ///
-    /// It goes by KiCad's symbols for a resistor, `Device:R` and its smaller and
-    /// American forms, and not by the value alone, as a `10K` may also be a
+    /// It goes by KiCad's symbols for a resistor, `Device:R` and its smaller
+    /// and American forms, and not by the value alone, as a `10K` may also be a
     /// potentiometer. A value that the catalogue has a part for is that part.
     ///
     /// A value that is no [`Resistance`], such as `10K 1%` or `330`, is an

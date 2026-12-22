@@ -714,8 +714,8 @@ fn of_u1(fault: Fault) -> ComponentFault {
 }
 
 /// GPB0 to GPB7 are on pins 1 to 8, CS on 11, SCK on 12, SI on 13, SO on 14, A0
-/// to A2 on 15 to 17, RESET on 18, INTB on 19, INTA on 20 and GPA0 to GPA7 on 21
-/// to 28, with VDD on 9 and VSS on 10.
+/// to A2 on 15 to 17, RESET on 18, INTB on 19, INTA on 20 and GPA0 to GPA7 on
+/// 21 to 28, with VDD on 9 and VSS on 10.
 ///
 /// Table 2-1, SOIC, SPDIP and SSOP.
 #[test]
@@ -756,8 +756,8 @@ fn described(volts: f64) -> (testing::Bench, Controller) {
     (bench, controller)
 }
 
-/// Table 1-4: SCK is high and low for at least 90 ns below 2.7 V, and 45 ns from
-/// there. The controller holds it for 60 ns.
+/// Table 1-4: SCK is high and low for at least 90 ns below 2.7 V, and 45 ns
+/// from there. The controller holds it for 60 ns.
 #[test]
 fn a_clock_too_fast_for_the_supply_is_a_finding() {
     let too_fast = |volts| {
