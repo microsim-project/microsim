@@ -162,7 +162,7 @@ pub fn new(
         i2coa: 0,
         i2csa: 0,
         smclk_off: false,
-        spi: Spi::new(Signals::of(device, name, pins), (RX, TX)),
+        spi: Spi::new(Signals::of(device, name, pins), (RX, TX), false),
         i2c: I2c::new(
             ["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins)),
             (RX, TX),

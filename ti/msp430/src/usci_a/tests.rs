@@ -13,7 +13,7 @@ use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_MSP430, parse_elf};
 
@@ -816,6 +816,67 @@ fn usci_a0_is_an_spi_master_with_ucsync_set() {
     assert_eq!(spans(&clk), [2; 15]);
     let first: Vec<Time> = clk.iter().step_by(2).skip(1).copied().collect();
     assert_eq!(transitions(&mcu, "P1.2"), first);
+}
+
+/// A USCI_A0 slave that sends 3Ch and then 5Ah as the bench clocks two
+/// characters on UCA0CLK, P1.4, with UCCKPH set or not.
+fn sends_two_as_a_slave(ckph: bool) -> Result<Stop, Fault> {
+    let elf = match ckph {
+        true => msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0x16, &0x0026
+             bis.b #0x16, &0x0041
+             mov.b #0x01, &0x0061
+             mov.b #0xa1, &0x0060
+             bic.b #0x01, &0x0061
+             mov.b #0x3c, &0x0067
+         wait:
+             bit.b #0x01, &0x0003
+             jz wait
+             mov.b &0x0066, r5
+             mov.b #0x5a, &0x0067
+             jmp ."
+        ),
+        false => msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0x16, &0x0026
+             bis.b #0x16, &0x0041
+             mov.b #0x01, &0x0061
+             mov.b #0x21, &0x0060
+             bic.b #0x01, &0x0061
+             mov.b #0x3c, &0x0067
+         wait:
+             bit.b #0x01, &0x0003
+             jz wait
+             mov.b &0x0066, r5
+             mov.b #0x5a, &0x0067
+             jmp ."
+        ),
+    };
+    let mut mcu = chip(elf);
+    let (clk, simo) = (bench(&mut mcu, "P1.4"), bench(&mut mcu, "P1.2"));
+    mcu.drive(clk, Drive::Low);
+    mcu.drive(simo, Drive::Low);
+    let start = Time::from_ms(1);
+    for i in 0..16 {
+        mcu.schedule_drive(clk, Drive::High, start + Time::from_us(10 * i + 5));
+        mcu.schedule_drive(clk, Drive::Low, start + Time::from_us(10 * i + 10));
+    }
+    mcu.run_to(Time::from_ms(2))
+}
+
+/// "In SPI slave mode with clock phase select set to 1 [...], after the
+/// first TX byte, all following bytes are shifted by one bit", so USCI_A0
+/// sending a second character then is undefined. SLAZ440K USCI40.
+#[test]
+fn a_usci_a_slave_with_ucckph_set_sending_a_second_character_faults() {
+    let fault = of_u1(sends_two_as_a_slave(true).unwrap_err());
+    let ComponentFault::Peripheral { fault: PeripheralFault::Undefined { what }, .. } = fault
+    else {
+        panic!("{fault:?}")
+    };
+    assert!(what.contains("USCI40"), "{what}");
+    assert!(matches!(sends_two_as_a_slave(false), Ok(Stop::Deadline | Stop::Halted)));
 }
 
 /// With UCLISTEN set, USCI_A0's SPI receives what it sends. SLAU144K

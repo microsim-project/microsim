@@ -88,6 +88,19 @@
 //! when it waits for the CPU it changes SDA as the CPU serves it and lets
 //! SCL go 250 ns after, SLAS735J's tSU,DAT.
 //!
+//! # Errata
+//!
+//! SLAZ440K USCI25: a NACK while UCTXSTT is set and UCTXSTP clear leaves a
+//! transmitter's UCBxTXIFG set. At the NACK of the address, which SLAU144K
+//! says clears it, UCBxTXIFG then holds no defined value: a read is a
+//! finding, and an enabled UCBxTXIE faults. USCI35: a repeated START with
+//! SCL above 50 kHz and up to 100 kHz, standard mode, is a finding of its
+//! setup time. These are undefined: USCI22, a 10-bit master receiver's
+//! repeated START after a NACK of the second address byte; USCI26 and
+//! USCI34, a START that waits for another device to free the bus; and
+//! USCI30, a read of UCBxRXBUF from the fall of SCL after the 6th bit of the
+//! next character to the fall after the 7th.
+//!
 //! # Interrupts
 //!
 //! UCALIFG, UCNACKIFG, UCSTTIFG and UCSTPIFG with their enables in
@@ -146,7 +159,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::bcs::Tick;
-use crate::sfr::{IFG2, Shared};
+use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::Signal;
 
 /// UCBxCTL0's bits in I2C mode. SLAU144K section 17.4.1.
@@ -201,6 +214,11 @@ const SCL_MAX_HZ: u64 = 400_000;
 
 /// What findings name as having noticed them.
 const BY: &str = "a USCI's I2C module";
+
+/// The slowest SCL above which SLAZ440K USCI35 says a repeated START's
+/// setup and hold times can be violated, and the fastest of standard mode,
+/// to which it applies.
+const USCI35_HZ: (u64, u64) = (50_000, 100_000);
 
 /// The lines of the bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +392,9 @@ struct Master {
     transmitter: bool,
     /// What remains of the address after this byte.
     plan: VecDeque<Planned>,
+    /// The slave answered the second byte of a 10-bit receiver's address
+    /// with a NACK, after which SLAZ440K USCI22 rules out a repeated START.
+    nacked_10_bit: bool,
 }
 
 impl Master {
@@ -390,6 +411,7 @@ impl Master {
             ack: false,
             transmitter: false,
             plan: VecDeque::new(),
+            nacked_10_bit: false,
         }
     }
 
@@ -746,6 +768,9 @@ impl I2c {
                 what: "a START of another device in the middle of the master's transfer, which \
                        SLAU144K section 17.3.4.2.4 does not allow",
             });
+        }
+        if self.master.as_ref().is_some_and(|m| m.symbol == Symbol::Start && m.step == 0) {
+            return Err(usci26());
         }
         self.busy = true;
         *regs.stat &= !(stat::UCSTPIFG | stat::UCNACKIFG | stat::UCGC);
@@ -1109,7 +1134,12 @@ impl I2c {
     ) -> Result<(), PeripheralFault> {
         let master = self.master.as_mut().expect("a master finished a symbol");
         match master.symbol {
-            Symbol::Start | Symbol::Restart => self.next_planned(time, regs, cx),
+            Symbol::Start | Symbol::Restart => {
+                if master.symbol == Symbol::Restart {
+                    self.check_restart(time, regs, cx);
+                }
+                self.next_planned(time, regs, cx)
+            }
             Symbol::Stop => {
                 self.master = None;
                 *regs.ctl1 &= !ctl1::UCTXSTP;
@@ -1127,6 +1157,19 @@ impl I2c {
                     }
                 }
             }
+        }
+    }
+
+    /// Report a repeated START made at `time` with an SCL that SLAZ440K
+    /// USCI35 says can violate its setup and hold times.
+    fn check_restart(&self, time: Time, regs: &Registers, cx: &mut BusCx) {
+        let (Some(clock), Some(pin)) = (self.clock, self.signals[Line::Scl as usize].pin) else {
+            return;
+        };
+        let hz = clock.hz / u64::from(regs.br.max(1));
+        if hz > USCI35_HZ.0 && hz <= USCI35_HZ.1 {
+            let by = "a USCI's repeated START, with SCL above 50 kHz (SLAZ440K USCI35)";
+            cx.report(Finding::setup_time(pin.net, time, by));
         }
     }
 
@@ -1211,10 +1254,32 @@ impl I2c {
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        let restart = regs.ctl1(ctl1::UCTXSTT) && !regs.ctl1(ctl1::UCTXSTP);
+        let master = self.master.as_mut().expect("a master was answered");
+        let address = master.kind == Kind::Address;
+        master.nacked_10_bit = address && master.plan.front() == Some(&Planned::Restart);
         *regs.stat |= stat::UCNACKIFG;
         *regs.ctl1 &= !ctl1::UCTXSTT;
         self.pending = false;
-        flag(cx, self.flags.1, false);
+        let tx = self.flags.1;
+        match (restart && master.transmitter, address) {
+            (false, _) => flag(cx, tx, false),
+            // SLAZ440K USCI25: "TXIFG is not reset after a NACK is received
+            // if the master is configured to send a restart".
+            (true, false) => {}
+            // SLAU144K says the NACK of the address clears it, and USCI25,
+            // with UCTXSTT still set from the START, that it does not.
+            (true, true) => {
+                let shared = cx.shared_mut::<Shared>();
+                if shared.sfr[IE2] & tx != 0 {
+                    return Err(PeripheralFault::Undefined {
+                        what: "UCBxTXIE set at a NACK of the address, which SLAU144K says \
+                               clears UCBxTXIFG and SLAZ440K USCI25 says does not",
+                    });
+                }
+                shared.undefined[IFG2] |= tx;
+            }
+        }
         let master = self.master.as_mut().expect("a master was answered");
         master.stall = Some(Stall::Nacked);
         master.reference = time;
@@ -1268,6 +1333,13 @@ impl I2c {
         let ending = regs.ctl1(ctl1::UCTXSTP | ctl1::UCTXSTT);
         match master.stall {
             Some(Stall::TxEmpty) if ending || self.pending => self.transmit_next(now, regs, cx),
+            Some(Stall::Nacked) if master.nacked_10_bit && !regs.ctl1(ctl1::UCTXSTP) && ending => {
+                Err(PeripheralFault::Undefined {
+                    what: "a repeated START after a NACK of a 10-bit receiver's second address \
+                           byte, after which SLAZ440K USCI22 says the master may receive \
+                           without sending it",
+                })
+            }
             Some(Stall::Nacked) if ending => {
                 self.end(now, regs);
                 Ok(())
@@ -1318,6 +1390,9 @@ impl I2c {
                 what: "UCTXSTT set before the last UCTXSTP was made, which SLAU144K section \
                        17.3.4.2.2 says might affect that transfer",
             });
+        }
+        if set & ctl1::UCTXSTT != 0 && self.master.is_none() && self.busy {
+            return Err(usci26());
         }
         if set & ctl1::UCTXSTT != 0 && self.master.is_none() {
             self.master = Some(Master::new(Symbol::Start, cx.time()));
@@ -1373,6 +1448,17 @@ impl I2c {
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(u8, bool), PeripheralFault> {
+        let receiving = match &self.master {
+            Some(master) => master.kind == Kind::Receive,
+            None => self.slave == Slave::Receiving,
+        };
+        let seventh = self.count == 6 && !self.rose || self.count == 7 && self.rose;
+        if self.unread && receiving && seventh {
+            return Err(PeripheralFault::Undefined {
+                what: "a read of UCBxRXBUF during the 7th bit of the next character, which \
+                       SLAZ440K USCI30 says can upset the bus",
+            });
+        }
         let value = *regs.rxbuf;
         self.unread = false;
         flag(cx, self.flags.0, false);
@@ -1397,6 +1483,15 @@ fn flag(cx: &mut BusCx, mask: u8, set: bool) {
     match set {
         true => shared.sfr[IFG2] |= mask,
         false => shared.sfr[IFG2] &= !mask,
+    }
+}
+
+/// The fault of UCTXSTT while another device has the bus. SLAZ440K USCI26
+/// and USCI34.
+fn usci26() -> PeripheralFault {
+    PeripheralFault::Undefined {
+        what: "a START that waits for another device to free the bus, which SLAZ440K USCI26 \
+               says may come sooner after its STOP than tBUF, and USCI34 may lose UCBxTXBUF in",
     }
 }
 

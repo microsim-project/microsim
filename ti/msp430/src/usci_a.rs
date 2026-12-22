@@ -309,7 +309,7 @@ pub fn new(
         registers.push((register.address, which));
     }
     let rxd = Signal::of(device, name, "RXD", pins).pin;
-    let spi = Spi::new(Signals::of(device, name, pins), (RX, TX));
+    let spi = Spi::new(Signals::of(device, name, pins), (RX, TX), true);
     let regs = Regs {
         name: name.clone(),
         registers,

@@ -18,7 +18,7 @@ use microsim_logic::i2c::{self as bus, Labels, Target};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
 use crate::chip::Standalone;
-use crate::chip::tests::{chip, fault, r};
+use crate::chip::tests::{chip, fault, of_u1, r};
 use crate::usci_a::tests::{finding, run_to, spans, transitions};
 
 /// The chip running `elf`, with pull-ups on SCL and SDA.
@@ -320,7 +320,9 @@ fn ucb0rxifg_requests_the_transmit_interrupt_in_i2c_mode() {
 /// With UCSLA10 set the address is 11110b and its two MSBs with R/W, then
 /// its other eight bits, and a receiver sends the first byte again with
 /// R/W set after a repeated START. UCTXSTT clears after the last of them is
-/// acknowledged. SLAU144K section 17.3.4.2.3, figure 17-14.
+/// acknowledged. UCBRx = 24 makes SCL 41.7 kHz, below what SLAZ440K
+/// USCI35 rules out for a repeated START. SLAU144K section 17.3.4.2.3,
+/// figure 17-14.
 #[test]
 fn a_10_bit_address_takes_two_bytes_and_a_receiver_a_repeated_start() {
     let mut mcu = board(msp430_asm!(
@@ -329,7 +331,7 @@ fn a_10_bit_address_takes_two_bytes_and_a_receiver_a_repeated_start() {
          bis.b #0xc0, &0x0041
          mov.b #0x4f, &0x0068
          mov.b #0x81, &0x0069
-         mov.b #10, &0x006a
+         mov.b #24, &0x006a
          mov #0x2c5, &0x011a
          bic.b #0x01, &0x0069
          bis.b #0x12, &0x0069
@@ -359,7 +361,7 @@ fn a_10_bit_address_takes_two_bytes_and_a_receiver_a_repeated_start() {
          jmp ."
     ));
     with_acknowledger(&mut mcu);
-    run_to(&mut mcu, Time::from_ms(2));
+    run_to(&mut mcu, Time::from_ms(5));
     let expected = ["S", "F4+", "C5+", "3C+", "P", "S", "F4+", "C5+", "S", "F5+"];
     assert_eq!(decoded(&mcu)[..10], expected);
 }
@@ -765,4 +767,239 @@ fn clearing_ucswrst_before_the_port_gives_the_pins_faults() {
          jmp ."
     ));
     assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+}
+
+// ---- errata ----
+
+/// A target on the bus that answers the bytes after a START with `acks`.
+fn with_target(mcu: &mut Standalone, acks: &'static [bool]) {
+    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    let mut bench = mcu.sim.build_component("target", None).on(mcu.rails);
+    let timing = bus::Timing::FAST_MODE;
+    let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
+    bench.spawn(move |_| async move {
+        target.start().await;
+        for &ack in acks {
+            if target.receive().await.is_err() || target.respond(ack).await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// A bench controller of the bus that runs `script` from 200 µs.
+fn with_controller<F>(mcu: &mut Standalone, script: impl FnOnce(Controller) -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let future = script(Controller::on(&mut bench, pins));
+    bench.spawn(|cx| async move {
+        cx.delay(Time::from_us(200)).await;
+        future.await;
+    });
+}
+
+/// USCI_B0's fault that `mcu` stops with by `time`.
+fn usci_fault_by(mcu: &mut Standalone, time: Time) -> PeripheralFault {
+    let fault = of_u1(mcu.run_to(time).unwrap_err());
+    let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
+    assert_eq!(peripheral, "USCI_B0", "{fault:?}");
+    fault
+}
+
+/// Whether `fault` is undefined by SLAZ440K `advisory`.
+fn by_erratum(fault: &PeripheralFault, advisory: &str) -> bool {
+    matches!(fault, PeripheralFault::Undefined { what } if what.contains(advisory))
+}
+
+/// "When the USCI_B module is configured as an I2C master transmitter the
+/// TXIFG is not reset after a NACK is received if the master is configured
+/// to send a restart (UCTXSTT=1 & UCTXSTP=0)": UCTXSTT is set while 3Ch
+/// goes out, and UCB0TXIFG is still set after its NACK. SLAZ440K USCI25.
+#[test]
+fn ucb0txifg_stays_set_at_a_nack_with_a_restart_to_come() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x0f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #10, &0x006a
+         mov #0x20, &0x011a
+         bic.b #0x01, &0x0069
+         bis.b #0x12, &0x0069
+     ready:
+         bit.b #0x08, &0x0003
+         jz ready
+         mov.b #0x3c, &0x006f
+     moved:
+         bit.b #0x02, &0x0069
+         jnz moved
+     loaded:
+         bit.b #0x08, &0x0003
+         jz loaded
+         bis.b #0x02, &0x0069
+     nack:
+         bit.b #0x08, &0x006d
+         jz nack
+         mov.b &0x0003, r5
+         bis.b #0x04, &0x0069
+     stop:
+         bit.b #0x04, &0x0069
+         jnz stop
+         jmp ."
+    ));
+    with_target(&mut mcu, &[true, false]);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(r(&mcu, 5) & 0x08, 0x08);
+    assert_eq!(decoded(&mcu), ["S", "40+", "3C-", "P"]);
+}
+
+/// SLAU144K says a NACK of the address clears UCB0TXIFG, and SLAZ440K
+/// USCI25 that a NACK with UCTXSTT set and UCTXSTP clear does not, as at the
+/// address: a read of IFG2 then is a finding. SLAU144K section 17.3.4.2.1.
+#[test]
+fn reading_ucb0txifg_after_a_nack_of_the_address_is_a_finding() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x0f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #10, &0x006a
+         mov #0x20, &0x011a
+         bic.b #0x01, &0x0069
+         bis.b #0x12, &0x0069
+     nack:
+         bit.b #0x08, &0x006d
+         jz nack
+         mov.b &0x0003, r5
+         jmp ."
+    ));
+    assert_eq!(finding(&mut mcu, Time::from_ms(1)), FindingKind::UndefinedRegister);
+}
+
+/// "In I2C master mode, the setup and hold times for a (repeated) START
+/// [...] can be violated if SCL clock frequency is greater than 50kHz in
+/// standard mode (100kbps)", and the workaround is to keep SCL below 50 kHz
+/// "If using repeated start": the 10-bit receiver's repeated START at 100 kHz
+/// is a finding. SLAZ440K USCI35.
+#[test]
+fn a_repeated_start_above_50_khz_is_a_finding() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x4f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #10, &0x006a
+         mov #0x2c5, &0x011a
+         bic.b #0x01, &0x0069
+         bis.b #0x02, &0x0069
+         jmp ."
+    ));
+    with_acknowledger(&mut mcu);
+    assert_eq!(finding(&mut mcu, Time::from_ms(1)), FindingKind::SetupTime);
+}
+
+/// A 10-bit master receiver whose second address byte gets a NACK, and that
+/// then makes a repeated START: "the second address byte is not sent,
+/// instead the Master incorrectly starts to receive data". SLAZ440K
+/// USCI22.
+#[test]
+fn a_repeated_start_after_a_nack_of_a_10_bit_receiver_s_second_byte_faults() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x4f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #24, &0x006a
+         mov #0x2c5, &0x011a
+         bic.b #0x01, &0x0069
+         bis.b #0x02, &0x0069
+     nack:
+         bit.b #0x08, &0x006d
+         jz nack
+         bis.b #0x02, &0x0069
+         jmp ."
+    ));
+    with_target(&mut mcu, &[true, false]);
+    assert!(by_erratum(&usci_fault_by(&mut mcu, Time::from_ms(2)), "USCI22"));
+}
+
+/// "If the UCTXSTT bit is set during a running I2C transaction, the USCI
+/// module waits and issues the start condition on bus release causing the
+/// violation" of tBUF. SLAZ440K USCI26.
+#[test]
+fn uctxstt_while_another_device_has_the_bus_faults() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x0f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #10, &0x006a
+         mov #0x20, &0x011a
+         bic.b #0x01, &0x0069
+     busy:
+         bit.b #0x10, &0x006d
+         jz busy
+         bis.b #0x12, &0x0069
+         jmp ."
+    ));
+    with_controller(&mut mcu, |bus| async move {
+        bus.start().await;
+        bus.send(0x50).await;
+        bus.stop().await;
+    });
+    assert!(by_erratum(&usci_fault_by(&mut mcu, Time::from_ms(1)), "USCI26"));
+}
+
+/// A slave receiver that reads UCB0RXBUF 300 µs after its first character
+/// came, while the controller holds the next in its 7th bit or its 4th.
+fn reads_rxbuf_in_bit(bits: usize) -> Standalone {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x07, &0x0068
+         mov #0x48, &0x0118
+         bic.b #0x01, &0x0069
+     first:
+         bit.b #0x04, &0x0003
+         jz first
+         mov #100, r4
+     wait:
+         dec r4
+         jnz wait
+         mov.b &0x006e, r5
+         jmp ."
+    ));
+    with_controller(&mut mcu, move |bus| async move {
+        bus.start().await;
+        bus.send(0x90).await;
+        bus.send(0x12).await;
+        for _ in 0..bits {
+            bus.clock(false).await;
+        }
+        bus.cx.delay(Time::from_ms(1)).await;
+    });
+    mcu
+}
+
+/// "If the receive buffer has not been cleared of its contents by reading
+/// the UCBxRXBUF register while the 7th bit of the following data byte is
+/// being received, an error condition may occur on the I2C bus", and
+/// "If the receive buffer is read outside of this window (before or after),
+/// then the error condition will not occur." SLAZ440K USCI30.
+#[test]
+fn reading_ucbxrxbuf_during_the_7th_bit_of_the_next_character_faults() {
+    let mut mcu = reads_rxbuf_in_bit(6);
+    assert!(by_erratum(&usci_fault_by(&mut mcu, Time::from_ms(1)), "USCI30"));
+    let mut mcu = reads_rxbuf_in_bit(3);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(r(&mcu, 5), 0x12);
 }

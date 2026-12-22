@@ -51,6 +51,9 @@
 //! (section 16.3.8.1), and a change of UCxCLK or UCxSTE in slave mode to a
 //! level nobody knows.
 //!
+//! SLAZ440K USCI40: a USCI_A slave with UCCKPH set sends each character
+//! after its first shifted by a bit, and is undefined then.
+//!
 //! Not modelled, and a fault: a master clock whose half period is shorter
 //! than MCLK's, as the chip's pins change only on its edges, and a slave's
 //! UCxSTE that turns slave-inactive in the middle of a character, which
@@ -271,12 +274,17 @@ pub struct Spi {
     active: bool,
     /// Running: UCSWRST is clear in SPI mode.
     on: bool,
+    /// The module is a USCI_A, whose slave with UCCKPH set SLAZ440K USCI40
+    /// says sends each character after its first shifted by a bit.
+    usci40: bool,
+    /// A slave has sent a character since UCSWRST was cleared.
+    sent: bool,
 }
 
 impl Spi {
     /// An SPI on `signals`, whose flags in IFG2 are `flags`, receive and
-    /// transmit.
-    pub fn new(signals: Signals, flags: (u8, u8)) -> Spi {
+    /// transmit. `usci40` is whether SLAZ440K USCI40 applies to it.
+    pub fn new(signals: Signals, flags: (u8, u8), usci40: bool) -> Spi {
         Spi {
             signals: Arc::new(signals),
             flags,
@@ -289,6 +297,8 @@ impl Spi {
             data: Drive::Unknown,
             active: false,
             on: false,
+            usci40,
+            sent: false,
         }
     }
 
@@ -315,7 +325,7 @@ impl Spi {
     /// Start, as UCSWRST is cleared, with BRCLK `clock`.
     pub fn start(&mut self, regs: &mut Registers, clock: Option<Tick>, cx: &mut BusCx) {
         self.stop();
-        self.on = true;
+        (self.on, self.sent) = (true, false);
         self.clock = clock.filter(|_| regs.master());
         self.seen = cx.time();
         self.active = match regs.four_pin() {
@@ -509,6 +519,14 @@ impl Spi {
             cx.shared_mut::<Shared>().sfr[IFG2] |= self.flags.1;
             bits
         });
+        let slave = !regs.master() && out.is_some();
+        if slave && self.sent && self.usci40 && regs.ctl0 & ctl0::UCCKPH != 0 {
+            cx.fault(PeripheralFault::Undefined {
+                what: "a USCI_A SPI slave with UCCKPH set sending a character after its first, \
+                       which SLAZ440K USCI40 says goes out shifted by a bit",
+            });
+        }
+        self.sent |= slave;
         let shift = Shift { out, received: Vec::new(), unclear: None, edges: 0, start: time };
         self.shift = Some(shift);
         if !regs.captures(1) {
