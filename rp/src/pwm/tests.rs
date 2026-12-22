@@ -1,3 +1,5 @@
+mod clock;
+
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;

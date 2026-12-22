@@ -14,7 +14,8 @@
 //! one with PWM as its function the slice's output. One with a clock output as
 //! its function has the clock itself, and no wait for each edge. A slice's B
 //! input is the logical OR of the pins with its B as their function, whose pads
-//! have their input enabled. With none, nothing drives it.
+//! have their input enabled. With none, nothing drives it. A clock on one such
+//! pin goes to the B input whole too.
 //!
 //! The pins' interrupts for processor 0 are modelled (section 2.19.3):
 //! a pin's levels as they are, and its edges, which INTR holds until they
@@ -36,7 +37,7 @@ use std::ops::Bound;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::{Cx, Wait};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Wave};
 use microsim_core::sim::{Time, first};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -269,8 +270,9 @@ impl IoBank0 {
     /// the interrupts as the pins are. Returns the nets to follow: the pins
     /// that are receive data or B inputs or have an interrupt enabled, and
     /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins
-    /// have. The second list has the clock outputs that pins have, whose edges
-    /// are not to be followed one by one.
+    /// have. The second list has the clock outputs that pins have, and the pins
+    /// that are B inputs, whose edges are not to be followed one by one if they
+    /// carry a clock.
     ///
     /// Only the pins that need it are looked at, as this runs at every change
     /// of a peripheral's output. The others are driven as they are to be:
@@ -288,7 +290,7 @@ impl IoBank0 {
         let mut pins = pads.fold(0_u32, |pins, (pin, pad)| {
             pins | u32::from(pad.has_inner_signal() || self.enabled(pin)) << pin
         });
-        let (mut levels, mut b_levels) = ([None; 2], [None; 8]);
+        let (mut levels, mut b_drives) = ([None; 2], [Drive::HighZ; 8]);
         let (mut inputs, mut clocks) = (Vec::new(), Vec::new());
         while pins != 0 {
             let pin = pins.trailing_zeros() as usize;
@@ -307,9 +309,20 @@ impl IoBank0 {
             if let (Some(_), Some(slice)) = (pad.follows_pwm(), pwm::b_input_of_gpio(pin))
                 && pad.input_enabled()
             {
-                inputs.push(pad.net);
-                let level = pad.input(B_INPUTS[slice], cx).unwrap_or(false);
-                b_levels[slice] = Some(b_levels[slice].unwrap_or(false) | level);
+                let (drive, whole) = b_input(&pad, slice, cx);
+                if whole { &mut clocks } else { &mut inputs }.push(pad.net);
+                b_drives[slice] = match (b_drives[slice], drive) {
+                    // The OR of two clocks is none, so its edges are followed.
+                    (Drive::Clock(_), Drive::Clock(_)) => {
+                        let other = cx.shared::<Shared>().bank0[pin - pwm::CHANNELS];
+                        inputs.extend([other.net, pad.net]);
+                        let mut high = |pad: Pad| pad.input(B_INPUTS[slice], cx) == Ok(true);
+                        driven(high(other) | high(pad))
+                    }
+                    (Drive::High, _) => Drive::High,
+                    (clock @ Drive::Clock(_), Drive::Low) => clock,
+                    (_, drive) => drive,
+                };
             }
             if self.enabled(pin) {
                 inputs.push(pad.net);
@@ -328,18 +341,33 @@ impl IoBank0 {
             });
             levels[uart] = Some(levels[uart].unwrap_or(false) | level);
         }
-        let drivers = rx.into_iter().zip(levels).chain(b.into_iter().zip(b_levels));
-        for (driver, level) in drivers {
-            let drive = match level {
-                Some(true) => Drive::High,
-                Some(false) => Drive::Low,
-                None => Drive::HighZ,
-            };
+        let rx_drives = levels.map(|level| level.map_or(Drive::HighZ, driven));
+        for (driver, drive) in rx.into_iter().zip(rx_drives).chain(b.into_iter().zip(b_drives)) {
             if cx.nets.drive_of(driver) != drive {
                 cx.pass_on(driver, drive);
             }
         }
         [inputs, clocks]
+    }
+}
+
+/// What drives a net inside the chip high or low.
+fn driven(high: bool) -> Drive {
+    if high { Drive::High } else { Drive::Low }
+}
+
+/// What `pad` gives slice `slice`'s B input, and whether that holds until the
+/// pin carries something else, and not only until its level changes.
+///
+/// It does for a clock, which is passed on whole, unless the pad reads it as
+/// something other than high and low.
+fn b_input(pad: &Pad, slice: usize, cx: &mut BusCx) -> (Drive, bool) {
+    match cx.nets.reading_wave(pad.reads) {
+        Wave::Clock { clock, high: Level::High, low: Level::Low } => (Drive::Clock(clock), true),
+        wave => {
+            let level = pad.input(B_INPUTS[slice], cx).unwrap_or(false);
+            (driven(level), wave.clock().is_none())
+        }
     }
 }
 

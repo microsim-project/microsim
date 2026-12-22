@@ -209,8 +209,8 @@ impl Wave {
             .filter(|_| level == high || level == low)
     }
 
-    /// The level at `time`.
-    pub(super) fn at(self, time: Time) -> Level {
+    /// The level at `time`, if it is what a net carries then.
+    pub fn at(self, time: Time) -> Level {
         match self {
             Wave::Steady(level) => level,
             Wave::Clock { clock, .. } => self.in_half(clock.half_at(time)),

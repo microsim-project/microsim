@@ -30,7 +30,10 @@
 //! The counter counts on edges of the system clock. Between two accesses,
 //! or two changes of a B input that a slice counts, nothing changes its
 //! course, so the model works out where it is from the number of edges
-//! since, and does not count them one by one.
+//! since, and does not count them one by one. The edges of a clock on a B
+//! input that a slice counts are worked out the same way. The edges are
+//! followed one by one where the clock gates the divider, or is too fast for
+//! the system clock.
 //!
 //! The divider is "a first-order delta-sigma type" (section 4.5.2.4). It
 //! adds 16 to a sum at each edge at which its event is selected, and the
@@ -66,8 +69,8 @@ mod tests;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Edges, Electrical, Level, NetId, Wave};
+use microsim_core::sim::{Clock, first};
 use microsim_core::{PeripheralFault, sim};
 
 use crate::Shared;
@@ -83,7 +86,7 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 /// The slices, each with outputs A and B.
 const SLICES: usize = 8;
 /// The outputs, A and B of each slice in turn.
-const CHANNELS: usize = 2 * SLICES;
+pub(crate) const CHANNELS: usize = 2 * SLICES;
 
 /// The registers of slice 0. Those of the others follow, 0x14 bytes apart
 /// (table 537).
@@ -109,6 +112,7 @@ const DIVMODE: u32 = 4;
 const FREE: u32 = 0;
 const LEVEL: u32 = 1;
 const RISE: u32 = 2;
+const FALL: u32 = 3;
 const PH_RET: u32 = 1 << 6;
 const PH_ADV: u32 = 1 << 7;
 /// The bits of CSR that hold a value: all but PH_ADV and PH_RET, which
@@ -255,6 +259,9 @@ struct Slice {
     /// it was at `from` until the next change, which the model sees.
     input: bool,
     before: bool,
+    /// The clock that the B input carries, if the slice counts the edges of
+    /// one, which then go on after `from`.
+    clock: Option<Wave>,
     /// PH_ADV and PH_RET, until they take effect.
     adjust: u32,
     /// The edge of the wrap that set the slice's bit in INTR.
@@ -277,6 +284,7 @@ impl Slice {
         sum: 0,
         input: false,
         before: false,
+        clock: None,
         adjust: 0,
         wrapped_at: 0,
         last_wrap: None,
@@ -348,40 +356,60 @@ impl Slice {
         (self.ctr < cc) ^ (self.csr & A_INV << channel != 0)
     }
 
-    /// The divider's events from `from` up to the edge `cycle`.
+    /// Whether the B input changed at the edge `from` in the way that the
+    /// edge-sensitive mode counts.
+    fn changed(&self) -> bool {
+        self.input != self.before && self.input == (self.divmode() == RISE)
+    }
+
+    /// The edges of the clock on the B input that the slice counts.
+    fn counted(&self) -> Option<Edges> {
+        self.clock?.edges_to(if self.divmode() == RISE { Level::High } else { Level::Low })
+    }
+
+    /// The divider's events from `from` up to the edge `cycle` of `clock`, the
+    /// PWM's.
     ///
-    /// After `from`, the edge-sensitive modes have an event at most at the
-    /// first edge, as the input stays as it is.
-    fn events(&self, cycle: u64) -> u64 {
+    /// In the edge-sensitive modes a change of the input at an edge gives an
+    /// event at the next. After `from` only a clock on the input has changes.
+    fn events(&self, cycle: u64, clock: &Clock) -> u64 {
         let edges = cycle - self.from;
-        let rose = self.input && !self.before;
-        let fell = !self.input && self.before;
         match self.divmode() {
             FREE => edges,
-            LEVEL if self.input => edges,
-            LEVEL => 0,
-            RISE => u64::from(edges > 0 && rose),
-            _ => u64::from(edges > 0 && fell),
+            LEVEL => u64::from(self.input) * edges,
+            _ if edges == 0 => 0,
+            _ => {
+                let [from, last] = [self.from, cycle - 1].map(|edge| clock.time_of_edge(edge));
+                let later = self.counted().map_or(0, |edges| edges.between(from, last));
+                u64::from(self.changed()) + later
+            }
         }
     }
 
     /// The edge of the `event`th event of the divider from `from`, if the
-    /// input staying as it is gives one.
-    fn edge_of_event(&self, event: u64) -> Option<u64> {
-        let edge = self.from + event;
-        (self.events(edge) >= event).then_some(edge)
+    /// input going on as it does gives one.
+    fn edge_of_event(&self, event: u64, clock: &Clock) -> Option<u64> {
+        if self.divmode() == FREE || self.divmode() == LEVEL && self.input {
+            return Some(self.from + event);
+        }
+        let first = u64::from(self.divmode() != LEVEL && self.changed());
+        if event <= first {
+            return Some(self.from + event);
+        }
+        let time = self.counted()?.nth_after(clock.time_of_edge(self.from), event - first)?;
+        Some(clock.edge_at_or_after(time) + 1)
     }
 
     /// The counts that the divider gives from `from` up to the edge
     /// `cycle`.
-    fn counts(&self, cycle: u64) -> u64 {
-        (self.sum + 16 * self.events(cycle)) / self.divisor()
+    fn counts(&self, cycle: u64, clock: &Clock) -> u64 {
+        (self.sum + 16 * self.events(cycle, clock)) / self.divisor()
     }
 
-    /// The edge of the `count`th count from `from`, if the input staying
-    /// as it is gives it.
-    fn edge_of(&self, count: u64) -> Option<u64> {
-        self.edge_of_event((count * self.divisor() - self.sum).div_ceil(16))
+    /// The edge of the `count`th count from `from`, if the input going on as
+    /// it does gives it.
+    fn edge_of(&self, count: u64, clock: &Clock) -> Option<u64> {
+        self.edge_of_event((count * self.divisor() - self.sum).div_ceil(16), clock)
     }
 
     /// Take the copies of CC and TOP.
@@ -408,33 +436,37 @@ impl Slice {
 
     /// Move `from` on to the edge `cycle`, with the sum less `counts`
     /// counts.
-    fn rebase(&mut self, cycle: u64, counts: u64) {
-        self.sum = self.sum + 16 * self.events(cycle) - counts * self.divisor();
+    fn rebase(&mut self, cycle: u64, counts: u64, clock: &Clock) {
+        self.sum = self.sum + 16 * self.events(cycle, clock) - counts * self.divisor();
+        self.pass(cycle, clock);
+    }
+
+    /// Move `from` on to the edge `cycle`, with the B input as it is there.
+    fn pass(&mut self, cycle: u64, clock: &Clock) {
         if cycle > self.from {
-            self.before = self.input;
+            let high = |edge, wave: Wave| wave.at(clock.time_of_edge(edge)) == Level::High;
+            self.before = self.clock.map_or(self.input, |wave| high(cycle - 1, wave));
+            self.input = self.clock.map_or(self.input, |wave| high(cycle, wave));
         }
         self.from = cycle;
     }
 
     /// Count up to the edge `cycle`. Returns the edge of the first wrap,
     /// if the counter wrapped, and keeps that of the last.
-    fn advance(&mut self, cycle: u64) -> Option<u64> {
+    fn advance(&mut self, cycle: u64, clock: &Clock) -> Option<u64> {
         if !self.enabled() {
-            if cycle > self.from {
-                self.before = self.input;
-            }
-            self.from = cycle;
+            self.pass(cycle, clock);
             return None;
         }
-        let (counts, to_wrap) = (self.counts(cycle), self.until_wrap());
+        let (counts, to_wrap) = (self.counts(cycle, clock), self.until_wrap());
         let first = (counts >= to_wrap)
-            .then(|| self.edge_of(to_wrap).expect("a count up to the cycle has an edge"));
+            .then(|| self.edge_of(to_wrap, clock).expect("a count up to the cycle has an edge"));
         self.step(counts);
         if first.is_some() {
             let last = counts - self.position();
-            self.last_wrap = self.edge_of(last);
+            self.last_wrap = self.edge_of(last, clock);
         }
-        self.rebase(cycle, counts);
+        self.rebase(cycle, counts, clock);
         first
     }
 
@@ -444,25 +476,26 @@ impl Slice {
     }
 
     /// The edge at which the counter would not count, from `from` on, if
-    /// the input stays as it is.
-    fn gap(&self) -> Option<u64> {
+    /// the input goes on as it does.
+    fn gap(&self, clock: &Clock) -> Option<u64> {
         if self.every_edge() && self.divisor() == 16 {
             return None;
         }
         // A divisor above 1 leaves an edge without a count within as many
         // edges as it has 16ths.
         let last = self.from + self.divisor() + 1;
-        ((self.from + 1)..=last).find(|&edge| self.counts(edge) == self.counts(edge - 1))
+        ((self.from + 1)..=last)
+            .find(|&edge| self.counts(edge, clock) == self.counts(edge - 1, clock))
     }
 
     /// The phase adjustment that is due next, and its edge, if the input
-    /// staying as it is gives one.
-    fn adjustment(&self) -> Option<(u64, Adjust)> {
+    /// going on as it does gives one.
+    fn adjustment(&self, clock: &Clock) -> Option<(u64, Adjust)> {
         if !self.enabled() {
             return None;
         }
-        let advance = (self.adjust & PH_ADV != 0).then(|| self.gap()).flatten();
-        let retard = (self.adjust & PH_RET != 0).then(|| self.edge_of(1)).flatten();
+        let advance = (self.adjust & PH_ADV != 0).then(|| self.gap(clock)).flatten();
+        let retard = (self.adjust & PH_RET != 0).then(|| self.edge_of(1, clock)).flatten();
         let adjustments = [(advance, Adjust::Advance), (retard, Adjust::Retard)];
         adjustments
             .into_iter()
@@ -472,12 +505,12 @@ impl Slice {
 
     /// Make the adjustment `adjust` at the edge `edge`, after counting up
     /// to it. Returns the edges of the wraps.
-    fn adjust(&mut self, edge: u64, adjust: Adjust) -> [Option<u64>; 2] {
+    fn adjust(&mut self, edge: u64, adjust: Adjust, clock: &Clock) -> [Option<u64>; 2] {
         match adjust {
             // "Phase advance forces the clock enable high on cycles where it
             // is low, causing the counter to jump forward by one count."
             Adjust::Advance => {
-                let before = self.advance(edge);
+                let before = self.advance(edge, clock);
                 self.adjust &= !PH_ADV;
                 let wrapped = self.step(1).then_some(edge);
                 if wrapped.is_some() {
@@ -488,8 +521,8 @@ impl Slice {
             // "Phase retard forces the clock enable low when it would be
             // high, holding the counter back by one count."
             Adjust::Retard => {
-                let before = self.advance(edge - 1);
-                self.rebase(edge, 1);
+                let before = self.advance(edge - 1, clock);
+                self.rebase(edge, 1, clock);
                 self.adjust &= !PH_RET;
                 [before, None]
             }
@@ -498,8 +531,8 @@ impl Slice {
 
     /// The edge of the next count at which an output changes, or at which
     /// the counter wraps and `wrap` says the wrap is needed or the copies
-    /// of CC and TOP change, if the input staying as it is gives one.
-    fn next(&self, wrap: bool) -> Option<u64> {
+    /// of CC and TOP change, if the input going on as it does gives one.
+    fn next(&self, wrap: bool, clock: &Clock) -> Option<u64> {
         if !self.enabled() {
             return None;
         }
@@ -521,10 +554,23 @@ impl Slice {
         let counts = positions
             .into_iter()
             .map(|at| if at > position { at - position } else { at + period - position });
-        let count = counts.min().and_then(|count| self.edge_of(count));
-        let adjustment = self.adjustment().map(|(edge, _)| edge);
+        let count = counts.min().and_then(|count| self.edge_of(count, clock));
+        let adjustment = self.adjustment(clock).map(|(edge, _)| edge);
         count.into_iter().chain(adjustment).min()
     }
+}
+
+/// What the PWM waits for.
+#[derive(Default)]
+struct Next {
+    /// The next edge at which something changes, or is to be seen.
+    edge: Option<u64>,
+    /// The nets to follow at each change: whether the DREQs pace a channel, and
+    /// the inputs with a clock whose edges the slice has to see one by one.
+    changes: Vec<NetId>,
+    /// The other inputs that slices count, of which only a new level or clock
+    /// matters.
+    waves: Vec<NetId>,
 }
 
 #[derive(Clone)]
@@ -576,11 +622,29 @@ impl Pwm {
 
     /// The B input of slice `index`, as IO_BANK0 drives it from the pins.
     fn input(&self, index: usize, cx: &BusCx) -> Option<bool> {
-        match cx.nets.level(self.outputs.inputs[index]) {
+        match self.wave(index, cx).at(cx.time()) {
             Level::High => Some(true),
             Level::Low => Some(false),
             _ => None,
         }
+    }
+
+    /// What the B input of slice `index` carries: a level, or a clock.
+    fn wave(&self, index: usize, cx: &BusCx) -> Wave {
+        cx.nets.wave(self.outputs.inputs[index])
+    }
+
+    /// The clock on the B input of slice `index`, if the slice counts its edges
+    /// and none of them is missed.
+    ///
+    /// Section 4.5.2.5: "the low period and high period of the measured signal
+    /// must both be strictly greater than the system clock period".
+    fn counted_clock(&self, index: usize, cx: &BusCx) -> Option<Wave> {
+        let wave = self.wave(index, cx);
+        let cycle = cx.clock.longest_cycle(cx.cycle.saturating_sub(1), cx.cycle + 1);
+        let sampled = wave.clock()?.half_period() > cycle;
+        let edges = matches!(self.slices[index].divmode(), RISE | FALL);
+        (edges && sampled && wave.edges_to(Level::High).is_some()).then_some(wave)
     }
 
     /// Have slice `index`'s bit in INTR set by a wrap at `edge`, unless it
@@ -609,17 +673,18 @@ impl Pwm {
             self.resets = resets;
         }
         for index in 0..SLICES {
-            while let Some((edge, adjust)) = self.slices[index].adjustment()
+            while let Some((edge, adjust)) = self.slices[index].adjustment(cx.clock)
                 && edge <= cx.cycle
             {
-                for wrap in self.slices[index].adjust(edge, adjust) {
+                for wrap in self.slices[index].adjust(edge, adjust, cx.clock) {
                     self.wrapped(index, wrap);
                 }
             }
-            let wrap = self.slices[index].advance(cx.cycle);
+            let wrap = self.slices[index].advance(cx.cycle, cx.clock);
             self.wrapped(index, wrap);
-            let input = self.input(index, cx);
+            let (input, clock) = (self.input(index, cx), self.counted_clock(index, cx));
             let slice = &mut self.slices[index];
+            slice.clock = clock;
             match input {
                 Some(level) => slice.input = level,
                 None if slice.enabled() && slice.b_is_input() => {
@@ -655,25 +720,27 @@ impl Pwm {
         }
     }
 
-    /// The edge at which [`run`] has next to look at the slices, if the B
-    /// inputs stay as they are, and the nets to follow: the inputs that
-    /// slices count, and whether the DREQs pace a channel.
+    /// What [`run`] has next to look at the slices for, if the B inputs go on
+    /// as they do.
     ///
     /// A wrap is needed where it raises the interrupt, as the slice's bit
     /// in INTR is clear and in INTE set, or pulses the DREQ. A pulse ends
     /// at the next edge.
-    fn next(&self, cx: &BusCx) -> (Option<u64>, Vec<NetId>) {
+    fn next(&self, cx: &BusCx) -> Next {
         let slices = self.slices.iter().enumerate();
         let wrap = |index: usize| {
             (self.inte & !self.intr) & 1 << index != 0 || self.outputs.wraps[index].served(cx.nets)
         };
-        let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index)));
+        let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index), cx.clock));
         let pulse_ends = (self.pulsing != 0).then_some(cx.cycle + 1);
-        let next = next.chain(pulse_ends).min();
-        let counted = slices.filter(|(_, slice)| slice.enabled() && slice.b_is_input());
-        let inputs = counted.map(|(index, _)| self.outputs.inputs[index]);
-        let served = self.outputs.wraps.iter().map(Pulse::served_net);
-        (next, inputs.chain(served).collect())
+        let edge = next.chain(pulse_ends).min();
+        let mut changes: Vec<_> = self.outputs.wraps.iter().map(Pulse::served_net).collect();
+        let mut waves = Vec::new();
+        for (index, slice) in slices.filter(|(_, slice)| slice.enabled() && slice.b_is_input()) {
+            let edges = slice.clock.is_none() && self.wave(index, cx).clock().is_some();
+            if edges { &mut changes } else { &mut waves }.push(self.outputs.inputs[index]);
+        }
+        Next { edge, changes, waves }
     }
 
     /// Enable or disable slice `index` at the edge `cycle`.
@@ -768,13 +835,12 @@ impl Pwm {
 /// Count, drive the outputs and the DREQs and raise the wrap interrupt.
 /// Again at the next edge where something changes, when a register is
 /// written, or when a B input that a slice counts or the DMA's use of a
-/// DREQ changes. A B input that nothing drives stops
-/// the run.
+/// DREQ changes. A B input that nothing drives stops the run.
 pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
     loop {
         let next = cx.access(|pwm, bus| {
             if pwm.in_reset(bus) {
-                return Ok((None, Vec::new()));
+                return Ok(Next::default());
             }
             match pwm.block.catch_up(bus) {
                 Ok(()) => Ok(pwm.block.next(bus)),
@@ -787,10 +853,13 @@ pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
                 }
             }
         });
-        let Ok((next, inputs)) = next else { return };
-        let mut waits: Vec<_> = inputs.into_iter().map(|net| cx.changed(net)).collect();
-        waits.push(cx.written());
-        waits.extend(next.map(|cycle| cx.until(cycle)));
+        let Ok(Next { edge, changes, waves }) = next else { return };
+        let mut waits = vec![cx.written()];
+        // A clock's edges come at other cycles once the PWM's own changes.
+        waits.extend((!waves.is_empty()).then(|| cx.clock_changed()));
+        waits.extend(changes.into_iter().map(|net| cx.changed(net)));
+        waits.extend(waves.into_iter().map(|net| cx.wave_changed(net)));
+        waits.extend(edge.map(|cycle| cx.until(cycle)));
         first(waits).await;
     }
 }
