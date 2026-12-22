@@ -59,6 +59,12 @@
 //! into LPM4, which has all four set, SLAS735J "Interrupt Vector
 //! Addresses".
 //!
+//! LPM3 and LPM4 turn the DCO off, as CPUOFF, SCG1 and SCG0 leave nothing
+//! that requests it. An interrupt that wakes the CPU then is taken once the
+//! CPU has woken, SLAS735J's tCPU,LPM3/4: a cycle of MCLK after the DCO's
+//! wake-up time, which the basic clock module gives (see [`crate::bcs`]), if
+//! MCLK runs from the DCO.
+//!
 //! # Clock and reset
 //!
 //! The chip's clock is MCLK, see [`crate::bcs`]. It starts from the DCO at
@@ -325,6 +331,9 @@ pub struct Processor {
     adc10: Option<PeripheralId>,
     /// The ADC10's DTC writes that have halted the core.
     halted: u64,
+    /// The low-power mode turned the DCO off, LPM3 or LPM4, and the core
+    /// has not woken from it yet.
+    dco_off: bool,
 }
 
 /// What a step of the core waits for.
@@ -351,7 +360,32 @@ impl Processor {
             busy: None,
             adc10,
             halted: 0,
+            dco_off: false,
         }
+    }
+
+    /// The cycles of MCLK that the CPU takes to wake from LPM3 or LPM4 for
+    /// an interrupt, if it does now: SLAS735J's tCPU,LPM3/4, "1/fMCLK +
+    /// tClock,LPM3/4", where the DCO's wake-up time is tClock,LPM3/4, and
+    /// which applies "only if DCOCLK is used for MCLK".
+    fn wake(&mut self, chip: &Chip) -> Result<u64, ComponentFault> {
+        if !(self.dco_off && self.cpu.sleeping() && self.cpu.next_interrupt().is_some()) {
+            return Ok(0);
+        }
+        self.dco_off = false;
+        let clocks = &chip.shared::<Shared>().clocks;
+        if !clocks.mclk_dco {
+            return Ok(0);
+        }
+        let Some(wake) = clocks.dco_wake else {
+            return Err(ComponentFault::Unmodelled {
+                what: "a wake-up from LPM3 or LPM4 with the DCO at a frequency for which \
+                       SLAS735J figure 15 gives no wake-up time",
+            });
+        };
+        let hz = u128::from(chip.clock().hz());
+        let cycles = (u128::from(wake.as_ps()) * hz).div_ceil(1_000_000_000_000);
+        Ok(u64::try_from(cycles).expect("a wake-up of microseconds") + 1)
     }
 
     /// The cycles for which the ADC10's DTC has halted the core since it
@@ -401,6 +435,8 @@ impl Processor {
         };
         if low_power != self.low_power {
             self.low_power = low_power;
+            let dco_off = flag::CPUOFF | flag::SCG0 | flag::SCG1;
+            self.dco_off = low_power & dco_off == dco_off;
             let mode = u32::from(low_power >> 4);
             self.tell.push_back(Request::Sleep((mode != 0).then_some(mode)));
         }
@@ -1164,6 +1200,7 @@ impl Core for Processor {
         self.waiting = None;
         self.tell.clear();
         self.low_power = 0;
+        self.dco_off = false;
         self.cpu.reset();
     }
 
@@ -1179,6 +1216,12 @@ impl Core for Processor {
         let halts = self.halts(chip);
         if halts > 0 {
             self.cpu.skip_until(self.cpu.now() + halts);
+            return Ok(CoreStep::Running);
+        }
+        self.cpu.set_requests(requests(lines));
+        let wake = self.wake(chip)?;
+        if wake > 0 {
+            self.cpu.skip_until(self.cpu.now() + wake);
             return Ok(CoreStep::Running);
         }
         let busy = self.busy(chip);

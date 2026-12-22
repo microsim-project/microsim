@@ -102,9 +102,10 @@
 //!
 //! In LPM2 to LPM4, MCLK is off, and "the DTC temporarily restarts MCLK,
 //! sourced with DCOCLK, only during a transfer" (section 22.2.7.4): the
-//! write is then made as in LPM0, at the same cycle of MCLK from the DCO.
-//! The DCO's start, up to 2 µs in LPM3 and LPM4 by table 22-2, is not
-//! modelled, as it is not when an interrupt wakes the CPU. SLAU144K has
+//! write is then made as in LPM0, at a cycle of MCLK from the DCO. In LPM3
+//! and LPM4, which turn the DCO off, that is the cycle after the DCO's
+//! wake-up time (see [`crate::bcs`]), which table 22-2 allows "to start the
+//! DCOCLK". SLAU144K has
 //! flash written only by an instruction (section 7.3.3), so a DTC write to
 //! flash or the information memory is undefined.
 //!
@@ -208,6 +209,7 @@ pub mod dtc0 {
 mod mode {
     pub const CPUOFF: u32 = 0b0001;
     pub const OSCOFF: u32 = 0b0010;
+    pub const SCG0: u32 = 0b0100;
     pub const SCG1: u32 = 0b1000;
 }
 
@@ -906,7 +908,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.mem = code;
-        self.loaded(code.unwrap_or(0), time, cx);
+        self.loaded(code.unwrap_or(0), time, cx)?;
         let (msc, enc, inch) = (self.ctl0 & ctl0::MSC != 0, self.enc(), self.inch());
         let next = match self.conseq() {
             0 => None,
@@ -943,18 +945,19 @@ impl Regs {
 
     /// ADC10MEM was loaded with `value` at `time`: set ADC10IFG, or have
     /// the DTC write it.
-    fn loaded(&mut self, value: u16, time: Time, cx: &BusCx) {
+    fn loaded(&mut self, value: u16, time: Time, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.dtc1 == 0 {
             self.ctl0 |= ctl0::ADC10IFG;
-            return;
+            return Ok(());
         }
         let value = self.format(value);
-        let dtc = &mut self.dtc;
-        if !dtc.active {
-            return;
+        if !self.dtc.active {
+            return Ok(());
         }
+        let start = time + self.dco_start(cx)?;
+        let dtc = &mut self.dtc;
         let mclk = cx.chip_clock();
-        let at = mclk.time_of_edge(mclk.edge_at_or_after(time) + 1);
+        let at = mclk.time_of_edge(mclk.edge_at_or_after(start) + 1);
         let addr = dtc.pointer;
         dtc.pointer = dtc.pointer.wrapping_add(2);
         dtc.left -= 1;
@@ -972,6 +975,22 @@ impl Regs {
             }
         }
         dtc.pending.push_back(Transfer { at, addr, value, ends_block });
+        Ok(())
+    }
+
+    /// How long the DCO takes to start for a DTC write: its wake-up time in
+    /// LPM3 and LPM4, which turn it off, with MCLK from the DCO, and no time
+    /// otherwise. See [`crate::bcs`].
+    fn dco_start(&self, cx: &BusCx) -> Result<Time, PeripheralFault> {
+        let off = mode::CPUOFF | mode::SCG0 | mode::SCG1;
+        let clocks = &cx.shared::<Shared>().clocks;
+        if self.mode & off != off || !clocks.mclk_dco {
+            return Ok(Time::ZERO);
+        }
+        clocks.dco_wake.ok_or(PeripheralFault::Unmodelled {
+            what: "a DTC write of the ADC10's in LPM3 or LPM4 with the DCO at a frequency for \
+                   which SLAS735J figure 15 gives no wake-up time",
+        })
     }
 
     /// Whether the DTC's first pending write goes to RAM. One to flash, which

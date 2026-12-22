@@ -87,7 +87,20 @@
 //! the MSP430G2xx3 does not support, are undefined. The supply voltage is
 //! not modelled, so neither is its limit on RSELx = 14 and 15 nor on
 //! fSYSTEM. XCAPx has no effect, as the crystal runs at its nominal frequency
-//! whatever its load. The DCO stays on with SCG0, which only saves power.
+//! whatever its load.
+//!
+//! # Waking the DCO
+//!
+//! In LPM3 and LPM4 the DCO is off. Its wake-up time, tDCO,LPM3/4, is in
+//! what the peripherals share, as [`Clocks::dco_wake`], for the CPU and the
+//! ADC10's DTC to wait for (see [`crate::chip`] and [`crate::adc10`]).
+//! SLAS735J gives it only as typical: 1.5 µs at 1 MHz, and figure 15 plots
+//! it against the DCO's frequency for RSELx = 0 to 11 and 12 to 15. The
+//! model interpolates the points read off that plot, log-log, which meets
+//! the 1.5 µs at 1 MHz. A frequency outside the plotted ones has no
+//! wake-up time. SLAU144K table 22-2 allows the DTC 2 µs "to start the
+//! DCOCLK", which the plot exceeds below about 0.8 MHz: the data sheet's
+//! plot is the more specific, so the model takes it.
 
 // TODO: measure on an MSP430G2553 how soon OFIFG is set again after a write
 // clears it while LFXT1OF is set. The model sets it at once. Check too that
@@ -441,6 +454,27 @@ impl Counting {
     }
 }
 
+/// The DCO's wake-up time from LPM3 and LPM4 for RSELx = 0 to 11, as
+/// frequency in Hz and time in µs, read off SLAS735J figure 15. The point at
+/// 1 MHz is the 1.5 µs of the table above it.
+const WAKE_LOW_RSEL: [(f64, f64); 4] = [(0.1e6, 12.0), (1.0e6, 1.5), (2.0e6, 0.8), (6.0e6, 0.3)];
+
+/// [`WAKE_LOW_RSEL`] for RSELx = 12 to 15.
+const WAKE_HIGH_RSEL: [(f64, f64); 3] = [(5.0e6, 0.8), (10.0e6, 0.48), (20.0e6, 0.38)];
+
+/// The typical wake-up time of the DCO from LPM3 and LPM4 at `hz` with
+/// `rsel`, tDCO,LPM3/4, interpolated log-log between the points of SLAS735J
+/// figure 15. `None` outside the frequencies the figure plots.
+pub fn dco_wake(rsel: u8, hz: u64) -> Option<Time> {
+    let points: &[(f64, f64)] = if rsel <= 11 { &WAKE_LOW_RSEL } else { &WAKE_HIGH_RSEL };
+    let f = hz as f64;
+    let pair = points.windows(2).find(|pair| (pair[0].0..=pair[1].0).contains(&f))?;
+    let ((f0, t0), (f1, t1)) = (pair[0], pair[1]);
+    let along = (f / f0).ln() / (f1 / f0).ln();
+    let us = t0 * (t1 / t0).powf(along);
+    Some(Time::from_ps((us * 1e6).round() as u64))
+}
+
 /// A clock that the BCS+ gives the peripherals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
@@ -457,6 +491,9 @@ pub struct Clocks {
     pub aclk: Option<Tick>,
     /// MCLK runs from the DCO, not from LFXT1 or the VLO.
     pub mclk_dco: bool,
+    /// The DCO's wake-up time from LPM3 and LPM4 at its setting, unless
+    /// SLAS735J figure 15 has none: see [`dco_wake`].
+    pub dco_wake: Option<Time>,
     /// The peripherals that count a clock, which may not change then.
     counted: Vec<(Line, String)>,
 }
@@ -466,7 +503,8 @@ impl Clocks {
     /// until the BCS+ starts LFXT1.
     pub fn new(dco: u64) -> Clocks {
         let smclk = Some(Tick { hz: dco, phase: Time::ZERO });
-        Clocks { smclk, aclk: None, mclk_dco: true, counted: Vec::new() }
+        let dco_wake = dco_wake(7, dco);
+        Clocks { smclk, aclk: None, mclk_dco: true, dco_wake, counted: Vec::new() }
     }
 
     pub fn get(&self, line: Line) -> Option<Tick> {
@@ -632,6 +670,19 @@ impl Bcs {
         self.dco.hz(self.bcsctl1 & bcsctl1::RSEL, self.dcoctl)
     }
 
+    /// Tell the peripherals whether MCLK runs from the DCO, and the DCO's
+    /// wake-up time from LPM3 and LPM4.
+    fn publish_dco(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let mclk_dco = matches!(self.mclk, Mclk::Dco(_));
+        let wake = dco_wake(self.bcsctl1 & bcsctl1::RSEL, self.dco_hz()?);
+        let clocks = &cx.shared::<Shared>().clocks;
+        if (clocks.mclk_dco, clocks.dco_wake) != (mclk_dco, wake) {
+            let clocks = &mut cx.shared_mut::<Shared>().clocks;
+            (clocks.mclk_dco, clocks.dco_wake) = (mclk_dco, wake);
+        }
+        Ok(())
+    }
+
     /// Switch the oscillators on and off, set OFIFG for a fault, and give
     /// the clocks, as the registers and the low-power mode select them.
     /// `fresh` gives the peripherals SMCLK and ACLK even if they have not
@@ -711,10 +762,7 @@ impl Bcs {
             });
         }
         self.smclk = Some(smclk_from);
-        let mclk_dco = matches!(self.mclk, Mclk::Dco(_));
-        if clocks.mclk_dco != mclk_dco {
-            cx.shared_mut::<Shared>().clocks.mclk_dco = mclk_dco;
-        }
+        self.publish_dco(cx)?;
         if smclk_changed || aclk_changed {
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.smclk = smclk;

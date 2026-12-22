@@ -7,13 +7,13 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Element};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
-use super::Calibrated;
+use super::{Calibrated, dco_wake};
 use crate::chip::tests::{
     MAX_CYCLES, config, finish, named, of_u1, place_crystal, r, standalone, watch_crystal,
 };
@@ -193,6 +193,99 @@ fn an_mclk_beyond_the_safe_operating_area_is_a_finding() {
     let finding = "U1 (MSP430G2553): the clock (8 MHz, which needs DVCC at 2.1 V) was faster \
                    than the supply allows";
     assert!(fault.starts_with(finding), "{fault}");
+}
+
+/// SLAS735J gives tDCO,LPM3/4 as 1.5 µs typical at 1 MHz.
+#[test]
+fn the_dco_wakes_in_1_5_us_at_1_mhz() {
+    assert_eq!(dco_wake(7, 1_000_000), Some(Time::from_ns(1_500)));
+}
+
+/// SLAS735J figure 15 plots tDCO,LPM3/4 from 12 µs at 0.1 MHz down to 0.3
+/// µs at 6 MHz for RSELx = 0 to 11, and from 0.8 µs at 5 MHz to 0.38 µs at
+/// 20 MHz for RSELx = 12 to 15, straight between the points read off it on
+/// its log-log axes.
+#[test]
+fn the_dco_wakes_as_figure_15_plots() {
+    assert_eq!(dco_wake(0, 100_000), Some(Time::from_us(12)));
+    assert_eq!(dco_wake(11, 6_000_000), Some(Time::from_ns(300)));
+    assert_eq!(dco_wake(12, 5_000_000), Some(Time::from_ns(800)));
+    assert_eq!(dco_wake(15, 20_000_000), Some(Time::from_ns(380)));
+    // Halfway between 1 and 2 MHz on the log axis, √(1.5 × 0.8) µs.
+    assert_eq!(dco_wake(9, 1_414_214), Some(Time::from_ps(1_095_445)));
+    // The two ranges of RSELx are two curves.
+    assert!(dco_wake(11, 5_500_000) < dco_wake(12, 5_500_000));
+}
+
+/// Outside the frequencies figure 15 plots, the model has no wake-up time.
+#[test]
+fn the_dco_has_no_wake_up_time_off_figure_15() {
+    assert_eq!(dco_wake(0, 90_000), None);
+    assert_eq!(dco_wake(11, 7_000_000), None);
+    assert_eq!(dco_wake(12, 4_000_000), None);
+    assert_eq!(dco_wake(15, 25_000_000), None);
+}
+
+/// When P1.0, which `elf`'s handler of P1.3's interrupt sets, rose: P1.3
+/// rises at 100 µs.
+fn handled_at(elf: &[u8]) -> Time {
+    let mut mcu = built(config(), elf);
+    let (rails, net) = (mcu.rails, mcu.pin("P1.3").unwrap());
+    let button =
+        mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    mcu.drive(button, Drive::Low);
+    mcu.schedule_drive(button, Drive::High, Time::from_us(100));
+    mcu.run_to(Time::from_us(200)).unwrap();
+    let history = mcu.nets().history(mcu.pin("P1.0").unwrap());
+    let rose = history.iter().find(|&&(_, level)| level == Level::High);
+    rose.expect("the handler ran").0
+}
+
+/// Woken from LPM3 for an interrupt, the CPU takes it after tCPU,LPM3/4,
+/// "1/fMCLK + tClock,LPM3/4": with the DCO at 1 MHz, a cycle after its 1.5
+/// µs, which ends at an edge of MCLK, so 3 µs later than from LPM0, where
+/// the DCO runs. SLAS735J "Wake-Up From Lower-Power Modes (LPM3/4)".
+#[test]
+fn the_cpu_wakes_from_lpm3_once_the_dco_has_started() {
+    let lpm0 = handled_at(msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x5a80, &0x0120
+         clr.b &0x0021
+         bis.b #0x01, &0x0022
+         clr.b &0x0024
+         clr.b &0x0023
+         mov.b #0x08, &0x0025
+         bis #0x0018, sr
+         jmp .
+     isr:
+         bis.b #0x01, &0x0021
+         clr.b &0x0023
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 18
+         .word isr
+         "
+    ));
+    let lpm3 = handled_at(msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x5a80, &0x0120
+         clr.b &0x0021
+         bis.b #0x01, &0x0022
+         clr.b &0x0024
+         clr.b &0x0023
+         mov.b #0x08, &0x0025
+         bis #0x00d8, sr
+         jmp .
+     isr:
+         bis.b #0x01, &0x0021
+         clr.b &0x0023
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 18
+         .word isr
+         "
+    ));
+    assert_eq!(lpm3 - lpm0, Time::from_us(3));
 }
 
 /// The times, in ms, at which MCLK at 8 MHz was found too fast for a supply
