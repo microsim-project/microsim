@@ -9,6 +9,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
+use super::{CC1E, TI1S, ccif, reg};
 use crate::stm32g071::{Config, device};
 
 const TIM1: u32 = 0x4001_2C00;
@@ -633,4 +634,40 @@ fn ocref_clear_by_a_comparator_is_refused() {
         let what = "a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)";
         assert_eq!(write(&mut mcu, base + 0x18, 1 << 7), refused(name, what));
     }
+}
+
+/// RM0444 rev 6 section 25.5.2: with TI1S "The TIMx_CH1, CH2 pins are connected
+/// to the TI1 input (XOR combination)" of TIM15, on PA2 and PA3 (AF5, DS12232
+/// rev 5 table 13).
+#[test]
+fn ti1_of_tim15_is_the_xor_of_two_pins() {
+    let mut mcu = chip();
+    write(&mut mcu, IOPENR, 1).unwrap();
+    write(&mut mcu, 0x5000_0020, 0x5500).unwrap(); // GPIOA_AFRL
+    let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
+    write(&mut mcu, 0x5000_0000, moder & !0xF0 | 0xA0).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let [first, second] = ["PA2", "PA3"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        mcu.schedule_drive(driver, Drive::Low, Time::from_us(1));
+        driver
+    });
+    mcu.run_to(Time::from_us(2)).unwrap();
+    write(&mut mcu, TIM15 + reg::CR2, TI1S).unwrap();
+    write(&mut mcu, TIM15 + reg::CCMR1, 0b01).unwrap();
+    write(&mut mcu, TIM15 + reg::CCER, CC1E).unwrap();
+    mcu.schedule_drive(first, Drive::High, Time::from_us(3));
+    mcu.schedule_drive(second, Drive::High, Time::from_us(4));
+    mcu.schedule_drive(first, Drive::Low, Time::from_us(5));
+    let mut edges = 0;
+    for us in [3, 4, 5] {
+        mcu.run_to(Time::from_us(us) + Time::from_ns(500)).unwrap();
+        if mcu.read(TIM15 + reg::SR, Size::Word).unwrap() & ccif(1) != 0 {
+            edges |= 1 << us;
+            write(&mut mcu, TIM15 + reg::SR, 0).unwrap();
+        }
+    }
+    assert_eq!(edges, 1 << 3 | 1 << 5, "rising at 3 and 5 µs, falling at 4 µs");
 }

@@ -131,7 +131,8 @@
 //! (section 18.4.7). While CCxE is set, each active edge, rising, falling or
 //! both as CCxP and CCxNP choose (section 18.4.11), counts in the prescaler,
 //! and each edge, or every second, fourth or eighth as ICxPSC says, captures.
-//! ICxF filters TIx (see `timer/filter.rs`). A
+//! ICxF filters TIx (see `timer/filter.rs`). With TI1S, TI1 is the XOR of the
+//! pins of channels 1 to 3, or 1 and 2 on TIM15 (section 17.3.24). A
 //! capture copies CNT, as it is after the tick at the edge where the GPIO port
 //! passes the change, into CCRx, sets CCxIF, and sets CCxOF if CCxIF was set
 //! already (section 18.3.5). Reading CCRx clears CCxIF. An input that floats or
@@ -225,8 +226,13 @@
 //! miss edges, in a slave mode for the same reason, and while BKE or BK2E is
 //! set, as the model has no break without a clock.
 //!
-//! Not modelled, and a fault when selected: TIM14's input capture, capture from
-//! TRC,
+//! With CCxS = 11 a channel captures from TRC, which is the internal trigger or
+//! TI1F_ED that TS selects, whatever the slave mode (figures 85 and 112). TRC
+//! joins after the polarity (figure 85), so that CCxP and CCxNP do not act on
+//! it. With TI1S and the reset mode, that is the interface to Hall sensors
+//! (section 17.3.25).
+//!
+//! Not modelled, and a fault when selected: TIM14's input capture,
 //! encoder modes 1 and 2, ETR's sources on the
 //! chip, OCREF clear by a comparator, the combined, asymmetric and
 //! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
@@ -273,9 +279,11 @@ use crate::{Context, Direction, ModelledRegister, Names, PeripheralDescription};
 use crate::{Shared, dmamux};
 
 mod filter;
+mod line;
 pub mod slave;
 
 use filter::{Filter, Sampling};
+use line::Line;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -1671,11 +1679,11 @@ struct Channel {
     /// level, from which the dead-time counts.
     ref_seen: bool,
     ref_at: u64,
-    /// Input capture: how far the input's changes are seen, whether it was
-    /// high after them, and the active edges the prescaler has counted. A
-    /// cursor rather than a time, as a change can reach the input at the edge
-    /// being processed after the timer saw it.
-    seen: Cursor,
+    /// Input capture: the input, whether it was high after the changes seen,
+    /// and the active edges the prescaler has counted. The input has a cursor
+    /// rather than a time, as a change can reach it at the edge being processed
+    /// after the timer saw it.
+    line: Line,
     filter: Filter,
     high: bool,
     events: u32,
@@ -1696,7 +1704,7 @@ impl Channel {
             driven_n: Drive::HighZ,
             ref_seen: false,
             ref_at: 0,
-            seen: Cursor::START,
+            line: Line::new(&[]),
             filter: Filter::new(Level::Low),
             high: false,
             events: 0,
@@ -1798,6 +1806,9 @@ pub struct Regs {
     pulsed_at: Option<u64>,
     pulse: u64,
 }
+
+/// What a channel reads its input for, in findings.
+const CAPTURE: &str = "a timer's input capture";
 
 /// What a timer on SYSCLK runs into with a slow PCLK.
 const TOO_SLOW_A_PCLK: &str = "a TIM16 or TIM17 that SYSCLK clocks, with PCLK below a quarter of \
@@ -2264,24 +2275,29 @@ impl Regs {
 
     // ---- input capture ----
 
-    /// The channels that capture: inputs with CCxE set.
+    /// The channels that capture from a TIx: inputs with CCxE set.
     fn capturing(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.channels.len())
-            .filter(|&index| self.is_input(index) && self.ccer & cce(index + 1) != 0)
+            .filter(|&index| self.ti_of(index).is_some() && self.ccer & cce(index + 1) != 0)
     }
 
-    /// The signal channel `index`, an input, captures from: its own TIx with
-    /// CCxS = 01, its neighbour's with 10 (section 18.4.7).
-    fn input_of(&self, index: usize) -> NetId {
-        self.inputs[self.ti_of(index)]
-    }
-
-    /// The TIx that channel `index` captures from, by index from 0.
-    fn ti_of(&self, index: usize) -> usize {
+    /// The TIx that channel `index` captures from, by index from 0: its own
+    /// with CCxS = 01, its neighbour's with 10 (section 18.4.7), and none from
+    /// TRC.
+    fn ti_of(&self, index: usize) -> Option<usize> {
         match self.selection(index) {
-            0b01 => index,
-            0b10 => index ^ 1,
-            _ => unreachable!("the model refuses TRC"),
+            0b01 => Some(index),
+            0b10 => Some(index ^ 1),
+            _ => None,
+        }
+    }
+
+    /// TIx, by `index` from 0, as TI1S has it.
+    fn line_of(&self, index: usize) -> Line {
+        if index == 0 && self.cr2 & TI1S != 0 {
+            Line::new(&self.inputs[..self.inputs.len().min(3)])
+        } else {
+            Line::new(&self.inputs[index..=index])
         }
     }
 
@@ -2304,8 +2320,9 @@ impl Regs {
         let breaks = self.breaks.iter().map(|brk| brk.net);
         let raised = self.requests.iter().filter(|request| request.raised);
         let acknowledges = raised.map(|request| request.acknowledge);
-        let inputs = self.capturing().map(|index| self.input_of(index));
-        let slave = self.slave.inputs.iter().filter(|input| input.used).map(|input| input.net);
+        let inputs = self.capturing().flat_map(|index| self.channels[index].line.nets());
+        let slave = self.slave.inputs.iter().filter(|input| input.used);
+        let slave = slave.flat_map(|input| input.line.nets());
         inputs.chain(slave).chain(breaks).chain(acknowledges).collect()
     }
 
@@ -2316,7 +2333,7 @@ impl Regs {
     /// break clears MOE before the update events after it.
     fn follow_inputs(&mut self, cx: &mut BusCx) {
         enum Event {
-            Capture(usize, NetId, Level),
+            Capture(usize, Level),
             Slave(usize, Level),
             Break(usize, Level),
             Settle,
@@ -2327,13 +2344,12 @@ impl Regs {
         let (clock, unit) = (cx.clock, self.timer_clock(cx));
         let ti = [0, 1, 2, 3].map(|index| self.sampling_of(index, unit));
         for index in self.capturing().collect::<Vec<_>>() {
-            let net = self.input_of(index);
-            let filter = ti[self.ti_of(index)];
+            let filter = ti[self.ti_of(index).expect("a channel that captures from TIx")];
             let channel = &mut self.channels[index];
-            let changes = nets.changes_since(net, &mut channel.seen, now);
-            let changes = changes.map(|change| (clock.edge_at_or_after(change.time), change.to));
+            let changes = channel.line.changes(now, cx).into_iter();
+            let changes = changes.map(|(time, level)| (clock.edge_at_or_after(time), level));
             for (cycle, level) in channel.filter.follow(changes, cx.cycle, filter) {
-                events.push((clock.time_of_edge(cycle), Event::Capture(index, net, level)));
+                events.push((clock.time_of_edge(cycle), Event::Capture(index, level)));
             }
         }
         let etr = Sampling::new((self.smcr & ETF) >> 8, self.cr1, unit);
@@ -2358,8 +2374,8 @@ impl Regs {
             let cycle = cx.clock.edge_at_or_after(time);
             self.sync(cycle);
             match event {
-                Event::Capture(index, net, level) => {
-                    self.input_changed(index, net, time, level, cycle, cx);
+                Event::Capture(index, level) => {
+                    self.input_changed(index, time, level, cycle, cx);
                 }
                 Event::Slave(which, level) => {
                     self.slave_input_changed(which, level, time, cycle, cx);
@@ -2449,32 +2465,34 @@ impl Regs {
         active.fold(0, |flags, brk| flags | brk.source.flag())
     }
 
-    /// Channel `index`'s input `net` changed to `level` at `time`, the edge
+    /// Channel `index`'s input changed to `level` at `time`, the edge
     /// of `cycle`. An unclear level is a finding, and reads as low.
     fn input_changed(
         &mut self,
         index: usize,
-        net: NetId,
         time: Time,
         level: Level,
         cycle: u64,
         cx: &mut BusCx,
     ) {
-        if let Some(finding) = Finding::unclear_input(level, net, time, "a timer's input capture") {
+        if let Some(finding) = self.channels[index].line.unclear(level, time, CAPTURE, cx) {
             cx.report(finding);
         }
-        let n = index + 1;
         let high = level == Level::High;
         let channel = &mut self.channels[index];
         if high == channel.high {
             return;
         }
         channel.high = high;
-        if !self.is_active_edge(index, high) {
-            return;
+        if self.is_active_edge(index, high) {
+            self.capture_event(index, cycle);
         }
-        // Section 18.4.7: ICxPSC captures "once every 2 events", 4 or 8.
-        let psc = self.ccmr[index / 2] >> ccmr_shift(n) >> 2 & 0b11;
+    }
+
+    /// An event for channel `index` to capture at, which its prescaler counts.
+    /// Section 18.4.7: ICxPSC captures "once every 2 events", 4 or 8.
+    fn capture_event(&mut self, index: usize, cycle: u64) {
+        let psc = self.ccmr[index / 2] >> ccmr_shift(index + 1) >> 2 & 0b11;
         let channel = &mut self.channels[index];
         channel.events += 1;
         if channel.events < 1 << psc {
@@ -2511,15 +2529,17 @@ impl Regs {
     /// capture is enabled, with the prescaler cleared. An unclear input is
     /// a finding.
     fn start_capture(&mut self, index: usize, cx: &mut BusCx) {
+        self.channels[index].events = 0;
+        let Some(ti) = self.ti_of(index) else { return };
         let now = cx.clock.time_of_edge(cx.cycle);
-        let net = self.input_of(index);
-        let level = cx.nets.level_at(net, now);
-        if let Some(finding) = Finding::unclear_input(level, net, now, "a timer's input capture") {
+        let mut line = self.line_of(ti);
+        line.follow_from(now, cx);
+        let level = line.level();
+        if let Some(finding) = line.unclear(level, now, CAPTURE, cx) {
             cx.report(finding);
         }
-        let seen = cx.nets.cursor(net, now);
         let channel = &mut self.channels[index];
-        (channel.seen, channel.high, channel.events) = (seen, level == Level::High, 0);
+        (channel.line, channel.high) = (line, level == Level::High);
         channel.filter = Filter::new(level);
     }
 
@@ -2898,6 +2918,7 @@ impl Regs {
                 self.start_capture(index, cx);
             }
         }
+        self.follow_triggers(cx);
         // CCxP moves the level that gated mode counts at.
         self.follow_clock(cx);
         Ok(())
@@ -2994,8 +3015,9 @@ impl Regs {
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let what = if value & !self.caps.cr2 != 0 {
             "a reserved bit of TIMx_CR2"
-        } else if value & TI1S != 0 {
-            "the timer input XOR (TI1S)"
+        } else if (self.cr2 ^ value) & TI1S != 0 && self.follows_ti1() {
+            // The manuals do not say what an edge that the switch makes does.
+            "changing TIMx_CR2 TI1S while the timer follows TI1"
         } else if !self.has_trigger((value & MMS) >> MMS.trailing_zeros()) {
             "a reserved TIMx_CR2 MMS value"
         } else if value & MMS2 != 0 {
@@ -3327,7 +3349,6 @@ impl Regs {
                 }
                 // Section 20.6.6: CC1S 10 and 11 are reserved.
                 0b10 | 0b11 if !self.caps.slave() => "a reserved TIMx_CCMR1 CC1S value",
-                0b11 => "timer input capture from TRC (CCxS = 11)",
                 // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is
                 // reserved".
                 _ if negated && !polarity => "the reserved TIMx_CCER CCxNP, CCxP value 10",
@@ -3610,6 +3631,8 @@ mod capabilities_tests;
 mod filter_tests;
 #[cfg(test)]
 mod g0_tests;
+#[cfg(test)]
+mod hall_tests;
 #[cfg(test)]
 mod one_pulse_tests;
 #[cfg(test)]

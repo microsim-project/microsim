@@ -134,10 +134,9 @@ pub(super) enum Source {
 #[derive(Clone)]
 pub(super) struct Input {
     source: Source,
-    pub(super) net: NetId,
+    pub(super) line: Line,
     /// Whether the settings use it, so that the timer follows its changes.
     pub(super) used: bool,
-    pub(super) seen: Cursor,
     pub(super) filter: Filter,
     high: bool,
 }
@@ -145,7 +144,7 @@ pub(super) struct Input {
 impl Input {
     pub(super) fn new(source: Source, net: NetId) -> Self {
         let filter = Filter::new(Level::Low);
-        Input { source, net, used: false, seen: Cursor::START, filter, high: false }
+        Input { source, line: Line::new(&[net]), used: false, filter, high: false }
     }
 
     /// Its changes up to cycle `now` that pass its filter, by cycle.
@@ -161,21 +160,20 @@ impl Input {
             Source::Channel(index) => ti[index],
             Source::External => etr,
         };
-        let changes = cx.nets.changes_since(self.net, &mut self.seen, cx.clock.time_of_edge(now));
-        let changes = changes.map(|change| (cx.clock.edge_at_or_after(change.time), change.to));
+        let changes = self.line.changes(cx.clock.time_of_edge(now), cx).into_iter();
+        let changes = changes.map(|(time, level)| (cx.clock.edge_at_or_after(time), level));
         self.filter.follow(changes, now, sampling)
     }
 
     /// The finding for `level` at `time`, if it is unclear. An internal trigger
     /// that nothing drives is one whose output is off.
-    fn unclear(&self, level: Level, time: Time) -> Option<Finding<()>> {
-        match self.source {
-            Source::Internal(_) => None,
-            Source::Channel(_) => {
-                Finding::unclear_input(level, self.net, time, "a timer's trigger input")
-            }
-            Source::External => Finding::unclear_input(level, self.net, time, ETR),
-        }
+    fn unclear(&self, level: Level, time: Time, cx: &BusCx) -> Option<Finding<()>> {
+        let by = match self.source {
+            Source::Internal(_) => return None,
+            Source::Channel(_) => "a timer's trigger input",
+            Source::External => ETR,
+        };
+        self.line.unclear(level, time, by, cx)
     }
 }
 
@@ -225,6 +223,30 @@ impl Regs {
             ts::ETRF => Some(Source::External),
             internal => Some(Source::Internal(internal as usize)),
         }
+    }
+
+    /// Where TRC comes from, if a channel captures from it: the internal
+    /// trigger or TI1F_ED that TS selects, in any slave mode and in none
+    /// (figure 85).
+    fn capture_source(&self) -> Option<Source> {
+        if !captures_trc(self.ccmr, self.ccer) {
+            return None;
+        }
+        match ts_of(self.smcr) {
+            ts::TI1F_ED => Some(Source::Channel(0)),
+            internal @ 0..4 => Some(Source::Internal(internal as usize)),
+            _ => unreachable!("the model refuses TRC from the other triggers"),
+        }
+    }
+
+    /// Whether a channel or the slave mode controller follows TI1.
+    pub(super) fn follows_ti1(&self) -> bool {
+        self.capturing().any(|index| self.ti_of(index) == Some(0))
+            || self
+                .slave
+                .inputs
+                .iter()
+                .any(|input| input.used && input.source == Source::Channel(0))
     }
 
     /// Whether the counter is enabled, CNT_EN: "a logic AND between the CEN
@@ -371,17 +393,26 @@ impl Regs {
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
+        let capture = self.capture_source();
+        let ti1 = (!self.inputs.is_empty()).then(|| self.line_of(0));
         for input in &mut self.slave.inputs {
             let encoder = encoding && matches!(input.source, Source::Channel(_));
             let external = (self.smcr & ECE != 0 || Self::clears(self.smcr, self.ccmr))
                 && input.source == Source::External;
-            let used = encoder || external || trigger == Some(input.source);
+            let used = encoder
+                || external
+                || trigger == Some(input.source)
+                || capture == Some(input.source);
             if used && !input.used {
-                let level = cx.nets.level_at(input.net, now);
-                if let Some(finding) = input.unclear(level, now) {
+                if let Some(ti1) = ti1.as_ref().filter(|_| input.source == Source::Channel(0)) {
+                    input.line = ti1.clone();
+                }
+                input.line.follow_from(now, cx);
+                let level = input.line.level();
+                if let Some(finding) = input.unclear(level, now, cx) {
                     cx.report(finding);
                 }
-                (input.seen, input.high) = (cx.nets.cursor(input.net, now), level == Level::High);
+                input.high = level == Level::High;
                 input.filter = Filter::new(level);
             }
             input.used = used;
@@ -399,7 +430,7 @@ impl Regs {
         cx: &mut BusCx,
     ) {
         let input = &mut self.slave.inputs[which];
-        if let Some(finding) = input.unclear(level, time) {
+        if let Some(finding) = input.unclear(level, time, cx) {
             cx.report(finding);
         }
         let high = level == Level::High;
@@ -415,6 +446,13 @@ impl Regs {
         }
         if source == Source::External {
             self.compare();
+        }
+        if self.capture_source() == Some(source) && self.is_trigger_edge(source, high) {
+            for index in 0..self.channels.len() {
+                if self.selection(index) == 0b11 && self.ccer & cce(index + 1) != 0 {
+                    self.capture_event(index, cycle);
+                }
+            }
         }
         let edge = match source {
             Source::External => self.external_edge(high, time, cycle, cx),
@@ -471,7 +509,7 @@ impl Regs {
         let clocks = self.smcr & ECE != 0 || self.trigger_source() == Some(Source::External);
         if clocks && last.is_some_and(|last| cycle - last < 4 * self.timer_clock(cx)) {
             let etr = self.slave.inputs.iter().find(|input| input.source == Source::External);
-            let net = etr.expect("ETR changed").net;
+            let net = etr.and_then(|input| input.line.nets().next()).expect("ETR changed");
             cx.report(Finding::clock_frequency(net, time, ETR));
         }
         true
@@ -534,11 +572,12 @@ impl Regs {
     pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
         let modes = [self.smcr, value].map(sms_of);
-        if ts_of(self.smcr) != ts_of(value) && !modes.contains(&sms::DISABLED) {
+        let used = !modes.contains(&sms::DISABLED) || captures_trc(self.ccmr, self.ccer);
+        if ts_of(self.smcr) != ts_of(value) && used {
             // Section 18.4.3: TS "must be changed only when they are not used
             // (e.g. when SMS=000)".
             return Err(PeripheralFault::Unmodelled {
-                what: "changing TIMx_SMCR TS in a slave mode",
+                what: "changing TIMx_SMCR TS in a slave mode or while a channel captures TRC",
             });
         }
         self.check_slave(self.cr1, value, self.ccmr, self.ccer)?;
@@ -590,6 +629,21 @@ impl Regs {
         if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }
+        if captures_trc(ccmr, ccer) {
+            match trigger {
+                0..4 if self.caps.triggers[trigger as usize].is_none() => {
+                    return refuse("capture from an internal trigger that the timer does not have");
+                }
+                // Section 18.4.7: TRC "is working only if an internal trigger
+                // input is selected through TS bit". Section 17.3.25 also has
+                // it with TI1F_ED.
+                0..=ts::TI1F_ED => {}
+                _ => return refuse("timer input capture from TRC (CCxS = 11) with TS above 00100"),
+            }
+            if trigger == ts::TI1F_ED {
+                check_input(0, ccmr, 0)?;
+            }
+        }
         if matches!(mode, sms::ENCODER_3 | sms::GATED | sms::EXTERNAL_CLOCK)
             && (1..=6).any(|n| fast(ccmr, n))
         {
@@ -637,6 +691,11 @@ impl Regs {
             _ => refuse("a reserved TIMx_SMCR TS value"),
         }
     }
+}
+
+/// Whether a channel captures from TRC, with CCxS = 11 and CCxE set.
+fn captures_trc(ccmr: [u32; 3], ccer: u32) -> bool {
+    (1..=4).any(|n| ccmr[(n - 1) / 2] >> ccmr_shift(n) & CC1S == 0b11 && ccer & cce(n) != 0)
 }
 
 /// Whether channel `n` is an output with OCxCE set in `ccmr`, the TIMx_CCMRx.

@@ -357,7 +357,7 @@ fn settings_that_cannot_work_are_refused() {
     b.drive(1, Drive::Low, 60).drive(2, Drive::Low, 60).at(70);
     b.set(reg::SMCR, own).set(reg::SMCR, own | MSM);
     assert_eq!(b.read(reg::SMCR), own | MSM);
-    let changed = refused("changing TIMx_SMCR TS in a slave mode");
+    let changed = refused("changing TIMx_SMCR TS in a slave mode or while a channel captures TRC");
     assert_eq!(b.write(reg::SMCR, smcr(sms::RESET, ts::TI2FP2)), changed);
     assert_eq!(b.write(reg::SMCR, 0), Ok(()));
 }

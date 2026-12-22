@@ -523,3 +523,21 @@ fn a_one_pulse_counter_stops_at_the_update_event() {
         assert_eq!((b.at(150).read(reg::CNT), b.read(reg::CR1)), (0, OPM), "{base:#x}");
     }
 }
+
+/// RM section 17.3.18: with TI1 the XOR of the three pins and TI1F_ED resetting
+/// the counter, "each time one of the 3 inputs toggles, the counter restarts
+/// counting from 0", and channel 1 captures "the time elapsed between 2 changes
+/// on the inputs" from TRC.
+#[test]
+fn hall_sensors_are_timed_between_their_changes() {
+    let mut b = bench(TIM1_BASE);
+    for (pin, name) in [(8, "PA8"), (9, "PA9"), (10, "PA10")] {
+        b.alternate(pin, 2).drive(name, Drive::Low, 80);
+    }
+    b.at(90).set(reg::CR2, TI1S).set(reg::CCMR1, 0b11);
+    b.set(reg::SMCR, 0b100 << 4 | 0b100).set(reg::CCER, CC1E);
+    b.at(100).set(reg::CR1, CEN);
+    b.drive("PA8", Drive::High, 150).drive("PA10", Drive::High, 180).drive("PA9", Drive::High, 220);
+    let captured = [155, 185, 225].map(|cycle| b.at(cycle).read(reg::CCR1));
+    assert_eq!(captured, [50, 30, 40]);
+}
