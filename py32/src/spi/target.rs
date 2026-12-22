@@ -101,7 +101,7 @@ pub(super) async fn follow(cx: &Cx<Regs>) {
     let enabled = cx.regs(|regs| regs.enabled);
     while cx.regs(|regs| regs.enabled == enabled) {
         cx.access(|regs, bus| {
-            if let Err(fault) = regs.noting(bus.cycle, |regs| regs.catch_up(bus)) {
+            if let Err(fault) = regs.noting(bus, Regs::catch_up) {
                 bus.fault(fault);
             }
             regs.drive_requests(bus);

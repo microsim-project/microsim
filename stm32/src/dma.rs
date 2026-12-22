@@ -78,6 +78,7 @@ use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
+use crate::dmamux::Serving;
 use crate::gate::Gate;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
@@ -243,12 +244,13 @@ async fn behaviour(cx: Cx<Regs>) {
         let read = cx.access(|regs, bus| {
             regs.serving = Some(x);
             regs.acknowledge(x, bus);
+            bus.shared_mut::<Shared>().dma.serving = Some(regs.item_under_way(x));
             regs.channels[x].source()
         });
         cx.until(read_at).await;
         let Some((value, read_cycles)) = item(&cx, read, None).await else { return };
         let Ok(value) = value else {
-            cx.access(|regs, bus| regs.transfer_error(x, bus.cycle));
+            cx.access(|regs, bus| regs.fail(x, bus));
             cx.until(read_at + 1).await;
             continue;
         };
@@ -257,7 +259,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let write = cx.regs(|regs| regs.channels[x].destination());
         let Some((written, write_cycles)) = item(&cx, write, Some(value)).await else { return };
         if written.is_err() {
-            cx.access(|regs, bus| regs.transfer_error(x, bus.cycle));
+            cx.access(|regs, bus| regs.fail(x, bus));
             cx.until(write_at + 1).await;
             continue;
         }
@@ -265,6 +267,7 @@ async fn behaviour(cx: Cx<Regs>) {
         cx.access(|regs, bus| {
             regs.transferred(x, bus.cycle, done);
             regs.drive_ready(bus);
+            bus.shared_mut::<Shared>().dma.serving = None;
         });
         cx.until(done).await;
         // AN2548 rev 9 section 5.2: "When more than one channel is
@@ -567,6 +570,24 @@ impl Regs {
         let nets = nets.collect();
         let ready = enabled.map(|channel| channel.ready_from).filter(|&from| from > cycle).min();
         (nets, ready)
+    }
+
+    /// The item that channel `x` is moving, for the other peripherals.
+    fn item_under_way(&self, x: usize) -> Serving {
+        let channel = &self.channels[x];
+        let last = channel.ndt == 1;
+        let left = if last && channel.ccr & CIRC != 0 {
+            channel.programmed
+        } else {
+            channel.ndt.saturating_sub(1)
+        };
+        Serving { channel: x, last, left }
+    }
+
+    /// The bus refused channel `x`'s item.
+    fn fail(&mut self, x: usize, cx: &mut BusCx) {
+        self.transfer_error(x, cx.cycle);
+        cx.shared_mut::<Shared>().dma.serving = None;
     }
 
     /// Channel `x` has written its item at `cycle`, and is done with it at

@@ -29,6 +29,10 @@ const IRQ: u32 = 25;
 const CONTROLLER: u32 = MSTR | SSM | SSI | 2 << 3;
 /// Half a period of SCK with BR 2, in cycles: 2² PCLK periods.
 const HALF: u64 = 4;
+const RCC_AHBENR: u32 = 0x4002_1038;
+/// RCC_AHBENR out of reset, with the clocks of the flash and the SRAM. RM
+/// section 8.6.14.
+const AHBENR_RESET: u32 = 0x300;
 /// SYSCFG_CFGR3 with SPI1_TX for channel 1 and SPI1_RX for channel 2.
 const DMA_MAP: u32 = 0b00010 << 8 | 0b00001;
 /// CR2 for 8-bit frames, with RXNE at a byte.
@@ -89,6 +93,27 @@ impl Bench {
         mcu.write(RCC_APBENR2, Size::Word, 1 << 12).unwrap();
         let moder = mcu.read(GPIOA, Size::Word).unwrap();
         mcu.write(GPIOA, Size::Word, moder & !(0xFF << 8) | 0xAA << 8).unwrap();
+    }
+
+    /// Have DMA channel 1 send `items` from 2000_0100h, which has the bytes 11h
+    /// to 88h, and channel 2 receive as many to 2000_0200h with a higher
+    /// priority, with `ccr` in both DMA_CCRs.
+    fn dma(&mut self, items: u32, ccr: u32) {
+        let mut word = |addr, value| self.mcu.write(addr, Size::Word, value).unwrap();
+        word(RCC_AHBENR, AHBENR_RESET | 1);
+        word(RCC_APBENR2, 1 << 12 | 1); // SPI1 and SYSCFG
+        word(0x4001_001C, DMA_MAP); // SYSCFG_CFGR3
+        word(0x2000_0100, 0x4433_2211);
+        word(0x2000_0104, 0x8877_6655);
+        word(0x2000_0200, 0);
+        word(0x2000_0204, 0);
+        for (channel, memory, own) in [(1, 0x2000_0200, 1 << 12 | 1 << 7), (0, 0x2000_0100, 0x90)] {
+            let at = 0x4002_0000 + 0x14 * channel;
+            word(at + 0x10, SPI1 + reg::DR); // DMA_CPAR
+            word(at + 0x14, memory); // DMA_CMAR
+            word(at + 0x0C, items); // DMA_CNDTR
+            word(at + 0x08, own | ccr | 1); // DMA_CCR
+        }
     }
 
     /// Let the chip run up to `cycle`.
@@ -580,8 +605,6 @@ fn unmodelled_settings_are_faults() {
         (reg::CR1, CONTROLLER | 1 << 11, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 12, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 13, "a reserved bit of SPI_CR1"),
-        (reg::CR2, LDMA_TX, "an odd number of packed frames"),
-        (reg::CR2, LDMA_RX, "an odd number of packed frames"),
         (reg::CR2, 1 << 3, "a reserved bit of SPI_CR2"),
         (reg::CR2, 1 << 4, "a reserved bit of SPI_CR2"),
         (0x10, 7, "0x10"),
@@ -852,22 +875,7 @@ fn registers_take_half_words_and_words() {
 #[test]
 fn the_dma_moves_bytes_both_ways() {
     let mut b = bench();
-    let word = |b: &mut Bench, addr, value| b.mcu.write(addr, Size::Word, value).unwrap();
-    let ahbenr = b.mcu.read(0x4002_1038, Size::Word).unwrap();
-    word(&mut b, 0x4002_1038, ahbenr | 1); // RCC_AHBENR: DMA
-    word(&mut b, RCC_APBENR2, 1 << 12 | 1); // SPI1 and SYSCFG
-    word(&mut b, 0x4001_001C, DMA_MAP); // SYSCFG_CFGR3
-    word(&mut b, 0x2000_0100, 0x4433_2211);
-    word(&mut b, 0x2000_0104, 0x8877_6655);
-    // Channel 1 sends from 2000_0100h, and channel 2 receives to 2000_0200h
-    // with a higher priority.
-    for (channel, memory, ccr) in [(1, 0x2000_0200, 1 << 12 | 1 << 7), (0, 0x2000_0100, 0x90)] {
-        let at = 0x4002_0000 + 0x14 * channel;
-        word(&mut b, at + 0x10, SPI1 + reg::DR); // DMA_CPAR
-        word(&mut b, at + 0x14, memory); // DMA_CMAR
-        word(&mut b, at + 0x0C, 8); // DMA_CNDTR
-        word(&mut b, at + 0x08, ccr | 1); // DMA_CCR
-    }
+    b.dma(8, 0);
     b.set(reg::CR2, BYTES | RXDMAEN | TXDMAEN).set(reg::CR1, CONTROLLER | SPE);
     let start = b.now();
     b.at(start + 8 * 16 * HALF + 40);
@@ -876,6 +884,71 @@ fn the_dma_moves_bytes_both_ways() {
     assert_eq!(b.mcu.read(0x2000_0204, Size::Word), Ok(0x8877_6655));
     let sck = b.edges(b.sck, start);
     assert_eq!(sck, clock(sck[0].0 - HALF, HALF, 64, Level::Low), "without a gap");
+}
+
+/// The DMA packs two frames in each half-word, and with LDMA_TX and LDMA_RX one
+/// in the last.
+///
+/// RM section 27.3.9.6: "If data packing mode is used and the number of data to
+/// transfer is not a multiple of two, the LDMA_TX/LDMA_RX bits must be set. The
+/// SPI then considers only one data for the transmission or reception to serve
+/// the last DMA transfer."
+#[test]
+fn the_dma_moves_an_odd_number_of_packed_frames() {
+    let sent = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    for (br, frames) in [2, 0].into_iter().flat_map(|br| (1..=8).map(move |n| (br, n))) {
+        let mut b = bench();
+        let items = u32::div_ceil(frames, 2);
+        // PSIZE and MSIZE of 16 bits.
+        b.dma(items, 0b0101 << 8);
+        let odd = if frames % 2 == 1 { LDMA_TX | LDMA_RX } else { 0 };
+        b.set(reg::CR2, RXDMAEN | TXDMAEN | odd);
+        b.set(reg::CR1, MSTR | SSM | SSI | br << 3 | SPE);
+        let start = b.now();
+        b.at(start + 8 * 16 * HALF + 40);
+        assert_eq!(b.read(reg::SR) & (BSY | OVR | FRLVL | FTLVL), 0, "{frames} frames");
+        assert_eq!(b.edges(b.sck, start).len() as u32, 16 * frames);
+        let received: Vec<u32> =
+            (0..8).map(|at| b.mcu.read(0x2000_0200 + at, Size::Byte).unwrap()).collect();
+        let (data, rest) = received.split_at(frames as usize);
+        assert_eq!(data, &sent[..frames as usize]);
+        assert!(rest.iter().all(|&byte| byte == 0), "{frames} frames: {received:X?}");
+        assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+    }
+}
+
+/// In circular mode, the last half-word of every block has one frame.
+///
+/// RM section 27.3.9.6, as above.
+#[test]
+fn the_dma_sends_an_odd_number_of_packed_frames_again_and_again() {
+    let mut b = bench();
+    b.dma(2, 0b0101 << 8 | 1 << 5);
+    b.set(reg::CR2, RXDMAEN | TXDMAEN | LDMA_TX | LDMA_RX).set(reg::CR1, CONTROLLER | SPE);
+    let start = b.now();
+    b.at(start + 9 * 16 * HALF + 8);
+    let edges: Vec<u64> = b.edges(b.sck, start).iter().map(|&(cycle, _)| cycle).collect();
+    let captures = edges.iter().step_by(2).take(72);
+    let nets = b.mcu.nets();
+    let level = |&cycle| nets.level_before(b.mosi, b.mcu.time_of_cycle(cycle));
+    let high: Vec<u8> = captures.map(|cycle| u8::from(level(cycle) == Level::High)).collect();
+    assert_eq!(high, [0x11, 0x22, 0x33].map(bits).concat().repeat(3));
+    assert_eq!(b.mcu.read(0x2000_0200, Size::Word), Ok(0x0033_2211));
+}
+
+/// LDMA_TX and LDMA_RX change only while SPE is clear, and leave the accesses
+/// of the CPU alone.
+///
+/// RM section 27.4.2: "This bit needs to be written when SPE = 0."
+#[test]
+fn ldma_is_for_the_dma_and_set_before_spe() {
+    let mut b = bench();
+    b.set(reg::CR2, LDMA_TX | LDMA_RX | TXDMAEN | RXDMAEN).set(reg::CR1, CONTROLLER | SPE);
+    b.set(reg::DR, 0x2211);
+    b.until(RXNE, true);
+    assert_eq!(b.read(reg::DR), 0x2211);
+    let text = b.refused(reg::CR2, TXDMAEN | RXDMAEN);
+    assert!(text.contains("changing LDMA_TX or LDMA_RX while SPE is set"), "{text}");
 }
 
 /// SPI2 has registers, a gate and an interrupt of its own.

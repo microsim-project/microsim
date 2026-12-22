@@ -751,10 +751,8 @@ impl Regs {
     /// after sending the next byte after EOT_1."
     fn last_by_dma(&self, cx: &BusCx) -> bool {
         let routes = &cx.shared::<Shared>().dma;
-        let serves =
-            |x: usize| routes.enabled >> x & 1 != 0 && routes.lines[x] == Some(self.rx_request);
         self.state.cr2 & (LAST | DMAEN) == LAST | DMAEN
-            && (0..routes.left.len()).any(|x| serves(x) && routes.left[x] == 1)
+            && routes.channel(self.rx_request).is_some_and(|x| routes.left.get(x) == Some(&1))
     }
 
     /// Drive the DMA requests that changed (section 25.3.8).

@@ -198,6 +198,29 @@ pub struct Routes {
     /// The items that each DMA channel has left to move, from channel 1. Empty
     /// until the DMA is first written.
     pub left: Vec<u32>,
+    /// The item that is under way, from when the DMA grants the request.
+    pub serving: Option<Serving>,
+}
+
+/// An item that a DMA channel is moving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Serving {
+    /// The channel, 0 for channel 1.
+    pub channel: usize,
+    /// Whether it is the last of its block.
+    pub last: bool,
+    /// The items that the channel has to move after it, which in circular mode
+    /// are the block's again after the last.
+    pub left: u32,
+}
+
+impl Routes {
+    /// The enabled channel that serves the request line `line`, 0 for channel
+    /// 1.
+    pub fn channel(&self, line: u32) -> Option<usize> {
+        let serves = |x: usize| self.enabled >> x & 1 != 0 && self.lines[x] == Some(line);
+        (0..self.lines.len()).find(|&x| serves(x))
+    }
 }
 
 /// The request generator's lines, `dmamux_gen0_dma` to `dmamux_gen3_dma`.

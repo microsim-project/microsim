@@ -76,7 +76,11 @@
 //! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read on `<name>_RX_DMA`,
 //! which SYSCFG routes to the DMA (see [`crate::dma`]). The DMA's access has
 //! the size of its channel's PSIZE, so a half-word packs two frames of 8 bits,
-//! as it does from the CPU.
+//! as it does from the CPU. For an odd number of those, LDMA_TX has the last
+//! half-word that the DMA writes send its low byte alone, and LDMA_RX has RXNE
+//! rise with one byte for the last that it reads (section 27.3.9.6). The model
+//! looks at what the channel has left as the SPI's registers or FIFOs change,
+//! so the channel has to be enabled before SPE, as section 27.3.9.5 has it.
 //!
 //! A read of SPI_DR that RXFIFO has too little for is a finding, as no document
 //! says what it gives. Allowed, the missing bytes read as 0. Puya's HAL makes
@@ -91,13 +95,13 @@
 //!
 //! SLVFM is for target mode, so it does nothing in a controller.
 //!
-//! Not modelled, and a fault: an odd number of packed frames by DMA (LDMA_TX,
-//! LDMA_RX), changes that sections 27.3.6 and 27.4 rule out while SPE is set or
-//! a frame is under way, a change of the direction then, except to end RXONLY,
-//! clearing SPE before a frame that is sent, or that a target receives, ends,
-//! setting it before the last frame of a receive-only mode has, a write to
-//! SPI_DR with TXE clear or in a receive-only mode, and a byte access to SPI_DR
-//! with frames of 16 bits or to another register (section 27.4).
+//! Not modelled, and a fault: changes that sections 27.3.6 and 27.4 rule out
+//! while SPE is set or a frame is under way, a change of the direction then,
+//! except to end RXONLY, clearing SPE before a frame that is sent, or that a
+//! target receives, ends, setting it before the last frame of a receive-only
+//! mode has, a write to SPI_DR with TXE clear or in a receive-only mode, and a
+//! byte access to SPI_DR with frames of 16 bits or to another register (section
+//! 27.4).
 
 mod target;
 
@@ -108,13 +112,14 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::dmamux::Requests;
+use microsim_stm32::dmamux::{Requests, Serving};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
 
+use crate::dma;
 use target::Target;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -188,10 +193,7 @@ const BY: &str = "an SPI controller";
 
 /// The bits of SPI_CR2 whose features the model refuses, with what they
 /// are.
-const CR2_REFUSED: &[(u32, &str)] = &[
-    (LDMA_TX | LDMA_RX, "SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)"),
-    (0b11 << 3, "a reserved bit of SPI_CR2"),
-];
+const CR2_REFUSED: &[(u32, &str)] = &[(0b11 << 3, "a reserved bit of SPI_CR2")];
 
 /// The registers of an SPI interface, with the reset values of section 27.4.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -352,7 +354,7 @@ impl<'a> Shifter<'a> {
         loop {
             self.until(start).await?;
             let Some(frame) = self.cx.access(|regs, bus| {
-                let frame = regs.noting(bus.cycle, Regs::take_frame);
+                let frame = regs.noting(bus, |regs, _| regs.take_frame());
                 regs.drive_requests(bus);
                 frame
             }) else {
@@ -361,7 +363,7 @@ impl<'a> Shifter<'a> {
             let received = self.frame(start, frame).await?;
             if frame.input.is_some() {
                 self.cx.access(|regs, bus| {
-                    regs.noting(bus.cycle, |regs| regs.receive(received));
+                    regs.noting(bus, |regs, _| regs.receive(received));
                     regs.drive_requests(bus);
                 });
             }
@@ -372,7 +374,7 @@ impl<'a> Shifter<'a> {
             self.until(start + 1).await?;
         }
         self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| regs.shifting = false);
+            regs.noting(bus, |regs, _| regs.shifting = false);
             if regs.stopping {
                 regs.switch(false, bus);
             }
@@ -465,6 +467,8 @@ pub struct Regs {
     irq: u32,
     pins: Pins,
     requests: Requests,
+    /// The numbers of its DMA requests in SYSCFG_CFGR3, TX first.
+    lines: [u32; 2],
     cr1: u32,
     cr2: u32,
     tx: VecDeque<u8>,
@@ -474,6 +478,8 @@ pub struct Regs {
     /// SPE was cleared in a receive-only mode, whose last frame is still
     /// under way.
     stopping: bool,
+    /// The DMA channel that reads SPI_DR has one item left.
+    last_received: bool,
     target: Target,
     /// The cycle at which the chip last went into Stop mode, which stops the
     /// SPI's clock.
@@ -511,12 +517,14 @@ impl Regs {
             irq,
             pins,
             requests,
+            lines: ["TX", "RX"].map(|of| dma::request(&description.name, of)),
             cr1: 0,
             cr2: 0,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             shifting: false,
             stopping: false,
+            last_received: false,
             target: Target::IDLE,
             slept_at: None,
             ovr: false,
@@ -602,7 +610,10 @@ impl Regs {
     }
 
     fn rxne(&self) -> bool {
-        let threshold = if self.cr2 & FRXTH != 0 { 1 } else { 2 };
+        // Section 27.3.9.7, note 7: LDMA_RX changes the threshold to 8 bits
+        // "when the last data frame is processed".
+        let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
+        let threshold = if self.cr2 & FRXTH != 0 || last { 1 } else { 2 };
         self.rx.len() >= threshold
     }
 
@@ -648,14 +659,16 @@ impl Regs {
             || ((self.ovr || self.modf) && on(ERRIE))
     }
 
-    /// Change something at `cycle`, keeping the interrupt request from
+    /// Change something at `cx.cycle`, keeping the interrupt request from
     /// before for that cycle: a flag requests the interrupt from the next.
-    fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
+    /// See how far the DMA is, too.
+    fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
         let before = self.request();
-        let result = change(self);
-        if self.request() != before && self.changed_at != cycle {
+        self.last_received = self.last_to_receive(cx);
+        let result = change(self, cx);
+        if self.request() != before && self.changed_at != cx.cycle {
             self.requested_before = before;
-            self.changed_at = cycle;
+            self.changed_at = cx.cycle;
         }
         result
     }
@@ -674,6 +687,34 @@ impl Regs {
         for (driver, drive) in self.requests.changes(levels) {
             cx.drive(driver, drive);
         }
+    }
+
+    /// Whether SPI_CR2 has `bits`, LDMA_TX or LDMA_RX with the DMA enable that
+    /// belongs to it, and frames of 8 bits, without which section 27.4.2 has
+    /// them do nothing.
+    fn packs_odd(&self, bits: u32) -> bool {
+        self.cr2 & (bits | DS) == bits
+    }
+
+    /// Whether the DMA channel that reads SPI_DR has one item left, besides
+    /// one that it is moving.
+    fn last_to_receive(&self, cx: &BusCx) -> bool {
+        let routes = &cx.shared::<Shared>().dma;
+        let Some(channel) = routes.channel(self.lines[1]) else { return false };
+        match routes.serving {
+            Some(serving) if serving.channel == channel => serving.left == 1,
+            _ => routes.left.get(channel) == Some(&1),
+        }
+    }
+
+    /// The bytes of an access to SPI_DR: one for a half-word that is the last
+    /// of the DMA channel that serves the request `line`, if `bits` say that it
+    /// moves an odd number of frames (section 27.3.9.6).
+    fn access_bytes(&self, size: Size, line: u32, bits: u32, cx: &BusCx) -> usize {
+        let routes = &cx.shared::<Shared>().dma;
+        let last = |Serving { channel, last, .. }| last && routes.channel(line) == Some(channel);
+        let odd = self.packs_odd(bits) && routes.serving.is_some_and(last);
+        if size == Size::Byte || odd { 1 } else { 2 }
     }
 
     // ---- pins ----
@@ -718,7 +759,7 @@ impl Regs {
             cx.report(finding);
         }
         if level == Level::Low {
-            self.noting(cx.cycle, Regs::mode_fault);
+            self.noting(cx, |regs, _| regs.mode_fault());
             self.switch(false, cx);
         }
     }
@@ -753,8 +794,10 @@ impl Regs {
 
     /// Take a byte from RXFIFO, or two for a half-word. What RXFIFO does not
     /// have is a finding, and reads as 0.
+    // TODO: check on hardware what the high byte of the last half-word has with
+    // LDMA_RX. The model gives 0.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let bytes = if size == Size::Byte { 1 } else { 2 };
+        let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte read of SPI_DR with frames of 16 bits",
@@ -770,8 +813,8 @@ impl Regs {
     }
 
     /// Put a byte in TXFIFO, or two for a half-word.
-    fn write_dr(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
-        let bytes = if size == Size::Byte { 1 } else { 2 };
+    fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte write to SPI_DR with frames of 16 bits",
@@ -914,6 +957,8 @@ impl Regs {
         let value = value & !CR2_READ_ONLY;
         let changed = self.cr2 ^ value;
         self.while_disabled(changed & SSOE, "changing SSOE while SPE is set")?;
+        let odd = changed & (LDMA_TX | LDMA_RX);
+        self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
         self.cr2 = value;
         Ok(())
@@ -931,7 +976,7 @@ impl Regs {
             reg::CR2 => self.write_cr2(value)?,
             // The flags are read-only.
             reg::SR => self.modf_seen |= self.modf,
-            reg::DR => self.write_dr(value, size)?,
+            reg::DR => self.write_dr(value, size, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -966,10 +1011,9 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let result = self.check_access(addr, size, cx).and_then(|offset| {
-            let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.read_register(offset, size, cx))
-        });
+        let result = self
+            .check_access(addr, size, cx)
+            .and_then(|offset| self.noting(cx, |regs, cx| regs.read_register(offset, size, cx)));
         self.drive_requests(cx);
         result
     }
@@ -987,8 +1031,7 @@ impl MemoryMapped for Regs {
                     what: "a reserved bit of an SPI register",
                 });
             }
-            let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.write_register(offset, value, size, cx))
+            self.noting(cx, |regs, cx| regs.write_register(offset, value, size, cx))
         });
         self.drive_requests(cx);
         result
