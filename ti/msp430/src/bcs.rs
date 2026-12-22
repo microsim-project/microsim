@@ -61,6 +61,15 @@
 //! them hear of the low-power modes themselves: SCG1 turns SMCLK off,
 //! SLAU144K section 2.3.
 //!
+//! # BCL12
+//!
+//! SLAZ440K BCL12: switching RSELx from above 13 to below 12, or from below
+//! 12 to above 13, and changing DCOx or MODx with RSELx = 15, can stop the
+//! DCO, so they are undefined. The 3-step sequence after a PUC that SLAU144K
+//! section 24.2.1 gives for the calibration constants is spared: DCOCTL
+//! cleared, then BCSCTL1 loaded by its first write since the PUC, then
+//! DCOCTL loaded.
+//!
 //! # Resets
 //!
 //! A POR resets every register. A PUC leaves XT2OFF, XTS and DIVAx alone,
@@ -492,6 +501,32 @@ pub struct Bcs {
     mclk: Mclk,
     /// SMCLK's source as the peripherals last heard of it.
     smclk: Option<SmclkFrom>,
+    /// How far firmware is through the start-up sequence that BCL12 spares.
+    start: Start,
+}
+
+/// How far firmware is through the 3-step sequence after a PUC that SLAZ440K
+/// BCL12 spares: DCOCTL cleared, BCSCTL1 loaded, DCOCTL loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// No write to BCSCTL1 since the PUC, so RSELx is 7.
+    Puc,
+    /// BCSCTL1 was loaded with DCOCTL clear, so DCOCTL may be loaded once.
+    Loaded,
+    /// Past the sequence.
+    Done,
+}
+
+/// Why SLAZ440K BCL12 rules out a switch of RSELx from `from` to `to`, if it
+/// does: the DCO may stop for about 20 µs, or for good.
+fn bcl12_rsel(from: u8, to: u8) -> Result<(), PeripheralFault> {
+    if from > 13 && to < 12 || from < 12 && to > 13 {
+        return Err(PeripheralFault::Undefined {
+            what: "a switch of RSELx from above 13 to below 12, or from below 12 to above 13, \
+                   which can stop the DCO (SLAZ440K BCL12)",
+        });
+    }
+    Ok(())
 }
 
 impl Bcs {
@@ -515,6 +550,7 @@ impl Bcs {
             connected: None,
             vlo_on: None,
             smclk: None,
+            start: Start::Puc,
         })
     }
 
@@ -678,14 +714,33 @@ impl MemoryMapped for Bcs {
     ) -> Result<(), PeripheralFault> {
         let value = value as u8;
         match self.offset(addr, size)? {
-            DCOCTL => self.dcoctl = value,
+            DCOCTL => {
+                let changed = (self.dcoctl ^ value) & (dcoctl::DCO | dcoctl::MOD) != 0;
+                if self.start == Start::Loaded {
+                    self.start = Start::Done;
+                } else if changed && self.bcsctl1 & bcsctl1::RSEL == bcsctl1::RSEL {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a change of DCOx or MODx with RSELx = 15, which can stop the DCO \
+                               (SLAZ440K BCL12)",
+                    });
+                }
+                self.dcoctl = value;
+            }
             BCSCTL1 if value & bcsctl1::XTS != 0 => {
                 return Err(PeripheralFault::Undefined {
                     what: "XTS, LFXT1's HF mode, which SLAU144K table 5-3 says the MSP430G2xx \
                            does not support",
                 });
             }
-            BCSCTL1 => self.bcsctl1 = value,
+            BCSCTL1 => {
+                if self.start == Start::Puc && self.dcoctl == 0 {
+                    self.start = Start::Loaded;
+                } else {
+                    bcl12_rsel(self.bcsctl1 & bcsctl1::RSEL, value & bcsctl1::RSEL)?;
+                    self.start = Start::Done;
+                }
+                self.bcsctl1 = value;
+            }
             BCSCTL2 if value & bcsctl2::DCOR != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "DCOR, the DCO's external resistor, which SLAS735J does not give the \
@@ -737,6 +792,7 @@ impl Peripheral for Bcs {
         self.bcsctl2 = bcsctl2;
         self.bcsctl3 = bcsctl3;
         self.mode = 0;
+        self.start = Start::Puc;
         self.vlo_on = None;
         self.mclk = Mclk::Dco(self.dco.reset_hz());
         // P2SEL gives LFXT1 its pins again. If it had not got them, the port

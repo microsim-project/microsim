@@ -353,7 +353,9 @@ fn a_dco_setting_whose_steps_leave_the_datasheets_range_faults() {
         config().param("fDCO(7,3)", "800 kHz").unwrap(),
         msp430_asm!(
             "mov #0x5a80, &0x0120
+             clr.b &0x0056
              mov.b #0x8f, &0x0057
+             mov.b #0x60, &0x0056
              jmp ."
         ),
     );
@@ -728,4 +730,101 @@ fn a_puc_leaves_the_crystal_running() {
     );
     finish(&mut mcu);
     assert_eq!(r(&mcu, 6), 0x04);
+}
+
+/// A chip whose typical steps stay in SLAS735J's ranges up to RSELx = 15.
+fn fast() -> Config {
+    config().param("fDCO(7,3)", "1.1 MHz").unwrap()
+}
+
+/// The fault of `elf`, which SLAZ440K BCL12 rules out.
+fn bcl12(elf: &[u8]) {
+    let fault = fault_with(fast(), elf);
+    assert!(matches!(bcs(fault), PeripheralFault::Undefined { what } if what.contains("BCL12")));
+}
+
+/// "After switching RSELx bits [...] from a value of >13 to a value of <12
+/// OR from a value of <12 to a value of >13, the resulting clock delivered
+/// by the DCO can stop". SLAZ440K BCL12.
+#[test]
+fn switching_rsel_across_12_and_13_is_undefined() {
+    bcl12(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x8e, &0x0057
+         jmp ."
+    ));
+    bcl12(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x8d, &0x0057
+         mov.b #0x8e, &0x0057
+         mov.b #0x8b, &0x0057
+         jmp ."
+    ));
+}
+
+/// "When switching RSEL from >13 to <12, use an intermediate frequency
+/// step. The intermediate RSEL value should be 13", and from below 12 "set
+/// RSEL to its default value first (RSEL = 7)". SLAZ440K BCL12.
+#[test]
+fn switching_rsel_through_13_is_allowed() {
+    let mcu = ran(
+        fast(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x8d, &0x0057
+             mov.b #0x8e, &0x0057
+             mov.b #0x8d, &0x0057
+             mov.b #0x8b, &0x0057
+             jmp ."
+        ),
+    );
+    // fDCO(11,3): four typical steps of 1.35 from 1.1 MHz.
+    assert_eq!(mclk(&mcu).abs_diff(3_653_708) / 100, 0, "{}", mclk(&mcu));
+}
+
+/// "if all of the RSELx bits in the BSCTL1 register are set, modifying the
+/// DCOCTL register to change the DCOx or the MODx bits could also result in
+/// DCO dead time or DCO hang up". SLAZ440K BCL12.
+#[test]
+fn changing_dcoctl_with_rsel_15_is_undefined() {
+    bcl12(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         clr.b &0x0056
+         mov.b #0x8f, &0x0057
+         mov.b #0x60, &0x0056
+         mov.b #0x61, &0x0056
+         jmp ."
+    ));
+}
+
+/// "the 3-step clock startup sequence consisting of clearing DCOCTL,
+/// loading the BCSCTL1 target value, and finally loading the DCOCTL target
+/// value [...] is not affected by BCL12 if (and only if) it is executed
+/// after a device reset (PUC) prior to any other modifications being made to
+/// BCSCTL1". SLAZ440K BCL12.
+#[test]
+fn the_start_up_sequence_after_a_puc_is_spared() {
+    let mcu = ran(
+        config().calibrated(Calibrated::Mhz16, 0x8F, 0x95, 16_000_000),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             clr.b &0x0056
+             mov.b &0x10f9, &0x0057
+             mov.b &0x10f8, &0x0056
+             jmp ."
+        ),
+    );
+    assert_eq!(mclk(&mcu), 16_000_000);
+    bcl12(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x87, &0x0057
+         clr.b &0x0056
+         mov.b #0x8f, &0x0057
+         jmp ."
+    ));
+    bcl12(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x8f, &0x0057
+         jmp ."
+    ));
 }
