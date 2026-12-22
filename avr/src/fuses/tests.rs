@@ -1,4 +1,5 @@
 use microsim_core::FindingKind;
+use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Frequency};
@@ -10,7 +11,7 @@ use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::{Board, WATCHDOG_HZ, crystal, without_watchdog};
-use crate::{atmega16u2, atmega48, atmega168p};
+use crate::{atmega16u2, atmega32u4, atmega48, atmega168p, atmega2560};
 
 /// A chip with the fuses it is shipped with, which runs its first
 /// instruction at power-on.
@@ -38,7 +39,59 @@ fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
 #[test]
 fn a_chip_made_from_its_device_alone_is_as_shipped() {
     let mcu = Standalone::new(atmega328p::device()).unwrap();
-    assert_eq!(mcu.chip.clock().hz(), 1_000_000);
+    assert_eq!(mcu.chip.clock().nominal_hz(), 1_000_000);
+}
+
+/// How far the factory's calibration leaves the internal RC oscillator from
+/// 8 MHz, at 3 V and 25 °C: 10 % by DS40002061B table 29-9, DS40002065A table
+/// 29-1, DS40002211A table 31-1 and Atmel-7799E table 26-1, and 1 % by
+/// Atmel-7766J section 6.5. The clock is still nominally 8 MHz.
+#[test]
+fn the_rc_oscillator_is_off_by_up_to_the_factory_calibrations_accuracy() {
+    for (device, low, high) in [
+        (atmega328p::device(), 7_200_000, 8_800_000),
+        (atmega168p::device(), 7_200_000, 8_800_000),
+        (atmega2560::device(), 7_200_000, 8_800_000),
+        (atmega16u2::device(), 7_200_000, 8_800_000),
+        (atmega32u4::device(), 7_920_000, 8_080_000),
+    ] {
+        let clock = |param| {
+            let config = Config::new(device).fuse("CKSEL", 0b0010).unprogram("CKDIV8");
+            let mcu = Standalone::new(config.param("fRC", param).unwrap()).unwrap();
+            (mcu.chip.clock().hz(), mcu.chip.clock().nominal_hz())
+        };
+        assert_eq!(clock(Param::Minimum), (low, 8_000_000), "{}", device.name);
+        assert_eq!(clock(Param::Typical), (8_000_000, 8_000_000), "{}", device.name);
+        assert_eq!(clock(Param::Maximum), (high, 8_000_000), "{}", device.name);
+        assert!((low..=high).contains(&clock(Param::Random).0), "{}", device.name);
+    }
+}
+
+/// The prescaler divides the frequency that the RC oscillator has: a fast one
+/// of 8.8 MHz by 8.
+#[test]
+fn the_prescaler_divides_the_rc_oscillators_actual_frequency() {
+    let config = Config::new(atmega328p::device()).param("fRC", Param::Maximum).unwrap();
+    assert_eq!(Board::from(config).starts_at(), Ok(1_100_000));
+}
+
+/// Atmel-7766J section 29.6: 8 MHz is the highest clock at 2.7 V. The RC
+/// oscillator is made for that, so one that is fast by its accuracy is not a
+/// finding.
+#[test]
+fn a_fast_rc_oscillator_is_within_the_speed_grade_of_its_nominal_frequency() {
+    let config = Config::new(atmega32u4::device())
+        .fuse("CKSEL", 0b0010)
+        .unprogram("CKDIV8")
+        .skip_start_up()
+        .param("fRC", Param::Maximum)
+        .unwrap();
+    let mut mcu = crate::testing::build_for(config, |p| {
+        p.halt();
+    });
+    mcu.set_volts(2.7);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.sim.findings(), []);
 }
 
 /// DS40002061B section 9.12.2: with CKDIV8 unprogrammed, CLKPS resets to

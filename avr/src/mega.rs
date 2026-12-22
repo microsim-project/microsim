@@ -29,7 +29,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
-use microsim_core::sim::{Builder, Sim, Time};
+use microsim_core::sim::{Builder, Rate, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, PeripheralFault};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
@@ -68,8 +68,9 @@ pub type Standalone = chip::Standalone<Cpu>;
 /// may drive into it.
 ///
 /// The fuses start as the chip is shipped: running from the internal RC
-/// oscillator at 8 MHz, divided by 8 (DS40002061B section 9.2.1). The
-/// methods change them by name, as the device's description has them:
+/// oscillator at 8 MHz, divided by 8 (DS40002061B section 9.2.1). How far that
+/// oscillator is off 8 MHz is the parameter fRC. The methods change the fuses
+/// by name, as the device's description has them:
 ///
 /// ```
 /// # use microsim_avr::atmega328p;
@@ -260,17 +261,22 @@ impl Config {
         &self.fuses
     }
 
-    /// fWDT, the frequency of the watchdog oscillator in Hz, for the chip that
-    /// is `component` in `sim`: its description's checked parameter of that
-    /// name.
-    fn watchdog_hz(&self, sim: &Sim, component: ComponentId) -> Result<u64, String> {
+    /// The frequency in Hz of the oscillator whose parameter is `symbol`, fRC
+    /// or fWDT, for the chip that is `component` in `sim`: its description's
+    /// checked parameter of that name.
+    fn oscillator_hz(
+        &self,
+        symbol: &str,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<u64, String> {
         let mut parameters = self.device.parameters.iter();
-        let fwdt = parameters.find(|parameter| parameter.symbol == "fWDT");
-        let Some(fwdt) = fwdt.filter(|parameter| parameter.frequency().is_some()) else {
-            return Err("its description needs a checked parameter fWDT, a frequency".to_owned());
+        let found = parameters.find(|parameter| parameter.symbol == symbol);
+        let Some(found) = found.filter(|parameter| parameter.frequency().is_some()) else {
+            return Err(format!("its description needs a checked parameter {symbol}, a frequency"));
         };
-        match fwdt.frequency_in(&self.params, sim, component)?.as_hz() {
-            0 => Err("parameter fWDT: the watchdog oscillator does not run at 0 Hz".to_owned()),
+        match found.frequency_in(&self.params, sim, component)?.as_hz() {
+            0 => Err(format!("parameter {symbol}: an oscillator does not run at 0 Hz")),
             hz => Ok(hz),
         }
     }
@@ -357,10 +363,11 @@ impl Config {
         found.ok_or_else(|| format!("its description needs a checked parameter {symbol}"))
     }
 
-    /// The clock source the fuses select, with a watchdog oscillator of
-    /// `watchdog_hz`, or why the chip would not run as they ask.
-    pub(crate) fn clock_source(&self, watchdog_hz: u64) -> Result<Selected, String> {
-        fuses::clock_source(self.device, &self.fuses, watchdog_hz)
+    /// The clock source the fuses select, with an RC oscillator of `rc` and a
+    /// watchdog oscillator of `watchdog_hz`, or why the chip would not run as
+    /// they ask.
+    pub(crate) fn clock_source(&self, rc: Rate, watchdog_hz: u64) -> Result<Selected, String> {
+        fuses::clock_source(self.device, &self.fuses, rc, watchdog_hz)
     }
 
     /// How long the chip stays in reset after a reset, as the fuses select
@@ -373,16 +380,18 @@ impl Config {
     /// What the fuses and settings give the chip to run from, for the one that
     /// `sim` builds, or why it would not run as they ask.
     fn clocking(&self, sim: &Builder) -> Result<Clocking, String> {
-        let watchdog_hz = self.watchdog_hz(sim, sim.component())?;
-        let selected = self.clock_source(watchdog_hz)?;
-        let source_hz = match selected {
-            Selected::Hz(hz) => hz,
-            Selected::Crystal(_) | Selected::External { .. } => 0,
+        let watchdog_hz = self.oscillator_hz("fWDT", sim, sim.component())?;
+        let rc =
+            Rate { hz: self.oscillator_hz("fRC", sim, sim.component())?, nominal_hz: fuses::RC_HZ };
+        let selected = self.clock_source(rc, watchdog_hz)?;
+        let source = match selected {
+            Selected::Internal(rate) => Some(rate),
+            Selected::Crystal(_) | Selected::External { .. } => None,
         };
-        let clock =
-            fuses::SystemClock { source_hz, clkps: fuses::initial_clkps(self.device, &self.fuses) };
-        let delay = self.delay(source_hz, watchdog_hz)?;
-        Ok(Clocking { watchdog_hz, selected, clock, delay })
+        let clkps = fuses::initial_clkps(self.device, &self.fuses);
+        let clock = fuses::SystemClock { source: source.unwrap_or(NOT_FOUND), clkps };
+        let delay = self.delay(clock.source.hz, watchdog_hz)?;
+        Ok(Clocking { rc, watchdog_hz, selected, clock, delay })
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -405,13 +414,18 @@ impl Config {
     }
 }
 
+/// Stands for the frequency of a clock that the chip has not found yet.
+const NOT_FOUND: Rate = Rate { hz: 0, nominal_hz: 0 };
+
 /// What a chip runs from as it starts.
 struct Clocking {
+    /// The frequency of the RC oscillator.
+    rc: Rate,
     /// The frequency of the watchdog oscillator.
     watchdog_hz: u64,
     selected: Selected,
-    /// The frequency of a crystal or an external clock is 0 until the chip has
-    /// found it, and nothing runs before. See [`FromBoard`].
+    /// The frequency of a crystal or an external clock is [`NOT_FOUND`] until
+    /// the chip has found it, and nothing runs before. See [`FromBoard`].
     clock: fuses::SystemClock,
     /// How long the chip stays in reset.
     delay: fuses::Delay,
@@ -1892,7 +1906,7 @@ impl FromBoard {
             Selected::External { max_hz } => {
                 self.external(max_hz, cx).map(|(clock, hz)| (hz, Some(clock)))
             }
-            Selected::Hz(_) => unreachable!("an internal oscillator is not on the board"),
+            Selected::Internal(_) => unreachable!("an internal oscillator is not on the board"),
         };
         let (source_hz, external) = found.map_err(|fault| {
             let peripheral = cx.io.peripherals.name(self.system).to_owned();
@@ -1902,7 +1916,7 @@ impl FromBoard {
         peripherals.typed_mut::<System>(self.system).run_from(source_hz, external);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
         reset.rebuild(|logic| logic.run_from(source_hz));
-        let hz = fuses::SystemClock { source_hz, clkps: self.clkps }.hz();
+        let hz = fuses::SystemClock { source: source_hz.into(), clkps: self.clkps }.rate().hz;
         Ok(BoardClock { hz, phase: external.map(Square::from) })
     }
 
@@ -2093,7 +2107,7 @@ impl Core for Cpu {
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
-        let Clocking { watchdog_hz, selected, clock, delay } =
+        let Clocking { rc, watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
         let (pad_drivers, reset_electrical) =
             config.pad_drivers(sim, sim.component()).map_err(refused)?;
@@ -2118,7 +2132,8 @@ impl Core for Cpu {
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
             sut: fuses::value(device, &fuses, "SUT"),
-            source_hz: clock.source_hz,
+            source: clock.source,
+            rc,
             clocks: device.clocks,
             external: None,
             xtal1,
@@ -2184,7 +2199,7 @@ impl Core for Cpu {
 
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
         let chip = clocked(device, peripherals, map, |io| match selected {
-            Selected::Hz(_) => Chip::new(io, clock.hz()),
+            Selected::Internal(_) => Chip::new(io, clock.rate()),
             _ => {
                 let board = FromBoard { selected, xtal, xtal1, system, reset, clkps: clock.clkps };
                 Chip::clocked_by_board(io, move |cx| board.start(cx))

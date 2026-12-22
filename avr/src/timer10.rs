@@ -691,7 +691,7 @@ impl Timer10 {
             // than half of the PCK frequency ... If the frequency of the
             // system clock is too high, it is a risk that data or control
             // values are lost."
-            Some(pck) if !pck.outruns(clock.hz()) => {
+            Some(pck) if !pck.outruns(clock.nominal_hz()) => {
                 "Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ PLLTM)"
             }
             Some(_) => return,

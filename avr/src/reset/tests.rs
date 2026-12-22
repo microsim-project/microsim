@@ -451,6 +451,14 @@ fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator_after_power_on() 
     assert_eq!(start_up(rc().fuse("SUT", 0b10)), ns(64_001_750));
 }
 
+/// The same table counts in CK, the oscillator's cycles: 14 of one that runs at
+/// 7.2 MHz are 1.944 µs.
+#[test]
+fn the_start_up_time_follows_the_rc_oscillators_frequency() {
+    let slow = undivided().fuse("SUT", 0b00).param("fRC", Param::Minimum).unwrap();
+    assert_eq!(start_up_cycles(slow, 7_200_000), 14);
+}
+
 /// The description gives fWDT's typical value only, as DS40002061B does, so
 /// that is what every choice for all parameters takes.
 #[test]
@@ -479,7 +487,7 @@ fn a_watchdog_oscillator_of_0_hz_is_refused() {
     };
     assert_eq!(
         error.to_string(),
-        "cannot build the ATmega328P: parameter fWDT: the watchdog oscillator does not run at 0 Hz"
+        "cannot build the ATmega328P: parameter fWDT: an oscillator does not run at 0 Hz"
     );
 }
 

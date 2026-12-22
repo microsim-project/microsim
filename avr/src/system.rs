@@ -14,8 +14,8 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Square};
+use microsim_core::sim::{Rate, Time};
 
 use super::Shared;
 use crate::clock_switch::{self, ClockSwitch, Fused};
@@ -85,7 +85,7 @@ pub struct System {
     mcusr: u8,
     mcucr: u8,
     /// Frequency of the clock source, before the prescaler.
-    source_hz: u64,
+    source: Rate,
     /// The CLKPS bits of the clock prescaler register.
     clkps: u8,
     /// While CLKPCE is set: the first cycle in which it is clear again.
@@ -127,20 +127,23 @@ impl System {
     /// The registers as on the ATmega328P, with the prescaler at a division
     /// by 1, as with the CKDIV8 fuse unprogrammed.
     pub fn new(source_hz: u64) -> Self {
-        System::placed(SystemClock { source_hz, clkps: 0 }, Layout::as_on_the_atmega328p())
+        System::placed(
+            SystemClock { source: source_hz.into(), clkps: 0 },
+            Layout::as_on_the_atmega328p(),
+        )
     }
 
     /// The registers where a device has them, for the clock the fuses
     /// select, as after the power-on reset that a chip starts with.
     pub(crate) fn placed(clock: SystemClock, layout: Layout) -> Self {
-        let SystemClock { source_hz, clkps } = clock;
+        let SystemClock { source, clkps } = clock;
         let mcusr = MCUSR_PORF;
         System {
             clock,
             smcr: 0,
             mcusr,
             mcucr: 0,
-            source_hz,
+            source,
             clkps,
             clkpce_until: None,
             layout,
@@ -174,7 +177,7 @@ impl System {
     /// says.
     pub(crate) fn with_clock_switch(mut self, fused: Fused) -> Self {
         let switch = ClockSwitch::new(fused);
-        debug_assert_eq!(switch.source_hz(), self.source_hz, "the fuses select one clock");
+        debug_assert_eq!(switch.source(), self.source, "the fuses select one clock");
         self.switch = Some(switch);
         self
     }
@@ -183,10 +186,11 @@ impl System {
     /// crystal that the chip found as it started, or the clock on XTAL1, which
     /// is `external`.
     pub(crate) fn run_from(&mut self, source_hz: u64, external: Option<Square>) {
-        (self.clock.source_hz, self.source_hz) = (source_hz, source_hz);
+        let source = Rate::from(source_hz);
+        (self.clock.source, self.source) = (source, source);
         self.external = external;
         if let Some(switch) = &mut self.switch {
-            *switch = ClockSwitch::new(Fused { source_hz, external, ..switch.fused() });
+            *switch = ClockSwitch::new(Fused { source, external, ..switch.fused() });
         }
     }
 
@@ -249,7 +253,7 @@ impl System {
             Mode::PowerDown | Mode::PowerSave => self.start_up().ck,
             Mode::Standby | Mode::ExtendedStandby => STANDBY_CK,
         };
-        Time::from_ps(ck * 1_000_000_000_000 / self.source_hz)
+        Time::from_ps(ck * 1_000_000_000_000 / self.source.hz)
     }
 
     /// The watchdog hears of WDRF through what the peripherals share.
@@ -316,14 +320,14 @@ impl System {
     }
 
     /// The source's frequency divided as CLKPS says.
-    fn divided(&self) -> Result<u64, PeripheralFault> {
+    fn divided(&self) -> Result<Rate, PeripheralFault> {
         let division = 1 << self.clkps;
-        if !self.source_hz.is_multiple_of(division) {
+        if !self.source.nominal_hz.is_multiple_of(division) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a prescaled clock that is not a whole number of hertz",
             });
         }
-        Ok(self.source_hz / division)
+        Ok(self.source.derived(self.source.nominal_hz / division))
     }
 
     /// Write a register of the clock switch, and change to the source it
@@ -341,25 +345,25 @@ impl System {
         let switch =
             self.switch.as_mut().expect("only a chip with a clock switch has its registers");
         let pll = self.pll.as_ref().filter(|pll| pll.enabled());
-        let input_hz = pll.map(|pll| pll.input_hz(switch));
+        let input = pll.map(|pll| pll.input(switch));
         let was_rc = switch.selects_rc();
         switch.write(addr, value, cx.time(), cx.nets)?;
         switch.take_findings().into_iter().for_each(|finding| cx.report(finding));
         // Section 6.10.1 disables the PLL before switching from the clock
         // it runs on, and 6.10.2 enables it after.
-        if pll.map(|pll| pll.input_hz(switch)) != input_hz {
+        if pll.map(|pll| pll.input(switch)) != input {
             return Err(PeripheralFault::Unmodelled {
                 what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)",
             });
         }
-        let source_hz = switch.source_hz();
+        let source = switch.source();
         let external = switch.external().filter(|_| was_rc && !switch.selects_rc());
         if let Some(external) = external {
             // It has edges of its own, which the CPU's are to fall on.
-            self.source_hz = source_hz;
+            self.source = source;
             cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
-        } else if source_hz != self.source_hz {
-            self.source_hz = source_hz;
+        } else if source != self.source {
+            self.source = source;
             self.retime(cx)?;
         }
         self.share_external_clock(cx);

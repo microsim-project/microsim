@@ -16,11 +16,11 @@
 //! at once. Nothing on the chip can tell.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{InputId, Nets, Square};
+use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::fuses::{self, Clocks, RC_HZ, Source, StartUp};
+use crate::fuses::{self, Clocks, Source, StartUp};
 use crate::layout::ModelledRegister;
 use crate::xtal1;
 
@@ -61,7 +61,10 @@ const CLKSTA_RCON: u8 = 1 << 1;
 /// External Clock / Low Power Crystal Oscillator On.
 const CLKSTA_EXTON: u8 = 1 << 0;
 
-/// The frequency of the RC oscillator with RCFREQ set, section 6.5.2.
+/// The nominal frequency of the RC oscillator with RCFREQ set, section 6.5.2.
+///
+/// The model has it off by the same factor at both frequencies, as "the OSCCAL
+/// value has the same effect on both 8MHz and 1MHz" outputs.
 pub const RC_1MHZ_HZ: u64 = 1_000_000;
 
 /// Cycles of the RC oscillator or of an external clock from enabling it to
@@ -77,7 +80,9 @@ pub(crate) struct Fused {
     /// The SUT fuses.
     pub sut: u8,
     /// The frequency of the clock source they select.
-    pub source_hz: u64,
+    pub source: Rate,
+    /// The frequency of the RC oscillator with RCFREQ clear.
+    pub rc: Rate,
     pub clocks: Clocks,
     /// The clock on XTAL1, if it is that source.
     pub external: Option<Square>,
@@ -92,7 +97,7 @@ pub(crate) struct Fused {
 struct Ext {
     /// From when it runs.
     from: Time,
-    hz: u64,
+    rate: Rate,
     /// The clock on XTAL1, if it is that.
     external: Option<Square>,
 }
@@ -154,7 +159,7 @@ impl ClockSwitch {
             held: false,
             ext: (!rc).then_some(Ext {
                 from: Time::ZERO,
-                hz: fused.source_hz,
+                rate: fused.source,
                 external: fused.external,
             }),
             findings: Vec::new(),
@@ -167,10 +172,10 @@ impl ClockSwitch {
     }
 
     /// The frequency of the clock source the switch selects.
-    pub fn source_hz(&self) -> u64 {
+    pub fn source(&self) -> Rate {
         match self.ext {
-            Some(Ext { hz, .. }) if self.clksel0 & CLKSEL0_CLKS != 0 => hz,
-            _ => self.rc_hz(),
+            Some(Ext { rate, .. }) if self.clksel0 & CLKSEL0_CLKS != 0 => rate,
+            _ => self.rc(),
         }
     }
 
@@ -200,8 +205,9 @@ impl ClockSwitch {
     }
 
     /// The frequency the RC oscillator runs at, as RCFREQ selects.
-    pub fn rc_hz(&self) -> u64 {
-        if self.rcctrl & RCCTRL_RCFREQ != 0 { RC_1MHZ_HZ } else { RC_HZ }
+    pub fn rc(&self) -> Rate {
+        let rc = self.fused.rc;
+        if self.rcctrl & RCCTRL_RCFREQ != 0 { rc.derived(RC_1MHZ_HZ) } else { rc }
     }
 
     /// The clock switch works with the RC oscillator, the external clock and
@@ -247,7 +253,7 @@ impl ClockSwitch {
 
     /// Write one of the clock switch's registers at `now`, on a board of
     /// `nets`. The source it selects may change, which
-    /// [`ClockSwitch::source_hz`] then gives.
+    /// [`ClockSwitch::source`] then gives.
     pub fn write(
         &mut self,
         addr: u16,
@@ -317,7 +323,7 @@ impl ClockSwitch {
             (false, _) => None,
         };
         let rc = match (value & CLKSEL0_RCE != 0, self.rc) {
-            (true, None) => Some(now + start_time(START_CK, self.rc_hz())),
+            (true, None) => Some(now + start_time(START_CK, self.rc().hz)),
             (true, running) => running,
             (false, _) if self.held => self.rc,
             (false, _) => None,
@@ -338,7 +344,7 @@ impl ClockSwitch {
     pub fn hold_rc(&mut self, held: bool, now: Time) {
         self.held = held;
         if held && self.rc.is_none() {
-            self.rc = Some(now + start_time(START_CK, self.rc_hz()));
+            self.rc = Some(now + start_time(START_CK, self.rc().hz));
         } else if !held && self.clksel0 & CLKSEL0_RCE == 0 {
             self.rc = None;
         }
@@ -402,7 +408,7 @@ impl ClockSwitch {
                 });
             }
         };
-        Ok(Ext { from: now + start_time(ck, hz), hz, external })
+        Ok(Ext { from: now + start_time(ck, hz), rate: hz.into(), external })
     }
 }
 

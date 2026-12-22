@@ -19,7 +19,8 @@ fn on_a_crystal(hz: u64) -> ClockSwitch {
     ClockSwitch::new(Fused {
         cksel,
         sut: 0b01,
-        source_hz: hz,
+        source: hz.into(),
+        rc: RC_HZ.into(),
         clocks: atmega32u4::device().clocks,
         external: None,
         xtal1: None,
@@ -122,6 +123,23 @@ fn with_pinmux_the_pll_runs_from_the_rc_oscillator_and_holds_it_running() {
     // RCE is clear: clearing PLLE lets the RC oscillator stop.
     assert_eq!(pll.write(PLLCSR, 0, at_us(2), &mut switch), Ok(()));
     assert_eq!(switch.read(CLKSTA, at_us(2)).unwrap() & RCON, 0);
+}
+
+/// The PLL multiplies the frequency that the RC oscillator has: one that is 1 %
+/// fast, as Atmel-7766J section 6.5 allows, is still an 8 MHz input, and makes
+/// 96.96 MHz with PDIV at 96 MHz.
+#[test]
+fn from_the_rc_oscillator_the_plls_output_is_off_by_the_same_factor() {
+    let on_a_crystal = on_a_crystal(16_000_000);
+    let rc = Rate { hz: 8_080_000, nominal_hz: RC_HZ };
+    let mut switch = ClockSwitch::new(Fused { rc, ..on_a_crystal.fused() });
+    let mut pll = Pll::new(Kind::Frequency);
+    let pllfrq = PLLFRQ_PINMUX | 1 << PLLFRQ_PLLTM_SHIFT | 0b1010;
+    pll.write(PLLFRQ, pllfrq, Time::ZERO, &mut switch).unwrap();
+    pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch).unwrap();
+    let TimerClock::Pll(Some(pck)) = pll.timer_clock() else { panic!("PCK runs") };
+    assert_eq!(pck.output, Rate { hz: 96_960_000, nominal_hz: 96_000_000 });
+    assert_eq!(pck.edges_by(pck.from + at_us(100)), 9_696);
 }
 
 /// With PINMUX set, the RC oscillator at 1 MHz, as RCFREQ selects, is not
@@ -305,7 +323,8 @@ fn atmega16u2_on(hz: Option<u64>) -> ClockSwitch {
     ClockSwitch::new(Fused {
         cksel,
         sut: 0b01,
-        source_hz,
+        source: source_hz.into(),
+        rc: RC_HZ.into(),
         clocks: crate::atmega16u2::device().clocks,
         external: None,
         xtal1: None,

@@ -13,7 +13,7 @@
 //! the clock switch's.
 
 use microsim_core::PeripheralFault;
-use microsim_core::sim::Time;
+use microsim_core::sim::{Rate, Time};
 
 use crate::clock_switch::ClockSwitch;
 use crate::layout::ModelledRegister;
@@ -45,7 +45,7 @@ const PLLFRQ_PDIV: u8 = 0b1111;
 /// PLLFRQ after a reset: PDIV 0100, 48 MHz.
 const PLLFRQ_RESET: u8 = 0b0000_0100;
 
-/// The frequency the PLL takes as its input, section 6.9.1: "nominally
+/// The nominal frequency the PLL takes as its input, section 6.9.1: "nominally
 /// 8MHz". Atmel-7799E section 8.10.1 gives the same.
 const INPUT_HZ: u64 = 8_000_000;
 
@@ -84,8 +84,8 @@ pub enum TimerClock {
     Pll(Option<Pck>),
 }
 
-/// The fast peripheral clock PCK, which runs from `from` at
-/// `numerator / denominator` Hz.
+/// The fast peripheral clock PCK: the PLL's output, of which `halves`
+/// half-periods make a period of PCK. It runs from `from`.
 ///
 /// Its edges are evenly spaced at that frequency. Section 6.11.6: the
 /// division by 1.5 "will introduce some jitter in the clock, but keeping
@@ -95,8 +95,9 @@ pub enum TimerClock {
 /// it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pck {
-    pub numerator: u64,
-    pub denominator: u64,
+    /// The frequency of the PLL's output.
+    pub output: Rate,
+    pub halves: u64,
     /// When PCK starts: as the PLL locks, or PLLTM is written after.
     pub from: Time,
 }
@@ -108,23 +109,22 @@ impl Pck {
     /// The edges of PCK after `from` up to and including `time`.
     pub fn edges_by(&self, time: Time) -> u64 {
         let Some(elapsed) = time.as_ps().checked_sub(self.from.as_ps()) else { return 0 };
-        let edges = u128::from(elapsed) * u128::from(self.numerator)
-            / (u128::from(self.denominator) * PS_PER_SECOND);
+        let edges = u128::from(elapsed) * 2 * u128::from(self.output.hz)
+            / (u128::from(self.halves) * PS_PER_SECOND);
         edges as u64
     }
 
     /// The time of edge `edge`, the first after `from` being 1.
     pub fn time_of(&self, edge: u64) -> Time {
-        let numerator = u128::from(self.numerator);
-        let ps =
-            (u128::from(edge) * u128::from(self.denominator) * PS_PER_SECOND).div_ceil(numerator);
+        let ps = (u128::from(edge) * u128::from(self.halves) * PS_PER_SECOND)
+            .div_ceil(2 * u128::from(self.output.hz));
         self.from + Time::from_ps(ps as u64)
     }
 
-    /// Whether the system clock at `hz` is "lower than half of the PCK
-    /// frequency", as section 15.2.4 asks.
-    pub fn outruns(&self, hz: u64) -> bool {
-        u128::from(hz) * 2 * u128::from(self.denominator) < u128::from(self.numerator)
+    /// Whether the system clock at nominally `nominal_hz` is "lower than half
+    /// of the PCK frequency", as section 15.2.4 asks, at its nominal frequency.
+    pub fn outruns(&self, nominal_hz: u64) -> bool {
+        u128::from(nominal_hz) * u128::from(self.halves) < u128::from(self.output.nominal_hz)
     }
 }
 
@@ -140,6 +140,9 @@ pub(crate) struct Pll {
     pllfrq: u8,
     /// While PLLE is set: from when the PLL is locked.
     lock: Option<Time>,
+    /// The frequency of the input as PLLE was set, which does not change while
+    /// it is.
+    input: Rate,
     /// When PLLTM was last changed, which starts the postscaler.
     postscaled_from: Time,
 }
@@ -167,7 +170,14 @@ impl Pll {
 
     /// A PLL of `kind` after a reset, disabled.
     pub fn new(kind: Kind) -> Self {
-        Pll { kind, pllcsr: 0, pllfrq: PLLFRQ_RESET, lock: None, postscaled_from: Time::ZERO }
+        Pll {
+            kind,
+            pllcsr: 0,
+            pllfrq: PLLFRQ_RESET,
+            lock: None,
+            input: INPUT_HZ.into(),
+            postscaled_from: Time::ZERO,
+        }
     }
 
     /// Which PLL it is.
@@ -182,13 +192,18 @@ impl Pll {
 
     /// The frequency of the PLL's input, from what `switch` runs, after
     /// the PLL prescaler: section 6.11.6, and Atmel-7799E section 8.10.1.
-    pub fn input_hz(&self, switch: &ClockSwitch) -> u64 {
+    pub fn input(&self, switch: &ClockSwitch) -> Rate {
         if self.kind == Kind::Prescaled {
             let division = division(self.pllcsr).expect("PLLCSR holds no reserved PLLP");
-            return switch.source_hz() / division;
+            let source = switch.source();
+            return source.derived(source.nominal_hz / division);
         }
-        let hz = if self.pllfrq & PLLFRQ_PINMUX != 0 { switch.rc_hz() } else { switch.source_hz() };
-        if self.pllcsr & PLLCSR_PINDIV != 0 { hz / 2 } else { hz }
+        let source = if self.pllfrq & PLLFRQ_PINMUX != 0 { switch.rc() } else { switch.source() };
+        if self.pllcsr & PLLCSR_PINDIV != 0 {
+            source.derived(source.nominal_hz / 2)
+        } else {
+            source
+        }
     }
 
     /// Read one of the PLL's registers at `now`.
@@ -243,6 +258,9 @@ impl Pll {
         let setup = |pll: &Pll| {
             (pll.pllcsr & (PLLCSR_PINDIV | PLLCSR_PLLP), pll.pllfrq & (PLLFRQ_PINMUX | PLLFRQ_PDIV))
         };
+        if !self.enabled() {
+            next.input = next.input(switch);
+        }
         match (self.enabled(), next.enabled()) {
             (true, true) if setup(self) != setup(&next) => {
                 return Err(PeripheralFault::Unmodelled {
@@ -262,7 +280,7 @@ impl Pll {
                 }
                 // Atmel-7799E section 8.10.1: "the internal PLL clock
                 // prescaler ... generates the 8 MHz".
-                if next.input_hz(switch) != INPUT_HZ {
+                if next.input.nominal_hz != INPUT_HZ {
                     return Err(PeripheralFault::Undefined {
                         what: "a PLL input that is not 8 MHz (PLLCSR PLLP)",
                     });
@@ -277,7 +295,7 @@ impl Pll {
                 }
                 // Section 6.11.5: PINDIV "must be set to 0" for an 8 MHz
                 // source and to 1 for a 16 MHz one.
-                if next.input_hz(switch) != INPUT_HZ {
+                if next.input.nominal_hz != INPUT_HZ {
                     return Err(PeripheralFault::Undefined {
                         what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
                     });
@@ -314,8 +332,8 @@ impl Pll {
         let Some(lock) = self.lock else { return TimerClock::Pll(None) };
         let hz = output_hz(self.pllfrq & PLLFRQ_PDIV).expect("the PLL runs at an allowed PDIV");
         TimerClock::Pll(Some(Pck {
-            numerator: 2 * hz,
-            denominator: halves,
+            output: self.input.derived(hz),
+            halves,
             from: lock.max(self.postscaled_from),
         }))
     }
@@ -341,8 +359,8 @@ fn division(pllcsr: u8) -> Option<u64> {
     }
 }
 
-/// The PLL's output frequency that PDIV selects, section 6.11.6, or `None`
-/// where the table has "Not allowed".
+/// The PLL's nominal output frequency that PDIV selects, section 6.11.6, or
+/// `None` where the table has "Not allowed".
 fn output_hz(pdiv: u8) -> Option<u64> {
     let mhz = match pdiv {
         0b0011 => 40,

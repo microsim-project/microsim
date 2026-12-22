@@ -5,6 +5,7 @@
 use microsim::chip::BuildError;
 use microsim::chip::oscillator::{Pins, add_crystal};
 use microsim::loader::{LoadError, Segment};
+use microsim::param::Param;
 use microsim::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
 use microsim::units::{Capacitance, Frequency};
@@ -51,6 +52,7 @@ fn an_avr_built_by_name_runs_its_firmware_on_the_boards_net() {
     let u1 = part("atmega328p-pu")
         .and_then(|part| part.pad("PB5", led))
         .and_then(|part| part.fuse("CKDIV8", 1))
+        .and_then(|part| part.param("fRC", Param::Typical))
         .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
@@ -312,7 +314,7 @@ fn an_rp2040_takes_its_boot_rom_and_parameters_but_no_firmware_or_fuses() {
     let error = refused(rp2040().fuse("BOOTSEL", 0));
     let PartError::Fuse { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "the RP2040 has no fuse BOOTSEL");
-    let error = refused(rp2040().param("tPOR", microsim::param::Param::Typical));
+    let error = refused(rp2040().param("tPOR", Param::Typical));
     let PartError::Param { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "the RP2040 has no parameter tPOR");
     // Table 646: RPU is from 50 to 80 kΩ.

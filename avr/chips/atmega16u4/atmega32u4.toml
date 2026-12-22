@@ -611,6 +611,17 @@ low = { volts = 0.7, current = "10 mA" }
 high = { volts = 4.2, current = "10 mA" }
 checked = true
 
+# The calibrated internal RC oscillator's frequency, for which the datasheet has
+# no symbol. Section 6.5: the factory's "calibration gives a frequency of 8MHz
+# ±1%". Chapter 29 has no figure.
+[parameter.fRC]
+type = "frequency"
+minimum = "7.92 MHz"
+typical = "8 MHz"
+maximum = "8.08 MHz"
+conditions = "VCC = 3 V, 25 C"
+checked = true
+
 # The watchdog oscillator's frequency, for which the datasheet has no symbol.
 # Section 8.9 gives 128 kHz, as do table 8-5's time-outs, at 5 V. Table 6-2
 # has 8K cycles take 65 ms at 5 V and 69 ms at 3 V, which would be 126 kHz and

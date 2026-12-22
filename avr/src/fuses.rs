@@ -22,8 +22,8 @@
 //! keeps them for software to read.
 
 use microsim_core::chip::oscillator::{CrystalCircuit, Pins, crystal_circuit};
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
+use microsim_core::sim::{Rate, Time};
 use microsim_core::units::Capacitance;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_loader::LoadError;
@@ -167,8 +167,8 @@ impl Source {
 /// The clock source that the fuses select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Selected {
-    /// One of this frequency in hertz.
-    Hz(u64),
+    /// An oscillator on the chip, of this frequency.
+    Internal(Rate),
     /// The clock on XTAL1, of up to this frequency in hertz, which the board
     /// drives as the chip starts.
     External { max_hz: u64 },
@@ -237,21 +237,21 @@ const INTERNAL_LOAD: Capacitance = Capacitance::from_pf(6);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SystemClock {
     /// The frequency of the clock source, before the prescaler.
-    pub source_hz: u64,
+    pub source: Rate,
     /// The prescaler's CLKPS bits after reset: a division by 2 to the
     /// power of this.
     pub clkps: u8,
 }
 
 impl SystemClock {
-    pub fn hz(&self) -> u64 {
-        self.source_hz >> self.clkps
+    pub fn rate(&self) -> Rate {
+        self.source.derived(self.source.nominal_hz >> self.clkps)
     }
 }
 
-/// The frequency of the calibrated internal RC oscillator, DS40002061B
-/// section 9.6: "approximate 8.0MHz". Table 9-11 gives a range of 7.3 to
-/// 8.1 MHz. The model runs it at its nominal frequency.
+/// The nominal frequency of the calibrated internal RC oscillator, DS40002061B
+/// section 9.6: "approximate 8.0MHz". How far a chip's is off it is the
+/// parameter fRC of its description.
 pub const RC_HZ: u64 = 8_000_000;
 
 /// The frequency the low-frequency crystal oscillator is made for,
@@ -262,13 +262,14 @@ pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 /// fuses ask. Whether the board has the crystal or the external clock shows as
 /// the chip starts.
 ///
-/// The 128 kHz internal oscillator is the watchdog's, which runs at
-/// `watchdog_hz`: DS40002061B figure 9-1 has the watchdog oscillator feed the
-/// clock multiplexer. DS40002211A figure 10-1 does not, but shows no other
-/// oscillator for the ATmega2560's 128 kHz source.
+/// The internal RC oscillator runs at `rc`. The 128 kHz internal oscillator is
+/// the watchdog's, which runs at `watchdog_hz`: DS40002061B figure 9-1 has the
+/// watchdog oscillator feed the clock multiplexer. DS40002211A figure 10-1 does
+/// not, but shows no other oscillator for the ATmega2560's 128 kHz source.
 pub(crate) fn clock_source(
     device: &Device,
     bytes: &[u8],
+    rc: Rate,
     watchdog_hz: u64,
 ) -> Result<Selected, String> {
     unmodelled(device, bytes)?;
@@ -276,8 +277,8 @@ pub(crate) fn clock_source(
     Ok(match device.clocks.sources[usize::from(cksel)] {
         Source::External => Selected::External { max_hz: device.clocks.external_max_hz },
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
-        Source::Rc => Selected::Hz(RC_HZ),
-        Source::Rc128k => Selected::Hz(watchdog_hz),
+        Source::Rc => Selected::Internal(rc),
+        Source::Rc128k => Selected::Internal(watchdog_hz.into()),
         Source::LowFrequencyCrystal => Selected::Crystal(CrystalOscillator {
             name: "the low-frequency crystal oscillator",
             range: (WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ),

@@ -844,7 +844,7 @@ mod tests {
         clock.set_frequency(10, 7_000_000);
         // The switch stretches the cycle before edge 20.
         let phase = Some(Time::from_ps(12_345));
-        clock.change(ClockChange { from_edge: 20, hz: 5_000_000, phase });
+        clock.change(ClockChange { from_edge: 20, rate: 5_000_000.into(), phase });
         let cycle = |edge| clock.time_of_edge(edge) - clock.time_of_edge(edge - 1);
         for (from, to) in [(0, 9), (2, 15), (10, 12), (12, 25), (12, 20), (20, 30), (0, 30)] {
             let longest = (from + 1..=to).map(cycle).max().unwrap();

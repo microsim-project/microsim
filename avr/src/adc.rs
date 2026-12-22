@@ -375,7 +375,7 @@ impl Regs {
             _ => Reference::Vint2,
         };
         let division = self.division();
-        if cx.clock.hz() / division > MAX_HZ {
+        if cx.clock.nominal_hz() / division > MAX_HZ {
             let (kind, time) = (FindingKind::ClockFrequency, cx.time());
             let by = "the ADC's clock, above 1000 kHz";
             cx.report(Finding { kind, net: None, time, by, component: () });

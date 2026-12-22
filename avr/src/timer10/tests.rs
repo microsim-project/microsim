@@ -32,7 +32,7 @@ fn bench() -> Bench {
 
 /// PCK at `mhz` MHz, running from `from`.
 fn pck(mhz: u64, from: Time) -> TimerClock {
-    TimerClock::Pll(Some(Pck { numerator: mhz * 1_000_000, denominator: 1, from }))
+    TimerClock::Pll(Some(Pck { output: (mhz * 1_000_000).into(), halves: 2, from }))
 }
 
 impl Bench {
@@ -663,7 +663,7 @@ fn the_bits_of_the_pwm_modes_are_kept_in_normal_mode() {
 fn on_pck_the_clock_select_divides_pck() {
     let mut bench = bench();
     bench.write10(OCR4C, 0x3FF, 0).unwrap();
-    let optimal = Pck { numerator: 2 * 96_000_000, denominator: 3, from: Time::ZERO };
+    let optimal = Pck { output: 96_000_000.into(), halves: 3, from: Time::ZERO };
     bench.select(TimerClock::Pll(Some(optimal)), 0).unwrap();
     bench.start(1, 0);
     assert_eq!(bench.read10(TCNT4, 10), 40);

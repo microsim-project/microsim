@@ -58,8 +58,10 @@ impl From<Config> for Board {
 }
 
 impl Board {
+    /// A board with a `device` as it is shipped, whose RC oscillator runs at
+    /// its nominal frequency, so that tests know its times.
     pub fn new(device: &'static Device) -> Board {
-        Config::new(device).into()
+        Config::new(device).param("fRC", Param::Typical).unwrap().into()
     }
 
     fn with(self, set: impl FnOnce(Config) -> Config) -> Board {
