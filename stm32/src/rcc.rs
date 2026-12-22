@@ -104,18 +104,20 @@
 //! when its clock becomes ready while its enable is set, and RCC requests
 //! its interrupt while a flag is set. RCC_CICR clears them.
 //!
+//! RCC_CFGR puts clocks out on the pins MCO and MCO2: see [`outputs`].
+//!
 //! Not modelled, and a fault: the LSE's bypass, the HSE or the LSE without a
 //! crystal that it takes on its pins or a clock for a bypassed HSE, setting
 //! HSEON or HSION again before HSERDY or HSIRDY drops, the PLL running from
 //! HSI16 with HSION clear, PLLRCLK as the system clock with PLLREN clear, the
-//! clock security system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from
-//! HSE/32, setting LSEON again before LSERDY drops, an RTC domain reset while
-//! the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST
-//! holds the domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock
-//! other than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV
-//! × AHB prescaler above 1024), reserved values, and every register not
-//! mentioned here. HSIKERDIV and the kernel clock selections of I2S1, CEC and
-//! the ADC are kept, for when those have models.
+//! clock security system, the clock output LSCO, RTCCLK from HSE/32, setting
+//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
+//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
+//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
+//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
+//! above 1024), reserved values, and every register not mentioned here.
+//! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
+//! for when those have models.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -129,6 +131,7 @@ use crate::Shared;
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
 use crate::gate::Gate;
+use crate::mco::{self, Output};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
@@ -270,8 +273,10 @@ struct Layout {
     cr_bits: u32,
     /// RCC_CR's bits that the model keeps as written.
     cr_kept: u32,
-    /// RCC_CFGR's clock output fields.
+    /// The bits of RCC_CFGR's clock output fields.
     mco: u32,
+    /// The clock outputs.
+    outputs: &'static [&'static str],
     /// RCC_CCIPR's bits.
     ccipr_bits: u32,
     /// The selections of RCC_CCIPR that are refused: kernel clocks other
@@ -300,8 +305,10 @@ const C0: Layout = Layout {
     // SYSDIV and the HSIUSB48 bits are reserved on the C031.
     cr_bits: HSIKERDIV | HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON,
     cr_kept: HSIKERDIV | HSIKERON | HSIDIV | HSEON | HSEBYP,
-    // MCOPRE, MCOSEL, MCO2PRE and MCO2SEL.
-    mco: 0xFFFF_0000,
+    // MCOPRE, MCOSEL, MCO2PRE and MCO2SEL, whose highest bits are reserved on
+    // the C031.
+    mco: 0x7777_0000,
+    outputs: &["MCO", "MCO2"],
     // FDCAN1SEL is reserved on the C031.
     ccipr_bits: USART1SEL | I2C1SEL | I2S1SEL | ADCSEL,
     ccipr: &[
@@ -341,6 +348,7 @@ const G0: Layout = Layout {
     // MCOPRE and MCOSEL. MCOPRE[3], MCO2PRE and MCO2SEL are on the G0B1
     // and G0C1 only.
     mco: 0x7F00_0000,
+    outputs: &["MCO"],
     // RNGDIV and RNGSEL are on chips with an RNG, LPUART2SEL and USART3SEL
     // on chips whose LPUART2 and USART3 have kernel clocks: table 1 and
     // section 33.4 give the G071 none of them.
@@ -491,8 +499,11 @@ pub struct Rcc {
     layout: &'static Layout,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
-    /// HPRE and PPRE.
+    /// HPRE, PPRE and the clock outputs' fields.
     cfgr: u32,
+    /// How often SYSCLK has changed.
+    sysclk_changes: u32,
+    outputs: Vec<Output>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     /// The system clock, which SWS shows. It follows SW once the clock SW
@@ -599,8 +610,16 @@ fn add(
     let resets = PeripheralResets::new(chip);
     let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables, resets);
     rcc.lsi_hz = cx.shared.lsi.hz();
+    rcc.outputs = clock_outputs(layout, cx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
+}
+
+/// The clock outputs of `layout`, off.
+fn clock_outputs(layout: &Layout, cx: &mut Context) -> Vec<Output> {
+    // RCC's other waits are 0 to 2.
+    let names = layout.outputs.iter().zip(3..);
+    names.map(|(name, wait)| Output::new(&format!("RCC_{name}"), wait, cx)).collect()
 }
 
 /// The enable registers of `chip`, in their reset state, with the gates
@@ -680,6 +699,9 @@ impl Rcc {
             layout,
             cr: layout.cr_reset & !HSIRDY,
             cfgr: 0,
+            sysclk_changes: 0,
+            // `add` sets the chip's.
+            outputs: vec![],
             sw: SW_HSISYS,
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
@@ -905,6 +927,9 @@ impl Rcc {
                 what: "Stop mode with the HSE as SYSCLK and RCC_CR's HSIDIV not 000, which the \
                        chip fails to enter (ES0418 rev 6 section 2.2.6)",
             });
+        }
+        if self.outputs_on() {
+            return Err(mco::IN_STOP);
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         self.switch((self.cr | HSION) & !(HSEON | PLLON), SW_HSISYS, self.cfgr, cx)?;
@@ -1206,16 +1231,9 @@ impl Rcc {
         } else if ![SW_HSISYS, SW_HSE, SW_LSI, SW_LSE].contains(&sw) {
             return Err(PeripheralFault::Unmodelled { what: "a reserved SW value in RCC_CFGR" });
         }
-        if value & self.layout.mco != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: match self.layout.series {
-                    Series::C0 => "the clock outputs MCO and MCO2 (RCC_CFGR)",
-                    Series::G0 => "the clock output MCO (RCC_CFGR)",
-                },
-            });
-        }
+        self.check_outputs(value, cx.shared::<Shared>())?;
         let (old_sw, old_cfgr) = (self.sw, self.cfgr);
-        self.switch(self.cr, self.sws, value & (HPRE | PPRE), cx)?;
+        self.switch(self.cr, self.sws, value & (HPRE | PPRE | self.layout.mco), cx)?;
         self.sw = sw;
         let result = self.follow_sw(cx);
         if result.is_err() {
@@ -1240,10 +1258,7 @@ impl Rcc {
             return Err(TIMER_ON_SYSCLK);
         }
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
-        let phase = match self.bypass {
-            Some(_) if source == SW_HSE => self.hse.as_ref().and_then(Oscillator::ready_at),
-            _ => None,
-        };
+        let phase = self.hse_edges(source);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
@@ -1264,6 +1279,9 @@ impl Rcc {
             let shared = cx.shared_mut::<Shared>();
             self.hold(self.sws, false, now, shared);
             self.hold(source, true, now, shared);
+        }
+        if self.sysclk(cr, source) != self.sysclk(self.cr, self.sws) {
+            self.sysclk_changes += 1;
         }
         (self.cr, self.sws, self.cfgr) = (cr, source, cfgr);
         Ok(())
@@ -1626,11 +1644,11 @@ impl Rcc {
             }
             _ => self.write_enable(register, mask, value, cx),
         };
-        // The write may have started a clock whose flag RCC waits for.
-        if result.is_ok() {
-            self.update_flags(cx);
-        }
-        result
+        result?;
+        // The write may have started a clock whose flag RCC waits for, or
+        // stopped one that is put out.
+        self.update_flags(cx);
+        self.check_outputs(self.cfgr, cx.shared::<Shared>())
     }
 }
 
@@ -1681,7 +1699,8 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.check_bypass(cx).and_then(|()| self.follow_sw(cx)) {
+        let followed = self.check_bypass(cx).and_then(|()| self.follow_sw(cx));
+        if let Err(fault) = followed.and_then(|()| self.follow_outputs(cx)) {
             cx.fault(fault);
         }
         self.watch_hse(cx);
@@ -1745,6 +1764,7 @@ impl Peripheral for Rcc {
             shared.give_lse_pins(self.csr1 & LSEON != 0);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
+        self.outputs.iter_mut().for_each(|output| output.reset(cx));
         (self.hse, self.bypass) = (None, None);
         let hsebyp = if unpowered { 0 } else { self.cr & HSEBYP };
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY | hsebyp, 0, 0);
@@ -1766,6 +1786,7 @@ impl Peripheral for Rcc {
     }
 }
 
+pub mod outputs;
 mod pll;
 
 #[cfg(test)]
@@ -1842,6 +1863,7 @@ mod tests {
         let resets = PeripheralResets::new(device);
         let mut rcc = Rcc::new(description, layout, hz, enables(device, &cx), resets);
         rcc.lsi_hz = cx.shared.lsi.hz();
+        rcc.outputs = clock_outputs(layout, &mut cx);
         let shared = cx.shared;
         let clock = Clock::new(hz);
         Bench { sim, rcc, clock, shared, gates, switched: None, cycle: 1 }
@@ -2221,8 +2243,6 @@ mod tests {
         let refusal = refused("a reserved SW value in RCC_CFGR");
         assert_eq!(b.write(CFGR, Size::Word, 0b010), refusal);
         assert_eq!(b.write(CFGR, Size::Word, 0b101), refusal);
-        let refusal = refused("the clock outputs MCO and MCO2 (RCC_CFGR)");
-        assert_eq!(b.write(CFGR, Size::Word, 1 << 24), refusal);
         assert_eq!(b.write(CFGR, Size::Word, 1 << 15), reserved);
         assert!(b.write(CR, Size::Word, 0x0000_3940).is_ok());
         // 48 MHz / 128 / 512 is not whole hertz.

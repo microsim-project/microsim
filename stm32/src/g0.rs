@@ -71,7 +71,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             &[("TX", Direction::Out), ("RX", Direction::In)],
         ),
         "pwr" => (PWR, pwr::G0_REGISTERS, &[]),
-        "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[]),
+        "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
         "tim1" => (TIM1, timer::G0_TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim2" => (TIM2, timer::G0_TIM2_REGISTERS, timer::TIM3_SIGNALS),
         "tim3" => (TIM3, timer::G0_TIM3_REGISTERS, timer::TIM3_SIGNALS),

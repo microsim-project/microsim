@@ -121,8 +121,9 @@ firmware switches on, such as the HSE of an STM32, looks for its clock then.
 
 A chip puts a clock out the same way. The clock controller drives a net inside
 the chip, and the port passes the clock on to the pin, as an STM8S does for
-CLK_CCO. As the clock changes, the output ends the high half it is in and goes
-on with the next rising edge of the new one, so no pulse is cut short.
+CLK_CCO and the STM32s and PY32s for MCO. As the clock changes, the output ends
+the high half it is in and goes on with the next rising edge of the new one, so
+no pulse is cut short.
 
 Everything that runs at the instant of an edge sees the level after it.
 

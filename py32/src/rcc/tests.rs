@@ -36,7 +36,7 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let (hse_nets, lse_nets) = (nets(&chip.hse_pins), nets(&chip.lse_pins));
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, Some(rails.gnd));
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, Some(rails.gnd));
-    let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &cx);
+    let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &mut cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
     add_crystal(&mut sim, hse_nets, rails.gnd, hse, Some(Time::from_ms(2)));
     add_crystal(&mut sim, lse_nets, rails.gnd, LSE_HZ, Some(Time::from_ms(5)));
@@ -469,7 +469,7 @@ fn what_is_not_modelled_is_refused() {
         (CR, HSION | CSSON),
         (CR, HSION | 1 << 9),
         (CR, HSION | HSEON), // HSE_FREQ is 00.
-        (CFGR, 0b001 << 24), // MCOSEL
+        (CFGR, 0b010 << 24), // MCO of the HSI_10M.
         (CFGR, 0b101),
         (PLLCFGR, 0b10),
         (CIER, 1 << 2),

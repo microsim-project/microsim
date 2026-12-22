@@ -5,7 +5,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, common_model};
+use crate::{Constructor, Direction, Error, Model, common_model};
 use crate::{dma, dmamux, exti, pwr, rcc, rtc, syscfg, timer};
 
 /// The family file.
@@ -64,7 +64,9 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "dmamux" => (dmamux::add, dmamux::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "pwr" => (PWR, pwr::C0_REGISTERS, &[]),
-        "rcc" => (rcc::add_c0, rcc::REGISTERS, &[]),
+        "rcc" => {
+            (rcc::add_c0, rcc::REGISTERS, &[("MCO", Direction::Out), ("MCO2", Direction::Out)])
+        }
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (rtc::add, rtc::REGISTERS, &[]),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),

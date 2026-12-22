@@ -1,0 +1,70 @@
+//! The clock output MCO, as RCC_CFGR sets it up: sections 8.4 and 8.6.3.
+//!
+//! MCOSEL selects a clock and MCOPRE divides it: see [`microsim_stm32::mco`],
+//! which has what the output does as its clock changes. Section 8.4 has it that
+//! "the MCO may generate glitches" then. SYSCLK has the edges of the chip's
+//! clock, or of the clock on OSC_IN if it is the bypassed HSE. The other clocks
+//! have edges from when they are ready.
+//!
+//! MCO of a clock that is off is a fault, also as the clock is switched off.
+//! The HSI_10M has no model, and MCO of it is a fault too.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
+use microsim_stm32::Shared;
+use microsim_stm32::mco::Source;
+
+use super::{
+    HSE, HSERDYF, HSIRDYF, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, Tree, refused,
+};
+use crate::rcc::LSE_HZ;
+
+impl Rcc {
+    /// The clock that MCO carries with RCC_CFGR `cfgr`, if one, or a refusal if
+    /// it has no model or is off.
+    pub(super) fn output(
+        &self,
+        cfgr: u32,
+        shared: &Shared,
+    ) -> Result<Option<Source>, PeripheralFault> {
+        let of = |hz, flag| Source::oscillator((hz, 1), self.ready_at(flag, shared));
+        let source = match (cfgr & MCOSEL) >> MCOSEL.trailing_zeros() {
+            0b000 => return Ok(None),
+            0b001 => self.sysclk_output()?,
+            0b010 => return refused("the clock output MCO of the HSI_10M (RCC_CFGR MCOSEL)"),
+            // The HSI before HSIDIV, as figure 8-1 has it.
+            0b011 => of(self.hsi(self.tree.icscr)?, HSIRDYF)?,
+            0b100 => of(self.hse_hz(), HSERDYF)?,
+            0b101 => {
+                let (hz, _) = self.sysclk(Tree { sws: PLL, ..self.tree })?;
+                of(hz, PLLRDYF)?
+            }
+            0b110 => of(self.lsi_hz, LSIRDYF)?,
+            _ => of(LSE_HZ, LSERDYF)?,
+        };
+        Ok(Some(source.divided_by(1 << ((cfgr & MCOPRE) >> MCOPRE.trailing_zeros()))))
+    }
+
+    /// Have MCO carry what RCC_CFGR asks for, as RCC is polled.
+    pub(super) fn follow_output(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let source = self.output(self.tree.cfgr, cx.shared::<Shared>())?;
+        self.mco.follow(source, self.waker.as_ref(), cx);
+        Ok(())
+    }
+
+    /// SYSCLK, as MCO carries it.
+    fn sysclk_output(&self) -> Result<Source, PeripheralFault> {
+        let hz = self.sysclk(self.tree)?;
+        match self.hse_edges(self.tree) {
+            Some(edge) => Source::oscillator(hz, Some(edge)),
+            None => Ok(Source::sysclk(hz, self.sysclk_changes)),
+        }
+    }
+
+    /// An edge of the system clock of `tree` if it is the bypassed HSE, whose
+    /// edges SYSCLK and HCLK then have.
+    pub(super) fn hse_edges(&self, tree: Tree) -> Option<Time> {
+        self.hse.as_ref().filter(|_| self.bypass.is_some() && tree.sws == HSE)?.ready_at()
+    }
+}

@@ -89,8 +89,6 @@ fn what_the_g0_model_does_not_do_is_refused() {
     let reserved = refused("setting a reserved bit in an RCC register");
     // HSI48ON: the G071 has no HSI48.
     assert_eq!(b.write(CR, Size::Word, 0x0040_0500), reserved);
-    // MCOSEL 0001, SYSCLK.
-    assert_eq!(b.write(CFGR, Size::Word, 1 << 24), refused("the clock output MCO (RCC_CFGR)"));
     // MCO2SEL and MCOPRE[3]: the G071 has no MCO2.
     assert_eq!(b.write(CFGR, Size::Word, 1 << 16), reserved);
     assert_eq!(b.write(CFGR, Size::Word, 1 << 31), reserved);

@@ -922,6 +922,12 @@ impl Waits {
         self.nets.iter().map(|&(_, net, _)| net).collect()
     }
 
+    /// The nets that the peripheral waits for a change of what they carry on,
+    /// in the order it left the waits.
+    pub fn waves(&self) -> Vec<NetId> {
+        self.waves.iter().map(|&(_, net, _)| net).collect()
+    }
+
     /// Whether the peripheral waits for a change of the clock's frequency.
     pub fn waits_for_clock(&self) -> bool {
         !self.clock.is_empty()

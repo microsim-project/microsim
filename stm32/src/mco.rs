@@ -1,0 +1,152 @@
+//! A clock output of RCC, MCO or MCO2, up to the port that carries it: RM0490
+//! rev 6 section 6.2.13 on the C0, RM0444 rev 6 section 5.2.15 on the G0.
+//!
+//! RCC says which clock its registers select, and the [`Output`] drives it on a
+//! net inside the chip as one [`Drive::Clock`], which the port passes on to the
+//! pin (see [`crate::gpio`]). It starts with the clock's next rising edge, and
+//! a divided clock is divided from there. An oscillator that starts has its
+//! first rising edge when it is ready, and the output is low until then.
+//!
+//! As the clock changes, the output ends the high half it is in, and goes on
+//! with the next rising edge of the new clock. The manuals warn of less: "This
+//! clock output may have some truncated cycles at startup or during MCO clock
+//! source switching" (RM0490 rev 6 section 6.4.3).
+//!
+//! With no clock selected, the net is at a level nobody knows, as the manuals
+//! do not say what a pin with the output's alternate function does then.
+// TODO: measure on hardware what the pin does with no clock selected, how the
+// output starts, and how it passes from one clock to another.
+
+use std::task::Waker;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square};
+use microsim_core::units::Frequency;
+
+use crate::Context;
+
+/// What refuses Stop mode while an output has a clock.
+pub const IN_STOP: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "Stop mode with a clock output on (RCC_CFGR MCOSEL), whose level then the manual does \
+           not give",
+};
+
+/// A clock that an output can carry: `hz` over `divider`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    hz: u64,
+    divider: u32,
+    edges: Edges,
+}
+
+/// Which edges a clock has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edges {
+    /// Those of SYSCLK, which the chip's clock has or divides, after it has
+    /// changed this often.
+    SysClk(u32),
+    /// Those of an oscillator that has its first at this time.
+    From(Time),
+}
+
+impl Source {
+    /// SYSCLK, at the fraction `hz` of hertz, after `changes` changes.
+    pub fn sysclk((hz, divider): (u64, u64), changes: u32) -> Source {
+        Source { hz, divider: 1, edges: Edges::SysClk(changes) }.divided_by(divider)
+    }
+
+    /// An oscillator at the fraction `hz` of hertz that is or will be ready at
+    /// `ready`. It is `None` for one that is off, which is refused: the manuals
+    /// do not have the output start it.
+    pub fn oscillator(
+        (hz, divider): (u64, u64),
+        ready: Option<Time>,
+    ) -> Result<Source, PeripheralFault> {
+        let Some(ready) = ready else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a clock output (RCC_CFGR MCOSEL) of a clock that is off",
+            });
+        };
+        Ok(Source { hz, divider: 1, edges: Edges::From(ready) }.divided_by(divider))
+    }
+
+    /// This clock over `divider` more.
+    #[must_use]
+    pub fn divided_by(self, divider: u64) -> Source {
+        let divider = u32::try_from(divider).expect("RCC's dividers are small");
+        Source { divider: self.divider * divider, ..self }
+    }
+
+    /// The clock from its first rising edge at or after `now`, an edge of the
+    /// chip's clock, on.
+    fn drive_from(self, now: Time) -> Drive {
+        let frequency = Frequency::from_hz(self.hz);
+        let start = match self.edges {
+            Edges::SysClk(_) => now,
+            Edges::From(ready) => {
+                let rise = Square::new(frequency, ready).rise_at_or_after(now);
+                rise.expect("the clock goes on")
+            }
+        };
+        Drive::Clock(Square::new(frequency, start).divided_by(self.divider))
+    }
+}
+
+/// A clock output, on its net.
+#[derive(Debug)]
+pub struct Output {
+    net: NetId,
+    driver: DriverId,
+    /// The number of its wait among RCC's.
+    wait: u64,
+    /// It waits for the end of the high half it is in.
+    waits: bool,
+    carried: Option<Source>,
+}
+
+impl Output {
+    /// The output on the net of `signal`, such as `"RCC_MCO"`, with no clock.
+    /// RCC keeps the number `wait` for its wait.
+    pub fn new(signal: &str, wait: u64, cx: &mut Context) -> Output {
+        let net = cx.signal(signal);
+        // Nothing outside the chip loads the net.
+        let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let now = cx.sim.now();
+        cx.sim.nets_mut().drive(driver, Drive::Unknown, now);
+        Output { net, driver, wait, waits: false, carried: None }
+    }
+
+    /// Carry `source`, or no clock, as RCC is polled. Until the output is low,
+    /// have the chip poll RCC again when it is.
+    pub fn follow(&mut self, source: Option<Source>, waker: Option<&Waker>, cx: &mut BusCx) {
+        if std::mem::take(&mut self.waits) {
+            cx.wait(WaitRequest::Cancel(self.wait, WaitFor::Net(self.net)));
+        }
+        if source == self.carried {
+            return;
+        }
+        if cx.nets.level(self.net) == Level::High
+            && let Some(waker) = waker
+        {
+            cx.wait(WaitRequest::Wait(self.wait, WaitFor::Net(self.net), waker.clone()));
+            self.waits = true;
+            return;
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let drive = source.map_or(Drive::Unknown, |source| source.drive_from(now));
+        cx.pass_on(self.driver, drive);
+        self.carried = source;
+    }
+
+    /// Carry no clock, as after a reset of the chip, which has forgotten the
+    /// waits.
+    pub fn reset(&mut self, cx: &mut BusCx) {
+        (self.carried, self.waits) = (None, false);
+        cx.pass_on(self.driver, Drive::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod tests;

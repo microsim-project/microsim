@@ -69,12 +69,14 @@
 //! With RCC_CR's HSEBYP the HSE runs from a clock on OSC_IN in place of a
 //! crystal: see [`microsim_stm32::bypass`].
 //!
+//! RCC_CFGR puts a clock out on the pin MCO: see [`outputs`].
+//!
 //! Not modelled, and a fault: the bypass of the LSE, the clock security
-//! systems, the clock outputs MCO and LSCO, HSE/128 for the RTC, the LSI's trim
-//! and start-up time (RCC_ICSCR), the NRST filter's switch, the clock of the
-//! flash and the SRAM in sleep mode, an oscillator that the board or RCC_ECSCR
-//! does not provide for, reserved values, and an HCLK that is not a whole
-//! number of hertz.
+//! systems, the clock output LSCO, MCO of the HSI_10M, HSE/128 for the RTC, the
+//! LSI's trim and start-up time (RCC_ICSCR), the NRST filter's switch, the
+//! clock of the flash and the SRAM in sleep mode, an oscillator that the board
+//! or RCC_ECSCR does not provide for, reserved values, and an HCLK that is not
+//! a whole number of hertz.
 //!
 //! RCC_CCIPR selects the clocks of the LPTIM, the comparators and the filter of
 //! the voltage detector: see [`crate::lptim`], [`crate::comp`] and
@@ -94,10 +96,11 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
 use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
 use microsim_stm32::gate::Gate;
+use microsim_stm32::mco::{self, Output};
 use microsim_stm32::oscillator::{Oscillator, Requester};
 use microsim_stm32::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
-use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
+use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
 
@@ -139,7 +142,9 @@ const SW: u32 = 0b111;
 const SWS: u32 = 0b111 << 3;
 const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
-const MCO: u32 = 0x7700_0000;
+const MCOSEL: u32 = 0b111 << 24;
+const MCOPRE: u32 = 0b111 << 28;
+const MCO: u32 = MCOPRE | MCOSEL;
 /// SW's and SWS's values.
 const HSISYS: u32 = 0;
 const HSE: u32 = 1;
@@ -254,6 +259,9 @@ const PLL_LOCK: Time = Time::from_us(15);
 pub(crate) const TEST_LSI: microsim_stm32::lsi::Lsi =
     microsim_stm32::lsi::Lsi { hz: 32_768, start_up: Time::from_us(150) };
 
+/// The clock output.
+pub const SIGNALS: &[(&str, Direction)] = &[("MCO", Direction::Out)];
+
 /// The registers the model implements. The enable registers are the gates',
 /// but AHBENR has more.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -325,6 +333,8 @@ const F003: Traits = Traits {
     reserved_values: &[
         (CFGR, SW, PLL),
         (CFGR, SW, LSE),
+        (CFGR, MCOSEL, 0b101 << 24),
+        (CFGR, MCOSEL, 0b111 << 24),
         (CCIPR, LPTIMSEL, LPTIM_LSE),
         (BDCR, RTCSEL, RTCSEL_LSE),
     ],
@@ -347,7 +357,14 @@ const F002A: Traits = Traits {
         (CCIPR, PVDSEL),
         (BDCR, !LSCOEN),
     ],
-    reserved_values: &[(CFGR, SW, PLL), (CFGR, SW, LSE), (CCIPR, LPTIMSEL, LPTIM_LSE)],
+    reserved_values: &[
+        (CFGR, SW, PLL),
+        (CFGR, SW, LSE),
+        (CFGR, MCOSEL, 0b010 << 24),
+        (CFGR, MCOSEL, 0b101 << 24),
+        (CFGR, MCOSEL, 0b111 << 24),
+        (CCIPR, LPTIMSEL, LPTIM_LSE),
+    ],
     // PY32F002A Datasheet V0.2 table 5-12.
     hse_start_up: |hz| hse_start_up(hz, 24_000_000),
     // The same, table 5-11.
@@ -446,7 +463,7 @@ struct Tree {
     /// RCC_CR but its ready flags.
     cr: u32,
     icscr: u32,
-    /// RCC_CFGR's HPRE and PPRE.
+    /// RCC_CFGR's HPRE, PPRE, MCOSEL and MCOPRE.
     cfgr: u32,
     /// The system clock in use, as SWS shows it.
     sws: u32,
@@ -464,6 +481,9 @@ pub struct Rcc {
     base: u32,
     names: Names,
     tree: Tree,
+    /// How often SYSCLK has changed.
+    sysclk_changes: u32,
+    mco: Output,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     pllcfgr: u32,
@@ -555,7 +575,7 @@ impl Rcc {
         traits: Traits,
         description: &PeripheralDescription,
         chip: &Description,
-        cx: &Context,
+        cx: &mut Context,
     ) -> Rcc {
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let mut enables: Vec<Enable> = vec![];
@@ -576,6 +596,9 @@ impl Rcc {
             base: description.base,
             names: Names::new(description),
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
+            sysclk_changes: 0,
+            // RCC's other waits are 0 to 2.
+            mco: Output::new("RCC_MCO", 3, cx),
             sw: HSISYS,
             pllcfgr: 0,
             ecscr: ECSCR_RESET,
@@ -679,15 +702,20 @@ impl Rcc {
         cr & PLLON != 0 && self.pllcfgr & PLLSRC == 0
     }
 
-    /// HCLK's frequency.
-    fn hclk(&self, tree: Tree) -> Result<u64, PeripheralFault> {
-        let (hz, divider) = match tree.sws {
+    /// SYSCLK's frequency as a fraction.
+    fn sysclk(&self, tree: Tree) -> Result<(u64, u64), PeripheralFault> {
+        Ok(match tree.sws {
             HSE => (self.hse_hz(), 1),
             PLL => (2 * self.pll_input(tree.icscr)?, 1),
             LSI => (self.lsi_hz, 1),
             LSE => (LSE_HZ, 1),
             _ => (self.hsi(tree.icscr)?, 1 << ((tree.cr & HSIDIV) >> 11)),
-        };
+        })
+    }
+
+    /// HCLK's frequency.
+    fn hclk(&self, tree: Tree) -> Result<u64, PeripheralFault> {
+        let (hz, divider) = self.sysclk(tree)?;
         let divider = divider * hpre(tree.cfgr);
         if !hz.is_multiple_of(divider) {
             return refused("an HCLK frequency that is not a whole number of hertz");
@@ -776,10 +804,7 @@ impl Rcc {
             shared.lsi.request(Requester::SysClk, tree.sws == LSI, now);
         }
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
-        let phase = match self.bypass {
-            Some(_) if tree.sws == HSE => self.hse.as_ref().and_then(Oscillator::ready_at),
-            _ => None,
-        };
+        let phase = self.hse_edges(tree);
         match phase {
             Some(phase) if changed || tree.sws != self.tree.sws => {
                 cx.switch_clock(cx.cycle + 1, hz, phase);
@@ -788,6 +813,9 @@ impl Rcc {
             _ => {}
         }
         cx.shared_mut::<Shared>().hsi = tree.hsi();
+        if self.sysclk(tree) != self.sysclk(self.tree) {
+            self.sysclk_changes += 1;
+        }
         self.tree = tree;
         Ok(())
     }
@@ -851,6 +879,9 @@ impl Rcc {
     fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if matches!(self.tree.sws, LSI | LSE) {
             return refused("Stop mode with the LSI or the LSE as the system clock");
+        }
+        if self.tree.cfgr & MCOSEL != 0 {
+            return Err(mco::IN_STOP);
         }
         if self.hse_clocks_rtc() {
             return refused("Stop mode, which stops the HSE, while the HSE clocks the RTC");
@@ -1067,15 +1098,13 @@ impl Rcc {
         if value & !(SW | SWS | HPRE | PPRE | MCO) != 0 {
             return refused(RESERVED);
         }
-        if value & MCO != 0 {
-            return refused("the clock output MCO (RCC_CFGR)");
-        }
+        self.output(value, cx.shared::<Shared>())?;
         let sw = value & SW;
         if sw > LSE {
             return refused("a reserved SW value in RCC_CFGR");
         }
         let old = (self.sw, self.tree);
-        self.switch(Tree { cfgr: value & (HPRE | PPRE), ..self.tree }, cx)?;
+        self.switch(Tree { cfgr: value & (HPRE | PPRE | MCO), ..self.tree }, cx)?;
         self.sw = sw;
         let result = self.follow_sw(cx);
         if result.is_err() {
@@ -1420,16 +1449,18 @@ impl MemoryMapped for Rcc {
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         self.write_register(offset & !3, mask, value << shift & mask, cx)?;
-        // The write may have started a clock whose flag RCC waits for.
+        // The write may have started a clock whose flag RCC waits for, or
+        // stopped the one that is put out.
         self.update_flags(cx);
-        Ok(())
+        self.output(self.tree.cfgr, cx.shared::<Shared>()).map(|_| ())
     }
 }
 
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.check_bypass(cx).and_then(|()| self.follow_sw(cx)) {
+        let followed = self.check_bypass(cx).and_then(|()| self.follow_sw(cx));
+        if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
             cx.fault(fault);
         }
         self.watch_hse(cx);
@@ -1487,6 +1518,7 @@ impl Peripheral for Rcc {
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
         shared.lse_without_hse = self.lse_without_hse;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
+        self.mco.reset(cx);
         (self.hse, self.bypass) = (None, None);
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };
         (self.sw, self.pllcfgr, self.ecscr) = (HSISYS, 0, ECSCR_RESET);
@@ -1502,12 +1534,16 @@ impl Peripheral for Rcc {
     }
 }
 
+pub mod outputs;
+
 #[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
 mod crystal_tests;
 #[cfg(test)]
 mod erratum_tests;
+#[cfg(test)]
+mod output_tests;
 #[cfg(test)]
 mod reset_tests;
 #[cfg(test)]

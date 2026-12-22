@@ -67,6 +67,7 @@ pub mod iwdg;
 pub mod lacking;
 pub mod lptim;
 pub mod lsi;
+pub mod mco;
 pub mod oscillator;
 pub mod peripheral_reset;
 pub mod pwr;

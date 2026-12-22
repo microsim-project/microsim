@@ -17,11 +17,12 @@
 //! such as I²C's SDA, does both: the peripheral's signal drives the pin, and
 //! a second signal (see [`crate::input_signal`]) follows it, as the output
 //! buffer and the alternate function input of figure 19 do (section
-//! 8.3.11). A signal at a level nobody knows drives the pin to one. So
-//! does a function that drives the pin but has no model, such as IR_OUT (see
-//! [`Direction::Unmodelled`]). Any other function that is not in the routes
-//! leaves only the pull. Either its peripheral has no model, or the model
-//! does not use the signal, so setting up the peripheral to use it is a
+//! 8.3.11). A clock that a peripheral puts out, such as MCO, reaches the pin as
+//! a clock (see [`crate::mco`]). A signal at a level nobody knows drives the
+//! pin to one. So does a function that drives the pin but has no model, such as
+//! IR_OUT (see [`Direction::Unmodelled`]). Any other function that is not in
+//! the routes leaves only the pull. Either its peripheral has no model, or the
+//! model does not use the signal, so setting up the peripheral to use it is a
 //! fault anyway, or it is the debug port on PA13 and PA14.
 //!
 //! SYSCFG can put a GPIO on the pin of another (see [`crate::syscfg`]). The
@@ -42,8 +43,8 @@
 //! In Standby, the pins are in analog mode (table 39), and the port drives
 //! nothing until the chip leaves it.
 //!
-//! Not modelled: output speed, and locking the configuration (LCKR, a
-//! fault).
+//! Not modelled: output speed, and as faults, a clock on an open-drain pin and
+//! locking the configuration (LCKR).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
 // old the level is that a read of IDR returns. The model changes the pin
 // at the edge that ends the write, and reads the level at the start of
@@ -57,7 +58,7 @@ use std::iter;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Wave};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
@@ -101,6 +102,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AFRH", offset: reg::AFRH, reset: Some(0) },
     ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
 ];
+
+/// A clock that a pin would only pull low.
+const OPEN_DRAIN_CLOCK: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "a clock output on an open-drain pin (GPIO OTYPER)" };
 
 /// Pin modes, two bits each in MODER.
 const OUTPUT: u32 = 1;
@@ -331,7 +336,10 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         let (setup, on) = cx.access(|regs, bus| (regs.setup, regs.inputs(bus).pins));
         pins.rewire(on);
         pins.drive(setup, &cx);
-        let followed = pins.followed(setup).chain(pins.remaps.clone()).map(|net| cx.changed(net));
+        let remaps = pins.remaps.iter().map(|&net| (net, false));
+        let followed = pins.followed(setup).chain(remaps);
+        let followed =
+            followed.map(|(net, wave)| if wave { cx.wave_changed(net) } else { cx.changed(net) });
         first(iter::once(cx.written()).chain(followed)).await;
     }
 }
@@ -360,6 +368,16 @@ impl Setup {
     fn selects(&self, route: &PinRoute) -> bool {
         let af = self.afr[route.pin / 8] >> (4 * (route.pin % 8)) & 0xF;
         Self::field(self.moder, route.pin) == ALTERNATE && af == route.af
+    }
+}
+
+/// Have `driver` go from `old` to `new`, at the cycle being processed. A clock
+/// comes and goes at the exact time, as its edges may be between the chip's.
+fn pass(cx: &Cx<Regs>, driver: DriverId, old: Drive, new: Drive) {
+    if matches!((old, new), (Drive::Clock(_), _) | (_, Drive::Clock(_))) {
+        cx.pass_on(driver, new);
+    } else {
+        cx.drive(driver, new);
     }
 }
 
@@ -417,10 +435,11 @@ impl Pins {
             ANALOG => Drive::HighZ,
             ALTERNATE => match self.route(pin, setup) {
                 Some(PinRoute { unknown: true, .. }) => Drive::Unknown,
-                Some(PinRoute { output: Some(signal), .. }) => match nets.level(*signal) {
-                    Level::High if !open_drain => Drive::High,
-                    Level::Low => Drive::Low,
-                    Level::Unknown => Drive::Unknown,
+                Some(PinRoute { output: Some(signal), .. }) => match nets.wave(*signal) {
+                    Wave::Clock { clock, .. } => Drive::Clock(clock),
+                    Wave::Steady(Level::High) if !open_drain => Drive::High,
+                    Wave::Steady(Level::Low) => Drive::Low,
+                    Wave::Steady(Level::Unknown) => Drive::Unknown,
                     // Released, open-drain high, or nothing to pass on.
                     _ => pull,
                 },
@@ -442,9 +461,14 @@ impl Pins {
                     Some(gpio) => self.drive_of(gpio, setup, nets),
                     None => Drive::HighZ,
                 };
+                if let (Drive::Clock(_), Some(gpio)) = (drive, self.pad_gpio[pad])
+                    && setup.otyper >> gpio & 1 != 0
+                {
+                    cx.fault(OPEN_DRAIN_CLOCK);
+                }
                 if drive != self.driven[pad] {
-                    self.driven[pad] = drive;
-                    cx.drive(self.drivers[pad], drive);
+                    let old = std::mem::replace(&mut self.driven[pad], drive);
+                    pass(cx, self.drivers[pad], old, drive);
                 }
             }
             for index in 0..self.loose.len() {
@@ -456,8 +480,8 @@ impl Pins {
                 };
                 let loose = &mut self.loose[index];
                 if drive != loose.driven {
-                    loose.driven = drive;
-                    cx.drive(loose.driver, drive);
+                    let old = std::mem::replace(&mut loose.driven, drive);
+                    pass(cx, loose.driver, old, drive);
                 }
             }
             for route in &mut self.routes {
@@ -479,11 +503,12 @@ impl Pins {
 
     /// The nets whose changes reach through the port as it is set up: the
     /// signal of each output route a pin is connected through, and the pin
-    /// of each such input route.
-    fn followed(&self, setup: Setup) -> impl Iterator<Item = NetId> {
+    /// of each such input route. With each is whether what it carries is
+    /// followed, as an output's clock is passed on, or its every edge.
+    fn followed(&self, setup: Setup) -> impl Iterator<Item = (NetId, bool)> {
         self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
-            let pin = route.input.map(|_| self.on[route.pin].net);
-            route.output.into_iter().chain(pin)
+            let pin = route.input.map(|_| (self.on[route.pin].net, false));
+            route.output.map(|signal| (signal, true)).into_iter().chain(pin)
         })
     }
 }
@@ -1119,7 +1144,7 @@ mod tests {
         let mut b = bench('B');
         let requests = |b: &mut Bench| {
             b.poll();
-            b.waits.nets()
+            [b.waits.waves(), b.waits.nets()].concat()
         };
         assert_eq!(requests(&mut b), [], "no pin is in alternate-function mode");
         b.alternate(1, 5);
