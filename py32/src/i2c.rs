@@ -1019,6 +1019,15 @@ impl Registers for Regs {
             if cycle > self.changed_at { self.request() } else { self.requested_before };
         if requested { 1 << self.irq } else { 0 }
     }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && (self.state.cr1 & START != 0 || self.state.sr2 & BUSY != 0) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode during an I2C transfer, whose clock it stops",
+            });
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

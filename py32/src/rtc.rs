@@ -43,6 +43,17 @@
 // TODO: check on hardware: whether a system reset clears RTC_CRH. Section 24.4.1
 // has "all interrupts are masked after system reset", against section 24.3.2.
 //!
+//! # Stop mode
+//!
+//! The RTC counts on, and its interrupt wakes the chip through EXTI's line 19.
+//! It refuses Stop mode with ALRF set, or a flag whose interrupt is enabled,
+//! which keep the chip out of it (table 6-5), and with an interrupt enabled
+//! that line 19 masks.
+// TODO: check on hardware two things of Puya's application note AN1065 V1.6: that
+// a flag that wakes the chip can still read 0 in its handler (the model: it
+// reads 1), and what goes wrong if the chip goes back into Stop mode within a
+// period of RTCCLK, with HPRE and PPRE at 0 (the model: nothing).
+//!
 //! # Not modelled
 //!
 //! A write while RTOFF is 0 is a finding, and is ignored. A fault: calibration
@@ -86,6 +97,9 @@ pub const RSF: u32 = 1 << 3;
 pub const CNF: u32 = 1 << 4;
 pub const RTOFF: u32 = 1 << 5;
 const FLAGS: u32 = SECF | ALRF | OWF;
+
+/// The RTC's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
+const EXTI_LINE: u32 = 1 << 19;
 
 /// BKP_RTCCR's ASOS, section 24.4.11, which matters only with ASOE.
 const ASOS: u32 = 1 << 9;
@@ -523,6 +537,28 @@ impl Registers for Regs {
     }
 
     /// Section 24.3.2: only a power reset, and RCC's BDRST, reset the RTC.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return Ok(false);
+        }
+        self.sync(cx);
+        let State { flags, enables, counter, .. } = &self.state;
+        if flags & (enables | ALRF) != 0 {
+            return refused(
+                "Stop mode with ALRF or a pending interrupt in RTC_CRL, which keeps the chip out \
+                 of it",
+            );
+        }
+        let masked = cx.shared::<Shared>().exti_lines & EXTI_LINE == 0;
+        if *enables != 0 && counter.is_some() && masked {
+            return refused(
+                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR, so \
+                 that it does not wake the chip",
+            );
+        }
+        Ok(false)
+    }
+
     fn reset(&mut self, initial: &Self, cause: Reset) {
         if cause == Reset::PowerOn {
             self.clone_from(initial);

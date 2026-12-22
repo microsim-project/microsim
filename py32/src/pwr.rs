@@ -1,28 +1,62 @@
 //! The power controller, PWR: PY32F030 Reference Manual V1.6 chapter 6.
 //!
 //! PWR_CR1's DBP lets RCC_BDCR and the RTC's registers be written (sections
-//! 8.6.18 and 24.3.1). The rest of the register says how the chip goes into
-//! Stop mode and wakes from it, so the model keeps it and it changes nothing.
-//! Section 6.6 has a power reset alone put the registers back, so DBP stays set
-//! through a system reset.
+//! 8.6.18 and 24.3.1). Section 6.6 has a power reset alone put the registers
+//! back, so DBP stays set through a system reset.
 // TODO: measure on hardware: whether a system reset clears DBP. Section 6.6.1
 // has PWR_CR1 "reset by POR", but says of DBP "After reset, the RTC is
 // write-protected".
+//!
+//! Deep sleep is Stop mode (section 6.3), which turns off the PLL, the HSI and
+//! the HSE. HCLK and PCLK stop, and with them the core, SysTick and the
+//! peripherals of [`stops`], which hold where they were. The LSI and the LSE
+//! run on as they are enabled, and so do the IWDG, the RTC and the LPTIM on
+//! them. The pins keep their levels.
+//!
+//! An interrupt from an EXTI line wakes the chip: of a pin, or of the RTC or
+//! the LPTIM through the direct lines 19 and 29. The chip wakes on HSISYS (see
+//! [`crate::rcc`]). The core runs again after "LPR to MR wakeup time + HSI
+//! wakeup time + Flash wakeup time" (table 6-5): MRRDY_TIME, if LPR had the
+//! low-power regulator supply the chip, the HSI's start-up, and FLS_SLPTIME.
+//! HSION_CTRL starts the HSI together with the main regulator, not after it.
+//! The voltages that VOS and SRAM_RETV select change nothing in the model. The
+//! chip clears VOS as it wakes (section 5.3).
+// TODO: measure on hardware: the wake-up time. The model adds up what the
+// manual lists. Datasheet V1.8 table 5-10 gives 3.5 us with the main regulator
+// and 6 us with the low-power one, but not the settings, and the sum is that
+// for the low-power regulator with FLS_SLPTIME at 2 us. Also when HCLK reaches
+// the peripherals as the chip wakes (the model: as the core runs), and whether
+// HSION_CTRL matters without LPR (the model: no).
+//!
+//! A peripheral that Stop mode would leave in a state the model does not have
+//! refuses it, by its own name. Table 6-5 has the chip ignore Stop mode
+//! while an EXTI line, the RTC's alarm or a peripheral's interrupt is pending,
+//! and that is refused too, unless the interrupt is enabled in the NVIC: then
+//! the core does not go to sleep at all.
 //!
 //! Without the voltage detector, PWR_SR's PVDO reads as 0, and the settings of
 //! the detector in PWR_CR2 are kept.
 //!
 //! Not modelled, and a fault: the voltage detector (PVDE), the regulator's bias
 //! from BIAS_CR (BIAS_CR_SEL), reserved bits and values, byte accesses, which
-//! section 6.6 rules out, and accesses with the clock disabled in RCC.
+//! section 6.6 rules out, and accesses with the clock disabled in RCC. So is
+//! Stop mode with FLS_SLPTIME at 11, for code that wakes in the SRAM and leaves
+//! the flash alone for 3 us, as the model does not check that it does.
+
+use std::task::Waker;
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::chip::DomainId;
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
+use microsim_core::sim::Time;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
+use crate::rcc::HSI_START_UP;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -34,8 +68,12 @@ pub mod reg {
 const BIAS_CR: u32 = 0xF;
 const BIAS_CR_SEL: u32 = 1 << 4;
 const DBP: u32 = 1 << 8;
-/// VOS, MRRDY_TIME, FLS_SLPTIME, LPR and HSION_CTRL.
-const STOP_BITS: u32 = 1 << 9 | 0b11 << 10 | 0b11 << 12 | 1 << 14 | 1 << 19;
+const VOS: u32 = 1 << 9;
+const MRRDY_TIME: u32 = 0b11 << 10;
+const FLS_SLPTIME: u32 = 0b11 << 12;
+const LPR: u32 = 1 << 14;
+const HSION_CTRL: u32 = 1 << 19;
+const STOP_BITS: u32 = VOS | MRRDY_TIME | FLS_SLPTIME | LPR | HSION_CTRL;
 const SRAM_RETV: u32 = 0b111 << 16;
 const CR1_RESET: u32 = 0x0003_0000;
 
@@ -52,12 +90,24 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
+/// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop mode
+/// freezes it (table 6-2).
+///
+/// The others stay on the chip's clock, which goes on in Stop mode as a measure
+/// of time.
+pub fn stops(kind: &str) -> bool {
+    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "i2c" | "dma" | "wwdg")
+}
+
 pub struct Pwr {
     base: u32,
     names: Names,
     gate: Gate,
     cr1: u32,
     cr2: u32,
+    waker: Option<Waker>,
+    /// The last cycle without HCLK, while the chip wakes from Stop mode.
+    starts: Option<u64>,
 }
 
 /// Add PWR.
@@ -68,6 +118,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gate: cx.gate(&description.name),
         cr1: CR1_RESET,
         cr2: CR2_RESET,
+        waker: None,
+        starts: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, pwr);
@@ -112,6 +164,48 @@ impl Pwr {
         Ok(())
     }
 
+    /// How long the chip takes to wake from Stop mode: table 6-5, and section
+    /// 6.6.1 for the times.
+    fn wake_up_time(&self) -> Time {
+        let regulator = match self.cr1 & LPR {
+            0 => Time::ZERO,
+            _ => Time::from_us(2 + u64::from((self.cr1 & MRRDY_TIME) >> 10)),
+        };
+        let flash = [5, 2, 3, 0][((self.cr1 & FLS_SLPTIME) >> 12) as usize];
+        let hsi = match self.cr1 & HSION_CTRL {
+            0 => regulator + HSI_START_UP,
+            _ => regulator.max(HSI_START_UP),
+        };
+        hsi + Time::from_us(flash)
+    }
+
+    /// Go into Stop mode.
+    fn enter(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.cr1 & FLS_SLPTIME == FLS_SLPTIME {
+            return refused(
+                "Stop mode with PWR_CR1's FLS_SLPTIME at 11, which rules out the flash after it",
+            );
+        }
+        cx.gate(Pwr::stopped(cx), false);
+        Ok(())
+    }
+
+    /// Wake from Stop mode, on HSISYS, which RCC selected on the way in.
+    fn wake(&mut self, cx: &mut BusCx) {
+        let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
+        let time = u128::from(self.wake_up_time().as_ps());
+        let cycles = (time * hz).div_ceil(1_000_000_000_000) as u64;
+        cx.halt_core(cycles);
+        // A domain runs from the edge after the one that opens it.
+        self.starts = Some(cx.cycle + cycles - 1);
+        self.cr1 &= !VOS;
+    }
+
+    /// The domain of what Stop mode stops.
+    fn stopped(cx: &BusCx) -> DomainId {
+        cx.shared::<Shared>().stopped.expect("a chip with a PWR has the domain")
+    }
+
     /// Tell RCC and the RTC whether DBP lets them be written.
     fn publish(&self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().dbp = self.cr1 & DBP != 0;
@@ -151,19 +245,43 @@ impl MemoryMapped for Pwr {
     }
 }
 
-/// Nothing here changes over time.
 impl Peripheral for Pwr {
-    fn poll(&mut self, _: &mut BusCx) {}
+    /// HCLK starts again once the chip has woken.
+    fn poll(&mut self, cx: &mut BusCx) {
+        let Some(cycle) = self.starts else { return };
+        if cx.cycle >= cycle {
+            self.starts = None;
+            cx.gate(Pwr::stopped(cx), true);
+        } else if let Some(waker) = &self.waker {
+            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
+            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
+        }
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => self.enter(cx)?,
+            None => self.wake(cx),
+        }
+        Ok(())
+    }
 
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if cause == Reset::PowerOn {
             (self.cr1, self.cr2) = (CR1_RESET, CR2_RESET);
         }
+        self.starts = None;
         self.publish(cx);
         Ok(())
     }
 }
 
+#[cfg(test)]
+mod stop_tests;
 #[cfg(test)]
 mod tests {
     //! PWR tests against the PY32F030 Reference Manual V1.6 ("RM"), on

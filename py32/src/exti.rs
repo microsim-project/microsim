@@ -22,8 +22,9 @@
 //!
 //! The voltage detector and the comparators, which lines 16 to 18 are for, have
 //! no model, so only software triggers those lines. Lines 19 and 29 are direct.
-//! Their masks are kept, and matter only to a chip that sleeps in Stop mode,
-//! which has no model either.
+//! Their masks matter only in Stop mode, which the RTC or the LPTIM ends
+//! through them. A bit set in EXTI_PR keeps the chip out of Stop mode (section
+//! 12.2.4), which the model refuses.
 //!
 //! Not modelled, and a fault when selected: CPU events (EXTI_EMR), reserved
 //! ports, and a line on a pin that the option bytes or a crystal take.
@@ -100,6 +101,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let irqs = description.interrupts.as_slice().try_into().expect("EXTI has five interrupts");
     let last = description.base + description.size - 1;
     let regs = Regs::new(description, irqs);
+    cx.shared.exti_lines = IMR_RESET;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
@@ -321,6 +323,10 @@ impl Regs {
             (self.rtsr, self.ftsr, self.exticr, self.imr) = old;
             return Err(fault);
         }
+        // Borrowing what is shared to change it has every peripheral polled.
+        if self.imr != old.3 {
+            cx.shared_mut::<Shared>().exti_lines = self.imr;
+        }
         Ok(())
     }
 }
@@ -357,6 +363,15 @@ impl Registers for Regs {
         iter::zip(GROUPS, self.irqs)
             .filter(|&(group, _)| requesting & group != 0)
             .fold(0, |requests, (_, irq)| requests | 1 << irq)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.pr != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a bit of EXTI_PR set, which keeps the chip out of it",
+            });
+        }
+        Ok(false)
     }
 }
 

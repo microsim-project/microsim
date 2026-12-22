@@ -58,6 +58,13 @@
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
 //!
+//! # Stop mode
+//!
+//! The clock stops in Stop mode. A frame that is being sent stands still, and
+//! goes on as the chip runs again. The receiver sees nothing of RX meanwhile,
+//! so Stop mode in a frame that it receives is a fault, and so is a change of
+//! RX in Stop mode with the receiver on.
+//!
 //! # Not modelled
 //!
 //! A fault when selected: oversampling by 8, idle-line detection (IDLEIE,
@@ -70,6 +77,8 @@
 // the falling edge.
 // TODO: check on hardware whether clearing UE resets the flags. The manual does
 // not say, and the model keeps them.
+
+use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -217,6 +226,10 @@ async fn receive(cx: &Cx<Regs>) {
         // Find a falling edge since the receiver started looking.
         let first = loop {
             let now = cx.now();
+            if cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now))) {
+                cx.fault(MISSED);
+                return std::future::pending().await;
+            }
             let found = cx.nets(|nets, clock| {
                 cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
             });
@@ -246,6 +259,10 @@ async fn receive(cx: &Cx<Regs>) {
         drive_requests(cx);
     }
 }
+
+const MISSED: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "a change of RX in Stop mode with the receiver on, whose clock it stops",
+};
 
 /// Drive the DMA requests that changed.
 fn drive_requests(cx: &Cx<Regs>) {
@@ -390,6 +407,9 @@ pub struct Regs {
     rx_epoch: u64,
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
+    /// The cycle at which the chip went into Stop mode, until the receiver has
+    /// seen what RX did in it.
+    slept_at: Option<u64>,
     /// The cycle at which each flag of USART_SR was last set, by bit number.
     raised_at: [u64; 8],
 }
@@ -428,6 +448,7 @@ impl Regs {
             receiving: false,
             rx_epoch: 0,
             search_from: 0,
+            slept_at: None,
             raised_at: [0; 8],
         }
     }
@@ -500,6 +521,22 @@ impl Regs {
         let requested = |flag: u32, enable: u32| self.sr & flag != 0 && self.cr3 & enable != 0;
         let levels = [requested(TXE, DMAT), requested(RXNE, DMAR)];
         self.requests.changes(levels)
+    }
+
+    /// Whether RX changed in Stop mode with the receiver on, if the chip is in
+    /// it or has been in it since the last call.
+    fn missed(&mut self, nets: &Nets, clock: &Clock, now: u64) -> bool {
+        let Some(last) = self.slept_at else { return false };
+        // The clock stops within a cycle, so the next but one is after Stop
+        // mode.
+        let end = if last + 1 < now {
+            self.slept_at = None;
+            Bound::Excluded(clock.time_of_edge(last + 2))
+        } else {
+            Bound::Unbounded
+        };
+        let stop = (Bound::Excluded(clock.time_of_edge(last)), end);
+        self.receiver_on() && nets.changes_in(self.rx, stop).next().is_some()
     }
 
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell since
@@ -728,6 +765,22 @@ impl Registers for Regs {
             enabled && self.sr & flag != 0 && self.raised_at[flag.trailing_zeros() as usize] < cycle
         });
         if requested { 1 << self.irq } else { 0 }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return Ok(false);
+        }
+        if self.receiving {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode during a frame that the USART receives, whose clock it stops",
+            });
+        }
+        if self.missed(cx.nets, cx.clock, cx.cycle) {
+            return Err(MISSED);
+        }
+        self.slept_at = Some(cx.cycle);
+        Ok(false)
     }
 }
 

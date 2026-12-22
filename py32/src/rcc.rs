@@ -34,6 +34,16 @@
 // TODO: measure on hardware: how long the HSI takes to settle after RCC_ICSCR
 // changes. The model changes it at once.
 //!
+//! Stop mode turns off the PLL, the HSI and the HSE, and clears PLLON and HSEON
+//! (section 8.6.1). The chip wakes from it on HSISYS, with SW at 0 and the HSI
+//! at the frequency it had, not divided (table 6-1): HSIDIV goes back to 0
+//! (Puya's application note AN1065 V1.6). The prescalers stay. The model
+//! switches as the chip goes into Stop mode, where HCLK is stopped anyway. The
+//! LSI and the LSE run on. RCC refuses Stop mode on either as the system clock,
+//! which table 6-1 rules out, and before one is ready whose ready interrupt is
+//! enabled.
+// TODO: measure on hardware: whether waking sets HSIRDYF (the model: no).
+//!
 //! Not modelled, and a fault: the bypass of the HSE and the LSE, the clock
 //! security systems, the clock outputs MCO and LSCO, HSE/128 for the RTC, the
 //! LSI's trim and start-up time (RCC_ICSCR), the NRST filter's switch, the
@@ -195,7 +205,7 @@ pub const FACTORY: [(u32, u32); 5] = [
 pub const MAX_STEPS: i64 = 40;
 
 /// tStab(HSI), from HSION to HSIRDY: 2 µs typical (Datasheet V1.8 table 5-15).
-const HSI_START_UP: Time = Time::from_us(2);
+pub(crate) const HSI_START_UP: Time = Time::from_us(2);
 
 /// tLOCK, the PLL's lock time: 15 µs typical (Datasheet V1.8 table 5-17).
 const PLL_LOCK: Time = Time::from_us(15);
@@ -617,6 +627,32 @@ impl Rcc {
         }
     }
 
+    /// Go into Stop mode: on HSISYS, with the HSE and the PLL off.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if matches!(self.tree.sws, LSI | LSE) {
+            return refused("Stop mode with the LSI or the LSE as the system clock");
+        }
+        self.switch(Tree { cr: HSION, sws: HSISYS, ..self.tree }, cx)?;
+        self.sw = HSISYS;
+        if let Some(hse) = &mut self.hse {
+            hse.request(Requester::Rcc, false, cx.clock.time_of_edge(cx.cycle));
+        }
+        (self.hsi_ready_at, self.pll_since) = (None, None);
+        self.update_flags(cx);
+        if self.flag_wait.is_some() {
+            return refused(
+                "Stop mode before a clock is ready whose ready interrupt is enabled (RCC_CIER)",
+            );
+        }
+        Ok(())
+    }
+
+    /// Wake from Stop mode, which starts the HSI.
+    fn wake(&mut self, cx: &BusCx) {
+        self.hsi_ready_at = Some(cx.clock.time_of_edge(cx.cycle) + HSI_START_UP);
+        self.flagged[HSIRDYF.trailing_zeros() as usize] = self.hsi_ready_at;
+    }
+
     /// Take a new RCC_CR, section 8.6.1.
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CR_BITS != 0 {
@@ -1022,6 +1058,14 @@ impl Peripheral for Rcc {
             cx.fault(fault);
         }
         self.update_flags(cx);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => self.stop(cx)?,
+            None => self.wake(cx),
+        }
+        Ok(())
     }
 
     /// The clock ready interrupt, while a flag is set.

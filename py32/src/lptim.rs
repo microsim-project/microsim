@@ -34,6 +34,16 @@
 // LPTIM_CNT reads after the counter has stopped and after ENABLE is cleared,
 // and whether a reset by RSTARE restarts the prescaler, as the model has it.
 //!
+//! In Stop mode the LPTIM runs on from the LSI or the LSE, and its interrupt
+//! wakes the chip through EXTI's line 29 (section 21.4). It refuses Stop mode
+//! while it counts PCLK, which stops, while its interrupt is pending, which
+//! keeps the chip out of it (table 6-5), and with line 29 masked while the
+//! interrupt is to come.
+// TODO: check on hardware: what goes wrong without the wait of four LSI cycles
+// that Puya's application note AN1065 V1.6 asks for after ARRMCF, before each
+// Stop mode. Its examples wait after clearing ENABLE, and go into Stop mode
+// right after SNGSTRT. The model does not check.
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -76,6 +86,9 @@ pub const PRELOAD: u32 = 1 << 22;
 pub const ENABLE: u32 = 1 << 0;
 pub const SNGSTRT: u32 = 1 << 1;
 pub const RSTARE: u32 = 1 << 4;
+
+/// The LPTIM's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
+const EXTI_LINE: u32 = 1 << 29;
 
 /// The kernel cycles that a write of LPTIM_ARR and a start take to arrive.
 const DELAY: u64 = 3;
@@ -318,6 +331,26 @@ impl Regs {
         event.into_iter().chain(request).min()
     }
 
+    /// Refuse Stop mode if it stops the counter, or if the interrupt could not
+    /// wake the chip.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.sync(cx)?;
+        if self.arrm && self.arrmie {
+            return refused("Stop mode with ARRM and ARRMIE set, which keeps the chip out of it");
+        }
+        let Some((enabled, _)) = self.enabled.zip(self.next_event()) else { return Ok(()) };
+        if matches!(enabled.kernel, Kernel::Pclk { .. }) {
+            return refused("Stop mode while the LPTIM counts PCLK, which it stops");
+        }
+        if self.arrmie && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+            return refused(
+                "Stop mode with the LPTIM's interrupt on and its line 29 masked in EXTI_IMR, so \
+                 that it does not wake the chip",
+            );
+        }
+        Ok(())
+    }
+
     // ---- registers ----
 
     /// The kernel clock that RCC_CCIPR selects, from the cycle being
@@ -494,6 +527,13 @@ impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested = self.arrm && self.arrmie && !self.muted && self.raised_at < cycle;
         if requested { 1 << self.irq } else { 0 }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() {
+            self.stop(cx)?;
+        }
+        Ok(false)
     }
 }
 

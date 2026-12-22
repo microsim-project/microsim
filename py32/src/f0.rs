@@ -38,7 +38,7 @@ pub const FAMILY: Family = Family {
     // option bytes are loaded.
     reset: Traits { load_cycles: 0, min_pulse: Time::from_us(20), shows_power_on: false },
     remaps: &[],
-    stops: None,
+    stops: Some(pwr::stops),
     factory: &FACTORY,
 };
 

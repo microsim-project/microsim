@@ -1,0 +1,671 @@
+//! Stop mode tests, on a whole PY32F030 that goes into Stop mode when the test
+//! tells it to, and is woken by a pin, the RTC or the LPTIM.
+//!
+//! RM is the PY32F030 Reference Manual V1.6, DS the PY32F030 Datasheet V1.8.
+//!
+//! The firmware drives PA5 high right before it goes into deep sleep, and low
+//! with its first instructions after it. It runs with PRIMASK set, so that an
+//! interrupt wakes it without a handler, and from the SRAM, so that it can go
+//! to sleep while the flash is busy. The test sets the peripherals up from
+//! outside, as a debugger would.
+
+use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::hse::Hse;
+use microsim_stm32::lse::Lse;
+
+use super::*;
+use crate::py32f030::{Config, Standalone, device};
+
+const PWR_CR1: u32 = 0x4000_7000;
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_ICSCR: u32 = 0x4002_1004;
+const RCC_CFGR: u32 = 0x4002_1008;
+const RCC_PLLCFGR: u32 = 0x4002_100C;
+const RCC_ECSCR: u32 = 0x4002_1010;
+const RCC_CIER: u32 = 0x4002_1018;
+const RCC_CIFR: u32 = 0x4002_101C;
+const RCC_IOPENR: u32 = 0x4002_1034;
+const RCC_APBENR1: u32 = 0x4002_103C;
+const RCC_APBENR2: u32 = 0x4002_1040;
+const RCC_CCIPR: u32 = 0x4002_1054;
+const RCC_BDCR: u32 = 0x4002_105C;
+const RCC_CSR: u32 = 0x4002_1060;
+const EXTI: u32 = 0x4002_1800;
+const EXTI_SWIER: u32 = EXTI + 0x08;
+const EXTI_PR: u32 = EXTI + 0x0C;
+const EXTI_IMR: u32 = EXTI + 0x80;
+const FLASH: u32 = 0x4002_2000;
+const GPIOA: u32 = 0x5000_0000;
+const TIM3: u32 = 0x4000_0400;
+const TIM3_CNT: u32 = TIM3 + 0x24;
+const RTC: u32 = 0x4000_2800;
+const WWDG_CR: u32 = 0x4000_2C00;
+const IWDG_KR: u32 = 0x4000_3000;
+const I2C: u32 = 0x4000_5400;
+const LPTIM: u32 = 0x4000_7C00;
+const USART1: u32 = 0x4001_3800;
+const DBG_CR: u32 = 0x4001_5804;
+
+/// RCC_APBENR1's bits: TIM3, the RTC, the WWDG, the I2C, DBG, PWR and the
+/// LPTIM. RM section 8.6.15.
+const APB1: u32 = 1 << 1 | 1 << 10 | 1 << 11 | 1 << 21 | 1 << 27 | 1 << 28 | 1 << 31;
+/// RCC_APBENR2's USART1EN. RM section 8.6.16.
+const USART1EN: u32 = 1 << 14;
+
+/// The interrupts of the RTC, of EXTI's lines 0 and 1, and of the LPTIM, as
+/// bits of NVIC_ISER. RM section 12.1.3.
+const IRQS: u32 = 1 << 2 | 1 << 5 | 1 << 17;
+
+/// What the firmware reads from the SRAM: whether to go into deep sleep, the
+/// interrupts to enable before, and where to write 0 before, unless that is 0.
+const GO: u32 = 0x2000_0000;
+const ISER: u32 = 0x2000_0004;
+const CLEAR: u32 = 0x2000_0008;
+
+/// Copies its loop to the SRAM, and goes into deep sleep with WFI each time the
+/// test sets [`GO`].
+const FIRMWARE: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        cpsid i
+        ldr r0, =wait
+        ldr r1, =0x20000100
+        movs r2, #0
+    copy:
+        ldr r3, [r0, r2]
+        str r3, [r1, r2]
+        adds r2, #4
+        cmp r2, #64
+        bne copy
+        adds r7, r1, #1
+        ldr r0, =0x20000000
+        ldr r1, =0xE000E100   @ NVIC_ISER
+        ldr r2, =0xE000ED10   @ SCR
+        ldr r3, =0x50000018   @ GPIOA_BSRR
+        movs r4, #0x20        @ PA5
+        lsls r5, r4, #16
+        movs r6, #4           @ SLEEPDEEP
+        str r6, [r2]
+        bx r7
+        .align 2
+    wait:
+        ldr r6, [r0]
+        cmp r6, #0
+        beq wait
+        movs r6, #0
+        str r6, [r0]
+        movs r7, #0xC0
+        lsls r7, #1           @ NVIC_ICPR - NVIC_ISER
+        mvns r6, r6
+        str r6, [r1, r7]
+        movs r6, #0
+        ldr r7, [r0, #4]
+        str r7, [r1]
+        ldr r7, [r0, #8]
+        cmp r7, #0
+        beq 1f
+        str r6, [r7]
+    1:
+        str r4, [r3]
+        wfi
+        str r5, [r3]
+        b wait
+        .align 2
+        .ltorg
+        .space 64
+    "
+);
+
+struct Bench {
+    mcu: Standalone,
+    pa0: DriverId,
+    pa3: DriverId,
+}
+
+/// A chip with the clocks of its peripherals on, PA5 an output, PA0 driven low
+/// from outside and under EXTI's line 0 for rising edges, and PA3 driven high.
+fn bench() -> Bench {
+    on(Config::new(device()))
+}
+
+fn on(config: Config) -> Bench {
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(part, mcu.rails);
+    let [pa0, pa3] = ["PA0", "PA3"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
+    });
+    mcu.drive(pa0, Drive::Low);
+    mcu.drive(pa3, Drive::High);
+    let mut b = Bench { mcu, pa0, pa3 };
+    b.set(GO, 0).set(CLEAR, 0).set(ISER, IRQS);
+    b.set(RCC_IOPENR, 1).set(RCC_APBENR1, APB1).set(RCC_APBENR2, USART1EN);
+    // PA0 an input, PA5 an output, and PA2 and PA3 USART1's (AF1).
+    b.modify(GPIOA, 0b11 | 0b11 << 10 | 0xF << 4, 0b01 << 10 | 0b1010 << 4);
+    b.set(GPIOA + 0x20, 0x1100);
+    b.modify(EXTI_IMR, 0, 1).set(EXTI, 1).set(PWR_CR1, CR1_RESET | DBP);
+    // The firmware copies its loop meanwhile.
+    b.after(Time::from_us(50));
+    b
+}
+
+impl Bench {
+    #[track_caller]
+    fn read(&mut self, addr: u32) -> u32 {
+        self.mcu.read(addr, Size::Word).unwrap()
+    }
+
+    #[track_caller]
+    fn set(&mut self, addr: u32, value: u32) -> &mut Self {
+        self.mcu.write(addr, Size::Word, value).unwrap();
+        self
+    }
+
+    #[track_caller]
+    fn modify(&mut self, addr: u32, clear: u32, set: u32) -> &mut Self {
+        let value = self.read(addr) & !clear | set;
+        self.set(addr, value)
+    }
+
+    #[track_caller]
+    fn after(&mut self, time: Time) -> &mut Self {
+        let end = self.mcu.sim.now() + time;
+        assert_eq!(self.mcu.run_to(end), Ok(Stop::Deadline));
+        self
+    }
+
+    /// Have the firmware go into deep sleep.
+    #[track_caller]
+    fn stop(&mut self) -> &mut Self {
+        self.set(GO, 1).after(Time::from_us(10));
+        assert!(self.stopped(), "nothing woke the chip");
+        self
+    }
+
+    /// The text of the fault that going into deep sleep, or what follows,
+    /// raises.
+    #[track_caller]
+    fn refused(&mut self, time: Time) -> String {
+        self.set(GO, 1);
+        let end = self.mcu.sim.now() + time;
+        self.mcu.run_to(end).unwrap_err().to_string()
+    }
+
+    /// Raise PA0, and return when it rose.
+    fn press(&mut self) -> Time {
+        self.mcu.drive(self.pa0, Drive::High);
+        self.mcu.sim.now()
+    }
+
+    /// Whether PA5 is high: the firmware is in deep sleep.
+    fn stopped(&self) -> bool {
+        self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+    }
+
+    /// When a pin last went to `level`.
+    fn went(&self, pin: &str, level: Level) -> Time {
+        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap());
+        history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
+    }
+
+    /// Give the RTC the clock that RCC_BDCR `source` selects, and have it count
+    /// seconds of four of its periods, with the interrupts `enables`.
+    fn rtc(&mut self, source: u32, enables: u32) -> &mut Self {
+        self.set(RCC_CSR, 1).set(RCC_BDCR, source).after(Time::from_ms(2));
+        self.set(RTC + 0x04, 1 << 4).set(RTC + 0x08, 0).set(RTC + 0x0C, 3).set(RTC + 0x04, 0);
+        self.after(Time::from_us(200)).set(RTC, enables)
+    }
+
+    /// Start the LPTIM on the clock that RCC_CCIPR `source` selects, for 50 of
+    /// its periods.
+    fn lptim(&mut self, source: u32) -> &mut Self {
+        self.set(RCC_CSR, 1).set(RCC_BDCR, 1).after(Time::from_ms(2));
+        self.set(RCC_CCIPR, source).set(LPTIM + 0x08, 1 << 1).set(LPTIM + 0x10, 1);
+        self.set(LPTIM + 0x18, 50).set(LPTIM + 0x10, 0b11)
+    }
+}
+
+/// A chip with an LSE that takes 1 ms to start.
+fn with_lse() -> Bench {
+    on(Config::new(device()).lse(Lse { start_up: Time::from_ms(1) }))
+}
+
+/// RCC_BDCR with the LSI, or the LSE, as RTCCLK. RM section 8.6.18.
+const RTC_ON_LSI: u32 = 1 << 15 | 0b10 << 8;
+const RTC_ON_LSE: u32 = 1 << 15 | 0b01 << 8 | 1;
+/// RTC_CRH's SECIE. RM section 24.4.1.
+const SECIE: u32 = 1;
+
+/// RCC_CCIPR with PCLK, the LSI or the LSE as the LPTIM's clock. RM section
+/// 8.6.17.
+const LPTIM_ON_PCLK: u32 = 0;
+const LPTIM_ON_LSI: u32 = 0b01 << 18;
+const LPTIM_ON_LSE: u32 = 0b11 << 18;
+
+/// The periods of the 32.768 kHz of the LSI and the LSE.
+fn periods(count: u64) -> Time {
+    Time::from_ps(count * 1_000_000_000_000 / 32_768)
+}
+
+/// The most that the firmware takes from its wake-up until PA5 is low, and an
+/// edge to go through EXTI: 8 cycles of 8 MHz.
+const REACTION: Time = Time::from_us(1);
+
+/// An edge on a pin under an EXTI line wakes the chip, which runs again after
+/// what the settings of PWR_CR1 add up to.
+///
+/// RM table 6-5: "LPR to MR wakeup time + HSI wakeup time + Flash wakeup time".
+/// Section 6.6.1: MRRDY_TIME gives 2 to 5 us, and FLS_SLPTIME 5, 2 or 3 us. DS
+/// table 5-15: the HSI takes 2 us. DS table 5-10 has 3.5 us with the main
+/// regulator and 6 us with the low-power one, and does not give the settings.
+#[test]
+fn a_pin_wakes_the_chip_from_stop_in_the_time_that_pwr_cr1_sets() {
+    let mrrdy = |value: u32| value << 10;
+    let flash = |value: u32| value << 12;
+    for (cr1, us) in [
+        (0, 7),
+        (flash(1), 4),
+        (flash(2), 5),
+        (mrrdy(3), 7),
+        (LPR, 9),
+        (LPR | flash(1), 6),
+        (LPR | mrrdy(1), 10),
+        (LPR | mrrdy(3) | flash(2), 10),
+        (LPR | HSION_CTRL, 7),
+        (LPR | HSION_CTRL | mrrdy(3), 10),
+    ] {
+        let mut b = bench();
+        b.set(PWR_CR1, CR1_RESET | cr1).stop().after(Time::from_ms(5));
+        assert!(b.stopped());
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let expected = Time::from_us(us);
+        assert!((expected..=expected + REACTION).contains(&took), "{took:?} with {cr1:#x}");
+    }
+}
+
+/// The chip clears VOS as it wakes, and keeps the rest of PWR_CR1.
+///
+/// RM section 5.3: "When the chip exits the stop mode, [...] the VOS bit is
+/// also cleared by hardware."
+#[test]
+fn waking_from_stop_clears_vos() {
+    let mut b = bench();
+    b.set(PWR_CR1, CR1_RESET | LPR | VOS).stop().press();
+    b.after(Time::from_us(20));
+    assert_eq!(b.read(PWR_CR1), CR1_RESET | LPR);
+}
+
+/// An EXTI line that EXTI_IMR masks does not wake the chip, and neither does
+/// one whose interrupt the NVIC has disabled.
+///
+/// RM table 6-5: "the corresponding EXTI interrupt vector must be enabled in
+/// the NVIC".
+#[test]
+fn a_masked_line_or_a_disabled_interrupt_does_not_wake_the_chip() {
+    let mut masked = bench();
+    masked.modify(EXTI_IMR, 1, 0);
+    let mut disabled = bench();
+    disabled.set(ISER, 0);
+    for mut b in [masked, disabled] {
+        b.stop().press();
+        b.after(Time::from_ms(1));
+        assert!(b.stopped());
+    }
+}
+
+/// The RTC counts on in Stop mode, from the LSI or the LSE, and its second
+/// interrupt wakes the chip.
+///
+/// RM table 6-2, RTC.
+#[test]
+fn the_rtc_wakes_the_chip_from_stop() {
+    for source in [RTC_ON_LSI, RTC_ON_LSE] {
+        let mut b = with_lse();
+        b.rtc(source, 0).set(RTC + 0x04, 0);
+        // Clear SECF right after it was set, and see the next one.
+        while b.read(RTC + 0x04) & SECIE == 0 {
+            b.after(Time::from_us(1));
+        }
+        b.set(RTC + 0x04, 0);
+        let second = b.mcu.sim.now();
+        b.set(RTC, SECIE).stop().after(periods(5));
+        assert!(!b.stopped());
+        let took = b.went("PA5", Level::Low) - second;
+        let next = periods(4) + Time::from_us(7);
+        assert!((next - Time::from_us(2)..=next + REACTION).contains(&took), "{took:?}");
+    }
+}
+
+/// The LPTIM counts on in Stop mode, from the LSI or the LSE, and its interrupt
+/// wakes the chip. Its start may still be on its way as the chip goes into Stop
+/// mode, as in the examples of Puya's application note AN1065 V1.6.
+///
+/// RM table 21-3: "No effect when LPTIM is clocked by LSE or LSI. LPTIM
+/// interrupts cause the device to exit Stop." The model has the start arrive
+/// three periods after the LPTIM is enabled, which takes two.
+#[test]
+fn the_lptim_wakes_the_chip_from_stop() {
+    for source in [LPTIM_ON_LSI, LPTIM_ON_LSE] {
+        let mut b = with_lse();
+        b.lptim(source);
+        let started = b.mcu.sim.now();
+        b.stop().after(periods(60));
+        assert!(!b.stopped());
+        let took = b.went("PA5", Level::Low) - started;
+        let least = periods(2 + 3 + 50 - 1) + Time::from_us(7);
+        assert!((least..=least + periods(1) + REACTION).contains(&took), "{took:?}");
+        assert_eq!(b.read(LPTIM), 1 << 1, "ARRM");
+    }
+}
+
+/// A timer holds its count in Stop mode, and counts on from there as the chip
+/// runs again.
+///
+/// RM table 6-2, Timers.
+#[test]
+fn a_timer_holds_its_count_in_stop() {
+    let mut b = bench();
+    b.set(TIM3, 1);
+    let start = b.mcu.sim.now();
+    b.stop().after(Time::from_ms(3)).press();
+    b.after(Time::from_us(50));
+    let asleep = b.went("PA5", Level::Low) - b.went("PA5", Level::High);
+    let awake = (b.mcu.sim.now() - start - asleep).as_ps() * 8 / 1_000_000;
+    let count = u64::from(b.read(TIM3_CNT));
+    // PA5 rises and falls a few cycles before the timer stops, and after it
+    // starts.
+    assert!((awake..=awake + 6).contains(&count), "{count} counts in {awake} cycles awake");
+}
+
+/// The window watchdog stands still in Stop mode, and does not reset the chip.
+///
+/// RM table 6-2, WWDG. It counts PCLK over 4096, so it would run out within
+/// 33 ms at 8 MHz.
+#[test]
+fn the_window_watchdog_stands_still_in_stop() {
+    let mut b = bench();
+    b.set(WWDG_CR, 0xFF).stop().after(Time::from_ms(100)).press();
+    b.after(Time::from_us(20));
+    assert_eq!(b.read(WWDG_CR), 0xFF);
+}
+
+/// The independent watchdog runs on in Stop mode and resets the chip, whose
+/// timers then count again.
+///
+/// RM table 6-2, IWDG, and table 6-1. It counts the LSI over 4 from 0xFFF: 500
+/// ms at 32.768 kHz.
+#[test]
+fn the_independent_watchdog_resets_the_chip_in_stop() {
+    let mut b = bench();
+    b.set(IWDG_KR, 0xCCCC).stop().after(Time::from_ms(490));
+    assert!(b.stopped());
+    b.after(Time::from_ms(30));
+    assert_eq!(b.read(RCC_CSR) & 1 << 29, 1 << 29, "IWDGRSTF");
+    b.set(RCC_APBENR1, APB1).set(TIM3, 1).after(Time::from_us(10));
+    assert_ne!(b.read(TIM3_CNT), 0);
+}
+
+/// The chip wakes on the HSI, at the frequency it had, undivided and through
+/// the same prescaler, with the PLL and the HSE off, and no HSIRDYF.
+///
+/// RM table 6-1: "HSI maintains the frequency configuration before entering
+/// stop and does not divide the frequency". Section 8.6.1: Stop mode clears
+/// PLLON and HSEON. Puya's application note AN1065 V1.6: waking puts HSIDIV
+/// back to its default.
+#[test]
+fn hsisys_is_the_system_clock_after_stop() {
+    let hse = Hse { hz: 24_000_000, start_up: Time::from_us(100) };
+    let mut b = on(Config::new(device()).hse(hse));
+    // The factory's trim for 24 MHz, HSIDIV 001, and the PLL on the HSE.
+    b.set(RCC_ICSCR, 0x00FF_90FF).set(RCC_ECSCR, 0x0001_000C).set(RCC_CIER, 1 << 3);
+    b.set(RCC_CR, 1 << 8 | 0b001 << 11 | 1 << 16).after(Time::from_us(200));
+    b.set(RCC_PLLCFGR, 1);
+    b.modify(RCC_CR, 0, 1 << 24).set(FLASH, 1).set(RCC_CFGR, 0b1000 << 8 | 0b010);
+    b.after(Time::from_us(100));
+    assert_eq!((b.mcu.chip.clock().hz(), b.read(RCC_CFGR) & 0b111 << 3), (24_000_000, 2 << 3));
+    b.stop().press();
+    b.after(Time::from_us(20));
+    assert_eq!(b.mcu.chip.clock().hz(), 12_000_000);
+    assert_eq!(b.read(RCC_CFGR), 0b1000 << 8);
+    assert_eq!(b.read(RCC_CR), 1 << 8 | 1 << 10, "HSION and HSIRDY alone");
+    assert_eq!(b.read(RCC_CIFR), 0);
+}
+
+/// Stop mode does not start from the LSI or the LSE as the system clock.
+///
+/// RM table 6-1: "The system clock cannot select LSI or LSE".
+#[test]
+fn stop_from_the_lsi_or_the_lse_is_refused() {
+    for (sw, oscillator) in [(3, RCC_CSR), (4, RCC_BDCR)] {
+        let mut b = with_lse();
+        b.set(oscillator, 1).after(Time::from_ms(2)).set(RCC_CFGR, sw).after(Time::from_ms(1));
+        let text = b.refused(Time::from_ms(5));
+        assert!(text.contains("RCC") && text.contains("the LSI or the LSE"), "{text}");
+    }
+}
+
+/// An interrupt that is pending, but not enabled in the NVIC, keeps the chip
+/// out of Stop mode, which the model refuses.
+///
+/// RM table 6-5: "all EXTI line pending bits (EXTI_PR register), all peripheral
+/// interrupt pending bits and RTC alarm flags must be reset. Otherwise, the
+/// stop mode entry procedure is ignored".
+#[test]
+fn stop_with_an_interrupt_pending_is_refused() {
+    let short = Time::from_us(20);
+    let mut b = bench();
+    b.set(ISER, 0).set(EXTI_SWIER, 1);
+    let text = b.refused(short);
+    assert!(text.contains("EXTI") && text.contains("a bit of EXTI_PR"), "{text}");
+
+    let mut b = bench();
+    b.set(ISER, 0).rtc(RTC_ON_LSI, SECIE).after(Time::from_ms(1));
+    let text = b.refused(short);
+    assert!(text.contains("RTC") && text.contains("a pending interrupt in RTC_CRL"), "{text}");
+    // SECF alone does not matter, and ALRF does.
+    b = bench();
+    b.set(ISER, 0).rtc(RTC_ON_LSI, 0).after(Time::from_ms(1)).stop();
+
+    let mut b = with_lse();
+    b.set(ISER, 0).lptim(LPTIM_ON_LSI).after(Time::from_ms(3));
+    let text = b.refused(short);
+    assert!(text.contains("LPTIM") && text.contains("ARRM and ARRMIE"), "{text}");
+}
+
+/// Once EXTI_PR is clear again, the chip goes into Stop mode.
+#[test]
+fn the_chip_can_go_into_stop_again_and_again() {
+    let mut b = bench();
+    for _ in 0..3 {
+        b.mcu.drive(b.pa0, Drive::Low);
+        b.set(EXTI_PR, 1).stop().after(Time::from_ms(1)).press();
+        b.after(Time::from_us(20));
+        assert!(!b.stopped());
+    }
+}
+
+/// An edge at any cycle around the entry into Stop mode wakes the chip, or
+/// keeps it from entering.
+///
+/// RM table 6-5.
+#[test]
+fn a_wake_up_event_as_the_chip_goes_into_stop_is_not_missed() {
+    for k in 0..40 {
+        let mut b = bench();
+        b.after(Time::from_us(1)).set(GO, 1).after(Time::from_ns(125 * k)).press();
+        b.after(Time::from_us(30));
+        assert!(!b.stopped(), "an edge {k} cycles after the go");
+    }
+}
+
+/// An interrupt whose direct line is masked would not wake the chip, so Stop
+/// mode with it on is refused. Without the interrupt the mask does not matter.
+///
+/// RM section 12.3.8, IM19 and IM29.
+#[test]
+fn stop_with_a_direct_line_masked_is_refused() {
+    let lines = 1 << 19 | 1 << 29;
+    let short = Time::from_us(20);
+    let mut b = bench();
+    b.rtc(RTC_ON_LSI, 1 << 1).modify(EXTI_IMR, lines, 0);
+    let text = b.refused(short);
+    assert!(text.contains("RTC") && text.contains("line 19 masked"), "{text}");
+
+    let mut b = with_lse();
+    b.lptim(LPTIM_ON_LSI).modify(EXTI_IMR, lines, 0);
+    let text = b.refused(short);
+    assert!(text.contains("LPTIM") && text.contains("line 29 masked"), "{text}");
+
+    let mut b = bench();
+    b.rtc(RTC_ON_LSI, 0).modify(EXTI_IMR, lines, 0).stop();
+}
+
+/// Settings and operations that Stop mode would leave as the model does not
+/// have them refuse it.
+///
+/// RM section 6.6.1 for FLS_SLPTIME, section 6.3.1 for the flash, section
+/// 28.9.2 for DBG_STOP, and table 21-3, which has the LPTIM go on only from the
+/// LSI or the LSE.
+#[test]
+fn stop_that_is_not_modelled_is_refused() {
+    let short = Time::from_us(20);
+    let check = |b: &mut Bench, peripheral: &str, what: &str| {
+        let text = b.refused(short);
+        assert!(text.contains(peripheral) && text.contains(what), "{text}");
+    };
+    let mut b = bench();
+    b.set(PWR_CR1, CR1_RESET | 0b11 << 12);
+    check(&mut b, "PWR", "FLS_SLPTIME");
+
+    let mut b = bench();
+    b.set(RCC_CIER, 1).set(RCC_CSR, 1);
+    check(&mut b, "RCC", "ready interrupt is enabled");
+
+    let mut b = bench();
+    b.set(DBG_CR, 1 << 1);
+    check(&mut b, "DBG", "DBG_STOP");
+
+    let mut b = with_lse();
+    b.lptim(LPTIM_ON_PCLK).after(Time::from_us(10)).set(LPTIM + 0x04, 1 << 1);
+    b.set(LPTIM + 0x18, 0xFFFF).after(Time::from_us(1)).set(LPTIM + 0x10, 0b11);
+    check(&mut b, "LPTIM", "counts PCLK");
+
+    // The erasure of a page that the firmware starts right before.
+    let mut b = bench();
+    // The factory's timing for 8 MHz: RM sections 4.5.3 to 4.5.7.
+    let words = [0x30, 0x34, 0x38, 0x3C, 0x40].map(|word| b.read(0x1FFF_0F00 + word));
+    for (register, value) in [
+        (0x100, words[0] & 0xFF),
+        (0x104, words[0] >> 16),
+        (0x110, words[0] >> 8 & 0xFF),
+        (0x108, words[1] & 0xFF),
+        (0x10C, words[1] >> 16),
+        (0x114, words[2]),
+        (0x118, words[3]),
+        (0x11C, words[4] & 0xFFFF),
+        (0x120, words[4] >> 16),
+    ] {
+        b.set(FLASH + register, value);
+    }
+    b.set(FLASH + 0x08, 0x4567_0123).set(FLASH + 0x08, 0xCDEF_89AB).set(FLASH + 0x14, 1 << 1);
+    b.set(CLEAR, 0x0800_3000);
+    check(&mut b, "FLASH", "BSY");
+}
+
+/// A frame that Stop mode interrupts stands still, and goes on as the chip runs
+/// again.
+///
+/// RM table 6-2, USART1.
+#[test]
+fn a_transmitter_holds_its_frame_in_stop() {
+    let mut b = bench();
+    // 9600 baud: a bit of 104 us.
+    b.set(USART1 + 0x08, 833).set(USART1 + 0x0C, 1 << 13 | 1 << 3).after(Time::from_ms(2));
+    b.set(USART1 + 0x04, 0).after(Time::from_us(500)).stop().after(Time::from_ms(20)).press();
+    b.after(Time::from_ms(2));
+    let asleep = b.went("PA5", Level::Low) - b.went("PA5", Level::High);
+    // The start bit and eight zeros.
+    let low = b.went("PA2", Level::High) - b.went("PA2", Level::Low);
+    let bits = (low - asleep).as_ps() / 1_000;
+    assert!((936_000..=938_000).contains(&bits), "{bits} ns");
+}
+
+/// The receiver may stay on in Stop mode as long as RX does not change, and
+/// receives frames after it. It would miss a change, which is refused.
+///
+/// RM table 6-2, USART1.
+#[test]
+fn a_receiver_stays_on_in_stop_while_rx_is_quiet() {
+    let bit = Time::from_us(2);
+    let on = || {
+        let mut b = bench();
+        // 500 kbaud.
+        b.set(USART1 + 0x08, 16).set(USART1 + 0x0C, 1 << 13 | 1 << 2).after(Time::from_us(50));
+        b
+    };
+    let mut b = on();
+    b.stop().after(Time::from_ms(1)).press();
+    b.after(Time::from_us(20));
+    b.mcu.drive(b.pa3, Drive::Low);
+    b.after(bit);
+    b.mcu.drive(b.pa3, Drive::High);
+    b.after(bit * 10);
+    assert_eq!((b.read(USART1) & 1 << 5, b.read(USART1 + 0x04)), (1 << 5, 0xFF));
+
+    // An edge in Stop mode, which the receiver misses as the chip wakes, and
+    // one while the chip wakes.
+    for wakes in [false, true] {
+        let mut b = on();
+        b.stop();
+        if wakes {
+            b.press();
+            b.after(bit);
+        }
+        b.mcu.drive(b.pa3, Drive::Low);
+        if !wakes {
+            b.after(Time::from_ms(1)).press();
+        }
+        let end = b.mcu.sim.now() + Time::from_ms(1);
+        let text = b.mcu.run_to(end).unwrap_err().to_string();
+        assert!(text.contains("USART1") && text.contains("a change of RX in Stop mode"), "{text}");
+    }
+
+    let mut b = on();
+    b.mcu.drive(b.pa3, Drive::Low);
+    b.after(bit);
+    let text = b.refused(Time::from_us(5));
+    assert!(text.contains("USART1") && text.contains("during a frame"), "{text}");
+}
+
+/// An I2C that is on but idle does not keep the chip out of Stop mode. One in a
+/// transfer does in the model.
+///
+/// RM table 6-2, I2C.
+#[test]
+fn stop_during_an_i2c_transfer_is_refused() {
+    let on = || {
+        let mut b = bench();
+        // PA9 and PA10 are SCL and SDA (AF6), open-drain with pull-ups. FREQ is
+        // 8 MHz, for 100 kHz.
+        b.modify(GPIOA, 0xF << 18, 0b1010 << 18).set(GPIOA + 0x04, 0b11 << 9);
+        b.modify(GPIOA + 0x0C, 0xF << 18, 0b0101 << 18).set(GPIOA + 0x24, 0x660);
+        b.set(I2C + 0x04, 8).set(I2C + 0x1C, 40).set(I2C + 0x20, 9);
+        b.after(Time::from_us(5)).set(I2C, 1);
+        b
+    };
+    on().stop();
+    let mut b = on();
+    b.set(I2C, 1 | 1 << 8).after(Time::from_us(20));
+    let text = b.refused(Time::from_us(20));
+    assert!(text.contains("I2C") && text.contains("during an I2C transfer"), "{text}");
+}

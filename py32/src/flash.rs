@@ -808,6 +808,13 @@ impl Registers for Regs {
         if requested && self.raised_at < cycle { 1 << self.irq } else { 0 }
     }
 
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.busy {
+            return refused("Stop mode while FLASH_SR's BSY is set, which delays the entry");
+        }
+        Ok(false)
+    }
+
     /// A power reset and OBL_LAUNCH load the option bytes, section 4.4.2.
     fn reset(&mut self, initial: &Self, cause: Reset) {
         let (page, interrupted) = (self.page, self.busy);
