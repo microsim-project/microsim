@@ -108,6 +108,10 @@ impl Board {
         self.with(Config::skip_start_up)
     }
 
+    pub fn calibration(self, byte: u8) -> Board {
+        self.with(|config| config.calibration(byte))
+    }
+
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Board, String> {
         Ok(Board { config: self.config.param(symbol, value)?, ..self })
     }

@@ -494,9 +494,10 @@ fn reads_as_described_after_reset(
 }
 
 /// A `device` on its internal RC oscillator, undivided, which leaves every pin
-/// of port B to the port. It runs its first instruction at power-on.
+/// of port B to the port. It runs its first instruction at power-on, and has
+/// a calibration byte, so that OSCCAL reads.
 fn rc(device: &'static Device) -> Board {
-    Board::new(device).unprogram("CKDIV8").skip_start_up()
+    Board::new(device).unprogram("CKDIV8").skip_start_up().calibration(0x80)
 }
 
 /// The description gives each register's value after reset from the

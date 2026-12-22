@@ -59,10 +59,10 @@
 //! at Z, instead of the flash (sections 29.6.9 and 29.6.10). DS40002065A
 //! section 27.9.1 has SIGRD reserved on the ATmega168P, but its section 27.8.10
 //! and the ATDF have it, and the model follows those. The read clears
-//! SPMEN and the command's bit. The chip's memory has the bytes: the
-//! calibration byte of the RC oscillator faults, as what OSCCAL resets to is
-//! not decided, and so do the reserved addresses and the unique serial number
-//! of the ATmega16U2.
+//! SPMEN and the command's bit. The chip's memory has the bytes. The
+//! calibration byte of the RC oscillator is each chip's own: one read on a
+//! chip not given one faults, and so do the reserved addresses and the unique
+//! serial number of the ATmega16U2.
 //!
 //! A page erase or write, or a write of the lock bits, takes the parameter
 //! tSPM, which the calibrated RC oscillator times, whatever the system clock

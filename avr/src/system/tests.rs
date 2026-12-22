@@ -124,3 +124,44 @@ fn mcucr_bit_7_reads_as_zero_on_the_atmega328p() {
     }
     assert_eq!(mcu.read(mcucr, Size::Byte), Ok(0));
 }
+
+/// A chip of `config`, after a power-on reset.
+fn chip_of(config: Config) -> Standalone {
+    Standalone::new(config).unwrap()
+}
+
+fn osccal(mcu: &mut Standalone) -> Result<u32, Fault> {
+    mcu.read(u32::from(OSCCAL), Size::Byte)
+}
+
+/// DS40002061B section 9.12.1: "A pre-programmed calibration value is
+/// automatically written to this register during chip reset". The value is
+/// each chip's own: here the 0x83 of an ATmega2560 on an Elegoo Mega 2560
+/// board.
+#[test]
+fn osccal_resets_to_the_calibration_byte() {
+    let mut mcu = chip_of(Config::new(atmega328p::device()).calibration(0x83));
+    assert_eq!(osccal(&mut mcu), Ok(0x83));
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(osccal(&mut mcu), Ok(0x83));
+}
+
+/// A chip given no calibration byte cannot say what OSCCAL holds.
+#[test]
+fn osccal_without_a_calibration_byte_faults() {
+    let fault = in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what: NO_CALIBRATION });
+    assert_eq!(osccal(&mut chip()), Err(in_atmega328p(fault)));
+}
+
+/// Section 9.12.1: "The application software can write this register to
+/// change the oscillator frequency", by how much the datasheet does not
+/// say. Writing what it holds changes nothing, and any other value faults.
+#[test]
+fn a_write_that_changes_osccal_is_unmodelled() {
+    let mut mcu = chip_of(Config::new(atmega328p::device()).calibration(0x83));
+    assert_eq!(mcu.write(u32::from(OSCCAL), Size::Byte, 0x83), Ok(()));
+    let what = "a write that changes the RC oscillator's calibration (OSCCAL)";
+    let fault = in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what });
+    let write = mcu.write(u32::from(OSCCAL), Size::Byte, 0x84);
+    assert_eq!(write, Err(in_atmega328p(fault)));
+}

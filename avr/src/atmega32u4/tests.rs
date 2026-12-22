@@ -535,15 +535,6 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
     assert_eq!(mcu.cpu.r[20], 0x0F);
 }
 
-/// What the model does not have faults, naming the register: here
-/// OSCCAL, the RC oscillator's calibration (section 6.5.1).
-#[test]
-fn registers_without_a_model_fault() {
-    let mut mcu = board().build().unwrap();
-    let unmodelled = |what| Err(in_atmega32u4(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
-}
-
 /// The core enters the handlers of vectors past 31. Table 9-1 has the 43rd
 /// and last, Timer/Counter4's fault protection interrupt, at 0x0054.
 ///

@@ -119,6 +119,20 @@ const CLKPR_CLKPS: u8 = 0b1111;
 /// Cycles for which CLKPCE stays set after it is written.
 const CLKPCE_CYCLES: u64 = 4;
 
+/// OSCCAL, the calibration of the RC oscillator: DS40002211A section
+/// 10.13.1, DS40002061B section 9.12.1.
+///
+/// It resets to the calibration byte of the chip's signature row. A write
+/// that changes it faults: the datasheets do not say by how much it moves
+/// the oscillator's frequency, which also times the writes of the EEPROM and
+/// the flash.
+pub const OSCCAL: u16 = 0x66;
+
+/// What a chip without a calibration byte faults with, as OSCCAL or the
+/// signature row is read.
+pub(crate) const NO_CALIBRATION: &str = "a read of the RC oscillator's calibration byte, which the chip was not given \
+     (Config::calibration)";
+
 pub struct System {
     /// The clock the fuses select, which a reset returns to.
     clock: SystemClock,
@@ -134,6 +148,10 @@ pub struct System {
     clkps: u8,
     /// While CLKPCE is set: the first cycle in which it is clear again.
     clkpce_until: Option<u64>,
+    /// The calibration byte of the RC oscillator, if the chip was given one.
+    calibration: Option<u8>,
+    /// OSCCAL, which the model keeps at the calibration byte.
+    osccal: Option<u8>,
     layout: Layout,
     /// What JTD does, on a chip that has it.
     jtd: Option<Jtd>,
@@ -205,6 +223,8 @@ impl System {
             layout,
             jtd: None,
             pud: None,
+            calibration: None,
+            osccal: None,
             ivce_until: None,
             jtd_written: None,
             external: None,
@@ -284,13 +304,21 @@ impl System {
         self
     }
 
+    /// The model of a chip whose RC oscillator has the calibration byte
+    /// `calibration`, which OSCCAL resets to.
+    pub(crate) fn with_calibration(mut self, calibration: Option<u8>) -> Self {
+        (self.calibration, self.osccal) = (calibration, calibration);
+        self
+    }
+
     /// The registers the model implements. MCUSR's flags say which resets
     /// there were, and CLKPR starts as the CKDIV8 fuse says.
-    pub const REGISTERS: [ModelledRegister; 4] = [
+    pub const REGISTERS: [ModelledRegister; 5] = [
         ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) },
         ModelledRegister { name: "MCUSR", bytes: &[MCUSR], reset: None },
         ModelledRegister { name: "MCUCR", bytes: &[MCUCR], reset: Some(0) },
         ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: None },
+        ModelledRegister { name: "OSCCAL", bytes: &[OSCCAL], reset: None },
     ];
 
     /// What SLEEP does.
@@ -557,6 +585,7 @@ impl MemoryMapped for System {
                 let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
                 self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
             }
+            OSCCAL => self.osccal.ok_or(PeripheralFault::Unmodelled { what: NO_CALIBRATION })?,
             addr @ (clock_switch::RCCTRL
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
@@ -598,6 +627,12 @@ impl MemoryMapped for System {
                 self.set_pud(value & MCUCR_PUD != 0, cx);
             }
             CLKPR => self.write_clkpr(value, cx)?,
+            OSCCAL if self.osccal == Some(value) => {}
+            OSCCAL => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write that changes the RC oscillator's calibration (OSCCAL)",
+                });
+            }
             addr @ (clock_switch::RCCTRL
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
@@ -707,7 +742,8 @@ impl Peripheral for System {
         *self = System::placed(self.clock, self.layout.clone())
             .with_sleep(std::mem::take(&mut self.modes), self.start_up)
             .with_bod_sleep(self.bod_sleep)
-            .with_bod_off(bod_off);
+            .with_bod_off(bod_off)
+            .with_calibration(self.calibration);
         (self.jtd, self.pud) = (jtd, pud);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);

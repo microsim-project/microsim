@@ -41,7 +41,7 @@ use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
-use super::system::{Jtd, System};
+use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
     Bus, ComponentFault, Cycles, adc, comparator, exint, jtag, reset, spi, spm, timer8, timer10,
     timer16, twi, usart, usb, wdt, xmem, xtal1,
@@ -124,6 +124,8 @@ pub struct Config {
     params: Params,
     /// Whether the chip runs at once after power-on.
     skip_start_up: bool,
+    /// The calibration byte of the RC oscillator in the signature row.
+    calibration: Option<u8>,
 }
 
 impl Config {
@@ -135,7 +137,17 @@ impl Config {
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             params: Params::default(),
             skip_start_up: false,
+            calibration: None,
         }
+    }
+
+    /// Give the chip `byte` as the calibration byte of its RC oscillator,
+    /// which the factory programs into each chip's signature row and OSCCAL
+    /// resets to (DS40002211A section 10.13.1). Without it, a read of either
+    /// faults, as the byte differs from chip to chip.
+    pub fn calibration(mut self, byte: u8) -> Self {
+        self.calibration = Some(byte);
+        self
     }
 
     /// Run the first instruction at power-on, without the start-up time
@@ -642,6 +654,8 @@ pub struct Memory {
     fuses: Vec<u8>,
     /// The lock bytes, as the last program left them.
     locks: Vec<u8>,
+    /// The calibration byte of the RC oscillator, if the chip was given one.
+    calibration: Option<u8>,
     /// Unmodelled I/O registers as plain memory, by data-space address
     /// from 0x20, for comparing against simulators that model them that
     /// way. `None`, the default, makes them faults.
@@ -678,6 +692,7 @@ impl Memory {
             data: vec![0; usize::from(device.ram_end) + 1],
             fuses,
             locks: shipped_locks(device),
+            calibration: None,
             plain_io: None,
             xmem: None,
             watchdog: None,
@@ -820,13 +835,10 @@ impl Memory {
             (spm::Row::FusesAndLocks, 2) => self.fuses.get(2),
             (spm::Row::FusesAndLocks, 3) => self.fuses.get(1),
             (spm::Row::Signature, 0 | 2 | 4) => self.device.signature.get(z as usize / 2),
-            (spm::Row::Signature, 1) => {
-                // TODO: the calibration byte is what OSCCAL resets to, which
-                // the model does not decide yet.
-                return Err(ComponentFault::Unmodelled {
-                    what: "a read of the RC oscillator's calibration byte",
-                });
-            }
+            (spm::Row::Signature, 1) => match &self.calibration {
+                Some(byte) => Some(byte),
+                None => return Err(ComponentFault::Unmodelled { what: NO_CALIBRATION }),
+            },
             (spm::Row::Signature, z)
                 if self
                     .device
@@ -1882,6 +1894,8 @@ struct Wiring<'a> {
     /// The driver of the net that is high while the brown-out detector is off
     /// in sleep, if the fuses enable the detector.
     bod_off: Option<DriverId>,
+    /// The calibration byte of the RC oscillator, that OSCCAL resets to.
+    calibration: Option<u8>,
     /// The driver of JTAG_ENABLED, if the JTAG interface is enabled.
     jtag_enabled: Option<DriverId>,
     /// See [`xmem_pins`].
@@ -2167,7 +2181,8 @@ fn add_model(
                 .with_sleep(modes, start_up)
                 .with_bod_sleep(*bod_sleep)
                 .with_bod_off(wiring.bod_off)
-                .with_pud(wiring.pud);
+                .with_pud(wiring.pud)
+                .with_calibration(wiring.calibration);
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
@@ -2263,7 +2278,7 @@ impl Core for Cpu {
         let comparator = config.comparator_parameters(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
-        let Config { device, fuses, .. } = config;
+        let Config { device, fuses, calibration, .. } = config;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
 
@@ -2317,6 +2332,7 @@ impl Core for Cpu {
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             pud: sim.add_driver(pull_ups_disabled, INTERNAL),
             bod_off: brown_out.map(|(_, off)| sim.add_driver(off, INTERNAL)),
+            calibration,
             xmem,
             spi,
             twi,
@@ -2362,6 +2378,7 @@ impl Core for Cpu {
         });
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
+        memory.calibration = calibration;
         memory.xmem = reached.xmem;
         memory.watchdog = reached.watchdog;
         memory.spm = reached.spm.map(|(id, rww_words)| SelfProgramming {

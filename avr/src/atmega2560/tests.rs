@@ -486,14 +486,12 @@ fn a_call_pushes_three_bytes() {
 }
 
 /// What the model does not have faults, naming the register: here GTCCR,
-/// the timers' prescaler resets (section 18.4.1), and OSCCAL, the RC
-/// oscillator's calibration (section 10.13.1).
+/// the timers' prescaler resets (section 18.4.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
     assert_eq!(mcu.read(0x43, Size::Byte), unmodelled("GTCCR"));
-    assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
 }
 
 /// Section 8.2: past the internal SRAM, at 0x2200, is the external memory

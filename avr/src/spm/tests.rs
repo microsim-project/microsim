@@ -815,10 +815,11 @@ fn lpm_reads_the_fuses_within_three_cycles_of_the_write_of_spmcsr() {
 }
 
 /// Table 29-5: the RC oscillator's calibration byte is at Z = 1 of the
-/// signature row. What OSCCAL resets to is not decided, so reading it faults.
+/// signature row. Each chip has its own: one given reads as it, and without
+/// one the read faults.
 #[test]
-fn reading_the_calibration_byte_faults() {
-    let mut mcu = in_application(avr_asm!(
+fn the_calibration_byte_reads_as_the_chips_own() {
+    let program = avr_asm!(
         mcu = "atmega2560",
         "
             ldi r31, 0
@@ -829,9 +830,12 @@ fn reading_the_calibration_byte_faults() {
         done:
             rjmp done
         "
-    ));
-    let fault =
-        ComponentFault::Unmodelled { what: "a read of the RC oscillator's calibration byte" };
+    );
+    let mut mcu = load_elf_for(board().unprogram("BOOTRST").calibration(0x83), program);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 0x83);
+    let mut mcu = in_application(program);
+    let fault = ComponentFault::Unmodelled { what: crate::system::NO_CALIBRATION };
     assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
 }
 
