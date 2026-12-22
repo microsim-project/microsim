@@ -8,8 +8,9 @@
 //! fault in the model, so the break never comes into play, and the bit is kept.
 //! Software sets it and only a reset clears it (section 10.1.2).
 //!
-//! MEM_MODE reads as main flash after reset, as the model boots from nothing
-//! else (see [`crate::gpio`]).
+//! MEM_MODE selects the memory that shows at address 0, where the core has its
+//! vectors: the main flash or the SRAM. After reset it is the one that the chip
+//! booted from (see [`crate::gpio`]). The system memory has no model.
 //!
 //! SYSCFG_CFGR2 selects the internal break sources of TIM1, TIM16 and TIM17:
 //! the output of either comparator, and with PVD_LOCK that of the voltage
@@ -28,22 +29,22 @@
 //! is or by how much, so the model keeps them and they change nothing.
 // TODO: measure on hardware what DMAx_ACKLVL changes.
 //!
-//! Not modelled, and a fault: the system memory or the SRAM at address 0,
-//! reserved bits and requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set,
-//! of which no section says whether it ends the lock.
+//! Not modelled, and a fault: the system memory at address 0, reserved bits and
+//! requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set, of which no section
+//! says whether it ends the lock.
 
 use std::iter;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::timer::{external_trigger_of, internal_break_of};
 use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
 use crate::dma;
@@ -101,7 +102,12 @@ pub struct Syscfg {
     triggers: [NetId; 4],
     /// TIM1's ETR, and what it was last driven to.
     trigger: (DriverId, Option<Drive>),
+    /// SYSCFG_CFGR1, without the MEM_MODE that is as the chip booted.
     cfgr1: u32,
+    /// Firmware has written MEM_MODE.
+    remapped: bool,
+    /// Where the main flash and the SRAM are.
+    memories: [u32; 2],
     cfgr2: u32,
     cfgr3: u32,
 }
@@ -123,6 +129,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             .map(|signal| cx.signal(signal)),
         trigger: (cx.sim.add_driver(trigger, Electrical::PLACEHOLDER), None),
         cfgr1: 0,
+        remapped: false,
+        memories: [chip.flash.0, chip.ram.0],
         cfgr2: 0,
         cfgr3: 0,
     };
@@ -162,6 +170,13 @@ impl Syscfg {
                 cx.drive(*driver, if breaks { Drive::High } else { Drive::Low });
             }
         }
+    }
+
+    /// Have address 0 show `memory`.
+    fn show(&self, memory: BootMemory, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().at_zero = memory;
+        let addr = self.memories[usize::from(memory == BootMemory::Sram)];
+        cx.memory(MemoryRequest::Show { at: 0, addr });
     }
 
     /// The source of TIM1's ETR.
@@ -212,10 +227,11 @@ impl Syscfg {
                 refuse(value & !(MEM_MODE | ANF) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 // "X0: Main Flash", "01: System Flash", "11: SRAM".
                 refuse(
-                    value & 1 != 0,
-                    "the system memory or the SRAM at address 0 (SYSCFG_CFGR1 MEM_MODE)",
+                    value & MEM_MODE == 0b01,
+                    "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)",
                 )?;
-                self.cfgr1 = value;
+                self.show(if value & 1 != 0 { BootMemory::Sram } else { BootMemory::Flash }, cx);
+                (self.cfgr1, self.remapped) = (value, true);
             }
             reg::CFGR2 => {
                 refuse(value & (1 << 1 | !0x7FF) != 0, "a reserved bit of SYSCFG_CFGR2")?;
@@ -238,7 +254,10 @@ impl MemoryMapped for Syscfg {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
-            reg::CFGR1 => self.cfgr1,
+            reg::CFGR1 => {
+                let from_ram = cx.shared::<Shared>().booted_from == BootMemory::Sram;
+                self.cfgr1 | if from_ram && !self.remapped { MEM_MODE } else { 0 }
+            }
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => self.cfgr3,
             offset => return Err(self.names.no_model(offset)),
@@ -263,6 +282,7 @@ impl Registers for Syscfg {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(self.cfgr2 & PVD_LOCK != 0, "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set")?;
         self.write_cfgr3(0, cx)?;
+        self.show(cx.shared::<Shared>().booted_from, cx);
         self.clone_from(initial);
         Ok(())
     }
@@ -273,10 +293,13 @@ mod tests {
     use super::*;
     use microsim_core::peripheral::Reset;
     use microsim_core::sim::Time;
+    use microsim_loader::Segment;
 
     use crate::py32f030::{Config, Standalone, device};
 
     const SYSCFG: u32 = 0x4001_0000;
+    const FLASH: u32 = 0x0800_0000;
+    const SRAM: u32 = 0x2000_0000;
 
     /// A PY32F030 with SYSCFG clocked.
     fn chip() -> Standalone {
@@ -297,6 +320,68 @@ mod tests {
         assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(0));
         mcu.write(SYSCFG, Size::Word, ANF | 0b10).unwrap();
         assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(0x7FFC_0002));
+    }
+
+    /// Section 10.1.1: MEM_MODE 11 maps the SRAM at 0x0000_0000 and X0 the main
+    /// flash. Section 3.5: each is "still accessible from its original memory
+    /// space".
+    #[test]
+    fn mem_mode_selects_the_memory_at_address_0() {
+        let mut mcu = chip();
+        mcu.load(&[Segment { addr: FLASH, data: vec![1, 2, 3, 4] }]).unwrap();
+        mcu.write(SRAM, Size::Word, 0x1234_5678).unwrap();
+        for (mode, at_zero) in [(0b11, 0x1234_5678), (0b10, 0x0403_0201), (0b11, 0x1234_5678)] {
+            mcu.write(SYSCFG, Size::Word, mode).unwrap();
+            assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(mode));
+            assert_eq!(mcu.read(0, Size::Word), Ok(at_zero));
+            assert_eq!(mcu.read(FLASH, Size::Word), Ok(0x0403_0201));
+            assert_eq!(mcu.read(SRAM, Size::Word), Ok(0x1234_5678));
+        }
+        mcu.write(4, Size::Word, 5).unwrap();
+        assert_eq!(mcu.read(SRAM + 4, Size::Word), Ok(5));
+        // The SRAM has 8 KB, where the flash has 64.
+        assert!(mcu.read(0x2000, Size::Word).is_err());
+        assert!(mcu.write(0x2000, Size::Word, 0).is_err());
+    }
+
+    /// Section 10.1.1: MEM_MODE takes the boot mode at reset. Main flash is
+    /// that here, for a reset by RCC_APBRSTR2 and for one of the chip.
+    #[test]
+    fn a_reset_maps_the_boot_memory_again() {
+        let mut mcu = chip();
+        mcu.load(&[Segment { addr: FLASH, data: vec![1, 2, 3, 4] }]).unwrap();
+        mcu.write(SYSCFG, Size::Word, 0b11).unwrap();
+        for value in [1, 0] {
+            mcu.write(0x4002_1030, Size::Word, value).unwrap();
+        }
+        assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(0));
+        assert_eq!(mcu.read(0, Size::Word), Ok(0x0403_0201));
+        mcu.write(SYSCFG, Size::Word, 0b11).unwrap();
+        mcu.reset(Reset::Software).unwrap();
+        while mcu.chip.held_in_reset() {
+            _ = mcu.run_to(mcu.now() + Time::from_us(10));
+        }
+        assert_eq!(mcu.read(0, Size::Word), Ok(0x0403_0201));
+    }
+
+    /// Section 10.1.1: the core takes its vectors from address 0, so from the
+    /// SRAM with MEM_MODE at 11.
+    #[test]
+    fn the_sram_at_address_0_has_the_vectors() {
+        const CODE: u32 = SRAM + 0x100;
+        let mut mcu = chip();
+        mcu.write(SYSCFG, Size::Word, 0b11).unwrap();
+        // The vector of PendSV, exception 14, and `mov sp, r2`, `str r1, [r0]`
+        // and `b .`, with another `b .` as its handler.
+        mcu.write(SRAM + 14 * 4, Size::Word, CODE + 0x11).unwrap();
+        mcu.write(CODE, Size::Word, 0x6001_4695).unwrap();
+        mcu.write(CODE + 4, Size::Word, 0xE7FE).unwrap();
+        mcu.write(CODE + 0x10, Size::Word, 0xE7FE).unwrap();
+        mcu.cpu.pc = CODE;
+        // ICSR's PENDSVSET.
+        (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2]) = (0xE000_ED04, 1 << 28, SRAM + 0x1000);
+        mcu.run_to(mcu.now() + Time::from_us(20)).unwrap();
+        assert_eq!(mcu.cpu.pc, CODE + 0x10);
     }
 
     /// Section 10.1.2, LOCKUP_LOCK: "Set by software and cleared by system
@@ -372,7 +457,6 @@ mod tests {
     fn what_is_not_modelled_is_refused() {
         for (offset, value, what) in [
             (reg::CFGR1, 0b01, "MEM_MODE"),
-            (reg::CFGR1, 0b11, "MEM_MODE"),
             (reg::CFGR1, 1 << 17, "reserved bit of SYSCFG_CFGR1"),
             (reg::CFGR2, 1 << 1, "reserved bit of SYSCFG_CFGR2"),
             (reg::CFGR3, 0b10111, "reserved DMA request"),

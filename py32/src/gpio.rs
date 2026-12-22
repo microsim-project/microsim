@@ -6,18 +6,23 @@
 //!
 //! PF4 is BOOT0. With a low level on it, the chip boots from main flash, and
 //! with a high level from the system memory, or from the SRAM if the option
-//! nBOOT1 is 0 (section 3.5). Only main flash is modelled, so a high level is
-//! a fault. The port pulls the pin down from reset (section 9.3.1), so a board
-//! may leave it open.
-// TODO: the other boot modes (system memory, SRAM).
+//! nBOOT1 is 0 (section 3.5). The memory that it boots from shows at address 0,
+//! until SYSCFG selects another (see [`crate::syscfg`]). The port pulls the pin
+//! down from reset (section 9.3.1), so a board may leave it open.
+//!
+//! The SRAM holds what it did before the reset, or as the test loaded it. A
+//! fault: booting from the system memory, whose image has no model, and booting
+//! from the SRAM with the read protection on, which then keeps all code from
+//! the main flash (section 4.6.2).
+// TODO: the boot loader in the system memory, with an image from the user.
 // TODO: check on hardware when the chip samples BOOT0. The model takes its
 // level as the chip leaves reset, after any reset.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::net::Level;
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::{Context, Description, PeripheralDescription, Pin, gpio};
+use microsim_stm32::{BootMemory, Context, Description, PeripheralDescription, Pin, Shared, gpio};
 
 /// The letter of the port and the number of the pin that BOOT0 is on.
 ///
@@ -30,7 +35,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let (port, pin) = BOOT0;
     if description.name.ends_with(port) {
         let pin = cx.shared.inputs[&port].pads[pin];
-        cx.builder.unmapped("BOOT0", Async::new(Boot { pin }, behaviour));
+        let boot = Boot { pin, flash: chip.flash.0, ram: chip.ram.0 };
+        cx.builder.unmapped("BOOT0", Async::new(boot, behaviour));
     }
 }
 
@@ -38,6 +44,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 #[derive(Clone)]
 struct Boot {
     pin: Pin,
+    /// Where the main flash and the SRAM are.
+    flash: u32,
+    ram: u32,
 }
 
 /// The boot pin has no registers, so the chip never maps an address to it.
@@ -54,21 +63,45 @@ impl MemoryMapped for Boot {
 impl Registers for Boot {}
 
 async fn behaviour(cx: Cx<Boot>) {
-    let Pin { net, input } = cx.regs(|boot| boot.pin);
+    let Boot { pin: Pin { net, input }, flash, ram } = cx.regs(|boot| boot.clone());
+    // The level as the chip came out of reset, and when that was.
+    let sampled = || {
+        let since = cx.running_since().expect("a reset starts the function again");
+        cx.nets(|nets, clock| {
+            let at = clock.time_of_edge(since);
+            (nets.reading_at(input, at), at)
+        })
+    };
     // The reset logic takes hold of the chip in the first cycle after
     // power-on, which starts this function again. So a cycle on, the chip has
     // been let go for good.
     cx.running().await;
-    cx.clocks(1).await;
-    let since = cx.running_since().expect("a reset starts the function again");
-    let (level, at) = cx.nets(|nets, clock| {
-        let at = clock.time_of_edge(since);
-        (nets.reading_at(input, at), at)
+    let loaded = cx.access(|_, bus| bus.shared::<Shared>().loaded);
+    let from_ram = |level| level == Level::High && !loaded.nboot1;
+    let mapped = from_ram(sampled().0);
+    cx.access(|_, bus| {
+        let (memory, addr) =
+            if mapped { (BootMemory::Sram, ram) } else { (BootMemory::Flash, flash) };
+        let shared = bus.shared_mut::<Shared>();
+        (shared.booted_from, shared.at_zero) = (memory, memory);
+        bus.memory(MemoryRequest::Show { at: 0, addr });
     });
-    if level == Level::High {
+    cx.clocks(1).await;
+    let (level, at) = sampled();
+    if level == Level::High && loaded.nboot1 {
         cx.fault(PeripheralFault::Unmodelled {
-            what: "booting from the system memory or the SRAM, as BOOT0 is high at reset,",
+            what: "booting from the system memory, as BOOT0 is high at reset,",
         });
+    } else if from_ram(level) && loaded.read_protected {
+        cx.fault(PeripheralFault::Unmodelled {
+            what: "booting from the SRAM, as BOOT0 is high at reset, with the read protection on",
+        });
+    } else if from_ram(level) != mapped || mapped && cx.last_reset().is_none() {
+        // The core has begun from the other memory. That is so in a chip that
+        // skips its start-up, whose core has its reset vector from when the
+        // chip is built, before the board drives the pin.
+        let cause = cx.last_reset().map_or(Reset::PowerOn, |(cause, _)| cause);
+        cx.access(|_, bus| bus.hold_in_reset(cause));
     } else if let Some(finding) = Finding::unclear_input(level, net, at, "the BOOT0 pin") {
         cx.report(finding);
     }

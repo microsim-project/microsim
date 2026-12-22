@@ -5,7 +5,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, SourceId};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::py32f030::{Config, Param, Standalone, device};
 
@@ -131,7 +131,7 @@ fn a_port_takes_byte_writes_and_setting_a_bit_wins_over_resetting_it() {
 }
 
 /// RM table 3-3: with BOOT0 at 1, the system memory is the boot area with
-/// nBOOT1 at 1, as shipped, and neither it nor the SRAM is modelled as one.
+/// nBOOT1 at 1, as shipped, and it is not modelled.
 #[test]
 fn a_high_level_on_boot0_at_power_on_is_a_fault() {
     for config in [Config::new(device()).skip_start_up(), Config::new(device())] {
@@ -286,4 +286,73 @@ fn every_chip_has_the_pulls_of_its_datasheet() {
             assert_eq!(resistance, Some(limits), "{} {symbol}", device.name);
         }
     }
+}
+
+const FLASH: u32 = 0x0800_0000;
+const SRAM: u32 = 0x2000_0000;
+
+/// Put a stack pointer, a reset vector and `b .` at 8 into the SRAM.
+fn load_into_sram(mcu: &mut Standalone) {
+    let words = [0x2000_0C00_u32, SRAM + 9, 0xE7FE_E7FE];
+    let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: SRAM, data }]).unwrap();
+}
+
+/// SYSCFG_CFGR1's MEM_MODE, with SYSCFG clocked by RCC_APBENR2.
+fn mem_mode(mcu: &mut Standalone) -> u32 {
+    mcu.write(0x4002_1040, Size::Word, 1).unwrap();
+    mcu.read(0x4001_0000, Size::Word).unwrap() & 0b11
+}
+
+/// RM table 3-3: with BOOT0 at 1 and nBOOT1 at 0, the SRAM is the boot area.
+/// Section 3.5: "the CPU fetches the top-of-stack value from address
+/// 0x0000 0000, then starts code executes from the boot memory". Section
+/// 10.1.1: MEM_MODE is 11 then.
+#[test]
+fn boot0_high_with_nboot1_at_0_boots_from_the_sram() {
+    let config = || Config::new(device()).option("NBOOT1", 0);
+    for config in [config().skip_start_up(), config()] {
+        let mut mcu = chip(config, IDLE);
+        load_into_sram(&mut mcu);
+        let boot0 = bench(&mut mcu, "PF4");
+        mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+        mcu.run_to(Time::from_ms(10)).unwrap();
+        assert!(!mcu.chip.held_in_reset());
+        assert_eq!((mcu.cpu.pc, mcu.cpu.sp()), (SRAM + 8, 0x2000_0C00));
+        assert_eq!(mcu.read(0, Size::Word), Ok(0x2000_0C00));
+        assert_eq!(mem_mode(&mut mcu), 0b11);
+    }
+}
+
+/// RM table 3-3: with BOOT0 at 0, main flash is the boot area whatever nBOOT1
+/// is, at every reset.
+#[test]
+fn each_reset_picks_the_boot_memory_anew() {
+    let mut mcu = chip(Config::new(device()).option("NBOOT1", 0).skip_start_up(), IDLE);
+    load_into_sram(&mut mcu);
+    let boot0 = bench(&mut mcu, "PF4");
+    for (level, mode, code) in
+        [(Drive::HighZ, 0, FLASH), (Drive::High, 0b11, SRAM), (Drive::Low, 0, FLASH)]
+    {
+        let now = mcu.now();
+        mcu.nets_mut().drive(boot0, level, now);
+        mcu.reset(Reset::Software).unwrap();
+        mcu.run_to(now + Time::from_ms(10)).unwrap();
+        assert_eq!(mem_mode(&mut mcu), mode, "{level:?}");
+        let sp = mcu.read(code, Size::Word).unwrap();
+        assert_eq!(mcu.read(0, Size::Word), Ok(sp), "{level:?}");
+        assert_eq!(mcu.cpu.sp(), sp, "{level:?}");
+    }
+}
+
+/// RM section 4.6.2 has the main flash out of reach of a chip that boots from
+/// the SRAM with the read protection on.
+#[test]
+fn booting_from_the_sram_with_the_read_protection_on_is_refused() {
+    let config = Config::new(device()).option("NBOOT1", 0).option("RDP", 0xBB);
+    let mut mcu = chip(config.skip_start_up(), IDLE);
+    let boot0 = bench(&mut mcu, "PF4");
+    mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+    let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+    assert!(text.contains("with the read protection on"), "{text}");
 }

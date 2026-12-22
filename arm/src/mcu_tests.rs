@@ -1937,3 +1937,47 @@ fn a_chip_with_an_armv7m_core_without_memory_at_address_0_is_refused() {
         })
     );
 }
+
+/// Has address 0 show the memory at the address that is written to it.
+#[derive(Clone)]
+struct ShowRegs;
+
+impl MemoryMapped for ShowRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        addr: u32,
+        bus: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        bus.memory(MemoryRequest::Show { at: 0, addr });
+        Ok(())
+    }
+}
+
+impl Registers for ShowRegs {}
+
+#[test]
+fn a_peripheral_changes_the_memory_that_an_alias_shows() {
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x800, true, 0);
+    builder.peripheral("SHOW", LED, LED + 3, Async::new(ShowRegs, async |_| ()));
+    let mut mcu = Standalone::new(builder).unwrap();
+    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    mcu.write(LED, Size::Word, RAM).unwrap();
+    mcu.write(4, Size::Word, 0x1234_5678).unwrap();
+    assert_eq!(mcu.read(RAM + 4, Size::Word), Ok(0x1234_5678));
+    // The RAM is smaller than the flash that 0 showed.
+    assert!(mcu.read(0x800, Size::Word).is_err());
+    mcu.write(LED, Size::Word, FLASH).unwrap();
+    assert_eq!(mcu.read(0, Size::Word), Ok(0x2000_1000));
+    _ = mcu.write(LED, Size::Word, 0x3000_0000);
+    assert!(mcu.run(10).is_err());
+}

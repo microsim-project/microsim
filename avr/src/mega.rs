@@ -800,6 +800,7 @@ impl chip::Memory for Memory {
             MemoryRequest::Close(_)
             | MemoryRequest::Open(_)
             | MemoryRequest::Guard { .. }
+            | MemoryRequest::Show { .. }
             | MemoryRequest::PowerOff(_) => {
                 return Err(refused());
             }

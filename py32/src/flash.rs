@@ -52,7 +52,7 @@
 //!
 //! The chip takes new options in this way, but for a WWDG_SW, which is a fault
 //! if it is loaded with another value than the chip was built with. nBOOT1 has
-//! no effect that is modelled: see [`crate::gpio`].
+//! an effect only with BOOT0 high: see [`crate::gpio`].
 // TODO: a WWDG_SW that firmware changes, once a hardware window watchdog is
 // modelled.
 //!
@@ -105,7 +105,8 @@ use microsim_core::units::Voltage;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::reset::Thresholds;
 use microsim_stm32::{
-    Context, FlashTimes, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
+    BootMemory, Context, FlashTimes, LoadedOptions, ModelledRegister, Names, PeripheralDescription,
+    Shared,
 };
 
 use crate::Description;
@@ -421,7 +422,7 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         return;
     }
     let access = cx.deferred().await;
-    let answer = if cx.regs(|regs| regs.is_flash(access.addr)) {
+    let answer = if cx.access(|regs, bus| regs.is_flash(access.addr, bus)) {
         Ok(read(cx, access.addr, access.size).await)
     } else {
         cx.access(|regs, bus| regs.perform(&access, bus))
@@ -497,17 +498,23 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 
 impl Regs {
     /// Whether `addr` is in the main flash, or where it shows at 0.
-    fn is_flash(&self, addr: u32) -> bool {
+    fn is_flash(&self, addr: u32, cx: &BusCx) -> bool {
         let (start, size) = self.flash;
-        addr < size || (start..start + size).contains(&addr)
+        let shown = cx.shared::<Shared>().at_zero == BootMemory::Flash;
+        shown && addr < size || (start..start + size).contains(&addr)
+    }
+
+    /// The SRAM that shows at 0 is smaller than the flash, whose addresses from
+    /// 0 are this peripheral's.
+    fn check_address(&self, addr: u32) -> Result<(), PeripheralFault> {
+        if addr < self.flash.1 { Err(PeripheralFault::BadDataAddress { addr }) } else { Ok(()) }
     }
 
     /// The option that was loaded with another value than the chip was built
     /// with, if the model cannot follow it.
     fn changed_option(&self) -> Option<&'static str> {
         let user = self.loaded[0] ^ self.built[0];
-        // Section 4.8.6. nBOOT1 has no effect while BOOT0 is low at reset, as
-        // it has to be.
+        // Section 4.8.6.
         (user & 1 << 13 != 0).then_some("a WWDG_SW that firmware changed (FLASH_OPTR)")
     }
 
@@ -541,7 +548,13 @@ impl Regs {
             let rising = self.brown_out[(user >> 9 & 0b111) as usize];
             Thresholds { rising, falling: Voltage::from_uv(rising.as_uv() - HYSTERESIS.as_uv()) }
         });
-        LoadedOptions { nrst_mode, hardware_watchdog: user & 1 << 12 == 0, brown_out }
+        LoadedOptions {
+            nrst_mode,
+            hardware_watchdog: user & 1 << 12 == 0,
+            brown_out,
+            nboot1: user & 1 << 15 != 0,
+            read_protected: is_read_protected(self.loaded),
+        }
     }
 
     fn duration(&self, operation: &Operation) -> Time {
@@ -911,9 +924,10 @@ impl MemoryMapped for Regs {
     /// The flash's memory answers itself, but not while an operation has it
     /// closed.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        if self.is_flash(addr) {
+        if self.is_flash(addr, cx) {
             return self.defer(cx);
         }
+        self.check_address(addr)?;
         let (mask, shift) = lanes(addr, size);
         if (OPTIONS..OPTIONS + PAGE).contains(&addr) {
             if self.busy {
@@ -935,9 +949,10 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if self.is_flash(addr) {
+        if self.is_flash(addr, cx) {
             return self.write_flash(addr, size, value, cx);
         }
+        self.check_address(addr)?;
         if (OPTIONS..OPTIONS + PAGE).contains(&addr) {
             return refused("a write to the option bytes other than through FLASH_OPTR");
         }

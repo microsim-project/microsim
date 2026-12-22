@@ -764,6 +764,9 @@ impl Chip {
         self.running_since = Some(cycle);
         self.domains.note_running(cycle);
         self.start_from = start_from;
+        // The core reads its reset vector as the reset ends, when the memory
+        // that has it may hold something else than as the reset began.
+        self.core_reset = true;
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 

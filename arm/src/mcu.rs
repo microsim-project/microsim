@@ -234,7 +234,8 @@ impl chip::Memory for Memory {
     }
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
-    /// requests, but that a writable one can lose its supply.
+    /// requests, but that a writable one can lose its supply, and any can be
+    /// shown where [`Layout::alias`] shows one.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         if let MemoryRequest::PowerOff(addr) = request {
             let stored = |region: &Region| region.writes == Writes::Stored;
@@ -244,11 +245,19 @@ impl chip::Memory for Memory {
             region.data.fill(region.fill);
             return Ok(());
         }
+        if let MemoryRequest::Show { at, addr } = request {
+            let found = self.locate(addr, Size::Byte);
+            let (region, _) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+            let alias = self.aliases.iter_mut().find(|&&mut (base, _)| base == at);
+            alias.ok_or(ComponentFault::BadDataAddress { addr: at })?.1 = region;
+            return Ok(());
+        }
         let (MemoryRequest::Close(addr)
         | MemoryRequest::Open(addr)
         | MemoryRequest::Program { addr, .. }
         | MemoryRequest::Erase { addr, .. }
         | MemoryRequest::Guard { addr, .. }
+        | MemoryRequest::Show { addr, .. }
         | MemoryRequest::PowerOff(addr)) = request;
         let (index, offset) = self
             .locate(addr, Size::Byte)
@@ -273,7 +282,9 @@ impl chip::Memory for Memory {
                 self.guards.retain(|&(guarded, _)| guarded != index);
                 self.guards.extend(guard.map(|guard| (index, guard)));
             }
-            MemoryRequest::PowerOff(_) => unreachable!("it is served above"),
+            MemoryRequest::PowerOff(_) | MemoryRequest::Show { .. } => {
+                unreachable!("they are served above")
+            }
         }
         Ok(())
     }

@@ -185,6 +185,10 @@ pub struct Shared {
     pub nrst: Option<(char, usize)>,
     /// The options in force. Change them with [`Shared::load_options`].
     pub loaded: LoadedOptions,
+    /// The memory that the chip booted from, and the one that address 0 shows
+    /// now.
+    pub booted_from: BootMemory,
+    pub at_zero: BootMemory,
 }
 
 /// What the option bytes in force say to peripherals other than the flash.
@@ -198,6 +202,18 @@ pub struct LoadedOptions {
     pub hardware_watchdog: bool,
     /// The thresholds of the brown-out reset, if it is on.
     pub brown_out: Option<reset::Thresholds>,
+    /// The option nBOOT1, for a chip whose boot pin selects between other
+    /// memories than main flash by it.
+    pub nboot1: bool,
+    /// The flash is under read protection.
+    pub read_protected: bool,
+}
+
+/// A memory that address 0 can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMemory {
+    Flash,
+    Sram,
 }
 
 impl Shared {
@@ -233,10 +249,14 @@ impl Shared {
             exti_lines: 0,
             hsi: None,
             nrst: None,
+            booted_from: BootMemory::Flash,
+            at_zero: BootMemory::Flash,
             loaded: LoadedOptions {
                 nrst_mode: reset::NrstMode::Bidirectional,
                 hardware_watchdog: false,
                 brown_out: None,
+                nboot1: true,
+                read_protected: false,
             },
         }
     }
@@ -1962,9 +1982,9 @@ fn describe<K>(
         }
     }
     cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
-    // Only the flash knows of a brown-out reset, and has said so already.
-    let brown_out = cx.shared.loaded.brown_out;
-    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog, brown_out });
+    // A flash that knows of the others has set them already.
+    let loaded = cx.shared.loaded;
+    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog, ..loaded });
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
