@@ -298,8 +298,7 @@
 //! the core's accesses to TIMx_DMAR, which the
 //! manual describes only for the DMA, a burst that reaches TIMx_DCR or
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
-//! narrow for, writing TIM2's TIMx_CNT with UIFREMAP set while `CNT[31]` is 1,
-//! as UIFCPY hides what happens to it, CCxNE on a channel that captures,
+//! narrow for, CCxNE on a channel that captures,
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
@@ -3675,15 +3674,11 @@ impl Regs {
     }
 
     fn write_cnt(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        // UIFCPY is read-only. A 16-bit counter has nothing at bit 31
-        // without it either, and takes the bit as before.
-        let remapped = self.cr1 & UIFREMAP != 0;
-        if remapped && self.cnt & UIFCPY != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "writing TIMx_CNT with UIFREMAP set while CNT[31] is 1",
-            });
-        }
-        let value = if remapped || self.caps.counter <= 0xFFFF { value & !UIFCPY } else { value };
+        // UIFCPY is read-only, and only reads see it. A write of a 32-bit
+        // counter takes bit 31 as `CNT[31]`, with UIFREMAP set or not, as a
+        // revision B STM32G071 does. A 16-bit counter has nothing at bit 31,
+        // and takes the bit as before.
+        let value = if self.caps.counter <= 0xFFFF { value & !UIFCPY } else { value };
         if value & !self.caps.counter != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CNT" });
         }

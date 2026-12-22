@@ -252,28 +252,34 @@ fn tim2_captures_all_32_bits() {
     assert!((0x1234_0010..0x1234_0018).contains(&ccr1), "{ccr1:#x}");
 }
 
-/// RM0444 rev 6 sections 22.4.12 and 22.4.13: bit 31 of TIM2_CNT is
+/// RM0444 rev 6 sections 22.4.12 and 22.4.13: bit 31 of TIM2_CNT reads as
 /// CNT[31], or UIFCPY, a read-only copy of UIF, with UIFREMAP set in
-/// TIMx_CR1 (section 22.4.1). What a write does to CNT[31] while UIFCPY
-/// hides it is not settled, so a write while it is 1 is refused.
+/// TIMx_CR1 (section 22.4.1).
+///
+/// The manual leaves open what a write does to CNT[31] while UIFCPY hides it.
+/// A revision B STM32G071 on a NUCLEO-G071RB takes bit 31 of the written
+/// value as CNT[31] either way (ENG-1147, 2026-12-22). With CNT 0x8000_0005
+/// and UIFREMAP set, a write of 7 makes it 7. With UIF set, a write of
+/// 0x8000_0009 makes it 0x8000_0009.
 #[test]
 fn bit_31_of_tim2_cnt_is_uifcpy_with_uifremap() {
     let mut mcu = chip();
     let uifremap = 1 << 11;
-    write(&mut mcu, TIM2 + 0x24, 0x8000_0001).unwrap();
-    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0001));
+    write(&mut mcu, TIM2 + 0x24, 0x8000_0005).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0005));
     write(&mut mcu, TIM2, uifremap).unwrap();
-    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x0000_0001));
-    let refusal = refused("TIM2", "writing TIMx_CNT with UIFREMAP set while CNT[31] is 1");
-    assert_eq!(write(&mut mcu, TIM2 + 0x24, 5), refusal);
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x0000_0005));
+    write(&mut mcu, TIM2 + 0x24, 7).unwrap();
     write(&mut mcu, TIM2, 0).unwrap();
-    write(&mut mcu, TIM2 + 0x24, 5).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(7), "the write cleared CNT[31]");
     write(&mut mcu, TIM2, uifremap).unwrap();
     // UG sets UIF and clears the counter (section 22.4.6).
     write(&mut mcu, TIM2 + 0x14, 1).unwrap();
     assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0000));
-    write(&mut mcu, TIM2 + 0x24, 0x8000_0007).unwrap();
-    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0007));
+    write(&mut mcu, TIM2 + 0x24, 0x8000_0009).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0009));
+    write(&mut mcu, TIM2, 0).unwrap();
+    assert_eq!(mcu.read(TIM2 + 0x24, Size::Word), Ok(0x8000_0009), "the write set CNT[31]");
 }
 
 /// RM0444 rev 6 section 22.4.25: TIM2_AF1's ETRSEL 0011 selects the LSE,
