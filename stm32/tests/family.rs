@@ -30,6 +30,7 @@ const OTHER: Family = Family {
     remaps: &[],
     stops: None,
     factory: &[],
+    calibration: |_, _| Vec::new(),
 };
 
 fn model(kind: &str) -> Option<Model> {

@@ -74,6 +74,9 @@ could have been, and the bits in which the results differ are unknown.
 The past is fixed: a test sets a quantity only for times still to come, so a
 run stays deterministic.
 
+The temperature of a chip's die, which its own temperature sensor measures, is
+one value for the whole run: `Config::temperature`.
+
 ## Test programs
 
 Small programs are written in the test itself, in assembly, with

@@ -1194,6 +1194,31 @@ typical = "1.2 V"
 maximum = "1.23 V"
 checked = true
 
+# DS table 5-27: the temperature sensor's voltage at 30 C.
+[parameter.V30]
+type = "voltage"
+minimum = "0.742 V"
+typical = "0.76 V"
+maximum = "0.785 V"
+conditions = "TJ = 30 C"
+checked = true
+
+# DS table 5-27: how much that rises for each degree.
+[parameter.Avg_Slope]
+type = "voltage"
+minimum = "2.3 mV"
+typical = "2.5 mV"
+maximum = "2.7 mV"
+conditions = "for each degree C"
+checked = true
+
+# DS table 5-27: the least sampling time of the temperature sensor, which
+# firmware has to keep to.
+[parameter.tS_temp]
+type = "time"
+minimum = "9 us"
+checked = true
+
 # DS section 5.3.3: the voltage detector's thresholds for a rising VCC. Those
 # for a falling one are 0.1 V lower.
 [parameter.VPVD0]

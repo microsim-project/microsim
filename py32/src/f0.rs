@@ -42,6 +42,7 @@ pub const FAMILY: Family = Family {
     remaps: &[],
     stops: Some(pwr::stops),
     factory: &FACTORY,
+    calibration: adc::calibration,
 };
 
 /// The PY32F003's family, which differs in its limits.
@@ -67,32 +68,34 @@ pub const F002A_FAMILY: Family = Family {
 };
 
 /// The factory configuration bytes of the PY32F002A that have a model:
-/// PY32F002A Reference Manual V1.4 table 4-6 has those for the HSI at 8 MHz and
-/// 24 MHz.
-const F002A_FACTORY: [(u32, u32); 12] = {
-    let mut words = [(0, 0); 12];
+/// PY32F002A Reference Manual V1.4 table 4-6 has those of the flash and the HSI
+/// for 8 MHz and 24 MHz.
+const F002A_FACTORY: [(u32, u32); 15] = {
+    let mut words = [(0, 0); 15];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
             0 => rcc::FACTORY[1],
             1 => rcc::FACTORY[4],
             2..7 => flash::FACTORY[index - 2 + 5],
-            _ => flash::FACTORY[index - 7 + 20],
+            7..12 => flash::FACTORY[index - 7 + 20],
+            _ => adc::FACTORY[index - 12],
         };
         index += 1;
     }
     words
 };
 
-/// The factory configuration bytes that have a model: [`rcc::FACTORY`] and
-/// [`flash::FACTORY`].
-const FACTORY: [(u32, u32); 30] = {
-    let mut words = [(0, 0); 30];
+/// The factory configuration bytes that have a model: [`rcc::FACTORY`],
+/// [`flash::FACTORY`] and [`adc::FACTORY`].
+const FACTORY: [(u32, u32); 33] = {
+    let mut words = [(0, 0); 33];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
             0..5 => rcc::FACTORY[index],
-            _ => flash::FACTORY[index - 5],
+            5..30 => flash::FACTORY[index - 5],
+            _ => adc::FACTORY[index - 30],
         };
         index += 1;
     }

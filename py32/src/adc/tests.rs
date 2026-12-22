@@ -7,6 +7,7 @@
 //! cycles.
 
 use microsim_core::param::Param;
+use microsim_core::units::Voltage;
 
 use super::*;
 use crate::py32f030::{Config, device};
@@ -583,13 +584,141 @@ fn a_hasty_conversion_of_vrefint_is_a_finding() {
     assert_eq!(b.kinds(), [FindingKind::SetupTime; 2], "16 us long, 3.5 us after VREFEN");
 }
 
-/// RM section 14.8: VREFEN enables VREFINT. The temperature sensor has no
-/// model.
+/// The bench with the temperature sensor on and selected, sampled for 239.5
+/// cycles at 8 MHz, 30 µs, from 200 µs after TSEN.
+fn with_sensor(config: Config) -> Bench {
+    let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
+    b.mcu.set_volts(VCC);
+    b.at(100).set(reg::CHSELR, 1 << 11).set(reg::CCR, TSEN).set(reg::SMPR, 7).wait(1600);
+    b
+}
+
+/// DS table 5-27: the sensor's voltage is 0.76 V at 30 °C and rises by 2.5
+/// mV/°C, typically, from 0.742 V and 2.3 mV/°C to 0.785 V and 2.7 mV/°C.
 #[test]
-fn an_internal_channel_that_is_off_or_has_no_model_is_a_fault() {
-    for (channel, why) in [(12, "VREFEN clear"), (11, "temperature sensor")] {
-        let mut b = bench();
-        b.set(reg::CHSELR, 1 << channel);
+fn channel_11_is_the_temperature_sensor() {
+    let cases = [
+        (Param::Typical, 30.0, 0.76),
+        (Param::Typical, 85.0, 0.8975),
+        (Param::Typical, -40.0, 0.585),
+        (Param::Minimum, 80.0, 0.857),
+        (Param::Maximum, 80.0, 0.92),
+    ];
+    for (param, celsius, volts) in cases {
+        let config = Config::new(device()).temperature(celsius);
+        let config = config.param("V30", param).and_then(|config| config.param("Avg_Slope", param));
+        let mut b = with_sensor(config.unwrap());
+        b.start();
+        assert_eq!(b.result(), code(volts), "{param:?} at {celsius} degrees C");
+        assert!(b.kinds().is_empty());
+    }
+}
+
+/// RM section 14.8: "Temperature (in °C) = (85 °C - 30 °C) / (TSCAL2 - TSCAL1)
+/// × (TSDATA - TSCAL1) + 30 °C", with TSCAL1 at 0x1FFF_0F14 and TSCAL2 at
+/// 0x1FFF_0F18. "Each chip has subtle differences", which these calibrate out.
+/// A code is 0.32 °C, so the rounding of all three is within a degree.
+#[test]
+fn the_calibration_words_give_the_temperature_on_every_chip() {
+    for param in [Param::Minimum, Param::Typical, Param::Maximum] {
+        for celsius in [-40.0, 25.0, 85.0] {
+            let config = Config::new(device()).temperature(celsius);
+            let config = config.param("V30", param);
+            let mut b = with_sensor(config.and_then(|c| c.param("Avg_Slope", param)).unwrap());
+            let mut word = |address| f64::from(b.mcu.read(address, Size::Word).unwrap());
+            let (low, high) = (word(0x1FFF_0F14), word(0x1FFF_0F18));
+            b.start();
+            let data = f64::from(b.result());
+            let measured = 55.0 / (high - low) * (data - low) + 30.0;
+            assert!((measured - celsius).abs() < 1.0, "{measured}, not {celsius}, on {param:?}");
+        }
+    }
+}
+
+/// The calibration of a chip whose parameters are typical is that in the
+/// family's table.
+#[test]
+fn the_factory_words_of_a_typical_chip_are_its_calibration() {
+    let mut b = bench();
+    for (address, value) in FACTORY {
+        assert_eq!(b.mcu.read(address, Size::Word), Ok(value), "{address:#x}");
+    }
+    let config = Config::new(device()).factory_word(TS_CAL1, 950).unwrap();
+    let mut b = Bench::with(config, ADC);
+    assert_eq!(b.mcu.read(TS_CAL1, Size::Half), Ok(950), "as the test chose it");
+}
+
+/// AN1065 V1.6 section 4.3 and appendix 2: the word at 0x1FFF_0E20 has VREFINT
+/// in its upper half, whose bytes are BCD, volts and tenths and then hundredths
+/// and thousandths. The lower half is the complement.
+#[test]
+fn the_word_at_1fff_0e20_is_the_chips_vrefint_in_bcd() {
+    for (volts, word) in
+        [("1.17 V", 0x1170_EE8F), ("1.2 V", 0x1200_EDFF), ("1.2288 V", 0x1229_EDD6)]
+    {
+        let config = Config::new(device()).param("VREFINT", volts).unwrap();
+        let mut b = Bench::with(config, ADC);
+        assert_eq!(b.mcu.read(0x1FFF_0E20, Size::Word), Ok(word), "{volts}");
+        assert!(b.mcu.read(0x1FFF_0E24, Size::Word).is_err(), "the unique ID has no model");
+    }
+}
+
+/// PY32F003 Reference Manual V1.5 section 14.8: "TSCAL2 represents the
+/// calibration value of the 105 °C temperature sensor" on the x7 version, and
+/// of 85 °C on the x6. The PY32F030's manual has 85 °C alone.
+#[test]
+fn ts_cal2_is_at_105_degrees_on_the_py32f003_for_105_degrees() {
+    use crate::{py32f003, py32f030};
+    let typical = [("V30", 760_000), ("Avg_Slope", 2_500), ("VREFINT", 1_200_000)];
+    let voltages = typical.map(|(symbol, uv)| (symbol.to_owned(), Voltage::from_uv(uv))).into();
+    let ts_cal2 = |part: Description| calibration(&part, &voltages)[1];
+    let hot = code(0.76 + 0.0025 * 75.0);
+    assert_eq!(ts_cal2(py32f003::part("PY32F003F18P7").unwrap()), (TS_CAL2, hot));
+    assert_eq!(ts_cal2(py32f003::part("PY32F003F68P7-E").unwrap()), (TS_CAL2, hot));
+    assert_eq!(ts_cal2(py32f003::part("PY32F003F18P6").unwrap()), (TS_CAL2, code(0.8975)));
+    assert_eq!(ts_cal2(py32f030::part("PY32F030K28T7").unwrap()), (TS_CAL2, code(0.8975)));
+}
+
+/// DS table 5-27: the sensor takes up to 120 µs to start, and has to be sampled
+/// for at least 9 µs. PY32F003 Datasheet V1.9 table 5-24 has 15 µs for that.
+#[test]
+fn a_hasty_conversion_of_the_temperature_sensor_is_a_finding() {
+    use crate::py32f003;
+    // At 8 MHz, 71.5 cycles are 8.9 µs, and 239.5 are 29.9 µs. At 4 MHz, 41.5
+    // cycles are 10.4 µs.
+    let cases = [
+        (device(), 7, 0, 1600, true),
+        (device(), 6, 0, 1600, false),
+        (device(), 5, 1 << 28, 1600, true),
+        (py32f003::device(), 5, 1 << 28, 1600, false),
+        (device(), 7, 0, 160, false),
+    ];
+    for (chip, smp, ckmode, wait, fine) in cases {
+        let mut b = Bench::with(Config::new(chip).temperature(25.0), ADC);
+        b = b.enable(RCC_APBENR2, 1 << 20);
+        b.mcu.sim.allow(FindingKind::SetupTime);
+        b.at(100).set(reg::CHSELR, 1 << 11).set(reg::SMPR, smp).set(reg::CFGR2, ckmode);
+        b.set(reg::CCR, TSEN).set(reg::CR, ADEN).wait(wait).set(reg::CR, ADSTART);
+        b.until(EOC);
+        assert_eq!(b.kinds().is_empty(), fine, "{}, SMP {smp}, {wait}", chip.name);
+    }
+}
+
+/// RM section 14.8: VREFEN enables VREFINT, and TSEN the temperature sensor. DS
+/// table 5-4: the junction may be at -40 °C to 110 °C, on the x7 version.
+#[test]
+fn an_internal_channel_that_is_off_or_has_nothing_to_measure_is_a_fault() {
+    let config = || Config::new(device());
+    let cases = [
+        (config(), 12, 0, "VREFEN clear"),
+        (config().temperature(25.0), 11, 0, "TSEN clear"),
+        (config(), 11, TSEN, "without a temperature"),
+        (config().temperature(111.0), 11, TSEN, "outside -40 to 110"),
+        (config().temperature(f64::NAN), 11, TSEN, "outside -40 to 110"),
+    ];
+    for (config, channel, ccr, why) in cases {
+        let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
+        b.set(reg::CHSELR, 1 << channel).set(reg::CCR, ccr);
         let start = b.start();
         let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
         assert!(text.contains(why), "{text}");

@@ -38,6 +38,18 @@
 //! the reference takes to start, tstart_vrefint of DS table 5-28, is a finding,
 //! as is one that takes less than the 20 µs that AN1065 section 4.3 asks for.
 //!
+//! Channel 11 is the temperature sensor, which puts out V30 at 30 °C and
+//! Avg_Slope more for each degree above, parameters of the chip's description
+//! from DS table 5-27. The test gives the temperature, as
+//! [`Config::temperature`](crate::Config::temperature). A conversion of it that
+//! samples for less than tS_temp, or ends its sampling within the 120 µs that
+//! the sensor takes to start, tSTART, is a finding. Puya's HAL waits only 10 µs
+//! after it sets TSEN.
+//!
+//! Production measures the sensor at 30 °C and 85 °C with VCC at 3.3 V, and
+//! VREFINT, and programs the results into words that the chip's parameters give
+//! here: see [`calibration`].
+//!
 //! ADEN enables the ADC, which takes 8 cycles of its clock (figure 14-2). A
 //! conversion started within them waits for their end, but is a finding, as
 //! AN1065 says that it affects the accuracy. Software cannot clear ADEN
@@ -70,7 +82,8 @@
 //! edge after the flag rises.
 //!
 //! Not modelled, and a fault: hardware triggers (EXTEN), as the timers have no
-//! TRGO, and the temperature sensor.
+//! TRGO, the temperature sensor without a temperature for it to measure, and
+//! one that changes during the run.
 //!
 //! What the documents rule out or leave open is a fault too:
 //!
@@ -86,7 +99,10 @@
 //! - a conversion while the pin of any channel is above VCC + 0.3 V, even of
 //!   one that is not in use (AN1065 section 4.2)
 //! - watchdog thresholds with bits set that the resolution lacks (table 14-3)
+//! - the temperature sensor outside the -40 °C to 110 °C of the junction (DS
+//!   table 5-4)
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -97,7 +113,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dmamux::ready_of;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
 };
 
 use crate::rcc::HSI;
@@ -217,11 +233,83 @@ const VREFINT_START: Time = Time::from_us(15);
 /// The least time that a conversion of VREFINT may take. AN1065 section 4.3.
 const VREFINT_CONVERSION: Time = Time::from_us(20);
 
+/// tSTART of the temperature sensor, at most. DS table 5-27.
+const TEMPERATURE_START: Time = Time::from_us(120);
+
+/// TJ of the x7 parts. DS table 5-4. The x6 parts end at 90 °C.
+const JUNCTION: RangeInclusive<f64> = -40.0..=110.0;
+
 /// The code of a full-scale input. Section 14.8.
 const FULL_SCALE: f64 = 4095.0;
 
 /// What reads of the inputs are reported as.
 const BY: &str = "an ADC input";
+
+/// The factory's words with measurements of a typical chip: TS_CAL1, TS_CAL2
+/// and the voltage of VREFINT. See [`calibration`].
+pub const FACTORY: [(u32, u32); 3] = [(TS_CAL1, 943), (TS_CAL2, 1114), (VREFINT_CAL, 0x1200_EDFF)];
+const TS_CAL1: u32 = 0x1FFF_0F14;
+const TS_CAL2: u32 = 0x1FFF_0F18;
+const VREFINT_CAL: u32 = 0x1FFF_0E20;
+
+/// The temperature sensor of a chip.
+#[derive(Clone, Copy, Debug)]
+struct Sensor {
+    /// V30, in volts.
+    v30: f64,
+    /// Avg_Slope, in volts for each degree.
+    slope: f64,
+}
+
+impl Sensor {
+    fn new(voltages: &Voltages) -> Sensor {
+        let volts = |symbol| voltages.get(symbol).expect("the chip has a sensor").as_volts();
+        Sensor { v30: volts("V30"), slope: volts("Avg_Slope") }
+    }
+
+    /// Its voltage at a temperature in °C.
+    fn volts(self, celsius: f64) -> f64 {
+        self.v30 + self.slope * (celsius - 30.0)
+    }
+}
+
+/// What production measures of a chip with the parameters `voltages`, as the
+/// words of [`FACTORY`] have it.
+///
+/// TS_CAL1 and TS_CAL2 are the ADC's results for the temperature sensor at 30
+/// °C and 85 °C (section 4.5.2). Puya's LL driver has them measured with VCC at
+/// 3.3 V. On the x7 parts of the PY32F003, for up to 105 °C, TS_CAL2 is at 105
+/// °C, by section 14.8 of its Reference Manual V1.5.
+///
+/// The upper half of the word at 0x1FFF_0E20 has VREFINT in millivolts as four
+/// BCD digits, and the lower half its complement (AN1065 V1.6 section 4.3 and
+/// appendix 2).
+// TODO: check on hardware whether TS_CAL2 of the PY32F030's x7 parts is at 105
+// °C too. The PY32F030 Reference Manual V1.6 and the LL driver know only 85 °C.
+pub fn calibration(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
+    let sensor = Sensor::new(voltages);
+    let high = if chip.chip == "PY32F003" && is_x7(&chip.name) { 105.0 } else { 85.0 };
+    let result = |celsius| u32::from(code(sensor.volts(celsius), 3.3));
+    let vrefint = voltages.get("VREFINT").expect("the chip has a VREFINT").as_uv();
+    let digits = format!("{:04}", (vrefint + 500) / 1000);
+    let bcd = u32::from_str_radix(&digits, 16).expect("digits");
+    vec![
+        (TS_CAL1, result(30.0)),
+        (TS_CAL2, result(high)),
+        (VREFINT_CAL, bcd << 16 | (!bcd & 0xFFFF)),
+    ]
+}
+
+/// Whether the part `name` is one for up to 105 °C, such as the PY32F003F68P7-E
+/// (DS chapter 7).
+fn is_x7(name: &str) -> bool {
+    name.split('-').next().is_some_and(|name| name.ends_with('7'))
+}
+
+/// The ADC's 12-bit result for `volts` with VCC at `vcc`. Section 14.8.
+fn code(volts: f64, vcc: f64) -> u16 {
+    (FULL_SCALE * volts / vcc).round().clamp(0.0, FULL_SCALE) as u16
+}
 
 /// The registers of the ADC, with the reset values of section 14.10.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -239,16 +327,21 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 /// Add the ADC, with its DMA request `<name>_DMA`.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
     let signal = format!("{name}_DMA");
+    let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == "tS_temp");
+    let ts_temp = ts_temp.and_then(|parameter| parameter.time()?.minimum);
     let request = cx.signal(&signal);
     let wiring = Wiring {
         request: cx.sim.add_driver(request, INTERNAL),
         ready: cx.signal(&ready_of(&signal)),
         rails: cx.sim.rails(cx.sim.component()),
         vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
+        sensor: Sensor::new(&cx.voltages),
+        ts_temp: ts_temp.expect("the chip has a tS_temp"),
+        temperature: cx.temperature,
     };
     let regs = Regs::new(description, cx.gate(name), irq, wiring);
     let last = description.base + description.size - 1;
@@ -265,6 +358,11 @@ struct Wiring {
     rails: Option<Rails>,
     /// This chip's internal reference, in volts.
     vrefint: f64,
+    sensor: Sensor,
+    /// The least sampling time of the sensor.
+    ts_temp: Time,
+    /// The temperature of the die, in °C, if the test gives it.
+    temperature: Option<f64>,
 }
 
 /// Calibrate and convert as ADC_CR asks.
@@ -357,7 +455,7 @@ impl<'a> Run<'a> {
             let channel = self.cx.regs(|regs| regs.channel());
             halves += self.sampling;
             self.until(from + self.clock.cycles(halves)).await?;
-            let took = self.sampling + self.converting;
+            let took = (self.sampling, self.converting);
             let code = self.access(|regs, bus| regs.sample(channel, took, bus));
             halves += self.converting;
             self.until(from + self.clock.cycles(halves)).await?;
@@ -440,6 +538,8 @@ pub struct Regs {
     ready_at: u64,
     /// When VREFEN was set, while it is.
     vrefint_since: Option<Time>,
+    /// When TSEN was set, while it is.
+    sensor_since: Option<Time>,
     /// Counts ADSTART being set, so that a run of conversions can tell its own.
     starts: u64,
     /// The channel to convert next, inside a sequence.
@@ -460,6 +560,12 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
+}
+
+/// Report a conversion that is over too soon to be accurate.
+fn hasty(by: &'static str, cx: &mut BusCx) {
+    let (kind, time) = (FindingKind::SetupTime, cx.time());
+    cx.report(Finding { kind, net: None, time, by, component: () });
 }
 
 impl Regs {
@@ -485,6 +591,7 @@ impl Regs {
             calibrating: None,
             ready_at: 0,
             vrefint_since: None,
+            sensor_since: None,
             starts: 0,
             next: None,
             served: false,
@@ -612,35 +719,62 @@ impl Regs {
         let Some(since) = self.vrefint_since else {
             return undefined("a conversion of VREFINT with VREFEN clear");
         };
-        let took = Time::from_ps(halves * 500_000_000_000 / self.hz(cx));
-        let (kind, time) = (FindingKind::SetupTime, cx.time());
-        let mut late = |by| cx.report(Finding { kind, net: None, time, by, component: () });
-        if took < VREFINT_CONVERSION {
-            late("an ADC conversion of VREFINT in less than 20 us");
+        if self.lasting(halves, cx) < VREFINT_CONVERSION {
+            hasty("an ADC conversion of VREFINT in less than 20 us", cx);
         }
-        if time < since + VREFINT_START {
-            late("an ADC conversion of VREFINT within 15 us of VREFEN");
+        if cx.time() < since + VREFINT_START {
+            hasty("an ADC conversion of VREFINT within 15 us of VREFEN", cx);
         }
         Ok(self.wiring.vrefint)
     }
 
-    /// Sample `channel` as its sampling ends, in a conversion of `halves` half
-    /// cycles, and set EOSMP. The 12-bit code, if the voltage is known.
+    /// The voltage of the temperature sensor, sampled for `halves` half cycles
+    /// of the ADC's clock.
+    fn sensor(&self, halves: u64, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+        let Some(since) = self.sensor_since else {
+            return undefined("a conversion of the temperature sensor with TSEN clear");
+        };
+        let Some(celsius) = self.wiring.temperature else {
+            return refused(
+                "the ADC's temperature sensor without a temperature for it to measure \
+                 (Config::temperature)",
+            );
+        };
+        if !JUNCTION.contains(&celsius) {
+            return undefined("the ADC's temperature sensor outside -40 to 110 degrees C");
+        }
+        if self.lasting(halves, cx) < self.wiring.ts_temp {
+            hasty("an ADC sample of the temperature sensor shorter than tS_temp", cx);
+        }
+        if cx.time() < since + TEMPERATURE_START {
+            hasty("an ADC conversion of the temperature sensor within 120 us of TSEN", cx);
+        }
+        Ok(self.wiring.sensor.volts(celsius))
+    }
+
+    /// How long `halves` half cycles of the ADC's clock take.
+    fn lasting(&self, halves: u64, cx: &BusCx) -> Time {
+        Time::from_ps(halves * 500_000_000_000 / self.hz(cx))
+    }
+
+    /// Sample `channel` as its sampling ends, and set EOSMP. The 12-bit code,
+    /// if the voltage is known. The sampling took `sampling` half cycles of the
+    /// ADC's clock, and the rest of the conversion will take `converting`.
     fn sample(
         &mut self,
         channel: usize,
-        halves: u64,
+        (sampling, converting): (u64, u64),
         cx: &mut BusCx,
     ) -> Result<Option<u16>, PeripheralFault> {
         let vcc = self.vcc(cx)?;
         self.check_pins(vcc, cx)?;
         let volts = match channel {
-            VREFINT => Some(self.reference(halves, cx)?),
-            TEMPERATURE => return refused("the ADC's temperature sensor"),
+            VREFINT => Some(self.reference(sampling + converting, cx)?),
+            TEMPERATURE => Some(self.sensor(sampling, cx)?),
             channel => self.pin(channel, cx),
         };
         self.isr |= EOSMP;
-        Ok(volts.map(|volts| (FULL_SCALE * volts / vcc).round().clamp(0.0, FULL_SCALE) as u16))
+        Ok(volts.map(|volts| code(volts, vcc)))
     }
 
     /// The conversion of `channel` ends, with the 12-bit `code` if it is known:
@@ -926,10 +1060,11 @@ impl Regs {
                 self.ccsr = value & (CALSMP | CALSEL) | self.ccsr & CALFAIL & !value;
             }
             reg::CCR => {
-                self.vrefint_since = match value & VREFEN != 0 {
-                    true => self.vrefint_since.or(Some(cx.time())),
-                    false => None,
+                let since = |bit, was: Option<Time>| {
+                    (value & bit != 0).then(|| was.unwrap_or_else(|| cx.time()))
                 };
+                self.vrefint_since = since(VREFEN, self.vrefint_since);
+                self.sensor_since = since(TSEN, self.sensor_since);
                 self.ccr = value;
             }
             // ADC_DR is read-only.

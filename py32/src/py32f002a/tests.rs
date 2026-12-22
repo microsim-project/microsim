@@ -154,8 +154,10 @@ fn the_factory_words_are_those_of_table_4_6() {
     let mut addresses: Vec<_> = device().family.factory.iter().map(|&(at, _)| at).collect();
     addresses.sort_unstable();
     let timings = |first| (0..5_u32).map(move |word| first + 4 * word);
-    let trims = [0x1FFF_0F04, 0x1FFF_0F10];
-    let expected = trims.into_iter().chain(timings(0x1FFF_0F30)).chain(timings(0x1FFF_0F6C));
+    // The voltage of VREFINT, from Puya's application note AN1065 V1.6 section
+    // 4.3, the trims, and TS_CAL1 and TS_CAL2.
+    let single = [0x1FFF_0E20, 0x1FFF_0F04, 0x1FFF_0F10, 0x1FFF_0F14, 0x1FFF_0F18];
+    let expected = single.into_iter().chain(timings(0x1FFF_0F30)).chain(timings(0x1FFF_0F6C));
     assert_eq!(addresses, expected.collect::<Vec<_>>());
 }
 

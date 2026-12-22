@@ -571,7 +571,17 @@ pub struct Family {
     /// The words that production programs into each chip, by address, as on a
     /// typical chip: see [`factory`].
     pub factory: &'static [(u32, u32)],
+    /// Those of [`Family::factory`] that follow from the chip's own
+    /// parameters, given its voltages by their symbols: see
+    /// [`Context::voltages`].
+    pub calibration: Calibration,
 }
+
+/// A chip's checked parameters that are voltages, by their symbols.
+pub type Voltages = BTreeMap<String, Voltage>;
+
+/// Gives factory words of a chip, by address, from its parameters.
+pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
 
 impl Family {
     pub const C0: Family = Family {
@@ -591,6 +601,7 @@ impl Family {
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
         factory: &[],
+        calibration: |_, _| Vec::new(),
     };
 
     pub const G0: Family = Family {
@@ -609,6 +620,7 @@ impl Family {
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
         factory: &[],
+        calibration: |_, _| Vec::new(),
     };
 
     pub const F3: Family = Family {
@@ -630,6 +642,7 @@ impl Family {
         remaps: &[],
         stops: None,
         factory: &[],
+        calibration: |_, _| Vec::new(),
     };
 }
 
@@ -1125,9 +1138,12 @@ pub struct Context<'a, 'b> {
     pub flash_times: Option<FlashTimes<Time>>,
     /// This chip's value of each checked parameter that is a voltage, by its
     /// symbol, such as `"VREFINT"`.
-    pub voltages: BTreeMap<String, Voltage>,
+    pub voltages: Voltages,
     /// What this chip's pads pull through.
     pub pulls: Pulls,
+    /// The temperature of the chip's die in °C, if it is given: see
+    /// [`Config::temperature`].
+    pub temperature: Option<f64>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1164,6 +1180,7 @@ impl<'a, 'b> Context<'a, 'b> {
             flash_times: None,
             voltages: BTreeMap::new(),
             pulls: Pulls::default(),
+            temperature: None,
             options: Vec::new(),
         }
     }
@@ -1305,8 +1322,10 @@ pub struct Config {
     skip_start_up: bool,
     /// Each word of the option bytes, in the order of the description's.
     options: Vec<u32>,
-    /// The factory words, by address: see [`factory`].
+    /// The factory words that the test chose, by address: see [`factory`].
     factory: Vec<(u32, u32)>,
+    /// The temperature of the chip's die, in °C.
+    temperature: Option<f64>,
 }
 
 /// The options whose effect is modelled, besides the family's
@@ -1322,22 +1341,28 @@ impl Config {
     /// as tRSTTEMPO, are as the simulation chooses them.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        let factory = device.family.factory.to_vec();
         let params = Params::default();
-        Config { device, params, skip_start_up: false, options, factory }
+        let (factory, temperature) = (Vec::new(), None);
+        Config { device, params, skip_start_up: false, options, factory, temperature }
     }
 
     /// Set the word that production programmed at `address`, such as an
     /// oscillator's calibration, which differs from chip to chip: see
     /// [`factory`]. Refused if the family has no such word.
     pub fn factory_word(mut self, address: u32, value: u32) -> Result<Self, String> {
-        match self.factory.iter_mut().find(|(at, _)| *at == address) {
-            Some(word) => word.1 = value,
-            None => {
-                return Err(format!("the {} has no factory word {address:#x}", self.device.name));
-            }
+        if !self.device.family.factory.iter().any(|&(at, _)| at == address) {
+            return Err(format!("the {} has no factory word {address:#x}", self.device.name));
         }
+        self.factory.push((address, value));
         Ok(self)
+    }
+
+    /// The temperature of the chip's die in °C, for the whole run, which its
+    /// temperature sensor measures. Without it, converting the sensor is a
+    /// fault.
+    pub fn temperature(mut self, celsius: f64) -> Self {
+        self.temperature = Some(celsius);
+        self
     }
 
     /// Set the option `name`, such as `"NRST_MODE"`, to `value`, as a
@@ -1545,7 +1570,8 @@ impl Config {
                  IWDG has no model"
             )));
         }
-        let Config { device, params, skip_start_up, factory, options: words } = self;
+        let Config { device, params, skip_start_up, factory: chosen, temperature, options: words } =
+            self;
         let component = sim.component();
         let time = |symbol: &str, limits: &Limits<Time>| {
             params
@@ -1574,6 +1600,9 @@ impl Config {
             Some(value.map(|value| (symbol.clone(), value)).map_err(refused))
         });
         let voltages = voltages.collect::<Result<_, _>>()?;
+        let family = device.family;
+        let factory =
+            factory::words(&[family.factory, &(family.calibration)(device, &voltages), &chosen]);
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let pulls = pulls(device, &params, sim, component).map_err(refused)?;
         let options = Options {
@@ -1587,6 +1616,7 @@ impl Config {
             flash_times,
             voltages,
             pulls,
+            temperature,
             words,
         };
         describe(sim, device, core, wiring.pins, temporization, options)
@@ -1681,9 +1711,11 @@ struct Options {
     /// See [`Context::flash_times`].
     flash_times: Option<FlashTimes<Time>>,
     /// See [`Context::voltages`].
-    voltages: BTreeMap<String, Voltage>,
+    voltages: Voltages,
     /// See [`Context::pulls`], and what the driver of NRST is like.
     pulls: (Pulls, Electrical),
+    /// See [`Context::temperature`].
+    temperature: Option<f64>,
     /// See [`Context::options`].
     words: Vec<u32>,
 }
@@ -1707,6 +1739,7 @@ fn describe<K>(
         flash_times,
         voltages,
         pulls: (pulls, nrst_electrical),
+        temperature,
         words,
     } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
@@ -1732,6 +1765,7 @@ fn describe<K>(
     cx.flash_times = flash_times;
     cx.voltages = voltages;
     cx.pulls = pulls;
+    cx.temperature = temperature;
     cx.options = words;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {

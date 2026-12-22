@@ -1,12 +1,17 @@
 //! The words that production programs into a chip's information memory, such as
 //! the calibration of its oscillators.
 //!
-//! They differ from chip to chip, so a test may choose them with
-//! [`Config::factory_word`](crate::Config::factory_word). The defaults are the
-//! family's: [`Family::factory`](crate::Family::factory).
+//! They differ from chip to chip. A calibration that follows from the chip's
+//! parameters agrees with them
+//! ([`Family::calibration`](crate::Family::calibration)), and the other words
+//! are those of a typical chip ([`Family::factory`](crate::Family::factory)). A
+//! test may choose any of them with
+//! [`Config::factory_word`](crate::Config::factory_word).
 //!
 //! Firmware can read them, in any width. The rest of the information memory has
 //! no model. Reading it is a fault, and so is a write.
+
+use std::collections::BTreeMap;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -19,12 +24,28 @@ struct Factory {
     words: Vec<(u32, u32)>,
 }
 
-/// Add the factory words `words`, by address, if there are any.
+/// The words of `sources`, by address. Where several have one, the last does.
+pub(crate) fn words(sources: &[&[(u32, u32)]]) -> Vec<(u32, u32)> {
+    let words: BTreeMap<_, _> = sources.iter().copied().flatten().copied().collect();
+    words.into_iter().collect()
+}
+
+/// The most bytes between two words that the factory configuration has as a
+/// gap. Further apart, other things may be between them, such as option bytes.
+const GAP: u32 = 0x40;
+
+/// Add the factory words `words`, in the order of their addresses, if there are
+/// any.
 pub(crate) fn add(words: &[(u32, u32)], cx: &mut Context) {
-    let addresses = words.iter().map(|&(address, _)| address);
-    let (Some(first), Some(last)) = (addresses.clone().min(), addresses.max()) else { return };
+    let mut blocks = words
+        .chunk_by(|&(one, _), &(next, _)| next - one <= GAP)
+        .map(|block| (block[0].0, block[block.len() - 1].0 + 3));
+    let Some((first, last)) = blocks.next() else { return };
     let factory = Factory { words: words.to_vec() };
-    cx.builder.peripheral("factory configuration", first, last + 3, factory);
+    let id = cx.builder.peripheral("factory configuration", first, last, factory);
+    for (first, last) in blocks {
+        cx.builder.claim(id, first, last);
+    }
 }
 
 impl MemoryMapped for Factory {
@@ -59,6 +80,14 @@ mod tests {
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
+
+    /// What a test chooses goes before a calibration, and that before the
+    /// family's.
+    #[test]
+    fn the_last_source_of_a_word_has_it() {
+        let family: &[_] = &[(8, 1), (0, 1), (4, 1)];
+        assert_eq!(words(&[family, &[(4, 2), (0, 2)], &[(0, 3)]]), [(0, 3), (4, 2), (8, 1)]);
+    }
 
     /// Any width reads the bytes of a word. A word that is not there, and any
     /// write, is a fault.

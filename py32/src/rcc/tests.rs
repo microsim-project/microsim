@@ -544,8 +544,8 @@ fn firmware_calibrates_the_hsi_and_runs_at_48_mhz() {
 /// The factory's words differ per chip, but not every address has one.
 #[test]
 fn a_factory_word_that_the_chip_does_not_have_is_refused() {
-    let why = Config::new(device()).factory_word(0x1FFF_0F14, 0).unwrap_err();
-    assert_eq!(why, "the PY32F030K28T6 has no factory word 0x1fff0f14");
+    let why = Config::new(device()).factory_word(0x1FFF_0F80, 0).unwrap_err();
+    assert_eq!(why, "the PY32F030K28T6 has no factory word 0x1fff0f80");
 }
 
 /// DS table 5-16: ±3 % at 25 °C, and ±20 % over temperature.
