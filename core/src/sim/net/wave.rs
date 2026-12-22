@@ -136,14 +136,20 @@ impl Square {
     }
 }
 
-/// The edges of a clock that go one way: up, or down.
+/// The edges of a clock that go one way, up or down, or all of them.
 ///
 /// For what counts them, which then has nothing to do at each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edges {
     clock: Square,
-    /// They are where the clock falls.
-    falls: bool,
+    which: Which,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Rising,
+    Falling,
+    Both,
 }
 
 impl Edges {
@@ -155,15 +161,23 @@ impl Edges {
     /// The time of the `n`-th one after `time`, counting from 1, unless it is
     /// after all time.
     pub fn nth_after(self, time: Time, n: u64) -> Option<Time> {
-        let edge = i64::try_from(self.until(time).checked_add(n)?).ok()?.checked_mul(2)?;
-        self.clock.time_of(edge - if self.falls { 1 } else { 2 })
+        let count = i64::try_from(self.until(time).checked_add(n)?).ok()?;
+        self.clock.time_of(match self.which {
+            Which::Rising => count.checked_mul(2)? - 2,
+            Which::Falling => count.checked_mul(2)? - 1,
+            Which::Both => count - 1,
+        })
     }
 
     /// How many there are up to `time`.
     fn until(self, time: Time) -> u64 {
         // The clock's edges up to `time`, of which the first rises.
         let edges = (self.clock.last_edge(time) + 1) as u64;
-        if self.falls { edges / 2 } else { edges.div_ceil(2) }
+        match self.which {
+            Which::Rising => edges.div_ceil(2),
+            Which::Falling => edges / 2,
+            Which::Both => edges,
+        }
     }
 }
 
@@ -203,10 +217,17 @@ impl Wave {
 
     /// Its edges to `level`, high or low, if it is a clock between the two.
     pub fn edges_to(self, level: Level) -> Option<Edges> {
+        let Wave::Clock { high, low, .. } = self else { return None };
+        let which = if low == level { Which::Falling } else { Which::Rising };
+        let edges = Edges { which, ..self.edges()? };
+        (level == high || level == low).then_some(edges)
+    }
+
+    /// Its edges both ways, if it is a clock between low and high.
+    pub fn edges(self) -> Option<Edges> {
         let Wave::Clock { clock, high, low } = self else { return None };
         matches!((high, low), (Level::High, Level::Low) | (Level::Low, Level::High))
-            .then_some(Edges { clock, falls: low == level })
-            .filter(|_| level == high || level == low)
+            .then_some(Edges { clock, which: Which::Both })
     }
 
     /// The level at `time`, if it is what a net carries then.
@@ -302,6 +323,21 @@ mod tests {
         assert_eq!(square.edges_between(ns(0), ns(500)), 1);
         assert_eq!(square.edges_between(ns(500), ns(1_000)), 1);
         assert_eq!(square.edges_between(ns(500), ns(400)), 0);
+    }
+
+    #[test]
+    fn the_edges_both_ways_are_each_edge() {
+        let clock = square(3_333_333, Time::from_ps(12_345));
+        let wave = Wave::Clock { clock, high: Level::High, low: Level::Low };
+        let edges = wave.edges().unwrap();
+        for n in 1..50 {
+            let edge = clock.time_of(n - 1).unwrap();
+            assert_eq!(edges.nth_after(Time::ZERO, n as u64), Some(edge));
+            assert_eq!(edges.between(Time::ZERO, edge), n as u64);
+            assert_eq!(edges.between(Time::ZERO, edge - Time::from_ps(1)), n as u64 - 1);
+        }
+        assert_eq!(Wave::Clock { clock, high: Level::High, low: Level::Unknown }.edges(), None);
+        assert_eq!(Wave::Steady(Level::High).edges(), None);
     }
 
     #[test]

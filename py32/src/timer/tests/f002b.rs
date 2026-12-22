@@ -171,8 +171,6 @@ fn what_the_timers_lack_is_refused() {
     chip(TIM14_BASE).set(reg::OR, 0);
     for (base, offset, value, why) in [
         (TIM14_BASE, reg::OR, 0b01, "reserved TI1_RMP value"),
-        (TIM14_BASE, reg::OR, 0b10, "HSE/32 as TIM14's"),
-        (TIM14_BASE, reg::OR, 0b11, "MCO as TIM14's"),
         (TIM14_BASE, reg::CCMR1, OC1FE, "this chip lacks"),
         (TIM14_BASE, reg::DIER, UDE, "reserved bit of TIMx_DIER"),
         (TIM1_BASE, reg::CR2, CCDS, "this chip lacks"),
@@ -184,6 +182,15 @@ fn what_the_timers_lack_is_refused() {
         let text = chip(base).refused(offset, value);
         assert!(text.to_lowercase().contains(&why.to_lowercase()), "{offset:#x}: {text}");
     }
+}
+
+/// RM section 16.4.11: TI1_RMP 11 has TIM14 capture MCO. Section 8.6.3 has the
+/// HSI, 24 MHz, on it with MCOSEL 011, which MCOPRE 111 divides by 128.
+#[test]
+fn tim14_captures_mco() {
+    let mut b = chip(TIM14_BASE);
+    b.or(RCC_CFGR, 0b111 << 28 | 0b011 << 24);
+    captures(&mut b, 24_000_000, 0b11, 187_500.0);
 }
 
 /// RM section 10.1.2: COMP1_BRK_TIM1, bit 3 of SYSCFG_CFGR2, has COMP1 break

@@ -35,6 +35,11 @@ impl Cursor {
     /// anything drives it. A net driven at time zero has a change for it
     /// there.
     pub const START: Cursor = Cursor { time: Time::ZERO, level: Level::Floating };
+
+    /// The time it has read up to.
+    pub fn time(self) -> Time {
+        self.time
+    }
 }
 
 /// The waves that nets and inputs have had. Before its first, as before an

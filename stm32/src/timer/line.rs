@@ -6,6 +6,14 @@
 
 use super::*;
 
+/// A stretch of an input that was one clock, after `from` and up to `to`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stretch {
+    pub(super) wave: Wave,
+    pub(super) from: Time,
+    pub(super) to: Time,
+}
+
 /// An input, and how far its changes are seen.
 #[derive(Clone)]
 pub(super) struct Line {
@@ -24,6 +32,25 @@ impl Line {
         for (net, seen, level) in &mut self.nets {
             (*seen, *level) = (cx.nets.cursor(*net, time), cx.nets.level_at(*net, time));
         }
+    }
+
+    /// The net of an input that is just one.
+    pub(super) fn net(&self) -> Option<NetId> {
+        if let [(net, ..)] = self.nets[..] { Some(net) } else { None }
+    }
+
+    /// Take the next stretch up to `now` in one, if the input is a clock in it.
+    pub(super) fn pass_clock(&mut self, now: Time, cx: &BusCx) -> Option<Stretch> {
+        let [(net, seen, level)] = &mut self.nets[..] else { return None };
+        let from = seen.time();
+        let (during, wave) = cx.nets.wave_at(*net, from);
+        let to = now.min(during.end - Time::from_ps(1));
+        wave.edges()?;
+        if to <= from || wave.at(from) != *level {
+            return None;
+        }
+        (*seen, *level) = (cx.nets.cursor(*net, to), wave.at(to));
+        Some(Stretch { wave, from, to })
     }
 
     pub(super) fn nets(&self) -> impl Iterator<Item = NetId> + '_ {

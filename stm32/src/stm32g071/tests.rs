@@ -592,19 +592,6 @@ fn tim14_drives_pwm_on_its_pin() {
     assert_eq!(fall.0 - rises[0].0, Time::from_ns(250));
 }
 
-/// RM0444 rev 6 section 24.4.12: TI1SEL's 0100, MCO2, is on the STM32G0B1
-/// and G0C1 only. On the G071 it is reserved, as the values above it are.
-#[test]
-fn tim14_refuses_mco2_as_its_input_on_the_g071() {
-    const TISEL: u32 = 0x4000_2068;
-    let mut mcu = sleeping();
-    mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
-    let fault = mcu.write(TISEL, Size::Half, 0b0011).unwrap_err();
-    assert!(format!("{fault:?}").contains("MCO as TIM14's TI1 input"), "{fault:?}");
-    let fault = mcu.write(TISEL, Size::Half, 0b0100).unwrap_err();
-    assert!(format!("{fault:?}").contains("a reserved TIMx_TISEL value"), "{fault:?}");
-}
-
 /// RM0444 rev 6 section 35.5.6: SCK idles at the level that CPOL gives, and
 /// with CPHA = 0 its first edge captures each bit, MSB first (LSBFIRST = 0,
 /// section 35.9.1), one bit a period of SCK, PCLK / 2 with BR = 000 (section

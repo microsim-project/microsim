@@ -531,24 +531,6 @@ fn the_channel_captures_its_pin() {
     }
 }
 
-/// RM0490 rev 6 section 19.4.12: TI1SEL selects the RTC's clock (0001), HSE/32
-/// (0010), MCO (0011) or MCO2 (0100), and the others are reserved. The clocks
-/// have no model.
-#[test]
-fn tisel_names_the_clocks() {
-    let mut b = bench();
-    b.set(reg::TISEL, 0);
-    for (value, what) in [
-        (0b0001, "the RTC's clock as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
-        (0b0010, "HSE/32 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
-        (0b0011, "MCO as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
-        (0b0100, "MCO2 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
-        (0b0101, "a reserved TIMx_TISEL value"),
-    ] {
-        assert_eq!(b.write(reg::TISEL, value), refused(what), "{value}");
-    }
-}
-
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();

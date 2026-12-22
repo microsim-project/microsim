@@ -178,6 +178,15 @@
 //! is at a level nobody knows while a channel captures from it is a finding,
 //! and reads as low.
 //!
+//! TI1SEL in TIMx_TISEL, or TI1_RMP in TIMx_OR, has TIM14, TIM16 and TIM17 read
+//! a clock of RCC as TI1 instead of the pin (RM0490 rev 6 section 6.2.14 and
+//! RM0444 rev 6 section 5.2.16): see [`crate::mco`]. The timer works out the
+//! edges of a clock that it captures, and wakes at one only if the capture
+//! requests something (see `timer/capture.rs`). A clock whose half periods are
+//! shorter than a cycle of the timer's clock is a fault, as the input's
+//! resynchronisation misses edges of it. So is a change of the source while the
+//! channel captures.
+//!
 //! The G0's TIM1, TIM3, TIM16 and TIM17 are the C0's with COMP1 and COMP2 as
 //! further sources: of ETR, of TI1 and TI2, of the breaks, and of OCREF clear
 //! through TIMx_OR1, which TIM1 and TIM3 have. TIM16's and TIM17's TI1SEL
@@ -292,7 +301,7 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
-//! Not modelled, and a fault when selected: TIM14's inputs other than the pin,
+//! Not modelled, and a fault when selected: the RTC's wake-up as TIM16's TI1,
 //! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
 //! comparator, retriggerable one-pulse mode 2 counting down, a combined PWM
 //! mode whose neighbour is not in the opposite PWM mode,
@@ -305,8 +314,8 @@
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
 //! the G0 the PVD and the flash memory's ECC errors break only through
 //! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2), COMG without
-//! CCPC and a change of CCxS with it, TIM16's and TIM17's inputs other than the
-//! pin (TISEL), an idle level OISx or OISxN other than the inactive level after
+//! CCPC and a change of CCxS with it, TIM15's inputs other than the pins, an
+//! idle level OISx or OISxN other than the inactive level after
 //! software cleared MOE with AOE set, for which section 17.3.16 has the
 //! inactive level and section 17.4.20 the idle one, under LOCK a change of
 //! BKDSRM or BK2DSRM, or at level 1 of TIM1's OSSI or OSSR, which the
@@ -326,17 +335,19 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Cursor, Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Cursor, Drive, DriverId, Edges, Electrical, Level, NetId, Wave};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::gate::Gate;
+use crate::mco::{HSE_32, LSE, LSI, MCO, MCO2, RTCCLK};
 use crate::{
     Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared, dmamux,
     input_signal,
 };
 
+mod capture;
 mod filter;
 mod line;
 pub mod slave;
@@ -645,8 +656,10 @@ const COMPARATOR_CLEAR: Option<&str> =
     Some("a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)");
 const COMP1_ETR: &str = "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)";
 const COMP2_ETR: &str = "COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)";
-const COMP1_TI1: &str = "COMP1 as the timer's TI1 input (TIMx_TISEL TI1SEL)";
-const COMP2_TI2: &str = "COMP2 as the timer's TI2 input (TIMx_TISEL TI2SEL)";
+const COMP1_TI1: TiSource =
+    TiSource::Unmodelled("COMP1 as the timer's TI1 input (TIMx_TISEL TI1SEL)");
+const COMP2_TI2: TiSource =
+    TiSource::Unmodelled("COMP2 as the timer's TI2 input (TIMx_TISEL TI2SEL)");
 const BREAK_COMPARATORS: &str = "COMP1 or COMP2 as a timer break input (BKCMPxE, BK2CMPxE)";
 
 /// GC5C1 to GC5C3 in TIM1_CCR5, section 17.4.24.
@@ -671,6 +684,15 @@ pub mod mode {
     pub const ASYMMETRIC_2: u32 = 0b1111;
 }
 
+/// What a timer can read as a TIx in place of its pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TiSource {
+    /// A signal inside the chip, by its name. Only TI1 can have one.
+    Signal(&'static str),
+    /// A source without a model, as the fault of selecting it calls it.
+    Unmodelled(&'static str),
+}
+
 /// How TIMx_TISEL selects the inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tisel {
@@ -678,11 +700,9 @@ pub enum Tisel {
     Absent,
     /// Every value but 0000, the pin, is reserved.
     Reserved,
-    /// TI1SEL selects other sources than the pin, which the model refuses.
-    Sources,
-    /// The sources of each TIxSEL field, TI1SEL first, which the model
-    /// refuses by name. Other values but 0000, the pin, are reserved.
-    Named(&'static [&'static [Source]]),
+    /// The sources of each TIxSEL field, TI1SEL first, by value. Other values
+    /// but 0000, the pin, are reserved.
+    Sources(&'static [&'static [(u32, TiSource)]]),
 }
 
 /// What a timer has: one constant per timer and family describes it, and the
@@ -769,10 +789,9 @@ pub struct Capabilities {
     pub break_comparators: u32,
     /// Whether it has TIMx_OR1.
     pub or1: bool,
-    /// The values of TI1_RMP in TIMx_OR other than 00, the pin, which the model
-    /// refuses by name, or none if it does not have the register. The others
-    /// are reserved.
-    pub ti1_rmp: &'static [Source],
+    /// The sources of TI1_RMP in TIMx_OR, by value, or none if it does not have
+    /// the register. Other values but 00, the pin, are reserved.
+    pub ti1_rmp: &'static [(u32, TiSource)],
     /// Whether TIMx_SR shows for each channel which edges it captured at:
     /// ICnIR, a rising one, at bits 16 to 19 and ICnIF, a falling one, at bits
     /// 20 to 23. It has at most four channels then.
@@ -963,12 +982,6 @@ pub mod c0 {
         bytes: false,
     };
 
-    /// The sources of TIM14's TI1 that the G0 has too.
-    pub(super) const RTC_TI1: Source =
-        (0b0001, "the RTC's clock as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
-    pub(super) const HSE_TI1: Source = (0b0010, "HSE/32 as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
-    pub(super) const MCO_TI1: Source = (0b0011, "MCO as TIM14's TI1 input (TIM14_TISEL TI1SEL)");
-
     /// TIM14: one channel, counting up (chapter 19).
     pub const TIM14: Capabilities = Capabilities {
         counter: 0xFFFF,
@@ -1007,11 +1020,11 @@ pub mod c0 {
         ti1_rmp: &[],
         shows_edges: false,
         // Section 19.4.12.
-        tisel: Tisel::Named(&[&[
-            RTC_TI1,
-            HSE_TI1,
-            MCO_TI1,
-            (0b0100, "MCO2 as TIM14's TI1 input (TIM14_TISEL TI1SEL)"),
+        tisel: Tisel::Sources(&[&[
+            (0b0001, TiSource::Signal(RTCCLK)),
+            (0b0010, TiSource::Signal(HSE_32)),
+            (0b0011, TiSource::Signal(MCO)),
+            (0b0100, TiSource::Signal(MCO2)),
         ]]),
         misses_matches: true,
         misses_breaks: false,
@@ -1020,8 +1033,8 @@ pub mod c0 {
         bytes: true,
     };
 
-    /// TIM16 and TIM17: one channel with a complementary output, counting up,
-    /// with the repetition counter, the break and DMA (chapter 20).
+    /// TIM16: one channel with a complementary output, counting up, with the
+    /// repetition counter, the break and DMA (chapter 20).
     pub const TIM16: Capabilities = Capabilities {
         counter: 0xFFFF,
         channels: 1,
@@ -1062,19 +1075,34 @@ pub mod c0 {
         or1: false,
         ti1_rmp: &[],
         shows_edges: false,
-        // Sections 20.6.18 and 20.6.20: TI1SEL also selects clocks, which
-        // differ between TIM16 and TIM17.
-        tisel: Tisel::Sources,
+        // Section 20.6.18.
+        tisel: Tisel::Sources(&[&[
+            (0b0001, TiSource::Signal(LSI)),
+            (0b0010, TiSource::Signal(LSE)),
+            (0b0100, TiSource::Signal(MCO2)),
+        ]]),
         misses_matches: true,
         misses_breaks: false,
         on_sysclk: false,
         interrupts: 1,
         bytes: false,
     };
+
+    /// TIM17: TIM16 but for TI1's sources (section 20.6.20). HSIUSB48/256 is on
+    /// the STM32C071 only.
+    pub const TIM17: Capabilities = Capabilities {
+        tisel: Tisel::Sources(&[&[
+            (0b0010, TiSource::Signal(HSE_32)),
+            (0b0011, TiSource::Signal(MCO)),
+            (0b0100, TiSource::Signal(MCO2)),
+        ]]),
+        ..TIM16
+    };
 }
 
 /// The STM32G0's timers, from RM0444 rev 6.
 pub mod g0 {
+    use super::TiSource::Unmodelled as unmodelled;
     use super::*;
 
     /// TIM14: one channel, counting up (chapter 24).
@@ -1083,14 +1111,18 @@ pub mod g0 {
     /// the STM32G0B1 and G0C1 only, which have no description, so on the
     /// others 0100 is reserved.
     pub const TIM14: Capabilities = Capabilities {
-        tisel: Tisel::Named(&[&[c0::RTC_TI1, c0::HSE_TI1, c0::MCO_TI1]]),
+        tisel: Tisel::Sources(&[&[
+            (0b0001, TiSource::Signal(RTCCLK)),
+            (0b0010, TiSource::Signal(HSE_32)),
+            (0b0011, TiSource::Signal(MCO)),
+        ]]),
         ..c0::TIM14
     };
 
     /// TI1 from COMP1 and TI2 from COMP2, on TIM1 and TIM3 (sections 21.4.29
     /// and 22.4.29). TI3SEL's COMP3 is on the G0B1 and G0C1 only.
     const COMPARATOR_INPUTS: Tisel =
-        Tisel::Named(&[&[(0b0001, COMP1_TI1)], &[(0b0001, COMP2_TI2)], &[], &[]]);
+        Tisel::Sources(&[&[(0b0001, COMP1_TI1)], &[(0b0001, COMP2_TI2)], &[], &[]]);
 
     /// TIM1, the advanced-control timer (chapter 21).
     ///
@@ -1249,14 +1281,14 @@ pub mod g0 {
         misses_breaks: true,
         on_sysclk: false,
         // Section 25.5.20.
-        tisel: Tisel::Named(&[
+        tisel: Tisel::Sources(&[
             &[
-                (0b0001, "TIM2's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)"),
-                (0b0010, "TIM3's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)"),
+                (0b0001, unmodelled("TIM2's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)")),
+                (0b0010, unmodelled("TIM3's IC1 as TIM15's TI1 input (TIM15_TISEL TI1SEL)")),
             ],
             &[
-                (0b0001, "TIM2's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)"),
-                (0b0010, "TIM3's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)"),
+                (0b0001, unmodelled("TIM2's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)")),
+                (0b0010, unmodelled("TIM3's IC2 as TIM15's TI2 input (TIM15_TISEL TI2SEL)")),
             ],
         ]),
         interrupts: 1,
@@ -1271,10 +1303,10 @@ pub mod g0 {
     pub const TIM16: Capabilities = Capabilities {
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         break_comparators: BKCMPE,
-        tisel: Tisel::Named(&[&[
-            (0b0001, "the LSI as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
-            (0b0010, "the LSE as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
-            (0b0011, "the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
+        tisel: Tisel::Sources(&[&[
+            (0b0001, TiSource::Signal(LSI)),
+            (0b0010, TiSource::Signal(LSE)),
+            (0b0011, unmodelled("the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)")),
         ]]),
         misses_breaks: true,
         ..c0::TIM16
@@ -1283,9 +1315,9 @@ pub mod g0 {
     /// TIM17 (chapter 25): TIM16 but for TI1's sources, HSE/32 and MCO
     /// (section 25.6.20). HSI48/256 and MCO2 are on the G0B1 and G0C1 only.
     pub const TIM17: Capabilities = Capabilities {
-        tisel: Tisel::Named(&[&[
-            (0b0010, "HSE/32 as TIM17's TI1 input (TIM17_TISEL TI1SEL)"),
-            (0b0011, "MCO as TIM17's TI1 input (TIM17_TISEL TI1SEL)"),
+        tisel: Tisel::Sources(&[&[
+            (0b0010, TiSource::Signal(HSE_32)),
+            (0b0011, TiSource::Signal(MCO)),
         ]]),
         ..TIM16
     };
@@ -1617,8 +1649,39 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     }
     assert_eq!(description.interrupts.len(), caps.interrupts, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
+    let requests = requests(caps, name, cx);
+    let slave_inputs = slave_inputs(caps, name, &inputs, cx);
+    let triggers = [(MMS, trigger_output_of(name)), (MMS2, second_trigger_output_of(name))]
+        .into_iter()
+        .filter(|&(field, _)| caps.cr2 & field != 0)
+        .map(|(field, signal)| {
+            let signal = cx.signal(&signal);
+            let driver = cx.sim.add_driver(signal, INTERNAL);
+            TriggerOutput { field, driver, driven: None, pulsed_at: None }
+        })
+        .collect();
+    let ti1_sources = ti1_sources(caps)
+        .iter()
+        .filter_map(|&(value, source)| match source {
+            TiSource::Signal(name) => Some((value, cx.signal(name))),
+            TiSource::Unmodelled(_) => None,
+        })
+        .collect();
+    let pins = Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers };
+    let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(
+        name,
+        description.base,
+        last,
+        Async::new(regs, behaviour).between_edges(),
+    );
+}
+
+/// The DMA requests of the timer `name`.
+fn requests(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Request> {
     let sources = if caps.dma { 1 + caps.pins } else { 0 };
-    let requests = (0..sources)
+    (0..sources)
         .map(|index| match index {
             0 => ("UP".to_owned(), UDE),
             n => (format!("CH{n}"), ccde(n)),
@@ -1639,26 +1702,16 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
                 overrun: false,
             }
         })
-        .collect();
-    let slave_inputs = slave_inputs(caps, name, &inputs, cx);
-    let triggers = [(MMS, trigger_output_of(name)), (MMS2, second_trigger_output_of(name))]
-        .into_iter()
-        .filter(|&(field, _)| caps.cr2 & field != 0)
-        .map(|(field, signal)| {
-            let signal = cx.signal(&signal);
-            let driver = cx.sim.add_driver(signal, INTERNAL);
-            TriggerOutput { field, driver, driven: None, pulsed_at: None }
-        })
-        .collect();
-    let pins = Pins { outputs, complements, inputs, breaks, slave_inputs, triggers };
-    let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
-    let last = description.base + description.size - 1;
-    cx.builder.peripheral(
-        name,
-        description.base,
-        last,
-        Async::new(regs, behaviour).between_edges(),
-    );
+        .collect()
+}
+
+/// The sources of TI1 of a timer with `caps` other than the pin, by the value
+/// of TIMx_TISEL or TIMx_OR that selects each.
+fn ti1_sources(caps: &Capabilities) -> &'static [(u32, TiSource)] {
+    match caps.tisel {
+        Tisel::Sources(inputs) => inputs.first().copied().unwrap_or_default(),
+        Tisel::Absent | Tisel::Reserved => caps.ti1_rmp,
+    }
 }
 
 /// The inputs of the slave mode controller of the timer `name`, if it has one,
@@ -1719,18 +1772,25 @@ pub fn second_trigger_output_of(name: &str) -> String {
 /// All of that is at the edges of the clock. Between them, only a break acts.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let (wake, watched) = cx.access(|regs, bus| {
+        let (wake, clocked, watched) = cx.access(|regs, bus| {
             let now = bus.cycle;
             regs.catch_up(bus);
             regs.drive_outputs(bus);
             regs.drive_breaks(bus);
             regs.drive_triggers(bus);
             regs.drive_requests(bus);
-            (regs.next_wake(now), regs.watched())
+            regs.check_captured_clocks(bus);
+            let wake = regs.next_wake(now).into_iter().chain(regs.next_capture(bus)).min();
+            (wake, regs.captures_a_clock(bus), regs.watched(bus))
         });
-        let changes = watched.into_iter().map(|net| cx.changed(net));
-        first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle))).chain(changes))
-            .await;
+        let changes = watched.into_iter().map(|(net, edges)| match edges {
+            true => cx.changed(net),
+            false => cx.wave_changed(net),
+        });
+        // The edges of a clock fall in other cycles once the chip's changes.
+        let clock = clocked.then(|| cx.clock_changed());
+        let wake = wake.map(|cycle| cx.until(cycle));
+        first(iter::once(cx.written()).chain(wake).chain(clock).chain(changes)).await;
         while cx.early() {
             let breaks = cx.access(|regs, bus| {
                 regs.follow_breaks(bus);
@@ -1748,6 +1808,8 @@ struct Pins {
     complements: Vec<Option<DriverId>>,
     /// The inputs, for a timer that captures.
     inputs: Vec<NetId>,
+    /// What TI1 can be instead: see [`Regs::ti1_sources`].
+    ti1_sources: Vec<(u32, NetId)>,
     breaks: Vec<Break>,
     slave_inputs: Vec<slave::Input>,
     triggers: Vec<TriggerOutput>,
@@ -1957,6 +2019,9 @@ pub struct Regs {
     /// The signals TI1 to TI4 that the channels capture from, for a timer
     /// that captures.
     inputs: Vec<NetId>,
+    /// The signals inside the chip that TI1 can be in place of its pin, by the
+    /// value of TIMx_TISEL or TIMx_OR that selects each.
+    ti1_sources: Vec<(u32, NetId)>,
     /// The DMA requests of a timer with DMA.
     requests: Vec<Request>,
     /// The request the DMA acknowledged last, by index, which a burst
@@ -2017,7 +2082,7 @@ pub struct Regs {
     /// The active registers, which the counter uses.
     psc_now: u32,
     arr_now: u32,
-    /// The cycle at which each flag of TIMx_SR was last set, by bit.
+    /// The cycle at which each flag of TIMx_SR was set, by bit.
     raised_at: [u64; 18],
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
     /// The clock tree keeps it while CEN is.
@@ -2078,6 +2143,21 @@ fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralF
     if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
 }
 
+/// Refuse a `value` of a field that selects a TIx from its pin, 0, and
+/// `sources` if it is not one of them, as `reserved`, or has no model.
+fn check_source(
+    value: u32,
+    sources: &[(u32, TiSource)],
+    reserved: &'static str,
+) -> Result<(), PeripheralFault> {
+    match sources.iter().find(|&&(source, _)| source == value) {
+        Some((_, TiSource::Signal(_))) => Ok(()),
+        Some(&(_, TiSource::Unmodelled(what))) => Err(PeripheralFault::Unmodelled { what }),
+        None if value == 0 => Ok(()),
+        None => Err(PeripheralFault::Unmodelled { what: reserved }),
+    }
+}
+
 impl Regs {
     fn new(
         caps: &'static Capabilities,
@@ -2087,7 +2167,8 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks, slave_inputs, triggers } = pins;
+        let Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers } =
+            pins;
         let channels = (0..caps.channels)
             .map(|index| {
                 let complement = complements.get(index).copied().flatten();
@@ -2103,6 +2184,7 @@ impl Regs {
             irqs,
             channels,
             inputs,
+            ti1_sources,
             requests,
             acknowledged: None,
             dcr: 0,
@@ -2210,8 +2292,11 @@ impl Regs {
 
     /// Set the flag at `bit` of TIMx_SR.
     fn raise(&mut self, bit: u32, cycle: u64) {
+        if self.sr & bit == 0 {
+            // A flag that is set already goes on requesting the interrupt.
+            self.raised_at[bit.trailing_zeros() as usize] = cycle;
+        }
         self.sr |= bit;
-        self.raised_at[bit.trailing_zeros() as usize] = cycle;
         if bit == ccif(1) {
             self.pulse_trigger(mms::COMPARE_PULSE, cycle);
         }
@@ -2583,10 +2668,11 @@ impl Regs {
     /// TIx, by `index` from 0, as TI1S has it.
     fn line_of(&self, index: usize) -> Line {
         if index == 0 && self.cr2 & TI1S != 0 {
-            Line::new(&self.inputs[..self.inputs.len().min(3)])
-        } else {
-            Line::new(&self.inputs[index..=index])
+            return Line::new(&self.inputs[..self.inputs.len().min(3)]);
         }
+        let selected = if self.caps.ti1_rmp.is_empty() { self.tisel } else { self.or1 };
+        let source = self.ti1_sources.iter().find(|&&(value, _)| index == 0 && value == selected);
+        Line::new(&[source.map_or(self.inputs[index], |&(_, net)| net)])
     }
 
     /// How the filter of TIx, by `index` from 0, samples, with `unit` HCLK
@@ -2603,15 +2689,19 @@ impl Regs {
     }
 
     /// The inputs whose changes the channels capture or the slave mode
-    /// controller follows, and the break inputs.
-    fn watched(&self) -> Vec<NetId> {
+    /// controller follows, and the break inputs, each with whether every edge
+    /// of a clock on it counts as a change.
+    fn watched(&self, cx: &BusCx) -> Vec<(NetId, bool)> {
         let breaks = self.breaks.iter().map(|brk| brk.net);
         let raised = self.requests.iter().filter(|request| request.raised);
         let acknowledges = raised.map(|request| request.acknowledge);
-        let inputs = self.capturing().flat_map(|index| self.channels[index].line.nets());
+        let inputs = self.capturing().flat_map(|index| {
+            let edges = !self.counts_edges(index, cx);
+            self.channels[index].line.nets().map(move |net| (net, edges))
+        });
         let slave = self.slave.inputs.iter().filter(|input| input.used);
         let slave = slave.flat_map(|input| input.line.nets());
-        inputs.chain(slave).chain(breaks).chain(acknowledges).collect()
+        inputs.chain(slave.chain(breaks).chain(acknowledges).map(|net| (net, true))).collect()
     }
 
     /// Follow every change of the inputs that reached the timer at or before
@@ -2622,6 +2712,9 @@ impl Regs {
     fn follow_inputs(&mut self, cx: &mut BusCx) {
         enum Event {
             Capture(usize, Level),
+            /// A capture at an edge that rises or not, which the prescaler has
+            /// counted.
+            Counted(usize, bool),
             Slave(usize, Level),
             Break(usize, Level),
             Settle,
@@ -2632,6 +2725,10 @@ impl Regs {
         let (clock, unit) = (cx.clock, self.timer_clock(cx));
         let ti = [0, 1, 2, 3].map(|index| self.sampling_of(index, unit));
         for index in self.capturing().collect::<Vec<_>>() {
+            for (time, rises) in self.count_edges(index, now, cx) {
+                let cycle = clock.edge_at_or_after(time);
+                events.push((clock.time_of_edge(cycle), Event::Counted(index, rises)));
+            }
             let filter = ti[self.ti_of(index).expect("a channel that captures from TIx")];
             let channel = &mut self.channels[index];
             let changes = channel.line.changes(now, cx).into_iter();
@@ -2668,6 +2765,7 @@ impl Regs {
                 Event::Capture(index, level) => {
                     self.input_changed(index, time, level, cycle, cx);
                 }
+                Event::Counted(index, rises) => self.capture_at(index, cycle, Some(rises)),
                 Event::Slave(which, level) => {
                     self.slave_input_changed(which, level, time, cycle, cx);
                 }
@@ -2919,13 +3017,24 @@ impl Regs {
     /// an edge that `rises` or not, or a trigger. Section 18.4.7: ICxPSC
     /// captures "once every 2 events", 4 or 8.
     fn capture_event(&mut self, index: usize, cycle: u64, rises: Option<bool>) {
-        let psc = self.ccmr[index / 2] >> ccmr_shift(index + 1) >> 2 & 0b11;
+        let every = self.capture_prescaler(index);
         let channel = &mut self.channels[index];
         channel.events += 1;
-        if channel.events < 1 << psc {
+        if channel.events < every {
             return;
         }
         channel.events = 0;
+        self.capture_at(index, cycle, rises);
+    }
+
+    /// The events per capture of channel `index`, as ICxPSC says.
+    fn capture_prescaler(&self, index: usize) -> u32 {
+        1 << (self.ccmr[index / 2] >> ccmr_shift(index + 1) >> 2 & 0b11)
+    }
+
+    /// Capture for channel `index`, at an edge that `rises` or not, or at a
+    /// trigger.
+    fn capture_at(&mut self, index: usize, cycle: u64, rises: Option<bool>) {
         self.capture_now(index, cycle);
         if let Some(rises) = rises
             && self.caps.shows_edges
@@ -3234,13 +3343,8 @@ impl Regs {
             reg::OR1 if caps.or1 => self.write_or1(value)?,
             reg::OR if !caps.ti1_rmp.is_empty() => {
                 reserved(value, TI1_RMP, "a reserved bit of TIMx_OR")?;
-                if value != 0 {
-                    let source = caps.ti1_rmp.iter().find(|&&(source, _)| source == value);
-                    return Err(PeripheralFault::Unmodelled {
-                        what: source
-                            .map_or("a reserved TI1_RMP value in TIMx_OR", |&(_, what)| what),
-                    });
-                }
+                check_source(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
+                self.check_ti1_free(value != self.or1)?;
                 self.or1 = value;
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
@@ -3456,33 +3560,20 @@ impl Regs {
         }
     }
 
-    /// Take a write of TIMx_TISEL, of which only the pins are modelled.
+    /// Take a write of TIMx_TISEL.
     fn write_tisel(&mut self, value: u32) -> Result<(), PeripheralFault> {
         match self.caps.tisel {
             Tisel::Absent => unreachable!("a timer without TIMx_TISEL has no register there"),
             Tisel::Reserved => reserved(value, 0, "a reserved TIMx_TISEL value")?,
-            Tisel::Sources => {
-                reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
-                if value != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "timer inputs other than the pin (TISEL)",
-                    });
-                }
-            }
-            Tisel::Named(inputs) => {
+            Tisel::Sources(inputs) => {
                 for input in 0..4 {
                     let field = value >> (8 * input) & 0xFF;
-                    if field == 0 {
-                        continue;
-                    }
                     let sources = inputs.get(input).copied().unwrap_or_default();
-                    let source = sources.iter().find(|&&(source, _)| source == field);
-                    return Err(PeripheralFault::Unmodelled {
-                        what: source.map_or("a reserved TIMx_TISEL value", |&(_, what)| what),
-                    });
+                    check_source(field, sources, "a reserved TIMx_TISEL value")?;
                 }
             }
         }
+        self.check_ti1_free(value != self.tisel)?;
         self.tisel = value;
         Ok(())
     }
@@ -4182,6 +4273,10 @@ impl Regs {
         if let Some(index) = self.channel_of(offset & !3)
             && self.is_input(index)
         {
+            if self.sr & ccif(index + 1) != 0 {
+                // The next capture may request the interrupt again.
+                cx.wake();
+            }
             self.sr &= !ccif(index + 1);
             if self.caps.shows_edges {
                 // They are cleared as CCxIF is.
@@ -4387,6 +4482,8 @@ impl Registers for Regs {
 mod bidirectional_tests;
 #[cfg(test)]
 mod capabilities_tests;
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod combined_tests;
 #[cfg(test)]

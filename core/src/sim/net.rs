@@ -42,7 +42,7 @@
 //! and X.
 
 use std::collections::{HashMap, VecDeque};
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 use std::sync::OnceLock;
 
 use super::Time;
@@ -1579,6 +1579,13 @@ impl Nets {
     /// What `net` carries now: a level, or a clock.
     pub fn wave(&self, net: NetId) -> Wave {
         self.nets[net.index()].track.last().1
+    }
+
+    /// What `net` carried at `time`, a level or a clock, with the times from
+    /// which and until which it did. What it carries still has [`Time::MAX`] as
+    /// its end.
+    pub fn wave_at(&self, net: NetId, time: Time) -> (Range<Time>, Wave) {
+        self.nets[net.index()].track.wave_at(time)
     }
 
     /// The components of the drivers that drive `net` low or high, each

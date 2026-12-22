@@ -6,6 +6,9 @@
 //! clock, or of the clock on OSC_IN if it is the bypassed HSE. The other clocks
 //! have edges from when they are ready.
 //!
+//! RTCCLK and the HSE over 32 are on nets of their own while they run, for
+//! TIM14 to capture. RTCCLK runs with RTCEN set.
+//!
 //! MCO of a clock that is off is a fault, also as the clock is switched off.
 //! The HSI_10M has no model, and MCO of it is a fault too.
 
@@ -16,7 +19,8 @@ use microsim_stm32::Shared;
 use microsim_stm32::mco::Source;
 
 use super::{
-    HSE, HSERDYF, HSIRDYF, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, Tree, refused,
+    HSE, HSERDYF, HSIRDYF, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, RtcClock, Tree,
+    refused,
 };
 use crate::rcc::LSE_HZ;
 
@@ -51,6 +55,27 @@ impl Rcc {
         let source = self.output(self.tree.cfgr, cx.shared::<Shared>())?;
         self.mco.follow(source, self.waker.as_ref(), cx);
         Ok(())
+    }
+
+    /// Have the nets of RTCCLK and HSE/32, which TIM14 can capture (section
+    /// 19.4.11), carry them while they run, as RCC is polled.
+    pub(super) fn follow_timer_clocks(&mut self, cx: &mut BusCx) {
+        let shared = cx.shared::<Shared>();
+        let of = |hz: u64, flag, divider| {
+            let ready = self.ready_at(flag, shared)?;
+            Some(Source::from_ready((hz.into(), divider), ready))
+        };
+        let domain = self.rtc_domain();
+        let rtc = domain.source.filter(|_| domain.enabled).and_then(|clock| match clock {
+            RtcClock::Lsi => of(self.lsi_hz, LSIRDYF, 1),
+            RtcClock::Lse => of(LSE_HZ, LSERDYF, 1),
+            // Section 8.6.18.
+            RtcClock::Hse => of(self.hse_hz(), HSERDYF, 128),
+        });
+        let sources = [rtc, of(self.hse_hz(), HSERDYF, 32)];
+        for (output, source) in self.timer_clocks.iter_mut().zip(sources) {
+            output.follow(source, self.waker.as_ref(), cx);
+        }
     }
 
     /// SYSCLK, as MCO carries it.

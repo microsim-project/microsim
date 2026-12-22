@@ -6,8 +6,8 @@
 //! timing and for what is not modelled). They have no TIMx_AF1, TIMx_AF2 or
 //! TIMx_TISEL, no UIFREMAP, and no OCxM or SMS values above 0111. TIM1 has four
 //! channels and one break input. TIM3 has no ETR, TIM14 no one-pulse mode and
-//! TIM16 and TIM17 no CCUS. TIM14_OR selects what TIM14's channel captures, of
-//! which the model has the pin. The clocks are a fault.
+//! TIM16 and TIM17 no CCUS. TIM14_OR selects what TIM14's channel captures: its
+//! pin, RTCCLK, HSE/32 or MCO.
 //!
 //! The timer clock is PCLK when the APB prescaler is 1, else twice PCLK (figure
 //! 8-1).
@@ -53,10 +53,12 @@
 
 use microsim_stm32::timer::{
     self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, DIR, DTG,
-    LOCK, MMS, MOE, MSM, OCCS, OPM, OSSI, OSSR, SMS, TI1S, Tisel, UDE, UDIS, UG, UIE, URS, c0,
-    ccde, ccg, ccie, ois, oisn, reg,
+    LOCK, MMS, MOE, MSM, OCCS, OPM, OSSI, OSSR, SMS, TI1S, TiSource, Tisel, UDE, UDIS, UG, UIE,
+    URS, c0, ccde, ccg, ccie, ois, oisn, reg,
 };
-use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
+use microsim_stm32::{
+    Context, Description, Direction, ModelledRegister, PeripheralDescription, mco,
+};
 
 /// `TS[2:0]` in TIMx_SMCR.
 const TS: u32 = 0b111 << 4;
@@ -142,8 +144,8 @@ pub const TIM3: Capabilities = Capabilities {
 };
 
 /// The sources of TIM14's TI1 that the PY32F002B has too.
-const HSE_TI1: (u32, &str) = (0b10, "HSE/32 as TIM14's TI1 input (TIM14_OR TI1_RMP)");
-const MCO_TI1: (u32, &str) = (0b11, "MCO as TIM14's TI1 input (TIM14_OR TI1_RMP)");
+const HSE_TI1: (u32, TiSource) = (0b10, TiSource::Signal(mco::HSE_32));
+const MCO_TI1: (u32, TiSource) = (0b11, TiSource::Signal(mco::MCO));
 
 /// TIM14 (chapter 19): one channel, counting up.
 pub const TIM14: Capabilities = Capabilities {
@@ -151,7 +153,7 @@ pub const TIM14: Capabilities = Capabilities {
     cr1: CEN | UDIS | URS | ARPE | CKD,
     null_smcr: true,
     // Section 19.4.11: TIM14_OR.
-    ti1_rmp: &[(0b01, "RTCCLK as TIM14's TI1 input (TIM14_OR TI1_RMP)"), HSE_TI1, MCO_TI1],
+    ti1_rmp: &[(0b01, TiSource::Signal(mco::RTCCLK)), HSE_TI1, MCO_TI1],
     tisel: Tisel::Absent,
     misses_matches: false,
     bytes: false,

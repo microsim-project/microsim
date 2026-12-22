@@ -9,8 +9,8 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::timer::{
     BIF, CC1E, CC1IF, CC1NE, CC1NP, CC1P, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm,
@@ -18,6 +18,7 @@ use microsim_stm32::timer::{
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
+use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, add_crystal};
 
 mod f002b;
 
@@ -403,19 +404,46 @@ fn an_update_requests_the_dma() {
     assert_eq!(b.at(230).read(reg::CCR1), 7);
 }
 
+/// TIM14 on `b`'s chip, whose HCLK is `hz`, captures `expected` hertz, from
+/// counts that are 2 ms apart.
+#[track_caller]
+fn captures(b: &mut Chip, hz: u64, source: u32, expected: f64) {
+    b.set(reg::CCER, 0).set(reg::OR, source).set(reg::CCMR1, 0b01);
+    b.set(reg::CR1, CEN).set(reg::CCER, CC1E);
+    let mut wait = |time| {
+        let until = b.mcu.now() + time;
+        b.mcu.run_to(until).unwrap();
+        b.read(reg::CCR1)
+    };
+    let [first, last] = [Time::from_us(200), Time::from_ms(2)].map(&mut wait);
+    let counts = f64::from(last.wrapping_sub(first) & 0xFFFF);
+    let found = (counts * expected / hz as f64).round() * hz as f64 / counts;
+    assert!((found / expected - 1.0).abs() < 2e-3, "{source:#04b}: {found} for {expected}");
+}
+
 /// RM section 19.4.11: TI1_RMP selects what TIM14's channel captures, the pin
-/// (00), RTCCLK (01), HSE/32 (10) or MCO (11). The clocks have no model.
+/// (00), RTCCLK (01), HSE/32 (10) or MCO (11). Section 8.6.18: RTCSEL 01 is the
+/// LSE and 11 the HSE over 128. Section 8.6.3: MCOSEL 011 is the HSI, 8 MHz,
+/// which MCOPRE 111 divides by 128.
 #[test]
-fn tim14_or_names_the_clocks() {
-    let mut b = bench(TIM14_BASE);
-    assert_eq!(b.set(reg::OR, 0).read(reg::OR), 0);
-    for (value, what) in [
-        (0b01, "RTCCLK as TIM14's"),
-        (0b10, "HSE/32 as TIM14's"),
-        (0b11, "MCO as TIM14's"),
-        (1 << 2, "reserved bit of TIMx_OR"),
-    ] {
-        assert!(b.refused(reg::OR, value).contains(what), "{value}");
+fn tim14_captures_the_clocks_of_rcc() {
+    const RCC_BDCR: u32 = 0x4002_105C;
+    for (rtcsel, rtcclk) in [(0b01, 32_768.0), (0b11, 24e6 / 128.0)] {
+        let mut b = Chip::new(TIM14_BASE).enable(0x4002_1040, 1 << 15);
+        let us = Time::from_us;
+        for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
+            let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+            add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
+        }
+        // PWREN and DBP, RCC_ECSCR's HSE_FREQ and HSEON.
+        b.or(0x4002_103C, 1 << 28).or(0x4000_7000, 1 << 8);
+        b.or(0x4002_1010, 0b11 << 2).or(0x4002_1000, 1 << 16).or(RCC_BDCR, 1);
+        b.at(8_000).or(RCC_BDCR, rtcsel << 8).or(RCC_BDCR, 1 << 15);
+        b.or(RCC_CFGR, 0b111 << 28 | 0b011 << 24);
+        for (source, expected) in [(0b01, rtcclk), (0b10, 750_000.0), (0b11, 62_500.0)] {
+            captures(&mut b, 8_000_000, source, expected);
+        }
+        assert!(b.refused(reg::OR, 1 << 2).contains("reserved bit of TIMx_OR"));
     }
 }
 

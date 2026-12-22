@@ -142,33 +142,6 @@ fn tisel_names_the_comparators_on_tim1_and_tim3() {
     }
 }
 
-/// RM0444 rev 6 section 25.6.18: TIM16's TI1SEL selects the LSI (0001), the
-/// LSE (0010) or the RTC's wake-up (0011). Section 25.6.20: TIM17's selects
-/// HSE/32 (0010) or MCO (0011). HSI48/256 (0001) and MCO2 (0100) are on the
-/// G0B1 and G0C1 only.
-#[test]
-fn tim16_and_tim17_select_different_inputs() {
-    let mut mcu = chip();
-    let tisel = |mcu: &mut Standalone, base, value| write(mcu, base + 0x68, value);
-    let tim16 = [
-        "the LSI as TIM16's TI1 input (TIM16_TISEL TI1SEL)",
-        "the LSE as TIM16's TI1 input (TIM16_TISEL TI1SEL)",
-        "the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)",
-    ];
-    for (value, what) in (1..).zip(tim16) {
-        assert_eq!(tisel(&mut mcu, TIM16, value), refused("TIM16", what), "{value}");
-    }
-    let reserved = "a reserved TIMx_TISEL value";
-    assert_eq!(tisel(&mut mcu, TIM16, 0b0100), refused("TIM16", reserved));
-    let hse = refused("TIM17", "HSE/32 as TIM17's TI1 input (TIM17_TISEL TI1SEL)");
-    assert_eq!(tisel(&mut mcu, TIM17, 0b0010), hse);
-    let mco = refused("TIM17", "MCO as TIM17's TI1 input (TIM17_TISEL TI1SEL)");
-    assert_eq!(tisel(&mut mcu, TIM17, 0b0011), mco);
-    for value in [0b0001, 0b0100] {
-        assert_eq!(tisel(&mut mcu, TIM17, value), refused("TIM17", reserved), "{value}");
-    }
-}
-
 /// The G071's TIM3 drives PWM on its pin as the C031's does.
 ///
 /// RM0444 rev 6 section 22.3.9: in PWM mode 1 (OC1M = 0110, section

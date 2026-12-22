@@ -7,6 +7,10 @@
 //! have edges from when they are ready, which the chip's need not be in step
 //! with even while they are SYSCLK.
 //!
+//! The clocks that only the timers read are on nets of their own while they run
+//! (RM0490 rev 6 section 6.2.14, RM0444 rev 6 section 5.2.16). RTCCLK runs with
+//! RTCEN set.
+//!
 //! An output of a clock that is off is a fault, also as the clock is switched
 //! off, and so is PLLRCLK with PLLREN clear.
 
@@ -14,9 +18,12 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
-use super::{Rcc, SW_HSE, SW_LSE, SW_LSI, SW_PLLRCLK, Series, pll};
+use super::{Rcc, RtcClock, SW_HSE, SW_LSE, SW_LSI, SW_PLLRCLK, Series, pll};
 use crate::Shared;
-use crate::mco::Source;
+use crate::mco::{HSE_32, LSE, LSI, RTCCLK, Source};
+
+/// The signals of the clocks that RCC gives the timers to capture.
+pub(super) const TIMER_CLOCKS: [&str; 4] = [RTCCLK, HSE_32, LSI, LSE];
 
 /// Where RCC_CFGR has the selection of output `index`, MCO or MCO2. The
 /// prescaler is in the four bits above.
@@ -41,6 +48,28 @@ impl Rcc {
             self.outputs[index].follow(source, self.waker.as_ref(), cx);
         }
         Ok(())
+    }
+
+    /// Have the nets of [`TIMER_CLOCKS`] carry the clocks that run, as RCC is
+    /// polled. The independent watchdog also has it polled as it starts the
+    /// LSI.
+    pub(super) fn follow_timer_clocks(&mut self, cx: &mut BusCx) {
+        let shared = cx.shared::<Shared>();
+        let of = |source| {
+            let ready = self.ready_at(source, shared)?;
+            Some(Source::from_ready(self.sysclk(self.cr, source), ready))
+        };
+        let [hse, lsi, lse] = [SW_HSE, SW_LSI, SW_LSE].map(of);
+        let domain = self.rtc_domain();
+        let rtc = match domain.source.filter(|_| domain.enabled) {
+            Some(RtcClock::Lsi) => lsi,
+            Some(RtcClock::Lse) => lse,
+            _ => None,
+        };
+        let sources = [rtc, hse.map(|hse| hse.divided_by(32)), lsi, lse];
+        for (output, source) in self.timer_clocks.iter_mut().zip(sources) {
+            output.follow(source, self.waker.as_ref(), cx);
+        }
     }
 
     /// The clock that output `index` carries with RCC_CFGR `cfgr`, if one.

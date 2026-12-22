@@ -60,6 +60,18 @@ fn a_clock_s_frequency_and_phase_are_read_where_it_arrives() {
 
 /// It is on its way there for a second, and its whole past is one entry.
 #[test]
+fn what_a_net_carried_at_a_time_is_given_with_when_it_did() {
+    let (mut nets, _, net) = bench();
+    let osc = nets.add_driver(net, OSC, PLACEHOLDER);
+    nets.drive(osc, Drive::Clock(square(3)), NS(4));
+    nets.drive(osc, Drive::Low, NS(50));
+    let wave = Wave::Clock { clock: square(3), high: High, low: Low };
+    assert_eq!(nets.wave_at(net, NS(4)), (NS(4)..NS(50), wave));
+    assert_eq!(nets.wave_at(net, NS(49)), (NS(4)..NS(50), wave));
+    assert_eq!(nets.wave_at(net, NS(50)), (NS(50)..Time::MAX, Wave::Steady(Low)));
+}
+
+#[test]
 fn a_clock_costs_nothing_while_nobody_looks() {
     let (mut nets, _, net) = bench();
     let osc = nets.add_driver(net, OSC, PLACEHOLDER);

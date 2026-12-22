@@ -12,6 +12,10 @@
 //! clock output may have some truncated cycles at startup or during MCO clock
 //! source switching" (RM0490 rev 6 section 6.4.3).
 //!
+//! RCC puts other clocks on nets of their own in the same way, for the timers
+//! to capture: RTCCLK, the HSE over 32, the LSI and the LSE. A net whose clock
+//! is off is at a level nobody knows.
+//!
 //! With no clock selected, the net is at a level nobody knows, as the manuals
 //! do not say what a pin with the output's alternate function does then.
 // TODO: measure on hardware what the pin does with no clock selected, how the
@@ -26,6 +30,17 @@ use microsim_core::sim::{Rate, Time};
 use microsim_core::units::Frequency;
 
 use crate::Context;
+
+/// The signals of the clock outputs.
+pub const MCO: &str = "RCC_MCO";
+pub const MCO2: &str = "RCC_MCO2";
+
+/// The signals of the clocks that only the timers read: RM0490 rev 6 section
+/// 6.2.14.
+pub const RTCCLK: &str = "RCC_RTCCLK";
+pub const HSE_32: &str = "RCC_HSE_32";
+pub const LSI: &str = "RCC_LSI";
+pub const LSE: &str = "RCC_LSE";
 
 /// What refuses Stop mode while an output has a clock.
 pub const IN_STOP: PeripheralFault = PeripheralFault::Unmodelled {
@@ -57,19 +72,22 @@ impl Source {
         Source { hz: rate.hz, divider: 1, edges: Edges::SysClk(changes) }.divided_by(divider)
     }
 
+    /// A clock with the edges of an oscillator, at `rate` over `divider`, that
+    /// is or will be ready at `ready`.
+    pub fn from_ready((rate, divider): (Rate, u64), ready: Time) -> Source {
+        Source { hz: rate.hz, divider: 1, edges: Edges::From(ready) }.divided_by(divider)
+    }
+
     /// An oscillator at `rate` over `divider` that is or will be ready at
     /// `ready`. It is `None` for one that is off, which is refused: the manuals
     /// do not have the output start it.
-    pub fn oscillator(
-        (rate, divider): (Rate, u64),
-        ready: Option<Time>,
-    ) -> Result<Source, PeripheralFault> {
+    pub fn oscillator(rate: (Rate, u64), ready: Option<Time>) -> Result<Source, PeripheralFault> {
         let Some(ready) = ready else {
             return Err(PeripheralFault::Unmodelled {
                 what: "a clock output (RCC_CFGR MCOSEL) of a clock that is off",
             });
         };
-        Ok(Source { hz: rate.hz, divider: 1, edges: Edges::From(ready) }.divided_by(divider))
+        Ok(Source::from_ready(rate, ready))
     }
 
     /// This clock over `divider` more.

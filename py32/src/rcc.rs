@@ -567,6 +567,8 @@ pub struct Rcc {
     /// How often SYSCLK has changed.
     sysclk_changes: u32,
     mco: Output,
+    /// The nets of RTCCLK and HSE/32, for TIM14.
+    timer_clocks: [Output; 2],
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     pllcfgr: u32,
@@ -695,7 +697,8 @@ impl Rcc {
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
             sysclk_changes: 0,
             // RCC's other waits are 0 to 2.
-            mco: Output::new("RCC_MCO", 3, cx),
+            mco: Output::new(mco::MCO, 3, cx),
+            timer_clocks: [Output::new(mco::RTCCLK, 4, cx), Output::new(mco::HSE_32, 5, cx)],
             sw: HSISYS,
             pllcfgr: 0,
             ecscr: ECSCR_RESET,
@@ -1592,6 +1595,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
             cx.fault(fault);
         }
+        self.follow_timer_clocks(cx);
         self.watch_hse(cx);
         self.update_flags(cx);
     }
@@ -1648,6 +1652,7 @@ impl Peripheral for Rcc {
         shared.lse_without_hse = self.lse_without_hse;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.mco.reset(cx);
+        self.timer_clocks.iter_mut().for_each(|clock| clock.reset(cx));
         (self.hse, self.bypass) = (None, None);
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };
         (self.sw, self.pllcfgr, self.ecscr) = (HSISYS, 0, ECSCR_RESET);

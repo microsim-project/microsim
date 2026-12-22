@@ -285,7 +285,7 @@ struct Layout {
     cr_kept: u32,
     /// The bits of RCC_CFGR's clock output fields.
     mco: u32,
-    /// The clock outputs.
+    /// The signals of the clock outputs.
     outputs: &'static [&'static str],
     /// RCC_CCIPR's bits.
     ccipr_bits: u32,
@@ -318,7 +318,7 @@ const C0: Layout = Layout {
     // MCOPRE, MCOSEL, MCO2PRE and MCO2SEL, whose highest bits are reserved on
     // the C031.
     mco: 0x7777_0000,
-    outputs: &["MCO", "MCO2"],
+    outputs: &[mco::MCO, mco::MCO2],
     // FDCAN1SEL is reserved on the C031.
     ccipr_bits: USART1SEL | I2C1SEL | I2S1SEL | ADCSEL,
     ccipr: &[
@@ -356,7 +356,7 @@ const G0: Layout = Layout {
     // MCOPRE and MCOSEL. MCOPRE[3], MCO2PRE and MCO2SEL are on the G0B1
     // and G0C1 only.
     mco: 0x7F00_0000,
-    outputs: &["MCO"],
+    outputs: &[mco::MCO],
     // RNGDIV and RNGSEL are on chips with an RNG, LPUART2SEL and USART3SEL
     // on chips whose LPUART2 and USART3 have kernel clocks: table 1 and
     // section 33.4 give the G071 none of them.
@@ -513,6 +513,8 @@ pub struct Rcc {
     /// How often SYSCLK has changed.
     sysclk_changes: u32,
     outputs: Vec<Output>,
+    /// The nets of [`outputs::TIMER_CLOCKS`].
+    timer_clocks: Vec<Output>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     /// The system clock, which SWS shows. It follows SW once the clock SW
@@ -627,18 +629,21 @@ fn add(
     let mut rcc = Rcc::new(description, layout, (cx.hsi, chip.reset_hz), enables, resets);
     rcc.lsi_hz = cx.shared.lsi.hz();
     rcc.pll_lock = layout.pll.then(|| cx.time("tLOCK"));
-    rcc.outputs = clock_outputs(layout, cx);
+    (rcc.outputs, rcc.timer_clocks) = clock_outputs(layout, cx);
     let net = cx.signal(RTC_DOMAIN_RESET);
     rcc.rtc_reset = Some((cx.sim.add_driver(net, Electrical::PLACEHOLDER), false));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
 
-/// The clock outputs of `layout`, off.
-fn clock_outputs(layout: &Layout, cx: &mut Context) -> Vec<Output> {
+/// The clock outputs of `layout`, and the nets of
+/// [`outputs::TIMER_CLOCKS`], off.
+fn clock_outputs(layout: &Layout, cx: &mut Context) -> (Vec<Output>, Vec<Output>) {
     // RCC's other waits are 0 to 2.
-    let names = layout.outputs.iter().zip(3..);
-    names.map(|(name, wait)| Output::new(&format!("RCC_{name}"), wait, cx)).collect()
+    let mut waits = 3..;
+    let mut output = |&name: &&str| Output::new(name, waits.next().expect("it goes on"), cx);
+    let outputs = layout.outputs.iter().map(&mut output).collect();
+    (outputs, outputs::TIMER_CLOCKS.iter().map(output).collect())
 }
 
 /// The enable registers of `chip`, in their reset state, with the gates
@@ -727,6 +732,7 @@ impl Rcc {
             sysclk_changes: 0,
             // `add` sets the chip's.
             outputs: vec![],
+            timer_clocks: vec![],
             sw: SW_HSISYS,
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
@@ -1759,6 +1765,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = followed.and_then(|()| self.follow_outputs(cx)) {
             cx.fault(fault);
         }
+        self.follow_timer_clocks(cx);
         self.watch_hse(cx);
         self.update_flags(cx);
     }
@@ -1832,7 +1839,8 @@ impl Peripheral for Rcc {
             shared.give_lse_pins(self.csr1 & LSEON != 0);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
-        self.outputs.iter_mut().for_each(|output| output.reset(cx));
+        let outputs = self.outputs.iter_mut().chain(&mut self.timer_clocks);
+        outputs.for_each(|output| output.reset(cx));
         (self.hse, self.bypass) = (None, None);
         let hsebyp = if unpowered { 0 } else { self.cr & HSEBYP };
         (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY | hsebyp, 0, 0);
@@ -1939,7 +1947,7 @@ mod tests {
         rcc.lsi_hz = cx.shared.lsi.hz();
         let lock = device.parameters.iter().find(|parameter| parameter.symbol == "tLOCK");
         rcc.pll_lock = lock.and_then(|lock| lock.time()?.typical);
-        rcc.outputs = clock_outputs(layout, &mut cx);
+        (rcc.outputs, rcc.timer_clocks) = clock_outputs(layout, &mut cx);
         let shared = cx.shared;
         let clock = Clock::new(hz);
         Bench { sim, rcc, clock, shared, gates, switched: None, cycle: 1 }

@@ -86,4 +86,8 @@ const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::C0, description,
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::c0::TIM1, description, cx);
 const TIM3: Constructor = |description, _, cx| timer::add(&timer::c0::TIM3, description, cx);
 const TIM14: Constructor = |description, _, cx| timer::add(&timer::c0::TIM14, description, cx);
-const TIM16: Constructor = |description, _, cx| timer::add(&timer::c0::TIM16, description, cx);
+const TIM16: Constructor = |description, _, cx| {
+    let is_tim17 = description.name == "TIM17";
+    let caps = if is_tim17 { &timer::c0::TIM17 } else { &timer::c0::TIM16 };
+    timer::add(caps, description, cx);
+};
