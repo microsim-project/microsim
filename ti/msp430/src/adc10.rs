@@ -97,6 +97,14 @@
 //! result, and halts the CPU for that cycle while it is active: the core
 //! skips a cycle for it before its next instruction (see [`crate::chip`]).
 //!
+//! In LPM2 to LPM4, MCLK is off, and "the DTC temporarily restarts MCLK,
+//! sourced with DCOCLK, only during a transfer" (section 22.2.7.4): the
+//! write is then made as in LPM0, at the same cycle of MCLK from the DCO.
+//! The DCO's start, up to 2 µs in LPM3 and LPM4 by table 22-2, is not
+//! modelled, as it is not when an interrupt wakes the CPU. SLAU144K has
+//! flash written only by an instruction (section 7.3.3), so a DTC write to
+//! flash or the information memory is undefined.
+//!
 //! # Interrupts and resets
 //!
 //! ADC10IFG with ADC10IE set requests the interrupt `global`, and entering
@@ -110,10 +118,9 @@
 //! Not modelled, and a fault: the temperature sensor without a temperature
 //! for it to read, a temperature that changes during the run, REFOUT,
 //! ISSH with ADC10SC as SHI, a clock source without an oscillator or whose
-//! crystal is starting, a DTC transfer with MCLK stopped in LPM2 to LPM4,
-//! which restarts it, one to anywhere but RAM, such as to flash, which
-//! only the flash controller writes, and a conversion going on through a
-//! PUC. The basic clock module faults when
+//! crystal is starting, a DTC transfer in LPM2 to LPM4 with MCLK from LFXT1
+//! or the VLO, one to anywhere but RAM and flash, and a conversion going
+//! on through a PUC. The basic clock module faults when
 //! ACLK or SMCLK changes while the ADC10 counts it, and the ADC10 does when
 //! MCLK does.
 //!
@@ -303,6 +310,8 @@ pub struct Wiring {
     pub triggers: [Option<NetId>; 3],
     /// The addresses of the chip's RAM, where the DTC may write.
     pub ram: Range<u32>,
+    /// The addresses of its flash and information memory.
+    pub flash: Vec<Range<u32>>,
 }
 
 /// The parameters that the chip's description gives the ADC10.
@@ -939,17 +948,24 @@ impl Regs {
         dtc.pending.push_back(Transfer { cycle, addr, value, ends_block });
     }
 
-    /// Whether the DTC's first pending write goes to RAM. A write elsewhere,
-    /// such as to flash, which only the flash controller writes, faults.
+    /// Whether the DTC's first pending write goes to RAM. One to flash, which
+    /// SLAU144K section 7.3.3 has written only by an instruction, is
+    /// undefined, and one elsewhere faults.
     fn writes_ram(&mut self, cx: &mut BusCx) -> bool {
-        let addr = self.dtc.pending.front().expect("a write is pending").addr;
-        let ram = &self.wiring.ram;
-        if ram.contains(&addr.into()) && ram.contains(&(u32::from(addr) + 1)) {
+        let addr = u32::from(self.dtc.pending.front().expect("a write is pending").addr);
+        let within = |range: &Range<u32>| range.contains(&addr) || range.contains(&(addr + 1));
+        if self.wiring.ram.contains(&addr) && self.wiring.ram.contains(&(addr + 1)) {
             return true;
         }
         self.dtc.pending.pop_front();
-        cx.fault(PeripheralFault::Unmodelled {
-            what: "a DTC write of the ADC10's to an address outside RAM",
+        cx.fault(match self.wiring.flash.iter().any(within) {
+            true => PeripheralFault::Undefined {
+                what: "a DTC write of the ADC10's to flash, which SLAU144K section 7.3.3 has \
+                       written only by an instruction",
+            },
+            false => PeripheralFault::Unmodelled {
+                what: "a DTC write of the ADC10's to an address outside RAM and flash",
+            },
         });
         false
     }
@@ -964,9 +980,10 @@ impl Regs {
             return;
         }
         let both = mode::CPUOFF | mode::SCG1;
-        if self.mode & both == both {
+        if self.mode & both == both && !cx.shared::<Shared>().clocks.mclk_dco {
             cx.fault(PeripheralFault::Unmodelled {
-                what: "a DTC write of the ADC10's in LPM2 to LPM4, which restarts MCLK",
+                what: "a DTC write of the ADC10's in LPM2 to LPM4 with MCLK from LFXT1 or the \
+                       VLO, for which the DTC restarts MCLK from the DCO",
             });
             return;
         }

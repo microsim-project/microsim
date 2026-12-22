@@ -658,7 +658,10 @@ fn new_adc10(
     let ram = device.memories.iter().find(|memory| memory.name == "ram");
     let ram = ram.and_then(|ram| Some(ram.start..ram.start + ram.size?));
     let ram = ram.ok_or("its RAM has no size")?;
-    let wiring = adc10::Wiring { channels, veref_plus, vref_minus, rails, triggers, ram };
+    let flash = device.memories.iter().filter(|memory| memory.name != "ram");
+    let flash = flash.map(|memory| Some(memory.start..memory.start + memory.size?));
+    let flash = flash.collect::<Option<_>>().ok_or("a memory of it has no size")?;
+    let wiring = adc10::Wiring { channels, veref_plus, vref_minus, rails, triggers, ram, flash };
     let component = sim.component();
     let osc_hz = frequency(device, "fADC10OSC", params, sim, component)?;
     let volts = |symbol| voltage(device, symbol, params, sim, component);

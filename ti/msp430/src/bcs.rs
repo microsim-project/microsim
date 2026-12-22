@@ -418,15 +418,18 @@ pub struct Clocks {
     pub smclk: Option<Tick>,
     /// ACLK, unless it has no oscillator.
     pub aclk: Option<Tick>,
+    /// MCLK runs from the DCO, not from LFXT1 or the VLO.
+    pub mclk_dco: bool,
     /// The peripherals that count a clock, which may not change then.
     counted: Vec<(Line, String)>,
 }
 
 impl Clocks {
-    /// As at power-on: SMCLK from the DCO at `dco` Hz, and no ACLK until
-    /// the BCS+ starts LFXT1.
+    /// As at power-on: MCLK and SMCLK from the DCO at `dco` Hz, and no ACLK
+    /// until the BCS+ starts LFXT1.
     pub fn new(dco: u64) -> Clocks {
-        Clocks { smclk: Some(Tick { hz: dco, phase: Time::ZERO }), aclk: None, counted: Vec::new() }
+        let smclk = Some(Tick { hz: dco, phase: Time::ZERO });
+        Clocks { smclk, aclk: None, mclk_dco: true, counted: Vec::new() }
     }
 
     pub fn get(&self, line: Line) -> Option<Tick> {
@@ -666,6 +669,10 @@ impl Bcs {
             });
         }
         self.smclk = Some(smclk_from);
+        let mclk_dco = matches!(self.mclk, Mclk::Dco(_));
+        if clocks.mclk_dco != mclk_dco {
+            cx.shared_mut::<Shared>().clocks.mclk_dco = mclk_dco;
+        }
         if smclk_changed || aclk_changed {
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.smclk = smclk;

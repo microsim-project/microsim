@@ -523,6 +523,115 @@ fn the_dtc_stores_a_sequence_of_channels() {
     assert_eq!([5, 6, 7].map(|n| r(&mcu, n)), [614, 256, 767]);
 }
 
+/// The results of a program that converts A2 to A0 into 300h to 304h with
+/// the DTC, and then reads them into R5 to R7.
+fn stored(elf: &[u8]) -> [u16; 3] {
+    let mut mcu = chip(elf);
+    divider(&mut mcu, "P1.0", 10_000, 30_000);
+    divider(&mut mcu, "P1.1", 30_000, 10_000);
+    divider(&mut mcu, "P1.2", 20_000, 30_000);
+    finish(&mut mcu);
+    [5, 6, 7].map(|n| r(&mcu, n))
+}
+
+/// "If the MCLK source is off, the DTC temporarily restarts MCLK, sourced
+/// with DCOCLK, only during a transfer. The CPU remains off": in LPM3 and
+/// in LPM4 the DTC stores the sequence as in LPM0, ADC10OSC converting.
+/// SLAU144K section 22.2.7.4.
+#[test]
+fn the_dtc_writes_with_mclk_off_in_lpm3_and_lpm4() {
+    let lpm3 = stored(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0400, sp
+         mov #0x2002, &0x01b2
+         mov.b #0x07, &0x004a
+         mov.b #3, &0x0049
+         mov #0x0098, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+         bis #0x00d8, sr
+         jmp .
+     done:
+         mov &0x0300, r5
+         mov &0x0302, r6
+         mov &0x0304, r7
+         jmp .
+         .section .vectors, \"a\"
+         .space 2 * 21
+         .word done
+         "
+    ));
+    let lpm4 = stored(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0400, sp
+         mov #0x2002, &0x01b2
+         mov.b #0x07, &0x004a
+         mov.b #3, &0x0049
+         mov #0x0098, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+         bis #0x00f8, sr
+         jmp .
+     done:
+         mov &0x0300, r5
+         mov &0x0302, r6
+         mov &0x0304, r7
+         jmp .
+         .section .vectors, \"a\"
+         .space 2 * 21
+         .word done
+         "
+    ));
+    assert_eq!(lpm3, [614, 256, 767]);
+    assert_eq!(lpm4, [614, 256, 767]);
+}
+
+/// The DTC restarts MCLK "sourced with DCOCLK", so in LPM3 with MCLK from
+/// the VLO its timing is the DCO's, which is not modelled. LFXT1Sx = 10
+/// selects the VLO, and OFIFG is cleared, as MCLK is the DCO while it is
+/// set. A0 is converted again and again, each conversion 77 cycles of
+/// ADC10OSC divided by 8, 123 µs, so that the later transfers come once
+/// the CPU sleeps. SLAU144K sections 5.2.7, 22.2.6.3 and 22.2.7.4.
+#[test]
+fn a_dtc_write_in_lpm3_with_mclk_from_the_vlo_is_not_modelled() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x20, &0x0053
+         bic.b #0x02, &0x0002
+         mov #0x00e4, &0x01b2
+         mov.b #0x01, &0x004a
+         mov.b #8, &0x0049
+         mov #0x1898, &0x01b0
+         mov #0x0300, &0x01bc
+         bis #0x0003, &0x01b0
+         mov.b #0xc0, &0x0058
+         bis #0x00d8, sr
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 30_000);
+    let what = "a DTC write of the ADC10's in LPM2 to LPM4 with MCLK from LFXT1 or the VLO, for \
+                which the DTC restarts MCLK from the DCO";
+    assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
+}
+
+/// "Any instruction that modifies a destination can be used to modify a
+/// flash location": SLAU144K says nothing of the DTC writing flash, so a
+/// block at E000h is undefined. SLAU144K sections 7.3.3 and 22.2.7.1.
+#[test]
+fn a_dtc_write_to_flash_is_undefined() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x004a
+         mov.b #1, &0x0049
+         mov #0x0010, &0x01b0
+         mov #0xe000, &0x01bc
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 30_000);
+    assert!(undefined(mcu, "to flash"));
+}
+
 /// A program that converts A2 to A0 with the DTC set to `transfers`, while
 /// the CPU counts in R4.
 fn counting(transfers: u16) -> Standalone {
