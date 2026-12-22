@@ -280,9 +280,6 @@ fn halt_while_a_peripheral_does_what_the_model_cannot_stop_faults() {
     );
     let fault = unmodelled_in("I2C", "Halt mode with the I2C enabled");
     assert_eq!(halts(stm8s103::device(), i2c), fault);
-    // The WWDG, which stops while it runs.
-    let fault = unmodelled_in("WWDG", "Halt mode while the watchdog runs");
-    assert_eq!(halts(stm8s103::device(), stm8_asm!("mov 0x50D1, #0xFF\n halt")), fault);
     // The FLASH programming the data EEPROM, while the STM8S105 reads on.
     let programming = stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4000, #0x55\n halt");
     let fault = unmodelled_in("FLASH", "Halt mode while a memory is programmed");
@@ -358,25 +355,76 @@ fn halt_mode_holds_a_frame_being_sent_until_the_chip_wakes() {
     }
 }
 
-/// RM0016 rev 14 section 15.3: the WWDG's counter "counts down even if the
-/// watchdog is disabled", on fCPU, which Halt mode stops for a while the
-/// model does not count.
+/// `mcu`, with PD3 falling at 20 ms, run until 25 ms: more than three steps
+/// of the WWDG's counter at 6.144 ms (RM0016 rev 14 section 15.9.1).
+fn woken_at_20_ms(mut mcu: Standalone) -> Standalone {
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let pd3 = driver(&mut mcu, bench, "PD3");
+    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(20));
+    run(&mut mcu, Time::from_ms(25));
+    assert!(marked(&mcu, "PD2").unwrap() > Time::from_ms(20), "the chip woke at the edge");
+    mcu
+}
+
+/// RM0016 rev 14 section 15.5 table 31: in Halt mode with WWDG_HALT clear,
+/// "No watchdog reset is generated", and "The watchdog counter is
+/// decremented once and then stops counting", until the chip wakes. The
+/// watchdog, started at 0x7F, reads 0x7E as the chip wakes after 20 ms.
 #[test]
-fn the_wwdg_counter_after_halt_mode_faults() {
-    let mut mcu = chip(stm8_asm!(
+fn halt_mode_takes_one_from_the_wwdgs_counter_and_holds_it() {
+    let mut mcu = woken_at_20_ms(chip(stm8_asm!(
         "int start\n int start\n int start\n int start\n int start\n int start\n\
          int start\n int start\n int pd\n\
          start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
          mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
-         halt\n ld a, 0x50D1\n loop: jra loop\n\
+         mov 0x50D1, #0xFF\n halt\n ld a, 0x50D1\n ld 0x0001, a\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
-    ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    fall_at_edge(&mut mcu, bench);
-    let what = "the WWDG's counter after Halt mode, which stops it for a while the model does \
-                not count";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("WWDG", what));
+    )));
+    assert_eq!(mcu.mem.peek(0x0001), Some(0xFE), "WDGA and 0x7E");
+    assert_eq!(read(&mut mcu, 0x50B3), 0, "no reset");
+}
+
+/// RM0016 rev 14 section 15.5 table 31: in Active-halt mode "The watchdog
+/// counter is not decremented. It stops counting". The AWU, at 64 ms (an
+/// APRDIV of 64 and AWUTB 8, table 25), lets the chip enter Active-halt
+/// mode (section 10.2.3), and PD3 wakes it first.
+#[test]
+fn active_halt_mode_holds_the_wwdgs_counter() {
+    let mut mcu = woken_at_20_ms(chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x50F1, #0x3E\n mov 0x50F2, #0x08\n mov 0x50F0, #0x10\n mov 0x50D1, #0xFF\n\
+         halt\n ld a, 0x50D1\n ld 0x0001, a\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    )));
+    assert_eq!(mcu.mem.peek(0x0001), Some(0xFF), "WDGA and 0x7F");
+    assert_eq!(read(&mut mcu, 0x50B3), 0, "no reset");
+}
+
+/// RM0016 rev 14 section 15.9.1: the counter steps "every 12288 fCPU
+/// cycles", and section 9.9.6: CPUDIV = 1 halves fCPU. Halt mode stops
+/// fCPU, so a change of CPUDIV after it holds for the counter from the
+/// change, not 20 ms later. The step after the change, at 1 MHz, comes
+/// about 12 ms after it.
+#[test]
+fn the_wwdg_counts_fcpu_from_a_change_of_cpudiv_after_halt_mode() {
+    let mut mcu = woken_at_20_ms(chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         halt\n ld a, 0x50D1\n ld 0x0001, a\n mov 0x50C6, #0x19\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    )));
+    let woken = mcu.mem.peek(0x0001).unwrap();
+    let wake = marked(&mcu, "PD2").unwrap();
+    run(&mut mcu, wake + Time::from_ms(10));
+    assert_eq!(read(&mut mcu, 0x50D1), u32::from(woken));
+    run(&mut mcu, wake + Time::from_ms(14));
+    assert_eq!(read(&mut mcu, 0x50D1), u32::from(woken) - 1);
 }
 
 /// Send `byte` on RX with `rx` from `from`, as 8N1 at 104 µs a bit: BRR1

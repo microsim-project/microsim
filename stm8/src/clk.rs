@@ -15,7 +15,9 @@
 //! the peripherals share: the core takes its divider before each
 //! instruction (see [`crate::cpu`]), and the WWDG counts its edges (see
 //! [`crate::wwdg`]). A new CPUDIV holds from the end of the instruction
-//! that writes it.
+//! that writes it. Its edges are in the cycles of fMASTER's clock domain,
+//! which stop in Halt and Active-halt mode, so that the WWDG counts them in
+//! its own cycles across a Halt.
 //!
 //! TODO: measure on hardware where fCPU's edges fall after a change of
 //! CPUDIV. The model starts them at the end of the instruction that
@@ -275,7 +277,8 @@ pub fn stabilisation_halves(hsecnt: u8) -> Option<u64> {
 }
 
 /// fCPU, the clock of the CPU and the WWDG: fMASTER divided by CPUDIV
-/// (section 9.4), as the cycles of the chip's clock that its edges fall on.
+/// (section 9.4), as the cycles of fMASTER's clock domain that its edges
+/// fall on. See [`crate::gate`].
 ///
 /// Each divider holds from a cycle on, and fCPU's edges fall on that cycle
 /// and every `divider` cycles after it. The edges of a divider that no
@@ -307,18 +310,18 @@ impl CpuClock {
         *segment.expect("the first segment starts at cycle 0")
     }
 
-    /// The cycles of the chip's clock that an fCPU cycle at `cycle` takes.
+    /// The cycles of fMASTER that an fCPU cycle at `cycle` takes.
     pub fn divider_at(&self, cycle: u64) -> u64 {
         self.at(cycle).divider
     }
 
-    /// The edges of fCPU before cycle `cycle` of the chip's clock.
+    /// The edges of fCPU before cycle `cycle` of fMASTER.
     pub fn edges_before(&self, cycle: u64) -> u64 {
         let segment = self.at(cycle);
         segment.edges + (cycle - segment.cycle).div_ceil(segment.divider)
     }
 
-    /// The cycle of the chip's clock that fCPU's edge `edge` falls on.
+    /// The cycle of fMASTER that fCPU's edge `edge` falls on.
     pub fn cycle_of(&self, edge: u64) -> u64 {
         let segment = self.segments.iter().rev().find(|segment| segment.edges <= edge);
         let segment = segment.expect("the first segment starts at edge 0");
@@ -684,14 +687,15 @@ impl Regs {
     fn write_ckdivr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let divider = 1 << (value & CPUDIV);
         let shared = cx.shared::<Shared>();
-        let old = shared.cpu_clock.divider_at(cx.cycle);
+        let cycle = shared.domains.master.map_or(cx.cycle, |master| cx.cycle_of(master));
+        let old = shared.cpu_clock.divider_at(cycle);
         if divider != old {
             if shared.wwdg_running {
                 return Err(PeripheralFault::Unmodelled {
                     what: "changing CLK_CKDIVR.CPUDIV while the WWDG runs on fCPU",
                 });
             }
-            let from = cx.cycle + old;
+            let from = cycle + old;
             cx.shared_mut::<Shared>().cpu_clock.set_divider(from, divider);
         }
         self.ckdivr = value;

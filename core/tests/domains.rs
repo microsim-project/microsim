@@ -83,7 +83,7 @@ async fn tick(cx: Cx<Ticks>) {
 
 /// A peripheral on the chip's clock that opens and closes the gate of a
 /// domain at the cycles of its plan, and drives a net at a cycle. It does
-/// nothing after a reset.
+/// nothing after a reset. Its register reads as the domain's cycle.
 #[derive(Clone)]
 struct Keeper {
     domain: Arc<OnceLock<DomainId>>,
@@ -92,8 +92,10 @@ struct Keeper {
 }
 
 impl MemoryMapped for Keeper {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(0)
+    /// The cycle of the domain it gates.
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let domain = *self.domain.get().expect("the chip has the domain");
+        Ok(cx.cycle_of(domain) as u32)
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -210,6 +212,17 @@ fn a_peripheral_hears_of_a_change_while_its_clock_is_stopped_once_it_runs() {
 #[test]
 fn a_register_read_sees_the_cycle_of_the_peripherals_clock() {
     let ops = [Op::Run(40), Op::Read(TICKER), Op::Run(29), Op::Read(TICKER)];
+    let mut chip = chip(&ops, &[(25, false), (55, true)], None, true);
+    let _ = chip.run_until(us(100));
+    assert_eq!(chip.cpu.done, [(40, Done::Read(25)), (70, Done::Read(40))]);
+}
+
+/// A peripheral on the chip's clock reads the cycle of a domain that it
+/// gates: the one the domain stopped at while it is stopped, and the cycles
+/// since it opened after.
+#[test]
+fn a_peripheral_reads_the_cycle_of_another_domain() {
+    let ops = [Op::Run(40), Op::Read(KEEPER), Op::Run(29), Op::Read(KEEPER)];
     let mut chip = chip(&ops, &[(25, false), (55, true)], None, true);
     let _ = chip.run_until(us(100));
     assert_eq!(chip.cpu.done, [(40, Done::Read(25)), (70, Done::Read(40))]);

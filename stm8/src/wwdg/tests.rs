@@ -360,3 +360,64 @@ fn with_wwdg_hw_clearing_t6_resets_the_chip_at_once() {
     assert!(reset <= written + Time::from_us(1), "reset {} after the write", reset - written);
     assert_eq!(read(&mut mcu, RST_SR), u32::from(WWDGF));
 }
+
+/// OPT3 and NOPT3, with WWDG_HALT set. DS6120 rev 15 tables 11 and 12.
+const WWDG_HALT: [(u32, u8); 2] = [(0x4805, 0x01), (0x4806, 0xFE)];
+
+/// An STM8S103F3 with the option bytes `options`, starting at once, running
+/// `hex`.
+fn running(hex: &str, options: &[(u32, u8)]) -> Standalone {
+    let config = Config::new(stm8s103::device()).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    for &(addr, value) in options {
+        mcu.write(addr, Size::Byte, value.into()).unwrap();
+    }
+    mcu.write(0x0001, Size::Byte, 0).unwrap();
+    mcu
+}
+
+/// RM0016 rev 14 section 15.5 table 31: with WWDG_HALT set, "A reset is
+/// generated instead of entering Halt mode", which DS6120 rev 15 table 12
+/// has "if WWDG active". The program starts the watchdog and halts on its
+/// first run only.
+#[test]
+fn with_wwdg_halt_halt_resets_the_chip_while_the_watchdog_runs() {
+    let mut mcu = running(
+        stm8_asm!(
+            "ld a, 0x0001\n inc a\n ld 0x0001, a\n cp a, #1\n jrne loop\n\
+             mov 0x50D1, #0xFF\n halt\n loop: jra loop"
+        ),
+        &WWDG_HALT,
+    );
+    run_to(&mut mcu, Time::from_ms(1));
+    let reset = reset_at(&mcu, Time::ZERO).expect("the chip was reset");
+    assert!(reset < Time::from_us(20), "reset at {reset}");
+    assert_eq!(runs(&mcu), Some(2));
+    assert_eq!(read(&mut mcu, RST_SR), u32::from(WWDGF));
+}
+
+/// With WWDG_HALT set, Halt mode with the watchdog stopped is Halt mode.
+#[test]
+fn with_wwdg_halt_halt_with_the_watchdog_stopped_halts() {
+    let mut mcu = running(stm8_asm!("halt\n loop: jra loop"), &WWDG_HALT);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(reset_at(&mcu, Time::ZERO), None);
+}
+
+/// RM0016 rev 14 section 15.5 table 31: Halt mode decrements the counter
+/// once, which from 0x40 would clear T6 and reset the chip, but "No
+/// watchdog reset is generated". What hardware does then, the model does
+/// not cover.
+#[test]
+fn halt_mode_with_the_running_counter_at_0x40_faults() {
+    let mut mcu = running(stm8_asm!("mov 0x50D1, #0xC0\n halt\n loop: jra loop"), &[]);
+    let fault = named(
+        "WWDG",
+        PeripheralFault::Unmodelled {
+            what: "Halt mode with the WWDG's counter at 0x40, which the decrement as it starts \
+                   takes to 0x3F",
+        },
+    );
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Err(in_u1(fault)));
+}

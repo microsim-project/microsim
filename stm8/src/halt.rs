@@ -15,9 +15,10 @@
 //! UART the frame it sends, and an SPI master its byte. A frame that comes
 //! and goes meanwhile is lost. One that does what the model cannot stop
 //! faults (see [`crate::gate`]): a timer whose channel captures, TIM1 with
-//! its break enabled, the SPI as a slave, the I2C enabled, the WWDG, whose
-//! counter runs even while the watchdog is stopped, and the FLASH while it
-//! programs. The IWDG runs on the LSI, and on in Halt mode.
+//! its break enabled, the SPI as a slave, the I2C enabled, and the FLASH
+//! while it programs. The WWDG holds its counter too, with what RM0016 rev
+//! 14 table 31 adds (see [`crate::wwdg`]). The IWDG runs on the LSI, and on
+//! in Halt mode.
 //!
 //! Only the interrupts that the datasheets' interrupt tables mark as
 //! "Wakeup from halt mode", or "Wakeup from active-halt mode", wake the

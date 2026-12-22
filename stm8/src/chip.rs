@@ -1102,7 +1102,8 @@ impl Core for Processor {
                 }
                 ("wwdg", _) => {
                     let hardware = device.option_bit("WWDG_HW");
-                    peripherals.push(name, wwdg::new(peripheral.base, hardware))
+                    let halt = device.option_bit("WWDG_HALT");
+                    peripherals.push(name, wwdg::new(peripheral.base, hardware, halt))
                 }
                 ("spi", _) => {
                     let spi = new_spi(peripheral, sim, &outputs, &route).map_err(refuse)?;
@@ -1215,7 +1216,13 @@ impl Core for Processor {
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
         self.take_inputs(lines, chip)?;
-        let divider = chip.shared::<Shared>().cpu_clock.divider_at(self.cpu.now());
+        let shared = chip.shared::<Shared>();
+        // fCPU's edges are in fMASTER's cycles, which stop in Halt mode
+        // while the chip's go on.
+        let now = self.cpu.now();
+        let cycle =
+            shared.domains.master.map_or(now, |master| chip.domains().cycle_at(master, now));
+        let divider = shared.cpu_clock.divider_at(cycle);
         self.cpu.set_divider(divider);
         let before = self.cpu.registers();
         self.from_ram = mem.is_ram(before.pc);

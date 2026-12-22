@@ -35,15 +35,36 @@
 // watchdog is stopped; and whether a write that sets WDGA resets the chip
 // if the counter is above the window then.
 //!
+//! # Halt and Active-halt mode
+//!
+//! fCPU is in fMASTER's cycles (see [`crate::clk`]), which Halt and
+//! Active-halt mode stop, and the WWDG is in fMASTER's clock domain (see
+//! [`crate::gate`]): its counter and prescaler hold while the chip halts,
+//! and count on as it wakes. Section 15.5 table 31 adds:
+//!
+//! - In Halt mode, "The watchdog counter is decremented once and then stops
+//!   counting", without a reset. The model takes one from the counter as the
+//!   chip halts, and keeps the prescaler where it was. As the chip wakes from
+//!   an interrupt, "the watchdog restarts counting after the stabilization
+//!   delay": fMASTER runs again then, tWU(H) after the interrupt (see
+//!   [`crate::halt`]).
+//! - With WWDG_HALT set in OPT3, "A reset is generated instead of entering Halt
+//!   mode", if the watchdog runs: "Reset generated on halt if WWDG active"
+//!   (DS6120 rev 15 table 12). It sets RST_SR.WWDGF.
+//! - In Active-halt mode, "The watchdog counter is not decremented. It stops
+//!   counting", and "restarts counting immediately" as the chip wakes.
+// TODO: measure on hardware whether the counter is decremented as Halt mode
+// starts while the watchdog is stopped, which table 31 does not single out:
+// the model takes one from it either way. Also whether a Halt reset sets
+// WWDGF, and where the prescaler stands after the decrement.
+//!
 //! Not modelled, and a fault: changing CPUDIV while the watchdog runs, as
 //! the model works out the cycle it runs out at as the watchdog starts or
 //! is written. A write that sets WDGA while the counter is
 //! above the window, WWDG_WR's reserved bit, accesses wider than a byte, and
-//! accesses while the chip is held in reset. Halt mode stops the counter,
-//! which the model cannot do: Halt mode while the watchdog runs faults, and
-//! so does reading the counter or starting the watchdog after it.
-//! WWDG_HALT in OPT3 has HALT reset the chip while the watchdog runs
-//! (section 15.3), which the fault covers.
+//! accesses while the chip is held in reset. Halt mode while the watchdog
+//! runs at 0x40, which the decrement would take to 0x3F, a reset that table
+//! 31 rules out until the chip wakes.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -53,6 +74,7 @@ use std::iter;
 
 use crate::clk::CpuClock;
 use crate::description::{ModelledRegister, OptionBit};
+use crate::halt;
 use crate::shared::Shared;
 
 const CR: u32 = 0x00;
@@ -86,6 +108,10 @@ pub struct Regs {
     base: u32,
     /// WWDG_HW in OPT3, if the chip has it.
     hardware: Option<OptionBit>,
+    /// WWDG_HALT in OPT3, if the chip has it.
+    halt_option: Option<OptionBit>,
+    /// WWDG_HALT is set: HALT resets the chip while the watchdog runs.
+    halt_resets: bool,
     /// The watchdog runs: WDGA is set, or WWDG_HW.
     active: bool,
     /// WDGA as the program set it.
@@ -95,28 +121,44 @@ pub struct Regs {
     /// step of the prescaler. `None` for [`START`] from the cycle the chip
     /// left reset.
     loaded: Option<(u64, u8)>,
-    /// Halt mode has stopped fMASTER since reset, and with it the counter.
-    halted: bool,
 }
 
 pub type Wwdg = Async<Regs>;
 
-/// The WWDG at `base`, as after reset, which WWDG_HW at `hardware` starts.
-pub fn new(base: u32, hardware: Option<OptionBit>) -> Wwdg {
-    let regs =
-        Regs { base, hardware, active: false, wdga: false, wr: START, loaded: None, halted: false };
+/// The WWDG at `base`, as after reset, which WWDG_HW at `hardware` starts,
+/// and WWDG_HALT at `halt` has reset the chip on HALT.
+pub fn new(base: u32, hardware: Option<OptionBit>, halt: Option<OptionBit>) -> Wwdg {
+    let regs = Regs {
+        base,
+        hardware,
+        halt_option: halt,
+        halt_resets: false,
+        active: false,
+        wdga: false,
+        wr: START,
+        loaded: None,
+    };
     Async::new(regs, behaviour)
+}
+
+/// Whether the option bit `bit` is set.
+async fn option(cx: &Cx<Regs>, bit: OptionBit) -> bool {
+    let byte = cx.bus_read(bit.addr, Size::Byte).await;
+    byte.expect("the WWDG reads the option bytes") as u8 & bit.mask != 0
 }
 
 /// Start the watchdog if WWDG_HW is set, and reset the chip when the
 /// counter runs out. Wake for that, after a write, and as the chip leaves
 /// reset, from which the counter counts.
 async fn behaviour(cx: Cx<Regs>) {
-    if let Some(bit) = cx.regs(|regs| regs.hardware) {
-        let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
-        if opt3.expect("the WWDG reads the option bytes") as u8 & bit.mask != 0 {
-            cx.access(Regs::start);
-        }
+    if let Some(bit) = cx.regs(|regs| regs.halt_option) {
+        let set = option(&cx, bit).await;
+        cx.regs(|regs| regs.halt_resets = set);
+    }
+    if let Some(bit) = cx.regs(|regs| regs.hardware)
+        && option(&cx, bit).await
+    {
+        cx.access(Regs::start);
     }
     loop {
         let wake = cx.access(|regs, bus| {
@@ -183,9 +225,6 @@ impl Regs {
     }
 
     fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.halted && value & WDGA != 0 {
-            return Err(AFTER_HALT);
-        }
         let since = Regs::since(cx)?;
         let count = self.count_at(&cx.shared::<Shared>().cpu_clock, since, cx.cycle);
         if self.active && count > self.wr {
@@ -217,7 +256,6 @@ impl MemoryMapped for Regs {
             });
         }
         let value = match addr - self.base {
-            CR if self.halted => return Err(AFTER_HALT),
             CR => {
                 let wdga = if self.wdga { WDGA } else { 0 };
                 let since = Regs::since(cx)?;
@@ -257,27 +295,29 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
-    /// Halt mode stops fCPU, and with it the counter, even while the
-    /// watchdog is stopped (section 15.3). The model cannot stop it.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() {
-            if self.active {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Halt mode while the watchdog runs",
-                });
-            }
-            self.halted = true;
+    /// Halt mode takes one from the counter, or resets the chip with
+    /// WWDG_HALT while the watchdog runs. Active-halt mode leaves it. See
+    /// the module's documentation.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode != Some(halt::HALT) {
+            return Ok(false);
         }
-        Ok(false)
+        if self.active && self.halt_resets {
+            cx.hold_in_reset(Reset::WindowWatchdog);
+            return Ok(false);
+        }
+        let since = Regs::since(cx)?;
+        let count = self.count_at(&cx.shared::<Shared>().cpu_clock, since, cx.cycle);
+        if self.active && count == T6 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt mode with the WWDG's counter at 0x40, which the decrement as it \
+                       starts takes to 0x3F",
+            });
+        }
+        self.loaded = Some((cx.cycle, count.wrapping_sub(1) & COUNTER));
+        Ok(true)
     }
 }
-
-/// What reading the counter, or starting the watchdog, faults with once
-/// Halt mode has stopped the counter for a while that the model does not
-/// count.
-const AFTER_HALT: PeripheralFault = PeripheralFault::Unmodelled {
-    what: "the WWDG's counter after Halt mode, which stops it for a while the model does not count",
-};
 
 #[cfg(test)]
 mod tests;

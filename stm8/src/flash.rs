@@ -87,15 +87,14 @@
 //! OPT2's AFR bits go to what the peripherals share, which pads carry their
 //! alternate functions by: see [`crate::remap`]. The watchdogs read
 //! IWDG_HW and WWDG_HW of OPT3 themselves, see [`crate::iwdg`] and
-//! [`crate::wwdg`], and the clock controller LSI_EN, which lets the LSI be
-//! the master clock, see [`crate::clk`]. OPT3's other bits select what
-//! faults whatever they are: HSITRIM gives CLK_HSITRIMR 3 or 4 bits, and
-//! trimming the HSI faults; and WWDG_HALT has the WWDG reset the chip for
-//! HALT while it runs, and Halt mode while it runs faults (see
-//! [`crate::wwdg`]). OPT5's HSECNT goes to what the peripherals share, for
-//! the HSE's stabilisation time, and a value the datasheet does not give is
-//! undefined, and a fault. DS6120 rev 15 table 12, DS7147 rev 10 table 13,
-//! DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
+//! [`crate::wwdg`], and the WWDG WWDG_HALT too, which has HALT reset the
+//! chip while it runs. The clock controller reads LSI_EN, which lets the
+//! LSI be the master clock, see [`crate::clk`]. OPT3's last field, HSITRIM,
+//! selects what faults whatever it is: it gives CLK_HSITRIMR 3 or 4 bits,
+//! and trimming the HSI faults. OPT5's HSECNT goes to what the peripherals
+//! share, for the HSE's stabilisation time, and a value the datasheet does
+//! not give is undefined, and a fault. DS6120 rev 15 table 12, DS7147 rev
+//! 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
 //!
 //! Not modelled, and a fault, at reset: an option byte and its complement
 //! not complementary, which section 8.3.6 says causes an EMC reset; a value

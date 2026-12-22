@@ -261,9 +261,9 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
 }
 
 /// DS6120 rev 15 table 12: OPT3 holds HSITRIM, LSI_EN, IWDG_HW, WWDG_HW and
-/// WWDG_HALT, and NOPT3 their complements. What LSI_EN, HSITRIM and
-/// WWDG_HALT select, the LSI as the master clock, trimming the HSI with 4
-/// bits and a reset for HALT, faults whatever they are, so the program runs
+/// WWDG_HALT, and NOPT3 their complements. What LSI_EN and HSITRIM select,
+/// the LSI as the master clock and trimming the HSI with 4 bits, faults
+/// whatever they are, and WWDG_HALT acts only on HALT, so the program runs
 /// with them set. OPT0, ROP, keeps SWIM out and not the program (RM0016 rev
 /// 14 section 4.5.1), and OPT2 holds the AFR bits (see [`crate::remap`]).
 #[test]

@@ -354,6 +354,15 @@ impl<'a> BusCx<'a> {
 
     /// The cycle of the domain `id` at the chip's edge being processed, or
     /// for an oscillator at the time being processed.
+    ///
+    /// For a peripheral that keeps time in a domain other than its own,
+    /// such as a clock controller on the chip's clock that notes when the
+    /// clock of a domain under it changes.
+    pub fn cycle_of(&self, id: DomainId) -> u64 {
+        self.cycle_in(id)
+    }
+
+    /// [`BusCx::cycle_of`].
     pub(crate) fn cycle_in(&self, id: DomainId) -> u64 {
         match self.domains {
             Some(domains) if domains.has_oscillators() && domains.is_oscillator(id) => {
