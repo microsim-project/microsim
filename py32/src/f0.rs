@@ -241,6 +241,7 @@ fn model(kind: &str) -> Option<Model> {
         "tim3" => (timer::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim14" => (timer::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim14_f002b" => (f002b::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim14_f002b_c" => (f002b_c::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim16" => (timer::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         "tim16_f002a" => (f002a::add_tim16, f002a::TIM16_REGISTERS, &[]),
         "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),

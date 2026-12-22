@@ -7,8 +7,8 @@
 
 use microsim_stm32::{Context, PeripheralDescription, lacking};
 
-use crate::f002b::{PWR_LACKS, SYSCFG_LACKS, add_boot};
-use crate::{Description, dbg, flash, pwr, syscfg};
+use crate::f002b::{PWR_LACKS, SYSCFG_LACKS, TIM14_LACKS, add_boot};
+use crate::{Description, dbg, flash, pwr, syscfg, timer};
 
 /// Add DBG, whose DBG_IDCODE is known.
 pub fn add_dbg(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -32,4 +32,10 @@ pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Co
 pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add_f002b_c(description, chip, cx);
     lacking::add(description, SYSCFG_LACKS, cx);
+}
+
+/// Add TIM14. Section 16.4.5: TIM14_CCMR1 has no OC1FE either.
+pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM14_F002B_C, description, cx);
+    lacking::add(description, TIM14_LACKS, cx);
 }

@@ -151,9 +151,11 @@ pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add TIM14. Section 16.4.5: TIM14_CCMR1 has no OC1FE.
 pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     microsim_stm32::timer::add(&timer::TIM14_F002B, description, cx);
-    let lacks = &[(tim::CCMR1, Lack::Bits(1 << 2))];
-    lacking::add(description, lacks, cx);
+    lacking::add(description, TIM14_LACKS, cx);
 }
+
+/// What TIM14 lacks: OC1FE.
+pub(crate) const TIM14_LACKS: &[(u32, Lack)] = &[(tim::CCMR1, Lack::Bits(1 << 2))];
 
 /// Add USART1. Section 20.5.4: USART_CR1 has no SBK. Section 20.5.6: USART_CR3
 /// has no DMAR and DMAT.

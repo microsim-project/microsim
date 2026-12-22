@@ -21,6 +21,7 @@ use crate::py32f030::{Config, Standalone, device};
 use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, add_crystal};
 
 mod f002b;
+mod f002b_c;
 
 const TIM1_BASE: u32 = 0x4001_2C00;
 const TIM3_BASE: u32 = 0x4000_0400;

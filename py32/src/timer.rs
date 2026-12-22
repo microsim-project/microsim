@@ -29,6 +29,10 @@
 //! falling edge, in ICxIR and ICxIF. The model takes these as the edges of the
 //! input, whatever CCxP says. TIM14 has the one-pulse mode, and its OC1 is
 //! TIM1's ITR0.
+//!
+//! The PY32F002B-C has those flags too. Its TIM14 has no one-pulse mode, and
+//! captures its pin or MCO alone (PY32F002B-C Reference Manual V1.0 sections
+//! 16.4.1 and 16.4.11).
 // TODO: check on hardware on the PY32F002B: that ICxIR and ICxIF are the edges
 // before CCxP, that a capture by CCxG sets neither, as in the model, what one
 // from TRC sets, which is a fault, and that ITR0 is TIM14's OC1. The manual
@@ -169,6 +173,11 @@ pub const TIM14_F002B: Capabilities = Capabilities {
     shows_edges: true,
     ..TIM14
 };
+
+/// The PY32F002B-C's TIM14: PY32F002B-C Reference Manual V1.0 section 16.4.1
+/// has no OPM, and section 16.4.11 reserves TI1_RMP 01 and 10.
+pub const TIM14_F002B_C: Capabilities =
+    Capabilities { cr1: TIM14.cr1, ti1_rmp: &[MCO_TI1], ..TIM14_F002B };
 
 /// TIM16 and TIM17 (chapter 20): one channel with a complementary output,
 /// counting up.
