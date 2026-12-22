@@ -587,7 +587,8 @@ struct Channel {
 }
 
 /// The output of a channel's input filter, TIiF: its level, and the first
-/// cycle from which a sample may begin to change it.
+/// cycle from which a sample may begin to change it. No sample taken before
+/// that does.
 #[derive(Clone, Copy, Debug)]
 struct Filtered {
     level: Level,
@@ -969,6 +970,7 @@ impl Regs {
                 }
                 _ => {
                     self.advance(cycle);
+                    self.settle_filters(cycle, nets, clock);
                     self.seen = cycle;
                     return;
                 }
@@ -1341,7 +1343,7 @@ impl Regs {
             Some(edges.map(move |change| clock.edge_at_or_after(change.time + Time::from_ps(1))))
         };
         let flip = |index: usize| {
-            self.next_flip(index, nets, clock).filter(|&(at, _)| at > self.seen && at <= cycle)
+            self.next_flip(index, nets, clock, cycle).filter(|&(at, _)| at > self.seen)
         };
         // A change either way of an unfiltered TI1 or TI2 that the slave
         // mode controller reads.
@@ -1423,8 +1425,8 @@ impl Regs {
         let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
         let change = nets.reading_changes_in(input, from..to).next();
         let change = change.map(|change| clock.edge_at_or_after(change.time + Time::from_ps(1)));
-        let flip = self.next_etr_flip(nets, clock).map(|(at, _)| at);
-        let flip = flip.filter(|&at| at > self.seen && at <= cycle);
+        let flip = self.next_etr_flip(nets, clock, cycle).map(|(at, _)| at);
+        let flip = flip.filter(|&at| at > self.seen);
         change.into_iter().chain(flip).min()
     }
 
@@ -1460,7 +1462,7 @@ impl Regs {
                 None => {}
             }
         }
-        if let Some((at, level)) = self.next_etr_flip(nets, clock)
+        if let Some((at, level)) = self.next_etr_flip(nets, clock, cycle)
             && at == cycle
         {
             self.etr_filtered = Some(Filtered { level, from: cycle + 1 });
@@ -1623,7 +1625,7 @@ impl Regs {
     /// Change the output of each filter that changes at `cycle`.
     fn change_filters(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         for index in 0..self.channels.len() {
-            if let Some((at, level)) = self.next_flip(index, nets, clock)
+            if let Some((at, level)) = self.next_flip(index, nets, clock, cycle)
                 && at == cycle
             {
                 self.channels[index].filtered = Some(Filtered { level, from: cycle + 1 });
@@ -1631,56 +1633,116 @@ impl Regs {
         }
     }
 
-    /// The next cycle at which the output of channel `index`'s filter
-    /// changes, with its new level, as its input reads so far and stays.
+    /// The first cycle up to `cycle` at which the output of channel `index`'s
+    /// filter changes, with its new level.
     ///
     /// The filter samples its input at fSAMPLING, on the cycles of fMASTER
     /// that are multiples of its divider, and changes its output once N
     /// samples in a row read a new level. A sample at a cycle reads what
     /// the input read just before it, as an edge without a filter is seen
     /// at the cycle after it.
-    fn next_flip(&self, index: usize, nets: &Nets, clock: &Clock) -> Option<(u64, Level)> {
+    fn next_flip(
+        &self,
+        index: usize,
+        nets: &Nets,
+        clock: &Clock,
+        cycle: u64,
+    ) -> Option<(u64, Level)> {
         let channel = &self.channels[index];
         let input = self.listened(index).flatten()?.input;
-        flip(channel.filtered?, filter(channel.ccmr)?, input, nets, clock)
+        channel.filtered?.sample(filter(channel.ccmr)?, input, nets, clock, cycle).ok()
     }
 
     /// As [`Self::next_flip`], for ETR's filter.
-    fn next_etr_flip(&self, nets: &Nets, clock: &Clock) -> Option<(u64, Level)> {
+    fn next_etr_flip(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, Level)> {
         let input = self.etr_input()?.input;
-        flip(self.etr_filtered?, filter_of(self.etr & ETF)?, input, nets, clock)
+        self.etr_filtered?.sample(filter_of(self.etr & ETF)?, input, nets, clock, cycle).ok()
+    }
+
+    /// The filters in use, with how each samples and its input. The last is
+    /// ETR's.
+    fn filters(&mut self) -> impl Iterator<Item = (&mut Filtered, (u64, u32), InputId)> {
+        let inputs: [_; 4] = std::array::from_fn(|index| {
+            (index < self.channels.len()).then(|| self.listened(index).flatten()).flatten()
+        });
+        let etr = self.etr_input();
+        let channels = self.channels.iter_mut().zip(inputs).filter_map(|(channel, pin)| {
+            Some((channel.filtered.as_mut()?, filter(channel.ccmr)?, pin?.input))
+        });
+        let etf = filter_of(self.etr & ETF);
+        let etr = self.etr_filtered.as_mut().and_then(|filter| Some((filter, etf?, etr?.input)));
+        channels.chain(etr)
+    }
+
+    /// Note how far the filters have come by `cycle`, by which none changes
+    /// its output any more.
+    fn settle_filters(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+        for (filter, sampling, input) in self.filters() {
+            if let Err(from) = filter.sample(sampling, input, nets, clock, cycle) {
+                filter.from = from;
+            }
+        }
     }
 }
 
-/// The next cycle at which the output of a filter that is at `filtered` and
-/// samples every `divider` cycles, `samples` in a row, changes, with its new
-/// level, as `input` reads so far and stays. See [`Regs::next_flip`].
-fn flip(
-    filtered: Filtered,
-    (divider, samples): (u64, u32),
-    input: InputId,
-    nets: &Nets,
-    clock: &Clock,
-) -> Option<(u64, Level)> {
-    let Filtered { level, from } = filtered;
-    let align = |cycle: u64| cycle.div_ceil(divider) * divider;
-    let read = |sample: u64| nets.reading_before(input, clock.time_of_edge(sample));
-    let mut sample = align(from);
-    loop {
-        let new = read(sample);
-        if new == level {
-            // The first sample that can read otherwise is the first
-            // after the input's next change.
-            let time = clock.time_of_edge(sample);
+impl Filtered {
+    /// Take the samples up to cycle `to`, one every `divider` cycles, of
+    /// `input`. The first cycle at which `samples` in a row have read a new
+    /// level, with that level, or else the first cycle from which a sample may
+    /// still begin to change the output.
+    fn sample(
+        self,
+        (divider, samples): (u64, u32),
+        input: InputId,
+        nets: &Nets,
+        clock: &Clock,
+        to: u64,
+    ) -> Result<(u64, Level), u64> {
+        let align = |cycle: u64| cycle.next_multiple_of(divider);
+        let read = |sample: u64| nets.reading_before(input, clock.time_of_edge(sample));
+        let mut sample = align(self.from);
+        while sample <= to {
+            let new = read(sample);
+            if new == self.level {
+                // The first sample that can read otherwise is the first
+                // after the input's next change.
+                let times = clock.time_of_edge(sample)..clock.time_of_edge(to);
+                let change = nets.reading_changes_in(input, times).next();
+                sample = align(change.map_or(to + 1, |change| {
+                    clock.edge_at_or_after(change.time + Time::from_ps(1))
+                }));
+                continue;
+            }
+            let last = sample + u64::from(samples - 1) * divider;
+            let run = (1..samples).map(|k| sample + u64::from(k) * divider);
+            match run.take_while(|&at| at <= to).find(|&at| read(at) != new) {
+                Some(broken) => sample = broken,
+                None if last <= to => return Ok((last, new)),
+                None => break,
+            }
+        }
+        Err(sample)
+    }
+
+    /// The first cycle at which the output can change, as `input` reads so far
+    /// and stays. The samples to come decide whether it does: those of a clock
+    /// too fast for the filter never pass it, so that there is no saying when
+    /// it next changes.
+    fn earliest(
+        self,
+        (divider, samples): (u64, u32),
+        input: InputId,
+        nets: &Nets,
+        clock: &Clock,
+    ) -> Option<u64> {
+        let mut sample = self.from.next_multiple_of(divider);
+        let time = clock.time_of_edge(sample);
+        if nets.reading_before(input, time) == self.level {
             let change = nets.reading_changes_in(input, time..).next()?;
-            sample = align(clock.edge_at_or_after(change.time + Time::from_ps(1)));
-            continue;
+            let seen = clock.edge_at_or_after(change.time + Time::from_ps(1));
+            sample = seen.next_multiple_of(divider);
         }
-        let run = (1..samples).map(|k| sample + u64::from(k) * divider);
-        match run.clone().find(|&at| read(at) != new) {
-            None => return Some((sample + u64::from(samples - 1) * divider, new)),
-            Some(broken) => sample = broken,
-        }
+        Some(sample + u64::from(samples - 1) * divider)
     }
 }
 
@@ -1714,20 +1776,19 @@ impl Regs {
 
     /// The cycle after `cycle` at which something happens without a
     /// register access: the counter's next event, a change of an input that
-    /// is seen then, a raised flag that starts to request its interrupt, or
-    /// an output at the end of its dead time. The timer must be synced to
-    /// `cycle`.
-    fn next_wake(&self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
+    /// is seen then, the earliest change of a filter's output, a raised flag
+    /// that starts to request its interrupt, or an output at the end of its
+    /// dead time. The timer must be synced to `cycle`.
+    fn next_wake(&mut self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
         let end = clock.time_of_edge(cycle);
         let changes = self.inputs().into_iter().filter_map(|pin| {
             let change = nets.reading_changes_in(pin.input, end..).next()?;
             Some(clock.edge_at_or_after(change.time + Time::from_ps(1)))
         });
-        let flips = (0..self.channels.len())
-            .filter_map(|index| self.next_flip(index, nets, clock))
-            .map(|(at, _)| at)
-            .chain(self.next_etr_flip(nets, clock).map(|(at, _)| at))
-            .filter(|&at| at > cycle);
+        let flips = self
+            .filters()
+            .filter_map(|(filter, sampling, input)| filter.earliest(sampling, input, nets, clock))
+            .min();
         let enabled = self.sr1 & self.ier;
         let pending = (0..8)
             .filter(|&bit| enabled & 1 << bit != 0 && self.raised_at[bit] >= cycle)

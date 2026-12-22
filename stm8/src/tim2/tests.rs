@@ -6,8 +6,9 @@
 use microsim_asm::stm8_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -420,6 +421,24 @@ fn a_pulse_shorter_than_the_filter_is_not_captured() {
     drive_at(&mut mcu, pd3, cen + 200, Drive::High, true);
     run_to(&mut mcu, cen, 250);
     assert_eq!(read16(&mut mcu, CCR2H), 208);
+}
+
+/// RM0016 rev 14 section 18.6.8, IC1F: with 0011, "N=8" samples at
+/// fMASTER, 2 MHz, validate a transition. Half a period of a 200 kHz clock
+/// has five of them, so it is never captured, and one of 100 kHz has ten.
+#[test]
+fn a_clock_too_fast_for_the_filter_is_not_captured() {
+    for (hz, captured) in [(200_000, 0), (100_000, CC2IF)] {
+        let mut mcu = idle();
+        let pd3 = board(&mut mcu, "PD3");
+        write(&mut mcu, CCMR2, 0x31);
+        write(&mut mcu, CCER1, 0x10);
+        let cen = start(&mut mcu, 0);
+        let clock = Square::new(Frequency::from_hz(hz), mcu.time_of_cycle(cen + 100));
+        drive_at(&mut mcu, pd3, cen + 1, Drive::Clock(clock), false);
+        run_to(&mut mcu, cen, 1_000);
+        assert_eq!(read(&mut mcu, SR1) & CC2IF, captured, "{hz} Hz");
+    }
 }
 
 /// RM0016 rev 14 section 18.6.8, IC1F: 0110 is "fSAMPLING= fMASTER/4, N =

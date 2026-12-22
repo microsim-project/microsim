@@ -7,8 +7,9 @@
 use microsim_asm::stm8_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
@@ -963,6 +964,69 @@ fn the_etr_filter_delays_and_drops_its_edges() {
     mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
     run_to(&mut mcu, from, 40);
     assert_eq!(read16(&mut mcu, CNTRH), 101, "five samples");
+}
+
+/// RM0016 rev 14 section 17.7.4, ETF: "N events are needed to validate a
+/// transition on the output". So a clock counts as its samples say, taken one
+/// by one: each period while a half of it lasts N of them, and never if it is
+/// so fast that no N in a row read alike. One of fSAMPLING's own frequency
+/// reads as a level.
+#[test]
+fn the_etr_filter_passes_a_clock_only_if_n_samples_in_a_row_read_alike() {
+    // ETF, with fSAMPLING's divider of fMASTER, 2 MHz, and N.
+    for (etf, divider, n) in [(0b0001, 1, 2), (0b0011, 1, 8), (0b0110, 4, 6), (0b1111, 32, 8)] {
+        for hz in [3_000, 30_000, 100_000, 130_000, 500_000, 999_999, 2_000_000] {
+            let (mut mcu, drivers) = external_trigger(ECE | etf, 0);
+            // ETRP must be at most a quarter of fMASTER, filter or not.
+            mcu.sim.allow(FindingKind::ClockFrequency);
+            let from = mcu.cycles();
+            let first = mcu.time_of_cycle(from + 5) + Time::from_ns(123);
+            let clock = Square::new(Frequency::from_hz(hz), first);
+            mcu.schedule_drive(drivers[0], Drive::Clock(clock), mcu.time_of_cycle(from + 1));
+            // An access at each cycle at first has the filter go sample by
+            // sample, and later it is left alone.
+            for _ in 0..600 {
+                step(&mut mcu);
+                read(&mut mcu, SR1);
+            }
+            run_to(&mut mcu, from, 3_000);
+
+            let high = |cycle: u64| {
+                let before = mcu.time_of_cycle(cycle) - Time::from_ps(1);
+                let since = before.as_ps().checked_sub(first.as_ps());
+                since.is_some_and(|ps| {
+                    (u128::from(ps) * 2 * u128::from(hz) / 1_000_000_000_000).is_multiple_of(2)
+                })
+            };
+            let (mut output, mut run, mut rises) = (false, 0, 0);
+            let end = mcu.cycles();
+            for sample in (from + 1..=end).filter(|cycle| cycle.is_multiple_of(divider)) {
+                run = if high(sample) == output { 0 } else { run + 1 };
+                if run == n {
+                    (output, run) = (!output, 0);
+                    rises += u32::from(output);
+                }
+            }
+            assert_eq!(read16(&mut mcu, CNTRH), 100 + rises, "ETF {etf:#06b} at {hz} Hz");
+        }
+    }
+}
+
+/// RM0016 rev 14 section 17.7.6, TIF: an active edge of TRGI sets it, here
+/// ETRF's at the eighth sample, and with TIE it requests the interrupt from
+/// the next cycle on, without an access to the timer.
+#[test]
+fn a_filtered_rise_of_etr_requests_the_interrupt_by_itself() {
+    let (mut mcu, drivers) = external_trigger(0b0011, 0);
+    write(&mut mcu, CR1, 0);
+    write(&mut mcu, SMCR, slave(0b111, ETRF));
+    write(&mut mcu, SR1, 0);
+    write(&mut mcu, IER, TIE);
+    let from = mcu.cycles();
+    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    run_to(&mut mcu, from, 18);
+    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << UPDATE_IRQ != 0;
+    assert_eq!((requested(from + 18), requested(from + 19)), (false, true));
 }
 
 /// RM0016 rev 14 section 17.7.4, ECE: "Setting the ECE bit has the same
