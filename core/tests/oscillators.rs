@@ -22,6 +22,7 @@ use toy::{Config, Done, Op, Toy};
 /// Where the peripheral is on the bus.
 const TOGGLER: u32 = 0x4000_0000;
 const NEXT_EDGE: u32 = TOGGLER + 4;
+const CHIP_EDGE: u32 = TOGGLER + 8;
 
 /// The oscillator's frequency: an edge every 2.5 µs, on the chip's edges
 /// at every other one.
@@ -30,7 +31,8 @@ const HZ: u64 = 400_000;
 /// A peripheral that toggles its output every third cycle of its clock,
 /// from low, and notes each change of its input with the cycle and the
 /// time. It requests interrupt 0 from its cycle `irq_from` on. Its register
-/// reads as its cycle, and the one after it as its next edge.
+/// reads as its cycle, the one after it as its next edge, and the one after
+/// that as the chip's edge at the time.
 #[derive(Clone)]
 struct Toggler {
     output: DriverId,
@@ -41,7 +43,12 @@ struct Toggler {
 
 impl MemoryMapped for Toggler {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(if addr == NEXT_EDGE { cx.next_edge() } else { cx.cycle } as u32)
+        let chip_edge = || cx.chip_clock().edge_at_or_after(cx.time());
+        Ok(match addr {
+            NEXT_EDGE => cx.next_edge(),
+            CHIP_EDGE => chip_edge(),
+            _ => cx.cycle,
+        } as u32)
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -273,6 +280,16 @@ fn a_register_read_sees_the_oscillators_last_edge() {
     let (mut chip, _) = chip(&ops, u64::MAX);
     let _ = chip.run_until(ns(60_000));
     assert_eq!(chip.cpu.done, [(42, Done::Read(16)), (45, Done::Read(18))]);
+}
+
+/// A peripheral in an oscillator sees the chip's clock as well as its own:
+/// at the chip's edge 42 it is at 42, and at the next, 43, its own is 17.
+#[test]
+fn a_peripheral_in_an_oscillator_sees_the_chips_clock() {
+    let ops = [Op::Run(42), Op::Read(CHIP_EDGE), Op::Read(TOGGLER)];
+    let (mut chip, _) = chip(&ops, u64::MAX);
+    let _ = chip.run_until(ns(60_000));
+    assert_eq!(chip.cpu.done, [(42, Done::Read(42)), (43, Done::Read(17))]);
 }
 
 /// The toggler requests its interrupt from its cycle 7, at 17.5 µs, which

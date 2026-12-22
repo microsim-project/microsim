@@ -345,6 +345,12 @@ impl<'a> BusCx<'a> {
         self.chip_clock.edge_at_or_after(self.clock.time_of_edge(self.cycle + 1)) - 1
     }
 
+    /// The chip's own clock, for a peripheral in another domain that times
+    /// something from the chip's edges, such as a cycle the core gives up.
+    pub fn chip_clock(&self) -> &Clock {
+        self.chip_clock
+    }
+
     /// The domain of the peripheral being polled or accessed.
     pub fn domain(&self) -> DomainId {
         self.domain
