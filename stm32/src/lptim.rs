@@ -799,7 +799,7 @@ impl Registers for Regs {
             self.sync(cx.cycle);
             if self.isr & self.ier != 0 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Stop mode with a flag of LPTIM_ISR set whose interrupt is enabled, \
+                    what: "Stop or Standby mode with a flag of LPTIM_ISR set whose interrupt is enabled, \
                            which aborts the entry",
                 });
             }

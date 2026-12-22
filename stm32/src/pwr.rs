@@ -3,11 +3,10 @@
 //!
 //! The sections cited are RM0490's, unless they say otherwise.
 //!
-//! PWR selects the low-power mode that deep sleep enters, the wake-up pins
-//! that end Standby and Shutdown, and the pulls that hold the pins there.
-//! Standby is modelled on the C0 alone, and Shutdown on neither. The internal
-//! wake-up line (EIWUL) is kept, and changes nothing. The backup registers
-//! PWR_BKPxR keep what is written to them.
+//! PWR selects the low-power mode that deep sleep enters, the wake-up pins that
+//! end Standby and Shutdown, and the pulls that hold the pins there. Shutdown
+//! is not modelled. The internal wake-up line (EIWUL) is kept, and changes
+//! nothing. The backup registers PWR_BKPxR keep what is written to them.
 //!
 //! A wake-up pin that PWR_CR3 enables sets its flag in PWR_SR1 when it goes
 //! to the level that PWR_CR4 selects, whatever mode the chip is in, and
@@ -63,16 +62,16 @@
 //! Deep sleep with LPMS at 3 is Standby, which switches the VCORE domain off
 //! (section 5.3.2). The model resets the chip with [`Reset::Standby`] as it
 //! goes in, and holds it so. The SRAM loses what it holds, which then reads as
-//! at power-on. The RTC and the LSE have no supply (table 27), and the pins
+//! at power-on. The C0's RTC and LSE have no supply (table 27), and the pins
 //! are in analog mode (table 39). What is left running is PWR's wake-up pins,
 //! NRST, and the watchdog on the LSI (see [`crate::iwdg`]).
 //!
 //! The flag of a wake-up pin wakes the chip, which starts from its reset
-//! vector [`C0_STANDBY_WAKE_UP`] later. PWR keeps its registers but PWR_CR1,
-//! and SBF is set. NRST and the watchdog wake the chip with a system reset,
-//! which leaves SBF alone. A wake-up flag that is set already "aborts" the
-//! entry (table 28), which is a fault, and so are the pending EXTI line and
-//! alarm, and DBG_STANDBY, as for Stop mode.
+//! vector the wake-up time of [`StandbyMode`] later. PWR keeps its registers
+//! but PWR_CR1, and SBF is set. NRST and the watchdog wake the chip with a
+//! system reset, which leaves SBF alone. A wake-up flag that is set already
+//! "aborts" the entry (table 28), which is a fault, and so are the pending EXTI
+//! line and alarm, and DBG_STANDBY, as for Stop mode.
 // TODO: measure on hardware: how long NRST and the watchdog take to wake the
 // chip from Standby (the model: as long as they take to reset a running one),
 // and how long after the pin's edge the wake-up time starts.
@@ -129,8 +128,8 @@
 //! PWR_CR1's DBP lets firmware write RCC_BDCR (RM0444 section 4.1.2): see
 //! [`Shared::dbp`].
 //!
-//! Kept, and changing nothing: PWR_CR3's RRS and ENB_ULP, which matter in
-//! Stop, Standby and Shutdown, PWR_CR4's VBRS while VBE is clear, PWR_CR2's
+//! Kept, and changing nothing: PWR_CR3's ENB_ULP, which has the supply sampled
+//! in Stop and Standby, PWR_CR4's VBRS while VBE is clear, PWR_CR2's
 //! thresholds while PVDE is clear, and FPD_LPSLP, as Low-power sleep mode
 //! needs LPR.
 //!
@@ -139,7 +138,11 @@
 //! charging a battery on VBAT (VBE). The G071 has no PWR_BKPxR: its backup
 //! registers are TAMP's.
 //!
-//! Its Standby is a fault. It has two Stop modes. LPMS at 0 is Stop 0, and at 1
+//! In Standby, it keeps the SRAM if PWR_CR3's RRS is set (RM0444 section
+//! 4.3.8), and the RTC domain, with the LSE and RCC_BDCR, in any case (section
+//! 5.1.1). Its RTC and TAMP, which could wake it, have no model.
+//!
+//! It has two Stop modes. LPMS at 0 is Stop 0, and at 1
 //! Stop 1, which turns the main regulator off too and takes longer to wake from
 //! (RM0444 sections 4.3.6 and 4.3.7). Only the lines of the pins wake it in the
 //! model. The LPTIMs and LPUART1 wake the chip on the LSI, the LSE or HSI16
@@ -313,11 +316,36 @@ const G0_STOP_1_B_Y: StopMode = StopMode {
     ..G0_STOP_1
 };
 
-/// How long the C0 takes to wake from Standby.
+/// What a chip's Standby mode is like.
+#[derive(Debug)]
+pub struct StandbyMode {
+    /// How long the chip takes to wake from it by a wake-up pin.
+    pub wake_up: Time,
+    /// PWR_CR3's RRS keeps the SRAM.
+    retention: bool,
+    /// As [`StopMode::shortest`].
+    shortest: Option<(Time, &'static str)>,
+}
+
+/// Standby mode of the C0.
 ///
 /// DS13867 rev 4 table 36, tWUSTBY, with HCLK at 12 MHz as after a reset:
 /// typically 23 µs and at most 35 µs, "Transiting to Run mode".
-pub const C0_STANDBY_WAKE_UP: Time = Time::from_us(23);
+pub const C0_STANDBY: StandbyMode =
+    StandbyMode { wake_up: Time::from_us(23), retention: false, shortest: None };
+
+/// Standby mode of the G0.
+///
+/// DS12232 rev 5 table 34, tWUSTBY, with HCLK at 16 MHz and the regulator in
+/// range 1, as after a reset: typically 14.5 µs and at most 30 µs.
+pub const G0_STANDBY: StandbyMode = StandbyMode {
+    wake_up: Time::from_ns(14_500),
+    retention: true,
+    shortest: Some((
+        Time::from_us(400),
+        "Standby mode for less than 400 µs (ES0418 rev 6 section 2.2.12)",
+    )),
+};
 
 /// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop
 /// mode freezes it.
@@ -378,8 +406,7 @@ pub struct Layout {
     /// The Stop modes that LPMS selects.
     stop_modes: &'static [StopMode],
     cr1_refused: &'static [Refused],
-    /// How long the chip takes to wake from Standby, if the model has it.
-    standby: Option<Time>,
+    standby: StandbyMode,
     /// The bits of PWR_CR3 and PWR_CR4 beside the wake-up pins'.
     cr3_bits: u32,
     cr4_bits: u32,
@@ -399,7 +426,7 @@ pub const C0: Layout = Layout {
     cr1_bits: LPMS | FPD_STOP | FPD_SLP,
     reserved_lpms: &[0b001, 0b010],
     stop_modes: &[C0_STOP],
-    standby: Some(C0_STANDBY_WAKE_UP),
+    standby: C0_STANDBY,
     cr1_refused: &[(FPD_SLP, "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode")],
     cr3_bits: EIWUL | APC,
     cr4_bits: 0,
@@ -417,7 +444,7 @@ pub const G0: Layout = Layout {
     cr1_bits: LPMS | FPD_STOP | FPD_LPRUN | FPD_LPSLP | DBP | VOS | LPR,
     reserved_lpms: &[0b010],
     stop_modes: &[G0_STOP_0, G0_STOP_1],
-    standby: None,
+    standby: G0_STANDBY,
     cr1_refused: &[
         (LPR, "Low-power run mode (PWR_CR1 LPR)"),
         (FPD_LPRUN, "PWR_CR1's FPD_LPRUN, the flash memory powered down in Low-power run mode"),
@@ -976,7 +1003,7 @@ impl MemoryMapped for Pwr {
 impl Pwr {
     /// Go into the mode that LPMS selects.
     fn enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.cr1 & LPMS == LPMS_STANDBY && self.layout.standby.is_some() {
+        if self.cr1 & LPMS == LPMS_STANDBY {
             self.read_pins(cx);
             refuse(
                 self.flags,
@@ -985,16 +1012,13 @@ impl Pwr {
                     "Standby mode with a wake-up flag set in PWR_SR1, which aborts the entry",
                 )],
             )?;
+            self.entered = cx.clock.time_of_edge(cx.cycle);
             cx.hold_in_reset(Reset::Standby);
             return Ok(());
         }
         if self.stop_mode().is_none() {
             return Err(PeripheralFault::Unmodelled {
-                what: if self.cr1 & LPMS == LPMS_STANDBY {
-                    "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)"
-                } else {
-                    "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)"
-                },
+                what: "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)",
             });
         }
         self.settle(cx);
@@ -1018,16 +1042,28 @@ impl Pwr {
     fn follow_standby(&mut self, cx: &mut BusCx) {
         if self.standby == Standby::Entering {
             self.standby = Standby::Asleep;
-            cx.memory(MemoryRequest::PowerOff(self.sram));
+            if !self.layout.standby.retention || self.cr3 & RRS == 0 {
+                cx.memory(MemoryRequest::PowerOff(self.sram));
+            }
         }
         if self.standby == Standby::Asleep && self.flags & WAKE_UP_PINS != 0 {
             self.standby = Standby::No;
-            let time = self.layout.standby.expect("the chip went into Standby");
-            let until = cx.clock.time_of_edge(cx.cycle) + time;
+            let until = cx.clock.time_of_edge(cx.cycle) + self.layout.standby.wake_up;
+            self.check_duration(self.layout.standby.shortest, until, cx);
             cx.shared_mut::<Shared>().woken_until = Some(until);
             let (driver, high) = &mut self.woken;
             *high = !*high;
             cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Report the erratum of a mode if the chip, which leaves it now, is back
+    /// in Run mode at `end` before the time has passed that avoids it.
+    fn check_duration(&self, shortest: Option<(Time, &'static str)>, end: Time, cx: &mut BusCx) {
+        if let Some((shortest, erratum)) = shortest
+            && end < self.entered + shortest
+        {
+            cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), erratum));
         }
     }
 
@@ -1036,11 +1072,7 @@ impl Pwr {
         let mode = self.stop_mode().expect("the chip went into the mode");
         let time = if self.cr1 & FPD_STOP == 0 { mode.flash_on } else { mode.flash_off };
         let now = cx.clock.time_of_edge(cx.cycle);
-        if let Some((shortest, erratum)) = mode.shortest
-            && now + time < self.entered + shortest
-        {
-            cx.report(Finding::erratum(now, erratum));
-        }
+        self.check_duration(mode.shortest, now + time, cx);
         let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
         let cycles = (u128::from(time.as_ps()) * hz).div_ceil(1_000_000_000_000) as u64;
         cx.halt_core(cycles);
@@ -1088,7 +1120,13 @@ impl Peripheral for Pwr {
     /// RM0444 rev 6 section 5.1.2. The chip puts back what is shared.
     ///
     /// Only a power-on reset clears SBF (RM0490 rev 6 section 5.4.5). Standby
-    /// sets it, and resets PWR_CR1 only (sections 5.4.1 to 5.4.18).
+    /// sets it, and resets PWR_CR1 and the G0's PWR_CR2 only (sections 5.4.1 to
+    /// 5.4.18, and RM0444 rev 6 sections 4.4.1 to 4.4.19). RM0444 section 4.3.8
+    /// disagrees: "All registers are reset after wake-up from Standby except
+    /// for Power control register 3".
+    ///
+    /// A reset that ends Standby returns the chip to Run mode at once here,
+    /// though NRST may hold it for longer.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.cr1 = CR1_RESET;
         self.cr2 = CR2_RESET;
@@ -1098,6 +1136,10 @@ impl Peripheral for Pwr {
             self.flags |= SBF;
             self.standby = Standby::Entering;
             return Ok(());
+        }
+        if self.standby != Standby::No && cause != Reset::PowerOn {
+            let now = cx.clock.time_of_edge(cx.cycle);
+            self.check_duration(self.layout.standby.shortest, now, cx);
         }
         self.standby = Standby::No;
         self.flags &= if cause == Reset::PowerOn { 0 } else { SBF };
@@ -1125,6 +1167,8 @@ impl Peripheral for Pwr {
     }
 }
 
+#[cfg(test)]
+mod g0_standby_tests;
 #[cfg(test)]
 mod g0_stop_tests;
 #[cfg(test)]

@@ -288,6 +288,8 @@ struct Layout {
     lsedrv: u32,
     /// RCC_CSR1 takes writes only while [`Shared::dbp`] is set.
     dbp: bool,
+    /// The RTC domain, with RCC_CSR1 and the LSE, keeps its supply in Standby.
+    rtc_in_standby: bool,
     /// The family has the PLL.
     pll: bool,
     /// The clock ready interrupts, in RCC_CIER's bits.
@@ -328,6 +330,7 @@ const C0: Layout = Layout {
     ],
     lsedrv: LSEDRV,
     dbp: false,
+    rtc_in_standby: false,
     pll: false,
     // HSIUSB48RDYIE is on the C071 only.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF,
@@ -406,6 +409,7 @@ const G0: Layout = Layout {
     ],
     lsedrv: 0b11 << 3,
     dbp: true,
+    rtc_in_standby: true,
     pll: true,
     // HSI48RDYIE is on chips with the HSI48, the G0B1 and G0C1.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF,
@@ -1741,11 +1745,12 @@ impl Peripheral for Rcc {
     /// power-on reset resets (section 6.1.3). Other resets keep it, and the
     /// LSI while the RTC asks for it.
     ///
-    /// Standby takes the supply from all of it (section 6.1.1), RCC_CSR1 and
-    /// the LSE included, which do not run there (table 27).
+    /// Standby takes the supply from all of it (section 6.1.1), the C0's
+    /// RCC_CSR1 and LSE included, which do not run there (table 27). The G0's
+    /// RTC domain keeps its own (RM0444 rev 6 section 5.1.1).
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let unpowered = matches!(cause, Reset::PowerOn | Reset::Standby);
-        if unpowered {
+        if unpowered && !(cause == Reset::Standby && self.layout.rtc_in_standby) {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;

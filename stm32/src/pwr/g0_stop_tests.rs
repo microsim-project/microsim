@@ -314,7 +314,7 @@ fn an_lptim_on_pclk_stands_still_in_stop() {
 /// must be cleared. Otherwise, the Stop 0 mode entry procedure is ignored".
 #[test]
 fn stop_with_a_flag_of_an_lptim_set_is_refused() {
-    let what = "Stop mode with a flag of LPTIM_ISR set whose interrupt is enabled, which aborts \
+    let what = "Stop or Standby mode with a flag of LPTIM_ISR set whose interrupt is enabled, which aborts \
                 the entry";
     for (ier, result) in [(1 << 4, refused("LPTIM1", what)), (0, Ok(Stop::Deadline))] {
         let mut b = bench();
@@ -360,17 +360,13 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
     }
 }
 
-/// Standby and Shutdown mode are refused.
+/// Shutdown mode is refused.
 ///
 /// RM0444 rev 6 section 4.4.1, LPMS.
 #[test]
-fn standby_and_shutdown_are_refused() {
-    let shutdown = "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)";
-    for (lpms, what) in [
-        (LPMS_STANDBY, "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)"),
-        (LPMS_SHUTDOWN, shutdown),
-        (0b111, shutdown),
-    ] {
+fn shutdown_is_refused() {
+    let what = "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)";
+    for lpms in [LPMS_SHUTDOWN, 0b111] {
         let mut b = bench();
         b.modify(PWR_CR1, LPMS, lpms);
         assert_eq!(b.sleep(), refused("PWR", what), "{lpms:#05b}");

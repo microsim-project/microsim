@@ -20,21 +20,21 @@ use crate::rtc::{ALRAE, ALRAIE};
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
-const PWR: u32 = 0x4000_7000;
-const IWDG: u32 = 0x4000_3000;
+pub(super) const PWR: u32 = 0x4000_7000;
+pub(super) const IWDG: u32 = 0x4000_3000;
 const RTC: u32 = 0x4000_2800;
-const RCC_CR: u32 = 0x4002_1000;
+pub(super) const RCC_CR: u32 = 0x4002_1000;
 const RCC_APBENR1: u32 = 0x4002_103C;
 const RCC_CSR1: u32 = 0x4002_105C;
-const RCC_CSR2: u32 = 0x4002_1060;
+pub(super) const RCC_CSR2: u32 = 0x4002_1060;
 const EXTI_SWIER1: u32 = 0x4002_1808;
 const EXTI_RTSR1: u32 = 0x4002_1800;
 const EXTI_IMR1: u32 = 0x4002_1880;
-const DBG_CR: u32 = 0x4001_5804;
+pub(super) const DBG_CR: u32 = 0x4001_5804;
 const USART2_CR1: u32 = 0x4000_4400;
 const USART2_BRR: u32 = 0x4000_440C;
 const I2C1_CR1: u32 = 0x4000_5400;
-const GPIOA: u32 = 0x5000_0000;
+pub(super) const GPIOA: u32 = 0x5000_0000;
 
 /// RCC_APBENR1's bits: the RTC, USART2, I2C1, DBG and PWR. RM0490 rev 6
 /// section 6.4.14.
@@ -42,8 +42,8 @@ const APB1: u32 = 1 << 10 | 1 << 17 | 1 << 21 | 1 << 27 | 1 << 28;
 
 /// Two words at the ends of the SRAM: the first has the firmware go into
 /// Standby.
-const GO: u32 = 0x2000_0000;
-const LAST: u32 = 0x2000_2FFC;
+pub(super) const GO: u32 = 0x2000_0000;
+pub(super) const LAST: u32 = 0x2000_2FFC;
 
 /// Drives PA5 high, and goes into deep sleep once the test sets [`GO`].
 const FIRMWARE: &[u8] = thumb_asm!(
@@ -82,10 +82,10 @@ fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
     }))
 }
 
-struct Bench {
-    mcu: Standalone,
-    pa0: DriverId,
-    nrst: DriverId,
+pub(super) struct Bench {
+    pub mcu: Standalone,
+    pub pa0: DriverId,
+    pub nrst: DriverId,
 }
 
 /// A C031 whose deep sleep is Standby, with PA0 driven low from outside and
@@ -94,7 +94,8 @@ fn bench() -> Bench {
     on(Config::new(device()))
 }
 
-fn on(config: Config) -> Bench {
+/// The chip of `config`, set up as that of [`bench`].
+pub(super) fn on(config: Config) -> Bench {
     let config = config.params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
@@ -112,61 +113,61 @@ fn on(config: Config) -> Bench {
 }
 
 impl Bench {
-    fn read(&mut self, addr: u32) -> u32 {
+    pub fn read(&mut self, addr: u32) -> u32 {
         self.mcu.read(addr, Size::Word).unwrap()
     }
 
-    fn set(&mut self, addr: u32, value: u32) -> &mut Self {
+    pub fn set(&mut self, addr: u32, value: u32) -> &mut Self {
         self.mcu.write(addr, Size::Word, value).unwrap();
         self
     }
 
-    fn run(&mut self, time: Time) -> Result<Stop, Fault> {
+    pub fn run(&mut self, time: Time) -> Result<Stop, Fault> {
         let end = self.mcu.sim.now() + time;
         self.mcu.run_to(end)
     }
 
-    fn after(&mut self, time: Time) -> &mut Self {
+    pub fn after(&mut self, time: Time) -> &mut Self {
         assert_eq!(self.run(time), Ok(Stop::Deadline));
         self
     }
 
     /// Have the firmware go into Standby, and run for 10 µs.
-    fn sleep(&mut self) -> Result<Stop, Fault> {
+    pub fn sleep(&mut self) -> Result<Stop, Fault> {
         self.set(GO, 1).run(Time::from_us(10))
     }
 
     #[track_caller]
-    fn standby(&mut self) -> &mut Self {
+    pub fn standby(&mut self) -> &mut Self {
         assert_eq!(self.sleep(), Ok(Stop::Deadline));
         assert!(self.off(), "the chip is in Standby");
         self
     }
 
-    fn level(&self, pin: &str) -> Level {
+    pub fn level(&self, pin: &str) -> Level {
         self.mcu.nets().level(self.mcu.pin(pin).unwrap())
     }
 
     /// Whether PA5 is let go: the firmware does not run.
-    fn off(&self) -> bool {
+    pub fn off(&self) -> bool {
         self.level("PA5") == Level::Floating
     }
 
     /// Raise PA0, and return when it rose.
-    fn press(&mut self) -> Time {
+    pub fn press(&mut self) -> Time {
         self.mcu.drive(self.pa0, Drive::High);
         self.mcu.sim.now()
     }
 
     /// When a pin last went to `level`.
-    fn went(&self, pin: &str, level: Level) -> Time {
+    pub fn went(&self, pin: &str, level: Level) -> Time {
         let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap());
         history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
     }
 
     /// PWR's register at `offset`, with PWR's clock enabled as a reset leaves
     /// it disabled.
-    fn pwr(&mut self, offset: u32) -> u32 {
+    pub fn pwr(&mut self, offset: u32) -> u32 {
         self.set(RCC_APBENR1, APB1).read(PWR + offset)
     }
 }
