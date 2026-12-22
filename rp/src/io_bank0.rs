@@ -34,7 +34,7 @@
 use std::ops::Bound;
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::peripheral::task::Cx;
+use microsim_core::peripheral::task::{Cx, Wait};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 
@@ -347,11 +347,20 @@ pub(crate) async fn follow(
     rx: [DriverId; 2],
     b: [DriverId; 8],
 ) {
+    let mut waits = vec![cx.written()];
+    waits.extend(tx.map(|net| cx.changed(net)));
+    // Those for the inputs come after these. Which nets are inputs seldom
+    // changes, so their waits are kept until it does.
+    let (always, mut followed) = (waits.len(), Vec::new());
     loop {
         let inputs = cx.access(|bank, bus| bank.block.route(rx, b, bus));
-        let mut waits: Vec<_> = inputs.into_iter().chain(tx).map(|net| cx.changed(net)).collect();
-        waits.push(cx.written());
-        first(waits).await;
+        if inputs != followed {
+            waits.truncate(always);
+            waits.extend(inputs.iter().map(|&net| cx.changed(net)));
+            followed = inputs;
+        }
+        waits.iter_mut().for_each(Wait::renew);
+        first(&mut waits).await;
     }
 }
 

@@ -1032,6 +1032,82 @@ fn a_wait_for_the_clock_or_for_running_that_is_dropped_leaves_nothing_with_the_c
     assert!(bench.io.running_waits.is_empty(), "the net won: the wait for running is gone");
 }
 
+/// A function that keeps its waits for a write, a change of the net and one of
+/// the clock, and notes which of them was over.
+async fn keep_waiting(cx: Cx<Notes>, net: NetId) {
+    let mut waits = [cx.written(), cx.changed(net), cx.clock_changed()];
+    loop {
+        waits.iter_mut().for_each(Wait::renew);
+        let (over, ()) = first(&mut waits).await;
+        let over = ["written", "net", "clock"][over];
+        cx.regs(|notes| notes.done.push((over, cx.now())));
+    }
+}
+
+#[test]
+fn a_wait_that_is_renewed_waits_for_the_next_time() {
+    let mut bench = Bench::with_function(keep_waiting);
+    bench.write(3, 0x10, 0);
+    bench.change(4, Drive::High);
+    bench.poll(5);
+    bench.change(6, Drive::Low);
+    bench.write(7, 0x10, 0);
+    for (cycle, hz) in [(8, 2_000_000), (9, 1_000_000)] {
+        bench.clock.set_frequency(cycle, hz);
+        bench.poll(cycle);
+    }
+    let done = [("written", 3), ("net", 4), ("net", 6), ("written", 7), ("clock", 8), ("clock", 9)];
+    assert_eq!(bench.notes(|notes| notes.done.clone()), done);
+}
+
+/// What came at the same time as what ended the wait is not waited for again.
+#[test]
+fn renewing_counts_from_the_call_for_every_wait_that_is_over() {
+    let mut bench = Bench::with_function(keep_waiting);
+    bench.nets.drive(bench.driver, Drive::High, bench.clock.time_of_edge(3));
+    bench.write(3, 0x10, 0);
+    bench.poll(4);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("written", 3)]);
+    bench.change(5, Drive::Low);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("written", 3), ("net", 5)]);
+}
+
+/// The chip has each wait once, and the one it had before while the wait is not
+/// over.
+#[test]
+fn renewing_a_wait_that_is_not_over_leaves_it_with_the_chip() {
+    let mut bench = Bench::with_function(keep_waiting);
+    let left = |bench: &Bench| -> Vec<_> {
+        let nets = bench.io.watched.iter().flat_map(|watched| &watched.waits);
+        nets.chain(&bench.io.clock_waits).map(|&(wait, _)| wait).collect()
+    };
+    let before = left(&bench);
+    assert_eq!(before.len(), 2, "one for the net and one for the clock");
+    bench.write(3, 0x10, 0);
+    assert_eq!(left(&bench), before);
+    bench.change(4, Drive::High);
+    let after = left(&bench);
+    assert_eq!(after.len(), 2);
+    assert_ne!(after[0], before[0], "the net's was over");
+    assert_eq!(after[1], before[1]);
+}
+
+/// There is no next time for a cycle.
+#[test]
+fn renewing_a_wait_for_a_cycle_does_not_change_it() {
+    let mut bench = Bench::with_function(|cx, _| async move {
+        let mut wait = cx.until(5);
+        wait.renew();
+        (&mut wait).await;
+        wait.renew();
+        (&mut wait).await;
+        cx.regs(|notes| notes.done.push(("over", cx.now())));
+    });
+    assert_eq!(bench.io.wake(), Some(5));
+    bench.poll(5);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("over", 5)]);
+}
+
 /// A future of somebody else's keeps the waker and wakes it when it
 /// likes, while the chip is not at work. The wake goes on to the
 /// chip's waker in the simulation, and the chip polls the peripheral

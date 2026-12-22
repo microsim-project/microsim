@@ -454,7 +454,7 @@ impl<R> AsyncCx for Cx<R> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum On {
     Cycle(u64),
     /// A net, and its change count when the wait began.
@@ -492,6 +492,41 @@ pub struct Wait<'a, R> {
 }
 
 impl<R> Wait<'_, R> {
+    /// Wait for the next change or write, counting from this call, if one has
+    /// come. Otherwise the wait goes on as it is.
+    ///
+    /// For a function that waits for the same things again and again. It keeps
+    /// its waits and renews them, which is cheaper than making them all anew
+    /// when only one of them is over:
+    ///
+    /// ```
+    /// # use microsim_core::peripheral::task::{Cx, Wait};
+    /// # use microsim_core::sim::{first, net::NetId};
+    /// # async fn follow<R>(cx: Cx<R>, input: NetId) {
+    /// let mut waits = [cx.changed(input), cx.written()];
+    /// loop {
+    ///     // Do what the input and the registers say.
+    ///     waits.iter_mut().for_each(Wait::renew);
+    ///     first(&mut waits).await;
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// A wait for a cycle or for the chip to run has no next time: once over,
+    /// it stays over.
+    pub fn renew(&mut self) {
+        let on = match self.on {
+            On::Net(net, _) => On::Net(net, self.cx.with_bus(|bus| bus.nets.changes(net))),
+            On::Written(_) => On::Written(self.cx.with_shared(|shared| shared.writes)),
+            On::Clock(_) => On::Clock(self.cx.with_bus(|bus| bus.clock.changes())),
+            On::Cycle(_) | On::Running => return,
+        };
+        if on != self.on {
+            self.cancel();
+            self.on = on;
+        }
+    }
+
     /// Take the waker back from where it was left, before the event has
     /// come.
     fn cancel(&mut self) {
