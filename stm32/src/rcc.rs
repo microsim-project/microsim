@@ -447,6 +447,8 @@ const PLL_LOCK: Time = Time::from_us(15);
 pub enum RtcClock {
     Lsi,
     Lse,
+    /// The HSE, divided by a number that depends on the family.
+    Hse,
 }
 
 /// The RTC domain as RCC_CSR1 sets it, in what an STM32's peripherals

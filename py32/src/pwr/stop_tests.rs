@@ -360,6 +360,28 @@ fn the_rtc_wakes_the_chip_from_stop() {
     }
 }
 
+/// RTC_OUT goes on in Stop mode, with the pulse of each second.
+///
+/// RM table 6-2, RTC.
+#[test]
+fn rtc_out_goes_on_in_stop_mode() {
+    let mut b = bench();
+    // PA4 is RTC_OUT (AF15), which BKP_RTCCR's ASOE and ASOS select.
+    b.modify(GPIOA, 0b11 << 8, 0b10 << 8).modify(GPIOA + 0x20, 0xF << 16, 0xF << 16);
+    b.rtc(RTC_ON_LSI, 0).set(RTC + 0x2C, 0b11 << 8);
+    b.stop();
+    let start = b.mcu.sim.now();
+    b.after(periods(40));
+    assert!(b.stopped());
+    let history = b.mcu.nets().history(b.mcu.pin("PA4").unwrap());
+    let rises = history.iter().filter(|&&(time, to)| time > start && to == Level::High);
+    let rises: Vec<Time> = rises.map(|&(time, _)| time).collect();
+    assert_eq!(rises.len(), 10);
+    for pair in rises.windows(2) {
+        assert!((pair[1] - pair[0]).as_ps().abs_diff(periods(4).as_ps()) < 200_000);
+    }
+}
+
 /// The LPTIM counts on in Stop mode, from the LSI or the LSE, and its interrupt
 /// wakes the chip. Its start may still be on its way as the chip goes into Stop
 /// mode, as in the examples of Puya's application note AN1065 V1.6.

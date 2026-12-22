@@ -8,13 +8,36 @@
 //!
 //! # Counting
 //!
-//! RTCCLK is the LSI or the LSE, as RCC_BDCR selects and enables it (see
-//! [`crate::rcc`]). The RTC counts from the first edge of RTCCLK after RTCEN is
-//! set. RTC_DIV counts down from RTC_PRL to 0, and the edge after that loads it
-//! again and steps RTC_CNT. The edge at which RTC_DIV becomes 0 sets SECF. It
-//! sets ALRF too if RTC_CNT equals RTC_ALR, and OWF if RTC_CNT is about to wrap
-//! (section 24.3.5, figures 24-2 and 24-3). A flag requests the interrupt from
-//! the HCLK cycle after, while its enable in RTC_CRH is set.
+//! RTCCLK is the LSI, the LSE or HSE / 128, as RCC_BDCR selects and enables it
+//! (see [`crate::rcc`]). The RTC counts from the first edge of RTCCLK after
+//! RTCEN is set. RTC_DIV counts down from RTC_PRL to 0, and the edge after that
+//! loads it again and steps RTC_CNT. The edge at which RTC_DIV becomes 0 sets
+//! SECF. It sets ALRF too if RTC_CNT equals RTC_ALR, and OWF if RTC_CNT is
+//! about to wrap (section 24.3.5, figures 24-2 and 24-3). A flag requests the
+//! interrupt from the HCLK cycle after, while its enable in RTC_CRH is set.
+// TODO: check on hardware what RTC_DIV reads around the step. Figures 24-2 and
+// 24-3 have it at RTC_PRL for the cycle in which RTC_Second is high, and RTC_CNT
+// step at the end of that. They do not show a load of RTC_PRL. The model has it
+// at 0 for that cycle.
+//!
+//! # Calibration
+//!
+//! CAL in BKP_RTCCR keeps that number of RTCCLK's edges in every 2²⁰ from the
+//! RTC (section 24.4.11). In the model they are spread evenly from when CAL was
+//! written, the first of them as late as that allows.
+// TODO: check on hardware which of RTCCLK's edges the calibration drops. Figure
+// 24-4 only shows one missing.
+//!
+//! # RTC_OUT
+//!
+//! With CCO, the signal `<name>_OUT` has RTCCLK divided by 64, from before the
+//! calibration (figure 24-4). With ASOE it has a pulse of one cycle of RTCCLK
+//! for each second, from when SECF is set until RTC_CNT steps, or without ASOS
+//! for the alarm, from when ALRF is (figure 24-2). It is at a level nobody
+//! knows with neither, as no document gives one.
+// TODO: check on hardware the phase of RTCCLK / 64 (the model: a rising edge at
+// each edge 64n + 32 since RTCCLK started), and the level of RTC_OUT with CCO
+// and ASOE clear.
 //!
 //! # Configuration
 //!
@@ -56,8 +79,8 @@
 //!
 //! # Not modelled
 //!
-//! A write while RTOFF is 0 is a finding, and is ignored. A fault: calibration
-//! and the output RTC_OUT (BKP_RTCCR), an RTC_PRL of 0, with which the flags
+//! A write while RTOFF is 0 is a finding, and is ignored. A fault: CCO together
+//! with ASOE, an RTC_PRL of 0, with which the flags
 //! "cannot be generated correctly", clearing CNF without RTCCLK, PCLK not above
 //! four times RTCCLK (section 24.2), reserved bits outside RTC_CRL, accesses
 //! narrower than a word, and accesses with RTCAPBEN clear or BDRST set. RCC
@@ -65,12 +88,13 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::oscillator::Oscillator;
 use microsim_stm32::rcc::RtcClock;
-use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
+use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
 
@@ -101,9 +125,18 @@ const FLAGS: u32 = SECF | ALRF | OWF;
 /// The RTC's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
 const EXTI_LINE: u32 = 1 << 19;
 
-/// BKP_RTCCR's ASOS, section 24.4.11, which matters only with ASOE.
-const ASOS: u32 = 1 << 9;
-const RTCCR_BITS: u32 = 0x3FF;
+// BKP_RTCCR, section 24.4.11.
+pub const CAL: u32 = 0x7F;
+pub const CCO: u32 = 1 << 7;
+pub const ASOE: u32 = 1 << 8;
+pub const ASOS: u32 = 1 << 9;
+const RTCCR_BITS: u32 = CAL | CCO | ASOE | ASOS;
+
+/// The edges of RTCCLK of which CAL is a part (section 24.4.11).
+const CALIBRATED: u64 = 1 << 20;
+
+/// What RCC divides the HSE by for the RTC, section 8.6.18.
+const HSE_DIVIDER: u64 = 128;
 
 /// RTC_PRL after reset, sections 24.4.3 and 24.4.4.
 const PRL_RESET: u32 = 0x8000;
@@ -127,10 +160,16 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "RTCCR", offset: reg::RTCCR, reset: Some(0) },
 ];
 
-/// Add the RTC.
+/// The signals of the RTC.
+pub const SIGNALS: &[(&str, Direction)] = &[("OUT", Direction::Out)];
+
+/// Add the RTC, with its output `<name>_OUT`.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
+    let out = cx.signal(&format!("{}_OUT", description.name));
     let regs = Regs {
+        out: cx.sim.add_driver(out, Electrical::PLACEHOLDER),
+        driven: None,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -148,6 +187,7 @@ async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
+            regs.drive_out(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -155,7 +195,54 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// The counter, since RTC_CNT last changed. Edges are RTCCLK's.
+/// RTCCLK: every `divider`th edge of an oscillator.
+#[derive(Clone, Copy)]
+struct Rtcclk<'a> {
+    oscillator: &'a Oscillator,
+    divider: u64,
+}
+
+impl Rtcclk<'_> {
+    fn edge(self, k: u64) -> Option<Time> {
+        self.oscillator.edge(k * self.divider)
+    }
+
+    fn edge_at_or_before(self, time: Time) -> Option<u64> {
+        Some(self.oscillator.edge_at_or_before(time)? / self.divider)
+    }
+
+    fn edge_at_or_after(self, time: Time) -> Option<u64> {
+        Some(self.oscillator.edge_at_or_after(time)?.div_ceil(self.divider))
+    }
+}
+
+/// The clock that the calibration makes of RTCCLK, since CAL was last written.
+#[derive(Clone, Copy, Debug, Default)]
+struct Calibration {
+    cal: u32,
+    /// The edge of RTCCLK at which it was written, and the calibrated edge
+    /// then.
+    from: u64,
+    edges: u64,
+}
+
+impl Calibration {
+    /// The calibrated edges until RTCCLK's edge `k`.
+    fn calibrated(self, k: u64) -> u64 {
+        let since = k.saturating_sub(self.from);
+        self.edges + since - since * u64::from(self.cal) / CALIBRATED
+    }
+
+    /// RTCCLK's edge that is the calibrated edge `k`.
+    fn edge(self, k: u64) -> u64 {
+        // The first that has let through as many as that.
+        let kept = CALIBRATED - u64::from(self.cal);
+        let since = |edges: u64| (edges - 1) * CALIBRATED / kept + 1;
+        self.from + k.checked_sub(self.edges).filter(|&edges| edges != 0).map_or(0, since)
+    }
+}
+
+/// The counter, since RTC_CNT last changed. Edges are the calibrated clock's.
 #[derive(Clone, Copy, Debug)]
 struct Counter {
     count: u32,
@@ -163,6 +250,8 @@ struct Counter {
     from: u64,
     /// The edge at which RTC_DIV became 0 has set the flags.
     flagged: bool,
+    /// ALRF was one of them.
+    alarm: bool,
 }
 
 /// What CNF lets firmware write, on its way to the counter.
@@ -194,7 +283,9 @@ struct State {
     flags: u32,
     /// The HCLK cycle at which each of them last rose.
     raised_at: [u64; 3],
-    asos: bool,
+    /// BKP_RTCCR.
+    rtccr: u32,
+    calibration: Calibration,
     prl: u32,
     alr: u32,
     /// The counter, once RTCCLK runs.
@@ -216,7 +307,8 @@ impl Default for State {
             enables: 0,
             flags: 0,
             raised_at: [0; 3],
-            asos: false,
+            rtccr: 0,
+            calibration: Calibration::default(),
             prl: PRL_RESET,
             alr: u32::MAX,
             counter: None,
@@ -255,7 +347,7 @@ impl State {
             && update.loads
         {
             let count = counter.count & !update.count_mask | update.count;
-            *counter = Counter { count, from: edge, flagged: false };
+            *counter = Counter { count, from: edge, flagged: false, alarm: false };
         }
     }
 }
@@ -270,6 +362,9 @@ pub struct Regs {
     state: State,
     /// The last reset by RCC that was seen.
     reset_at: Time,
+    /// The driver of RTC_OUT, and what it drives: None before the first time.
+    out: DriverId,
+    driven: Option<Drive>,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -277,23 +372,30 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 impl Regs {
-    /// RTCCLK's oscillator, which RCC keeps running while it reaches the RTC.
-    fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
+    /// RTCCLK, whose oscillator RCC keeps running while it reaches the RTC.
+    fn rtcclk<'a>(cx: &'a BusCx) -> Option<Rtcclk<'a>> {
         let shared = cx.shared::<Shared>();
-        match shared.rtc.source? {
-            RtcClock::Lsi => Some(&shared.lsi),
-            RtcClock::Lse => shared.lse.as_ref(),
-        }
+        let (oscillator, divider) = match shared.rtc.source? {
+            RtcClock::Lsi => (&shared.lsi, 1),
+            RtcClock::Lse => (shared.lse.as_ref()?, 1),
+            RtcClock::Hse => (shared.hse.as_ref()?, HSE_DIVIDER),
+        };
+        Some(Rtcclk { oscillator, divider })
     }
 
     /// The last edge of RTCCLK at or before the cycle being processed.
-    fn edge(cx: &BusCx) -> Option<u64> {
+    fn rtcclk_edge(cx: &BusCx) -> Option<u64> {
         Regs::rtcclk(cx)?.edge_at_or_before(cx.clock.time_of_edge(cx.cycle))
     }
 
-    /// The first edge of RTCCLK after the cycle being processed.
-    fn next_edge(cx: &BusCx) -> u64 {
-        Regs::edge(cx).map_or(0, |edge| edge + 1)
+    /// The last calibrated edge at or before the cycle being processed.
+    fn edge(&self, cx: &BusCx) -> Option<u64> {
+        Some(self.state.calibration.calibrated(Regs::rtcclk_edge(cx)?))
+    }
+
+    /// The first calibrated edge after the cycle being processed.
+    fn next_edge(&self, cx: &BusCx) -> u64 {
+        self.edge(cx).map_or(0, |edge| edge + 1)
     }
 
     /// The HCLK cycle at which the chip sees an edge of RTCCLK.
@@ -317,13 +419,15 @@ impl Regs {
             && let Some(clock) = Regs::rtcclk(cx)
         {
             let from = clock.edge_at_or_after(domain.enabled_at).expect("RCC keeps RTCCLK running");
-            state.counter = Some(Counter { count: 0, from, flagged: false });
+            let from = state.calibration.calibrated(from);
+            state.counter = Some(Counter { count: 0, from, flagged: false, alarm: false });
             state.rsf_from = state.rsf_from.max(from);
         }
         if state.counter.is_some() && self.gate.is_on(cx) {
             cx.shared_mut::<Shared>().gates.hold(self.gate, true);
         }
-        let Some(now) = Regs::edge(cx) else { return };
+        let Some(now) = Regs::rtcclk_edge(cx) else { return };
+        let now = state.calibration.calibrated(now);
         while let Some((at, event)) = state.next_event()
             && at <= now
         {
@@ -333,15 +437,16 @@ impl Regs {
                     counter.flagged = true;
                     let alarm = if counter.count == state.alr { ALRF } else { 0 };
                     let wraps = if counter.count == u32::MAX { OWF } else { 0 };
+                    counter.alarm = alarm != 0;
                     let raised = SECF | alarm | wraps;
                     for bit in (0..3).filter(|bit| raised & !state.flags & 1 << bit != 0) {
-                        state.raised_at[bit] = Regs::cycle_of(at, cx);
+                        state.raised_at[bit] = Regs::cycle_of(state.calibration.edge(at), cx);
                     }
                     state.flags |= raised;
                 }
                 Event::Step => {
                     let count = counter.count.wrapping_add(1);
-                    *counter = Counter { count, from: at, flagged: false };
+                    *counter = Counter { count, from: at, flagged: false, alarm: false };
                 }
                 Event::Update => {
                     let (_, update) = state.update.take().expect("an update was on its way");
@@ -354,10 +459,36 @@ impl Regs {
         }
     }
 
-    /// When to wake next: at the next event, and at the cycle after a flag
-    /// rose, when it requests the interrupt.
+    /// What RTC_OUT has, as BKP_RTCCR selects it.
+    fn output(&self, cx: &BusCx) -> Drive {
+        let State { rtccr, counter, .. } = self.state;
+        let high = if rtccr & CCO != 0 {
+            Regs::rtcclk_edge(cx).map(|edge| edge / 32 % 2 != 0)
+        } else if rtccr & ASOE != 0 {
+            let pulse = |counter: Counter| counter.flagged && (rtccr & ASOS != 0 || counter.alarm);
+            counter.map(pulse)
+        } else {
+            None
+        };
+        high.map_or(Drive::Unknown, |high| if high { Drive::High } else { Drive::Low })
+    }
+
+    /// Drive RTC_OUT, if that changed.
+    fn drive_out(&mut self, cx: &mut BusCx) {
+        let drive = self.output(cx);
+        if self.driven.replace(drive) != Some(drive) {
+            cx.drive(self.out, drive);
+        }
+    }
+
+    /// When to wake next: at the next event, at the next change of RTC_OUT with
+    /// CCO, and at the cycle after a flag rose, when it requests the interrupt.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
-        let event = self.state.next_event().map(|(edge, _)| Regs::cycle_of(edge, cx));
+        let edge = |(edge, _)| self.state.calibration.edge(edge);
+        let event = self.state.next_event().map(edge);
+        let turn = Regs::rtcclk(cx).filter(|_| self.state.rtccr & CCO != 0);
+        let turn = turn.map(|_| Regs::rtcclk_edge(cx).map_or(0, |edge| (edge / 32 + 1) * 32));
+        let event = event.into_iter().chain(turn).min().map(|edge| Regs::cycle_of(edge, cx));
         let requests = (0..3).filter(|bit| self.state.flags & 1 << bit != 0);
         let requests = requests.map(|bit| self.state.raised_at[bit] + 1);
         event.into_iter().chain(requests.filter(|&cycle| cycle > cx.cycle)).min()
@@ -377,7 +508,8 @@ impl Regs {
         }
         let clocks = &cx.shared::<Shared>().clocks;
         let pclk = clocks.hclk() / clocks.apb_divider();
-        if Regs::rtcclk(cx).is_some_and(|clock| pclk <= 4 * clock.hz()) {
+        let slow = |clock: Rtcclk| pclk * clock.divider <= 4 * clock.oscillator.hz();
+        if Regs::rtcclk(cx).is_some_and(slow) {
             return refused("the RTC with PCLK not above four times RTCCLK");
         }
         Ok(())
@@ -399,7 +531,7 @@ impl Regs {
         let state = &self.state;
         let bit = |on: bool, bit: u32| if on { bit } else { 0 };
         let count = state.counter.map_or(0, |counter| counter.count);
-        let divider = state.divider(Regs::edge(cx));
+        let divider = state.divider(self.edge(cx));
         Ok(match offset {
             reg::CRH => state.enables,
             reg::CRL => {
@@ -416,7 +548,7 @@ impl Regs {
             reg::CNTL => self.synchronised(count & 0xFFFF, cx),
             reg::ALRH => state.alr >> 16,
             reg::ALRL => state.alr & 0xFFFF,
-            reg::RTCCR => bit(state.asos, ASOS),
+            reg::RTCCR => state.rtccr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -425,7 +557,8 @@ impl Regs {
     ///
     /// Its reserved bits are ignored. Puya's HAL clears a flag by writing its
     /// complement, which sets them all, and CNF with them.
-    fn write_crl(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn write_crl(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let next_edge = self.next_edge(cx);
         let state = &mut self.state;
         match (state.config, value & CNF != 0) {
             (None, true) => {
@@ -441,15 +574,26 @@ impl Regs {
                     return refused("clearing RTC_CRL's CNF without RTCCLK");
                 }
                 state.config = None;
-                state.update = Some((Regs::next_edge(cx) + UPDATE, update));
+                state.update = Some((next_edge + UPDATE, update));
             }
             _ => {}
         }
         state.flags &= value;
         if value & RSF == 0 {
-            (state.rsf, state.rsf_from) = (false, Regs::next_edge(cx));
+            (state.rsf, state.rsf_from) = (false, next_edge);
         }
         Ok(())
+    }
+
+    /// Write BKP_RTCCR.
+    fn write_rtccr(&mut self, value: u32, cx: &BusCx) {
+        let state = &mut self.state;
+        if (value ^ state.rtccr) & CAL != 0 {
+            let from = Regs::rtcclk_edge(cx).unwrap_or(0);
+            let edges = state.calibration.calibrated(from);
+            state.calibration = Calibration { cal: value & CAL, from, edges };
+        }
+        state.rtccr = value;
     }
 
     /// Write one half of RTC_PRL, RTC_CNT or RTC_ALR, which takes it only while
@@ -499,10 +643,10 @@ impl Regs {
             reg::RTCCR if value & !RTCCR_BITS != 0 => {
                 return refused("a reserved bit of BKP_RTCCR");
             }
-            reg::RTCCR if value & !ASOS != 0 => {
-                return refused("the RTC's calibration or its output RTC_OUT (BKP_RTCCR)");
+            reg::RTCCR if value & (CCO | ASOE) == CCO | ASOE => {
+                return refused("RTC_OUT with both CCO and ASOE set (BKP_RTCCR)");
             }
-            reg::RTCCR => self.state.asos = value & ASOS != 0,
+            reg::RTCCR => self.write_rtccr(value, cx),
             _ => self.configure(offset, value)?,
         }
         Ok(())
@@ -565,6 +709,7 @@ impl Registers for Regs {
         } else {
             self.state.stale = true;
         }
+        self.driven = None;
     }
 }
 

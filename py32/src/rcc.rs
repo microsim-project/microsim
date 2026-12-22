@@ -27,10 +27,11 @@
 //! (section 8.6.18), and is kept through all but a power reset. So is RCC_ICSCR
 //! (section 8.6.2), so that the HSI keeps its frequency through a system reset.
 //!
-//! RCC_BDCR also selects the RTC's clock, the LSI or the LSE, and enables it,
-//! which starts the RTC (see [`crate::rtc`]). It keeps running through a system
-//! reset, and so does the LSI under it (section 24.3.2). BDRST holds the RTC in
-//! reset and clears RTCSEL and RTCEN.
+//! RCC_BDCR also selects the RTC's clock, the LSI, the LSE or HSE / 128, and
+//! enables it, which starts the RTC (see [`crate::rtc`]). It keeps running
+//! through a system reset, and so does the LSI under it (section 24.3.2). BDRST
+//! holds the RTC in reset and clears RTCSEL and RTCEN. A system reset and Stop
+//! mode stop the HSE, and are refused while it clocks the RTC.
 // TODO: measure on hardware: what RCC_ICSCR reads after power-on. Section
 // 8.6.2 gives 0x00FF_10FF, but also has the hardware write the factory's trim
 // and switch to 8 MHz, which the model does. Puya's SVD gives 0x1000_0000.
@@ -826,6 +827,9 @@ impl Rcc {
         if matches!(self.tree.sws, LSI | LSE) {
             return refused("Stop mode with the LSI or the LSE as the system clock");
         }
+        if self.hse_clocks_rtc() {
+            return refused("Stop mode, which stops the HSE, while the HSE clocks the RTC");
+        }
         if self.tree.cr & PLLON != 0 {
             cx.report(Finding::erratum(cx.time(), "Stop mode with the PLL on (RCC_CR PLLON)"));
         }
@@ -882,6 +886,9 @@ impl Rcc {
         }
         if stops & HSEON != 0 && sws == HSE {
             return refused("clearing HSEON while the HSE clocks SYSCLK");
+        }
+        if stops & HSEON != 0 && self.hse_clocks_rtc() {
+            return refused("clearing HSEON while the HSE clocks the RTC");
         }
         if starts & HSEON != 0 {
             self.hse = Some(self.find_hse(cx)?);
@@ -1095,8 +1102,13 @@ impl Rcc {
         match bdcr & (RTCEN | RTCSEL) {
             clock if clock == RTCEN | RTCSEL_LSI => Some(RtcClock::Lsi),
             clock if clock == RTCEN | RTCSEL_LSE => Some(RtcClock::Lse),
+            clock if clock == RTCEN | RTCSEL_HSE => Some(RtcClock::Hse),
             _ => None,
         }
+    }
+
+    fn hse_clocks_rtc(&self) -> bool {
+        Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Hse)
     }
 
     /// Refuse an RTC clock in RCC_BDCR `value` that the manual rules out, or
@@ -1108,9 +1120,6 @@ impl Rcc {
             // cannot be changed".
             return refused("a change of RCC_BDCR's RTCSEL once set, but by BDRST");
         }
-        if value & RTCSEL == RTCSEL_HSE {
-            return refused("HSE/128 as the RTC's clock (RCC_BDCR RTCSEL)");
-        }
         let (old, new) = (Rcc::rtc_clock(self.bdcr), Rcc::rtc_clock(value));
         if old.is_some() && new.is_none() {
             return refused("clearing RTCEN while the RTC counts (RCC_BDCR)");
@@ -1119,6 +1128,7 @@ impl Rcc {
             None => true,
             Some(RtcClock::Lse) => value & LSEON != 0,
             Some(RtcClock::Lsi) => cx.shared::<Shared>().lsi.started().is_some(),
+            Some(RtcClock::Hse) => self.tree.cr & HSEON != 0,
         };
         if !runs {
             return refused("the RTC's clock while its oscillator is off (RCC_BDCR RTCEN)");
@@ -1145,6 +1155,7 @@ impl Rcc {
         let wanted = domain.source == Some(RtcClock::Lsi);
         shared.lsi.request(Requester::Rtc, wanted, now);
         self.lsi_since = if wanted { shared.lsi.started() } else { None };
+        shared.hse = self.hse.clone().filter(|_| domain.source == Some(RtcClock::Hse));
         shared.rtc = domain;
     }
 
@@ -1383,6 +1394,8 @@ impl Peripheral for Rcc {
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
             self.lse = None;
+        } else if self.hse_clocks_rtc() {
+            return refused("a system reset, which stops the HSE, while the HSE clocks the RTC");
         } else {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);

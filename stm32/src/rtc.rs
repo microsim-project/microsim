@@ -517,6 +517,8 @@ impl Regs {
             RtcClock::Lsi => Some(&shared.lsi),
             // RCC_CSR1's LSEON runs the LSE, and the RTC does not ask for it.
             RtcClock::Lse => shared.lse.as_ref().filter(|lse| lse.started().is_some()),
+            // RCC refuses it.
+            RtcClock::Hse => None,
         }
     }
 

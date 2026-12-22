@@ -141,7 +141,7 @@ fn model(kind: &str) -> Option<Model> {
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
         "rcc_f002a" => (rcc::add_f002a, rcc::F003_REGISTERS, &[]),
         "rcc_f003" => (rcc::add_f003, rcc::F003_REGISTERS, &[]),
-        "rtc" => (rtc::add, rtc::REGISTERS, &[]),
+        "rtc" => (rtc::add, rtc::REGISTERS, rtc::SIGNALS),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "spi_f002a" => (f002a::add_spi, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),

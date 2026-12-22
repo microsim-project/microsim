@@ -477,7 +477,7 @@ fn what_is_not_modelled_is_refused() {
         (CCIPR, 1),
         (BDCR, LSEBYP),
         (BDCR, LSECSSON),
-        (BDCR, RTCSEL_HSE),
+        (BDCR, RTCEN | RTCSEL_HSE), // The HSE is off.
         (BDCR, RTCEN | RTCSEL_LSI), // The LSI is off.
         (BDCR, RTCEN | RTCSEL_LSE), // So is the LSE.
         (BDCR, LSCOEN),

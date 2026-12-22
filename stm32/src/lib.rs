@@ -123,6 +123,8 @@ pub struct Shared {
     pub lse: Option<oscillator::Oscillator>,
     /// The LSE's pins, if the part's package has both.
     pub lse_pins: Option<CrystalPins>,
+    /// The HSE, while it clocks the RTC.
+    pub hse: Option<oscillator::Oscillator>,
     /// The HSE's pins, if the part's package has both.
     pub hse_pins: Option<CrystalPins>,
     pub dma: dmamux::Routes,
@@ -198,6 +200,7 @@ impl Shared {
             lsi: lsi.oscillator(),
             lse: None,
             lse_pins: None,
+            hse: None,
             hse_pins: None,
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),

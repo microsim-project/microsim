@@ -5,11 +5,17 @@
 //! gives the cycle of each of RTCCLK's edges, 244.14 apart, and the RTC counts
 //! from edge 0.
 
+use microsim_core::peripheral::Reset;
+use microsim_core::sim::net::{Level, NetId};
+
 use super::*;
-use crate::testing::{Bench, RCC_APBENR1, RCC_CSR, lsi_edge};
+use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CSR, add_crystal, lsi_edge};
 
 const RTC: u32 = 0x4000_2800;
 const PWR_CR1: u32 = 0x4000_7000;
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_ECSCR: u32 = 0x4002_1010;
+const HSEON: u32 = 1 << 16;
 const RCC_BDCR: u32 = 0x4002_105C;
 /// RTCEN, with the LSI in RTCSEL. RM section 8.6.18.
 const RTC_ON_LSI: u32 = 1 << 15 | 0b10 << 8;
@@ -82,8 +88,9 @@ fn registers_reset_to_the_manuals_values() {
 }
 
 /// RM section 24.3.1: "The system time is accumulated in TR_CLK cycles", of
-/// RTC_PRL + 1 cycles of RTCCLK. Figure 24-2: with 3 in RTC_PRL, RTC_DIV counts
-/// 2, 1, 0, 3, and RTC_CNT steps with the 3.
+/// RTC_PRL + 1 cycles of RTCCLK. Section 24.4.5: "At each TR_CLK cycle, the
+/// value of the RTC_PRL register is reloaded into the RTC prescaler counter."
+// Figure 24-2 has RTC_CNT step a cycle after RTC_DIV is reloaded, not with it.
 #[test]
 fn the_counter_steps_every_prl_plus_one_edges() {
     let mut b = counting(0, 100);
@@ -335,9 +342,7 @@ fn what_is_not_modelled_is_refused() {
         (reg::PRLH, 1 << 4, "a reserved bit of RTC_PRL"),
         (reg::CNTL, 1 << 16, "a reserved bit of RTC_PRL, RTC_CNT"),
         (reg::RTCCR, 1 << 10, "a reserved bit of BKP_RTCCR"),
-        (reg::RTCCR, 1, "the RTC's calibration"),
-        (reg::RTCCR, 1 << 7, "its output RTC_OUT"),
-        (reg::RTCCR, 1 << 8, "its output RTC_OUT"),
+        (reg::RTCCR, CCO | ASOE, "RTC_OUT with both CCO and ASOE set"),
         (0x28, 0, "0x28"),
     ] {
         let text = b.refused(offset, value);
@@ -354,6 +359,129 @@ fn what_is_not_modelled_is_refused() {
     assert!(text.contains("without RTCCLK"), "{text}");
     let text = Bench::new(RTC).unreadable(reg::CRL);
     assert!(text.contains("the RTC with its clock disabled"), "{text}");
+}
+
+/// CAL keeps that many of 2²⁰ cycles of RTCCLK from the RTC.
+///
+/// RM section 24.4.11: "This value shows the negligible number of clock pulses
+/// per 2²⁰ clock pulses, which allows the RTC to calibrate to slow down the
+/// clock in steps of 1000000/2²⁰ PPM."
+#[test]
+fn cal_slows_the_rtc_down() {
+    let mut b = bench();
+    b.at(edge(10)).configure(&[(reg::PRLH, 0), (reg::PRLL, 255), (reg::CNTL, 0)]);
+    b.at(edge(14)).set(reg::RTCCR, 127);
+    assert_eq!(b.read(reg::RTCCR), 127);
+    // 2²⁰ - 127 edges are 4095 steps of 256 and 129 edges more.
+    b.at(edge(14 + (1 << 20)));
+    assert_eq!((b.count(), b.divider()), (4095, 255 - 129));
+    // 4 * (2²⁰ - 127) edges are 16382 steps and 4 edges.
+    b.at(edge(14 + 4 * (1 << 20)));
+    assert_eq!((b.count(), b.divider()), (16_382, 255 - 4));
+    // From here on at full speed again.
+    b.set(reg::RTCCR, 0);
+    b.at(edge(14 + 4 * (1 << 20) + 2560));
+    assert_eq!((b.count(), b.divider()), (16_392, 255 - 4));
+}
+
+/// The calibrated edges and RTCCLK's belong to each other.
+///
+/// RM section 24.4.11, as above.
+#[test]
+fn each_calibrated_edge_is_one_of_rtcclks() {
+    for cal in [0, 1, 64, 127] {
+        let calibration = Calibration { cal, from: 1000, edges: 900 };
+        for k in (900..200_000).chain(1 << 40..(1 << 40) + 20_000) {
+            let edge = calibration.edge(k);
+            assert_eq!(calibration.calibrated(edge), k, "CAL {cal}");
+            assert!(k == 900 || calibration.calibrated(edge - 1) == k - 1, "CAL {cal}");
+        }
+    }
+}
+
+/// Put RTC_OUT on PA4.
+///
+/// DS table 3-3: RTC_OUT is AF15 of PA4.
+fn output(b: &mut Bench) -> NetId {
+    b.or(0x4002_1034, 1); // RCC_IOPENR
+    let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
+    b.mcu.write(0x5000_0000, Size::Word, moder & !(0b11 << 8) | 0b10 << 8).unwrap();
+    b.or(0x5000_0020, 0xF << 16);
+    b.mcu.pin("PA4").unwrap()
+}
+
+/// The changes of `net` after the cycle `start`, in cycles.
+fn changes(b: &Bench, net: NetId, start: u64) -> Vec<(u64, Level)> {
+    let history = b.mcu.nets().history(net);
+    let changes = history.iter().map(|&(time, level)| (time.as_ps() / 125_000, level));
+    changes.filter(|&(cycle, _)| cycle > start).collect()
+}
+
+/// With CCO, RTC_OUT has RTCCLK divided by 64, which the calibration does not
+/// change.
+///
+/// RM section 24.3.6: "For measurement purposes, the RTC clock divided by 64
+/// can be output on the IO pin (PA4)." Figure 24-4: DIV64 comes before "Clock
+/// calibration".
+#[test]
+fn cco_puts_rtcclk_divided_by_64_on_rtc_out() {
+    let mut b = bench();
+    let pin = output(&mut b);
+    b.at(edge(40)).set(reg::RTCCR, CCO | 127);
+    b.at(edge(20_000));
+    let expected: Vec<_> = (2..=625)
+        .map(|n| (edge(32 * n), if n % 2 == 1 { Level::High } else { Level::Low }))
+        .collect();
+    assert_eq!(changes(&b, pin, edge(41)), expected);
+}
+
+/// With ASOE, RTC_OUT has a pulse of one cycle of RTCCLK for each second with
+/// ASOS, and for the alarm without.
+///
+/// RM section 24.4.11, ASOS and ASOE. Figure 24-2 has both pulses last
+/// "1RTCCLK", until RTC_CNT steps.
+#[test]
+fn asoe_puts_the_pulse_of_the_second_or_the_alarm_on_rtc_out() {
+    for (asos, pulses) in [(ASOS, vec![17, 21, 25, 29]), (0, vec![25])] {
+        let mut b = counting(0, 2);
+        let pin = output(&mut b);
+        b.at(edge(14)).set(reg::RTCCR, ASOE | asos);
+        b.at(edge(31));
+        let expected: Vec<_> = pulses
+            .into_iter()
+            .flat_map(|k| [(edge(k), Level::High), (edge(k + 1), Level::Low)])
+            .collect();
+        assert_eq!(changes(&b, pin, edge(15)), expected);
+    }
+}
+
+/// The RTC counts the HSE divided by 128, and RCC does not let the HSE stop
+/// under it.
+///
+/// RM section 8.6.18, RTCSEL: "11: HSE divided by 128".
+#[test]
+fn the_rtc_counts_the_hse_divided_by_128() {
+    let mut b = Bench::new(RTC).enable(RCC_APBENR1, CLOCKS).enable(PWR_CR1, DBP);
+    let ends = HSE_PADS.map(|pad| b.mcu.pin(pad).unwrap());
+    let ground = b.mcu.rails.gnd;
+    add_crystal(&mut b.mcu.sim, ends, ground, 16_000_000, Some(Time::from_us(100)));
+    b.or(0x4002_1034, 1 << 5).or(RCC_ECSCR, 0b11 << 2).or(RCC_CR, HSEON);
+    b.or(RCC_BDCR, 1 << 15 | 0b11 << 8);
+    // The first edge comes as the HSE is ready, and the others 128 cycles of 16
+    // MHz apart, which are 64 of HCLK.
+    let first = 800;
+    let edge = |k: u64| first + 64 * k;
+    b.at(edge(10));
+    assert_eq!(b.divider(), 0x8000 - 10);
+    b.at(edge(11) - 1);
+    assert_eq!(b.divider(), 0x8000 - 10);
+    b.at(edge(0x8001));
+    assert_eq!((b.divider(), b.count(), b.flags()), (0x8000, 1, SECF));
+    let cr = b.mcu.read(RCC_CR, Size::Word).unwrap();
+    let text = b.mcu.write(RCC_CR, Size::Word, cr & !HSEON).unwrap_err().to_string();
+    assert!(text.contains("clearing HSEON while the HSE clocks the RTC"), "{text}");
+    let text = b.mcu.reset(Reset::Software).unwrap_err().to_string();
+    assert!(text.contains("a system reset, which stops the HSE"), "{text}");
 }
 
 /// RCC keeps the RTC's bus clock while the RTC counts, as the model would go on
