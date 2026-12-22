@@ -81,6 +81,15 @@
 //!   has it off is a fault, and so is VREFCMP from VCC while it is on, as
 //!   "VREFBUF is not available" then.
 //! - They run on in Stop mode on either regulator (section 14.3.5).
+//!
+//! The PY32F002B-C's comparators ([`add_f002b_c`]) are those but for this, by
+//! the PY32F002B-C Reference Manual V1.0 chapter 14:
+//!
+//! - VREFBUF has the voltage that ADC_CR's `Vrefbuff_sel` selects, and VREFCMP
+//!   from it needs VREFEN in ADC_CCR too (section 14.3.8), without which it is
+//!   a fault.
+//! - COMP_OUT is the output before POLARITY (section 14.4.1), which reverses
+//!   `<name>_OUT` alone.
 // TODO: check on hardware: whether COMP_VCDIV_EN switches VREFBUF on by itself.
 // Section 14.4.1 of the manual says so of VREFINT alone. And what else
 // COMP_VCSEL makes unavailable: the same section has VREFINT there too, which
@@ -183,6 +192,12 @@ struct Traits {
     delay: [[Time; 2]; 2],
     /// High speed mode does not work on the low-power regulator.
     needs_main_regulator: bool,
+    /// The parameters with the voltages of VREFBUF, by `Vrefbuff_sel`.
+    vrefbuf: &'static [&'static str],
+    /// VREFBUF needs VREFEN in ADC_CCR.
+    needs_vrefen: bool,
+    /// COMP_OUT is the output before POLARITY, not after it.
+    reads_before_polarity: bool,
 }
 
 const F030: Traits = Traits {
@@ -192,6 +207,9 @@ const F030: Traits = Traits {
     inputs: Regs::inputs,
     delay: [[DELAY[0]; 2], [DELAY[1]; 2]],
     needs_main_regulator: true,
+    vrefbuf: &[],
+    needs_vrefen: false,
+    reads_before_polarity: false,
 };
 
 /// PY32F002B Datasheet V1.8 table 5-25 has the delays, 200 ns "from low to
@@ -203,6 +221,17 @@ const F002B: Traits = Traits {
     inputs: Regs::f002b_inputs,
     delay: [[Time::from_ns(200), Time::from_ns(150)]; 2],
     needs_main_regulator: false,
+    vrefbuf: &["VREF15"],
+    needs_vrefen: false,
+    reads_before_polarity: false,
+};
+
+/// PY32F002B-C Datasheet V1.1 table 5-26 has the same delays.
+const F002B_C: Traits = Traits {
+    vrefbuf: &["VREF15", "VREF20", "VREF25"],
+    needs_vrefen: true,
+    reads_before_polarity: true,
+    ..F002B
 };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -221,6 +250,12 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// `ADC_VREFBUF` says that VREFBUF is on.
 pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F002B, description, cx);
+}
+
+/// Add a comparator of the PY32F002B-C, with its output `<name>_OUT`. The
+/// signals of [`crate::adc`] say how VREFBUF is.
+pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F002B_C, description, cx);
 }
 
 fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
@@ -256,6 +291,59 @@ fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &m
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
+/// The ADC's reference VREFBUF, as a comparator sees it.
+struct Vrefbuf {
+    /// The signals that are high while it is on, the bits of `Vrefbuff_sel`,
+    /// and VREFEN, if VREFBUF needs that.
+    on: NetId,
+    select: [NetId; 2],
+    vrefen: Option<NetId>,
+    /// Its voltages, in volts, by `Vrefbuff_sel`.
+    volts: Vec<f64>,
+}
+
+impl Vrefbuf {
+    /// VREFBUF of a chip that has it.
+    fn new(traits: &Traits, cx: &mut Context) -> Option<Self> {
+        if traits.vrefbuf.is_empty() {
+            return None;
+        }
+        let volts = |symbol: &&str| cx.voltages.get(*symbol).expect("the chip has it").as_volts();
+        Some(Vrefbuf {
+            volts: traits.vrefbuf.iter().map(volts).collect(),
+            on: cx.signal("ADC_VREFBUF"),
+            select: ["ADC_VREFBUF_SEL0", "ADC_VREFBUF_SEL1"].map(|signal| cx.signal(signal)),
+            vrefen: traits.needs_vrefen.then(|| cx.signal("ADC_VREFEN")),
+        })
+    }
+
+    /// The signals whose changes matter.
+    fn nets(&self) -> impl Iterator<Item = NetId> {
+        [self.on].into_iter().chain(self.select).chain(self.vrefen)
+    }
+
+    /// Whether it is on.
+    fn is_on(&self, cx: &BusCx) -> bool {
+        cx.nets.level(self.on) == Level::High
+    }
+
+    /// Its voltage, and since when it is on with that.
+    fn get(&self, cx: &BusCx) -> Result<(f64, Time), PeripheralFault> {
+        if !self.is_on(cx) {
+            return undefined(
+                "a comparator on a part of VREFBUF, which ADC_CR's Vref_buffere has off",
+            );
+        }
+        if self.vrefen.is_some_and(|net| cx.nets.level(net) != Level::High) {
+            return undefined("a comparator on a part of VREFBUF with ADC_CCR's VREFEN clear");
+        }
+        let high = |net| usize::from(cx.nets.level(net) == Level::High);
+        let selected = high(self.select[0]) | high(self.select[1]) << 1;
+        let since = self.nets().map(|net| cx.nets.stretch_at(net, cx.time()).0).max();
+        Ok((self.volts[selected], since.unwrap_or_default()))
+    }
+}
+
 /// What a comparator is connected to.
 struct Wiring {
     out: DriverId,
@@ -270,8 +358,8 @@ struct Wiring {
     rails: Rails,
     /// This chip's internal reference, in volts.
     vrefint: f64,
-    /// High while VREFBUF is on, and its voltage, in volts, on a chip with it.
-    vrefbuf: Option<(NetId, f64)>,
+    /// VREFBUF, on a chip with it.
+    vrefbuf: Option<Vrefbuf>,
 }
 
 impl Wiring {
@@ -283,8 +371,7 @@ impl Wiring {
         let (own, others) = (wires(which), wires(1 - which));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
-        let vrefbuf = cx.voltages.get("VREF15").map(|voltage| voltage.as_volts());
-        let vrefbuf = vrefbuf.map(|volts| (cx.signal("ADC_VREFBUF"), volts));
+        let vrefbuf = Vrefbuf::new(traits, cx);
         let mut crossing = || {
             let (net, against, volts) = resting(rails);
             cx.sim.nets_mut().add_movable_crossing(net, against, volts.as_volts(), Time::ZERO)
@@ -314,7 +401,8 @@ fn resting(rails: Rails) -> Aim {
 async fn behaviour(cx: Cx<Regs>) {
     let (others, buffer, vcc) = cx.regs(|regs| {
         let wiring = &regs.wiring;
-        (wiring.others.clone(), wiring.vrefbuf.map(|(on, _)| on), wiring.rails.vcc)
+        let buffer: Vec<_> = wiring.vrefbuf.iter().flat_map(Vrefbuf::nets).collect();
+        (wiring.others.clone(), buffer, wiring.rails.vcc)
     });
     loop {
         let wake = cx.access(|regs, bus| {
@@ -328,7 +416,8 @@ async fn behaviour(cx: Cx<Regs>) {
         let input = cx.regs(|regs| regs.enabled.and(regs.aimed)).map(|(net, ..)| net);
         if let Some(input) = input {
             let vcc = cx.regs(|regs| regs.supply).map(|_| vcc);
-            let nets = others.iter().copied().chain([input]).chain(buffer).chain(vcc);
+            let nets =
+                others.iter().copied().chain([input]).chain(buffer.iter().copied()).chain(vcc);
             let nets = nets.map(|net| cx.changed(net));
             let cycles = wake.map(|cycle| cx.until(cycle));
             first([cx.written(), cx.clock_changed()].into_iter().chain(cycles).chain(nets)).await;
@@ -468,12 +557,11 @@ impl Regs {
         }
         let part = f64::from(((csr & VCDIV) >> 22) + 1) / 16.0;
         let started = self.reference_since(cx) + VREFCMP_START;
-        let (buffer, volts) = self.wiring.vrefbuf.expect("the chip has a VREFBUF");
-        let (since, level) = cx.nets.stretch_at(buffer, cx.time());
-        match (csr & VCSEL != 0, level == Level::High) {
-            (false, true) => Ok((volts * part, started.max(since + VREFBUF_START), None)),
-            (false, false) => {
-                undefined("a comparator on a part of VREFBUF, which ADC_CR's Vref_buffere has off")
+        let vrefbuf = self.wiring.vrefbuf.as_ref().expect("the chip has a VREFBUF");
+        match (csr & VCSEL != 0, vrefbuf.is_on(cx)) {
+            (false, _) => {
+                let (volts, since) = vrefbuf.get(cx)?;
+                Ok((volts * part, started.max(since + VREFBUF_START), None))
             }
             (true, true) => undefined("a comparator on a part of VCC with VREFBUF on"),
             (true, false) => {
@@ -736,7 +824,8 @@ impl Regs {
                 cx.report(Finding::busy(cx.time(), "a comparator that has not started yet"));
             }
         }
-        Ok(if self.output() { COMP_OUT } else { 0 })
+        let out = if self.traits.reads_before_polarity { self.out } else { self.output() };
+        Ok(if out { COMP_OUT } else { 0 })
     }
 }
 

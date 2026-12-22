@@ -199,6 +199,7 @@ fn model(kind: &str) -> Option<Model> {
         "adc_f002b_c" => (f002b_c::add_adc, adc::REGISTERS, &[]),
         "comp" => (comp::add, comp::REGISTERS, comp::SIGNALS),
         "comp_f002b" => (comp::add_f002b, comp::REGISTERS, comp::SIGNALS),
+        "comp_f002b_c" => (comp::add_f002b_c, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
