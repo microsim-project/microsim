@@ -111,11 +111,17 @@ signals = { TX = "out", RX = "in" }
 # family's and the kind's, and a register without variants is in all of them.
 # Where the variants place a register differently, its offset is a table with
 # one for each variant the register is in.
+#
+# bits, also optional, says which bits of the register the chip has, for a
+# register whose model asks, such as the lines of an STM32's EXTI. It says
+# nothing of what they do. The other bits are reserved, and the reset value may
+# still set them.
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
 ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
 ICR = { offset = { full = 0x20, basic = 0x18 }, reset = 0x0000_0000 }
 PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
+IMR1 = { offset = 0x80, reset = 0xFFF8_0000, bits = 0x8288_FFFF }
 LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
 "UBRR{n}" = { offset = 4, size = 16, reset = 0x0000, checked = true }
 ```
@@ -198,7 +204,8 @@ ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, 
 # unplaced, by their names. interrupts numbers each of the kind's interrupts.
 # gate is the clock enable bit: on when set, or when clear if off_when = 1,
 # and off after reset unless reset = true. reset gives the reset values that
-# differ from the kind's. repeat, which needs base and size, says that the
+# differ from the kind's, and bits, in the same way, the bits its registers
+# have where they differ. repeat, which needs base and size, says that the
 # registers repeat through the block every so many bytes, as where a board
 # decodes only some address lines: a W65C22 that sees A0 to A3 and is selected
 # for 0x6000 to 0x7FFF has repeat = 0x10. clock is the frequency in hertz of a

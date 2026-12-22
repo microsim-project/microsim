@@ -398,6 +398,10 @@ pub struct Register {
     /// In bits.
     pub size: u32,
     pub reset: Reset,
+    /// The bits that the chip has, where the description says.
+    ///
+    /// The others are reserved. They may still read as 1 after reset.
+    pub bits: Option<u32>,
     /// The widths of the accesses it takes, in bits.
     pub widths: Vec<u32>,
     /// The names of its bytes, from the lowest, where the family names a
@@ -866,6 +870,7 @@ impl Family {
             check_size(name, register, size)?;
             check_widths(name, register, entry.widths.as_ref().unwrap_or(&widths), size)?;
             reset(name, register, &entry.reset, size)?;
+            bits(name, register, entry.bits, size)?;
             for variant in entry.variants.iter().flatten() {
                 if !file.variants.contains(variant) {
                     return invalid(name, format!("{register} is in {variant}, not a variant"));
@@ -989,9 +994,25 @@ fn gate(name: &str, peripheral: &file::Peripheral) -> Result<Option<Gate>, Error
     })
 }
 
+/// The bits a file says a register of `size` bits has, if it says.
+fn bits(file: &str, register: &str, bits: Option<u64>, size: u32) -> Result<Option<u32>, Error> {
+    match bits.map(|bits| (bits, u32::try_from(bits))) {
+        None => Ok(None),
+        Some((_, Ok(bits))) if bits & !all(size) == 0 => Ok(Some(bits)),
+        Some((bits, _)) => {
+            invalid(file, format!("{register}'s bits {bits:#x} are over {size} bits"))
+        }
+    }
+}
+
+/// Every bit of a register of `size` bits.
+fn all(size: u32) -> u32 {
+    if size == 32 { u32::MAX } else { (1 << size) - 1 }
+}
+
 /// A reset value as a file writes it, for a register of `size` bits.
 fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<Reset, Error> {
-    let all = if size == 32 { u32::MAX } else { (1 << size) - 1 };
+    let all = all(size);
     match reset {
         file::Reset::Value(value) => match u32::try_from(*value) {
             Ok(value) if value & !all == 0 => Ok(Reset { value, defined: all }),
@@ -1416,7 +1437,10 @@ impl Loader<'_> {
             }
             let size = entry.size.unwrap_or(self.family.file.register_size);
             let written = peripheral.reset.get(&register).unwrap_or(&entry.reset);
-            let reset = reset(CHIP, &format!("{name}.{register}"), written, size)?;
+            let full_name = format!("{name}.{register}");
+            let reset = reset(CHIP, &full_name, written, size)?;
+            let written = peripheral.bits.get(&register).copied().or(entry.bits);
+            let bits = bits(CHIP, &full_name, written, size)?;
             let end = u64::from(address) + u64::from(size / 8);
             if let (Some(base), Some(block)) = (peripheral.base, peripheral.size)
                 && (address < base || end > u64::from(base) + u64::from(block))
@@ -1429,6 +1453,7 @@ impl Loader<'_> {
                 address,
                 size,
                 reset,
+                bits,
                 widths: entry.widths.clone().unwrap_or_else(|| kind.widths.clone()),
                 checked: entry.checked && peripheral.checked,
             });
@@ -1443,6 +1468,11 @@ impl Loader<'_> {
             peripheral.reset.keys().find(|r| !registers.iter().any(|placed| &placed.name == *r))
         {
             return invalid(CHIP, format!("{name} resets {register}, which it does not have"));
+        }
+        if let Some(register) =
+            peripheral.bits.keys().find(|r| !registers.iter().any(|placed| &placed.name == *r))
+        {
+            return invalid(CHIP, format!("{name} gives bits of {register}, which it lacks"));
         }
         if n.is_some() && !uses_n {
             return invalid(CHIP, format!("{name} has an n, but its kind's names have no {{n}}"));
@@ -1531,6 +1561,7 @@ impl Loader<'_> {
                     address: entry.at,
                     size,
                     reset: reset(CHIP, name, &entry.reset, size)?,
+                    bits: None,
                     widths,
                     byte_names: self.family.byte_names(CHIP, name, size)?,
                     checked: entry.checked,

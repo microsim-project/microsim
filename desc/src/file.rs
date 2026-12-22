@@ -54,6 +54,7 @@ pub struct Register {
     pub offset: Option<Offset>,
     pub size: Option<u32>,
     pub reset: Reset,
+    pub bits: Option<u64>,
     pub widths: Option<Vec<u32>>,
     pub variants: Option<Vec<String>>,
     #[serde(default)]
@@ -309,6 +310,8 @@ pub struct Peripheral {
     pub gate: Option<Gate>,
     #[serde(default)]
     pub reset: BTreeMap<String, Reset>,
+    #[serde(default)]
+    pub bits: BTreeMap<String, u64>,
     #[serde(default)]
     pub checked: bool,
 }

@@ -540,6 +540,57 @@ fn a_peripheral_can_change_its_kinds_reset_values() {
     assert_eq!(register(&chip, "GPIOB", "MODER").reset.value, 0xFFFF_FFFF);
 }
 
+/// The Arm sample with GPIOA's `bits` line, and the GPIO kind's MODER with
+/// `kind_bits` after its reset value.
+fn with_bits(kind_bits: &str, chip_bits: &str) -> Result<Chip, Error> {
+    let gpio = with(GPIO, "reset = 0xFFFF_FFFF", &format!("reset = 0xFFFF_FFFF{kind_bits}"));
+    let reset = "reset = { MODER = 0xEBFF_FFFF }";
+    let chip = with(ARM_CHIP, reset, &format!("{reset}\n{chip_bits}"));
+    load(ARM_FAMILY, &[("usart", USART), ("gpio", &gpio), ("rcc", RCC)], &chip)
+}
+
+/// The reset value may set bits that the register does not have, as RM0444
+/// rev 6 section 13.5.12 has reserved bits of EXTI_IMR1 set after reset.
+#[test]
+fn a_kind_can_say_which_bits_a_register_has() {
+    let chip = with_bits(", bits = 0x0000_FFFF", "").unwrap();
+    assert_eq!(register(&chip, "GPIOA", "MODER").bits, Some(0xFFFF));
+    assert_eq!(register(&chip, "GPIOA", "MODER").reset.value, 0xEBFF_FFFF);
+    assert_eq!(register(&chip, "GPIOB", "MODER").bits, Some(0xFFFF));
+}
+
+#[test]
+fn a_register_whose_bits_are_not_given_does_not_claim_any() {
+    assert_eq!(register(&arm(), "GPIOA", "MODER").bits, None);
+}
+
+#[test]
+fn a_peripheral_can_change_the_bits_its_registers_have() {
+    let chip = with_bits(", bits = 0x0000_FFFF", "bits = { MODER = 0xFFFF_FFFF }").unwrap();
+    assert_eq!(register(&chip, "GPIOA", "MODER").bits, Some(!0));
+    assert_eq!(register(&chip, "GPIOB", "MODER").bits, Some(0xFFFF));
+}
+
+#[test]
+fn bits_must_fit_their_register() {
+    let error = with_bits(", bits = 0x1_0000_0000", "").unwrap_err();
+    assert_eq!(error.file, "kind file gpio");
+    assert!(error.message.contains("MODER's bits 0x100000000 are over 32"), "{}", error.message);
+    let error = with_bits("", "bits = { MODER = 0x1_0000_0000 }").unwrap_err();
+    assert!(error.message.contains("GPIOA.MODER's bits 0x100000000"), "{}", error.message);
+    let narrow = "reset = 0, size = 16, bits = 0x1_0000, widths = [16]";
+    let gpio = with(GPIO, "reset = 0, widths = [32]", narrow);
+    let kinds = [("usart", USART), ("gpio", &gpio[..]), ("rcc", RCC)];
+    let error = load(ARM_FAMILY, &kinds, ARM_CHIP).unwrap_err();
+    assert!(error.message.contains("LCKR's bits 0x10000 are over 16"), "{}", error.message);
+}
+
+#[test]
+fn bits_of_a_register_the_peripheral_lacks_are_refused() {
+    let error = with_bits("", "bits = { MODR = 1 }").unwrap_err();
+    assert!(error.message.contains("GPIOA gives bits of MODR"), "{}", error.message);
+}
+
 #[test]
 fn access_widths_come_from_the_register_the_kind_or_the_family() {
     let chip = arm();
