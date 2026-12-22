@@ -59,7 +59,7 @@ use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
-use microsim_desc::{Chip, Core, Error, Pulls, Thresholds, set_param};
+use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, set_param};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -272,9 +272,18 @@ fn characteristics(
         return Err(format!("its thresholds from {} V are not checked", given.vcc));
     }
     let component = sim.component();
-    let pulls = Pulls::new(["RPU", "RPD"], &pulled(), &chip.parameters, params, sim, component)?;
+    let outputs = chip.checked_outputs()?;
+    let pad_drivers = PadDrivers::new(
+        ["RPU", "RPD"],
+        &pulled(),
+        &outputs,
+        &chip.parameters,
+        params,
+        sim,
+        component,
+    )?;
     let thresholds = chip.thresholds.iter().map(Thresholds::by_supply).collect();
-    Ok(Characteristics { thresholds, pulls })
+    Ok(Characteristics { thresholds, pad_drivers })
 }
 
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {

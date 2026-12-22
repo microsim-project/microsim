@@ -78,7 +78,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::Clk;
-use microsim_desc::{Pulls, set_param};
+use microsim_desc::{PadDrivers, set_param};
 
 use crate::description::{
     Description, MemoryKind, OptionBit, PadDescription, PeripheralDescription, VECTORS,
@@ -201,24 +201,26 @@ impl Config {
     }
 }
 
-/// What the pads of `component`, a `device` with `params`, pull through, and
-/// what the driver of NRST is like, whose pull-up is a parameter of its own.
+/// What the pads of `component`, a `device` with `params`, pull and drive
+/// through, and what the driver of NRST is like, whose pull-up is a parameter
+/// of its own.
 ///
 /// The STM8S has no pull-downs.
-fn pulls(
+fn pad_drivers(
     device: &Description,
     params: &Params,
     sim: &Sim,
     component: ComponentId,
-) -> Result<(Pulls, Electrical), String> {
-    let Description { pads, parameters, .. } = device;
+) -> Result<(PadDrivers, Electrical), String> {
+    let Description { pads, parameters, outputs, .. } = device;
     let pads: Vec<_> = pads.iter().map(|pad| pad.name.clone()).collect();
-    let pulls = Pulls::new(["Rpu", "Rpd"], &pads, parameters, params, sim, component)?;
+    let pad_drivers =
+        PadDrivers::new(["Rpu", "Rpd"], &pads, outputs, parameters, params, sim, component)?;
     let mut nrst = Electrical::PLACEHOLDER;
     if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
         nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
     }
-    Ok((pulls, nrst))
+    Ok((pad_drivers, nrst))
 }
 
 impl From<&'static Description> for Config {
@@ -1147,7 +1149,8 @@ impl Core for Processor {
             ),
         };
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
-        let (pulls, nrst_electrical) = pulls(device, &params, sim, component).map_err(refuse)?;
+        let (pad_drivers, nrst_electrical) =
+            pad_drivers(device, &params, sim, component).map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);
         let mut peripherals = Peripherals::new();
@@ -1239,7 +1242,7 @@ impl Core for Processor {
                 }
                 ("gpio", _) => {
                     let line = line(name);
-                    let given = (device, &pulls);
+                    let given = (device, &pad_drivers);
                     let port = gpio::new(peripheral, given, &remap, line, &outputs, sim, &mut pins);
                     // Asked again, the inputs are the port's own.
                     for pad in device.pads.iter().filter(|pad| pad.port == *name) {

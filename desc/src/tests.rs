@@ -3,6 +3,8 @@
 
 use super::*;
 use microsim_core::chip::{SpeedGrade, Supply};
+use microsim_core::param::Param;
+use microsim_core::sim::net::Electrical;
 
 const ARM_FAMILY: &str = r#"
 spaces = ["main"]
@@ -1788,7 +1790,6 @@ fn a_parameters_symbol_is_in_ascii_without_spaces() {
 
 #[test]
 fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
-    use microsim_core::param::{Param, Params};
     let chip = arm();
     let mut params = Params::default();
     let set = |params: &mut Params, symbol, value: &dyn param::Parameter| {
@@ -1827,8 +1828,6 @@ fn a_resistance_of_zero_is_refused() {
 /// What PA2 and PB7 of the sample chip pull up and down through, in ohms, with
 /// the parameters that `choose` sets.
 fn pulls(choose: impl FnOnce(&mut dyn FnMut(&str, &str) -> Result<(), String>)) -> [[f64; 2]; 2] {
-    use microsim_core::param::{Param, Params};
-    use microsim_core::sim::Sim;
     let chip = arm();
     let pads = ["PA2", "PB7"].map(str::to_owned);
     let mut params = Params::default();
@@ -1838,14 +1837,19 @@ fn pulls(choose: impl FnOnce(&mut dyn FnMut(&str, &str) -> Result<(), String>)) 
     });
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
-    let pulls = Pulls::new(["RPU", "RPD"], &pads, &chip.parameters, &params, &sim, u1).unwrap();
-    ["PA2", "PB7"].map(|pad| [pulls.of(pad).pull_up, pulls.of(pad).pull_down])
+    let drivers =
+        PadDrivers::new(["RPU", "RPD"], &pads, &chip.outputs, &chip.parameters, &params, &sim, u1);
+    let drivers = drivers.unwrap();
+    ["PA2", "PB7"].map(|pad| {
+        let electrical = drivers.of(pad).at(3.3);
+        [electrical.pull_up, electrical.pull_down]
+    })
 }
 
 /// The sample chip has no RPD, so its pull-downs are the placeholder.
 #[test]
 fn every_pad_of_a_chip_pulls_through_the_same_resistance() {
-    let down = Pulls::default().of("PA2").pull_down;
+    let down = PadDrivers::default().of("PA2").at(3.3).pull_down;
     assert_eq!(pulls(|_| {}), [[40_000.0, down]; 2]);
     assert_eq!(pulls(|set| set("RPU", "50 kohm").unwrap()), [[50_000.0, down]; 2]);
 }
@@ -1876,8 +1880,6 @@ fn only_a_resistance_can_be_set_for_a_pad_and_only_for_one_of_the_chips() {
 
 #[test]
 fn a_time_parameter_has_the_value_its_settings_choose() {
-    use microsim_core::param::{Param, Params};
-    use microsim_core::sim::Sim;
     let chip = arm();
     let mut sim = Sim::with_seed(1);
     let u1 = sim.add_component("U1", None);
@@ -1897,8 +1899,6 @@ fn a_time_parameter_has_the_value_its_settings_choose() {
 
 #[test]
 fn a_voltage_parameter_has_the_value_its_settings_choose() {
-    use microsim_core::param::{Param, Params};
-    use microsim_core::sim::Sim;
     let chip = arm();
     let mut sim = Sim::with_seed(1);
     let u1 = sim.add_component("U1", None);
@@ -1910,4 +1910,164 @@ fn a_voltage_parameter_has_the_value_its_settings_choose() {
         chip.parameter("tRSTTEMPO").unwrap().voltage_in(&params, &sim, u1),
         Err("parameter tRSTTEMPO is not a voltage".into())
     );
+}
+
+/// Outputs for the sample chip.
+const OUTPUTS: &str = r#"
+[output.standard]
+max_sink = "40 mA"
+max_source = "30 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 3
+low = { volts = 0.6, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.9, current = "10 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5
+low = { of_vcc = 0.2, current = "20 mA" }
+high = { volts = 4.2, current = "20 mA" }
+checked = true
+
+[output.open_drain]
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 5
+low = { volts = 1, current = "10 mA" }
+checked = true
+"#;
+
+/// The sample chip with [`OUTPUTS`], one of them for PD0, after `edit`.
+fn outputs_with(edit: impl FnOnce(String) -> String) -> Result<Chip, Error> {
+    let pad = "PD0 = { output = \"open_drain\",";
+    load(AVR_FAMILY, &avr_kinds(), &edit(with(AVR_CHIP, "PD0 = {", pad) + OUTPUTS))
+}
+
+/// What the pads of `chip` drive through at `supply` volts, with the parameters
+/// of `set`.
+fn driven(chip: &Chip, pad: &str, supply: f64, set: &[(&str, &str)]) -> Electrical {
+    let pads = ["PD0", "PD6"].map(str::to_owned);
+    let mut params = Params::default();
+    for (symbol, value) in set {
+        set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false).unwrap();
+    }
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let (pulls, parameters) = (["RPU", "RPD"], &chip.parameters);
+    let drivers = PadDrivers::new(pulls, &pads, &chip.outputs, parameters, &params, &sim, u1);
+    drivers.unwrap().of(pad).at(supply)
+}
+
+/// Whether two resistances are the same but for rounding.
+fn near(ohms: f64, expected: f64) -> bool {
+    (ohms - expected).abs() < 1e-9
+}
+
+#[test]
+fn an_output_has_the_resistance_of_vol_and_voh_over_their_current_by_supply() {
+    let chip = outputs_with(|file| file).unwrap();
+    for (supply, low, high) in [(1.8, 60.0, 90.0), (3.3, 60.0, 90.0), (5.0, 50.0, 40.0)] {
+        let pd6 = driven(&chip, "PD6", supply, &[]);
+        assert!(near(pd6.low, low) && near(pd6.high, high), "{supply} V: {pd6:?}");
+        assert_eq!((pd6.max_sink, pd6.max_source), (0.04, 0.03));
+    }
+}
+
+/// Its low level is from 5 V, and applies below that too, and it has no maximum
+/// current.
+#[test]
+fn a_pad_has_the_kind_of_output_that_it_names() {
+    let chip = outputs_with(|file| file).unwrap();
+    let pd0 = driven(&chip, "PD0", 3.3, &[]);
+    assert!(near(pd0.low, 100.0), "{pd0:?}");
+    assert_eq!((pd0.max_sink, pd0.max_source), (f64::INFINITY, f64::INFINITY));
+    assert_eq!(chip.outputs.of("PD0"), chip.outputs.kinds.get("open_drain"));
+    assert_eq!(chip.outputs.of("PD6"), chip.outputs.kinds.get(STANDARD));
+}
+
+#[test]
+fn a_test_can_set_the_resistance_of_every_output_or_of_one_pads() {
+    let chip = outputs_with(|file| file).unwrap();
+    let set = [("ROL", "20 ohm"), ("ROL(PD0)", "30 ohm"), ("ROH", "25 ohm")];
+    for supply in [3.0, 5.0] {
+        let [pd0, pd6] = ["PD0", "PD6"].map(|pad| driven(&chip, pad, supply, &set));
+        assert_eq!((pd0.low, pd6.low, pd6.high), (30.0, 20.0, 25.0));
+    }
+}
+
+/// The highest is PD0's 100 Ω low, and 90 Ω high.
+#[test]
+fn a_resistance_of_an_output_is_at_most_the_highest_of_its_datasheet() {
+    let chip = outputs_with(|file| file).unwrap();
+    let set = |symbol, value: &dyn param::Parameter| {
+        let pads = ["PD0".to_owned()];
+        let mut params = Params::default();
+        set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false)
+    };
+    let outside = |symbol, given, most| {
+        let limits = format!("outside the datasheet's limits, at most {most}");
+        Err(format!("parameter {symbol}: {given} is {limits}"))
+    };
+    assert_eq!(set("ROL", &"101 ohm"), outside("ROL", "101 Ω", "100 Ω"));
+    assert_eq!(set("ROH", &"91 ohm"), outside("ROH", "91 Ω", "90 Ω"));
+    assert_eq!(set("ROL", &Param::Maximum), Ok(()));
+}
+
+/// The datasheet's maximum is what each output has anyway, at its own supply.
+#[test]
+fn an_output_set_to_the_datasheets_maximum_keeps_its_resistance_by_supply() {
+    let chip = outputs_with(|file| file).unwrap();
+    let mut params = Params::default();
+    let pads = ["PD6".to_owned()];
+    let maximum = &Param::Maximum;
+    set_param("SAMPLE8", &chip.parameters, &pads, &mut params, "ROL", maximum, false).unwrap();
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let (pulls, parameters) = (["RPU", "RPD"], &chip.parameters);
+    let drivers = PadDrivers::new(pulls, &pads, &chip.outputs, parameters, &params, &sim, u1);
+    assert!(near(drivers.unwrap().of("PD6").at(5.0).low, 50.0));
+}
+
+#[test]
+fn outputs_that_make_no_sense_are_refused() {
+    let between = "output standard at 5 V is not between the rails, with a current";
+    for (old, new, message) in [
+        ("volts = 4.2", "volts = 5", between),
+        ("volts = 4.2", "volts = -1", between),
+        ("of_vcc = 0.2, current", "of_vcc = 0, current", between),
+        (
+            "high = { volts = 4.2, current = \"20 mA\"",
+            "high = { volts = 4.2, current = \"0 mA\"",
+            between,
+        ),
+        ("vcc = 3\n", "vcc = 5\n", "output standard at 5 V is not after the last"),
+        ("max_sink = \"40 mA\"", "max_sink = \"0 mA\"", "output standard may sink no current"),
+        (
+            "output = \"open_drain\"",
+            "output = \"weak\"",
+            "pad PD0 has the output weak, which is not given",
+        ),
+    ] {
+        let error = outputs_with(|file| with(&file, old, new)).unwrap_err();
+        assert_eq!(error.message, message, "{new}");
+    }
+    let given = "\n[parameter.ROL]\ntype = \"resistance\"\nmaximum = \"9 ohm\"\n";
+    let error = outputs_with(|file| file + given).unwrap_err();
+    assert_eq!(error.message, "parameter ROL follows from the outputs");
+}
+
+#[test]
+fn unchecked_outputs_are_listed_and_not_given_to_models() {
+    let file = |file: String| {
+        let low = "low = { volts = 1, current = \"10 mA\" }\n";
+        with(&file, &format!("{low}checked = true"), low)
+    };
+    let chip = outputs_with(file).unwrap();
+    assert!(chip.unchecked().contains(&"output open_drain at 5 V".to_owned()));
+    assert_eq!(chip.checked_outputs().unwrap_err(), "SAMPLE8's output open_drain is not checked");
+    let chip = outputs_with(|file| file).unwrap();
+    assert_eq!(chip.checked_outputs().as_ref(), Ok(&chip.outputs));
 }

@@ -34,6 +34,16 @@ crystal to place on a board. A board can read its resistors from a netlist: see
 
 Any other element is unsolved: a capacitor on a signal, and every crystal.
 
+### Outputs
+
+An output connects its net to one of its rails through a resistance too, as
+VOL and VOH at their currents give it. The resistance is that of the
+datasheet's highest supply that the part's own reaches, and changes with it.
+The datasheet has a limit for the voltage and rarely a typical value, so a
+model's output is as weak as the datasheet allows, unless a test sets what it
+measured. A real one is likely stronger, so one that carries slightly too much
+current may not be found.
+
 ### Levels
 
 Beside its voltage a net has a level, for models that do not read by voltage. A

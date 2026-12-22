@@ -254,12 +254,13 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
 # chooses between. A pad that is no port's bit, such as the
 # ATmega328P's ADC6, says port = false. A pad that can only pull its pin low,
 # with no P-buffer and no pull-up, such as the STM8S103's PB4, says
-# open_drain = true.
+# open_drain = true. output names the pad's kind of output, given below, where it
+# is not "standard".
 [pad]
 PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = true }
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
-PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
+PB4 = { functions = ["I2C.SCL"], open_drain = true, output = "open_drain", checked = true }
 
 # What the chip is supplied through, by the datasheet's names, each with its
 # role: positive is a supply, analog the supply of the analog part, backup one
@@ -357,6 +358,47 @@ checked = true
 vcc = 1.8
 low = { of_vcc = 0.1 }
 high = { of_vcc = 0.8 }
+checked = true
+
+# What the pads drive through, from VOL and VOH. Each kind of output has them by
+# supply: a level applies from its vcc up to the next one's, and the lowest below
+# its own too. A voltage is given as a threshold is, with the current it is
+# measured at. The resistance is the drop from the pad's rail over that current:
+# 45 ohm for the 4.1 V at 5 V here. As a chip has at most that, it is not a
+# parameter with a minimum, but a test can set what it measured as ROL and ROH,
+# or for one pad as ROL(PB5). high is left out for a kind that never drives high.
+#
+# Where a datasheet gives several voltages at one supply, the level has the one
+# that is tested in production, or else that of the smallest current, and where it
+# gives them for several temperatures, that of the widest range.
+#
+# max_sink and max_source are the absolute maximum ratings of the current of one
+# pin, driving low and driving high. A datasheet without one has none here.
+[output.standard]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 3
+low = { volts = 0.7, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.9, current = "10 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5
+low = { volts = 1.0, current = "20 mA" }
+high = { volts = 4.1, current = "20 mA" }
+checked = true
+
+# Another kind of output, which the pads that have it name.
+[output.open_drain]
+max_sink = "20 mA"
+checked = true
+
+[[output.open_drain.levels]]
+vcc = 5
+low = { volts = 1.0, current = "10 mA" }
 checked = true
 
 # The parameters of the datasheet's electrical characteristics: times,

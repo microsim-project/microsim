@@ -589,7 +589,7 @@ pub fn add(
     for (port, letter) in ('A'..='F').enumerate() {
         for pin in (0..16).filter(|pin| ports[port] >> pin & 1 != 0) {
             let net = cx.shared.inputs[&letter].pads[pin].net;
-            let electrical = cx.pulls.of(&format!("P{letter}{pin}"));
+            let electrical = cx.pad_drivers.of(&format!("P{letter}{pin}"));
             let driver = cx.sim.add_driver(net, electrical);
             pads.push(Pull { port, pin, driver, driven: Drive::HighZ });
         }

@@ -93,6 +93,8 @@ pub struct Device {
     pub signature: Vec<u8>,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<desc::Parameter>,
+    /// What the pads drive through.
+    pub outputs: desc::Outputs,
     /// The size of the boot loader section in words, by the value of the BOOTSZ
     /// fuses.
     pub boot_words: Vec<u32>,
@@ -1565,6 +1567,7 @@ impl<'a> Planner<'a> {
             locks: self.locks,
             signature: self.signature,
             parameters: self.chip.checked_parameters(),
+            outputs: self.chip.checked_outputs().or_else(unsupported)?,
             eind_mask: self.eind_mask,
             rampz_mask: self.rampz_mask,
             boot_words: self.boot_words,

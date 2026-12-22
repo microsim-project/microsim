@@ -8,7 +8,7 @@ use microsim_core::chip::SupplyPin;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Thresholds;
 use microsim_core::units::Frequency;
-use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
+use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Outputs, Parameter, Part, Register};
 
 use crate::gate::Gate;
 use crate::{
@@ -48,6 +48,8 @@ pub struct Description {
     pub chip: String,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<Parameter>,
+    /// What the pads drive through.
+    pub outputs: Outputs,
     /// The supply pins of the part's package.
     pub supplies: Vec<SupplyPin>,
     /// The input thresholds of the pads, NRST's among them, by supply, as
@@ -377,6 +379,7 @@ impl Description {
             lsi_start_up: time(chip, "tsu(LSI)")?,
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
+            outputs: chip.checked_outputs().or_else(error)?,
             supplies: chip.supply_pins_of(part),
             thresholds: thresholds(chip)?,
         };

@@ -62,7 +62,7 @@ pub(crate) fn add(
     net: NetId,
     characteristics: &Characteristics,
 ) {
-    let driver = sim.add_driver(net, characteristics.pulls.of(fixed.name));
+    let driver = sim.add_driver(net, characteristics.pad_drivers.of(fixed.name));
     let now = sim.now();
     sim.nets_mut().drive(driver, fixed.pull, now);
     let reads = add_input(sim, net, &characteristics.thresholds);

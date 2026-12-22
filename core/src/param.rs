@@ -583,6 +583,15 @@ impl Params {
         self.each.contains_key(symbol)
     }
 
+    /// The value of its own that the parameter `symbol` is set to, if it is set
+    /// to one, rather than to one of the datasheet's.
+    pub fn explicit<T: Quantity>(&self, symbol: &str) -> Option<T> {
+        match self.each.get(symbol)? {
+            &Chosen::Explicit(amount) => Some(T::of(amount)),
+            Chosen::Preset(_) | Chosen::Identifier(_) => None,
+        }
+    }
+
     /// The value of the parameter `symbol`, whose datasheet gives `limits`,
     /// for `component` in `sim`: as it is set by itself, or else as the
     /// part's choice for all its parameters says, or else the simulation's.

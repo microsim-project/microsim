@@ -13,9 +13,14 @@ use microsim_core::sim::net;
 use microsim_core::units::{Frequency, Resistance, Voltage};
 
 mod file;
-mod pull;
+mod output;
+mod pads;
 
-pub use pull::Pulls;
+pub use output::{Level, Levels, Output, Outputs};
+pub use pads::PadDrivers;
+
+/// The kind of output of the pads that do not say another: see [`Outputs`].
+pub const STANDARD: &str = "standard";
 
 /// A chip, resolved from its family, kind and chip files.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +54,8 @@ pub struct Chip {
     /// supply: of the chip's, such as `"RESET"`, and of its peripherals', such
     /// as `"CPU.XTAL1"`.
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
+    /// What the pads drive through.
+    pub outputs: Outputs,
     /// The parameters of its datasheet, in the order of their symbols.
     pub parameters: Vec<Parameter>,
 }
@@ -192,7 +199,7 @@ impl Parameter {
 /// symbol it has no parameter of.
 ///
 /// A resistance can also be set for one of the chip's `pads` alone, as
-/// `RPU(PD2)`: see [`Pulls`].
+/// `RPU(PD2)`: see [`PadDrivers`].
 pub fn set_param(
     chip: &str,
     parameters: &[Parameter],
@@ -819,6 +826,18 @@ impl Chip {
         self.parameters.iter().filter(|parameter| parameter.checked).cloned().collect()
     }
 
+    /// The outputs of the pads, which must all be checked for a model to use
+    /// them, as it cannot tell which it goes without.
+    pub fn checked_outputs(&self) -> Result<Outputs, String> {
+        let unchecked = self.outputs.kinds.iter().find(|(_, output)| {
+            !output.checked || output.levels.iter().any(|levels| !levels.checked)
+        });
+        match unchecked {
+            Some((kind, _)) => Err(format!("{}'s output {kind} is not checked", self.name)),
+            None => Ok(self.outputs.clone()),
+        }
+    }
+
     /// The parameter with the datasheet's `symbol`, such as `"tRSTTEMPO"`.
     pub fn parameter(&self, symbol: &str) -> Option<&Parameter> {
         self.parameters.iter().find(|parameter| parameter.symbol == symbol)
@@ -884,6 +903,14 @@ impl Chip {
         for (signal, thresholds) in &self.signal_thresholds {
             for thresholds in thresholds.iter().filter(|thresholds| !thresholds.checked) {
                 unchecked.push(format!("thresholds of {signal} from {} V", thresholds.vcc));
+            }
+        }
+        for (kind, output) in &self.outputs.kinds {
+            if !output.checked {
+                unchecked.push(format!("output {kind}"));
+            }
+            for levels in output.levels.iter().filter(|levels| !levels.checked) {
+                unchecked.push(format!("output {kind} at {} V", levels.vcc));
             }
         }
         for parameter in self.parameters.iter().filter(|parameter| !parameter.checked) {
@@ -1265,10 +1292,9 @@ impl Loader<'_> {
             file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
         };
         let memories = self.memories(chip)?;
-        let mut peripherals = Vec::new();
-        for (name, peripheral) in &chip.peripheral {
-            peripherals.push(self.peripheral(name, peripheral, &core)?);
-        }
+        let peripherals = chip.peripheral.iter();
+        let peripherals = peripherals.map(|(name, given)| self.peripheral(name, given, &core));
+        let peripherals = peripherals.collect::<Result<_, _>>()?;
         let shared = self.shared(chip)?;
         let pads = self.pads(chip)?;
         let supplies = supplies(chip)?;
@@ -1285,7 +1311,8 @@ impl Loader<'_> {
             signal_thresholds.insert(signal.clone(), given);
         }
         let thresholds = thresholds("thresholds", &chip.thresholds)?;
-        let parameters = parameters(&chip.parameter)?;
+        let outputs = output::outputs(chip)?;
+        let parameters = parameters(&chip.parameter, &outputs)?;
         let chip = Chip {
             name: chip.name.clone(),
             revisions: revisions(&chip.revisions)?,
@@ -1301,6 +1328,7 @@ impl Loader<'_> {
             locks,
             thresholds,
             signal_thresholds,
+            outputs,
             parameters,
         };
         check_overlaps(&chip)?;
@@ -2084,9 +2112,13 @@ fn revisions(file: &BTreeMap<String, u32>) -> Result<Vec<Revision>, Error> {
     Ok(revisions)
 }
 
-/// The datasheet's parameters. Each needs a symbol in ASCII and at least one
-/// value, and none of its values above the next.
-fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>, Error> {
+/// The datasheet's parameters, with those that follow from `outputs`. Each
+/// needs a symbol in ASCII and at least one value, and none of its values above
+/// the next.
+fn parameters(
+    file: &BTreeMap<String, file::Parameter>,
+    outputs: &Outputs,
+) -> Result<Vec<Parameter>, Error> {
     let mut parameters = Vec::new();
     for (symbol, parameter) in file {
         if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_graphic()) {
@@ -2117,6 +2149,14 @@ fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>
         let conditions = conditions.clone();
         parameters.push(Parameter { symbol: symbol.clone(), values, conditions, checked });
     }
+    for resistance in output::resistances(outputs) {
+        let symbol = &resistance.symbol;
+        if file.contains_key(symbol) {
+            return invalid(CHIP, format!("parameter {symbol} follows from the outputs"));
+        }
+        parameters.push(resistance);
+    }
+    parameters.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     Ok(parameters)
 }
 

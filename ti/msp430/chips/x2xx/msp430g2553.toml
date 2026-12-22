@@ -502,6 +502,19 @@ maximum = "20 kHz"
 conditions = "VCC = 3 V, TA = -40 to 85 C"
 checked = true
 
+# SLAS735J, "Outputs, Ports Px": VOH and VOL, which are in the column of typical
+# values. Note 1 limits all outputs together to 48 mA for them to hold. "Absolute
+# Maximum Ratings" has no current for a pin, but for its diodes, so there is no
+# maximum here.
+[output.standard]
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.0
+low = { volts = 0.3, current = "6 mA" }
+high = { of_vcc = 1, volts = -0.3, current = "6 mA" }
+checked = true
+
 # SLAS735J, "Schmitt-Trigger Inputs, Ports Px": the pull-up and the pull-down of
 # a pad.
 [parameter.RPull]

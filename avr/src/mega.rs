@@ -45,7 +45,7 @@ use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Periphe
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, PeripheralFault};
-use microsim_desc::{Pulls, set_param};
+use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -277,19 +277,24 @@ impl Config {
         }
     }
 
-    /// What the I/O pins of the chip that is `component` in `sim` pull up
-    /// through, and what the driver of its RESET pin is like. An AVR has no
-    /// pull-downs.
-    fn pulls(&self, sim: &Sim, component: ComponentId) -> Result<(Pulls, Electrical), String> {
+    /// What the I/O pins of the chip that is `component` in `sim` pull up and
+    /// drive through, and what the driver of its RESET pin is like. An AVR has
+    /// no pull-downs.
+    fn pad_drivers(
+        &self,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<(PadDrivers, Electrical), String> {
         let (device, params) = (self.device, &self.params);
-        let parameters = &device.parameters;
+        let Device { parameters, outputs, .. } = device;
         let pads = device.pads();
-        let pulls = Pulls::new(["RPU", "RPD"], &pads, parameters, params, sim, component)?;
+        let pad_drivers =
+            PadDrivers::new(["RPU", "RPD"], &pads, outputs, parameters, params, sim, component)?;
         let mut reset = Electrical::PLACEHOLDER;
         if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RRST") {
             reset.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
         }
-        Ok((pulls, reset))
+        Ok((pad_drivers, reset))
     }
 
     /// tSPM, how long a page erase or write by SPM takes, for the chip that
@@ -1313,13 +1318,13 @@ struct ChipPins {
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
 /// pin the chip does not have. `taken` are the port pins that are not their
-/// port's. The ports' pins pull up through `pulls`.
+/// port's. The drivers of the ports' pins are `pad_drivers`.
 fn chip_pins(
     device: &Device,
     reset_pin: Option<SignalPin>,
     taken: &[Pin],
     mut board: BTreeMap<String, NetId>,
-    pulls: &Pulls,
+    pad_drivers: &PadDrivers,
     sim: &mut Builder,
 ) -> Result<ChipPins, BuildError> {
     let mut names = BTreeMap::new();
@@ -1336,7 +1341,7 @@ fn chip_pins(
         }
         let on_port = taken.iter().filter(|pin| pin.port == letter);
         let taken = on_port.fold(0, |bits, pin| bits | 1 << pin.bit);
-        let electrical = std::array::from_fn(|bit| pulls.of(&format!("P{letter}{bit}")));
+        let electrical = std::array::from_fn(|bit| pad_drivers.of(&format!("P{letter}{bit}")));
         let mask = planned.pins & !taken;
         pins.insert(letter, Pins::new(sim, pin_nets, mask, &device.thresholds, electrical));
     }
@@ -2009,7 +2014,8 @@ impl Core for Cpu {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let Clocking { watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
-        let (pulls, reset_electrical) = config.pulls(sim, sim.component()).map_err(refused)?;
+        let (pad_drivers, reset_electrical) =
+            config.pad_drivers(sim, sim.component()).map_err(refused)?;
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
@@ -2026,7 +2032,7 @@ impl Core for Cpu {
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
         let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, vbus: vbus_net } =
-            chip_pins(device, reset_pin, &taken.concat(), wiring.pins, &pulls, sim)?;
+            chip_pins(device, reset_pin, &taken.concat(), wiring.pins, &pad_drivers, sim)?;
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
             sut: fuses::value(device, &fuses, "SUT"),

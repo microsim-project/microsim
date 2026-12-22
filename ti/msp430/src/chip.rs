@@ -90,8 +90,8 @@ use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
-    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, Pulls, Thresholds,
-    set_param,
+    Chip as Description, Function, Pad, PadDrivers, Peripheral as PeripheralDescription,
+    Thresholds, set_param,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -297,11 +297,13 @@ fn pads(device: &Description) -> Vec<String> {
     device.pads.iter().map(|pad| pad.name.clone()).collect()
 }
 
-/// What the pads of the `device` that `sim` builds with `params` pull up and
-/// down through.
-fn pulls(device: &Description, params: &Params, sim: &Builder) -> Result<Pulls, String> {
+/// What the pads of the `device` that `sim` builds with `params` pull and
+/// drive through.
+fn pad_drivers(device: &Description, params: &Params, sim: &Builder) -> Result<PadDrivers, String> {
     let symbols = ["RPull", "RPull"];
-    Pulls::new(symbols, &pads(device), &device.parameters, params, sim, sim.component())
+    let outputs = device.checked_outputs()?;
+    let Description { parameters, .. } = device;
+    PadDrivers::new(symbols, &pads(device), &outputs, parameters, params, sim, sim.component())
 }
 
 impl From<&'static Description> for Config {
@@ -573,7 +575,10 @@ fn place_counting(mut chip: Chip, device: &Description) -> Chip {
 fn push_wired(
     device: &Description,
     peripheral: &PeripheralDescription,
-    ((pins, functions, pulls), (rails, params)): ((&Pins, &Functions, &Pulls), (Rails, &Params)),
+    ((pins, functions, pad_drivers), (rails, params)): (
+        (&Pins, &Functions, &PadDrivers),
+        (Rails, &Params),
+    ),
     peripherals: &mut Peripherals,
     sim: &mut Builder,
 ) -> Result<PeripheralId, String> {
@@ -587,7 +592,8 @@ fn push_wired(
             let new = new_comp_a(device, peripheral, (pins, functions), (rails, params), sim)?;
             peripherals.push(name, new)
         }
-        _ => peripherals.push(name, port::new(device, peripheral, pins, functions, pulls, sim)?),
+        _ => peripherals
+            .push(name, port::new(device, peripheral, pins, functions, pad_drivers, sim)?),
     })
 }
 
@@ -1237,7 +1243,7 @@ impl Core for Processor {
         let (hz, vlo) = (chosen("fDCO(7,3)")?, chosen("fVLO")?);
         let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
-        let pulls = pulls(device, &params, sim).map_err(refuse)?;
+        let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
         let functions = functions(device, sim);
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         let (mut shared, mut flash_id, mut adc10_id) = (None, None, None);
@@ -1262,7 +1268,7 @@ impl Core for Processor {
                     *flash_id.insert(id)
                 }
                 "port" | "port_no_interrupt" | "timer_a3" | "comparator_a_plus" => {
-                    let wired = ((&pins, &functions, &pulls), (rails, &params));
+                    let wired = ((&pins, &functions, &pad_drivers), (rails, &params));
                     push_wired(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "usci_a" | "usci_b" if usci(peripheral) => {

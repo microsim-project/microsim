@@ -74,7 +74,7 @@ use microsim_core::sim::net::{
 };
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_desc::Pulls;
+use microsim_desc::PadDrivers;
 
 use crate::description::{Description, ModelledRegister, PeripheralDescription};
 use crate::remap::{self, Remap, When};
@@ -179,7 +179,7 @@ pub fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) ->
 /// two of `outputs` at once.
 pub fn new(
     description: &PeripheralDescription,
-    (device, pulls): (&Description, &Pulls),
+    (device, pad_drivers): (&Description, &PadDrivers),
     remap: &Remap,
     line: Option<NetId>,
     outputs: &BTreeMap<String, NetId>,
@@ -216,7 +216,7 @@ pub fn new(
         // The board's net, if the wiring put the pin on one.
         let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.add_net(&pad.name));
         regs.pins[pad.bit as usize] = Some((net, input(sim, net, &device.thresholds)));
-        drivers[pad.bit as usize] = Some(sim.add_driver(net, pulls.of(&pad.name)));
+        drivers[pad.bit as usize] = Some(sim.add_driver(net, pad_drivers.of(&pad.name)));
         if pad.open_drain {
             regs.open_drain |= bit;
         }

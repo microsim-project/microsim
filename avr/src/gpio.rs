@@ -29,7 +29,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{Drive, DriverId, Electricals, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
@@ -152,7 +152,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
 impl Pins {
     /// The pins of a port on `nets`, with a driver on each, and an input
     /// with `thresholds` that reads it against the chip's rails. The driver of
-    /// each is like `electrical` has it.
+    /// each is as `electricals` have it.
     ///
     /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
@@ -165,10 +165,12 @@ impl Pins {
         nets: [NetId; 8],
         mask: u8,
         thresholds: &[(f64, Thresholds)],
-        electrical: [Electrical; 8],
+        electricals: [impl Into<Electricals>; 8],
     ) -> Pins {
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
-        let drivers = std::array::from_fn(|bit| sim.add_driver(nets[bit], electrical[bit]));
+        let mut electricals = electricals.into_iter();
+        let drivers =
+            nets.map(|net| sim.add_driver(net, electricals.next().expect("one for each net")));
         let now = sim.now();
         let inputs = std::array::from_fn(|bit| {
             let net = nets[bit];
@@ -396,7 +398,7 @@ impl Registers for Regs {}
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{MemoryMapped, Peripheral, Waits};
-    use microsim_core::sim::net::{Nets, Threshold};
+    use microsim_core::sim::net::{Electrical, Nets, Threshold};
     use microsim_core::sim::{Effect, Sim};
 
     use super::*;

@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use microsim_core::sim::Time;
-use microsim_core::units::{Frequency, Resistance, Voltage};
+use microsim_core::units::{Current, Frequency, Resistance, Voltage};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
@@ -107,6 +107,8 @@ pub struct Chip {
     #[serde(default)]
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
     #[serde(default)]
+    pub output: BTreeMap<String, Output>,
+    #[serde(default)]
     pub parameter: BTreeMap<String, Parameter>,
 }
 
@@ -153,6 +155,49 @@ pub struct Thresholds {
     pub high: Threshold,
     #[serde(default)]
     pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    pub max_sink: Option<Amount<Current>>,
+    pub max_source: Option<Amount<Current>>,
+    pub levels: Vec<Levels>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Levels {
+    pub vcc: f64,
+    pub low: Level,
+    pub high: Option<Level>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Level {
+    #[serde(default)]
+    pub of_vcc: f64,
+    #[serde(default)]
+    pub volts: f64,
+    pub current: Amount<Current>,
+}
+
+/// A quantity given as a string of a number and a unit, such as `"20 mA"`.
+#[derive(Deserialize)]
+#[serde(try_from = "String", bound(deserialize = "T: FromStr, T::Err: fmt::Display"))]
+pub struct Amount<T>(pub T);
+
+impl<T: FromStr> TryFrom<String> for Amount<T> {
+    type Error = T::Err;
+
+    fn try_from(text: String) -> Result<Amount<T>, T::Err> {
+        text.parse().map(Amount)
+    }
 }
 
 #[derive(Deserialize)]
@@ -393,6 +438,7 @@ pub struct Pad {
     pub port: bool,
     #[serde(default)]
     pub open_drain: bool,
+    pub output: Option<String>,
     #[serde(default)]
     pub thresholds: Vec<Thresholds>,
     #[serde(default)]

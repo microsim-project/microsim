@@ -42,7 +42,7 @@ use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::{
-    Chip, Core, Field, Fuse, Limits, Parameter, Pulls, Register, Revision, set_param,
+    Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, set_param,
 };
 
 pub mod apb;
@@ -474,6 +474,8 @@ pub struct Description {
     pub revision: Option<Revision>,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<Parameter>,
+    /// What the pads drive through.
+    pub outputs: Outputs,
     /// The supply pins of the part's package.
     pub supplies: Vec<SupplyPin>,
     /// The GPIOs of the chip by port letter, a bit each, whether or not the
@@ -871,6 +873,22 @@ fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<Str
     Ok(wake_up_pins)
 }
 
+/// The blocks of registers of `peripheral` at `base`, each with its first and
+/// last address. One that is `modelled` needs a block of its own.
+fn blocks(
+    peripheral: &microsim_desc::Peripheral,
+    base: u32,
+    modelled: bool,
+) -> Result<Vec<(u32, u32)>, Error> {
+    match peripheral.size {
+        Some(size) => Ok(vec![(base, base + (size - 1))]),
+        // A peripheral that shares a block with others, which its model would
+        // have to take apart.
+        None if modelled => error(format!("{} has no block of registers", peripheral.name)),
+        None => Ok(register_runs(&peripheral.registers)),
+    }
+}
+
 impl Description {
     /// The description of `part`, one of `chip`'s, in `family`.
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
@@ -894,15 +912,7 @@ impl Description {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
             };
-            let blocks = match peripheral.size {
-                Some(size) => vec![(base, base + (size - 1))],
-                // A peripheral that shares a block with others, which its
-                // model would have to take apart.
-                None if modelled.is_some() => {
-                    return error(format!("{} has no block of registers", peripheral.name));
-                }
-                None => register_runs(&peripheral.registers),
-            };
+            let blocks = blocks(peripheral, base, modelled.is_some())?;
             let Some(&(_, last)) = blocks.last() else {
                 return error(format!("{} has no registers", peripheral.name));
             };
@@ -946,6 +956,7 @@ impl Description {
             revisions: chip.revisions.clone(),
             revision: described_revision(chip)?,
             parameters: chip.checked_parameters(),
+            outputs: chip.checked_outputs().map_err(|message| Error { message })?,
             supplies: chip.supply_pins_of(part),
             ports: ports(chip),
             wake_up_pins: wake_up_pins(chip, &pins)?,
@@ -1280,7 +1291,7 @@ pub struct Context<'a, 'b> {
     /// symbol, such as `"VREFINT"`.
     pub voltages: Voltages,
     /// What this chip's pads pull through.
-    pub pulls: Pulls,
+    pub pad_drivers: PadDrivers,
     /// The temperature of the chip's die in °C, if it is given: see
     /// [`Config::temperature`].
     pub temperature: Option<f64>,
@@ -1321,7 +1332,7 @@ impl<'a, 'b> Context<'a, 'b> {
             voltage_scaling: None,
             flash_times: None,
             voltages: BTreeMap::new(),
-            pulls: Pulls::default(),
+            pad_drivers: PadDrivers::default(),
             temperature: None,
             options: Vec::new(),
             revision: None,
@@ -1807,7 +1818,7 @@ impl Config {
         let unique_id = family.unique_id.map_or(Vec::new(), |id| id.words(id.default));
         let factory = factory::words(&[family.factory, &calibration, &unique_id, &chosen]);
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
-        let pulls = pulls(device, &params, sim, component).map_err(refused)?;
+        let pad_drivers = pad_drivers(device, &params, sim, component).map_err(refused)?;
         let options = Options {
             nrst_mode,
             irhen,
@@ -1818,7 +1829,7 @@ impl Config {
             voltage_scaling,
             flash_times,
             voltages,
-            pulls,
+            pad_drivers,
             temperature,
             words,
             revision,
@@ -1827,21 +1838,23 @@ impl Config {
     }
 }
 
-/// What the pads of `component`, a `device` with `params`, pull through, and
-/// what the driver of NRST is like, whose pull-up is a parameter of its own.
-fn pulls(
+/// What the pads of `component`, a `device` with `params`, pull and drive
+/// through, and what the driver of NRST is like, whose pull-up is a parameter
+/// of its own.
+fn pad_drivers(
     device: &Description,
     params: &Params,
     sim: &sim::Sim,
     component: ComponentId,
-) -> Result<(Pulls, Electrical), String> {
-    let Description { parameters, pins, .. } = device;
-    let pulls = Pulls::new(["RPU", "RPD"], pins, parameters, params, sim, component)?;
+) -> Result<(PadDrivers, Electrical), String> {
+    let Description { parameters, outputs, pins, .. } = device;
+    let pad_drivers =
+        PadDrivers::new(["RPU", "RPD"], pins, outputs, parameters, params, sim, component)?;
     let mut nrst = Electrical::PLACEHOLDER;
     if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
         nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
     }
-    Ok((pulls, nrst))
+    Ok((pad_drivers, nrst))
 }
 
 impl Describe for &'static Description {
@@ -1916,8 +1929,8 @@ struct Options {
     flash_times: Option<FlashTimes<Time>>,
     /// See [`Context::voltages`].
     voltages: Voltages,
-    /// See [`Context::pulls`], and what the driver of NRST is like.
-    pulls: (Pulls, Electrical),
+    /// See [`Context::pad_drivers`], and what the driver of NRST is like.
+    pad_drivers: (PadDrivers, Electrical),
     /// See [`Context::temperature`].
     temperature: Option<f64>,
     /// See [`Context::options`].
@@ -1944,7 +1957,7 @@ fn describe<K>(
         voltage_scaling,
         flash_times,
         voltages,
-        pulls: (pulls, nrst_electrical),
+        pad_drivers: (pad_drivers, nrst_electrical),
         temperature,
         words,
         revision,
@@ -1971,7 +1984,7 @@ fn describe<K>(
     cx.voltage_scaling = voltage_scaling;
     cx.flash_times = flash_times;
     cx.voltages = voltages;
-    cx.pulls = pulls;
+    cx.pad_drivers = pad_drivers;
     cx.temperature = temperature;
     cx.options = words;
     cx.revision = revision;

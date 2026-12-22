@@ -1,5 +1,6 @@
-//! Frequencies, voltages, resistances and capacitances, as datasheets give
-//! them: exact, in whole hertz, microvolts, microohms and attofarads.
+//! Frequencies, voltages, currents, resistances and capacitances, as datasheets
+//! give them: exact, in whole hertz, microvolts, nanoamperes, microohms and
+//! attofarads.
 //!
 //! They are integers, as [`Time`](crate::sim::Time) is, so that a value a
 //! description gives as a decimal is that value, comparisons with a
@@ -142,6 +143,81 @@ impl FromStr for Voltage {
         let (negative, uv) = parse(text, "voltage", &VOLTAGE_UNITS)?;
         let uv = i64::try_from(uv).map_err(|_| ParseUnitError::TooLarge(text.into()))?;
         Ok(Voltage(if negative { -uv } else { uv }))
+    }
+}
+
+/// A current, in nanoamperes, whichever way it flows.
+///
+/// It shows in the unit that suits it, exactly, and parses from a number
+/// and a unit, as it shows:
+///
+/// ```
+/// # use microsim_core::units::Current;
+/// let sunk = Current::from_ma(20);
+/// assert_eq!(sunk.to_string(), "20 mA");
+/// assert_eq!("20mA".parse(), Ok(sunk));
+/// assert_eq!("400 uA".parse(), Ok(Current::from_ua(400)));
+/// assert_eq!(sunk.as_amps(), 0.02);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Current(u64);
+
+impl Current {
+    pub const ZERO: Current = Current(0);
+
+    pub const fn from_na(na: u64) -> Current {
+        Current(na)
+    }
+    pub const fn from_ua(ua: u64) -> Current {
+        Current::checked(ua.checked_mul(1_000))
+    }
+    pub const fn from_ma(ma: u64) -> Current {
+        Current::checked(ma.checked_mul(1_000_000))
+    }
+    pub const fn as_na(self) -> u64 {
+        self.0
+    }
+
+    /// In amperes, for arithmetic on the board's nets, which is in floating
+    /// point.
+    #[expect(clippy::cast_precision_loss, reason = "exact below 2^53 nA, 9 MA")]
+    pub const fn as_amps(self) -> f64 {
+        self.0 as f64 / 1e9
+    }
+
+    /// Panics on `None`: a current out of range is a bug in the caller.
+    const fn checked(na: Option<u64>) -> Current {
+        match na {
+            Some(na) => Current(na),
+            None => panic!("current overflowed"),
+        }
+    }
+}
+
+/// The units a current shows and parses in, with the nanoamperes in each and
+/// the decimal places of a nanoampere.
+const CURRENT_UNITS: [(&str, u64, usize); 4] =
+    [("nA", 1, 0), ("µA", 1_000, 3), ("mA", 1_000_000, 6), ("A", 1_000_000_000, 9)];
+
+/// In the largest unit of which it is at least one, or in amperes if it is
+/// zero, exactly, with no trailing zeros.
+impl fmt::Display for Current {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(f, false, self.0, &CURRENT_UNITS)
+    }
+}
+
+/// A number and a unit, such as `20mA` or `1.6 mA`: nA, uA or µA, mA or A. A
+/// space between them is allowed.
+impl FromStr for Current {
+    type Err = ParseUnitError;
+
+    fn from_str(text: &str) -> Result<Current, ParseUnitError> {
+        match parse(text, "current", &CURRENT_UNITS)? {
+            (false, na) => Ok(Current(na)),
+            (true, 0) => Ok(Current(0)),
+            (true, _) => Err(ParseUnitError::Negative(text.into())),
+        }
     }
 }
 
@@ -330,7 +406,7 @@ impl FromStr for Capacitance {
 }
 
 /// The units without a prefix, in which zero shows.
-const BASE_UNITS: [&str; 4] = ["Hz", "V", "Ω", "F"];
+const BASE_UNITS: [&str; 5] = ["Hz", "V", "A", "Ω", "F"];
 
 /// Show `amount` of the smallest unit of `units`, in the largest of which
 /// it is at least one, or in the one without a prefix if it is zero.
@@ -468,6 +544,23 @@ mod tests {
         assert_eq!(shown(-5_500_000), "-5.5 V");
         assert_eq!(shown(1_250), "1.25 mV");
         assert_eq!(shown(7), "7 µV");
+    }
+
+    #[test]
+    fn a_current_shows_and_parses_in_the_largest_unit_it_has_one_of() {
+        for (na, text) in [
+            (0, "0 A"),
+            (50, "50 nA"),
+            (1_500, "1.5 µA"),
+            (1_600_000, "1.6 mA"),
+            (2_500_000_000, "2.5 A"),
+        ] {
+            assert_eq!(Current::from_na(na).to_string(), text);
+            assert_eq!(text.parse(), Ok(Current::from_na(na)));
+        }
+        assert_eq!("20uA".parse(), Ok(Current::from_ua(20)));
+        assert_eq!(Current::from_ma(20).as_amps(), 0.02);
+        assert_eq!("-1mA".parse::<Current>(), Err(ParseUnitError::Negative("-1mA".into())));
     }
 
     #[test]

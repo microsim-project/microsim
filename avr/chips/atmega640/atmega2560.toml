@@ -720,6 +720,25 @@ low = { of_vcc = 0.1 }
 high = { of_vcc = 0.7 }
 checked = true
 
+# Section 31.1: VOL and VOH, "Except RESET pin", which is no port's. The
+# absolute maximum ratings before it: 40 mA for each I/O pin.
+[output.standard]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.0
+low = { volts = 0.6, current = "10 mA" }
+high = { volts = 2.3, current = "10 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 0.9, current = "20 mA" }
+high = { volts = 4.2, current = "20 mA" }
+checked = true
+
 # The watchdog oscillator's frequency, for which the datasheet has no symbol.
 # Section 10.8: 128 kHz, which "is nominal at 3V and 25C", and table 12-2's
 # time-outs give the same at 5 V. Table 10-2 has 8K cycles take 65 ms at 5 V

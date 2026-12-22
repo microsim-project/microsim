@@ -52,7 +52,7 @@ use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds, Wave};
 use microsim_core::sim::{self, Time};
-use microsim_desc::Pulls;
+use microsim_desc::PadDrivers;
 
 use crate::bus::Refused;
 use crate::spi;
@@ -62,7 +62,7 @@ pub(crate) struct Characteristics {
     /// The input thresholds, each at a voltage of IOVDD.
     pub thresholds: Vec<(f64, Thresholds)>,
     /// What each pin pulls through.
-    pub pulls: Pulls,
+    pub pad_drivers: PadDrivers,
 }
 
 /// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
@@ -250,7 +250,7 @@ impl Pad {
         control: u8,
         signal: Signal,
     ) -> Pad {
-        let driver = sim.add_driver(net, characteristics.pulls.of(name));
+        let driver = sim.add_driver(net, characteristics.pad_drivers.of(name));
         let reads = add_input(sim, net, &characteristics.thresholds);
         let pad = Pad {
             net,

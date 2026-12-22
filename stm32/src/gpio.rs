@@ -36,7 +36,7 @@
 //! input signal a level nobody knows.
 //!
 //! The pulls have the resistances of the parameters RPU and RPD: see
-//! [`microsim_desc::Pulls`].
+//! [`microsim_desc::PadDrivers`].
 //!
 //! PWR can pull the pads too, with drivers of its own (see [`crate::pwr`]).
 //!
@@ -221,7 +221,7 @@ fn parts(
         cx.input(net, thresholds)
     });
     let drivers = std::array::from_fn(|pin| {
-        cx.sim.add_driver(pads[pin].net, cx.pulls.of(&format!("P{letter}{pin}")))
+        cx.sim.add_driver(pads[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
     });
     let remaps: Vec<_> = remaps.iter().filter(|remap| remap.port == letter).collect();
     let loose: Vec<_> = remaps
