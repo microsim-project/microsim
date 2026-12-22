@@ -1,11 +1,11 @@
 //! Tests cite Texas Instruments' SN74LS273 datasheet, SDLS090, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use crate::testing::contenders;
@@ -428,9 +428,8 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 /// SDLS090 page 1, the SN74LS273's DW or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS273, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS273.wiring(package_nets(SN74LS273.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

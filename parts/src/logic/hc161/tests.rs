@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' SN54HC161/SN74HC161 datasheet, SCLS297D, by
 //! page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
@@ -621,9 +620,8 @@ fn at_2_v_the_sn74hc161_asks_for_more() {
 /// Page 1, the SN74HC161's D, N, NS or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC161, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC161.wiring(package_nets(SN74HC161.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

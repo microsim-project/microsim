@@ -193,8 +193,9 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::rcc::lanes;
-use crate::reset;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, reset,
+};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;

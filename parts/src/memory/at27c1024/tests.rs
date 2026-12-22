@@ -1,8 +1,7 @@
 //! Tests cite Atmel's AT27C1024 datasheet, 0019N.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Pins, Timing, WORDS, add};
 use crate::testing::contenders;
@@ -244,9 +243,8 @@ fn the_contents_must_be_65536_words() {
 /// connected."
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{AT27C1024_45, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let package = AT27C1024_45.package();
     let pin = package_nets(package.pins);

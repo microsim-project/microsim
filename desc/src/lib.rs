@@ -7,9 +7,7 @@ use microsim_core::ComponentId;
 use microsim_core::chip::{SpeedGrade, SupplyPin};
 use microsim_core::param::{self, Params};
 pub use microsim_core::param::{Limits, Values};
-use microsim_core::sim::Sim;
-use microsim_core::sim::Time;
-use microsim_core::sim::net;
+use microsim_core::sim::{Sim, Time, net};
 use microsim_core::units::{Frequency, Resistance, Voltage};
 
 mod file;

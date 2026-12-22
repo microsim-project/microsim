@@ -2,9 +2,8 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, f0};
-
 pub use crate::{Config, Mcu, Param, Standalone, Stop};
+use crate::{Description, Error, f0};
 
 /// The part that [`device`] is: the PY32F002A in a TSSOP20.
 pub const PART: &str = "PY32F002AF15P6";

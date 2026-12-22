@@ -1,8 +1,8 @@
 //! Tests cite Texas Instruments' SNx4HC165 datasheet, SCLS116 rev H.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -740,9 +740,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC165, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC165.wiring(package_nets(SN74HC165.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

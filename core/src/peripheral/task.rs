@@ -927,11 +927,12 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::peripheral::Waits;
     use crate::sim::net::{Electrical, Rails};
     use crate::sim::{Effect, Time};
-    use std::sync::{Arc, Mutex};
 
     /// The component that the drivers of these tests belong to.
     const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);

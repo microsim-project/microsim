@@ -34,12 +34,11 @@
 
 use std::ops::Bound;
 
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Change, Drive, Level, NetId};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::{BIDIMODE, CPHA, CPOL, LSBFIRST, MSTR, Regs, SLVFM, SPE, SSI, SSM};
 

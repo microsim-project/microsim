@@ -14,7 +14,6 @@
 use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
-
 use crate::bus::{Block, Modelled, Refused};
 
 /// SCRATCH0. The others follow, four bytes apart (table 566).

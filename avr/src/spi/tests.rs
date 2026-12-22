@@ -4,15 +4,16 @@
 //! table 14-3. A bench outside the chip drives what a test needs of them.
 //! The sections cited are DS40002061B's.
 
-use super::{CPHA, CPOL, DORD, MSTR, SPE, SPI2X, SPIE, SPIF, WCOL};
-use crate::ComponentFault;
-use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_atmega328p, in_peripheral, load_elf};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
+
+use super::{CPHA, CPOL, DORD, MSTR, SPE, SPI2X, SPIE, SPIF, WCOL};
+use crate::ComponentFault;
+use crate::atmega328p::{Standalone, Stop};
+use crate::testing::{in_atmega328p, in_peripheral, load_elf};
 
 const CYCLE_PS: u64 = 62_500;
 

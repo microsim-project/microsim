@@ -1,10 +1,9 @@
 //! Tests cite Texas Instruments' CDx4HC139 datasheet, SCHS148D, for the
 //! CD74HCT139, by page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Builder, Time};
 
 use super::{Decoder, Timing, add};
 use crate::testing::{check_function_table, contenders, output_delay, settled};
@@ -113,9 +112,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Page 1, pinout, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HCT139, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HCT139.wiring(package_nets(CD74HCT139.package().pins));
     let decoders = pinout(&|pin| wiring.pins[pin]);

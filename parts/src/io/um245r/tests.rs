@@ -4,9 +4,8 @@
 use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
 use microsim_core::part::Part;
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails, SourceId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, UM245R, Usb, add};

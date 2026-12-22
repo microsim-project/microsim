@@ -1,12 +1,11 @@
 //! Timer/Counter0 at its registers and its pins, from DS40002061B chapter
 //! 15.
 
-use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Effect, Sim, Time};
+use microsim_core::{Finding, FindingKind};
 
 use super::*;
-use microsim_core::Finding;
 
 /// Timer/Counter0 as on the ATmega328P at 16 MHz, with a driver on T0 and a
 /// net for each compare output.

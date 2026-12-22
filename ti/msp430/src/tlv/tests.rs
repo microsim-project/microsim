@@ -2,13 +2,12 @@
 //! as firmware reads it.
 
 use microsim_asm::msp430_asm;
+use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::{Adc10Calibration, SEGMENT_A, SIZE, TAG_ADC10_1, TAG_DCO_30, TAG_EMPTY, segment_a};
 use crate::bcs::Calibrated;
-use crate::chip::Config;
-use crate::chip::Standalone;
 use crate::chip::tests::{config, finish, r, standalone};
-use microsim_loader::{EM_MSP430, parse_elf};
+use crate::chip::{Config, Standalone};
 
 /// The DCO's calibration constants of a chip: CALBC1_xMHZ, CALDCO_xMHZ and
 /// the frequency they give.

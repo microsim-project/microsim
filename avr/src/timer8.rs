@@ -20,15 +20,15 @@
 
 use std::iter;
 
-use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
-use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{DriverId, InputId};
 
+use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
+use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
 pub use crate::timer::{OCFA, OCFB, TOV};
 
 // Data-space addresses, of Timer/Counter0 on the ATmega328P.

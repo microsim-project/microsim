@@ -6,10 +6,10 @@
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-
-use super::{Eeprom, Pins, Size, Timing, add};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::{Controller, QUARTER};
+
+use super::{Eeprom, Pins, Size, Timing, add};
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)

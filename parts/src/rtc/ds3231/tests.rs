@@ -4,10 +4,10 @@
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-
-use super::{DateTime, Pins, Rtc, Supplies, Timing, add};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::Controller;
+
+use super::{DateTime, Pins, Rtc, Supplies, Timing, add};
 
 mod power;
 

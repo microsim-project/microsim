@@ -1,16 +1,16 @@
-use super::*;
-use crate::asm::Asm;
-use crate::atmega48;
-use crate::atmega328p::{self, PART};
-use crate::mega::{Config, Standalone, Stop};
-use crate::system::CLKPR;
-use crate::testing::{Board, WATCHDOG_HZ, crystal};
-use crate::{atmega16u2, atmega168p};
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
+
+use super::*;
+use crate::asm::Asm;
+use crate::atmega328p::{self, PART};
+use crate::mega::{Config, Standalone, Stop};
+use crate::system::CLKPR;
+use crate::testing::{Board, WATCHDOG_HZ, crystal};
+use crate::{atmega16u2, atmega48, atmega168p};
 
 /// A chip with the fuses it is shipped with, which runs its first
 /// instruction at power-on.

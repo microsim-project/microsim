@@ -4,15 +4,15 @@
 //! per bit, which is 500 kBd at 16 MHz. Expected cycle numbers are worked
 //! out by hand from the timing model in `usart.rs`.
 
+use microsim_asm::avr_asm;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
+
 use super::{DOR, FE, RXC, TXC, UDRE};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
 use crate::testing::{in_atmega328p, in_peripheral, label, load_elf, part_on};
-use microsim_asm::avr_asm;
-use microsim_core::PeripheralFault;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::{Fault, FindingKind};
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;

@@ -4,16 +4,18 @@
 //! a target on the bus, from `microsim-proto`, checks Standard-mode's timing
 //! and logs what it sees. The sections cited are DS40002061B's.
 
-use super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, TWWC, status};
-use crate::ComponentFault;
-use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_atmega328p, in_peripheral, load_elf};
+use std::sync::{Arc, Mutex};
+
 use microsim_asm::avr_asm;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_proto::i2c::{self, Interrupted, Labels, Target, Timing};
-use std::sync::{Arc, Mutex};
+
+use super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, TWWC, status};
+use crate::ComponentFault;
+use crate::atmega328p::{Standalone, Stop};
+use crate::testing::{in_atmega328p, in_peripheral, load_elf};
 
 mod slave;
 

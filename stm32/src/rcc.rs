@@ -126,17 +126,16 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use crate::Shared;
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
 use crate::gate::Gate;
 use crate::mco::{self, Output};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;

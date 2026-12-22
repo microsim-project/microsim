@@ -80,12 +80,13 @@
 // and 6 when it stores a word, starts an erase or a write, or clears RWWSB.
 // An erase or write in the NRWW section adds the time until it is over.
 
-use crate::fuses::LOCK_ADDRESS;
-use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Signal, Size};
 use microsim_core::sim::{Time, first};
+
+use crate::fuses::LOCK_ADDRESS;
+use crate::layout::{Layout, ModelledRegister};
 
 /// Store Program Memory Control and Status Register.
 pub const SPMCSR: u16 = 0x57;

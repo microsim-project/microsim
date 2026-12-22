@@ -8,10 +8,9 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_loader::parse_ihex;
 
-use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{fault_by, read, run, unmodelled_in};
-use crate::{stm8s103, stm8s105};
+use crate::{Description, stm8s103, stm8s105};
 
 /// The LSI's start-up time, the only one the datasheets give: DS6120 rev 15
 /// table 35.

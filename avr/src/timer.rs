@@ -35,12 +35,12 @@
 
 use std::ops::Bound;
 
-use crate::gpio::sample_time;
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::gpio::sample_time;
 
 // Bits of TIFRn and TIMSKn, sections 15.9.6 and 16.11.9, and Atmel-7766J
 // section 14.10.19.
@@ -179,7 +179,10 @@ impl Mode {
     /// The mode WGM02:0 of an 8-bit timer selects (table 15-8). Modes 4 and
     /// 6 are reserved.
     pub fn of_8_bits(wgm: u8) -> Result<Mode, PeripheralFault> {
-        use {Overflow as O, Slope::*, Top::*, Update as U};
+        use Overflow as O;
+        use Slope::*;
+        use Top::*;
+        use Update as U;
         let (top, slope, update, overflow) = match wgm {
             0 => (Max, Single, U::Immediate, O::Max),
             1 => (Fixed(0xFF), Dual, U::Top, O::Bottom),
@@ -200,7 +203,10 @@ impl Mode {
     /// The mode WGMn3:0 of a 16-bit timer selects (table 16-4). Mode 13 is
     /// reserved.
     pub fn of_16_bits(wgm: u8) -> Result<Mode, PeripheralFault> {
-        use {Overflow as O, Slope::*, Top::*, Update as U};
+        use Overflow as O;
+        use Slope::*;
+        use Top::*;
+        use Update as U;
         let fixed = |bits: u8| Fixed((1u16 << bits) - 1);
         let (top, slope, update, overflow) = match wgm {
             0 => (Max, Single, U::Immediate, O::Max),

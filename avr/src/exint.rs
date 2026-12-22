@@ -63,15 +63,15 @@
 use std::iter;
 use std::ops::Bound;
 
-use crate::gpio::sample_time;
-use crate::layout::{Layout, ModelledRegister};
-use crate::sleep::Mode;
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{InputId, Level};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::gpio::sample_time;
+use crate::layout::{Layout, ModelledRegister};
+use crate::sleep::Mode;
 
 // Data-space addresses on the ATmega328P.
 pub const PCIFR: u16 = 0x3B;

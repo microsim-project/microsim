@@ -26,14 +26,13 @@
 //! that came and went between two of its polls, which is one shorter than a
 //! cycle of the chip.
 
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{
     Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
 };
 use microsim_core::sim::{Builder, Clock, Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::gpio;
 

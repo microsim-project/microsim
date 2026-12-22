@@ -3,13 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::atmega2560::{Standalone, Stop, device};
-use crate::testing::{Board, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
+
+use crate::atmega2560::{Standalone, Stop, device};
+use crate::testing::{Board, load_elf_for};
 
 /// A clock period at 16 MHz.
 const CYCLE: u64 = 62_500;

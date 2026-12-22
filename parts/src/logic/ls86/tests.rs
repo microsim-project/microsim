@@ -1,10 +1,9 @@
 //! Tests cite Texas Instruments' SN74LS86A datasheet, SDLS124, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 use microsim_core::sim::net::{Drive, Electrical, Level};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{SN74LS86A, Timing, add};
 use crate::logic::gates::gate_pins;

@@ -68,13 +68,14 @@
 //! ADC noise reduction mode with the ADC enabled but not as section 26.6 asks,
 //! and a sleep mode that stops the chip's clock during a conversion.
 
-use crate::layout::{Layout, ModelledRegister};
-use crate::sleep::Mode;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{InputId, Level, NetId, Rails};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
+
+use crate::layout::{Layout, ModelledRegister};
+use crate::sleep::Mode;
 
 pub mod comparator;
 

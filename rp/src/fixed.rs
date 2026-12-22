@@ -14,9 +14,8 @@
 use microsim_arm::mcu::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim;
 use microsim_core::sim::net::{Drive, InputId, Level, NetId};
-use microsim_core::{Finding, PeripheralFault};
+use microsim_core::{Finding, PeripheralFault, sim};
 
 use crate::pad::{Characteristics, add_input};
 

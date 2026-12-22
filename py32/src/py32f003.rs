@@ -2,9 +2,8 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, f0};
-
 pub use crate::{Config, Mcu, Param, Standalone, Stop};
+use crate::{Description, Error, f0};
 
 /// The part that [`device`] is: the PY32F003 with 64 KiB of flash and 8 KiB
 /// of RAM in a TSSOP20 with pinout 1.

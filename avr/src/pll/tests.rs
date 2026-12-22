@@ -1,12 +1,13 @@
 //! The PLL, Atmel-7766J sections 6.9 and 6.11.5 to 6.11.6.
 
+use microsim_core::peripheral::{Reset, Size};
+
 use super::*;
 use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
 use crate::fuses::RC_HZ;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal_board, in_peripheral, in_u1};
-use microsim_core::peripheral::{Reset, Size};
 
 /// CLKSTA's RCON, section 6.11.3.
 const RCON: u8 = 1 << 1;

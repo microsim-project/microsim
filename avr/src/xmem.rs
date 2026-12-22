@@ -62,14 +62,15 @@
 //! SRE is clear, which the datasheet leaves undefined. Section 9.1.1 says
 //! only that the space above SRAM is then not mapped into SRAM.
 
-use crate::layout::{Layout, ModelledRegister};
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
+use std::pin::Pin;
+
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{first, join};
-use std::pin::Pin;
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::layout::{Layout, ModelledRegister};
 
 #[cfg(test)]
 mod tests;

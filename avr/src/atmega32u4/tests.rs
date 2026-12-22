@@ -1,5 +1,11 @@
 //! The ATmega32U4 at its pins, from Atmel-7766J.
 
+use microsim_asm::avr_asm;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
+
 use super::*;
 use crate::device::{Model, Pin, SignalPin};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
@@ -7,11 +13,6 @@ use crate::testing::{
     Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2,
 };
 use crate::{exint, timer10, timer16, usb};
-use microsim_asm::avr_asm;
-use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
 
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
 /// and the hardware boot entry off, so that port F is the firmware's. Many

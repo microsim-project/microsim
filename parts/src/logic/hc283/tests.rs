@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' CDx4HC283 datasheet, SCHS176 rev E.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
 use crate::testing::{contenders, output_delay, settled};
@@ -224,9 +223,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 4, the J, N or D package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HC283, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HC283.wiring(package_nets(CD74HC283.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

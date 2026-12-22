@@ -61,10 +61,9 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electricals, InputId, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
 
-use crate::{Pin, Shared};
-
 use self::brown_out::Detector;
 pub use self::brown_out::Thresholds;
+use crate::{Pin, Shared};
 
 mod brown_out;
 

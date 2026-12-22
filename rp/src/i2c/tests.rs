@@ -1,10 +1,9 @@
 use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_arm::scs::exception::IRQ0;
-use microsim_core::ComponentId;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::{ComponentFault, Fault, PeripheralFault};
+use microsim_core::{ComponentFault, ComponentId, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
 use crate::rp2040::Config;

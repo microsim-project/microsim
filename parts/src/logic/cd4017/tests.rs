@@ -1,9 +1,9 @@
 //! Tests cite Texas Instruments' CD4017B datasheet, SCHS027 rev C, by its
 //! page numbers.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -529,9 +529,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// on 15, with VSS on 8 and VDD on 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD4017B, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD4017B.wiring(package_nets(CD4017B.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

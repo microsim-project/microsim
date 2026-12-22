@@ -42,7 +42,6 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] =
 
 pub use cpu::{Access, Cpu, Registers, Requests, Step, flag};
 pub use decode::Width;
-
 use microsim_core::ComponentFault;
 
 /// The memory and peripherals around the core.

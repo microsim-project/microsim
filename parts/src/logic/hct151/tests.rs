@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' CDx4HC151 datasheet, SCHS150 rev D, for the
 //! CD74HCT151.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
 use crate::testing::{check_function_table, contenders, output_delay, settled};
@@ -142,9 +141,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 4, the J, N or D package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HCT151, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HCT151.wiring(package_nets(CD74HCT151.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

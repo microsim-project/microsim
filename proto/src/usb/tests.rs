@@ -1,13 +1,13 @@
 //! Tests of sending and receiving at the pins. They cite the USB 2.0
 //! specification of 27 April 2000.
 
+use microsim_core::pin::Out;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
 use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
-use microsim_core::pin::Out;
 
 /// When the host starts to send, long after the bus has settled as idle.
 const START: Time = Time::from_us(1);

@@ -8,11 +8,11 @@ use microsim_core::param::Parameters;
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault};
+use microsim_proto::onewire::testing::{Controller, search};
+use microsim_proto::onewire::{self, crc};
 
 use super::{DS18B20, DS18B20U, DS18B20Z, Ds18b20, Memory, Setup, Timing, add};
 use crate::description::{Description, testing};
-use microsim_proto::onewire::testing::{Controller, search};
-use microsim_proto::onewire::{self, crc};
 
 const READ_ROM: u8 = 0x33;
 const MATCH_ROM: u8 = 0x55;

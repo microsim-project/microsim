@@ -4,7 +4,7 @@
 //! Programs start at 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::{BuildError, Core};
+use microsim_core::chip::{BuildError, Core, DomainId};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
@@ -20,7 +20,6 @@ use crate::flag::I0;
 use crate::halt::tests::{in_chip, in_u1, named, of_u1};
 use crate::shared::Shared;
 use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105, stm8s207};
-use microsim_core::chip::DomainId;
 
 /// The most cycles a test program runs.
 const MAX_CYCLES: u64 = 10_000;

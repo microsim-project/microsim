@@ -21,6 +21,7 @@ use microsim_core::ComponentFault;
 use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
 };
+pub use microsim_core::chip::{Chip, Io};
 use microsim_core::peripheral::{
     AddressMap, Guard, MemoryRequest, Peripheral, PeripheralId, Peripherals,
 };
@@ -31,8 +32,6 @@ use microsim_loader::{LoadError, Segment};
 use crate::deep_sleep::{self, DeepSleep};
 use crate::step::Slowly;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
-
-pub use microsim_core::chip::{Chip, Io};
 
 /// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim). One with
 /// an ARMv7-M core is a [`v7m::Mcu`].

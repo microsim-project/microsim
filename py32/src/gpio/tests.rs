@@ -7,9 +7,8 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, SourceId};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
-use crate::py32f030::{Config, Param, Standalone, device};
-
 use super::*;
+use crate::py32f030::{Config, Param, Standalone, device};
 
 /// The PY32F030's tRSTTEMPO, typical: DS table 5-6.
 const TYPICAL: Time = Time::from_us(4_000);

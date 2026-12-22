@@ -21,14 +21,15 @@
 //! self-programming, which the boot lock bits restrict, is modelled. The chip
 //! keeps them for software to read.
 
-use crate::device::{Device, Model};
-use crate::eeprom::ELF_ADDRESS;
 use microsim_core::chip::oscillator::{CrystalCircuit, Pins, crystal_circuit};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
 use microsim_core::units::Capacitance;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_loader::LoadError;
+
+use crate::device::{Device, Model};
+use crate::eeprom::ELF_ADDRESS;
 
 /// A fuse byte as a description gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' SN74LS08 datasheet, SDLS033, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
+use microsim_core::sim::{Builder, Time};
 
 use super::{SN74LS08, Timing, add};
 use crate::logic::gates::gate_pins;

@@ -1,8 +1,7 @@
 //! Tests cite Microchip's AT28C256 datasheet, DS20006386B, by section.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{BYTES, Eeprom, Pins, Timing, add};
@@ -818,9 +817,8 @@ fn the_contents_must_be_32768_bytes() {
 /// Section 1, the 28-lead PDIP/SOIC, and table 2-1.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{AT28C256_15, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let package = AT28C256_15.package();
     let wiring = AT28C256_15.wiring(package_nets(package.pins));

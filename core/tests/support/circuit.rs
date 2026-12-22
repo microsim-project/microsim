@@ -12,12 +12,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use microsim_core::Fault;
 use microsim_core::finding::{Finding, FindingKind};
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Device, DeviceCx, Id, Sim, Stop, TaskCx, Time, first};
-use microsim_core::vcd;
+use microsim_core::{Fault, vcd};
 use proptest::prelude::*;
 
 /// How far a run goes.

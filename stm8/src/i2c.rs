@@ -139,12 +139,13 @@
 //! pulling SCL low in its high period or changing SDA while SCL is high.
 //! Clearing sequences that skip their read of SR1 are undefined.
 
+use std::ops::Bound;
+
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Cursor, Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
-use std::ops::Bound;
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};

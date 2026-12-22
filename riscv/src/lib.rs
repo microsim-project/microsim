@@ -20,7 +20,6 @@ mod pmp;
 mod tests;
 
 pub use cpu::{Config, Cpu, Cycles, Progress};
-
 use microsim_core::ComponentFault;
 
 /// What the CPU core needs from the rest of the chip.

@@ -51,10 +51,10 @@ use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
+use outputs::{DC50, Output, Wire};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::{Shared, resets, spi, uart};
-use outputs::{DC50, Output, Wire};
 
 const CLK_REF_CTRL: u32 = 0x030;
 const CLK_REF_DIV: u32 = 0x034;

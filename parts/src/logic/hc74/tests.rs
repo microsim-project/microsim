@@ -1,8 +1,8 @@
 //! Tests cite Texas Instruments' SNx4HC74 datasheet, SCLS094 rev F.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -683,9 +683,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// the inverted outputs from the others.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC74, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC74.wiring(package_nets(SN74HC74.package().pins));
     let flip_flops = pinout(&|pin| wiring.pins[pin]);

@@ -116,9 +116,8 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::{Clock, Time, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;

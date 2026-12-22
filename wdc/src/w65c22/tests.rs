@@ -9,8 +9,7 @@
 use std::ops::{Deref, DerefMut};
 
 use microsim_asm::w65c02_asm;
-use microsim_core::chip::Memory as _;
-use microsim_core::chip::Standalone;
+use microsim_core::chip::{Memory as _, Standalone};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -18,9 +17,8 @@ use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
-use crate::sbc;
 use crate::tests::{in_u1, of_u1};
-use crate::{Config, Processor};
+use crate::{Config, Processor, sbc};
 
 const HZ: u64 = 1_000_000;
 

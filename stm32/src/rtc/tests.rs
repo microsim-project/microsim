@@ -17,8 +17,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
-use crate::testing::in_u1;
-use crate::testing::place_crystal;
+use crate::testing::{in_u1, place_crystal};
 
 const RTC: u32 = 0x4000_2800;
 pub(crate) const RCC_APBENR1: u32 = 0x4002_103C;

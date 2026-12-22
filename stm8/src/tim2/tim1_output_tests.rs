@@ -13,10 +13,9 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
-use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, named};
-use crate::stm8s207;
+use crate::{Description, stm8s207};
 
 /// The STM8S207MB, in an LQFP80.
 fn device() -> &'static Description {

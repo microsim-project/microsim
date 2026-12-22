@@ -77,7 +77,6 @@ use crate::pio::{self, Pio};
 use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
-use crate::reset;
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::rtc::{self, Rtc};
@@ -93,7 +92,7 @@ use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Outputs, Shared};
+use crate::{BLOCK, Outputs, Shared, reset};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.

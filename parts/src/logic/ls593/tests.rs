@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' SN54LS592/SN54LS593/SN74LS592/SN74LS593
 //! datasheet, SDLS004, by page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
@@ -638,9 +637,8 @@ fn rck_must_rise_before_cload_does() {
 /// Page 1, the SN74LS593's DW or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS593, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS593.wiring(package_nets(SN74LS593.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

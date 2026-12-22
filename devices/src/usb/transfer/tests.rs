@@ -4,9 +4,8 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::ComponentId;
 use microsim_core::sim::{Sim, State, Time};
-use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::usb::Pins;
 use microsim_proto::usb::packet::{DataPid, TokenPid};
 use microsim_proto::usb::transaction::{

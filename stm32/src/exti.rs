@@ -54,9 +54,8 @@ use std::ops::{Bound, RangeBounds};
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Change, Changes, Level, NetId, Nets};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::{

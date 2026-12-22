@@ -1,12 +1,13 @@
 //! The watchdog, DS40002061B sections 11.8 and 11.9.2.
 
+use microsim_core::sim::net::{Drive, Electrical};
+
 use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
 use crate::system::{CLKPR, MCUSR, MCUSR_EXTRF, MCUSR_PORF, MCUSR_WDRF, SMCR};
 use crate::testing::{Board, build_for, crystal, crystal_for, in_atmega328p, in_peripheral};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
-use microsim_core::sim::net::{Drive, Electrical};
 
 /// The shortest time-out, 2048 cycles at 128 kHz: table 11-2.
 const MS_16: Time = Time::from_ms(16);

@@ -2,6 +2,7 @@
 //! with programs from 0x8000, where reset goes, without a vector table.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -12,7 +13,6 @@ use super::PULSE;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::of_u1;
 use crate::stm8s103;
-use microsim_core::param::Param;
 
 /// The STM8S103's tTEMP, at most: DS6120 rev 15 table 20.
 const MAXIMUM: Time = Time::from_us(1700);

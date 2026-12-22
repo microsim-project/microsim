@@ -86,7 +86,6 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
 ];
 
 pub use cpu::{Cpu, Cycles};
-
 pub use microsim_core::ComponentFault;
 use microsim_core::FindingKind;
 use microsim_core::chip::DomainId;

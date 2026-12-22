@@ -1,10 +1,11 @@
 //! The loader on two small samples written to the format: one like an
 //! STM32, one like an AVR. Their values are made up to exercise the format.
 
-use super::*;
 use microsim_core::chip::{SpeedGrade, Supply};
 use microsim_core::param::Param;
 use microsim_core::sim::net::Electrical;
+
+use super::*;
 
 const ARM_FAMILY: &str = r#"
 spaces = ["main"]

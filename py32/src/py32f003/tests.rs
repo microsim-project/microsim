@@ -1,10 +1,11 @@
-use super::*;
-use crate::testing::{HSE_PADS, add_crystal};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::units::{Frequency, Voltage};
 use microsim_desc::Limits;
 use microsim_loader::Segment;
+
+use super::*;
+use crate::testing::{HSE_PADS, add_crystal};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;

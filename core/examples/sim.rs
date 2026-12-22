@@ -11,8 +11,7 @@
 
 #![expect(clippy::print_stdout, reason = "an example is a frontend, which prints what it shows")]
 
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Device, DeviceCx, Sim, TaskCx, Time};
 use microsim_core::vcd;
 

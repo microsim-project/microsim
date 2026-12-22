@@ -1,8 +1,7 @@
+use super::{In, Out};
 use crate::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, Threshold, Thresholds};
 use crate::sim::{Builder, Sim, Stop, Time, first};
 use crate::{ComponentFault, Fault, FindingKind};
-
-use super::{In, Out};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

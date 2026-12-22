@@ -6,6 +6,8 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
+use std::collections::BTreeMap;
+
 use microsim_core::FindingKind;
 use microsim_core::chip::{SharedState, SpeedGrade, Standalone, Supply, SupplyPin};
 use microsim_core::fault::PeripheralFault;
@@ -14,11 +16,9 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Stop, Time};
 use microsim_core::units::{Frequency, Voltage};
-use std::collections::BTreeMap;
 use toy::{Config, Done, Op, RESET_REQUEST, Toy};
 
 /// Where the counter is on the bus.

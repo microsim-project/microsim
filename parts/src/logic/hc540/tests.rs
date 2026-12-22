@@ -1,8 +1,7 @@
 //! Tests cite Texas Instruments' SNx4HC540 datasheet, SCLS007 rev F.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
@@ -150,9 +149,8 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
 /// Section 4, the J, DW, N, NS and PW packages, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC540, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC540.wiring(package_nets(SN74HC540.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

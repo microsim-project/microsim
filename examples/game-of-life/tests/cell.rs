@@ -11,8 +11,7 @@ use microsim::avr::atmega328p::{Standalone, Stop};
 use microsim::avr::mega::Mega;
 use microsim::loader::{EM_AVR, parse_elf};
 use microsim::sim::Time;
-use microsim::sim::net::Electrical;
-use microsim::sim::net::{Drive, DriverId, Level, NetId};
+use microsim::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim::sim::task::TaskCx;
 use microsim_life::{
     Grid, NEIGHBOURS, POSITION_IN_EEPROM, START_UP, cell_chip, pins, place_crystal, seeded,

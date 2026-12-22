@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' CD74HC154 datasheet, SCHS152 rev D.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
 use crate::testing::{check_function_table, contenders, output_delay, settled};
@@ -106,9 +105,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Page 1, the pinout of the CD74HC154's PDIP and SOIC packages, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HC154, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HC154.wiring(package_nets(CD74HC154.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

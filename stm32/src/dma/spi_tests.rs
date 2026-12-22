@@ -9,6 +9,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::pin::{In, Out};
+use microsim_core::sim::net::{Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::buffer::{Timing, buffer};
@@ -16,7 +17,6 @@ use microsim_parts::buffer::{Timing, buffer};
 use super::*;
 use crate::spi;
 use crate::stm32c031::{Config, device};
-use microsim_core::sim::net::{Electrical, Level};
 
 const DMA: u32 = 0x4002_0000;
 const DMAMUX: u32 = 0x4002_0800;

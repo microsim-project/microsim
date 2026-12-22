@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' CDx4HC374 datasheet, SCHS183 rev E, for the
 //! CD74HCT574.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
@@ -452,9 +451,8 @@ fn d_must_be_steady_around_cp_rising() {
 /// Section 4, the HC(T) 574's J, DW, N or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HCT574, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HCT574.wiring(package_nets(CD74HCT574.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

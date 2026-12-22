@@ -1,11 +1,11 @@
 //! Tests cite Fairchild's 74F189 datasheet, DS009493, revised June 2002, by
 //! page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use crate::testing::contenders;
@@ -534,9 +534,8 @@ fn a_write_pulse_must_last_6_ns() {
 /// DS009493 page 1, the connection diagram.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{F189, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let package = F189.package();
     let wiring = F189.wiring(package_nets(package.pins));

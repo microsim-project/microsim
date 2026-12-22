@@ -4,13 +4,12 @@ use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-
-use super::{PARAMETERS, PCA9685, Pins, Timing, add, pinout};
-use crate::testing::{check_pinout, package_nets, pin_number};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::Controller;
 
+use super::{PARAMETERS, PCA9685, Pins, Timing, add, pinout};
 use crate::description::testing;
+use crate::testing::{check_pinout, package_nets, pin_number};
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)

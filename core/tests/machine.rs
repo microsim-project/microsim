@@ -5,6 +5,11 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
+use std::collections::BTreeMap;
+use std::pin::pin;
+use std::task::Waker;
+
+use futures_util::future::{Either, select};
 use microsim_core::FindingKind;
 use microsim_core::chip::{
     BuildError, Machine, SharedState, SpeedGrade, Standalone, Supply, SupplyPin,
@@ -15,13 +20,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size, WaitFor, WaitRequest,
 };
-use std::collections::BTreeMap;
-use std::pin::pin;
-use std::task::Waker;
-
-use futures_util::future::{Either, select};
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Rails, SourceId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Builder, Cpu, Id, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
 use toy::{Config, Done, Op, Toy};

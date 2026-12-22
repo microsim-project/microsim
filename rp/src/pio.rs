@@ -72,18 +72,17 @@ mod sm;
 #[cfg(test)]
 mod tests;
 
+use clkdiv::Divider;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
-use microsim_core::sim::{self, first};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::{self, Clock, Time, first};
+use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::dreq::Dreq;
 use crate::pad::{Pad, PioNets};
-use clkdiv::Divider;
-use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.

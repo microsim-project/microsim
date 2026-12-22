@@ -1,8 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS00 datasheet, SDLS025D.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
+use microsim_core::sim::{Builder, Time};
 
 use super::{SN74LS00, Timing, add};
 use crate::logic::gates::gate_pins;

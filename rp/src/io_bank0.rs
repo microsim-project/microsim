@@ -39,10 +39,9 @@ use microsim_core::peripheral::task::{Cx, Wait};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{GPIOS, IO_BITS, IO_RESET, Pad};
-use crate::pwm;
+use crate::{Shared, pwm};
 
 /// What reads the PWM's B inputs, for the findings of the pins.
 const B_INPUTS: [&str; 8] = [

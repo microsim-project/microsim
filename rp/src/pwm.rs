@@ -64,12 +64,11 @@
 #[cfg(test)]
 mod tests;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::{PeripheralFault, sim};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};

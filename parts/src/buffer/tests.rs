@@ -1,9 +1,9 @@
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Time};
 
 use super::{Timing, buffer, inverting_buffer};
 use crate::testing::{check_function_table, output_delay};
-use microsim_core::pin::{In, Out};
 
 /// A buffer enabled while its one control is low, with delays that differ.
 fn chip(sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {

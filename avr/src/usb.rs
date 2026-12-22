@@ -30,15 +30,15 @@
 
 pub mod endpoints;
 
-use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
 use endpoints::{Dpram, Endpoints};
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::layout::{Layout, ModelledRegister};
+use crate::sleep;
 
 // Data-space addresses, of the USB controller on the ATmega32U4. The
 // ATmega328P has none.

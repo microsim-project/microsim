@@ -80,9 +80,8 @@ use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};

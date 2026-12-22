@@ -1,9 +1,9 @@
 //! Tests cite Texas Instruments' SNx4HC595 datasheet, SCLS041 rev J.
 
-use microsim_core::param::{Param, Parameters};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use std::future::Future;
 
+use microsim_core::param::{Param, Parameters};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -602,9 +602,8 @@ fn a_srclr_low_from_power_up_clears_the_shift_register() {
 /// pin 16, which the drawing above it has.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{package_nets, pin_number};
-
     use super::{SN74HC595, pinout};
+    use crate::testing::{package_nets, pin_number};
 
     let wiring = SN74HC595.wiring(package_nets(16));
     let supplies: Vec<_> = wiring.supplies.keys().map(String::as_str).collect();

@@ -66,11 +66,12 @@
 //! runs at 0x40, which the decrement would take to 0x3F, a reset that table
 //! 31 rules out until the chip wakes.
 
+use std::iter;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
-use std::iter;
 
 use crate::clk::CpuClock;
 use crate::description::{ModelledRegister, OptionBit};

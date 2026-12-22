@@ -148,9 +148,10 @@ async fn listen(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use microsim_core::sim::{Sim, Stop};
     use microsim_core::{Component, ComponentFault, Fault, FindingKind};
+
+    use super::*;
 
     /// Two ports wired to each other, U1 and U2.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {

@@ -1,15 +1,15 @@
 //! The ATmega16U2 at its pins, from Atmel-7799E.
 
-use super::*;
-use crate::device::{Model, Pin, SignalPin};
-use crate::exint;
-use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
-use crate::usb;
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
+
+use super::*;
+use crate::device::{Model, Pin, SignalPin};
+use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
+use crate::{exint, usb};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
 /// entry off.

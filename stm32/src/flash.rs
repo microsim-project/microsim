@@ -25,9 +25,8 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 const ACR: u32 = 0x00;
 

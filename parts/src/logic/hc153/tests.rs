@@ -147,9 +147,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 4, the J, W, D, N, NS or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC153, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC153.wiring(package_nets(SN74HC153.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

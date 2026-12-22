@@ -1,8 +1,7 @@
 //! Tests cite Texas Instruments' SNx4HC244 datasheet, SCLS130 rev I.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Bank, Timing, add};
@@ -150,9 +149,8 @@ fn u1() -> Component {
 /// 9, 7, 5 and 3, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC244, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC244.wiring(package_nets(SN74HC244.package().pins));
     let banks = pinout(&|pin| wiring.pins[pin]);

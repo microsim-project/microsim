@@ -38,12 +38,13 @@
 // the chip's cycles after a time-out the interrupt is requested and the chip
 // reset.
 
-use crate::Shared;
-use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::{Clock, Time, first};
+
+use crate::Shared;
+use crate::layout::{Layout, ModelledRegister};
 
 /// Watchdog Timer Control Register.
 pub const WDTCSR: u16 = 0x60;

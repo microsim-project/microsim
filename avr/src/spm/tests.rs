@@ -2,13 +2,14 @@
 //! programs run from the boot loader section, as BOOTRST programmed has the
 //! chip start there.
 
+use microsim_asm::avr_asm;
+use microsim_core::{ComponentFault, Fault};
+use microsim_loader::{EM_AVR, Segment, parse_elf};
+
 use super::*;
 use crate::atmega2560::device;
 use crate::mega::{Image, Mega, Standalone, Stop};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, load_elf_for, run_to_halt};
-use microsim_asm::avr_asm;
-use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_AVR, Segment, parse_elf};
 
 /// The byte address of the boot loader section with BOOTSZ at its default,
 /// 4096 words (table 29-13).

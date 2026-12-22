@@ -217,12 +217,12 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use output::{Control, Output};
 
 use crate::description::ModelledRegister;
 use crate::gate::{Gate, Hold};
 use crate::remap::{Pin, Route};
 use crate::tim4::Layout;
-use output::{Control, Output};
 
 mod output;
 

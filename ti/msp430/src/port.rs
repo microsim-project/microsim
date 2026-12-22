@@ -87,9 +87,8 @@ use std::sync::Arc;
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::Builder;
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Direction, PadDrivers, Peripheral as Description};
 

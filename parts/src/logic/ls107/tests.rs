@@ -1,11 +1,11 @@
 //! Tests cite Texas Instruments' SN74LS107A datasheet, SDLS036, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use crate::logic::jk::clocked;
@@ -508,9 +508,8 @@ fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
 /// SDLS036 page 1, the SN74LS107A's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS107A, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS107A.wiring(package_nets(SN74LS107A.package().pins));
     let flip_flops = pinout(&|pin| wiring.pins[pin]);

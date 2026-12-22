@@ -7,13 +7,12 @@ use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-
-use super::{LABELS, MCP23S17, Pins, Timing, add, pinout};
-use crate::testing::{check_pinout, package_nets, pin_number};
 use microsim_proto::spi;
 use microsim_proto::spi::testing::{Controller, HALF};
 
+use super::{LABELS, MCP23S17, Pins, Timing, add, pinout};
 use crate::description::testing;
+use crate::testing::{check_pinout, package_nets, pin_number};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

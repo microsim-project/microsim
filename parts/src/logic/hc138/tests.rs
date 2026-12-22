@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' SNx4HC138 datasheet, SCLS107 rev G.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
 use crate::testing::{check_function_table, contenders, output_delay, settled};
@@ -106,9 +105,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Y6 to Y0 on 9 to 15, with GND on 8 and VCC on 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC138, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC138.wiring(package_nets(SN74HC138.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

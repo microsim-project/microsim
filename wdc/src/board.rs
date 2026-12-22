@@ -30,10 +30,9 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::chip::oscillator;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    Step as CoreStep, Wiring,
+    Step as CoreStep, Wiring, oscillator,
 };
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};

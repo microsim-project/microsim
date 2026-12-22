@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use microsim_asm::thumb_asm;
+use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     BusCx, Guard, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset,
@@ -16,8 +17,6 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
 use crate::mcu::{Builder, Describe, Mcu, Standalone};
-use microsim_core::chip::{BuildError, Wiring};
-
 use crate::{Config, Size, v7m};
 
 /// `fault`, raised by the peripheral `peripheral`, as the chip names it.

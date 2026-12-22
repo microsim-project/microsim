@@ -50,15 +50,15 @@
 //! accessed, as the 16-bit timers' do.
 // TODO: measure the synchronisers' delays on hardware.
 
-use super::Shared;
-use crate::layout::Layout;
-use crate::layout::ModelledRegister;
-use crate::pll::TimerClock;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Clock, first};
+
+use super::Shared;
+use crate::layout::{Layout, ModelledRegister};
+use crate::pll::TimerClock;
 
 // Data-space addresses, of Timer/Counter4 on the ATmega32U4. The ATmega328P
 // has no such timer.

@@ -14,11 +14,10 @@ use microsim_core::{Component, ComponentFault};
 use microsim_loader::parse_ihex;
 
 use super::*;
-use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{SLACK, driver, fault_by, marked, named, read, run, unmodelled_in};
 use crate::shared::Shared;
-use crate::{stm8s103, stm8s207};
+use crate::{Description, stm8s103, stm8s207};
 
 const ECKR_ADDR: u32 = 0x50C1;
 const CMSR_ADDR: u32 = 0x50C3;

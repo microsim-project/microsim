@@ -1,13 +1,14 @@
 //! The clock switch, Atmel-7766J sections 6.5.2, 6.7, 6.10 and 6.11.
 
-use super::*;
-use crate::atmega32u4;
-use crate::mega::{Standalone, Stop};
-use crate::testing::{Board, build_for, crystal_board};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level};
 use microsim_core::units::Frequency;
+
+use super::*;
+use crate::atmega32u4;
+use crate::mega::{Standalone, Stop};
+use crate::testing::{Board, build_for, crystal_board};
 
 const CRYSTAL_HZ: u64 = 16_000_000;
 

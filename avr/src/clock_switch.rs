@@ -15,13 +15,14 @@
 //! The model does not say when an oscillator stops: it can be started again
 //! at once. Nothing on the chip can tell.
 
-use crate::fuses::{self, Clocks, RC_HZ, Source, StartUp};
-use crate::layout::ModelledRegister;
-use crate::xtal1;
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{InputId, Nets, Square};
 use microsim_core::{Finding, PeripheralFault};
+
+use crate::fuses::{self, Clocks, RC_HZ, Source, StartUp};
+use crate::layout::ModelledRegister;
+use crate::xtal1;
 
 /// Oscillator control register, section 6.5.2.
 pub const RCCTRL: u16 = 0x67;

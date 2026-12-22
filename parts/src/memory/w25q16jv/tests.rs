@@ -8,13 +8,12 @@ use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
+use microsim_proto::spi;
+use microsim_proto::spi::testing::{Controller, HALF};
 
 use super::{
     PARAMETERS, Part, Pins, SIZE, Timing, UNMODELLED, W25Q16JV_M, W25Q16JV_Q, add, pinout,
 };
-use microsim_proto::spi;
-use microsim_proto::spi::testing::{Controller, HALF};
-
 use crate::description::testing::Bench;
 
 const fn ns(ns: u64) -> Time {

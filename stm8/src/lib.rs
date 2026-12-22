@@ -72,7 +72,6 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] =
 
 pub use cpu::{Access, Config, Cpu, Registers, Requests, Sleep, Step, flag};
 pub use description::{Description, Error};
-
 use microsim_core::ComponentFault;
 
 /// The memory and peripherals around the core.

@@ -1,11 +1,10 @@
 //! Crystal circuits as boards have them, and boards that get them wrong.
 
+use super::*;
 use crate::finding::FindingKind;
 use crate::sim::Sim;
 use crate::sim::net::{Drive, Electrical, Rails, Threshold, Thresholds};
 use crate::units::Frequency;
-
-use super::*;
 
 const PF_15: Capacitance = Capacitance::from_pf(15);
 const OHMS_1K: Resistance = Resistance::from_ohms(1_000);

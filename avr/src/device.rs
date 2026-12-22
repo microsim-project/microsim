@@ -21,7 +21,6 @@ use microsim_desc as desc;
 use microsim_desc::Chip;
 
 use crate::clock_switch::ClockSwitch;
-use crate::cpu;
 use crate::eeprom::Eeprom;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
@@ -29,7 +28,7 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
-use crate::{adc, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use crate::{adc, cpu, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;

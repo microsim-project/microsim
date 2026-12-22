@@ -21,14 +21,13 @@ use std::convert::Infallible;
 
 use microsim_core::ComponentFault;
 
-use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
 use crate::csr::{
     Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSLEEP_SLEEPONBLOCK,
     MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
 };
 use crate::frontend::{Btb, Frontend, Inputs};
-use crate::{Answer, Bus, Exclusive, Size};
+use crate::{Answer, Bus, Exclusive, Size, bitmanip};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;

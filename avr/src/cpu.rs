@@ -8,11 +8,11 @@
 //! datasheet, and the 22-bit PC columns of DS40002198B where the program
 //! counter is pushed as three bytes.
 
-use crate::sleep::Asleep;
 use microsim_core::FindingKind;
 
 use super::mega::Replay;
 use super::{Bus, ComponentFault};
+use crate::sleep::Asleep;
 
 /// CPU clock cycles taken by one instruction.
 pub type Cycles = u8;

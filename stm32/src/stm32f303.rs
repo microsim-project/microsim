@@ -7,10 +7,10 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, Family};
+pub use microsim_arm::v7m::{Mcu, Standalone};
 
 pub use crate::{Config, Param, Stop};
-pub use microsim_arm::v7m::{Mcu, Standalone};
+use crate::{Description, Error, Family};
 
 /// The part that [`device`] is: the STM32F303 with 512 KiB of flash in an
 /// LQFP64, as on the NUCLEO-F303RE.

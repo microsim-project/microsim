@@ -1,9 +1,8 @@
 //! Tests cite Alliance Memory's AS6C62256 datasheet, revision 1.2, by page, as
 //! it has no section numbers.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{BYTES, Pins, Ram, Timing, add};
@@ -468,9 +467,8 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Page 2, pin configuration, PDIP/SOP.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{AS6C62256_55, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let package = AS6C62256_55.package();
     let wiring = AS6C62256_55.wiring(package_nets(package.pins));

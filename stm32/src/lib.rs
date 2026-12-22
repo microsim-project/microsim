@@ -32,8 +32,6 @@ use std::fmt;
 
 use microsim_arm::mcu::{Builder, Describe, Layout};
 use microsim_arm::v7m;
-use microsim_core::ComponentId;
-use microsim_core::PeripheralFault;
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
@@ -41,6 +39,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Electricals, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
+use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::{
     Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, set_param,
 };
@@ -99,15 +98,14 @@ mod testing;
 /// parts by name. Each has the chip's parts, by ordering code.
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[c0::stm32c031, g0::stm32g071];
 
-pub use microsim_arm::mcu::{Mcu, Standalone};
-pub use microsim_core::param::Param;
-pub use microsim_core::sim::Stop;
-
 use bypass::ClockPin;
 use clocks::{Clocks, FlashLimits};
 use crystal::CrystalPins;
 use gate::{Gate, Gates};
 use lsi::Lsi;
+pub use microsim_arm::mcu::{Mcu, Standalone};
+pub use microsim_core::param::Param;
+pub use microsim_core::sim::Stop;
 use signature::UniqueId;
 
 /// What an STM32's peripherals share, owned by the chip and reached
@@ -2149,13 +2147,13 @@ impl Peripheral for Unmodelled {
 #[cfg(test)]
 mod tests {
     use microsim_asm::thumb_asm;
+    use microsim_core::sim::net::Electrical;
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault};
     use microsim_loader::{EM_ARM, parse_elf};
 
     use super::*;
     use crate::testing::in_u1;
-    use microsim_core::sim::net::Electrical;
 
     /// `device`, running its first instruction at power-on, for tests that
     /// step instruction by instruction.

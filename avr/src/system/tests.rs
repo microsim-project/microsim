@@ -1,10 +1,11 @@
 //! MCUSR, DS40002061B section 11.9.1.
 
+use microsim_core::Fault;
+
 use super::*;
 use crate::atmega328p;
 use crate::mega::{Config, Standalone};
 use crate::testing::{in_atmega328p, in_peripheral};
-use microsim_core::Fault;
 
 /// A chip as shipped, as after a power-on reset.
 fn chip() -> Standalone {

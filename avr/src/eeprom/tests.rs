@@ -3,14 +3,15 @@
 //! `microchip/mchp` runs the same reads against the core step by step, in
 //! `eeprom_reads_go_as_in_microchips_core`.
 
+use microsim_asm::avr_asm;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
+
 use super::*;
 use crate::atmega168p;
 use crate::device::Device;
 use crate::mega::{Mega, Stop};
 use crate::testing::{crystal, crystal_for, in_atmega328p, in_peripheral, load_elf, load_elf_for};
-use microsim_asm::avr_asm;
-use microsim_core::peripheral::{Reset, Size};
-use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 /// A read fills EEDR at once and halts the CPU for four cycles.
 ///

@@ -179,7 +179,6 @@ mod tests {
 
     use super::*;
     use crate::rp2040;
-
     use crate::tests::in_u1;
 
     const RESET: u32 = 0x4000_C000;

@@ -1,6 +1,8 @@
 //! A CPU core for testing what a `Machine` does with any core: it follows a
 //! list of steps, and notes when it took each.
 
+use std::collections::BTreeMap;
+
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, SupplyPin,
     Wiring,
@@ -10,7 +12,6 @@ use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
 use microsim_loader::{LoadError, Segment};
-use std::collections::BTreeMap;
 
 /// One step of the core.
 #[derive(Clone, Copy, Debug)]

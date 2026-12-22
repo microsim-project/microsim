@@ -1,11 +1,11 @@
 //! Tests cite Texas Instruments' SN74LS76A datasheet, SDLS121, revised March
 //! 1988, by page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use crate::testing::contenders;
@@ -551,9 +551,8 @@ fn edges_while_preset_is_low_do_not_count_towards_the_frequency() {
 /// Page 1, the SN74LS76A's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS76A, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS76A.wiring(package_nets(SN74LS76A.package().pins));
     let package = SN74LS76A.package();

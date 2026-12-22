@@ -2,10 +2,10 @@
 //! SLAU144K section 3.4.6.
 
 use microsim_asm::msp430_asm;
+use microsim_core::ComponentFault;
 
 use super::{fault, registers, run, word};
 use crate::flag::{C, N, V, Z};
-use microsim_core::ComponentFault;
 
 /// The status bits V, N, Z and C after the program.
 fn status(elf: &[u8]) -> u16 {

@@ -41,7 +41,10 @@ mod builder;
 pub mod registry;
 
 pub use builder::{PartBuilder, PartError, part};
-
+/// ARM Cortex-M0+: the CPU core and a bare machine with only flash and
+/// RAM. See [`microsim_arm`].
+#[cfg(feature = "arm")]
+pub use microsim_arm as arm;
 /// AVR: the CPU core, and chips built from their descriptions. See
 /// [`microsim_avr`].
 ///
@@ -54,35 +57,26 @@ pub use builder::{PartBuilder, PartError, part};
 /// ```
 #[cfg(feature = "avr")]
 pub use microsim_avr as avr;
-
-/// ARM Cortex-M0+: the CPU core and a bare machine with only flash and
-/// RAM. See [`microsim_arm`].
-#[cfg(feature = "arm")]
-pub use microsim_arm as arm;
-
-/// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
-/// and a bare machine with only flash and RAM. See [`microsim_riscv`].
-#[cfg(feature = "riscv")]
-pub use microsim_riscv as riscv;
-
-/// STM8: the CPU core of ST's 8-bit microcontrollers, a bare machine with
-/// only flash and RAM, and the STM8S103 and STM8S003. See
-/// [`microsim_stm8`].
-#[cfg(feature = "stm8")]
-pub use microsim_stm8 as stm8;
-
-/// STM32 microcontrollers. See [`microsim_stm32`].
-///
-/// ```
-/// use microsim::stm32::*;
-///
-/// // An STM32C031 as it comes out of reset.
-/// let mcu = stm32c031::Standalone::new(stm32c031::device()).unwrap();
-/// assert!(mcu.pin("PA5").is_ok());
-/// ```
-#[cfg(feature = "stm32")]
-pub use microsim_stm32 as stm32;
-
+/// Boards built from their netlists, with parts from a catalogue. See
+/// [`microsim_board`].
+#[cfg(feature = "board")]
+pub use microsim_board as board;
+/// Things that connect to a chip's pins from outside. See
+/// [`microsim_devices`].
+#[cfg(feature = "devices")]
+pub use microsim_devices as devices;
+/// TI MSP430: the CPU core of the MSP430G2xx and a bare machine with only
+/// flash and RAM. See [`microsim_msp430`].
+#[cfg(feature = "msp430")]
+pub use microsim_msp430 as msp430;
+/// Models of real parts, written from their datasheets. See
+/// [`microsim_parts`].
+#[cfg(feature = "parts")]
+pub use microsim_parts as parts;
+/// The protocols of the buses that parts and chips share. See
+/// [`microsim_proto`].
+#[cfg(feature = "proto")]
+pub use microsim_proto as proto;
 /// Puya PY32 microcontrollers. See [`microsim_py32`].
 ///
 /// ```
@@ -94,16 +88,29 @@ pub use microsim_stm32 as stm32;
 /// ```
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;
-
-/// TI MSP430: the CPU core of the MSP430G2xx and a bare machine with only
-/// flash and RAM. See [`microsim_msp430`].
-#[cfg(feature = "msp430")]
-pub use microsim_msp430 as msp430;
-
+/// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
+/// and a bare machine with only flash and RAM. See [`microsim_riscv`].
+#[cfg(feature = "riscv")]
+pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
 #[cfg(feature = "rp")]
 pub use microsim_rp as rp;
-
+/// STM8: the CPU core of ST's 8-bit microcontrollers, a bare machine with
+/// only flash and RAM, and the STM8S103 and STM8S003. See
+/// [`microsim_stm8`].
+#[cfg(feature = "stm8")]
+pub use microsim_stm8 as stm8;
+/// STM32 microcontrollers. See [`microsim_stm32`].
+///
+/// ```
+/// use microsim::stm32::*;
+///
+/// // An STM32C031 as it comes out of reset.
+/// let mcu = stm32c031::Standalone::new(stm32c031::device()).unwrap();
+/// assert!(mcu.pin("PA5").is_ok());
+/// ```
+#[cfg(feature = "stm32")]
+pub use microsim_stm32 as stm32;
 /// Western Design Center's W65C02S: the CPU core, and a board around it
 /// with RAM, ROM, a W65C22 and a W65C51N. See [`microsim_wdc`].
 ///
@@ -117,23 +124,3 @@ pub use microsim_rp as rp;
 /// ```
 #[cfg(feature = "wdc")]
 pub use microsim_wdc as wdc;
-
-/// Things that connect to a chip's pins from outside. See
-/// [`microsim_devices`].
-#[cfg(feature = "devices")]
-pub use microsim_devices as devices;
-
-/// Models of real parts, written from their datasheets. See
-/// [`microsim_parts`].
-#[cfg(feature = "parts")]
-pub use microsim_parts as parts;
-
-/// The protocols of the buses that parts and chips share. See
-/// [`microsim_proto`].
-#[cfg(feature = "proto")]
-pub use microsim_proto as proto;
-
-/// Boards built from their netlists, with parts from a catalogue. See
-/// [`microsim_board`].
-#[cfg(feature = "board")]
-pub use microsim_board as board;

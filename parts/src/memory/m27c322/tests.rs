@@ -1,8 +1,7 @@
 //! Tests cite ST's M27C322 datasheet, revision 3.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Pins, Timing, WORDS, add};
 use crate::testing::contenders;
@@ -242,9 +241,8 @@ fn the_contents_must_be_2097152_words() {
 /// Figure 2, DIP connections.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{M27C322_80, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let package = M27C322_80.package();
     let wiring = M27C322_80.wiring(package_nets(package.pins));

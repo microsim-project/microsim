@@ -1,15 +1,16 @@
 //! The reset logic, at the pins: the start-up time after power-on and the
 //! RESET pin, DS40002061B sections 11.1, 11.3, 11.4 and 14.3.2.
 
+use microsim_asm::avr_asm;
+use microsim_core::param::Param;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::{ComponentFault, Fault, FindingKind};
+
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
 use crate::mega::Mega;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{Board, crystal, in_atmega328p, load_elf_for, part_between};
-use microsim_asm::avr_asm;
-use microsim_core::param::Param;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
-use microsim_core::{ComponentFault, Fault, FindingKind};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(

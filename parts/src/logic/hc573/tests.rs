@@ -1,10 +1,10 @@
 //! Tests cite Texas Instruments' SNx4HC573A datasheet, SCLS147 rev G.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use crate::testing::settled;
@@ -419,9 +419,8 @@ fn at_2_v_the_sn74hc573a_asks_for_more() {
 /// 19, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC573A, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC573A.wiring(package_nets(SN74HC573A.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

@@ -12,10 +12,11 @@
 //! The [`System`](crate::system::System) model holds it, as its input is
 //! the clock switch's.
 
-use crate::clock_switch::ClockSwitch;
-use crate::layout::ModelledRegister;
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
+
+use crate::clock_switch::ClockSwitch;
+use crate::layout::ModelledRegister;
 
 /// PLL control and status register, section 6.11.5. The ATmega328P has no
 /// PLL, so the model knows its registers at the ATmega32U4's addresses.

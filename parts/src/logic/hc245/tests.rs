@@ -193,9 +193,8 @@ fn u1() -> Component {
 /// 19, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74HC245, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC245.wiring(package_nets(SN74HC245.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

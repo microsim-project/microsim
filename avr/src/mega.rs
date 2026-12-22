@@ -20,35 +20,33 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, Model, Pin, Planned, SignalPin};
-use super::eeprom::{self, Eeprom};
-use super::exint;
-use super::fuses::{self, Place, Selected};
-use super::gpio::{self, Pins, Takeover};
-use super::gpior::Gpior;
-use super::sleep::{Asleep, Mode, Slept};
-use super::system::{Jtd, System};
-use super::{Bus, ComponentFault, Cycles};
-use super::{
-    adc, jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1,
-};
-use crate::clock_switch::Fused;
-use microsim_core::chip::oscillator;
 use microsim_core::chip::{
     self, BoardClock, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request,
-    SharedState, StartCx, Step,
+    SharedState, StartCx, Step, oscillator,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
+pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, PeripheralFault};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
-pub use microsim_core::sim::Stop;
+use super::cpu::{self, Cpu, Snapshot, flag};
+use super::device::{Device, Model, Pin, Planned, SignalPin};
+use super::eeprom::{self, Eeprom};
+use super::fuses::{self, Place, Selected};
+use super::gpio::{self, Pins, Takeover};
+use super::gpior::Gpior;
+use super::sleep::{Asleep, Mode, Slept};
+use super::system::{Jtd, System};
+use super::{
+    Bus, ComponentFault, Cycles, adc, exint, jtag, reset, spi, spm, timer8, timer10, timer16, twi,
+    usart, usb, wdt, xmem, xtal1,
+};
+use crate::clock_switch::Fused;
 
 /// The electrical characteristics of the bus keepers, whose strength the
 /// datasheet does not give.

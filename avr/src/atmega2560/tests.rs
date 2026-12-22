@@ -1,14 +1,15 @@
 //! The ATmega2560 at its pins, from DS40002211A.
 
-use super::*;
-use crate::device::{Model, Pin, SignalPin};
-use crate::testing::{Board, WATCHDOG_HZ, in_u1, load_elf_for};
-use crate::{exint, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
+
+use super::*;
+use crate::device::{Model, Pin, SignalPin};
+use crate::testing::{Board, WATCHDOG_HZ, in_u1, load_elf_for};
+use crate::{exint, timer16};
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off, so that PF7 to PF4 are the firmware's: the low power crystal

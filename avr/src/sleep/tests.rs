@@ -1,6 +1,11 @@
 //! The sleep modes other than idle, DS40002061B chapter 10 and what the
 //! other chips' datasheets say of them.
 
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+
 use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
@@ -9,10 +14,6 @@ use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
     timer10, usart, usb,
 };
-use microsim_core::peripheral::Size;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 /// SE in SMCR, DS40002061B section 10.11.1, with SM2:0 above it.
 const SE: u8 = 1;

@@ -5,6 +5,8 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
+use std::collections::BTreeMap;
+
 use microsim_core::FindingKind;
 use microsim_core::chip::{
     BoardClock, Chip, Io, Machine, SharedState, Standalone, StartCx, Supply, SupplyPin,
@@ -14,7 +16,6 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, SourceId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
-use std::collections::BTreeMap;
 use toy::{Config, Done, Op, Toy};
 
 /// Where the [`Port`] is on the bus. Counts its reads.

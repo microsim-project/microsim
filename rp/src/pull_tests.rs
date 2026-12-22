@@ -1,5 +1,6 @@
 //! What the pins pull through, measured from outside.
 
+use microsim_arm::mcu::Standalone;
 use microsim_core::param::{Limits, Param};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Element, NetId};
@@ -8,7 +9,6 @@ use microsim_desc::Parameter;
 
 use crate::rp2040::{Config, description, standalone};
 use crate::tests::rom;
-use microsim_arm::mcu::Standalone;
 
 /// RESETS_RESET, with an alias that clears bits: RP2040-datasheet build
 /// 4c5ccacb2c2f sections 2.14.3 and 2.1.2.

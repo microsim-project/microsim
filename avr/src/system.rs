@@ -12,16 +12,17 @@
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Square};
+
 use super::Shared;
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::{Mode, Slept};
-use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Square};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;

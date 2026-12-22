@@ -64,6 +64,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use halt::{Halted, Mode};
 use microsim_core::chip::{
     BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
     Request, SharedState, Step as CoreStep, Supply, SupplyPin, Wiring, oscillator,
@@ -74,12 +75,11 @@ use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId};
+use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::Clk;
-use microsim_desc::{PadDrivers, set_param};
-
 use crate::description::{
     Description, MemoryKind, OptionBit, PadDescription, PeripheralDescription, VECTORS,
 };
@@ -95,7 +95,6 @@ use crate::{
     Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, adc, awu, beep, clk, exti, flash,
     gpio, halt, i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
-use halt::{Halted, Mode};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.

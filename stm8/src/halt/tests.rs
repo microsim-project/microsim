@@ -14,10 +14,9 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind, 
 use microsim_loader::parse_ihex;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
-use crate::Description;
 use crate::chip::{Config, Standalone, wake_lines};
 use crate::rst::IWDGF;
-use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
+use crate::{Description, stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The time of PD3's falling edge in the tests.
 pub(crate) const EDGE: Time = Time::from_ms(1);

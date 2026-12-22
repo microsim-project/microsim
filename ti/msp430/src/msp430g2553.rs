@@ -23,13 +23,13 @@
 
 use std::sync::OnceLock;
 
+pub use microsim_core::param::Param;
+pub use microsim_core::sim::Stop;
 use microsim_desc::Chip;
 
 pub use crate::bcs::Calibrated;
 pub use crate::chip::{Config, Mcu, Standalone};
 pub use crate::tlv::Adc10Calibration;
-pub use microsim_core::param::Param;
-pub use microsim_core::sim::Stop;
 
 /// The chip, as its description gives it.
 pub fn device() -> &'static Chip {

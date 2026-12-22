@@ -574,10 +574,9 @@ impl Domains {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::peripheral::BusCx;
     use crate::sim::net::Nets;
-
-    use super::*;
 
     /// A chip at 1 MHz, with a domain under it and one under that.
     fn domains() -> (Domains, DomainId, DomainId) {

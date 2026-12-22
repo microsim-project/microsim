@@ -39,13 +39,13 @@
 
 use std::collections::VecDeque;
 
-use crate::layout::{Layout, ModelledRegister};
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, Nets};
 use microsim_core::sim::{Clock, Time, join};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::layout::{Layout, ModelledRegister};
 
 #[cfg(test)]
 mod tests;

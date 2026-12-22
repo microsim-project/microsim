@@ -33,14 +33,15 @@
 //!
 //! The tests are with the ADC's.
 
-use super::{Regs, undefined, unmodelled};
-use crate::layout::ModelledRegister;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
+
+use super::{Regs, undefined, unmodelled};
+use crate::layout::ModelledRegister;
 
 pub const ACSR: u16 = 0x50;
 pub const DIDR1: u16 = 0x7F;

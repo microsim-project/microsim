@@ -23,16 +23,15 @@
 
 use std::iter;
 
-use crate::gpio::sample_time;
-use crate::layout::{Layout, ModelledRegister};
-use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen};
-use microsim_core::Finding;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{DriverId, InputId, Level};
+use microsim_core::{Finding, PeripheralFault};
 
+use crate::gpio::sample_time;
+use crate::layout::{Layout, ModelledRegister};
+use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen};
 pub use crate::timer::{ICF, OCFA, OCFB, OCFC, TOV};
 
 // Data-space addresses, of Timer/Counter1 on the ATmega328P. OCR1C is where

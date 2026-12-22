@@ -5,8 +5,10 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Direction, Error, Model, common_model};
-use crate::{dma, dmamux, exti, pwr, rcc, rtc, syscfg, timer};
+use crate::{
+    Constructor, Direction, Error, Model, common_model, dma, dmamux, exti, pwr, rcc, rtc, syscfg,
+    timer,
+};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/c0/family.toml");

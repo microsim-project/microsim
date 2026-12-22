@@ -115,6 +115,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
+use target::Target;
 
 use crate::dmamux::{Requests, Serving, request_line};
 use crate::gate::Gate;
@@ -122,7 +123,6 @@ use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
-use target::Target;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.

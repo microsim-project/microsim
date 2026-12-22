@@ -290,11 +290,11 @@ impl Registers for Syscfg {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use microsim_core::peripheral::Reset;
     use microsim_core::sim::Time;
     use microsim_loader::Segment;
 
+    use super::*;
     use crate::py32f030::{Config, Standalone, device};
 
     const SYSCFG: u32 = 0x4001_0000;

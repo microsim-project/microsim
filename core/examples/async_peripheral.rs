@@ -20,8 +20,7 @@ use microsim_core::chip::Standalone;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Builder, Time, first};
 use script::{Config, Op, Pins, Script};
 

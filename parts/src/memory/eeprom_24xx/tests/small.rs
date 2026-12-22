@@ -8,11 +8,11 @@
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{ComponentFault, ComponentId};
+use microsim_proto::i2c;
+use microsim_proto::i2c::testing::Controller;
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
-use microsim_proto::i2c;
-use microsim_proto::i2c::testing::Controller;
 
 /// The byte at each address of the memory the benches start with, which
 /// differs between blocks at the same address byte.

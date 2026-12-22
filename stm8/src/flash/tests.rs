@@ -10,10 +10,9 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
-use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, in_u1, named};
-use crate::{stm8s103, stm8s105};
+use crate::{Description, stm8s103, stm8s105};
 
 mod options;
 

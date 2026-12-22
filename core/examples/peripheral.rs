@@ -17,8 +17,7 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use script::{Config, Op, Pins, Script};
 

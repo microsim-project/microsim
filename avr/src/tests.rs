@@ -3,28 +3,26 @@
 //! Flag tests compare the core, which uses the bitwise formulas from the
 //! datasheet, against a reference written with plain wide arithmetic.
 
-use super::ComponentFault;
-use super::asm::Asm;
-use super::atmega16u2;
-use super::atmega48::{self, ATMEGA328P};
-use super::atmega328p::{self, Mcu, PART, RAM_END, Standalone, Stop};
-use super::cpu::flag::{C, H, I, N, S, T, V, Z};
-use super::device::Device;
-use super::exint;
-use super::testing::{
-    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
-    load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
-};
-use super::timer8::Timer8;
 use microsim_asm::avr_asm;
-use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, Segment, parse_elf};
+
+use super::asm::Asm;
+use super::atmega48::{self, ATMEGA328P};
+use super::atmega328p::{self, Mcu, PART, RAM_END, Standalone, Stop};
+use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use super::device::Device;
+use super::testing::{
+    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
+    load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
+};
+use super::timer8::Timer8;
+use super::{ComponentFault, atmega16u2, exint};
 
 // ---- the assembler itself ----
 

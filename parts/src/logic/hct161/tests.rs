@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' CDx4HC161 datasheet, SCHS154D, for the
 //! CD74HCT161, by page, as it has no section numbers.
 
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
@@ -648,9 +647,8 @@ fn some_changes_must_come_while_cp_is_high() {
 /// Page 2, pinout, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{CD74HCT161, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HCT161.wiring(package_nets(CD74HCT161.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

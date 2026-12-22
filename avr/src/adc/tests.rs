@@ -5,13 +5,14 @@
 //! ADCSRA from r16, ADMUX from r17, ADCSRB from r18 and SMCR from r21. They
 //! read the result into r25:r24, ADCH and ADCL.
 
-use super::*;
-use crate::atmega2560::{Standalone, device};
-use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::Fault;
 use microsim_core::sim::net::SourceId;
 use microsim_core::units::Voltage;
+
+use super::*;
+use crate::atmega2560::{Standalone, device};
+use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 const VCC: f64 = 5.0;
 

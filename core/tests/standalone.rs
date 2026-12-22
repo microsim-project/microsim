@@ -5,13 +5,13 @@
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
+use std::collections::BTreeMap;
+
 use microsim_core::chip::{SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size};
-use microsim_core::sim::net::Electrical;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Builder, Time};
-use std::collections::BTreeMap;
 use toy::{Config, Op, Toy};
 
 /// Where [`Latch`] is on the bus.

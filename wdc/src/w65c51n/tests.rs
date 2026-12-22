@@ -8,8 +8,7 @@
 //! whose edge 0 is PHI2's.
 
 use microsim_asm::w65c02_asm;
-use microsim_core::chip::Memory as _;
-use microsim_core::chip::Standalone;
+use microsim_core::chip::{Memory as _, Standalone};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{
     Crystal, Drive, DriverId, Electrical, Element, Level, NetId, Square,
@@ -19,9 +18,8 @@ use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
-use crate::sbc;
 use crate::tests::of_u1;
-use crate::{Config, Processor};
+use crate::{Config, Processor, sbc};
 
 const HZ: u64 = 1_000_000;
 const XTLI: u64 = 1_843_200;

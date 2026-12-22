@@ -1,13 +1,14 @@
+use microsim_asm::avr_asm;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::Level;
+use microsim_core::{Fault, FindingKind, PeripheralFault};
+
 use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
 use crate::testing::{Board, crystal, crystal_for, in_u1, label, load_elf_for, step_to};
 use crate::{ComponentFault, atmega168p, cpu, timer16};
-use microsim_asm::avr_asm;
-use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::Level;
-use microsim_core::{Fault, FindingKind, PeripheralFault};
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {

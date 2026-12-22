@@ -61,15 +61,14 @@ mod scheduler;
 pub mod task;
 mod time;
 
-use device::{DeviceSlot, DeviceWaker, Held};
-use run::Batch;
-
 pub use async_cx::AsyncCx;
 pub use builder::Builder;
 pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
+use device::{DeviceSlot, DeviceWaker, Held};
 pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
+use run::Batch;
 pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Time};

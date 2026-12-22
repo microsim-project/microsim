@@ -1,11 +1,11 @@
 //! Tests cite NXP's I²C-bus specification, UM10204 rev 7.
 
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{ComponentId, FindingKind};
 
 use super::testing::{Controller, QUARTER};
 use super::{Condition, Interrupted, Labels, Pins, Target, Timing};
-use microsim_core::sim::net::{Drive, Electrical};
 
 const LABELS: Labels = Labels {
     scl: "target SCL",

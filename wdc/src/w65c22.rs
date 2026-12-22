@@ -32,7 +32,6 @@ use microsim_core::sim::net::{
 };
 use microsim_core::sim::{Time, first};
 use microsim_desc::Peripheral as Description;
-
 use shift::Shift;
 
 /// What the outputs of a W65C22S drive through, table 4-2b, by supply. The

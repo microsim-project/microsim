@@ -1,8 +1,7 @@
 //! Physical quantities that parts measure, as a test sets them.
 
-use super::Sim;
-use super::Time;
 use super::task::State;
+use super::{Sim, Time};
 
 /// A physical quantity that a part measures, such as a temperature.
 ///

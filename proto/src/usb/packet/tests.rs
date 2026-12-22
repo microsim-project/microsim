@@ -1,7 +1,8 @@
 //! Tests cite the USB 2.0 specification of 27 April 2000.
 
-use super::*;
 use Symbol::{J, K};
+
+use super::*;
 
 /// The symbols of the SYNC field.
 const SYNC_SYMBOLS: [Symbol; 8] = [K, J, K, J, K, J, K, K];

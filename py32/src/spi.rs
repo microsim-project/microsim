@@ -118,9 +118,9 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
+use target::Target;
 
 use crate::dma;
-use target::Target;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.

@@ -4,7 +4,8 @@
 use microsim_core::Fault;
 
 use super::*;
-use crate::pwr::{CR1_RESET as PWR_CR1_RESET, DBP, WUFI, reg::CR1 as PWR_CR1, reg::SR1 as PWR_SR1};
+use crate::pwr::reg::{CR1 as PWR_CR1, SR1 as PWR_SR1};
+use crate::pwr::{CR1_RESET as PWR_CR1_RESET, DBP, WUFI};
 use crate::rtc::g0_tests::{BDRST, PWR, RCC_BDCR, bench, enable, refused_by, unclocked};
 use crate::rtc::tests::{Bench, FAST, RCC_APBENR1, dr, tr};
 use crate::rtc::{DR_RESET, reg as rtc_reg};

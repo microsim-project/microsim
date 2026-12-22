@@ -1,10 +1,9 @@
 //! Checks of input timing, whose misses parts report as findings.
 
+use super::In;
 use crate::Finding;
 use crate::sim::net::Level;
 use crate::sim::{TaskCx, Time};
-
-use super::In;
 
 /// Report a pulse on `input` that just ended and was too short.
 ///

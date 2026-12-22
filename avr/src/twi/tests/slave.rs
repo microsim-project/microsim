@@ -1,18 +1,19 @@
 //! The TWI as slave, with a controller from `microsim-proto` as the master
 //! on the bus at 100 kHz, which puts pull-ups on it.
 
-use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};
-use super::{bus, cycle, times, twi_fault};
-use crate::atmega328p::{Standalone, Stop};
-use crate::exint::{PCICR, PCMSK1};
-use crate::system::SMCR;
-use crate::testing::{build, load_elf};
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Task, Time};
 use microsim_proto::i2c::testing::Controller;
+
+use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};
+use super::{bus, cycle, times, twi_fault};
+use crate::atmega328p::{Standalone, Stop};
+use crate::exint::{PCICR, PCMSK1};
+use crate::system::SMCR;
+use crate::testing::{build, load_elf};
 
 /// TWAR with the slave's address, 0x42.
 const OWN: u8 = 0x42 << 1;

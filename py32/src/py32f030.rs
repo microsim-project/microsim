@@ -2,9 +2,8 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, f0};
-
 pub use crate::{Config, Mcu, Param, Standalone, Stop};
+use crate::{Description, Error, f0};
 
 /// The part that [`device`] is: the PY32F030 with 64 KiB of flash and 8 KiB
 /// of RAM in an LQFP32, whose pins carry every pad.
@@ -23,11 +22,12 @@ pub fn device() -> &'static Description {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::Time;
     use microsim_core::units::Frequency;
     use microsim_desc::Limits;
+
+    use super::*;
 
     /// Every part in the description builds into a chip.
     #[test]

@@ -3,14 +3,15 @@
 //! ATmega168P. `microchip/mchp` runs the same behaviour against the core
 //! step by step, in `external_interrupts_arrive_as_in_microchips_core`.
 
-use super::*;
-use crate::mega::{Standalone, Stop};
-use crate::testing::{build, label, load_elf, part_on, step_to};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Nets, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
+
+use super::*;
+use crate::mega::{Standalone, Stop};
+use crate::testing::{build, label, load_elf, part_on, step_to};
 
 // The programs start with a jump over the vector table, as firmware does,
 // and leave the vectors they do not use erased, so that a stray interrupt

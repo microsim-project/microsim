@@ -309,15 +309,15 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Cursor, Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
-use crate::input_signal;
-use crate::{Context, Direction, ModelledRegister, Names, PeripheralDescription};
-use crate::{Shared, dmamux};
+use crate::{
+    Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared, dmamux,
+    input_signal,
+};
 
 mod filter;
 mod line;

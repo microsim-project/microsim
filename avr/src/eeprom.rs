@@ -20,9 +20,10 @@
 //! [`Eeprom::contents_mut`].
 // TODO: confirm the read's timing on hardware.
 
-use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+
+use crate::layout::{Layout, ModelledRegister};
 
 const EECR: u16 = 0x3F;
 const EEDR: u16 = 0x40;

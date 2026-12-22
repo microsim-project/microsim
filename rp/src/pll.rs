@@ -21,9 +21,8 @@
 
 use microsim_core::peripheral::BusCx;
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks;
+use crate::{Shared, clocks};
 
 const CS: u32 = 0x000;
 const PWR: u32 = 0x004;

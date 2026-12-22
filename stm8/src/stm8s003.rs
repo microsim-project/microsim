@@ -2,11 +2,11 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error};
-
-pub use crate::chip::{Config, Mcu, Standalone};
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
+
+pub use crate::chip::{Config, Mcu, Standalone};
+use crate::{Description, Error};
 
 /// The part that [`device`] is: the STM8S003F3 in a TSSOP20.
 pub const PART: &str = "STM8S003F3P";

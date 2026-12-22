@@ -5,9 +5,8 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
-use crate::Description;
 use crate::chip::{Config, Standalone};
-use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
+use crate::{Description, stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// PA_ODR, the first register of the ports, which are five registers each:
 /// DS6120 rev 15 table 7. ODR, DDR and CR1 are the first, the third and the

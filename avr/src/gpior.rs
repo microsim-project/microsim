@@ -3,9 +3,10 @@
 //! DS40002061B section 8.5.1: they "can be used for storing any
 //! information". Plain storage is the whole model.
 
-use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+
+use crate::layout::{Layout, ModelledRegister};
 
 const GPIOR0: u16 = 0x3E;
 const GPIOR1: u16 = 0x4A;

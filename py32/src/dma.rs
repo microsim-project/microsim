@@ -16,11 +16,10 @@
 // transfer really holds back other channels, and whether a stopped channel can
 // resume without a new DMA_CNDTRx, which the model refuses.
 
+pub use microsim_stm32::dma::REGISTERS;
 use microsim_stm32::dma::{Traits, add_with};
 use microsim_stm32::dmamux::request_of;
 use microsim_stm32::{Context, Description, PeripheralDescription};
-
-pub use microsim_stm32::dma::REGISTERS;
 
 const TRAITS: Traits = Traits {
     half_of_one: false,

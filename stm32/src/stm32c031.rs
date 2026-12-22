@@ -2,9 +2,8 @@
 
 use std::sync::OnceLock;
 
-use crate::{Description, Error, Family};
-
 pub use crate::{Config, Mcu, Param, Standalone, Stop};
+use crate::{Description, Error, Family};
 
 /// The part that [`device`] is: the STM32C031 with 32 KiB of flash and
 /// 12 KiB of RAM in an LQFP48, whose pins carry every pad.
@@ -23,7 +22,6 @@ pub fn device() -> &'static Description {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use microsim_asm::thumb_asm;
     use microsim_core::peripheral::Reset;
     use microsim_core::sim::Time;
@@ -31,6 +29,8 @@ mod tests {
     use microsim_core::units::Frequency;
     use microsim_desc::Limits;
     use microsim_loader::{EM_ARM, parse_elf};
+
+    use super::*;
 
     /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1 but no PB10,
     /// and no package has PC0.

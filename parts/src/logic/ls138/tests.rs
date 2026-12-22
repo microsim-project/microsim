@@ -1,11 +1,9 @@
 //! Tests cite Texas Instruments' SN74LS138 datasheet, SDLS014, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Electrical, Level, NetId};
-use microsim_core::sim::{Sim, Stop};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Pins, Timing, add};
 use crate::testing::{check_function_table, contenders, output_delay, settled};
@@ -164,9 +162,8 @@ fn the_outputs_settle_at_power_on() {
 /// SDLS014 page 1, the SN74LS138's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS138, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS138.wiring(package_nets(SN74LS138.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

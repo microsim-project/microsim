@@ -714,7 +714,8 @@ impl Bench {
     /// channel up to move `count` bytes between I2C1's register `register`
     /// and memory at `memory`, then enable it with `ccr`.
     fn channel(&mut self, x: u32, line: u32, register: u32, memory: u32, count: u32, ccr: u32) {
-        use crate::dma::{EN, reg::*};
+        use crate::dma::EN;
+        use crate::dma::reg::*;
         let at = |offset: u32| DMA + offset + STRIDE * (x - 1);
         let mcu = &mut self.mcu;
         mcu.write(0x4002_1038, Size::Word, 1 | 1 << 8).unwrap(); // AHBENR: DMA1, FLASH

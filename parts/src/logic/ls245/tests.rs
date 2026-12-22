@@ -192,9 +192,8 @@ fn both_sides_driving_a_bus_is_a_contention() {
 /// packages.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use crate::testing::{check_pinout, package_nets, pin_number};
-
     use super::{SN74LS245, pinout};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS245.wiring(package_nets(SN74LS245.package().pins));
     let pins = pinout(&|pin| wiring.pins[pin]);

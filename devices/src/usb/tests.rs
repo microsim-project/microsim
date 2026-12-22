@@ -3,10 +3,9 @@
 
 use std::future::Future;
 
-use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
-use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
 use microsim_proto::usb::{Event, Pins, Role, Transceiver};

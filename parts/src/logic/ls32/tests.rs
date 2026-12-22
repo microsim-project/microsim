@@ -1,9 +1,8 @@
 //! Tests cite Texas Instruments' SN74LS32 datasheet, SDLS100, by page, as it
 //! has no section numbers.
 
-use microsim_core::sim::Builder;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
+use microsim_core::sim::{Builder, Time};
 
 use super::{SN74LS32, Timing, add};
 use crate::logic::gates::gate_pins;
