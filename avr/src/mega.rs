@@ -322,9 +322,9 @@ impl Config {
         found.time_in(&self.params, sim, sim.component())
     }
 
-    /// The ADC's internal references, for the chip that `sim` builds, if it
-    /// has a model of the ADC: its description's checked parameters VINT1,
-    /// VINT2, VBG and tBG.
+    /// The ADC's internal references and its comparator's propagation delay,
+    /// for the chip that `sim` builds, if it has a model of the ADC: its
+    /// description's checked parameters VINT1, VINT2, VBG, tBG and tACID.
     fn adc_references(&self, sim: &Builder) -> Result<Option<adc::References>, String> {
         if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Adc { .. })) {
             return Ok(None);
@@ -333,15 +333,23 @@ impl Config {
             vint1: self.reference("VINT1", sim)?,
             vint2: self.reference("VINT2", sim)?,
             bandgap: self.bandgap(sim)?,
+            comparator_delay: self.time("tACID", sim)?,
         }))
     }
 
-    /// The bandgap reference of an analog comparator that is not part of the
-    /// ADC, if the chip has one.
-    fn comparator_bandgap(&self, sim: &Builder) -> Result<Option<comparator::Bandgap>, String> {
+    /// The bandgap reference and the propagation delay, tACID, of an analog
+    /// comparator that is not part of the ADC, if the chip has one.
+    fn comparator_parameters(
+        &self,
+        sim: &Builder,
+    ) -> Result<Option<comparator::Parameters>, String> {
         let mut models = self.device.models.iter();
         let has = models.any(|planned| matches!(planned.model, Model::Ac { .. }));
-        has.then(|| self.bandgap(sim)).transpose()
+        let parameters = || {
+            let (bandgap, delay) = (self.bandgap(sim)?, self.time("tACID", sim)?);
+            Ok(comparator::Parameters { bandgap, delay })
+        };
+        has.then(parameters).transpose()
     }
 
     /// The bandgap reference: its description's checked parameters VBG and
@@ -1770,8 +1778,8 @@ struct Wiring<'a> {
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
     /// The comparator's nets and its negative inputs, if it is not part of
-    /// the ADC, and its bandgap reference.
-    comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Bandgap)>,
+    /// the ADC, and its bandgap reference and propagation delay.
+    comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
 }
 
 impl Wiring<'_> {
@@ -2058,8 +2066,9 @@ fn add_model(
             peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
         }
         Model::Ac { layout, vector, .. } => {
-            let ((wires, negatives), bandgap) = wiring.comparator.expect("the comparator is wired");
-            let ac = comparator::placed(layout.clone(), *vector, wires, negatives, bandgap);
+            let ((wires, negatives), parameters) =
+                wiring.comparator.expect("the comparator is wired");
+            let ac = comparator::placed(layout.clone(), *vector, wires, negatives, parameters);
             peripherals.push(name, ac)
         }
         Model::Adc { layout, vector, comparator, .. } => {
@@ -2122,7 +2131,7 @@ impl Core for Cpu {
         let spm_time = config.spm_time(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let adc_references = config.adc_references(sim).map_err(refused)?;
-        let bandgap = config.comparator_bandgap(sim).map_err(refused)?;
+        let comparator = config.comparator_parameters(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, .. } = config;
@@ -2182,7 +2191,8 @@ impl Core for Cpu {
             watchdog_hz,
             spm_time,
             adc: adc_references.map(|references| (adc_wires(device, &names, sim), references)),
-            comparator: bandgap.map(|bandgap| (comparator_wires(device, &names, sim), bandgap)),
+            comparator: comparator
+                .map(|parameters| (comparator_wires(device, &names, sim), parameters)),
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

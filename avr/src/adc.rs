@@ -156,13 +156,16 @@ pub struct Wires {
     pub rails: Rails,
 }
 
-/// The internal references, as the chip's parameters have them for the run.
+/// The internal references, and the comparator's propagation delay, as the
+/// chip's parameters have them for the run.
 #[derive(Clone, Copy, Debug)]
 pub struct References {
     /// VINT1 and VINT2, in volts.
     pub vint1: f64,
     pub vint2: f64,
     pub bandgap: Bandgap,
+    /// tACID.
+    pub comparator_delay: Time,
 }
 
 /// The reference a conversion compares its input with.
@@ -246,7 +249,12 @@ pub fn placed(
         layout,
         vector,
         wires,
-        comparator: Comparator::new(comparator, compared, references.bandgap),
+        comparator: Comparator::new(
+            comparator,
+            compared,
+            references.bandgap,
+            references.comparator_delay,
+        ),
         references,
         aden: false,
         adate: false,

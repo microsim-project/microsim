@@ -9,22 +9,30 @@
 //! Atmel-7799E's section 22.2.1 says the same of ACSR.
 //!
 //! The comparison is high while the positive input is above the negative one.
-//! A synchroniser takes it to ACO, which "introduces a delay of 1 - 2 clock
-//! cycles" (section 25.2.2): ACO follows a change at the second edge of the
-//! chip's clock at or after it. A change that the comparison takes back before
-//! then does not reach ACO. ACI is set as ACO changes as ACIS selects: either
-//! way, falling or rising (table 25-2). The interrupt is requested while ACI
+//! It reaches the synchroniser tACID after the inputs cross, the parameter of
+//! the chip's description (DS40002211A section 31.1, Atmel-7799E section
+//! 26.2). The synchroniser "introduces a delay of 1 - 2 clock cycles" (section
+//! 25.2.2): ACO follows at the second edge of the chip's clock at or after
+//! that. A change that the comparison takes back before then does not reach
+//! ACO. ACI is set as ACO changes as ACIS selects: either way, falling or
+//! rising (table 25-2). It is set at the edge after ACO's, as on an Elegoo
+//! Mega 2560 (`tests/firmware/analog.c`). The interrupt is requested while ACI
 //! and ACIE are set, and entering its handler clears ACI.
-// TODO: measure on hardware how many cycles after a change of the inputs ACO
-// and ACI follow it.
+//!
+//! The datasheets give tACID as a typical value alone. On the Elegoo Mega the
+//! delay depends on how the inputs cross, as an RC delay at the input does,
+//! which the model of the nets does not have: ACO followed a rise to VCC within
+//! about 60 ns, and a fall to GND through the ADC's multiplexer after about
+//! 300 ns. The ATmega2560's description has the 60 ns as the minimum.
 //!
 //! An input whose voltage nobody knows is a finding, and the comparison low. A
 //! floating pin that nothing else is on is not, as with the ports: firmware
 //! that reads ACSR for its other bits sees ACO, whatever it is. ACD switches
-//! the comparator off. ACO is then 0, and takes the comparison again when ACD
-//! is cleared, neither of them setting ACI.
-// TODO: measure on hardware what ACO reads with ACD set, and whether setting
-// or clearing ACD sets ACI.
+//! the comparator off, and its comparison is low: ACO falls as for any change
+//! of it, and sets ACI as ACIS selects. The Elegoo Mega has ACO still set as
+//! ACD is set, and clear with ACI set a millisecond later. Clearing ACD lets
+//! the comparison through again in the same way.
+// TODO: measure on hardware whether clearing ACD sets ACI.
 //!
 //! The bandgap reference is VBG, the parameter of the chip's description. ACBG
 //! switches it on, and reading ACO within tBG of that, with neither the ADC nor
@@ -126,6 +134,14 @@ impl Bandgap {
     }
 }
 
+/// The parameters of a comparator, as the chip's have them for the run.
+#[derive(Clone, Copy, Debug)]
+pub struct Parameters {
+    pub bandgap: Bandgap,
+    /// tACID, from a crossing of the inputs to the synchroniser.
+    pub delay: Time,
+}
+
 /// What the comparator compares: `net` against `volts` above `against`, high
 /// at or above it, or the other way round if `inverted`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +158,8 @@ pub struct Comparator {
     vector: u32,
     wires: Wires,
     bandgap: Bandgap,
+    /// tACID, from a crossing to the synchroniser.
+    delay: Time,
     acd: bool,
     acbg: bool,
     aci: bool,
@@ -157,6 +175,8 @@ pub struct Comparator {
     clear: bool,
     /// The edge at which ACO takes a comparison.
     syncing: Option<(u64, bool)>,
+    /// The edge at which ACI is set after a change of ACO.
+    flagging: Option<u64>,
     aco: bool,
     /// Whether ACO has taken the comparison since the reset.
     started: bool,
@@ -164,11 +184,12 @@ pub struct Comparator {
 
 impl Comparator {
     /// The comparator as reset, with its interrupt at `vector`.
-    pub(crate) fn new(vector: u32, wires: Wires, bandgap: Bandgap) -> Self {
+    pub(crate) fn new(vector: u32, wires: Wires, bandgap: Bandgap, delay: Time) -> Self {
         Comparator {
             vector,
             wires,
             bandgap,
+            delay,
             acd: false,
             acbg: false,
             aci: false,
@@ -179,6 +200,7 @@ impl Comparator {
             compared: false,
             clear: true,
             syncing: None,
+            flagging: None,
             aco: false,
             started: false,
         }
@@ -197,8 +219,9 @@ impl Comparator {
         ours
     }
 
-    /// ACO takes the comparison `level`, which may set ACI.
-    fn take(&mut self, level: bool) {
+    /// ACO takes the comparison `level` at the edge `edge`, which may set ACI
+    /// at the next, as late as `now`.
+    fn take(&mut self, level: bool, edge: u64, now: u64) {
         let changed = std::mem::replace(&mut self.aco, level) != level;
         let event = match self.acis {
             TOGGLE => true,
@@ -206,6 +229,17 @@ impl Comparator {
             _ => level,
         };
         if changed && event {
+            self.flagging = Some(edge + 1);
+            self.flag(now);
+        }
+    }
+
+    /// Set ACI if it is due by the edge `now`.
+    fn flag(&mut self, now: u64) {
+        if let Some(edge) = self.flagging
+            && edge <= now
+        {
+            self.flagging = None;
             self.aci = true;
         }
     }
@@ -224,16 +258,18 @@ impl Comparator {
         })
     }
 
-    /// Catch up: take a due comparison to ACO, aim the crossing as the
-    /// registers say, and see whether the comparison has changed. Returns the
-    /// edge at which ACO takes it, if it is still to come.
+    /// Catch up: take a due comparison to ACO, and a due ACI, aim the
+    /// crossing as the registers say, and see whether the comparison has
+    /// changed. Returns the edge at which ACO or ACI changes next, if one is
+    /// still to come.
     fn compare(&mut self, negative: NetId, cx: &mut BusCx) -> Option<u64> {
         if let Some((edge, level)) = self.syncing
             && edge <= cx.cycle
         {
             self.syncing = None;
-            self.take(level);
+            self.take(level, edge, cx.cycle);
         }
+        self.flag(cx.cycle);
         let aim = self.aim(negative);
         let gnd = self.wires.gnd;
         let target = aim.unwrap_or(Aim { net: gnd, against: gnd, volts: 1.0, inverted: false });
@@ -243,13 +279,8 @@ impl Comparator {
             let volts = Voltage::from_mv((target.volts * 1000.0).round() as i64);
             cx.aim_crossing(self.wires.crossing, target.net, target.against, volts);
         }
-        let Some(aim) = aim else {
-            // Switched off: ACO is 0 without an event, and takes the comparison
-            // again without one when it is switched on.
-            (self.started, self.syncing, self.aco) = (false, None, false);
-            return None;
-        };
-        let compared = self.comparison(aim, cx);
+        // Switched off, the comparison is low.
+        let compared = aim.is_some_and(|aim| self.comparison(aim, cx));
         if !self.started {
             (self.started, self.compared, self.aco) = (true, compared, compared);
             return None;
@@ -259,14 +290,14 @@ impl Comparator {
             let crossing = self.wires.crossing;
             let since =
                 if moved { cx.time() } else { cx.nets.reading_stretch_at(crossing, cx.time()).0 };
-            let edge = cx.clock.edge_at_or_after(since) + 1;
+            let edge = cx.clock.edge_at_or_after(since + self.delay) + 1;
             self.syncing = (compared != self.aco).then_some((edge, compared));
             if edge <= cx.cycle {
                 self.syncing = None;
-                self.take(compared);
+                self.take(compared, edge, cx.cycle);
             }
         }
-        self.syncing.map(|(edge, _)| edge)
+        [self.syncing.map(|(edge, _)| edge), self.flagging].into_iter().flatten().min()
     }
 
     /// Whether `aim` is high now. An input whose voltage nobody knows is a
@@ -384,17 +415,19 @@ pub struct Regs {
 
 pub type Ac = Async<Regs>;
 
-/// The comparator with its registers where a device has them and its
-/// interrupt at `vector`, comparing `wires` with one of `negatives`, AIN1 to
-/// AIN6, and with `bandgap` for the positive input.
+/// The comparator with its registers where a device has them.
+///
+/// Its interrupt is at `vector`, and it compares `wires` with one of
+/// `negatives`, AIN1 to AIN6, as `parameters` have it.
 pub fn placed(
     layout: Layout,
     vector: u32,
     wires: Wires,
     negatives: [NetId; 6],
-    bandgap: Bandgap,
+    parameters: Parameters,
 ) -> Ac {
-    let comparator = Comparator::new(vector, wires, bandgap);
+    let Parameters { bandgap, delay } = parameters;
+    let comparator = Comparator::new(vector, wires, bandgap, delay);
     let regs = Regs { layout, comparator, negatives, cmux: 0 };
     Async::new(regs, async |cx: Cx<Regs>| behaviour(&cx).await)
 }

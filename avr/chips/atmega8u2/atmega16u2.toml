@@ -518,6 +518,14 @@ typical = "40 us"
 maximum = "70 us"
 checked = true
 
+# Section 26.2: the analog comparator's propagation delay, typically 500 ns.
+# The datasheet gives no limits.
+[parameter.tACID]
+type = "time"
+typical = "500 ns"
+conditions = "VCC = 4.0 V"
+checked = true
+
 # Table 26-3: the shortest pulse on RESET that is sure to reset the chip.
 [parameter.tRST]
 type = "time"

@@ -188,6 +188,7 @@ const INTERRUPT: &[u8] = avr_asm!(
 );
 
 /// The parameters pinned to their typical values, with tBG at its maximum.
+/// tACID's 500 ns are 8 cycles of the chip's clock.
 fn board() -> Board {
     Board::new(device())
         .crystal(16_000_000)
@@ -203,6 +204,8 @@ fn board() -> Board {
         .param("VBG", Voltage::from_mv(1100))
         .unwrap()
         .param("tBG", Time::from_us(70))
+        .unwrap()
+        .param("tACID", Time::from_ns(500))
         .unwrap()
 }
 
@@ -799,34 +802,107 @@ fn unconnected_inputs_compare_low_without_a_finding() {
     assert_eq!(findings, 0);
 }
 
-/// Section 25.2.2: ACD switches the comparator off. The model's ACO is then
-/// 0.
+/// Write ACSR from r19, and 40 cycles later from r18, then read it into r24
+/// 40 cycles after that.
+const ACD_TWICE: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        out ACSR, r19
+    first:
+        .rept 40
+        nop
+        .endr
+        out ACSR, r18
+        .rept 40
+        nop
+        .endr
+        in r24, ACSR
+    halt:
+        rjmp halt
+    "
+);
+
+/// ACSR as the comparator has it now.
+fn acsr(mcu: &Standalone) -> u8 {
+    adc(mcu, |regs| regs.comparator.bits())
+}
+
+/// Step `cycles` cycles, and return the cycles at which `bit` of ACSR changed
+/// first, counted from now.
+fn changes(mcu: &mut Standalone, bit: u8, cycles: u64) -> Option<u64> {
+    let (from, was) = (mcu.cycles(), acsr(mcu) & bit);
+    while mcu.cycles() < from + cycles {
+        mcu.step().unwrap();
+        if acsr(mcu) & bit != was {
+            return Some(mcu.cycles() - from);
+        }
+    }
+    None
+}
+
+/// Section 25.2.2: ACD switches the comparator off. On an Elegoo Mega 2560
+/// (`tests/firmware/analog.c`) ACO still reads as set straight after, and as
+/// clear with ACI set a millisecond later. The model lets the comparison fall
+/// as any change of it: tACID and the synchroniser later, and ACI a cycle
+/// after.
 #[test]
-fn acd_switches_the_comparator_off() {
-    assert_eq!(acsr_read(comparing(board(), ACD, Some(2.0), Some(1.0))), ACD);
+fn setting_acd_lets_aco_fall_and_sets_aci() {
+    let mut mcu = load_elf_for(board(), ACD_TWICE);
+    mcu.set_volts(VCC);
+    hold(&mut mcu, "PE2", 2.0);
+    hold(&mut mcu, "PE3", 1.0);
+    (mcu.cpu.r[19], mcu.cpu.r[18]) = (ACD, ACD);
+    step_to(&mut mcu, ACD_TWICE, "first");
+    assert_eq!(acsr(&mcu), ACD | ACO, "as ACD is set");
+    step_to(&mut mcu, ACD_TWICE, "halt");
+    assert_eq!(mcu.cpu.r[24], ACD | ACI);
+}
+
+/// Clearing ACD lets the comparison through again, tACID and the
+/// synchroniser later, and ACO's rise sets ACI as ACIS selects.
+// TODO: measure on hardware whether clearing ACD sets ACI.
+#[test]
+fn clearing_acd_lets_the_comparison_through_again() {
+    let mut mcu = load_elf_for(board(), ACD_TWICE);
+    mcu.set_volts(VCC);
+    hold(&mut mcu, "PE2", 2.0);
+    hold(&mut mcu, "PE3", 1.0);
+    // ACD, then ACD clear with ACI written to clear it.
+    (mcu.cpu.r[19], mcu.cpu.r[18]) = (ACD, ACI);
+    step_to(&mut mcu, ACD_TWICE, "halt");
+    assert_eq!(mcu.cpu.r[24], ACO | ACI);
 }
 
 /// Section 25.2.2: ACO is "synchronized and then directly connected to ACO.
-/// The synchronization introduces a delay of 1 - 2 clock cycles." In the
-/// model ACO follows at the second edge at or after the change.
+/// The synchronization introduces a delay of 1 - 2 clock cycles." The
+/// comparison reaches the synchroniser tACID after the inputs cross (section
+/// 31.1), here 8 cycles: ACO follows at the second edge at or after that.
 #[test]
-fn aco_follows_the_comparison_one_to_two_cycles_later() {
+fn aco_follows_the_inputs_tacid_and_one_to_two_cycles_later() {
     let mut mcu = comparing(board(), 0, Some(2.0), None);
     let ain1 = hold(&mut mcu, "PE3", 1.0);
     step_to(&mut mcu, COMPARE, "compared");
-    let aco = |mcu: &Standalone| adc(mcu, |regs| regs.comparator.bits() & ACO);
-    assert_eq!(aco(&mcu), ACO);
+    assert_eq!(acsr(&mcu) & ACO, ACO);
     mcu.sim.set_source(ain1, 3.0);
-    let changed = mcu.cycles();
-    let mut followed = None;
-    for _ in 0..10 {
-        mcu.step().unwrap();
-        if aco(&mcu) == 0 && followed.is_none() {
-            followed = Some(mcu.cycles());
-        }
-    }
-    let delay = followed.unwrap() - changed;
-    assert!((1..=2).contains(&delay), "ACO followed {delay} cycles later");
+    let delay = changes(&mut mcu, ACO, 20).expect("ACO follows");
+    assert!((8 + 1..=8 + 2).contains(&delay), "ACO followed {delay} cycles later");
+}
+
+/// On an Elegoo Mega 2560 (`tests/firmware/analog.c`) ACI is set a cycle
+/// after ACO changes.
+#[test]
+fn aci_is_set_the_cycle_after_aco_changes() {
+    let mut mcu = comparing(board(), 0, Some(2.0), None);
+    let ain1 = hold(&mut mcu, "PE3", 1.0);
+    step_to(&mut mcu, COMPARE, "compared");
+    assert_eq!(acsr(&mcu) & (ACO | ACI), ACO);
+    mcu.sim.set_source(ain1, 3.0);
+    let from = mcu.cycles();
+    changes(&mut mcu, ACO, 20).expect("ACO follows");
+    let aco = mcu.cycles() - from;
+    assert_eq!(acsr(&mcu) & ACI, 0, "ACI with ACO");
+    let aci = changes(&mut mcu, ACI, 20).expect("ACI follows") + aco;
+    assert_eq!(aci, aco + 1);
 }
 
 /// Table 25-2: ACI is set on a toggle of the output, on its falling edge or

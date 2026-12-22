@@ -106,19 +106,16 @@ done
 /// - waking from ADC Noise Reduction mode takes a cycle less on the board
 /// - Idle mode starts a conversion on the board, as section 26.6 says. The core
 ///   does not tell the peripherals of Idle mode.
-/// - the comparator takes 3 to 7 cycles to follow its input on the board, and
-///   ACI comes a cycle after ACO
-/// - on the board ACO follows ACD only after a while, and its fall sets ACI
-const UNLIKE: [&str; 9] = [
+/// - the comparator follows its input sooner on the board, the sooner the
+///   further it swings past the reference, as an RC delay at the input has it.
+///   The model takes tACID for every swing.
+const UNLIKE: [&str; 6] = [
     "ADC Noise Reduction mode, ADPS 4:",
     "Idle mode starts a conversion:",
     "AIN1 rises:",
     "AIN1 falls:",
     "ADC0 rises:",
     "ADC0 falls:",
-    "ACSR as ACD is set:",
-    "ACSR 1 ms later:",
-    "ACSR 1 ms after ACD is cleared:",
 ];
 
 /// The model writes what the board does, but for the lines of [`UNLIKE`],
