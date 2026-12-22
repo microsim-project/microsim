@@ -689,6 +689,16 @@ impl Pwr {
         self.starts = Some(cx.cycle + cycles - 1);
     }
 
+    /// Put the registers at their reset values.
+    fn clear(&mut self) {
+        self.cr1 = CR1_RESET;
+        self.cr2 = CR2_RESET;
+        self.cr3 = CR3_RESET;
+        self.cr4 = 0;
+        self.pulls = [0; 12];
+        self.bkp = [0; 4];
+    }
+
     /// The domain of what Stop mode stops.
     fn stopped(cx: &BusCx) -> DomainId {
         cx.shared::<Shared>().stopped.expect("a chip with a PWR has the domain")
@@ -725,14 +735,17 @@ impl Peripheral for Pwr {
     /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2, and
     /// RM0444 rev 6 section 5.1.2. The chip puts back what is shared.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.cr1 = CR1_RESET;
-        self.cr2 = CR2_RESET;
-        self.cr3 = CR3_RESET;
-        self.cr4 = 0;
-        self.pulls = [0; 12];
-        self.bkp = [0; 4];
+        self.clear();
         self.starts = None;
         self.settles = None;
+        Ok(())
+    }
+
+    /// The regulator goes back to range 1 as after a write of PWR_CR1.
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.settle(cx);
+        self.write_cr1(CR1_RESET, cx)?;
+        self.clear();
         Ok(())
     }
 }

@@ -107,9 +107,8 @@
 //! holds the domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock
 //! other than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV
 //! × AHB prescaler above 1024), reserved values, and every register not
-//! mentioned here, among them the peripheral reset registers. HSIKERDIV and the
-//! kernel clock selections of I2S1, CEC and the ADC are kept, for when those
-//! have models.
+//! mentioned here. HSIKERDIV and the kernel clock selections of I2S1, CEC and
+//! the ADC are kept, for when those have models.
 
 use std::task::Waker;
 
@@ -121,6 +120,7 @@ use microsim_core::peripheral::{
 use crate::Shared;
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
+use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 use microsim_core::sim::Time;
 
@@ -517,6 +517,7 @@ pub struct Rcc {
     /// When the LSI started, while the RTC asks for it.
     lsi_since: Option<Time>,
     enables: Vec<Enable>,
+    resets: PeripheralResets,
 }
 
 /// The registers of the clock tree on the C0. The enable registers are the
@@ -527,6 +528,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
     ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
     ModelledRegister { name: "CICR", offset: CICR, reset: Some(0) },
+    ModelledRegister { name: "IOPRSTR", offset: IOPRSTR, reset: Some(0) },
+    ModelledRegister { name: "AHBRSTR", offset: AHBRSTR, reset: Some(0) },
+    ModelledRegister { name: "APBRSTR1", offset: APBRSTR1, reset: Some(0) },
+    ModelledRegister { name: "APBRSTR2", offset: APBRSTR2, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "CSR1", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR2", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
@@ -540,6 +545,10 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
     ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
     ModelledRegister { name: "CICR", offset: CICR, reset: Some(0) },
+    ModelledRegister { name: "IOPRSTR", offset: IOPRSTR, reset: Some(0) },
+    ModelledRegister { name: "AHBRSTR", offset: AHBRSTR, reset: Some(0) },
+    ModelledRegister { name: "APBRSTR1", offset: APBRSTR1, reset: Some(0) },
+    ModelledRegister { name: "APBRSTR2", offset: APBRSTR2, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
     ModelledRegister { name: "BDCR", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
@@ -562,7 +571,8 @@ fn add(
     cx: &mut Context,
 ) {
     let enables = enables(chip, cx);
-    let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables);
+    let resets = PeripheralResets::new(chip);
+    let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables, resets);
     rcc.lse.clone_from(&cx.shared.lse);
     rcc.hse.clone_from(&cx.shared.hse);
     rcc.lsi_hz = cx.shared.lsi.hz();
@@ -633,6 +643,7 @@ impl Rcc {
         layout: &'static Layout,
         reset_hz: u64,
         enables: Vec<Enable>,
+        resets: PeripheralResets,
     ) -> Self {
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let rcc = Rcc {
@@ -665,6 +676,7 @@ impl Rcc {
             rtc_enabled_at: Time::ZERO,
             lsi_since: None,
             enables,
+            resets,
         };
         let hz = rcc.hclk(rcc.cr, rcc.sws, rcc.cfgr);
         assert_eq!(hz, Ok(reset_hz), "the chip starts at the reset clock");
@@ -896,10 +908,11 @@ impl Rcc {
             CCIPR => Ok(self.ccipr),
             CSR1 => Ok(self.csr1),
             CSR2 => Ok(self.csr2),
-            _ => match self.enables.iter().find(|enable| enable.offset == offset) {
-                Some(enable) => Ok(enable.value),
-                None => Err(self.names.no_model(offset)),
-            },
+            _ => {
+                let enable = self.enables.iter().find(|enable| enable.offset == offset);
+                let value = enable.map(|enable| enable.value).or(self.resets.read(offset));
+                value.ok_or_else(|| self.names.no_model(offset))
+            }
         }
     }
 
@@ -1472,6 +1485,10 @@ impl Rcc {
                 }
             }
             CSR2 => self.write_csr2(mask, value, cx),
+            IOPRSTR..=APBRSTR2 => {
+                let new = (self.register(register)? & !mask) | value;
+                self.resets.write(register, new, cx)
+            }
             _ => self.write_enable(register, mask, value, cx),
         };
         // The write may have started a clock whose flag RCC waits for.
@@ -1599,6 +1616,7 @@ impl Peripheral for Rcc {
         for enable in &mut self.enables {
             enable.value = enable.reset;
         }
+        self.resets.reset();
         Ok(())
     }
 }
@@ -1668,7 +1686,8 @@ mod tests {
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let description = device.peripheral("RCC").unwrap();
         let layout = if device.family == Family::C0 { &C0 } else { &G0 };
-        let mut rcc = Rcc::new(description, layout, hz, enables(device, &cx));
+        let resets = PeripheralResets::new(device);
+        let mut rcc = Rcc::new(description, layout, hz, enables(device, &cx), resets);
         rcc.lsi_hz = cx.shared.lsi.hz();
         let shared = cx.shared;
         let clock = Clock::new(hz);
@@ -2067,8 +2086,6 @@ mod tests {
         assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 8), reserved);
         // ICSCR holds a factory value.
         assert_eq!(b.read(0x04, Size::Word), no_model("ICSCR", 0x04));
-        // RM0490 rev 6 section 6.4.10: APBRSTR1 is at offset 0x2C.
-        assert_eq!(b.write(0x2C, Size::Word, 1), no_model("APBRSTR1", 0x2C));
         assert_eq!(b.read(CFGR, Size::Word), Ok(0));
         assert_eq!(b.read(CCIPR, Size::Word), Ok(0));
     }

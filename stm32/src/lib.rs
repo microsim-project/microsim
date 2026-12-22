@@ -63,6 +63,7 @@ pub mod lptim;
 pub mod lse;
 pub mod lsi;
 pub mod oscillator;
+pub mod peripheral_reset;
 pub mod pwr;
 pub mod rcc;
 pub mod reset;

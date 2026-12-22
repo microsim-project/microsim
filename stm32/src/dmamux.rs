@@ -445,6 +445,15 @@ impl Peripheral for Dmamux {
         self.generators = [0; 4];
         Ok(())
     }
+
+    /// "DMA1 and DMAMUX reset", as RCC_AHBRSTR's DMA1RST has it: no channel of
+    /// the DMA is enabled after it either.
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.channels.fill(0);
+        self.generators = [0; 4];
+        cx.shared_mut::<Shared>().dma.lines.fill(None);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

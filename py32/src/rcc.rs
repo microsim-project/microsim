@@ -17,12 +17,11 @@
 //! see [`crate::flash`].
 //!
 //! The enable registers switch the clock gates of the peripherals, and the
-//! reset registers hold peripherals in reset. The manual does not say what an
-//! access to one in reset does, so that is a fault. RCC_CSR has the reset
-//! flags, and switches the LSI. RCC_BDCR switches the LSE, while PWR_CR1's DBP
-//! lets it (section 8.6.18), and is kept through all but a power reset. So is
-//! RCC_ICSCR (section 8.6.2), so that the HSI keeps its frequency through a
-//! system reset.
+//! reset registers hold peripherals in reset (sections 8.6.9 to 8.6.12, see
+//! [`microsim_stm32::peripheral_reset`]). RCC_CSR has the reset flags, and
+//! switches the LSI. RCC_BDCR switches the LSE, while PWR_CR1's DBP lets it
+//! (section 8.6.18), and is kept through all but a power reset. So is RCC_ICSCR
+//! (section 8.6.2), so that the HSI keeps its frequency through a system reset.
 //!
 //! RCC_BDCR also selects the RTC's clock, the LSI or the LSE, and enables it,
 //! which starts the RTC (see [`crate::rtc`]). It keeps running through a system
@@ -68,6 +67,7 @@ use microsim_core::sim::Time;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::lse::Lse;
 use microsim_stm32::oscillator::{Oscillator, Requester};
+use microsim_stm32::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -81,10 +81,6 @@ const ECSCR: u32 = 0x10;
 const CIER: u32 = 0x18;
 const CIFR: u32 = 0x1C;
 const CICR: u32 = 0x20;
-const IOPRSTR: u32 = 0x24;
-const AHBRSTR: u32 = 0x28;
-const APBRSTR1: u32 = 0x2C;
-const APBRSTR2: u32 = 0x30;
 const AHBENR: u32 = 0x38;
 const CCIPR: u32 = 0x54;
 const BDCR: u32 = 0x5C;
@@ -147,18 +143,6 @@ const CSS_CLEARS: u32 = 0b11 << 8;
 /// RCC_AHBENR's FLASHEN and SRAMEN, section 8.6.14, which act in sleep mode
 /// only.
 const SLEEP_ENABLES: u32 = 0b11 << 8;
-
-/// The peripheral reset registers and their bits, sections 8.6.9 to 8.6.12.
-///
-/// Each bit has the place of the peripheral's enable bit, in the register
-/// [`ENABLES`] further on.
-const RESETS: [(u32, u32); 4] = [
-    (IOPRSTR, 1 << 5 | 1 << 1 | 1 << 0),
-    (AHBRSTR, 1 << 12 | 1 << 0),
-    (APBRSTR1, 0b1_0011 << 27 | 1 << 21 | 1 << 17 | 1 << 14 | 1 << 1),
-    (APBRSTR2, 0b1111 << 20 | 0b11 << 17 | 0b11 << 14 | 0b11 << 11 | 1 << 0),
-];
-const ENABLES: u32 = 0x10;
 
 // RCC_CCIPR, section 8.6.17.
 /// The LPTIM's clock.
@@ -309,30 +293,6 @@ struct Enable {
     gates: Vec<(u32, Gate)>,
 }
 
-/// A peripheral reset register, and the base addresses of the peripherals
-/// behind its bits.
-struct ResetBits {
-    offset: u32,
-    value: u32,
-    peripherals: Vec<(u32, u32)>,
-}
-
-/// The peripheral reset registers of `chip`.
-fn reset_bits(chip: &Description) -> Vec<ResetBits> {
-    let registers = RESETS.into_iter().map(|(offset, bits)| {
-        let gates = chip
-            .gates
-            .iter()
-            .filter(|gate| gate.register == offset + ENABLES && bits >> gate.bit & 1 != 0);
-        let peripherals = gates.map(|gate| {
-            let peripheral = chip.peripheral(&gate.peripheral);
-            (1 << gate.bit, peripheral.expect("a gate's peripheral is described").base)
-        });
-        ResetBits { offset, value: 0, peripherals: peripherals.collect() }
-    });
-    registers.collect()
-}
-
 /// The registers that choose the system clock and its frequency.
 #[derive(Clone, Copy)]
 struct Tree {
@@ -400,7 +360,7 @@ pub struct Rcc {
     /// RCC_CSR but LSIRDY.
     csr: u32,
     enables: Vec<Enable>,
-    resets: Vec<ResetBits>,
+    resets: PeripheralResets,
     /// The interrupt line.
     irq: u32,
     waker: Option<Waker>,
@@ -464,7 +424,7 @@ impl Rcc {
             lsi_since: None,
             csr: flag(Reset::PowerOn),
             enables,
-            resets: reset_bits(chip),
+            resets: PeripheralResets::new(chip),
             irq,
             waker: None,
         };
@@ -590,12 +550,9 @@ impl Rcc {
             BDCR => self.bdcr | self.ready(LSERDYF, LSERDY, cx),
             CSR => self.csr | self.ready(LSIRDYF, LSIRDY, cx),
             _ => {
-                let enables = self.enables.iter().map(|enable| (enable.offset, enable.value));
-                let resets = self.resets.iter().map(|reset| (reset.offset, reset.value));
-                match enables.chain(resets).find(|&(known, _)| known == offset) {
-                    Some((_, value)) => value,
-                    None => return Err(self.names.no_model(offset)),
-                }
+                let enable = self.enables.iter().find(|enable| enable.offset == offset);
+                let value = enable.map(|enable| enable.value).or(self.resets.read(offset));
+                return value.ok_or_else(|| self.names.no_model(offset));
             }
         })
     }
@@ -1018,30 +975,6 @@ impl Rcc {
         Ok(())
     }
 
-    /// Take a new value of the reset register at `offset`: put peripherals in
-    /// reset, and let others out.
-    fn write_reset(
-        &mut self,
-        offset: u32,
-        value: u32,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        let reset = self.resets.iter_mut().find(|reset| reset.offset == offset);
-        let reset = reset.expect("the caller knows the register");
-        let mask = reset.peripherals.iter().fold(0, |mask, (bit, _)| mask | bit);
-        // Puya's HAL sets every bit to reset every peripheral.
-        if value & !mask != 0 && value != u32::MAX {
-            return refused(RESERVED);
-        }
-        for &(bit, peripheral) in &reset.peripherals {
-            if (reset.value ^ value) & bit != 0 {
-                cx.reset_peripheral(peripheral, value & bit != 0);
-            }
-        }
-        reset.value = value & mask;
-        Ok(())
-    }
-
     fn write_register(
         &mut self,
         offset: u32,
@@ -1097,7 +1030,7 @@ impl Rcc {
             }
             BDCR => self.write_bdcr(new, cx),
             CSR => self.write_csr(mask, value, cx),
-            IOPRSTR..=APBRSTR2 => self.write_reset(offset, new, cx),
+            IOPRSTR..=APBRSTR2 => self.resets.write(offset, new, cx),
             _ => self.write_enable(offset, new, cx),
         }
     }
@@ -1184,8 +1117,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; 6], None);
         self.reset_enables();
-        // The chip lets go of the peripherals itself.
-        self.resets.iter_mut().for_each(|reset| reset.value = 0);
+        self.resets.reset();
         // The chip's clock is back at 8 MHz, and the HSI is where RCC_ICSCR
         // still has it.
         self.switch(self.tree, cx)

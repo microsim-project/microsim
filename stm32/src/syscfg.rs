@@ -403,6 +403,12 @@ impl Regs {
                 what: "system flash or SRAM at address 0 (SYSCFG_CFGR1 MEM_MODE)",
             });
         }
+        self.remap(value, cx);
+        Ok(())
+    }
+
+    /// Take a new SYSCFG_CFGR1, and move the GPIOs whose remap it changes.
+    fn remap(&mut self, value: u32, cx: &mut BusCx) {
         let changed = self.cfgr1 ^ value;
         self.cfgr1 = value;
         let shared = cx.shared_mut::<Shared>();
@@ -411,7 +417,6 @@ impl Regs {
                 gpio::remap(inputs, remap, value & remap.bit != 0);
             }
         }
-        Ok(())
     }
 }
 
@@ -434,6 +439,12 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn reads_interrupt_sources(&self) -> bool {
         true
+    }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.remap(initial.cfgr1, cx);
+        self.clone_from(initial);
+        Ok(())
     }
 }
 

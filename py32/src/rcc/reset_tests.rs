@@ -149,7 +149,7 @@ fn a_reset_stops_a_running_peripheral() {
         for &(register, value) in writes {
             b.put(register, value);
         }
-        let enables = offset + ENABLES;
+        let enables = offset + 0x10;
         let on = b.read(enables);
         let text = b.refused(enables, on & !(1 << bit));
         assert!(text.contains("a peripheral that is running"), "{offset:#x} bit {bit}: {text}");
