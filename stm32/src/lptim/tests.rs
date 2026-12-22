@@ -116,15 +116,17 @@ impl Bench {
 // ---- counting and the output ----
 
 /// The output is set when the counter exceeds LPTIM_CMP and reset when it
-/// reaches LPTIM_ARR, with CMPM and ARRM at the matches.
+/// goes back to 0, with CMPM and ARRM at the matches.
 ///
 /// RM0444 rev 6 section 26.4.10: "the LPTIM output is set as soon as the
 /// counter value in LPTIM_CNT exceeds the compare value in LPTIM_CMP. The
 /// LPTIM output is reset as soon as a match occurs between the LPTIM_ARR and
-/// the LPTIM_CNT registers." With ARR 9 and CMP 4 from 133: CNT 4 at 137, 5 at
-/// 138, 9 at 142, and 0 again at 143.
+/// the LPTIM_CNT registers." A revision B STM32G071 on a NUCLEO-G071RB keeps
+/// it set while CNT is ARR, and resets it when CNT goes back to 0 (ENG-1147,
+/// 2026-12-22). With ARR 9 and CMP 4 from 133: CNT 4 at 137, 5 at 138, 9 at
+/// 142, and 0 again at 143.
 #[test]
-fn pwm_sets_the_output_above_cmp_and_resets_it_at_arr() {
+fn pwm_sets_the_output_above_cmp_and_resets_it_after_arr() {
     let mut b = bench();
     b.run(0, 9, 4, CNTSTRT);
     b.at(136);
@@ -137,7 +139,7 @@ fn pwm_sets_the_output_above_cmp_and_resets_it_at_arr() {
     b.at(143);
     assert_eq!(b.read(reg::CNT), 0, "the period is ARR + 1 counts");
     b.at(155);
-    let expected = [(138, Level::High), (142, Level::Low), (148, Level::High), (152, Level::Low)];
+    let expected = [(138, Level::High), (143, Level::Low), (148, Level::High), (153, Level::Low)];
     assert_eq!(b.out_history(), expected);
 }
 
@@ -222,7 +224,7 @@ fn one_shot_mode_makes_one_pulse() {
     b.run(0, 9, 4, SNGSTRT);
     b.at(200);
     assert_eq!(b.read(reg::CNT), 0);
-    assert_eq!(b.out_history(), [(138, Level::High), (142, Level::Low)]);
+    assert_eq!(b.out_history(), [(138, Level::High), (143, Level::Low)], "low at the end");
     b.set(reg::CR, ENABLE | SNGSTRT);
     b.at(203 + 5);
     assert_eq!(b.out_history().last(), Some(&(208, Level::High)), "SNGSTRT starts it again");
@@ -270,7 +272,7 @@ fn wavpol_inverts_the_output_at_once() {
     let mut b = bench();
     b.run(WAVPOL, 9, 4, CNTSTRT);
     b.at(150);
-    let expected = [(90, Level::High), (138, Level::Low), (142, Level::High), (148, Level::Low)];
+    let expected = [(90, Level::High), (138, Level::Low), (143, Level::High), (148, Level::Low)];
     assert_eq!(b.out_history(), expected);
 }
 

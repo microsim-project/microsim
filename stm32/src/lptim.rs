@@ -34,10 +34,13 @@
 //! runs in one-shot mode keeps it going.
 //!
 //! The output reflects the comparison, inverted with WAVPOL (section 26.4.10):
-//! it is set when the counter exceeds LPTIM_CMP and reset when it reaches
-//! LPTIM_ARR. In set-once mode (WAVE) it is not reset. While the counter is
-//! stopped it holds the inactive level, WAVPOL, which shows as soon as
-//! LPTIM_CFGR is written, before ENABLE.
+//! it is set when the counter exceeds LPTIM_CMP and reset when it goes back to
+//! 0, a count after it reaches LPTIM_ARR. Section 26.4.10 has the output reset
+//! "as soon as a match occurs between the LPTIM_ARR and the LPTIM_CNT
+//! registers", but a revision B STM32G071 keeps it set while CNT is ARR
+//! (ENG-1147, 2026-12-22). In set-once mode (WAVE) it is not reset. While the
+//! counter is stopped it holds the inactive level, WAVPOL, which shows as soon
+//! as LPTIM_CFGR is written, before ENABLE.
 //!
 //! A flag requests the interrupt from the cycle after it rises while its enable
 //! is set. An enable set while its flag is already set does not request it
@@ -46,10 +49,12 @@
 //! RSTARE makes each read of LPTIM_CNT reset the counter (section 26.4.14).
 //! Clearing ENABLE resets the kernel: the counter stops at 0 and the output
 //! goes back to the inactive level.
-// TODO: measure on hardware: when ARROK and CMPOK follow a write (the model:
-// three kernel cycles), when the first count follows a start (one counter
-// clock), when the counter reaches LPTIM_ARR whether the output is reset then
-// or a count later, and what clearing ENABLE does to LPTIM_CNT and the output.
+//!
+//! A revision B STM32G071 bears out the timing above where no document gives
+//! it (ENG-1147, 2026-12-22): ARROK and CMPOK rise at the third kernel clock
+//! edge after the write, the first count at the fourth after a software
+//! start, and clearing ENABLE brings the output to its inactive level within
+//! about 14 HCLK cycles, whatever the kernel clock, and the counter to 0.
 //!
 //! The registers take words (section 26.7), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
@@ -429,8 +434,8 @@ impl Regs {
     }
 
     /// The comparison's result at `cycle`, before WAVPOL: whether the counter
-    /// has exceeded LPTIM_CMP and not reached LPTIM_ARR, or in set-once mode
-    /// whether it has exceeded LPTIM_CMP since it was enabled.
+    /// has exceeded LPTIM_CMP in this period, or in set-once mode whether it
+    /// has exceeded LPTIM_CMP since it was enabled.
     fn compare_output(&mut self, cycle: u64) -> bool {
         let Some(_) = self.run else { return self.set_once };
         let count = self.count_at(cycle);
@@ -439,7 +444,7 @@ impl Regs {
             self.set_once |= above;
             return self.set_once;
         }
-        above && count < self.arr
+        above
     }
 
     fn drive_output(&mut self, cx: &mut BusCx) {
@@ -458,8 +463,8 @@ impl Regs {
         let output = self.run.and_then(|run| {
             let tick = |count: u16| run.origin + u64::from(count) * self.period();
             let set = u32::from(self.cmp) + 1;
-            let set = (set <= u32::from(self.arr)).then(|| tick(set as u16));
-            [set, Some(tick(self.arr))].into_iter().flatten().filter(|&at| at > cycle).min()
+            // The reset is at the end of the period, an event.
+            (set <= u32::from(self.arr)).then(|| tick(set as u16)).filter(|&at| at > cycle)
         });
         let flag = self.raised_at.iter().map(|at| at + 1).filter(|&at| at > cycle).min();
         [event, output, flag].into_iter().flatten().min()
