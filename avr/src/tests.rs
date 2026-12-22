@@ -1807,22 +1807,6 @@ fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
     );
 }
 
-/// Setting PUD is a fault, as the model treats it as clear.
-///
-/// DS40002061B section 14.2.1: PUD "disables the pull-up function for all
-/// pins in all ports when set".
-#[test]
-fn the_global_pull_up_disable_faults() {
-    let mut mcu = load_elf(avr_asm!(
-        "
-            ldi r16, 1 << PUD
-            sts MCUCR + 0x20, r16
-        "
-    ));
-    let fault = PeripheralFault::Unmodelled { what: "the global pull-up disable (PUD)" };
-    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
-}
-
 // ---- the clock prescaler ----
 
 const CLKPR: u16 = 0x61;

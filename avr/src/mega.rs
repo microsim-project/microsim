@@ -1848,6 +1848,8 @@ struct Wiring<'a> {
     timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
     /// The VBUS pad's net, if the chip has a USB controller that senses it.
     vbus: Option<NetId>,
+    /// The driver of the net that is high while PUD is set.
+    pud: DriverId,
     /// The driver of JTAG_ENABLED, if the JTAG interface is enabled.
     jtag_enabled: Option<DriverId>,
     /// See [`xmem_pins`].
@@ -2131,7 +2133,8 @@ fn add_model(
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
             let system = System::placed(clock, layout.clone())
                 .with_sleep(modes, start_up)
-                .with_bod_sleep(*bod_sleep);
+                .with_bod_sleep(*bod_sleep)
+                .with_pud(wiring.pud);
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
@@ -2254,6 +2257,8 @@ impl Core for Cpu {
         let usarts = usart_pins(device, sim, &mut pins, &mut output_nets);
         let timer_outputs = timer_outputs(device, sim, &mut pins, &mut output_nets);
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
+        let pull_ups_disabled = sim.add_net("PUD");
+        pins.values_mut().for_each(|port| port.disable_pull_ups_by(pull_ups_disabled));
         let xmem = xmem_pins(device, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
@@ -2278,6 +2283,7 @@ impl Core for Cpu {
             timer_outputs,
             vbus: vbus_net,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
+            pud: sim.add_driver(pull_ups_disabled, INTERNAL),
             xmem,
             spi,
             twi,

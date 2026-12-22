@@ -20,8 +20,8 @@
 //! The external and pin change interrupts watch the same nets, through the
 //! same input synchroniser (see `exint`).
 //!
-//! Not modelled: the global pull-up disable bit (writing it is a fault in
-//! the chip model).
+//! PUD in MCUCR disables the pull-ups of all ports, through another net of the
+//! chip's own: see [`Pins::disable_pull_ups_by`].
 
 use std::iter;
 
@@ -48,8 +48,8 @@ pub enum Takeover {
     PortValue(NetId),
     /// While this net is high, the pin is the JTAG interface's: the port
     /// neither drives it nor reads it, and its bit of PINx reads 0. The pin
-    /// has a pull-up if `pull_up`, whatever PORTx says. Atmel-7766J table
-    /// 10-14.
+    /// has a pull-up if `pull_up`, whatever PORTx and PUD say. Atmel-7766J
+    /// table 10-14.
     Jtag { enabled: NetId, pull_up: bool },
     /// While `enabled` is high, the pin is the peripheral's whatever DDRx
     /// says: it follows `value` while the peripheral drives that, and is an
@@ -108,6 +108,8 @@ pub struct Pins {
     directions: [Option<DriverId>; 8],
     /// What each of those drivers was last asked to do.
     directions_driven: [Option<bool>; 8],
+    /// The net that is high while PUD disables the pull-ups.
+    pull_ups_disabled: Option<NetId>,
 }
 
 pub type Port = Async<Regs>;
@@ -135,17 +137,17 @@ pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
     Time::from_ps((start.as_ps() + end.as_ps()) / 2)
 }
 
-/// Drive the pins as the registers and the takeovers say, and again
+/// Drive the pins as the registers, the takeovers and PUD say, and again
 /// whenever that can have changed: after a write, and when a takeover's
-/// net changes.
+/// net or PUD's changes.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
         pins.drive(ddr, port, &cx);
-        let taken: Vec<NetId> =
-            pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets).collect();
-        let taken = taken.into_iter().map(|net| cx.changed(net));
-        first(iter::once(cx.written()).chain(taken)).await;
+        let taken = pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets);
+        let nets: Vec<NetId> = taken.chain(pins.pull_ups_disabled).collect();
+        let changed = nets.into_iter().map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(changed)).await;
     }
 }
 
@@ -186,7 +188,14 @@ impl Pins {
             takeovers: Default::default(),
             directions: [None; 8],
             directions_driven: [None; 8],
+            pull_ups_disabled: None,
         }
+    }
+
+    /// Have no pull-ups while `net` is high, but for those that the JTAG
+    /// interface has on its pins. This is PUD, DS40002061B section 14.4.1.
+    pub fn disable_pull_ups_by(&mut self, net: NetId) {
+        self.pull_ups_disabled = Some(net);
     }
 
     /// Let a peripheral take over a pin, besides any that already do.
@@ -234,18 +243,20 @@ impl Pins {
     /// 14-5. A port value that is at a level nobody knows drives that.
     fn drive(&mut self, ddr: u8, port: u8, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
+            let disabled = self.pull_ups_disabled.is_some_and(|net| nets.level(net) == Level::High);
             for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
                 let mut output = ddr & (1 << bit) != 0;
                 let mut high = port & (1 << bit) != 0;
                 let mut taken = None;
                 let mut unknown = false;
+                let mut pull_up = high && !disabled;
                 for &takeover in &self.takeovers[bit] {
                     match takeover {
                         Takeover::Input(net) => output &= nets.level(net) != Level::High,
-                        Takeover::Jtag { enabled, pull_up }
+                        Takeover::Jtag { enabled, pull_up: jtag }
                             if nets.level(enabled) == Level::High =>
                         {
-                            (output, high) = (false, pull_up);
+                            (output, pull_up) = (false, jtag);
                         }
                         Takeover::Bus { enabled, value } if nets.level(enabled) == Level::High => {
                             match nets.level(value) {
@@ -268,7 +279,7 @@ impl Pins {
                         _ => {}
                     }
                 }
-                let drive = match (taken, output, high) {
+                let drive = match (taken, output, if output { high } else { pull_up }) {
                     (Some(Level::High), ..) => Drive::High,
                     (Some(Level::Low), ..) => Drive::Low,
                     (_, true, _) if unknown => Drive::Unknown,

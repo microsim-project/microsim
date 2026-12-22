@@ -5,6 +5,8 @@
 //! model drives a net of the chip's own high while the interface is enabled
 //! (`jtag.rs`).
 //!
+//! The ports hear of PUD in MCUCR in the same way.
+//!
 //! On a chip with a clock switch, the model has its registers too
 //! (`clock_switch.rs`), which select the clock source, and the PLL's
 //! (`pll.rs`), which runs from it.
@@ -44,8 +46,8 @@ pub const MCUSR_WDRF: u8 = 1 << 3;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. PUD, BODS and BODSE change behaviour that is
-/// modelled as fixed, so setting them is a fault.
+/// MCU control register. BODS and BODSE change behaviour that is modelled as
+/// fixed, so setting them is a fault.
 pub const MCUCR: u16 = 0x55;
 /// BODS and BODSE, which turn off the brown-out detector in sleep:
 /// DS40002061B section 10.11.2. Other chips have them reserved.
@@ -66,6 +68,9 @@ const MCUCR_IVSEL: u8 = 1 << 1;
 const MCUCR_IVCE: u8 = 1 << 0;
 /// Cycles for which IVCE stays set after it is written.
 const IVCE_CYCLES: u64 = 4;
+/// Pull-up Disable, DS40002061B section 14.4.1: "When this bit is written to
+/// one, the pull-ups in the I/O ports are disabled even if the DDxn and PORTxn
+/// Registers are configured to enable the pull-ups".
 const MCUCR_PUD: u8 = 1 << 4;
 /// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
 /// On the ATmega328P bit 7 is reserved and reads 0 (DS40002061B section
@@ -111,6 +116,9 @@ pub struct System {
     layout: Layout,
     /// What JTD does, on a chip that has it.
     jtd: Option<Jtd>,
+    /// The driver on the net that is high while PUD is set, which the ports
+    /// follow.
+    pud: Option<DriverId>,
     /// The value last written to JTD, and the last cycle in which writing
     /// it again changes JTD to it.
     jtd_written: Option<(bool, u64)>,
@@ -166,6 +174,7 @@ impl System {
             clkpce_until: None,
             layout,
             jtd: None,
+            pud: None,
             ivce_until: None,
             jtd_written: None,
             external: None,
@@ -224,6 +233,13 @@ impl System {
     /// The model of a chip with a JTAG interface, which has JTD.
     pub(crate) fn with_jtd(mut self, jtd: Jtd) -> Self {
         self.jtd = Some(jtd);
+        self
+    }
+
+    /// The model of a chip whose ports follow the net of `driver`, which is
+    /// high while PUD is set.
+    pub(crate) fn with_pud(mut self, driver: DriverId) -> Self {
+        self.pud = Some(driver);
         self
     }
 
@@ -307,6 +323,17 @@ impl System {
             }
         } else {
             self.jtd_written = Some((jtd, cycle + JTD_CYCLES));
+        }
+    }
+
+    /// Set or clear MCUCR's PUD bit, and tell the ports.
+    fn set_pud(&mut self, pud: bool, cx: &mut BusCx) {
+        if pud == (self.mcucr & MCUCR_PUD != 0) {
+            return;
+        }
+        self.mcucr ^= MCUCR_PUD;
+        if let Some(driver) = self.pud {
+            cx.drive(driver, if pud { Drive::High } else { Drive::Low });
         }
     }
 
@@ -473,11 +500,6 @@ impl MemoryMapped for System {
                 self.mcusr &= value;
                 self.share_wdrf(cx);
             }
-            MCUCR if value & MCUCR_PUD != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the global pull-up disable (PUD)",
-                });
-            }
             MCUCR if self.bod_sleep && value & MCUCR_BODS != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)",
@@ -486,6 +508,7 @@ impl MemoryMapped for System {
             MCUCR => {
                 self.write_vector_select(value, cx)?;
                 self.write_jtd(value & MCUCR_JTD != 0, cx);
+                self.set_pud(value & MCUCR_PUD != 0, cx);
             }
             CLKPR => self.write_clkpr(value, cx)?,
             addr @ (clock_switch::RCCTRL
@@ -581,6 +604,8 @@ impl Peripheral for System {
                 });
             }
         };
+        self.set_pud(false, cx);
+        let pud = self.pud;
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let external = self.external;
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
@@ -592,7 +617,7 @@ impl Peripheral for System {
         *self = System::placed(self.clock, self.layout.clone())
             .with_sleep(std::mem::take(&mut self.modes), self.start_up)
             .with_bod_sleep(self.bod_sleep);
-        self.jtd = jtd;
+        (self.jtd, self.pud) = (jtd, pud);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;
