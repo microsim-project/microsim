@@ -6,9 +6,9 @@
 //! peripheral has its model from there where that fits, and from here where it
 //! does not. A peripheral whose kind has no model is still on the bus, and
 //! touching it stops the run with a fault naming the register. The kinds with
-//! models are those of [`rcc`], [`flash`], [`gpio`], [`syscfg`], [`exti`],
-//! [`dma`], [`timer`], [`lptim`], [`usart`], [`spi`], [`i2c`], [`crc`],
-//! [`iwdg`], [`wwdg`] and [`mod@dbg`].
+//! models are those of [`rcc`], [`pwr`], [`flash`], [`gpio`], [`syscfg`],
+//! [`exti`], [`dma`], [`timer`], [`lptim`], [`usart`], [`spi`], [`i2c`],
+//! [`crc`], [`iwdg`], [`wwdg`] and [`mod@dbg`].
 //!
 //! [`py32f030`] has the PY32F030's parts and what it takes to use one:
 //!
@@ -35,6 +35,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod iwdg;
 pub mod lptim;
+pub mod pwr;
 pub mod py32f030;
 pub mod rcc;
 pub mod spi;
