@@ -118,8 +118,12 @@ impl Regs {
 
     /// Refuse a write that `changes` TI1's source while a channel captures from
     /// it. The manuals do not say what the change does to the capture.
-    // TODO: measure on hardware whether a change of the source captures if the
-    // two levels differ.
+    ///
+    /// A revision B STM32G071 takes a change of TIMx_TISEL as a change of the
+    /// input: from COMP1's output, low, to PA6, high, TIM3 captures at a rising
+    /// edge, and back at a falling one. The model refuses the change still, as
+    /// it has no comparator as a TI1 source, and the other sources are clocks,
+    /// with which it was not measured.
     pub(super) fn check_ti1_free(&self, changes: bool) -> Result<(), PeripheralFault> {
         if changes && self.capturing().any(|index| self.ti_of(index) == Some(0)) {
             return Err(PeripheralFault::Unmodelled {
