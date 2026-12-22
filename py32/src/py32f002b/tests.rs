@@ -456,7 +456,7 @@ const STOP: &[u8] = thumb_asm!(
     main:
         cpsid i
         ldr r0, =0xE000E100   @ NVIC_ISER
-        movs r1, #0x20        @ EXTI0_1
+        ldr r1, =0x1020       @ EXTI0_1 and ADC_COMP
         str r1, [r0]
         ldr r0, =0xE000ED10   @ SCR
         movs r1, #4           @ SLEEPDEEP
@@ -496,10 +496,40 @@ fn an_exti_line_wakes_the_chip_from_stop_mode_in_the_datasheets_time() {
     }
 }
 
+/// RM section 14.3.5: Stop mode has "no impact on COMP", whose interrupt wakes
+/// the chip through EXTI line 17. RM section 14.3.3: "When you need to work in
+/// stop mode, choose LSE or LSI". Neither says that the regulator matters.
+#[test]
+fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
+    for lpr in [0b00, 0b01] {
+        let mut mcu = chip();
+        mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+        let [plus, minus] = ["PB1", "PB0"].map(|pin| mcu.pin(pin).unwrap());
+        let gnd = mcu.rails.gnd;
+        let input = mcu.sim.add_source(plus, gnd, 1.0);
+        mcu.sim.add_source(minus, gnd, 2.0);
+        let moder = read(&mut mcu, GPIOA);
+        set(&mut mcu, GPIOA, moder & !(0b11 << 10) | 0b01 << 10);
+        set(&mut mcu, CSR, 1);
+        set(&mut mcu, CCIPR, 1 << 10);
+        set(&mut mcu, RCC + 0x40, 0b11 << 21 | 1);
+        set(&mut mcu, 0x4001_0200, 1);
+        set(&mut mcu, EXTI, 1 << 17);
+        set(&mut mcu, EXTI + 0x80, 1 << 29 | 1 << 17);
+        set(&mut mcu, PWR, 0x0007_0000 | lpr << 14);
+        wait(&mut mcu, Time::from_ms(1));
+        let led = mcu.pin("PA5").unwrap();
+        assert_eq!(mcu.nets().level(led), Level::Low, "LPR {lpr:02b}: asleep");
+        mcu.sim.set_source(input, 3.0);
+        wait(&mut mcu, Time::from_us(100));
+        assert_eq!(mcu.nets().level(led), Level::High, "LPR {lpr:02b}: awake");
+    }
+}
+
 /// The registers of the peripherals without a model are faults that name them.
 #[test]
 fn a_peripheral_without_a_model_is_a_fault() {
-    for (name, address) in [("ADC", 0x4001_2400), ("TIM1", 0x4001_2C00)] {
+    for (name, address) in [("TIM1", 0x4001_2C00), ("USART1", 0x4001_3800)] {
         let fault = chip().read(address, Size::Word).unwrap_err().to_string();
         assert!(fault.contains(name), "{fault}");
     }

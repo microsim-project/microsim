@@ -11,7 +11,10 @@ use microsim_core::sim::Stop;
 use microsim_core::sim::net::SourceId;
 
 use super::*;
+use crate::py32f030::Config;
 use crate::testing::{Bench as Chip, RCC_APBENR1, RCC_CCIPR, RCC_CSR, lsi_edge};
+
+mod f002b;
 
 const RCC_APBENR2: u32 = 0x4002_1040;
 const RCC_APBRSTR2: u32 = 0x4002_1030;

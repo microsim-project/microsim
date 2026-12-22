@@ -124,6 +124,29 @@
 //! - watchdog thresholds with bits set that the resolution lacks (table 14-3)
 //! - the temperature sensor outside the -40 °C to 110 °C of the junction (DS
 //!   table 5-4)
+//!
+//! The PY32F002B's ADC ([`add_f002b`]) differs in what follows. By the
+//! PY32F002B Reference Manual V1.0 chapter 13 and the PY32F002B Datasheet V1.8
+//! section 5.3.13:
+//!
+//! - The temperature sensor is channel 8 and VREFINT channel 9, and both are
+//!   sampled for at least 20 µs. The other channels are on other pins.
+//! - VREFBUF, a reference of 1.5 V, takes VCC's place as what the full scale is
+//!   while ADC_CR has it on. A conversion that ends its sampling within the 15
+//!   µs that it takes to start is a finding. The signal `<name>_VREFBUF` says
+//!   that it is on, for the comparators.
+//! - ADDIS clears ADEN, before a conversion has.
+//! - A calibration sets OFFSUC and CALSUC if it succeeds.
+//! - AN1065 is not about this chip, so what that alone says fails works.
+//! - The words of the factory are elsewhere: see [`calibration_f002b`].
+//!
+//! VREFBUF at 2.048 V and 2.5 V is a fault, as the datasheet has them but no
+//! document says how `Vrefbuff_sel` selects them. So are CALSET and CALBYP,
+//! whose registers the manual does not have.
+// TODO: check on hardware: that VREFBUF is the reference whenever it is on.
+// Section 13.10.3 of the manual says only that the bit enables it, and section
+// 2.9 of the datasheet that the reference is "VREFBUF or VCC". And whether the
+// limits of the ADC's clock are lower on it. Table 5-22 has them for VCC alone.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -170,8 +193,14 @@ const FLAGS: u32 = EOSMP | EOC | EOSEQ | OVR | AWD;
 
 // ADC_CR, section 14.10.3.
 pub const ADEN: u32 = 1 << 0;
+/// On the PY32F002B only, as VREFBUF_EN and VREFBUF_SEL are.
+pub const ADDIS: u32 = 1 << 1;
 pub const ADSTART: u32 = 1 << 2;
 pub const ADSTP: u32 = 1 << 4;
+/// `Vref_buffere`.
+pub const VREFBUF_EN: u32 = 1 << 5;
+/// `Vrefbuff_sel`.
+pub const VREFBUF_SEL: u32 = 0b11 << 6;
 pub const ADCAL: u32 = 1 << 31;
 
 // ADC_CFGR1, section 14.10.4.
@@ -220,16 +249,15 @@ const SMP: u32 = 0b111;
 const TR_BITS: u32 = 0x0FFF_0FFF;
 const TR_RESET: u32 = 0x0FFF_0000;
 
-/// The channels in ADC_CHSELR: ADC_IN0 to ADC_IN9, the temperature sensor and
-/// VREFINT. Section 14.10.8.
-const CHANNELS: u32 = 0x3FF | 1 << TEMPERATURE | 1 << VREFINT;
-const TEMPERATURE: usize = 11;
-const VREFINT: usize = 12;
-
 // ADC_CCSR, section 14.10.10.
 pub const CALSEL: u32 = 1 << 11;
 pub const CALSMP: u32 = 0b11 << 12;
 pub const CALFAIL: u32 = 1 << 30;
+/// The PY32F002B has these in place of CALFAIL.
+pub const OFFSUC: u32 = 1 << 29;
+pub const CALSUC: u32 = 1 << 30;
+/// On the PY32F002B only.
+const CALSET_CALBYP: u32 = 0b11 << 14;
 pub const CALON: u32 = 1 << 31;
 
 // ADC_CCR, section 14.10.11.
@@ -252,6 +280,11 @@ const SET_UP: u64 = 16;
 /// as no document has it.
 const CALIBRATION: u64 = 200;
 
+/// The same on the PY32F002B, whose datasheet gives 70 to 119 cycles in table
+/// 5-22: at most.
+// TODO: measure on hardware how that depends on CALSMP and CALSEL.
+const F002B_CALIBRATION: u64 = 238;
+
 /// Half cycles of the ADC's clock after a calibration in which ADEN cannot be
 /// set. Section 14.3.3.
 const AFTER_CALIBRATION: u64 = 8;
@@ -262,7 +295,15 @@ const VREFINT_START: Time = Time::from_us(15);
 /// The least time that a conversion of VREFINT may take. AN1065 section 4.3.
 const VREFINT_CONVERSION: Time = Time::from_us(20);
 
-/// tSTART of the temperature sensor, at most. DS table 5-27.
+/// tsamp_int, the least sampling time of an internal channel. PY32F002B
+/// Datasheet V1.8 table 5-22.
+const INTERNAL_SAMPLING: Time = Time::from_us(20);
+
+/// tstart_VREFBUF, at most. PY32F002B Datasheet V1.8 table 5-28.
+pub(crate) const VREFBUF_START: Time = Time::from_us(15);
+
+/// tSTART of the temperature sensor, at most. DS table 5-27, and PY32F002B
+/// Datasheet V1.8 table 5-26.
 const TEMPERATURE_START: Time = Time::from_us(120);
 
 /// TJ of the x7 parts. DS table 5-4. The x6 parts end at 90 °C.
@@ -280,6 +321,85 @@ pub const FACTORY: [(u32, u32); 3] = [(TS_CAL1, 943), (TS_CAL2, 1114), (VREFINT_
 const TS_CAL1: u32 = 0x1FFF_0F14;
 const TS_CAL2: u32 = 0x1FFF_0F18;
 const VREFINT_CAL: u32 = 0x1FFF_0E20;
+
+/// The PY32F002B's: VREFINT and VREFBUF. See [`calibration_f002b`].
+pub const F002B_FACTORY: [(u32, u32); 2] =
+    [(F002B_VREFINT_CAL, 0x1200_0000), (F002B_VREFBUF_CAL, 0x1500_0000)];
+const F002B_VREFINT_CAL: u32 = 0x1FFF_0020;
+const F002B_VREFBUF_CAL: u32 = 0x1FFF_002C;
+
+/// What the ADCs of the chips differ in.
+#[derive(Debug)]
+struct Traits {
+    /// The pins of the first channels.
+    pins: &'static [(char, usize)],
+    /// The channels of the temperature sensor and of VREFINT.
+    temperature: usize,
+    vrefint: usize,
+    /// Bits of ADC_CHSELR that are there but do nothing.
+    idle_channels: u32,
+    /// The parameter with the least sampling time of the temperature sensor.
+    ts_temp: &'static str,
+    /// The least frequency of the ADC's clock, in Hz.
+    slowest: u64,
+    /// Half cycles of the ADC's clock that a calibration takes.
+    calibration: u64,
+    /// What AN1065 says holds.
+    an1065: bool,
+    /// The parameter with the voltage of VREFBUF, on a chip with one. Such a
+    /// chip has ADDIS, OFFSUC and CALSUC too.
+    vrefbuf: Option<&'static str>,
+}
+
+/// DS table 3-2 has the pins, and sections 14.3.6 and 14.10.8 the channels.
+const F030: Traits = Traits {
+    pins: &[
+        ('A', 0),
+        ('A', 1),
+        ('A', 2),
+        ('A', 3),
+        ('A', 4),
+        ('A', 5),
+        ('A', 6),
+        ('A', 7),
+        ('B', 0),
+        ('B', 1),
+    ],
+    temperature: 11,
+    vrefint: 12,
+    idle_channels: 0,
+    ts_temp: "tS_temp",
+    slowest: 1_000_000,
+    calibration: CALIBRATION,
+    an1065: true,
+    vrefbuf: None,
+};
+
+/// PY32F002B Datasheet V1.8 table 3-2 has the pins, and table 5-22 the clock.
+/// Its Reference Manual V1.0 has the channels in sections 13.3.6 and 13.10.8.
+const F002B: Traits = Traits {
+    pins: &[('B', 1), ('A', 3), ('A', 4), ('A', 6), ('A', 7), ('C', 0), ('B', 6), ('B', 0)],
+    temperature: 8,
+    vrefint: 9,
+    idle_channels: 0xF << 10,
+    ts_temp: "tS_setup",
+    slowest: 800_000,
+    calibration: F002B_CALIBRATION,
+    an1065: false,
+    vrefbuf: Some("VREF15"),
+};
+
+impl Traits {
+    /// The channels, as bits of ADC_CHSELR.
+    fn channels(&self) -> u32 {
+        ((1 << self.pins.len()) - 1) | 1 << self.temperature | 1 << self.vrefint
+    }
+
+    /// The flags of ADC_CCSR that say how a calibration went.
+    fn outcomes(&self) -> u32 {
+        if self.vrefbuf.is_some() { CALSUC | OFFSUC } else { CALFAIL }
+    }
+}
 
 /// The temperature sensor of a chip.
 #[derive(Clone, Copy, Debug)]
@@ -319,14 +439,37 @@ pub fn calibration(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
     let sensor = Sensor::new(voltages);
     let high = if chip.chip == "PY32F003" && is_x7(&chip.name) { 105.0 } else { 85.0 };
     let result = |celsius| u32::from(code(sensor.volts(celsius), 3.3));
-    let vrefint = voltages.get("VREFINT").expect("the chip has a VREFINT").as_uv();
-    let digits = format!("{:04}", (vrefint + 500) / 1000);
-    let bcd = u32::from_str_radix(&digits, 16).expect("digits");
+    let bcd = millivolts_in_bcd(voltages, "VREFINT");
     vec![
         (TS_CAL1, result(30.0)),
         (TS_CAL2, result(high)),
         (VREFINT_CAL, bcd << 16 | (!bcd & 0xFFFF)),
     ]
+}
+
+/// The same of a PY32F002B, as the words of [`F002B_FACTORY`] have it.
+///
+/// They have VREFINT and VREFBUF at 1.5 V, in millivolts as four BCD digits in
+/// the upper half (PY32F002B Reference Manual V1.0 table 4-4, and the example
+/// under table 5-28 of its Datasheet V1.8).
+///
+/// Section 13.8 of the manual has the temperature sensor's at 0x1FFF_0F14 and
+/// 0x1FFF_0F18, as on the PY32F030, but table 3-2 has nothing there. The model
+/// has them nowhere, so reading them is a fault.
+// TODO: check on hardware where those are, and what the lower halves hold,
+// which are 0 here. Table 4-4 does not say. The trim of VREFBUF at 0x1FFF_014C
+// is a fault too, as section 13.10.3 does not have the bits of ADC_CR that it
+// is for.
+pub fn calibration_f002b(_: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
+    let word = |symbol| millivolts_in_bcd(voltages, symbol) << 16;
+    vec![(F002B_VREFINT_CAL, word("VREFINT")), (F002B_VREFBUF_CAL, word("VREF15"))]
+}
+
+/// The voltage `symbol` in millivolts, as four BCD digits.
+fn millivolts_in_bcd(voltages: &Voltages, symbol: &str) -> u32 {
+    let microvolts = voltages.get(symbol).expect("the chip has the reference").as_uv();
+    let digits = format!("{:04}", (microvolts + 500) / 1000);
+    u32::from_str_radix(&digits, 16).expect("digits")
 }
 
 /// Whether the part `name` is one for up to 105 °C, such as the PY32F003F68P7-E
@@ -335,9 +478,9 @@ fn is_x7(name: &str) -> bool {
     name.split('-').next().is_some_and(|name| name.ends_with('7'))
 }
 
-/// The ADC's 12-bit result for `volts` with VCC at `vcc`. Section 14.8.
-fn code(volts: f64, vcc: f64) -> u16 {
-    (FULL_SCALE * volts / vcc).round().clamp(0.0, FULL_SCALE) as u16
+/// The ADC's 12-bit result for `volts` on the reference `full`. Section 14.8.
+fn code(volts: f64, full: f64) -> u16 {
+    (FULL_SCALE * volts / full).round().clamp(0.0, FULL_SCALE) as u16
 }
 
 /// The registers of the ADC, with the reset values of section 14.10.
@@ -357,10 +500,24 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// Add the ADC, with its DMA request `<name>_DMA`.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F030, description, chip, cx);
+}
+
+/// Add the PY32F002B's ADC, with its signal `<name>_VREFBUF`.
+pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F002B, description, chip, cx);
+}
+
+fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
     let signal = format!("{name}_DMA");
-    let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == "tS_temp");
+    let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == traits.ts_temp);
     let ts_temp = ts_temp.and_then(|parameter| parameter.time()?.minimum);
     let request = cx.signal(&signal);
     let watchdog = cx.signal(&format!("{name}_AWD_OUT"));
@@ -369,7 +526,13 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         there.then(|| cx.signal(&trigger_output_of(timer)))
     };
     let triggers = ["TIM1", "TIM3"].map(trigger);
+    let vrefbuf = traits.vrefbuf.map(|symbol| {
+        let on = cx.signal(&format!("{name}_VREFBUF"));
+        let volts = cx.voltages.get(symbol).expect("the chip has a VREFBUF").as_volts();
+        (cx.sim.add_driver(on, INTERNAL), volts)
+    });
     let wiring = Wiring {
+        vrefbuf,
         request: cx.sim.add_driver(request, INTERNAL),
         watchdog: cx.sim.add_driver(watchdog, INTERNAL),
         ready: cx.signal(&ready_of(&signal)),
@@ -377,10 +540,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         rails: cx.sim.rails(cx.sim.component()),
         vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         sensor: Sensor::new(&cx.voltages),
-        ts_temp: ts_temp.expect("the chip has a tS_temp"),
+        ts_temp: ts_temp.expect("the chip has a least sampling time"),
         temperature: cx.temperature,
     };
-    let regs = Regs::new(description, cx.gate(name), irq, wiring);
+    let regs = Regs::new(traits, description, cx.gate(name), irq, wiring);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -399,6 +562,8 @@ struct Wiring {
     rails: Option<Rails>,
     /// This chip's internal reference, in volts.
     vrefint: f64,
+    /// What says that VREFBUF is on, and its voltage, in volts.
+    vrefbuf: Option<(DriverId, f64)>,
     sensor: Sensor,
     /// The least sampling time of the sensor.
     ts_temp: Time,
@@ -580,6 +745,7 @@ impl AdcClock {
 /// The registers.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -589,6 +755,8 @@ pub struct Regs {
     ier: u32,
     aden: bool,
     adstart: bool,
+    /// VREFBUF_EN in ADC_CR, and since when it is set.
+    vrefbuf_since: Option<Time>,
     cfgr1: u32,
     cfgr2: u32,
     smpr: u32,
@@ -639,8 +807,15 @@ fn hasty(by: &'static str, cx: &mut BusCx) {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, gate: Gate, irq: u32, wiring: Wiring) -> Self {
+    fn new(
+        traits: &'static Traits,
+        description: &PeripheralDescription,
+        gate: Gate,
+        irq: u32,
+        wiring: Wiring,
+    ) -> Self {
         Regs {
+            traits,
             base: description.base,
             names: Names::new(description),
             gate,
@@ -650,6 +825,7 @@ impl Regs {
             ier: 0,
             aden: false,
             adstart: false,
+            vrefbuf_since: None,
             cfgr1: 0,
             cfgr2: 0,
             smpr: 0,
@@ -712,6 +888,17 @@ impl Regs {
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for VCC" })
     }
 
+    /// The voltage of the full scale, with VCC at `vcc`: VREFBUF if it is on.
+    fn full_scale(&self, vcc: f64, cx: &mut BusCx) -> f64 {
+        let (Some(since), Some((_, volts))) = (self.vrefbuf_since, self.wiring.vrefbuf) else {
+            return vcc;
+        };
+        if cx.time() < since + VREFBUF_START {
+            hasty("an ADC conversion within 15 us of VREFBUF's start", cx);
+        }
+        volts
+    }
+
     /// Hold PCLK and the gate while the ADC runs.
     fn hold(&self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
@@ -727,9 +914,14 @@ impl Regs {
         self.adstart && self.cfgr1 & WAIT != 0 && self.isr & EOC != 0
     }
 
+    /// The channels that ADC_CHSELR selects.
+    fn channels(&self) -> u32 {
+        self.chselr & self.traits.channels()
+    }
+
     /// The channel after `after` in the sequence, or its first.
     fn following(&self, after: Option<usize>) -> Option<usize> {
-        let selected = |channel: &usize| self.chselr >> channel & 1 != 0;
+        let selected = |channel: &usize| self.channels() >> channel & 1 != 0;
         let mut channels = 0..32;
         if self.cfgr1 & SCANDIR != 0 {
             channels
@@ -757,24 +949,23 @@ impl Regs {
     fn check_pins(&self, vcc: f64, cx: &BusCx) -> Result<(), PeripheralFault> {
         let volts = |channel| {
             let rails = self.wiring.rails?;
-            cx.nets.voltage(Regs::net(channel, cx), rails.gnd)
+            cx.nets.voltage(self.net(channel, cx), rails.gnd)
         };
-        if (0..10).filter_map(volts).any(|volts| volts > vcc + 0.3) {
+        if (0..self.traits.pins.len()).filter_map(volts).any(|volts| volts > vcc + 0.3) {
             return undefined("an ADC conversion with an ADC pin at more than VCC + 0.3 V");
         }
         Ok(())
     }
 
-    /// The net of ADC_IN0 to ADC_IN9, on PA0 to PA7, PB0 and PB1 (DS table
-    /// 3-2).
-    fn net(channel: usize, cx: &BusCx) -> NetId {
-        let (port, pin) = if channel < 8 { ('A', channel) } else { ('B', channel - 8) };
+    /// The net of a channel that is on a pin.
+    fn net(&self, channel: usize, cx: &BusCx) -> NetId {
+        let (port, pin) = self.traits.pins[channel];
         cx.shared::<Shared>().inputs[&port].pads[pin].net
     }
 
-    /// The voltage of ADC_IN0 to ADC_IN9, if it is known.
+    /// The voltage of a channel that is on a pin, if it is known.
     fn pin(&self, channel: usize, cx: &mut BusCx) -> Option<f64> {
-        let net = Regs::net(channel, cx);
+        let net = self.net(channel, cx);
         let volts = self.wiring.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
         if volts.is_none() {
             cx.report(match cx.nets.level(net) {
@@ -785,14 +976,22 @@ impl Regs {
         volts
     }
 
-    /// VREFINT, in a conversion that takes `halves` half cycles of the ADC's
-    /// clock.
-    fn reference(&self, halves: u64, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+    /// VREFINT, in a conversion of `sampling` and `converting` half cycles of
+    /// the ADC's clock.
+    fn reference(
+        &self,
+        (sampling, converting): (u64, u64),
+        cx: &mut BusCx,
+    ) -> Result<f64, PeripheralFault> {
         let Some(since) = self.vrefint_since else {
             return undefined("a conversion of VREFINT with VREFEN clear");
         };
-        if self.lasting(halves, cx) < VREFINT_CONVERSION {
-            hasty("an ADC conversion of VREFINT in less than 20 us", cx);
+        if self.traits.an1065 {
+            if self.lasting(sampling + converting, cx) < VREFINT_CONVERSION {
+                hasty("an ADC conversion of VREFINT in less than 20 us", cx);
+            }
+        } else if self.lasting(sampling, cx) < INTERNAL_SAMPLING {
+            hasty("an ADC sample of VREFINT shorter than 20 us", cx);
         }
         if cx.time() < since + VREFINT_START {
             hasty("an ADC conversion of VREFINT within 15 us of VREFEN", cx);
@@ -816,7 +1015,7 @@ impl Regs {
             return undefined("the ADC's temperature sensor outside -40 to 110 degrees C");
         }
         if self.lasting(halves, cx) < self.wiring.ts_temp {
-            hasty("an ADC sample of the temperature sensor shorter than tS_temp", cx);
+            hasty("an ADC sample of the temperature sensor shorter than its least", cx);
         }
         if cx.time() < since + TEMPERATURE_START {
             hasty("an ADC conversion of the temperature sensor within 120 us of TSEN", cx);
@@ -840,13 +1039,16 @@ impl Regs {
     ) -> Result<Option<u16>, PeripheralFault> {
         let vcc = self.vcc(cx)?;
         self.check_pins(vcc, cx)?;
-        let volts = match channel {
-            VREFINT => Some(self.reference(sampling + converting, cx)?),
-            TEMPERATURE => Some(self.sensor(sampling, cx)?),
-            channel => self.pin(channel, cx),
+        let volts = if channel == self.traits.vrefint {
+            Some(self.reference((sampling, converting), cx)?)
+        } else if channel == self.traits.temperature {
+            Some(self.sensor(sampling, cx)?)
+        } else {
+            self.pin(channel, cx)
         };
+        let full = self.full_scale(vcc, cx);
         self.isr |= EOSMP;
-        Ok(volts.map(|volts| code(volts, vcc)))
+        Ok(volts.map(|volts| code(volts, full)))
     }
 
     /// The conversion of `channel` ends, with the 12-bit `code` if it is known:
@@ -932,6 +1134,9 @@ impl Regs {
     /// The calibration is done.
     fn calibrated(&mut self, cx: &mut BusCx) {
         self.calibrating = None;
+        if self.traits.vrefbuf.is_some() {
+            self.ccsr |= if self.ccsr & CALSEL != 0 { CALSUC | OFFSUC } else { OFFSUC };
+        }
         self.ready_at = cx.cycle + self.clock(cx).cycles(AFTER_CALIBRATION);
         self.hold(false, cx);
     }
@@ -973,6 +1178,7 @@ impl Regs {
             reg::CR => {
                 bit(self.aden, ADEN)
                     | bit(self.adstart, ADSTART)
+                    | bit(self.vrefbuf_since.is_some(), VREFBUF_EN)
                     | bit(self.calibrating.is_some(), ADCAL)
             }
             reg::CFGR1 => self.cfgr1,
@@ -996,8 +1202,33 @@ impl Regs {
         })
     }
 
-    /// Set ADCAL, ADEN, ADSTP or ADSTART. Writing 0 to them does nothing.
+    /// Set ADCAL, ADEN, ADDIS, ADSTP or ADSTART. Writing 0 to them does
+    /// nothing. VREFBUF_EN is as written.
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if let Some((on, _)) = self.wiring.vrefbuf {
+            if value & VREFBUF_SEL != 0 {
+                return refused("VREFBUF at another voltage than 1.5 V (Vrefbuff_sel in ADC_CR)");
+            }
+            let enabled = value & VREFBUF_EN != 0;
+            if enabled != self.vrefbuf_since.is_some() {
+                self.vrefbuf_since = enabled.then(|| cx.time());
+                cx.drive(on, if enabled { Drive::High } else { Drive::Low });
+            }
+        }
+        if value & ADDIS != 0 {
+            if !self.aden {
+                return undefined(
+                    "ADDIS with ADEN clear, which the hardware clears after a single sequence",
+                );
+            }
+            if self.adstart || value & ADSTART != 0 {
+                return undefined("ADDIS with ADSTART set");
+            }
+            // TODO: measure on hardware how long ADDIS stays set (the model:
+            // not at all).
+            self.stop(cx);
+            return Ok(());
+        }
         if value & ADCAL != 0 && self.calibrating.is_none() {
             if self.aden || value & ADEN != 0 {
                 return undefined("ADCAL with ADEN set");
@@ -1005,8 +1236,9 @@ impl Regs {
             if self.cfgr2 & CKMODE_HSI != 0 {
                 return undefined("ADCAL with the ADC on the HSI, not PCLK");
             }
-            self.ccsr &= !CALFAIL;
-            self.calibrating = Some(cx.cycle + self.clock(cx).cycles(CALIBRATION));
+            self.ccsr &= !self.traits.outcomes();
+            let halves = self.traits.calibration;
+            self.calibrating = Some(cx.cycle + self.clock(cx).cycles(halves));
             self.hold(true, cx);
         }
         let was_enabled = self.aden;
@@ -1047,10 +1279,11 @@ impl Regs {
     /// Set ADSTART.
     fn start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.cfgr1;
-        if self.chselr == 0 {
+        if self.channels() == 0 {
             return undefined("ADSTART with no channel in ADC_CHSELR");
         }
-        if self.chselr == 1 && mode & (CONT | DISCEN) != 0 && mode & SCANDIR == 0 {
+        let alone = self.traits.an1065 && self.chselr == 1;
+        if alone && mode & (CONT | DISCEN) != 0 && mode & SCANDIR == 0 {
             return undefined(
                 "converting ADC channel 0 alone with CONT or DISCEN but without SCANDIR, which \
                  AN1065 says fails",
@@ -1058,9 +1291,7 @@ impl Regs {
         }
         if mode & AWDEN != 0 {
             if mode & AWDSGL != 0 && mode & AWDCH == 0 {
-                return undefined(
-                    "an ADC watchdog on channel 0 alone, which AN1065 says has no effect",
-                );
+                return undefined("an ADC watchdog on channel 0 alone, which has no effect");
             }
             let low = u32::from(!self.raw_mask() & 0xFFF);
             // HT's reset value is the top of the range, whatever the
@@ -1071,7 +1302,7 @@ impl Regs {
         }
         let (hz, vcc) = (self.hz(cx), self.vcc(cx)?);
         let most = if vcc < 2.3 { 6_000_000 } else { 12_000_000 };
-        if !(1_000_000..=most).contains(&hz) {
+        if !(self.traits.slowest..=most).contains(&hz) {
             let (kind, time) = (FindingKind::ClockFrequency, cx.time());
             let by = "the ADC, whose clock is outside its range";
             cx.report(Finding { kind, net: None, time, by, component: () });
@@ -1093,14 +1324,14 @@ impl Regs {
         if self.aden && changed & RESSEL != 0 {
             return undefined("a change of RESSEL with ADEN set");
         }
-        if self.aden && changed & !value & CONT != 0 {
+        if self.traits.an1065 && self.aden && changed & !value & CONT != 0 {
             return undefined("clearing CONT with ADEN set, which AN1065 says fails");
         }
         if value & (CONT | DISCEN) == CONT | DISCEN {
             return undefined("CONT together with DISCEN in ADC_CFGR1");
         }
         self.check_trigger(value)?;
-        if value & AWDEN != 0 && CHANNELS >> ((value & AWDCH) >> 26) & 1 == 0 {
+        if value & AWDEN != 0 && self.traits.channels() >> ((value & AWDCH) >> 26) & 1 == 0 {
             return refused("a reserved channel in AWDCH");
         }
         if changed & SCANDIR != 0 {
@@ -1130,16 +1361,21 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        let vrefbuf = self.traits.vrefbuf.is_some();
         let bits = match offset {
             reg::ISR | reg::IER => FLAGS,
+            reg::CR if vrefbuf => ADCAL | VREFBUF_SEL | VREFBUF_EN | ADSTP | ADSTART | ADDIS | ADEN,
             reg::CR => ADCAL | ADSTP | ADSTART | ADEN,
             reg::CFGR1 => CFGR1_BITS,
             reg::CFGR2 => CKMODE,
             reg::SMPR => SMP,
             reg::TR => TR_BITS,
-            reg::CHSELR => CHANNELS,
+            reg::CHSELR => self.traits.channels() | self.traits.idle_channels,
             reg::DR => 0xFFFF,
-            reg::CCSR => CALON | CALFAIL | CALSMP | CALSEL,
+            reg::CCSR if vrefbuf && value & CALSET_CALBYP != 0 => {
+                return refused("CALSET and CALBYP in ADC_CCSR");
+            }
+            reg::CCSR => CALON | self.traits.outcomes() | CALSMP | CALSEL,
             reg::CCR => TSEN | VREFEN,
             offset => return Err(self.names.no_model(offset)),
         };
@@ -1160,9 +1396,7 @@ impl Regs {
             reg::TR => self.tr = value,
             reg::CHSELR if self.chselr != value => {
                 if self.aden {
-                    return undefined(
-                        "a change of the ADC's channels with ADEN set, which AN1065 says fails",
-                    );
+                    return undefined("a change of the ADC's channels with ADEN set");
                 }
                 self.chselr = value;
                 self.next = None;
@@ -1171,7 +1405,8 @@ impl Regs {
                 if self.calibrating.is_some() {
                     return undefined("a write to ADC_CCSR during a calibration");
                 }
-                self.ccsr = value & (CALSMP | CALSEL) | self.ccsr & CALFAIL & !value;
+                let outcomes = self.ccsr & self.traits.outcomes() & !value;
+                self.ccsr = value & (CALSMP | CALSEL) | outcomes;
             }
             reg::CCR => {
                 let since = |bit, was: Option<Time>| {

@@ -59,6 +59,26 @@
 //!   15.3.3 and 15.3.4 do not say whether it ends the lock
 //! - the comparators as ETR, clears or captures of the timers, which
 //!   [`crate::syscfg`] and [`crate::timer`] refuse
+//!
+//! The PY32F002B's comparators ([`add_f002b`]) differ in what follows. By
+//! the PY32F002B Reference Manual V1.0 chapter 14 and the PY32F002B Datasheet
+//! V1.8 tables 5-25, 5-28 and 5-29:
+//!
+//! - They have other inputs, one speed, and no hysteresis and no lock. Only
+//!   COMP1 has WINMODE.
+//! - The positive input of COMP2 can be VREFCMP: 1 to 16 sixteenths, by
+//!   COMP1_CSR's COMP_VCDIV, of VREFBUF or, with COMP_VCSEL, of VCC. It takes
+//!   up to 15 µs to start after COMP_VCDIV_EN.
+//! - VREFBUF is the ADC's (see [`crate::adc`]). VREFCMP from it while ADC_CR
+//!   has it off is a fault, and so is VREFCMP from VCC while it is on, as
+//!   "VREFBUF is not available" then.
+//! - They run on in Stop mode on either regulator (section 14.3.5).
+// TODO: check on hardware: whether COMP_VCDIV_EN switches VREFBUF on by itself.
+// Section 14.4.1 of the manual says so of VREFINT alone. And what else
+// COMP_VCSEL makes unavailable: the same section has VREFINT there too, which
+// the ADC's model does not know of.
+// TODO: an input above VCC - 1.5 V, the end of the PY32F002B's range in table
+// 5-25, as a finding.
 
 use std::iter;
 use std::sync::Arc;
@@ -74,6 +94,7 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
+use crate::adc::VREFBUF_START;
 use crate::kernel::Kernel;
 use crate::rcc::COMPSEL;
 
@@ -97,6 +118,17 @@ const MEDIUM_SPEED: u32 = 0b01 << 18;
 pub const COMP_OUT: u32 = 1 << 30;
 pub const LOCK: u32 = 1 << 31;
 const BOTH_HAVE: u32 = EN | INMSEL | INPSEL | WINMODE | POLARITY | PWRMODE | COMP_OUT | LOCK;
+
+// The PY32F002B's: PY32F002B Reference Manual V1.0 sections 14.4.1 and 14.4.3.
+/// INNSEL of COMP1 and INMSEL of COMP2.
+pub const F002B_INMSEL: u32 = 1 << 5;
+/// In COMP2_CSR only: VREFCMP, not PA3.
+pub const F002B_INPSEL: u32 = 1 << 9;
+/// In COMP1_CSR only, as the next two and WINMODE are.
+pub const VCDIV: u32 = 0xF << 22;
+pub const VCDIV_EN: u32 = 1 << 26;
+pub const VCSEL: u32 = 1 << 27;
+const F002B_BOTH_HAVE: u32 = EN | F002B_INMSEL | POLARITY | COMP_OUT;
 
 // COMPx_FR, sections 15.4.2 and 15.4.4.
 pub const FLTEN: u32 = 1 << 0;
@@ -124,6 +156,47 @@ const SCALER_START: Time = Time::from_us(200);
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
 
+/// tstart_VREFCMP, at most. PY32F002B Datasheet V1.8 table 5-29.
+const VREFCMP_START: Time = Time::from_us(15);
+
+/// What the comparators of the chips differ in.
+struct Traits {
+    /// The bits of COMP1_CSR and COMP2_CSR.
+    bits: [u32; 2],
+    /// The bits that the other comparator looks at: what selects the positive
+    /// input, for the window mode, and for COMP2, what only COMP1 has.
+    wired: &'static [u32],
+    /// The one of these that switches a reference on.
+    reference: u32,
+    /// The inputs that the registers select.
+    inputs: fn(&Regs, &BusCx) -> Result<Inputs, PeripheralFault>,
+    /// The propagation delay of a rising and of a falling comparison, in high
+    /// speed and in medium speed mode.
+    delay: [[Time; 2]; 2],
+    /// High speed mode does not work on the low-power regulator.
+    needs_main_regulator: bool,
+}
+
+const F030: Traits = Traits {
+    bits: [BOTH_HAVE | HYST | SCALER_EN, BOTH_HAVE],
+    wired: &[1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN],
+    reference: SCALER_EN,
+    inputs: Regs::inputs,
+    delay: [[DELAY[0]; 2], [DELAY[1]; 2]],
+    needs_main_regulator: true,
+};
+
+/// PY32F002B Datasheet V1.8 table 5-25 has the delays, 200 ns "from low to
+/// high" and 150 ns "from high to low", typical.
+const F002B: Traits = Traits {
+    bits: [F002B_BOTH_HAVE | WINMODE | VCDIV | VCDIV_EN | VCSEL, F002B_BOTH_HAVE | F002B_INPSEL],
+    wired: &[F002B_INPSEL, 1 << 22, 1 << 23, 1 << 24, 1 << 25, VCDIV_EN, VCSEL],
+    reference: VCDIV_EN,
+    inputs: Regs::f002b_inputs,
+    delay: [[Time::from_ns(200), Time::from_ns(150)]; 2],
+    needs_main_regulator: false,
+};
+
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside it loads.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -133,13 +206,24 @@ const BY: &str = "a comparator's input";
 
 /// Add a comparator, with its output `<name>_OUT`.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F030, description, cx);
+}
+
+/// Add a comparator of the PY32F002B, with its output `<name>_OUT`. The signal
+/// `ADC_VREFBUF` says that VREFBUF is on.
+pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F002B, description, cx);
+}
+
+fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
     let which = match description.name.as_str() {
         "COMP1" => 0,
         "COMP2" => 1,
         name => panic!("{name} is neither COMP1 nor COMP2"),
     };
-    let wiring = Wiring::new(which, cx);
+    let wiring = Wiring::new(traits, which, cx);
     let regs = Regs {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -147,7 +231,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         wiring: Arc::new(wiring),
         csr: 0,
         fr: 0,
-        scaler_since: Time::ZERO,
+        reference_since: Time::ZERO,
         enabled: None,
         above: false,
         clear: true,
@@ -158,52 +242,52 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         driven: None,
         aimed: None,
         aimed_at: Time::ZERO,
+        supply: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// The nets by which a comparator tells the other what both need, one for each
-/// of [`WIRED`].
-type Wires<T> = [T; 5];
-
-/// The bits of a comparator's register that the other looks at: INPSEL and
-/// WINMODE, and for COMP2, those that only COMP1 has.
-const WIRED: Wires<u32> = [1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN];
-
 /// What a comparator is connected to.
 struct Wiring {
     out: DriverId,
-    /// This comparator's bits [`WIRED`].
-    own: Wires<DriverId>,
+    /// This comparator's bits [`Traits::wired`].
+    own: Vec<DriverId>,
     /// The other's.
-    others: Wires<NetId>,
+    others: Vec<NetId>,
     /// The comparator proper, which registers aim at its inputs.
     crossing: InputId,
+    /// Two that see VCC rise and fall, while a part of it is compared.
+    supply: [InputId; 2],
     rails: Rails,
     /// This chip's internal reference, in volts.
     vrefint: f64,
+    /// High while VREFBUF is on, and its voltage, in volts, on a chip with it.
+    vrefbuf: Option<(NetId, f64)>,
 }
 
 impl Wiring {
-    fn new(which: usize, cx: &mut Context) -> Self {
-        let mut wires = |which: usize| {
-            WIRED.map(|bit| cx.signal(&format!("COMP{}_CSR{}", which + 1, bit.trailing_zeros())))
+    fn new(traits: &Traits, which: usize, cx: &mut Context) -> Self {
+        let mut wires = |which: usize| -> Vec<NetId> {
+            let name = |bit: &u32| format!("COMP{}_CSR{}", which + 1, bit.trailing_zeros());
+            traits.wired.iter().map(|bit| cx.signal(&name(bit))).collect()
         };
         let (own, others) = (wires(which), wires(1 - which));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
-        let rails = cx.sim.rails(cx.sim.component()).expect("a PY32F030 has rails");
-        let (net, against, volts) = resting(rails);
+        let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
+        let vrefbuf = cx.voltages.get("VREF15").map(|voltage| voltage.as_volts());
+        let vrefbuf = vrefbuf.map(|volts| (cx.signal("ADC_VREFBUF"), volts));
+        let mut crossing = || {
+            let (net, against, volts) = resting(rails);
+            cx.sim.nets_mut().add_movable_crossing(net, against, volts.as_volts(), Time::ZERO)
+        };
         Wiring {
+            crossing: crossing(),
+            supply: [crossing(), crossing()],
             out: cx.sim.add_driver(out, INTERNAL),
-            own: own.map(|net| cx.sim.add_driver(net, INTERNAL)),
+            own: own.into_iter().map(|net| cx.sim.add_driver(net, INTERNAL)).collect(),
             others,
-            crossing: cx.sim.nets_mut().add_movable_crossing(
-                net,
-                against,
-                volts.as_volts(),
-                Time::ZERO,
-            ),
+            vrefbuf,
             rails,
             vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         }
@@ -220,7 +304,10 @@ fn resting(rails: Rails) -> Aim {
 
 /// Catch up, and again when something that matters changes.
 async fn behaviour(cx: Cx<Regs>) {
-    let others = cx.regs(|regs| regs.wiring.others);
+    let (others, buffer, vcc) = cx.regs(|regs| {
+        let wiring = &regs.wiring;
+        (wiring.others.clone(), wiring.vrefbuf.map(|(on, _)| on), wiring.rails.vcc)
+    });
     loop {
         let wake = cx.access(|regs, bus| {
             let wake = regs.catch_up(bus);
@@ -232,7 +319,9 @@ async fn behaviour(cx: Cx<Regs>) {
         });
         let input = cx.regs(|regs| regs.enabled.and(regs.aimed)).map(|(net, ..)| net);
         if let Some(input) = input {
-            let nets = others.into_iter().chain([input]).map(|net| cx.changed(net));
+            let vcc = cx.regs(|regs| regs.supply).map(|_| vcc);
+            let nets = others.iter().copied().chain([input]).chain(buffer).chain(vcc);
+            let nets = nets.map(|net| cx.changed(net));
             let cycles = wake.map(|cycle| cx.until(cycle));
             first([cx.written(), cx.clock_changed()].into_iter().chain(cycles).chain(nets)).await;
         } else {
@@ -254,13 +343,16 @@ struct Inputs {
     /// The negative input is a voltage above a net.
     against: NetId,
     volts: f64,
-    /// It is a part of VREFINT, and the scaler has been on since then.
-    scaler: Option<Time>,
+    /// When the reference that is one of them has started.
+    started: Option<Time>,
+    /// VCC, if that is what the reference is a part of.
+    vcc: Option<Voltage>,
 }
 
 /// The registers, and the comparator behind them.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -270,8 +362,8 @@ pub struct Regs {
     /// COMPx_CSR, but for COMP_OUT.
     csr: u32,
     fr: u32,
-    /// When SCALER_EN was last set.
-    scaler_since: Time,
+    /// When [`Traits::reference`] was last set.
+    reference_since: Time,
     enabled: Option<Enabled>,
     /// The comparison.
     above: bool,
@@ -290,6 +382,8 @@ pub struct Regs {
     /// What the crossing compares, and since when.
     aimed: Option<Aim>,
     aimed_at: Time,
+    /// The VCC that [`Wiring::supply`] watches.
+    supply: Option<Voltage>,
 }
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -310,16 +404,78 @@ impl Regs {
         usize::from(self.csr & PWRMODE == MEDIUM_SPEED)
     }
 
-    /// The other comparator's bits [`WIRED`], as a register has them.
+    /// The other comparator's bits [`Traits::wired`], as a register has them.
     fn others(&self, cx: &BusCx) -> u32 {
-        iter::zip(WIRED, self.wiring.others)
+        iter::zip(self.traits.wired, &self.wiring.others)
+            .map(|(&bit, &net)| (bit, net))
             .filter(|&(_, net)| cx.nets.level(net) == Level::High)
             .fold(0, |bits, (bit, _)| bits | bit)
     }
 
-    /// COMP1_CSR's HYST and SCALER_EN.
+    /// The bits of COMP1_CSR that are for both comparators.
     fn common(&self, cx: &BusCx) -> u32 {
         if self.which == 0 { self.csr } else { self.others(cx) }
+    }
+
+    /// When the bit of COMP1_CSR that switches a reference on was last set.
+    fn reference_since(&self, cx: &BusCx) -> Time {
+        if self.which == 0 {
+            return self.reference_since;
+        }
+        let index = self.traits.wired.iter().position(|&bit| bit == self.traits.reference);
+        let net = self.wiring.others[index.expect("COMP2 needs the bit")];
+        cx.nets.stretch_at(net, cx.time()).0
+    }
+
+    /// The PY32F002B's inputs: PY32F002B Reference Manual V1.0 sections 14.4.1
+    /// and 14.4.3.
+    fn f002b_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        let own = self.csr;
+        let minus = match (self.which, own & F002B_INMSEL != 0) {
+            (0, false) => ('B', 0),
+            (0, true) => ('B', 1),
+            (_, false) => ('A', 4),
+            (_, true) => ('A', 3),
+        };
+        let against = pads(minus);
+        let window = self.which == 0 && own & WINMODE != 0;
+        let select = if window { self.others(cx) } else { own };
+        if select & F002B_INPSEL != 0 {
+            // Against the pin, a voltage above ground is as ground against that
+            // much below the pin.
+            let (volts, started, vcc) = self.vrefcmp(cx)?;
+            let plus = self.wiring.rails.gnd;
+            return Ok(Inputs { plus, against, volts: -volts, started: Some(started), vcc });
+        }
+        let plus = if self.which == 0 && !window { ('B', 1) } else { ('A', 3) };
+        Ok(Inputs { plus: pads(plus), against, volts: 0.0, started: None, vcc: None })
+    }
+
+    /// VREFCMP, in volts, when it has started, and VCC if it is a part of that.
+    fn vrefcmp(&self, cx: &BusCx) -> Result<(f64, Time, Option<Voltage>), PeripheralFault> {
+        let csr = self.common(cx);
+        if csr & VCDIV_EN == 0 {
+            return undefined("a comparator on VREFCMP without COMP1_CSR's COMP_VCDIV_EN");
+        }
+        let part = f64::from(((csr & VCDIV) >> 22) + 1) / 16.0;
+        let started = self.reference_since(cx) + VREFCMP_START;
+        let (buffer, volts) = self.wiring.vrefbuf.expect("the chip has a VREFBUF");
+        let (since, level) = cx.nets.stretch_at(buffer, cx.time());
+        match (csr & VCSEL != 0, level == Level::High) {
+            (false, true) => Ok((volts * part, started.max(since + VREFBUF_START), None)),
+            (false, false) => {
+                undefined("a comparator on a part of VREFBUF, which ADC_CR's Vref_buffere has off")
+            }
+            (true, true) => undefined("a comparator on a part of VCC with VREFBUF on"),
+            (true, false) => {
+                let Rails { vcc, gnd } = self.wiring.rails;
+                let Some(vcc) = cx.nets.voltage(vcc, gnd) else {
+                    return refused("a comparator with no voltage known for VCC");
+                };
+                Ok((vcc * part, started, Some(Voltage::from_uv((vcc * 1e6).round() as i64))))
+            }
+        }
     }
 
     fn inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
@@ -333,12 +489,12 @@ impl Regs {
         let Some(&plus) = PLUS[which].get(((select & INPSEL) >> 8) as usize) else {
             return refused("the reserved input 11 of COMP1's INPSEL");
         };
-        let (against, volts, scaler) = self.minus(pads, cx)?;
-        Ok(Inputs { plus: pads(plus), against, volts, scaler })
+        let (against, volts, started) = self.minus(pads, cx)?;
+        Ok(Inputs { plus: pads(plus), against, volts, started, vcc: None })
     }
 
-    /// The negative input: a voltage above a net, and since when the scaler has
-    /// been on, if it is a part of VREFINT.
+    /// The negative input: a voltage above a net, and when the scaler has
+    /// started, if it is a part of VREFINT.
     // TODO: measure on hardware: which of COMP2's INMSEL 0001 and 0010 is half
     // of VREFINT. The table of section 15.4.3 has it as 0010, where that of
     // COMP1 and Puya's HAL, for both comparators, have 0001.
@@ -367,17 +523,14 @@ impl Regs {
         if self.common(cx) & SCALER_EN == 0 {
             return undefined("a comparator on a part of VREFINT without COMP1_CSR's SCALER_EN");
         }
-        let since = match self.which {
-            0 => self.scaler_since,
-            _ => cx.nets.stretch_at(self.wiring.others[4], cx.time()).0,
-        };
-        Ok((rails.gnd, self.wiring.vrefint * quarters / 4.0, Some(since)))
+        let started = self.reference_since(cx) + SCALER_START;
+        Ok((rails.gnd, self.wiring.vrefint * quarters / 4.0, Some(started)))
     }
 
-    /// When the comparator has started.
-    fn ready(&self, enabled: Enabled, scaler: Option<Time>) -> Time {
+    /// When the comparator has started, and the reference that is its input.
+    fn ready(&self, enabled: Enabled, reference: Option<Time>) -> Time {
         let ready = enabled.since + START[self.speed()];
-        scaler.map_or(ready, |since| ready.max(since + SCALER_START))
+        reference.map_or(ready, |started| ready.max(started))
     }
 
     /// What the crossing compares, by the comparison so far.
@@ -397,6 +550,21 @@ impl Regs {
             (self.aimed, self.aimed_at) = (Some(aim), cx.time());
             let (net, against, volts) = aim;
             cx.aim_crossing(self.wiring.crossing, net, against, volts);
+        }
+    }
+
+    /// Have two crossings watch VCC, if the input is a part of it, so that a
+    /// change of it wakes the function.
+    fn watch_supply(&mut self, vcc: Option<Voltage>, cx: &mut BusCx) {
+        if self.supply == vcc {
+            return;
+        }
+        self.supply = vcc;
+        let rails = self.wiring.rails;
+        for (crossing, aside) in iter::zip(self.wiring.supply, [-10, 10]) {
+            let near = |vcc: Voltage| (rails.vcc, rails.gnd, Voltage::from_uv(vcc.as_uv() + aside));
+            let (net, against, volts) = vcc.map_or(resting(rails), near);
+            cx.aim_crossing(crossing, net, against, volts);
         }
     }
 
@@ -427,12 +595,14 @@ impl Regs {
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
         let Some(enabled) = self.enabled else {
             self.aim(resting(self.wiring.rails), cx);
+            self.watch_supply(None, cx);
             return Ok(None);
         };
         let kernel = enabled.kernel;
         self.pass_on(kernel, cx);
-        let inputs = self.inputs(cx)?;
-        let (now, ready) = (cx.time(), self.ready(enabled, inputs.scaler));
+        let inputs = (self.traits.inputs)(self, cx)?;
+        self.watch_supply(inputs.vcc, cx);
+        let (now, ready) = (cx.time(), self.ready(enabled, inputs.started));
         let above = now >= ready && self.compare(&inputs, cx)?;
         if above != self.above {
             self.above = above;
@@ -441,7 +611,10 @@ impl Regs {
             let since = crossed.max(self.aimed_at).max(ready).min(now);
             self.latching = match self.latching {
                 Some(_) => None,
-                None => Some(kernel.at_or_after(since + DELAY[self.speed()], cx)),
+                None => {
+                    let delay = self.traits.delay[self.speed()][usize::from(!above)];
+                    Some(kernel.at_or_after(since + delay, cx))
+                }
             };
             self.pass_on(kernel, cx);
         }
@@ -500,8 +673,7 @@ impl Regs {
     }
 
     fn write_csr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let bits = if self.which == 0 { BOTH_HAVE | HYST | SCALER_EN } else { BOTH_HAVE };
-        if value & !bits != 0 {
+        if value & !self.traits.bits[self.which] != 0 {
             return refused("a reserved bit of COMPx_CSR");
         }
         let writable = if self.csr & LOCK != 0 { PWRMODE } else { !COMP_OUT };
@@ -518,11 +690,11 @@ impl Regs {
             (self.above, self.latched, self.out) = (false, false, false);
             (self.clear, self.latching, self.filtering) = (true, None, None);
         }
-        if changed & value & SCALER_EN != 0 {
-            self.scaler_since = cx.time();
+        if changed & value & self.traits.reference != 0 {
+            self.reference_since = cx.time();
         }
         self.csr = value;
-        for (bit, driver) in iter::zip(WIRED, self.wiring.own) {
+        for (&bit, &driver) in iter::zip(self.traits.wired, &self.wiring.own) {
             if changed & bit != 0 {
                 cx.drive(driver, drive(value & bit != 0));
             }
@@ -543,7 +715,7 @@ impl Regs {
     /// COMP_OUT, which means nothing before the comparator has started.
     fn read_out(&self, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if let Some(enabled) = self.enabled {
-            let ready = self.ready(enabled, self.inputs(cx)?.scaler);
+            let ready = self.ready(enabled, (self.traits.inputs)(self, cx)?.started);
             if cx.time() < ready {
                 cx.report(Finding::busy(cx.time(), "a comparator that has not started yet"));
             }
@@ -593,7 +765,8 @@ impl Registers for Regs {
         if matches!(enabled.kernel, Kernel::Pclk { .. }) {
             return refused("Stop mode while a comparator that is on has PCLK, which stops");
         }
-        if self.speed() == 0 && cx.shared::<Shared>().low_power_regulator {
+        let needs_main = self.traits.needs_main_regulator && self.speed() == 0;
+        if needs_main && cx.shared::<Shared>().low_power_regulator {
             return undefined(
                 "Stop mode on the low-power regulator with a comparator in high speed mode",
             );

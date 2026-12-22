@@ -647,6 +647,15 @@ typical = "1.2 V"
 maximum = "1.23 V"
 checked = true
 
+# DS table 5-28: the buffered reference at 1.5 V, at 25 C.
+[parameter.VREF15]
+type = "voltage"
+minimum = "1.485 V"
+typical = "1.5 V"
+maximum = "1.515 V"
+conditions = "TA = 25 C"
+checked = true
+
 # DS table 5-20: the pull-up of a pad. No table has another for NRST, which has
 # one too (RM figure 7-1).
 [parameter.RPU]

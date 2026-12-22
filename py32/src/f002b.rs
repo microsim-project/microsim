@@ -3,7 +3,8 @@
 //!
 //! What it lacks of them is a fault (see [`lacking`]). Where it has something
 //! else, the peripheral's own module has that: see [`crate::rcc`],
-//! [`crate::pwr`], [`crate::exti`], [`crate::syscfg`] and [`crate::flash`].
+//! [`crate::pwr`], [`crate::exti`], [`crate::syscfg`], [`crate::flash`],
+//! [`crate::adc`] and [`crate::comp`].
 //!
 //! The option bytes alone say what the chip boots from, as it has no boot pin
 //! (section 3.6). The memory shows at address 0 after each reset, until SYSCFG
@@ -17,7 +18,13 @@ use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{BootMemory, Context, PeripheralDescription, Shared, gpio};
 
 use crate::flash::SWDIO_ON_PC0;
-use crate::{Description, exti, flash, pwr, syscfg};
+use crate::{Description, adc, exti, flash, pwr, syscfg};
+
+/// Add the ADC. Section 13.10.4: ADC_CFGR1 has no DMAEN and DMACFG.
+pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    adc::add_f002b(description, chip, cx);
+    lacking::add(description, &[(adc::reg::CFGR1, Lack::Bits(0b11))], cx);
+}
 
 /// Add EXTI. Section 11.3.6: EXTI_EXTICR2 is the last of its kind, as there are
 /// eight lines on pins.

@@ -81,7 +81,7 @@ pub const F002A_FAMILY: Family = Family {
     ..F003_FAMILY
 };
 
-/// The PY32F002B's family, whose ADC and comparators have no models.
+/// The PY32F002B's family.
 pub const F002B_FAMILY: Family = Family {
     // PY32F002B Datasheet V1.8 table 5-14. It has no other setting.
     hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tStab(HSI)" },
@@ -97,7 +97,7 @@ pub const F002B_FAMILY: Family = Family {
     modelled_options: &["SWD_MODE", "BOR_EN", "BOR_LEV", "NBOOT1", "BOOT0", "BOOT_SIZE"],
     strengths: &[],
     factory: &F002B_FACTORY,
-    calibration: |_, _| vec![],
+    calibration: adc::calibration_f002b,
     // PY32F002B Reference Manual V1.0 section 4.3 has it laid out as the
     // PY32F030's.
     unique_id: Some(UniqueId { address: 0x1FFF_0000, ..UNIQUE_ID }),
@@ -105,9 +105,10 @@ pub const F002B_FAMILY: Family = Family {
 };
 
 /// The factory configuration bytes of the PY32F002B that have a model.
-const F002B_FACTORY: [(u32, u32); 7] = {
+const F002B_FACTORY: [(u32, u32); 9] = {
     let ([hsi, lsi], [one, two, three, four, five]) = (rcc::F002B_FACTORY, flash::F002B_FACTORY);
-    [hsi, one, two, three, four, five, lsi]
+    let [vrefint, vrefbuf] = adc::F002B_FACTORY;
+    [vrefint, vrefbuf, hsi, one, two, three, four, five, lsi]
 };
 
 /// The factory configuration bytes of the PY32F002A that have a model:
@@ -150,7 +151,9 @@ fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
         "adc" => (adc::add, adc::REGISTERS, &[]),
         "adc_f002a" => (f002a::add_adc, adc::REGISTERS, &[]),
+        "adc_f002b" => (f002b::add_adc, adc::REGISTERS, &[]),
         "comp" => (comp::add, comp::REGISTERS, comp::SIGNALS),
+        "comp_f002b" => (comp::add_f002b, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),

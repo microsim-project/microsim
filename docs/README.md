@@ -152,7 +152,7 @@ The chips that are currently implemented are:
   the `microsim-py32` crate, without TIM1's channel 4 as the ADC's hardware
   trigger.
 - The Puya [PY32F002B][py32f0], in the same crate, with its GPIO, RCC, PWR,
-  flash, SYSCFG, EXTI, CRC and IWDG alone.
+  flash, SYSCFG, EXTI, ADC, comparators, CRC and IWDG alone.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.
