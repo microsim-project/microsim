@@ -1,0 +1,8 @@
+# The special function registers: interrupt enables and flags, and the RST/NMI
+# pin's control. Which bits they have is the chip's. SLAU445I section 1.14,
+# table 1-8.
+
+[register]
+SFRIE1 = { offset = 0x00, reset = 0x0000, checked = true }
+SFRIFG1 = { offset = 0x02, reset = 0x0082, checked = true }
+SFRRPCR = { offset = 0x04, reset = 0x001C, checked = true }

@@ -1,0 +1,328 @@
+# The MSP430FR2433. SLASE59F and SLAU445I.
+#
+# Its revisions are listed once the models have their errata, SLAZ664.
+
+name = "MSP430FR2433"
+
+# Signals of no peripheral: reset and NMI, Spy-Bi-Wire and JTAG. SLASE59F
+# table 4-2.
+signals = [
+  "RST",
+  "NMI",
+  "SBWTDIO",
+  "SBWTCK",
+  "TEST",
+  "TCK",
+  "TMS",
+  "TDI",
+  "TCLK",
+  "TDO",
+]
+
+[core.msp430x]
+checked = true
+
+# SLASE59F table 6-23. The FRAM's main memory holds the vectors and signatures
+# at 0FF80h to 0FFFFh. The boot loader's ROM, BSL1 at 1000h and BSL2 at
+# 0FFC00h, is not described.
+[memory]
+fram = { start = 0xC400, size = 0x3C00, checked = true }
+info = { start = 0x1800, size = 0x200, checked = true }
+ram = { start = 0x2000, size = 0x1000, checked = true }
+
+# SLASE59F table 3-1.
+[part]
+MSP430FR2433IRGE = { package = "RGE", checked = true }
+MSP430FR2433IYQW = { package = "YQW", checked = true }
+
+# The registers' addresses are from SLASE59F tables 6-24 to 6-44, and the
+# interrupts from table 6-2.
+
+# OFIFG is set after a reset, SLAU445I section 1.14.2, as SFRIFG1's reset
+# value has it.
+[peripheral.SFR]
+kind = "sfr"
+base = 0x0100
+checked = true
+
+[peripheral.PMM]
+kind = "pmm"
+base = 0x0120
+checked = true
+
+[peripheral.SYS]
+kind = "sys"
+base = 0x0140
+interrupts = { system_nmi = 62, user_nmi = 61 }
+checked = true
+
+[peripheral.CS]
+kind = "cs"
+base = 0x0180
+interrupts = { oscillator_fault = 61 }
+checked = true
+
+[peripheral.FRCTL]
+kind = "frctl"
+base = 0x01A0
+interrupts = { bit_error = 62 }
+checked = true
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x01C0
+checked = true
+
+[peripheral.WDT]
+kind = "wdt_a"
+base = 0x01CC
+interrupts = { interval = 51 }
+checked = true
+
+[peripheral.P1]
+kind = "port"
+n = 1
+base = 0x0200
+at = { P1IV = 0x020E }
+interrupts = { global = 46 }
+checked = true
+
+[peripheral.P2]
+kind = "port"
+n = 2
+base = 0x0201
+at = { P2IV = 0x021E }
+interrupts = { global = 45 }
+checked = true
+
+# SLASE59F table 6-33 gives P3SEL1's offset as 0, which is P3IN's. SLAU445I
+# table 8-4 gives 0Ch, as for the other ports: that is taken.
+[peripheral.P3]
+kind = "port_no_interrupt"
+n = 3
+base = 0x0220
+checked = true
+
+[peripheral.RTC]
+kind = "rtc"
+base = 0x0300
+interrupts = { global = 52 }
+checked = true
+
+[peripheral.TA0]
+kind = "timer_a3"
+n = 0
+base = 0x0380
+interrupts = { ccr0 = 60, taiv = 59 }
+checked = true
+
+[peripheral.TA1]
+kind = "timer_a3"
+n = 1
+base = 0x03C0
+interrupts = { ccr0 = 58, taiv = 57 }
+checked = true
+
+[peripheral.TA2]
+kind = "timer_a2"
+n = 2
+base = 0x0400
+interrupts = { ccr0 = 56, taiv = 55 }
+checked = true
+
+[peripheral.TA3]
+kind = "timer_a2"
+n = 3
+base = 0x0440
+interrupts = { ccr0 = 54, taiv = 53 }
+checked = true
+
+[peripheral.MPY32]
+kind = "mpy32"
+base = 0x04C0
+checked = true
+
+[peripheral.eUSCI_A0]
+kind = "eusci_a"
+n = 0
+base = 0x0500
+interrupts = { global = 50 }
+checked = true
+
+[peripheral.eUSCI_A1]
+kind = "eusci_a"
+n = 1
+base = 0x0520
+interrupts = { global = 49 }
+checked = true
+
+[peripheral.eUSCI_B0]
+kind = "eusci_b"
+n = 0
+base = 0x0540
+interrupts = { global = 48 }
+checked = true
+
+[peripheral.BAKMEM]
+kind = "bakmem"
+base = 0x0660
+checked = true
+
+[peripheral.ADC]
+kind = "adc"
+base = 0x0700
+interrupts = { global = 47 }
+checked = true
+
+# What each pad carries besides its port. SLASE59F tables 6-17 to 6-20. af
+# numbers the functions that PxSEL1 and PxSEL0 select as a number: 1 for
+# PxSEL0 alone, 2 for PxSEL1 alone. Of an input and an output at one number,
+# PxDIR selects the input with 0 and the output with 1. eUSCI's functions take
+# their direction from eUSCI. The analog functions are selected by ADCPCTLx in
+# SYSCFG2, and the JTAG functions by the JTAG interface.
+[pad."P1.0"]
+af = { 1 = "eUSCI_B0.STE", 2 = "TA0.CLK" }
+functions = ["ADC.A0", "ADC.VEREF+"]
+checked = true
+
+[pad."P1.1"]
+af = { 1 = "eUSCI_B0.CLK", 2 = ["TA0.CCI1A", "TA0.OUT1"] }
+functions = ["ADC.A1"]
+checked = true
+
+[pad."P1.2"]
+af = { 1 = ["eUSCI_B0.SIMO", "eUSCI_B0.SDA"], 2 = ["TA0.CCI2A", "TA0.OUT2"] }
+functions = ["ADC.A2", "ADC.VEREF-"]
+checked = true
+
+[pad."P1.3"]
+af = { 1 = ["eUSCI_B0.SOMI", "eUSCI_B0.SCL"], 2 = "CS.MCLK" }
+functions = ["ADC.A3"]
+checked = true
+
+[pad."P1.4"]
+af = { 1 = ["eUSCI_A0.TXD", "eUSCI_A0.SIMO"], 2 = ["TA1.CCI2A", "TA1.OUT2"] }
+functions = ["ADC.A4", "PMM.VREF+", "TCK"]
+checked = true
+
+[pad."P1.5"]
+af = { 1 = ["eUSCI_A0.RXD", "eUSCI_A0.SOMI"], 2 = ["TA1.CCI1A", "TA1.OUT1"] }
+functions = ["ADC.A5", "TMS"]
+checked = true
+
+[pad."P1.6"]
+af = { 1 = "eUSCI_A0.CLK", 2 = "TA1.CLK" }
+functions = ["ADC.A6", "TDI", "TCLK"]
+checked = true
+
+[pad."P1.7"]
+af = { 1 = "eUSCI_A0.STE", 2 = "CS.SMCLK" }
+functions = ["ADC.A7", "TDO"]
+checked = true
+
+[pad."P2.0"]
+af = { 1 = "CS.XOUT" }
+checked = true
+
+[pad."P2.1"]
+af = { 1 = "CS.XIN" }
+checked = true
+
+[pad."P2.2"]
+af = { 2 = "CS.ACLK" }
+checked = true
+
+[pad."P2.4"]
+af = { 1 = "eUSCI_A1.CLK" }
+checked = true
+
+[pad."P2.5"]
+af = { 1 = ["eUSCI_A1.RXD", "eUSCI_A1.SOMI"] }
+checked = true
+
+[pad."P2.6"]
+af = { 1 = ["eUSCI_A1.TXD", "eUSCI_A1.SIMO"] }
+checked = true
+
+[pad."P3.1"]
+af = { 1 = "eUSCI_A1.STE" }
+checked = true
+
+[pad.RST]
+functions = ["RST", "NMI", "SBWTDIO"]
+port = false
+checked = true
+
+[pad.TEST]
+functions = ["TEST", "SBWTCK"]
+port = false
+checked = true
+
+# The supplies. SLASE59F table 4-2, and section 5.3, "Recommended Operating
+# Conditions", for VCC. Its fSYSTEM, the fastest MCLK, depends on the FRAM's
+# wait states rather than on VCC: 8 MHz without, 16 MHz with.
+[supply]
+DVCC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+DVSS = { role = "ground", checked = true }
+
+# The pins. SLASE59F table 4-1. The RGE package's thermal pad has no number,
+# and "Connection to VSS is recommended", table 4-2: it is left out.
+[package.RGE]
+count = 24
+checked = true
+
+[package.RGE.pins]
+1 = "RST"
+2 = "TEST"
+3 = "P1.4"
+4 = "P1.5"
+5 = "P1.6"
+6 = "P1.7"
+7 = "P1.0"
+8 = "P1.1"
+9 = "P1.2"
+10 = "P1.3"
+11 = "P2.2"
+12 = "P3.0"
+13 = "P2.3"
+14 = "P3.1"
+15 = "P2.4"
+16 = "P2.5"
+17 = "P2.6"
+18 = "DVSS"
+19 = "P2.7"
+20 = "P3.2"
+21 = "P2.0"
+22 = "P2.1"
+23 = "DVSS"
+24 = "DVCC"
+
+# SLASE59F table 4-1 and figure 4-2. Table 4-1 has C5 as NC, and table 4-2 and
+# the figure C4, C5 and D5. There is no C1.
+[package.YQW]
+count = 24
+unconnected = ["C4", "C5", "D5"]
+checked = true
+
+[package.YQW.pins]
+A1 = "P1.1"
+A2 = "P1.3"
+A3 = "P2.2"
+A4 = "P3.0"
+A5 = "P2.3"
+B1 = "P1.0"
+B2 = "P1.2"
+B3 = "P1.7"
+B4 = "P2.5"
+B5 = "P2.6"
+C2 = "P1.5"
+C3 = "P1.6"
+D1 = "P1.4"
+D2 = "TEST"
+D3 = "DVSS"
+D4 = "P3.2"
+E1 = "RST"
+E2 = "DVCC"
+E3 = "P2.1"
+E4 = "P2.0"
+E5 = "P2.7"

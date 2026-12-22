@@ -1,0 +1,29 @@
+# The enhanced universal serial communication interface B: SPI and I2C.
+# SLAU445I chapter 24, table 24-3, by the names of its word registers. SLASE59F
+# table 6-42 has UCBxBR0 and UCBxBR1 for UCBxBRW. UCBxADDRX resets to 0, its
+# fields do, section 24.4.12.
+#
+# One vector serves its interrupts, whose sources UCBxIV gives. Section
+# 24.3.11.
+
+interrupts = ["global"]
+signals = { STE = "inout", CLK = "inout", SIMO = "inout", SOMI = "inout", SDA = "inout", SCL = "inout" }
+
+[register]
+"UCB{n}CTLW0" = { offset = 0x00, reset = 0x01C1, checked = true }
+"UCB{n}CTLW1" = { offset = 0x02, reset = 0x0000, checked = true }
+"UCB{n}BRW" = { offset = 0x06, reset = 0x0000, checked = true }
+"UCB{n}STATW" = { offset = 0x08, reset = 0x0000, checked = true }
+"UCB{n}TBCNT" = { offset = 0x0A, reset = 0x0000, checked = true }
+"UCB{n}RXBUF" = { offset = 0x0C, reset = 0x0000, checked = true }
+"UCB{n}TXBUF" = { offset = 0x0E, reset = 0x0000, checked = true }
+"UCB{n}I2COA0" = { offset = 0x14, reset = 0x0000, checked = true }
+"UCB{n}I2COA1" = { offset = 0x16, reset = 0x0000, checked = true }
+"UCB{n}I2COA2" = { offset = 0x18, reset = 0x0000, checked = true }
+"UCB{n}I2COA3" = { offset = 0x1A, reset = 0x0000, checked = true }
+"UCB{n}ADDRX" = { offset = 0x1C, reset = 0x0000, checked = true }
+"UCB{n}ADDMASK" = { offset = 0x1E, reset = 0x03FF, checked = true }
+"UCB{n}I2CSA" = { offset = 0x20, reset = 0x0000, checked = true }
+"UCB{n}IE" = { offset = 0x2A, reset = 0x0000, checked = true }
+"UCB{n}IFG" = { offset = 0x2C, reset = 0x2A02, checked = true }
+"UCB{n}IV" = { offset = 0x2E, reset = 0x0000, checked = true }

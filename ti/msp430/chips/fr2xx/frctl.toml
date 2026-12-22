@@ -1,0 +1,11 @@
+# The FRAM controller. SLAU445I chapter 6, table 6-1.
+#
+# A bit error the FRAM detects is a system NMI's source, CBDIFG or UBDIFG.
+# SLASE59F table 6-2.
+
+interrupts = ["bit_error"]
+
+[register]
+FRCTL0 = { offset = 0x00, reset = 0x9600, checked = true }
+GCCTL0 = { offset = 0x04, reset = 0x0006, checked = true }
+GCCTL1 = { offset = 0x06, reset = 0x0000, checked = true }

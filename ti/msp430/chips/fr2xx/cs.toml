@@ -1,0 +1,17 @@
+# The clock system. SLAU445I chapter 3, table 3-3.
+#
+# An oscillator fault sets OFIFG, a user NMI's source. Section 3.2.13.
+
+interrupts = ["oscillator_fault"]
+signals = { XIN = "in", XOUT = "out", ACLK = "out", MCLK = "out", SMCLK = "out" }
+
+[register]
+CSCTL0 = { offset = 0x00, reset = 0x0000, checked = true }
+CSCTL1 = { offset = 0x02, reset = 0x0033, checked = true }
+CSCTL2 = { offset = 0x04, reset = 0x101F, checked = true }
+CSCTL3 = { offset = 0x06, reset = 0x0000, checked = true }
+CSCTL4 = { offset = 0x08, reset = 0x0100, checked = true }
+CSCTL5 = { offset = 0x0A, reset = 0x1000, checked = true }
+CSCTL6 = { offset = 0x0C, reset = 0x08C1, checked = true }
+CSCTL7 = { offset = 0x0E, reset = 0x0740, checked = true }
+CSCTL8 = { offset = 0x10, reset = 0x0007, checked = true }

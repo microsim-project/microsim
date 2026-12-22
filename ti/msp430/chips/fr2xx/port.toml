@@ -1,0 +1,24 @@
+# A digital I/O port with interrupts, as P1 and P2. SLAU445I chapter 8, table
+# 8-4. P1 and P2 interleave: P2's registers are each one byte above P1's, but
+# for its PxIV, and the chip places PxIV.
+#
+# PxIN follows the pins, and PxOUT and PxIES are undefined after a reset.
+#
+# The ports' registers are bytes here. A word access to P1's, which reaches
+# P2's too as PA's, section 8.1, is not described.
+
+widths = [8]
+interrupts = ["global"]
+
+[register]
+"P{n}IN" = { offset = 0x00, size = 8, reset = "0xXX", checked = true }
+"P{n}OUT" = { offset = 0x02, size = 8, reset = "0xXX", checked = true }
+"P{n}DIR" = { offset = 0x04, size = 8, reset = 0x00, checked = true }
+"P{n}REN" = { offset = 0x06, size = 8, reset = 0x00, checked = true }
+"P{n}SEL0" = { offset = 0x0A, size = 8, reset = 0x00, checked = true }
+"P{n}SEL1" = { offset = 0x0C, size = 8, reset = 0x00, checked = true }
+"P{n}SELC" = { offset = 0x16, size = 8, reset = 0x00, checked = true }
+"P{n}IES" = { offset = 0x18, size = 8, reset = "0xXX", checked = true }
+"P{n}IE" = { offset = 0x1A, size = 8, reset = 0x00, checked = true }
+"P{n}IFG" = { offset = 0x1C, size = 8, reset = 0x00, checked = true }
+"P{n}IV" = { reset = 0x0000, widths = [16], checked = true }

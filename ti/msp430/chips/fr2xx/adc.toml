@@ -1,0 +1,31 @@
+# The 10-bit analog-to-digital converter. SLAU445I chapter 21, table 21-2.
+# ADCMEM0 is undefined after a reset.
+#
+# The analog inputs, and the external reference, Veref+ and Veref-. SLASE59F
+# table 6-15.
+
+interrupts = ["global"]
+
+[signals]
+A0 = "in"
+A1 = "in"
+A2 = "in"
+A3 = "in"
+A4 = "in"
+A5 = "in"
+A6 = "in"
+A7 = "in"
+"VEREF+" = "in"
+"VEREF-" = "in"
+
+[register]
+ADCCTL0 = { offset = 0x00, reset = 0x0100, checked = true }
+ADCCTL1 = { offset = 0x02, reset = 0x0000, checked = true }
+ADCCTL2 = { offset = 0x04, reset = 0x0010, checked = true }
+ADCLO = { offset = 0x06, reset = 0x0000, checked = true }
+ADCHI = { offset = 0x08, reset = 0x03FF, checked = true }
+ADCMCTL0 = { offset = 0x0A, reset = 0x0000, checked = true }
+ADCMEM0 = { offset = 0x12, reset = "0xXXXX", checked = true }
+ADCIE = { offset = 0x1A, reset = 0x0000, checked = true }
+ADCIFG = { offset = 0x1C, reset = 0x0000, checked = true }
+ADCIV = { offset = 0x1E, reset = 0x0000, checked = true }

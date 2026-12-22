@@ -1,0 +1,18 @@
+# The MSP430FR4xx and MSP430FR2xx family. SLAU445I.
+
+# One address space for code, data and peripherals. SLAU445I section 1.9.1.
+spaces = ["main"]
+registers_in = "main"
+
+# "All registers have word or byte register access", SLAU445I section 1.14.
+# Most are words. A byte register says so in its kind file.
+register_size = 16
+widths = [8, 16]
+
+# Interrupts by the priority of their vector, as the data sheets' interrupt
+# tables give them: vector n is at 0FF80h + 2n, and 63, the highest, is reset.
+# SLAU445I section 1.3.6.
+interrupt_base = 0
+
+# Px*, x = 1 to 8. The pads are P1.0 and so on. SLAU445I section 8.2.
+port = "P{port}"

@@ -1,0 +1,10 @@
+# The watchdog timer. SLAU445I chapter 12, table 12-1. Its password byte
+# "Always reads as 069h", section 12.3.1.
+#
+# A watchdog reset is not an interrupt. In interval timer mode, the watchdog
+# interrupts, section 12.2.4.
+
+interrupts = ["interval"]
+
+[register]
+WDTCTL = { offset = 0x00, reset = 0x6904, checked = true }

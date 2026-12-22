@@ -17,6 +17,7 @@ pub mod cpux;
 mod decode;
 mod execute;
 pub mod flash;
+pub mod fr2xx;
 pub mod i2c;
 mod journal;
 pub mod msp430g2553;

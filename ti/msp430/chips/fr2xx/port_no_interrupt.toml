@@ -1,0 +1,16 @@
+# A digital I/O port without interrupts, as the FR2433's P3. SLAU445I chapter
+# 8, table 8-4, and SLASE59F table 6-33.
+#
+# PxIN follows the pins, and PxOUT is undefined after a reset. A word access,
+# to PB, is not described.
+
+widths = [8]
+
+[register]
+"P{n}IN" = { offset = 0x00, size = 8, reset = "0xXX", checked = true }
+"P{n}OUT" = { offset = 0x02, size = 8, reset = "0xXX", checked = true }
+"P{n}DIR" = { offset = 0x04, size = 8, reset = 0x00, checked = true }
+"P{n}REN" = { offset = 0x06, size = 8, reset = 0x00, checked = true }
+"P{n}SEL0" = { offset = 0x0A, size = 8, reset = 0x00, checked = true }
+"P{n}SEL1" = { offset = 0x0C, size = 8, reset = 0x00, checked = true }
+"P{n}SELC" = { offset = 0x16, size = 8, reset = 0x00, checked = true }

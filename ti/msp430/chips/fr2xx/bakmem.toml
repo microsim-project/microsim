@@ -1,0 +1,21 @@
+# The backup memory, which keeps its words through LPM3.5. SLAU445I chapter 7,
+# table 7-1, gives two words, undefined after a reset. The FR2433 has 16,
+# SLASE59F table 6-43.
+
+[register]
+BAKMEM0 = { offset = 0x00, reset = "0xXXXX", checked = true }
+BAKMEM1 = { offset = 0x02, reset = "0xXXXX", checked = true }
+BAKMEM2 = { offset = 0x04, reset = "0xXXXX", checked = true }
+BAKMEM3 = { offset = 0x06, reset = "0xXXXX", checked = true }
+BAKMEM4 = { offset = 0x08, reset = "0xXXXX", checked = true }
+BAKMEM5 = { offset = 0x0A, reset = "0xXXXX", checked = true }
+BAKMEM6 = { offset = 0x0C, reset = "0xXXXX", checked = true }
+BAKMEM7 = { offset = 0x0E, reset = "0xXXXX", checked = true }
+BAKMEM8 = { offset = 0x10, reset = "0xXXXX", checked = true }
+BAKMEM9 = { offset = 0x12, reset = "0xXXXX", checked = true }
+BAKMEM10 = { offset = 0x14, reset = "0xXXXX", checked = true }
+BAKMEM11 = { offset = 0x16, reset = "0xXXXX", checked = true }
+BAKMEM12 = { offset = 0x18, reset = "0xXXXX", checked = true }
+BAKMEM13 = { offset = 0x1A, reset = "0xXXXX", checked = true }
+BAKMEM14 = { offset = 0x1C, reset = "0xXXXX", checked = true }
+BAKMEM15 = { offset = 0x1E, reset = "0xXXXX", checked = true }

@@ -1,0 +1,14 @@
+# The power management module. SLAU445I chapter 2, table 2-1. PMMCTL1 "can be
+# written as word only". PMMIE, at 0Eh in table 2-1, is not in the FR2433's
+# table, SLASE59F table 6-26.
+#
+# The PMM puts out its 1.2-V reference on a pin, SLASE59F table 6-15.
+
+signals = { "VREF+" = "out" }
+
+[register]
+PMMCTL0 = { offset = 0x00, reset = 0x9640, checked = true }
+PMMCTL1 = { offset = 0x02, reset = 0x9600, widths = [16], checked = true }
+PMMCTL2 = { offset = 0x04, reset = 0x0000, checked = true }
+PMMIFG = { offset = 0x0A, reset = 0x0000, checked = true }
+PM5CTL0 = { offset = 0x10, reset = 0x0011, checked = true }

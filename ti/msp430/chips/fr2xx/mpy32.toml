@@ -1,0 +1,27 @@
+# The 32-bit hardware multiplier. SLAU445I chapter 16, table 16-7. Every
+# register is undefined after a reset.
+
+[register]
+MPY = { offset = 0x00, reset = "0xXXXX", checked = true }
+MPYS = { offset = 0x02, reset = "0xXXXX", checked = true }
+MAC = { offset = 0x04, reset = "0xXXXX", checked = true }
+MACS = { offset = 0x06, reset = "0xXXXX", checked = true }
+OP2 = { offset = 0x08, reset = "0xXXXX", checked = true }
+RESLO = { offset = 0x0A, reset = "0xXXXX", checked = true }
+RESHI = { offset = 0x0C, reset = "0xXXXX", checked = true }
+SUMEXT = { offset = 0x0E, reset = "0xXXXX", checked = true }
+MPY32L = { offset = 0x10, reset = "0xXXXX", checked = true }
+MPY32H = { offset = 0x12, reset = "0xXXXX", checked = true }
+MPYS32L = { offset = 0x14, reset = "0xXXXX", checked = true }
+MPYS32H = { offset = 0x16, reset = "0xXXXX", checked = true }
+MAC32L = { offset = 0x18, reset = "0xXXXX", checked = true }
+MAC32H = { offset = 0x1A, reset = "0xXXXX", checked = true }
+MACS32L = { offset = 0x1C, reset = "0xXXXX", checked = true }
+MACS32H = { offset = 0x1E, reset = "0xXXXX", checked = true }
+OP2L = { offset = 0x20, reset = "0xXXXX", checked = true }
+OP2H = { offset = 0x22, reset = "0xXXXX", checked = true }
+RES0 = { offset = 0x24, reset = "0xXXXX", checked = true }
+RES1 = { offset = 0x26, reset = "0xXXXX", checked = true }
+RES2 = { offset = 0x28, reset = "0xXXXX", checked = true }
+RES3 = { offset = 0x2A, reset = "0xXXXX", checked = true }
+MPY32CTL0 = { offset = 0x2C, reset = "0xXXXX", checked = true }

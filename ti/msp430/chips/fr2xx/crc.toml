@@ -1,0 +1,8 @@
+# The 16-bit cyclic redundancy check. SLAU445I chapter 11, table 11-1.
+# SLASE59F table 6-30 calls CRCDI CRC16DI.
+
+[register]
+CRCDI = { offset = 0x00, reset = 0x0000, checked = true }
+CRCDIRB = { offset = 0x02, reset = 0x0000, checked = true }
+CRCINIRES = { offset = 0x04, reset = 0xFFFF, checked = true }
+CRCRESR = { offset = 0x06, reset = 0xFFFF, checked = true }

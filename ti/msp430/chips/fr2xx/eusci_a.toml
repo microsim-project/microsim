@@ -1,0 +1,25 @@
+# The enhanced universal serial communication interface A: UART and SPI.
+# SLAU445I chapter 22, table 22-7, by the names of its word registers. The
+# data sheets name some by their bytes: SLASE59F table 6-40 has UCAxBR0 and
+# UCAxBR1 for UCAxBRW, UCAxIRTCTL and UCAxIRRCTL for UCAxIRCTL, and UCAxSTAT
+# for UCAxSTATW.
+#
+# One vector serves its receive and transmit interrupts, whose sources UCAxIV
+# gives. Section 22.3.15.
+
+interrupts = ["global"]
+signals = { RXD = "in", TXD = "out", SOMI = "inout", SIMO = "inout", CLK = "inout", STE = "inout" }
+
+[register]
+"UCA{n}CTLW0" = { offset = 0x00, reset = 0x0001, checked = true }
+"UCA{n}CTLW1" = { offset = 0x02, reset = 0x0003, checked = true }
+"UCA{n}BRW" = { offset = 0x06, reset = 0x0000, checked = true }
+"UCA{n}MCTLW" = { offset = 0x08, reset = 0x0000, checked = true }
+"UCA{n}STATW" = { offset = 0x0A, reset = 0x0000, checked = true }
+"UCA{n}RXBUF" = { offset = 0x0C, reset = 0x0000, checked = true }
+"UCA{n}TXBUF" = { offset = 0x0E, reset = 0x0000, checked = true }
+"UCA{n}ABCTL" = { offset = 0x10, reset = 0x0000, checked = true }
+"UCA{n}IRCTL" = { offset = 0x12, reset = 0x0000, checked = true }
+"UCA{n}IE" = { offset = 0x1A, reset = 0x0000, checked = true }
+"UCA{n}IFG" = { offset = 0x1C, reset = 0x0002, checked = true }
+"UCA{n}IV" = { offset = 0x1E, reset = 0x0000, checked = true }

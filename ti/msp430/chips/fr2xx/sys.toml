@@ -1,0 +1,27 @@
+# The system control module: the boot loader's configuration, the JTAG
+# mailbox, the vector generators of the NMIs and resets, and the system
+# configuration. SLAU445I section 1.15, table 1-12, and section 1.16.2 for a
+# device without Smart Analog Combo, table 1-28.
+#
+# The FR2433 has no SYSCFG3, SLASE59F table 6-27. That table has SYSBERRIV at
+# 18h, which SLAU445I does not describe: it is left out.
+#
+# The system NMI and the user NMI each have a vector, whose sources SYSSNIV and
+# SYSUNIV give. Section 1.3.
+
+interrupts = ["system_nmi", "user_nmi"]
+
+[register]
+SYSCTL = { offset = 0x00, reset = 0x0000, checked = true }
+SYSBSLC = { offset = 0x02, reset = 0x0000, checked = true }
+SYSJMBC = { offset = 0x06, reset = 0x000C, checked = true }
+SYSJMBI0 = { offset = 0x08, reset = 0x0000, checked = true }
+SYSJMBI1 = { offset = 0x0A, reset = 0x0000, checked = true }
+SYSJMBO0 = { offset = 0x0C, reset = 0x0000, checked = true }
+SYSJMBO1 = { offset = 0x0E, reset = 0x0000, checked = true }
+SYSUNIV = { offset = 0x1A, reset = 0x0000, checked = true }
+SYSSNIV = { offset = 0x1C, reset = 0x0000, checked = true }
+SYSRSTIV = { offset = 0x1E, reset = 0x0002, checked = true }
+SYSCFG0 = { offset = 0x20, reset = 0x9603, checked = true }
+SYSCFG1 = { offset = 0x22, reset = 0x0000, checked = true }
+SYSCFG2 = { offset = 0x24, reset = 0x0000, checked = true }
