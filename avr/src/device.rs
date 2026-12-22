@@ -107,6 +107,9 @@ pub struct Device {
     /// The thresholds of the RESET pin's input while it is RESET, as
     /// `thresholds` are given.
     pub(crate) reset_thresholds: Vec<(f64, Thresholds)>,
+    /// The thresholds of XTAL1 as the input of a clock, as `thresholds` are
+    /// given.
+    pub(crate) xtal1_thresholds: Vec<(f64, Thresholds)>,
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
     pub(crate) reset_pin: Option<SignalPin>,
@@ -990,6 +993,17 @@ fn reset_thresholds(chip: &Chip, has_pin: bool) -> Result<Vec<(f64, Thresholds)>
     checked(name, "thresholds of RESET", given)
 }
 
+/// The thresholds of XTAL1 as the input of a clock, which a chip must give,
+/// checked.
+fn xtal1_thresholds(chip: &Chip) -> Result<Vec<(f64, Thresholds)>, Error> {
+    let name = &chip.name;
+    let given = chip.signal_thresholds.get("CPU.XTAL1").map_or(&[][..], Vec::as_slice);
+    if given.is_empty() {
+        return unsupported(format!("{name} gives no thresholds for XTAL1"));
+    }
+    checked(name, "thresholds of XTAL1", given)
+}
+
 /// Thresholds as the nets take them, which errors name as `what`, if they
 /// are all checked.
 fn checked(
@@ -1493,6 +1507,7 @@ impl<'a> Planner<'a> {
         }
         let thresholds = thresholds(self.chip, !self.ports.is_empty())?;
         let reset_thresholds = reset_thresholds(self.chip, reset_pin.is_some())?;
+        let xtal1_thresholds = xtal1_thresholds(self.chip)?;
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -1512,6 +1527,7 @@ impl<'a> Planner<'a> {
             ports: self.ports,
             thresholds,
             reset_thresholds,
+            xtal1_thresholds,
             models: self.models,
             reset_pin,
             xtal: xtal.into(),

@@ -1,4 +1,7 @@
-//! The circuit between the two pins of a crystal oscillator.
+//! What a chip runs its clock from on its board: the circuit between the two
+//! pins of a crystal oscillator, or a clock that something drives into one.
+//!
+//! [`external_clock`] finds the clock that a pin reads.
 //!
 //! A crystal oscillator is an amplifier in a chip, whose input and output pin
 //! have a crystal between them on the board. The chip looks at the circuit
@@ -30,7 +33,7 @@
 use std::fmt;
 
 use crate::finding::Finding;
-use crate::sim::net::{Crystal, Element, ElementId, NetId, Nets};
+use crate::sim::net::{Crystal, Element, ElementId, InputId, Level, NetId, Nets, Square, Wave};
 use crate::sim::{Builder, Time};
 use crate::units::{Capacitance, Resistance};
 use crate::{ComponentId, PeripheralFault};
@@ -197,6 +200,31 @@ pub fn crystal_circuit(nets: &Nets, pins: Pins) -> Result<Option<CrystalCircuit>
         Some(component) => Err(Unrecognised { component, why: Why::Driven }),
         None => Ok(Some(circuit)),
     }
+}
+
+/// A clock that the board drives into a pin of a chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalClock {
+    pub clock: Square,
+    /// What the pin reads in one half of the period, if that is not the clock's
+    /// own level, as where its swing is too small for the pin's thresholds.
+    unclear: Option<Level>,
+}
+
+impl ExternalClock {
+    /// A finding on `net`, the net of the pin called `by`, if the pin is not
+    /// sure to see the clock, which a chip starts to use at `time`.
+    pub fn check_levels(&self, net: NetId, time: Time, by: &'static str) -> Option<Finding<()>> {
+        self.unclear.and_then(|level| Finding::unclear_input(level, net, time, by))
+    }
+}
+
+/// The clock that `input` reads now, if it reads one.
+pub fn external_clock(nets: &Nets, input: InputId) -> Option<ExternalClock> {
+    let Wave::Clock { clock, high, low } = nets.reading_wave(input) else { return None };
+    let unclear = [(high, Level::High), (low, Level::Low)].into_iter();
+    let unclear = unclear.filter(|(read, driven)| read != driven).map(|(read, _)| read).next();
+    Some(ExternalClock { clock, unclear })
 }
 
 /// The elements on any of `on`, each once, in the order they were added.

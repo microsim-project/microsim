@@ -21,6 +21,7 @@ fn on_a_crystal(hz: u64) -> ClockSwitch {
         source_hz: hz,
         clocks: atmega32u4::device().clocks,
         external: None,
+        xtal1: None,
         xtal: crystal_board(hz).1,
     })
 }
@@ -306,6 +307,7 @@ fn atmega16u2_on(hz: Option<u64>) -> ClockSwitch {
         source_hz,
         clocks: crate::atmega16u2::device().clocks,
         external: None,
+        xtal1: None,
         xtal: crystal_board(source_hz).1,
     })
 }

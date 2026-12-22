@@ -92,7 +92,7 @@ pub struct DeviceCx<'a> {
     pub nets: &'a Nets,
     pub effects: &'a mut Vec<Effect>,
     pub(super) wake: Option<Time>,
-    pub(super) watch: &'a mut Vec<NetId>,
+    pub(super) watch: &'a mut Vec<Watch>,
     pub(super) waker: &'a Waker,
 }
 
@@ -131,8 +131,24 @@ impl DeviceCx<'_> {
 
     /// Ask to be polled whenever `net` changes, from now on.
     pub fn watch(&mut self, net: NetId) {
-        self.watch.push(net);
+        self.watch.push(Watch::Changes(net));
     }
+
+    /// Ask to be polled whenever what `net` carries changes, from now on: as
+    /// [`DeviceCx::watch`], but a clock changes only when it starts, stops or
+    /// becomes another.
+    pub fn watch_wave(&mut self, net: NetId) {
+        self.watch.push(Watch::Wave(net));
+    }
+}
+
+/// What a device asks to be polled for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Watch {
+    /// Each change of a net: see [`DeviceCx::watch`].
+    Changes(NetId),
+    /// Each change of what a net carries: see [`DeviceCx::watch_wave`].
+    Wave(NetId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

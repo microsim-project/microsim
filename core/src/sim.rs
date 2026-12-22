@@ -66,6 +66,7 @@ use run::Batch;
 
 pub use async_cx::AsyncCx;
 pub use builder::Builder;
+pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
 pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
@@ -132,6 +133,8 @@ pub struct Sim {
     net_waits: Vec<Vec<(WaitId, Waker)>>,
     /// The waits for each net's next change that is not an edge of a clock.
     wave_waits: HashMap<NetId, Vec<(WaitId, Waker)>>,
+    /// The devices to poll when what a net carries changes, by net.
+    wave_watchers: HashMap<NetId, Vec<DeviceId>>,
     /// The events for the next edges.
     edges: HashMap<NetId, EventId>,
     /// Which devices watch which nets. A device asks again each time it is
@@ -153,7 +156,7 @@ pub struct Sim {
     found: Vec<Finding>,
     batch: Batch,
     next_wakes: Vec<(DeviceId, Option<Time>)>,
-    new_watches: Vec<NetId>,
+    new_watches: Vec<Watch>,
     /// Every finding so far, allowed or not.
     findings: Vec<Finding>,
     allowed: Vec<FindingKind>,
@@ -205,6 +208,7 @@ impl Sim {
             watchers: Vec::new(),
             net_waits: Vec::new(),
             wave_waits: HashMap::new(),
+            wave_watchers: HashMap::new(),
             edges: HashMap::new(),
             device_watches: HashSet::new(),
             ready: Vec::new(),
@@ -286,7 +290,9 @@ impl Sim {
     /// known, as their elements are not solved.
     fn unsolved(&self, finding: &Finding) -> Vec<ComponentId> {
         match (finding.kind, finding.net) {
-            (FindingKind::UnknownInput, Some(net)) => self.nets.unsolved(net),
+            (FindingKind::UnknownInput | FindingKind::NoClock, Some(net)) => {
+                self.nets.unsolved(net)
+            }
             _ => Vec::new(),
         }
     }
@@ -505,6 +511,20 @@ impl Sim {
         self.await_edge(net);
     }
 
+    /// Poll `device` as it asked.
+    fn watch_for(&mut self, watch: Watch, device: DeviceId) {
+        match watch {
+            Watch::Changes(net) => self.watch(net, device),
+            Watch::Wave(net) => {
+                self.nets.watch(net);
+                let devices = self.wave_watchers.entry(net).or_default();
+                if !devices.contains(&device) {
+                    devices.push(device);
+                }
+            }
+        }
+    }
+
     /// Schedule the next edge of a clock on `net`, if it carries one and
     /// something is told its changes.
     fn await_edge(&mut self, net: NetId) {
@@ -532,6 +552,11 @@ impl Sim {
         if !edge && !self.wave_waits.is_empty() {
             for (_, waker) in self.wave_waits.remove(&net).into_iter().flatten() {
                 waker.wake();
+            }
+        }
+        if !edge && !self.wave_watchers.is_empty() {
+            for &device in self.wave_watchers.get(&net).into_iter().flatten() {
+                batch.add_device(device);
             }
         }
         for &device in self.watchers.get(net.index()).into_iter().flatten() {

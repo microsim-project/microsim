@@ -718,6 +718,32 @@ fn the_reset_pin_takes_the_thresholds_of_reset_in_the_chip_file() {
 
 // ---- the program counter's width and EIND ----
 
+/// XTAL1 as the input of a clock has thresholds of its own.
+///
+/// DS40002061B table 30-1: VIL1 is 0.1 VCC, and VIH1 0.8 VCC, and 0.7 VCC from
+/// a VCC of 2.4 V. DS40002211A section 31.1 has the same. Atmel-7766J table
+/// 29-1 and Atmel-7799E section 26.2 give 0.1 and 0.7 VCC from 2.7 V.
+#[test]
+fn xtal1_has_the_thresholds_of_a_clock_input() {
+    let thresholds = |device: &Device| -> Vec<_> {
+        let of_supply = |(vcc, t): &(f64, Thresholds)| (*vcc, t.low.of_supply, t.high.of_supply);
+        device.xtal1_thresholds.iter().map(of_supply).collect()
+    };
+    for device in [atmega328p::device(), crate::atmega2560::device()] {
+        assert_eq!(thresholds(device), [(1.8, 0.1, 0.8), (2.4, 0.1, 0.7)], "{}", device.name);
+    }
+    for device in [crate::atmega32u4::device(), crate::atmega16u2::device()] {
+        assert_eq!(thresholds(device), [(2.7, 0.1, 0.7)], "{}", device.name);
+    }
+}
+
+#[test]
+fn a_chip_without_thresholds_for_xtal1_is_refused() {
+    let text =
+        ATMEGA328P.replace("signal_thresholds.\"CPU.XTAL1\"", "signal_thresholds.\"TC2.TOSC1\"");
+    assert_eq!(unsupported(&text, PART), "ATmega328P gives no thresholds for XTAL1");
+}
+
 /// The ATmega328P's flash, and the ATmega2560's (DS40002211A section 8.1),
 /// as the chip file gives them.
 const FLASH_32K: &str = "flash = { space = \"prog\", start = 0x0000, size = 0x8000,";

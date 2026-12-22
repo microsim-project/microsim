@@ -36,7 +36,7 @@ use crate::peripheral::{
     BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
 };
 use crate::sim::net::{NetId, Nets};
-use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
+use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time, Watch};
 use crate::units::Frequency;
 
 pub mod domain;
@@ -101,10 +101,21 @@ impl ClockRequests {
     }
 }
 
-/// Works out the frequency of a chip's clock, or of an oscillator on it, from
-/// what is on its board, and tells the peripherals that need to know. See
+/// A clock that a chip gets from its board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardClock {
+    /// Its frequency in hertz.
+    pub hz: u64,
+    /// The time of one of its edges, for a clock that runs before the chip
+    /// does: the chip's edge 0 is then at the first at or after its start.
+    /// Without one, as for a crystal, the clock starts with the chip.
+    pub phase: Option<Time>,
+}
+
+/// Works out a chip's clock, or that of an oscillator on it, from what is on
+/// its board, and tells the peripherals that need to know. See
 /// [`Chip::clocked_by_board`] and [`Chip::add_board_oscillator`].
-type FindClock = Box<dyn Fn(&mut StartCx) -> Result<u64, ComponentFault> + Send>;
+type FindClock = Box<dyn Fn(&mut StartCx) -> Result<BoardClock, ComponentFault> + Send>;
 
 /// What finds a chip's clock on its board as the chip starts has to do it with.
 pub struct StartCx<'a> {
@@ -114,12 +125,53 @@ pub struct StartCx<'a> {
     /// When the chip starts.
     pub time: Time,
     findings: Vec<Finding<()>>,
+    /// The nets to look at again when what they carry changes.
+    look_again: Vec<NetId>,
+    /// The pin the chip waits for a clock on, and what a finding calls it.
+    awaited: Option<(NetId, &'static str)>,
 }
 
 impl StartCx<'_> {
     /// Report something probably wrong with the board, once the chip starts.
     pub fn report(&mut self, finding: Finding<()>) {
         self.findings.push(finding);
+    }
+
+    /// Look for the clocks again whenever what `net` carries changes, if the
+    /// chip cannot start now.
+    pub fn look_again(&mut self, net: NetId) {
+        self.look_again.push(net);
+    }
+
+    /// Have the chip wait for a clock on `net`, the pin called `by`, which
+    /// carries none now, if it cannot start for that reason: it does nothing
+    /// until the clock comes, as on hardware.
+    ///
+    /// One that does not come in the instant the chip gets its power is a
+    /// [`FindingKind::NoClock`].
+    pub fn wait_for_clock(&mut self, net: NetId, by: &'static str) {
+        self.look_again(net);
+        self.awaited = Some((net, by));
+    }
+}
+
+/// A chip's wait for its clock before it starts.
+#[derive(Clone, Copy)]
+struct Awaited {
+    net: NetId,
+    by: &'static str,
+    /// When the chip began to wait.
+    since: Time,
+    /// That the clock is missing has been reported.
+    reported: bool,
+}
+
+impl Awaited {
+    /// When to report that the clock is missing: once the instant is over in
+    /// which the wait began, as an oscillator that gets its power with the chip
+    /// starts in that.
+    fn deadline(&self) -> Option<Time> {
+        (!self.reported).then(|| self.since + Time::from_ps(1))
     }
 }
 
@@ -134,6 +186,8 @@ pub struct Chip {
     /// What finds the frequencies that come from the board, each with its
     /// domain, until they all have: the chip has not started.
     find_clocks: Vec<(DomainId, FindClock)>,
+    /// While the chip has not started because it waits for its clock.
+    awaited: Option<Awaited>,
     /// What the peripherals share.
     shared: SharedState,
     /// What checks the clock against the supplies that limit it.
@@ -148,7 +202,7 @@ pub struct Chip {
     /// The access being made is not the core's.
     outside: bool,
     /// Kept between uses to avoid allocating.
-    watch: Vec<NetId>,
+    watch: Vec<Watch>,
     /// A peripheral holds the chip in reset: the core does not run.
     held: bool,
     /// The core sleeps in a mode in which nothing runs from the chip's clock.
@@ -185,6 +239,7 @@ impl Chip {
             domains: Domains::new(Clock::new(hz)),
             hz,
             find_clocks: Vec::new(),
+            awaited: None,
             shared,
             speeds: Vec::new(),
             halt: 0,
@@ -206,14 +261,14 @@ impl Chip {
     /// Peripherals whose clock comes from the board, such as from a crystal on
     /// the chip's pins, and which share nothing.
     ///
-    /// `find` gives the clock's frequency in hertz. It is called as the chip
-    /// starts, before anything on the chip has seen a cycle, so the board may
-    /// be completed after the chip is on it. Until then the chip has no clock
-    /// to ask for. The chip does not start while `find` faults: each run stops
-    /// with the fault.
+    /// `find` gives the clock. It is called as the chip starts, before anything
+    /// on the chip has seen a cycle, so the board may be completed after the
+    /// chip is on it. Until then the chip has no clock to ask for. The chip
+    /// does not start while `find` faults: each run stops with the fault,
+    /// unless `find` had the chip [wait](StartCx::wait_for_clock).
     pub fn clocked_by_board(
         io: Io,
-        find: impl Fn(&mut StartCx) -> Result<u64, ComponentFault> + Send + 'static,
+        find: impl Fn(&mut StartCx) -> Result<BoardClock, ComponentFault> + Send + 'static,
     ) -> Chip {
         // Edge 0 is at the same time whatever the frequency, and nothing
         // counts another edge before the frequency is found.
@@ -234,18 +289,30 @@ impl Chip {
             return;
         }
         let time = cx.time;
-        let mut start = StartCx { io: &mut self.io, nets: cx.nets, time, findings: Vec::new() };
+        let mut start = StartCx {
+            io: &mut self.io,
+            nets: cx.nets,
+            time,
+            findings: Vec::new(),
+            look_again: Vec::new(),
+            awaited: None,
+        };
         let find = |(domain, find): &(DomainId, FindClock)| Ok((*domain, find(&mut start)?));
         let found: Result<Vec<_>, ComponentFault> = self.find_clocks.iter().map(find).collect();
+        let StartCx { findings, look_again, awaited, .. } = start;
         match found {
             Ok(found) => {
-                for finding in start.findings {
+                for finding in findings {
                     cx.report(finding);
                 }
-                for (domain, hz) in found {
+                // A chip that waited has its edge 0 where its clock comes.
+                if self.awaited.take().is_some() {
+                    self.domains.start_at(time);
+                }
+                for (domain, BoardClock { hz, phase }) in found {
                     if domain == DomainId::CHIP {
                         self.hz = hz;
-                        self.domains.change_chip(ClockChange { from_edge: 0, hz, phase: None });
+                        self.domains.change_chip(ClockChange { from_edge: 0, hz, phase });
                     } else {
                         self.domains.set_oscillator(domain, hz);
                     }
@@ -253,8 +320,35 @@ impl Chip {
                 self.find_clocks.clear();
                 self.fault = None;
             }
-            Err(fault) => self.fault = Some(fault),
+            Err(fault) => {
+                look_again.into_iter().for_each(|net| cx.watch_wave(net));
+                self.fault = Some(fault);
+                self.await_clock(awaited, cx);
+            }
         }
+    }
+
+    /// Wait for the clock on the pin of `awaited`, if the chip cannot start for
+    /// want of it, and report it once if it does not come.
+    fn await_clock(&mut self, awaited: Option<(NetId, &'static str)>, cx: &mut DeviceCx) {
+        let since = |waits: Awaited| (waits.since, waits.reported);
+        let (since, reported) = self.awaited.map_or((cx.time, false), since);
+        self.awaited = awaited.map(|(net, by)| Awaited { net, by, since, reported });
+        let Some(awaited) = &mut self.awaited else { return };
+        match awaited.deadline() {
+            Some(deadline) if deadline <= cx.time => {
+                awaited.reported = true;
+                cx.report(Finding::no_clock(awaited.net, cx.time, awaited.by));
+            }
+            Some(deadline) => cx.wake_at(deadline),
+            None => {}
+        }
+    }
+
+    /// Whether the chip has not started because it waits for its clock, and if
+    /// so, when to poll it at the latest.
+    fn awaits_clock(&self) -> Option<Option<Time>> {
+        self.awaited.as_ref().map(Awaited::deadline)
     }
 
     /// The fault that keeps the chip from starting, if one does. Only once
@@ -359,6 +453,7 @@ impl Chip {
         // Edge 0 is on the chip's whatever the frequency.
         let unknown = 1;
         let domain = self.add_oscillator(unknown, true);
+        let find = move |cx: &mut StartCx| Ok(BoardClock { hz: find(cx)?, phase: None });
         self.find_clocks.push((domain, Box::new(find)));
         domain
     }
@@ -421,8 +516,11 @@ impl Chip {
             self.answer = Some((cycle, answer));
         }
 
-        for net in self.watch.drain(..) {
-            cx.watch(net);
+        for watch in self.watch.drain(..) {
+            match watch {
+                Watch::Changes(net) => cx.watch(net),
+                Watch::Wave(net) => cx.watch_wave(net),
+            }
         }
         if let Some(time) = self.wake_time(None) {
             cx.wake_at(time);

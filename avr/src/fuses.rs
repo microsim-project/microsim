@@ -166,6 +166,9 @@ impl Source {
 pub(crate) enum Selected {
     /// One of this frequency in hertz.
     Hz(u64),
+    /// The clock on XTAL1, of up to this frequency in hertz, which the board
+    /// drives as the chip starts.
+    External { max_hz: u64 },
     /// The crystal oscillator, which runs at the frequency of the crystal that
     /// is on the board as the chip starts.
     Crystal(CrystalOscillator),
@@ -252,9 +255,8 @@ pub const RC_HZ: u64 = 8_000_000;
 /// DS40002061B section 9.5.
 pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 
-/// The clock source that `bytes` select, from the internal oscillators, a
-/// crystal and an `external` clock of a frequency in hertz, or why the chip
-/// would not run as the fuses ask. Whether the board has the crystal shows as
+/// The clock source that `bytes` select, or why the chip would not run as the
+/// fuses ask. Whether the board has the crystal or the external clock shows as
 /// the chip starts.
 ///
 /// The 128 kHz internal oscillator is the watchdog's, which runs at
@@ -264,24 +266,12 @@ pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 pub(crate) fn clock_source(
     device: &Device,
     bytes: &[u8],
-    external: Option<u64>,
     watchdog_hz: u64,
 ) -> Result<Selected, String> {
     unmodelled(device, bytes)?;
     let cksel = value(device, bytes, "CKSEL");
-    let max = device.clocks.external_max_hz;
     Ok(match device.clocks.sources[usize::from(cksel)] {
-        Source::External => match external {
-            Some(hz) if (1..=max).contains(&hz) => Selected::Hz(hz),
-            Some(hz) => {
-                return Err(format!("an external clock of {hz} Hz, past {} MHz", max / 1_000_000));
-            }
-            None => {
-                return Err(format!(
-                    "CKSEL = {cksel:04b} selects an external clock, but there is none"
-                ));
-            }
-        },
+        Source::External => Selected::External { max_hz: device.clocks.external_max_hz },
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
         Source::Rc => Selected::Hz(RC_HZ),
         Source::Rc128k => Selected::Hz(watchdog_hz),

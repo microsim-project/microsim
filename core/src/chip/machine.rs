@@ -412,11 +412,17 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {
+        if let Some(wake) = self.chip.awaits_clock() {
+            return Ok(Activity::Blocked { wake });
+        }
         self.chip.check_started()?;
         self.advance()
     }
 
     fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
+        if let Some(wake) = self.chip.awaits_clock() {
+            return Ok(Activity::Blocked { wake });
+        }
         self.chip.check_started()?;
         // Until the core waits for the chip, nothing outside it can change,
         // so neither can the limit, in cycles.
@@ -476,6 +482,10 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn idle_until(&mut self, until: Time) {
+        if self.chip.awaits_clock().is_some() {
+            self.chip.start_at(until);
+            return;
+        }
         let target = self.chip.clock().edge_at_or_after(until);
         // The core's own clock stays where its instruction began, until
         // the answer says how long the instruction took.

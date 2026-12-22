@@ -707,6 +707,19 @@ low = { of_vcc = 0.1 }
 high = { of_vcc = 0.9 }
 checked = true
 
+# Section 31.1: VIL1 and VIH1 of XTAL1.
+[[signal_thresholds."CPU.XTAL1"]]
+vcc = 1.8
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.8 }
+checked = true
+
+[[signal_thresholds."CPU.XTAL1"]]
+vcc = 2.4
+low = { of_vcc = 0.1 }
+high = { of_vcc = 0.7 }
+checked = true
+
 # The watchdog oscillator's frequency, for which the datasheet has no symbol.
 # Section 10.8: 128 kHz, which "is nominal at 3V and 25C", and table 12-2's
 # time-outs give the same at 5 V. Table 10-2 has 8K cycles take 65 ms at 5 V

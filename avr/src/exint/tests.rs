@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::mega::{Standalone, Stop};
-use crate::testing::{label, load_elf, part_on, step_to};
+use crate::testing::{build, label, load_elf, part_on, step_to};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Nets, Rails, Threshold, Thresholds};
@@ -711,7 +711,7 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut int = [None; INTS];
     (int[0], int[1]) = (Some(pd2.1), Some(pd3.1));
     let (pd3, pb0, pb1) = (pd3.0, pb0.0, pb1.0);
-    let pins = Pins { int, pcint, reset: None };
+    let pins = Pins { int, pcint, reset: None, clock: None };
     let mut exint = placed(pins, Layout::as_on_the_atmega328p(), Vectors::default(), 0);
     let clock = Clock::new(16_000_000);
     let mut effects = Vec::new();
@@ -726,4 +726,28 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     assert_eq!(watched(PCICR, 0x01), [pb1]);
     assert_eq!(watched(EIMSK, 0x02), [pd3, pb1]);
     assert_eq!(watched(PCMSK0, 0x01), [pd3, pb0], "PB1 is no longer watched");
+}
+
+/// A pin is compared with its last sample, also when its bit in PCMSKx was
+/// clear then. So setting the bit does not make a change of a pin that has been
+/// high for long, and the pin's next change is one.
+#[test]
+fn setting_a_mask_bit_is_no_pin_change() {
+    let mut mcu = build(|p| {
+        let nops = |p: &mut crate::asm::Asm| (0..20).for_each(|_| _ = p.nop());
+        nops(p);
+        p.ldi(16, 1 << 4).sts(PCMSK2, 16); // PCINT20 (PD4)
+        nops(p);
+        p.input(20, PCIFR - 0x20);
+        nops(p);
+        p.input(21, PCIFR - 0x20).halt();
+    });
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let pd4 = driver(&mut mcu, bench, "PD4");
+    mcu.start().unwrap();
+    mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(8));
+    mcu.schedule_drive(pd4, Drive::Low, mcu.time_of_cycle(50));
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 1 << 2), "PCIFR");
 }

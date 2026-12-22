@@ -168,6 +168,8 @@ pub enum WaitFor {
     Cycle(u64),
     /// The next change of a net.
     Net(NetId),
+    /// The next change of what a net carries, which an edge of a clock is not.
+    Wave(NetId),
     /// The next change of the clock's frequency.
     Clock,
     /// The chip leaving reset.
@@ -836,6 +838,8 @@ pub struct Waits {
     /// The waits for a net: their number, the net, and its change count
     /// when the wait was left.
     nets: Vec<(u64, NetId, u64)>,
+    /// The waits for what a net carries, likewise.
+    waves: Vec<(u64, NetId, u64)>,
     /// The waits for a change of the clock: their number, and the clock's
     /// change count when the wait was left.
     clock: Vec<(u64, usize)>,
@@ -849,6 +853,7 @@ impl Waits {
     pub fn poll(&mut self, peripheral: &mut impl Peripheral, cx: &mut BusCx) {
         self.cycles.retain(|&(_, cycle)| cycle > cx.cycle);
         self.nets.retain(|&(_, net, seen)| cx.nets.changes(net) == seen);
+        self.waves.retain(|&(_, net, seen)| cx.nets.wave_changes(net) == seen);
         self.clock.retain(|&(_, seen)| cx.clock.changes() == seen);
         if cx.running_since().is_some() {
             self.running.clear();
@@ -859,12 +864,16 @@ impl Waits {
                 WaitRequest::Wait(wait, on, _) => match on {
                     WaitFor::Cycle(cycle) => self.cycles.push((wait, cycle)),
                     WaitFor::Net(net) => self.nets.push((wait, net, cx.nets.changes(net))),
+                    WaitFor::Wave(net) => {
+                        self.waves.push((wait, net, cx.nets.wave_changes(net)));
+                    }
                     WaitFor::Clock => self.clock.push((wait, cx.clock.changes())),
                     WaitFor::Running => self.running.push(wait),
                 },
                 WaitRequest::Cancel(wait, on) => match on {
                     WaitFor::Cycle(_) => self.cycles.retain(|&(left, _)| left != wait),
                     WaitFor::Net(_) => self.nets.retain(|&(left, _, _)| left != wait),
+                    WaitFor::Wave(_) => self.waves.retain(|&(left, _, _)| left != wait),
                     WaitFor::Clock => self.clock.retain(|&(left, _)| left != wait),
                     WaitFor::Running => self.running.retain(|&left| left != wait),
                 },

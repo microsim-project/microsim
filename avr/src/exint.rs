@@ -140,6 +140,9 @@ pub struct Pins {
     pub pcint: [[Option<InputId>; 8]; GROUPS],
     /// The input of the RESET pin, where that is a port pin too.
     pub reset: Option<InputId>,
+    /// The input of XTAL1, where that is a port pin too and carries the clock
+    /// that the chip runs from.
+    pub clock: Option<InputId>,
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -165,8 +168,9 @@ struct Raised {
 #[derive(Clone)]
 pub struct Exint {
     pins: Pins,
-    /// The inputs of the pins, each once: on the ATmega328P, INT0 and INT1
-    /// are also PCINT18 and PCINT19.
+    /// The inputs whose changes the logic follows, each once: on the
+    /// ATmega328P, INT0 and INT1 are also PCINT18 and PCINT19. See
+    /// [`Exint::follow_pins`].
     inputs: Vec<InputId>,
     /// The INTn the device has, by n.
     ints: Vec<usize>,
@@ -243,10 +247,6 @@ impl Exint {
         for &n in &ints {
             assert!(pins.int[n].is_some(), "INT{n} has a vector, but no pin");
         }
-        let mut inputs: Vec<InputId> = ints.iter().filter_map(|&n| pins.int[n]).collect();
-        inputs.extend(groups.iter().flat_map(|&group| pins.pcint[group]).flatten());
-        inputs.sort_unstable();
-        inputs.dedup();
         let eimsk_mask = ints.iter().fold(0, |mask, &n| mask | 1 << n);
         let eicr_mask = ints.iter().fold(0, |mask, &n| mask | 3 << (2 * n));
         let pcicr_mask = groups.iter().fold(0, |mask, &group| mask | 1 << group);
@@ -254,9 +254,9 @@ impl Exint {
             let bits = pins.pcint[group].iter().enumerate().filter(|(_, net)| net.is_some());
             bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
         });
-        Exint {
+        let mut exint = Exint {
             pins,
-            inputs,
+            inputs: Vec::new(),
             ints,
             groups,
             eimsk_mask,
@@ -284,7 +284,44 @@ impl Exint {
             synchronous: 0,
             io_stopped: false,
             clamping: false,
+        };
+        exint.follow_pins();
+        exint
+    }
+
+    /// Work out the inputs whose changes the logic follows: those of the INTn,
+    /// whose records do not depend on EIMSK, and the pins that PCMSKx has set.
+    ///
+    /// The others cannot set a flag. One may carry a clock, such as XTAL1,
+    /// whose every edge the logic would otherwise look at.
+    fn follow_pins(&mut self) {
+        let mut inputs: Vec<InputId> =
+            self.ints.iter().filter_map(|&int| self.pins.int[int]).collect();
+        for &group in &self.groups {
+            let set = (0..8).filter(|bit| self.pcmsk[group] & 1 << bit != 0);
+            inputs.extend(set.filter_map(|bit| self.pins.pcint[group][bit]));
         }
+        inputs.sort_unstable();
+        inputs.dedup();
+        self.inputs = inputs;
+    }
+
+    /// Set PCMSKx of `group` to `mask`, once the logic has run up to now. A pin
+    /// that is set from now on starts from the level that the synchroniser has
+    /// of it.
+    fn write_pcmsk(&mut self, group: usize, mask: u8, cx: &BusCx) {
+        self.pcmsk[group] = mask & self.pcmsk_mask[group];
+        self.follow_pins();
+        self.pcint_level[group] = self.sampled(group, self.done, cx);
+    }
+
+    /// What the synchroniser has of the pins of `group` at `edge`.
+    fn sampled(&self, group: usize, edge: u64, cx: &BusCx) -> u8 {
+        let time = sample_time(cx.clock, edge);
+        let high = |input: InputId| cx.nets.reading_at(input, time) == Level::High;
+        let pins = self.pins.pcint[group].into_iter().enumerate();
+        let set = pins.filter(|&(_, input)| input.is_some_and(high));
+        set.fold(0, |level, (bit, _)| level | 1 << bit)
     }
 
     /// The sense control of INTn as a part of the logic sees it in `cycle`,
@@ -461,14 +498,20 @@ impl Exint {
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
-            PCMSK0 => self.pcmsk[0] = value & self.pcmsk_mask[0],
-            PCMSK1 => self.pcmsk[1] = value & self.pcmsk_mask[1],
-            PCMSK2 => self.pcmsk[2] = value & self.pcmsk_mask[2],
+            PCMSK0 => self.write_pcmsk(0, value, cx),
+            PCMSK1 => self.write_pcmsk(1, value, cx),
+            PCMSK2 => self.write_pcmsk(2, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
+            // The synchroniser would sample the clock with itself.
+            if self.pins.clock == Some(input) {
+                cx.fault(PeripheralFault::Undefined {
+                    what: "a pin change interrupt on the clock that the chip runs from (PCMSK)",
+                });
+            }
             if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
                 let net = cx.nets.input_net(input);
                 cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));

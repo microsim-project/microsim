@@ -1,18 +1,23 @@
 //! A chip whose clock, or an oscillator of it, comes from its board: it looks
-//! for it as it starts, and does not run without one.
+//! for it as it starts, and does not run without one. A clock on one of its
+//! pins may come later.
 
 #[path = "support/toy.rs"]
 #[expect(dead_code, reason = "these tests use only part of the toy core")]
 mod toy;
 
-use microsim_core::chip::oscillator::{Pins, crystal_circuit};
-use microsim_core::chip::{Chip, DomainId, Io, Machine, SharedState, Standalone, StartCx};
+use microsim_core::chip::oscillator::{Pins, crystal_circuit, external_clock};
+use microsim_core::chip::{
+    BoardClock, Chip, DomainId, Io, Machine, SharedState, Standalone, StartCx,
+};
 use microsim_core::fault::{ComponentFault, PeripheralFault};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Reset, Size,
 };
-use microsim_core::sim::net::{Crystal, Element, NetId};
+use microsim_core::sim::net::{
+    Crystal, Drive, DriverId, Electrical, Element, NetId, Square, Threshold, Thresholds,
+};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Finding, FindingKind};
@@ -98,6 +103,7 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
             Crystals::Chip => {
                 let none = Io::new(Peripherals::new(), AddressMap::new());
                 let io = std::mem::replace(&mut chip.io, none);
+                let find = move |cx: &mut StartCx| Ok(BoardClock { hz: find(cx)?, phase: None });
                 *chip = Chip::clocked_by_board(io, find);
                 chip.add_domain(DomainId::CHIP, true)
             }
@@ -287,4 +293,123 @@ fn a_reset_keeps_the_frequency_that_an_oscillator_found() {
     assert_eq!(chip.run(100), Ok(Stop::Halted));
     assert_eq!(chip.reset(Reset::External), Ok(()));
     assert_eq!(seen(&chip), Some((4_000_000, Time::from_us(20))));
+}
+
+// ---- a clock that the board drives into a pin ----
+
+/// A chip that runs `ops` from a clock on its pin XTAL1, and what drives that.
+fn driven_chip(ops: &[Op]) -> (Standalone<Toy>, DriverId) {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let net = sim.add_net("XTAL1");
+    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
+    let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
+    let find = move |cx: &mut StartCx| {
+        let Some(external) = external_clock(cx.nets, input) else {
+            cx.wait_for_clock(net, "XTAL1");
+            let fault = PeripheralFault::Undefined { what: "no clock" };
+            return Err(ComponentFault::Peripheral { peripheral: "CLOCK".into(), fault });
+        };
+        let hz = external.clock.hz().unwrap();
+        Ok(BoardClock { hz, phase: Some(external.clock.from()) })
+    };
+    let mut config = config(Crystals::Chip, [net, net], rails.gnd, ops);
+    config.setup = Box::new(move |chip| {
+        let none = Io::new(Peripherals::new(), AddressMap::new());
+        let io = std::mem::replace(&mut chip.io, none);
+        *chip = Chip::clocked_by_board(io, find);
+    });
+    let id = Machine::builder("U1", config).rails(rails).build(&mut sim).unwrap();
+    (Standalone { sim, id, rails }, driver)
+}
+
+fn square(mhz: u64, from: Time) -> Drive {
+    Drive::Clock(Square::new(Frequency::from_mhz(mhz), from))
+}
+
+/// One that starts in the same instant as the chip is in time.
+#[test]
+fn a_chip_runs_at_the_edges_of_the_clock_on_its_pin() {
+    let (mut chip, driver) = driven_chip(&[Op::Run(8)]);
+    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    assert_eq!(chip.run_until(Time::from_us(10)), Ok(Stop::Halted));
+    assert_eq!((chip.now(), chip.sim.findings().len()), (Time::from_us(2), 0));
+}
+
+#[test]
+fn a_chip_whose_clock_does_not_come_with_its_power_is_a_finding() {
+    let (mut chip, _) = driven_chip(&[Op::Run(8)]);
+    let fault = chip.run_until(Time::from_us(10)).unwrap_err().to_string();
+    assert!(fault.starts_with("U1 (toy): XTAL1 had no clock on XTAL1 at 1 ps"), "{fault}");
+    assert!(!chip.chip.started());
+}
+
+/// Edge 0 is the clock's first rising edge once it is there: its period is
+/// 250 ns, and it has one 100 ns before.
+#[test]
+fn a_chip_that_may_wait_starts_with_its_clock() {
+    let ns = Time::from_ns;
+    let (mut chip, driver) = driven_chip(&[Op::Run(8)]);
+    chip.sim.allow(FindingKind::NoClock);
+    assert_eq!(chip.run_to(ns(1_000)), Ok(Stop::Deadline));
+    assert!(!chip.chip.started());
+    chip.sim.schedule_drive(driver, square(4, ns(1_900)), ns(2_000));
+    assert_eq!(chip.run_until(ns(100_000)), Ok(Stop::Halted));
+    assert_eq!(chip.time_of_cycle(0), ns(2_150));
+    assert_eq!(chip.now(), ns(2_150 + 2_000));
+    assert_eq!(chip.sim.findings().len(), 1, "reported once");
+}
+
+/// A peripheral that listens for what a net carries.
+#[derive(Clone)]
+struct Ear {
+    net: NetId,
+    heard: Vec<Time>,
+}
+
+impl MemoryMapped for Ear {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        unreachable!("no test reads it")
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        unreachable!("no test writes it")
+    }
+}
+
+impl Registers for Ear {}
+
+async fn listen(cx: Cx<Ear>) {
+    let net = cx.regs(|ear| ear.net);
+    loop {
+        cx.wave_changed(net).await;
+        let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
+        cx.regs(|ear| ear.heard.push(time));
+    }
+}
+
+/// The clock starts after 3 µs and stops after 10 µs, with 112 edges between.
+#[test]
+fn a_peripheral_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
+    let us = Time::from_us;
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let net = sim.add_net("CLK");
+    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    let mut config = config(Crystals::Chip, [net, net], rails.gnd, &[Op::Run(20)]);
+    config.peripherals = Box::new(move |_| {
+        let mut peripherals = Peripherals::new();
+        peripherals.push("EAR", Async::new(Ear { net, heard: Vec::new() }, listen));
+        (peripherals, AddressMap::new())
+    });
+    config.setup = Box::new(|_| {});
+    let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
+    sim.schedule_drive(driver, square(8, us(3)), us(3));
+    sim.schedule_drive(driver, Drive::Low, us(10));
+    assert_eq!(sim.run_until(us(30)), Ok(Stop::Halted));
+    let chip = Standalone { sim, id, rails };
+    let peripherals = &chip.chip.io.peripherals;
+    let ear = peripherals.typed::<Async<Ear>>(peripherals.find("EAR").unwrap());
+    assert_eq!(ear.regs(|ear| ear.heard.clone()), [us(3), us(10)]);
 }

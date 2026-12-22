@@ -110,6 +110,10 @@ pub enum FindingKind {
     /// its crystal, where its datasheet asks for one. On hardware it may not
     /// start, or only sometimes, or run off its frequency.
     LoadCapacitor,
+    /// A chip that runs from a clock on one of its pins had none there. On
+    /// hardware it does nothing until the clock comes. A test of a board whose
+    /// clock starts later than the chip's power allows it.
+    NoClock,
     /// Firmware or the board did what the errata sheet of a part says may
     /// upset it. On hardware it may go well most of the time.
     Erratum,
@@ -140,6 +144,7 @@ impl fmt::Display for FindingKind {
             FindingKind::ClockStopped => "had its clock stopped while at work",
             FindingKind::ClockChanged => "had its clock changed while at work",
             FindingKind::LoadCapacitor => "started without a load capacitor",
+            FindingKind::NoClock => "had no clock",
             FindingKind::Erratum => "met the conditions of an erratum",
         })
     }
@@ -273,6 +278,12 @@ impl Finding<()> {
     /// `net`, one of its pins, to ground.
     pub fn load_capacitor(net: NetId, time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::LoadCapacitor, net: Some(net), time, by, component: () }
+    }
+
+    /// `by`, a pin on `net` that a chip takes its clock from, carried none at
+    /// `time`.
+    pub fn no_clock(net: NetId, time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::NoClock, net: Some(net), time, by, component: () }
     }
 
     /// `by`, which names the erratum, met its conditions at `time`.

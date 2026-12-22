@@ -304,6 +304,7 @@ dependencies = [
  "microsim-devices",
  "microsim-loader",
  "microsim-logic",
+ "microsim-parts",
 ]
 
 [[package]]

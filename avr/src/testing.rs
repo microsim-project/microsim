@@ -9,6 +9,7 @@ use microsim_core::sim::{Id, Sim};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
+use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
 use crate::atmega328p;
@@ -46,11 +47,13 @@ pub struct Board {
     pub crystal: Option<Crystal>,
     /// The crystal has no load capacitors.
     pub without_load: bool,
+    /// The frequency of an oscillator on XTAL1.
+    pub external: Option<u64>,
 }
 
 impl From<Config> for Board {
     fn from(config: Config) -> Board {
-        Board { config, crystal: None, without_load: false }
+        Board { config, crystal: None, without_load: false, external: None }
     }
 }
 
@@ -93,8 +96,10 @@ impl Board {
         self.with(|config| config.fuses(bytes))
     }
 
+    /// Drive XTAL1 with an oscillator of `hz` on the chip's supply, in place of
+    /// any crystal.
     pub fn external_clock(self, hz: u64) -> Board {
-        self.with(|config| config.external_clock(hz))
+        Board { external: Some(hz), crystal: None, ..self }
     }
 
     pub fn skip_start_up(self) -> Board {
@@ -109,7 +114,7 @@ impl Board {
         self.with(|config| config.params(param))
     }
 
-    /// The chip, with the crystal placed after it.
+    /// The chip, with the crystal or the oscillator placed after it.
     pub fn build(self) -> Result<Standalone, BuildError> {
         let device = self.config.device;
         let mut mcu = Standalone::new(self.config)?;
@@ -121,6 +126,11 @@ impl Board {
             } else {
                 add_crystal(&mut y1, pins, crystal, LOAD);
             }
+        }
+        if let Some(hz) = self.external {
+            let xtal1 = crystal_pins(&mcu.sim, mcu.id, device).input;
+            let mut x1 = mcu.sim.build_component("X1", None).on(mcu.rails);
+            oscillator::add(&mut x1, xtal1, Frequency::from_hz(hz));
         }
         Ok(mcu)
     }

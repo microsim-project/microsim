@@ -117,7 +117,8 @@ name in the description.
 
 A crystal is a part of the board, on the nets of the chip's pins, and so are its
 load capacitors. The chip's fuses or its firmware decide whether it runs from
-the crystal (see [Analog parts](analog.md)).
+the crystal (see [Analog parts](analog.md)). A clock from outside is one too: an
+oscillator on the net of the chip's clock pin.
 
 A part is powered through its supply pins. Each is wired by its name in the
 package, as any pin, and `rails` powers those that are left: a supply from the

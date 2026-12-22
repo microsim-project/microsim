@@ -203,7 +203,7 @@ impl Sim {
             if std::mem::take(&mut slot.blocked) {
                 self.unblocked.push(device);
             }
-            device_watches.extend(new_watches.drain(..).map(|net| (net, device)));
+            device_watches.extend(new_watches.drain(..).map(|watch| (watch, device)));
         }
 
         if !batch.tasks.is_empty() {
@@ -225,8 +225,8 @@ impl Sim {
         // Whoever now waits for a net must hear of changes made by this
         // very round, so the nets are watched before anything is applied.
         let mut requests = std::mem::take(&mut *self.scope.requests.borrow_mut());
-        for (net, device) in device_watches {
-            self.watch(net, device);
+        for (watch, device) in device_watches {
+            self.watch_for(watch, device);
         }
         for request in requests.drain(..) {
             self.arrange(request);
@@ -463,8 +463,8 @@ impl Sim {
         let result = act(target, &mut cx);
         let wake = cx.wake;
         take_findings(&mut effects, 0, slot.component, &mut found);
-        for net in watch.drain(..) {
-            self.watch(net, device);
+        for asked in watch.drain(..) {
+            self.watch_for(asked, device);
         }
         self.apply(&mut effects, &mut found);
         self.scratch = effects;

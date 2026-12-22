@@ -214,7 +214,7 @@ fn the_reserved_clock_option_is_refused() {
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).fuse("SUT", 0b10).external_clock(hz);
     assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
-    let why = "an external clock of 16000001 Hz, past 16 MHz";
+    let why = "U1 (ATmega2560): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined";
     assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 

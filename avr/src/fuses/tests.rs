@@ -78,14 +78,8 @@ fn the_128_khz_clock_source_runs_at_the_watchdog_oscillators_frequency() {
 fn cksel_0000_selects_the_external_clock() {
     let external = || shipped().fuse("CKSEL", 0).unprogram("CKDIV8");
     assert_eq!(external().external_clock(12_000_000).starts_at(), Ok(12_000_000));
-    assert_eq!(
-        external().crystal(12_000_000).starts_at(),
-        Err("CKSEL = 0000 selects an external clock, but there is none".into())
-    );
-    assert_eq!(
-        external().external_clock(24_000_000).starts_at(),
-        Err("an external clock of 24000000 Hz, past 20 MHz".into())
-    );
+    assert_eq!(external().crystal(12_000_000).starts_at(), Err("U1 (ATmega328P): SYSTEM: running from an external clock (CKSEL) without one on XTAL1, which the datasheet leaves undefined".into()));
+    assert_eq!(external().external_clock(24_000_000).starts_at(), Err("U1 (ATmega328P): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined".into()));
 }
 
 /// DS40002061B table 9-1: CKSEL = 0001 is reserved.

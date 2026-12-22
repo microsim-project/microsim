@@ -30,19 +30,19 @@ use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
+use super::{jtag, reset, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1};
 use crate::clock_switch::Fused;
 use microsim_core::chip::oscillator;
 use microsim_core::chip::{
-    self, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request, SharedState,
-    StartCx, Step,
+    self, BoardClock, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request,
+    SharedState, StartCx, Step,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
 use microsim_core::sim::{Builder, Sim, Time};
-use microsim_core::{ComponentId, FindingKind};
+use microsim_core::{ComponentId, FindingKind, PeripheralFault};
 use microsim_desc::{Pulls, set_param};
 use microsim_loader::{LoadError, Segment};
 
@@ -101,10 +101,15 @@ pub type Standalone = chip::Standalone<Cpu>;
 /// ```
 ///
 /// A method given a fuse the device does not have, or a value that does not
-/// fit it, panics. Building a chip whose fuses select an external clock that
-/// the board does not give, or a fuse whose effect is not modelled, fails. A
-/// chip whose fuses select a crystal that is not on the board, or is outside
-/// the range they select, faults as it starts.
+/// fit it, panics. Building a chip whose fuses select one whose effect is not
+/// modelled fails. A chip whose fuses select a crystal that is not on the
+/// board, or is outside the range they select, faults as it starts.
+///
+/// With the fuses that select an external clock, CKSEL = 0000, the chip runs
+/// from the [clock](microsim_core::sim::net::Drive::Clock) on the net of XTAL1,
+/// such as that of an oscillator or of another chip. If it is not there from
+/// power-on, that is a [`FindingKind::NoClock`]. Allowing it has the chip wait
+/// for the clock.
 ///
 /// The start-up time counts cycles of the crystal from power-on, as the
 /// datasheets give no time for a crystal to start to oscillate. A time that
@@ -115,8 +120,6 @@ pub struct Config {
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
     params: Params,
-    /// The frequency of the clock driven into XTAL1, if there is one.
-    external: Option<u64>,
     /// Whether the chip runs at once after power-on.
     skip_start_up: bool,
 }
@@ -129,7 +132,6 @@ impl Config {
             device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             params: Params::default(),
-            external: None,
             skip_start_up: false,
         }
     }
@@ -184,13 +186,6 @@ impl Config {
             force,
         )?;
         Ok(self)
-    }
-
-    /// Drive a clock of `hz` into XTAL1. The fuses decide whether it is
-    /// used.
-    pub fn external_clock(mut self, hz: u64) -> Self {
-        self.external = Some(hz);
-        self
     }
 
     /// Set every fuse byte, in the order of their addresses: low, high and
@@ -313,7 +308,7 @@ impl Config {
     /// The clock source the fuses select, with a watchdog oscillator of
     /// `watchdog_hz`, or why the chip would not run as they ask.
     pub(crate) fn clock_source(&self, watchdog_hz: u64) -> Result<Selected, String> {
-        fuses::clock_source(self.device, &self.fuses, self.external, watchdog_hz)
+        fuses::clock_source(self.device, &self.fuses, watchdog_hz)
     }
 
     /// How long the chip stays in reset after a reset, as the fuses select
@@ -330,7 +325,7 @@ impl Config {
         let selected = self.clock_source(watchdog_hz)?;
         let source_hz = match selected {
             Selected::Hz(hz) => hz,
-            Selected::Crystal(_) => 0,
+            Selected::Crystal(_) | Selected::External { .. } => 0,
         };
         let clock =
             fuses::SystemClock { source_hz, clkps: fuses::initial_clkps(self.device, &self.fuses) };
@@ -363,8 +358,8 @@ struct Clocking {
     /// The frequency of the watchdog oscillator.
     watchdog_hz: u64,
     selected: Selected,
-    /// The frequency of a crystal is 0 until the chip has found it, and nothing
-    /// runs before. See [`FromCrystal`].
+    /// The frequency of a crystal or an external clock is 0 until the chip has
+    /// found it, and nothing runs before. See [`FromBoard`].
     clock: fuses::SystemClock,
     /// How long the chip stays in reset.
     delay: fuses::Delay,
@@ -1129,6 +1124,8 @@ struct ChipPins {
     reset: Option<(NetId, InputId)>,
     /// The nets of XTAL1 and XTAL2.
     xtal: oscillator::Pins,
+    /// What reads XTAL1 as the input of a clock, unless a port has the pin.
+    xtal1: Option<InputId>,
     /// The VBUS pad's net, if the chip has a USB controller that senses it.
     vbus: Option<NetId>,
 }
@@ -1156,8 +1153,8 @@ fn chip_pins(
         for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
             names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
         }
-        let taken = taken.iter().filter(|pin| pin.port == letter);
-        let taken = taken.fold(0, |bits, pin| bits | 1 << pin.bit);
+        let on_port = taken.iter().filter(|pin| pin.port == letter);
+        let taken = on_port.fold(0, |bits, pin| bits | 1 << pin.bit);
         let electrical = std::array::from_fn(|bit| pulls.of(&format!("P{letter}{bit}")));
         let mask = planned.pins & !taken;
         pins.insert(letter, Pins::new(sim, pin_nets, mask, &device.thresholds, electrical));
@@ -1182,6 +1179,11 @@ fn chip_pins(
         let thresholds = device.reset_thresholds.clone();
         (net, sim.nets_mut().add_input(net, rails, thresholds, now))
     });
+    let free = device.xtal[0].on_port().is_none_or(|pin| taken.contains(&pin));
+    let xtal1 = free.then(|| {
+        let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
+        sim.nets_mut().add_input(xtal.input, rails, thresholds, now)
+    });
     // The USB controller's VBUS pad, which has no port (Atmel-7766J
     // section 2.2.13).
     let has_vbus =
@@ -1198,7 +1200,7 @@ fn chip_pins(
             pins: names.keys().cloned().collect(),
         }));
     }
-    Ok(ChipPins { ports: pins, names, reset, xtal, vbus })
+    Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
 }
 
 /// Such as `PB5`.
@@ -1442,6 +1444,9 @@ struct Wiring<'a> {
     pin_inputs: BTreeMap<char, [Option<InputId>; 8]>,
     /// The input of the RESET pin, where it is a port pin.
     reset: Option<InputId>,
+    /// The input of XTAL1 as a pin change interrupt has it, where it is a port
+    /// pin that carries the clock the chip runs from.
+    clock: Option<InputId>,
     /// See [`usart_pins`].
     usarts: BTreeMap<&'a str, (DriverId, DriverId, InputId)>,
     /// See [`timer_outputs`].
@@ -1577,11 +1582,13 @@ fn on_io_clock(model: &Model) -> bool {
     }
 }
 
-/// The peripherals that the frequency of a crystal concerns, and where the chip
-/// finds it.
-struct FromCrystal {
-    oscillator: fuses::CrystalOscillator,
+/// Has the chip run from the crystal or the external clock that is on its board
+/// as it starts.
+struct FromBoard {
+    selected: Selected,
     xtal: oscillator::Pins,
+    /// What reads XTAL1 as the input of a clock.
+    xtal1: Option<InputId>,
     /// The system registers.
     system: PeripheralId,
     /// The reset logic.
@@ -1590,23 +1597,53 @@ struct FromCrystal {
     clkps: u8,
 }
 
-impl FromCrystal {
-    /// Look for the crystal, as the chip starts, and tell the peripherals. The
-    /// frequency of the chip's clock.
-    fn start(&self, cx: &mut StartCx) -> Result<u64, ComponentFault> {
-        let circuit = self.oscillator.find(cx.nets, self.xtal).map_err(|fault| {
+impl FromBoard {
+    /// Look for the clock, as the chip starts, and tell the peripherals.
+    fn start(&self, cx: &mut StartCx) -> Result<BoardClock, ComponentFault> {
+        let found = match self.selected {
+            Selected::Crystal(oscillator) => self.crystal(oscillator, cx).map(|hz| (hz, None)),
+            Selected::External { max_hz } => {
+                self.external(max_hz, cx).map(|(clock, hz)| (hz, Some(clock)))
+            }
+            Selected::Hz(_) => unreachable!("an internal oscillator is not on the board"),
+        };
+        let (source_hz, external) = found.map_err(|fault| {
             let peripheral = cx.io.peripherals.name(self.system).to_owned();
             ComponentFault::Peripheral { peripheral, fault }
         })?;
-        for finding in self.oscillator.check_load(&circuit, self.xtal, cx.time) {
-            cx.report(finding);
-        }
-        let source_hz = circuit.crystal.frequency.as_hz();
         let peripherals = &mut cx.io.peripherals;
-        peripherals.typed_mut::<System>(self.system).run_from(source_hz);
+        peripherals.typed_mut::<System>(self.system).run_from(source_hz, external);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
         reset.rebuild(|logic| logic.run_from(source_hz));
-        Ok(fuses::SystemClock { source_hz, clkps: self.clkps }.hz())
+        let hz = fuses::SystemClock { source_hz, clkps: self.clkps }.hz();
+        Ok(BoardClock { hz, phase: external.map(Square::from) })
+    }
+
+    /// The frequency of the crystal.
+    fn crystal(
+        &self,
+        oscillator: fuses::CrystalOscillator,
+        cx: &mut StartCx,
+    ) -> Result<u64, PeripheralFault> {
+        let circuit = oscillator.find(cx.nets, self.xtal)?;
+        for finding in oscillator.check_load(&circuit, self.xtal, cx.time) {
+            cx.report(finding);
+        }
+        Ok(circuit.crystal.frequency.as_hz())
+    }
+
+    /// The clock on XTAL1 and its frequency. The chip waits for one.
+    fn external(&self, max_hz: u64, cx: &mut StartCx) -> Result<(Square, u64), PeripheralFault> {
+        let input = self.xtal1.expect("the fuses take XTAL1 from its port");
+        cx.look_again(self.xtal.input);
+        let Some(found) = xtal1::find(cx.nets, input, max_hz, cx.time)? else {
+            cx.wait_for_clock(self.xtal.input, xtal1::XTAL1);
+            return Err(PeripheralFault::Undefined {
+                what: "running from an external clock (CKSEL) without one on XTAL1",
+            });
+        };
+        found.finding.into_iter().for_each(|finding| cx.report(finding));
+        Ok((found.clock, found.hz))
     }
 }
 
@@ -1717,8 +1754,12 @@ fn add_model(
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
-            let mut pins =
-                exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], reset: wiring.reset };
+            let mut pins = exint::Pins {
+                int,
+                pcint: [[None; 8]; exint::GROUPS],
+                reset: wiring.reset,
+                clock: wiring.clock,
+            };
             for (index, pin) in pcint {
                 pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
             }
@@ -1765,7 +1806,7 @@ impl Core for Cpu {
         let spm_time = config.spm_time(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
-        let Config { device, fuses, external, .. } = config;
+        let Config { device, fuses, .. } = config;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
 
@@ -1774,14 +1815,15 @@ impl Core for Cpu {
         let clock_pins = xtal.filter(|&(_, used)| used).filter_map(|(pin, _)| pin.on_port());
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
-        let ChipPins { ports: mut pins, names, reset: reset_net, xtal, vbus: vbus_net } =
+        let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, vbus: vbus_net } =
             chip_pins(device, reset_pin, &taken.concat(), wiring.pins, &pulls, sim)?;
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
             sut: fuses::value(device, &fuses, "SUT"),
             source_hz: clock.source_hz,
             clocks: device.clocks,
-            external,
+            external: None,
+            xtal1,
             xtal,
         };
 
@@ -1801,8 +1843,12 @@ impl Core for Cpu {
             claim(&mut map, planned.pinx..planned.pinx + 3, id);
         }
 
+        let from_xtal1 = matches!(selected, Selected::External { .. });
+        let clock_pin = clock_pins.first().filter(|_| from_xtal1);
+        let clock_input = clock_pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]);
         let wiring = Wiring {
             pin_inputs,
+            clock: clock_input,
             reset: reset_on_port.map(|(_, input)| input),
             usarts,
             timer_outputs,
@@ -1824,6 +1870,13 @@ impl Core for Cpu {
         });
         let reset = peripherals.push("RESET", reset::logic(reset_input, delay, power_on, hwb));
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
+        let has_switch = device
+            .models
+            .iter()
+            .any(|planned| matches!(planned.model, Model::System { clock_switch: true, .. }));
+        if let Some(input) = xtal1.filter(|_| from_xtal1 || has_switch) {
+            peripherals.push("XTAL1", xtal1::watch(input));
+        }
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }
@@ -1831,9 +1884,9 @@ impl Core for Cpu {
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
         let chip = clocked(device, peripherals, map, |io| match selected {
             Selected::Hz(_) => Chip::new(io, clock.hz()),
-            Selected::Crystal(oscillator) => {
-                let crystal = FromCrystal { oscillator, xtal, system, reset, clkps: clock.clkps };
-                Chip::clocked_by_board(io, move |cx| crystal.start(cx))
+            _ => {
+                let board = FromBoard { selected, xtal, xtal1, system, reset, clkps: clock.clkps };
+                Chip::clocked_by_board(io, move |cx| board.start(cx))
             }
         });
         let config = core_config(device, reset_vector);

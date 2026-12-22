@@ -340,7 +340,7 @@ struct Bench {
     driver: DriverId,
     ids: [PeripheralId; 2],
     /// The nets the simulation was asked to tell the chip about.
-    watched: Vec<NetId>,
+    watched: Vec<Watch>,
     /// The cycle from which the chip runs, `None` while it is held in
     /// reset.
     running_since: Option<u64>,
@@ -459,7 +459,11 @@ fn a_peripheral_that_is_not_polled_keeps_the_cycle_it_asked_for() {
 fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
     let mut bench =
         Bench::with(|net| (Probe::default(), Probe { watch: Some(net), ..Probe::default() }));
-    assert_eq!(bench.watched, [bench.net], "the simulation is asked to tell the chip");
+    assert_eq!(
+        bench.watched,
+        [Watch::Changes(bench.net)],
+        "the simulation is asked to tell the chip"
+    );
     bench.poll(3);
     assert_eq!(bench.polls(), [[0], [0]], "the net has not changed");
 
@@ -468,7 +472,7 @@ fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
     assert_eq!(bench.polls(), [&[0][..], &[0, 4]]);
     bench.poll(5);
     assert_eq!(bench.polls(), [&[0][..], &[0, 4]], "one poll for one change");
-    assert_eq!(bench.watched, [bench.net], "asking again asks the simulation once");
+    assert_eq!(bench.watched, [Watch::Changes(bench.net)], "asking again asks the simulation once");
 }
 
 #[test]
@@ -932,7 +936,7 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end_in_a_peripheral() {
     });
     let outside = Arc::new(Count::default());
     bench.io.wake_through(&Waker::from(outside.clone()));
-    assert_eq!((bench.io.wake(), &bench.watched[..]), (Some(10), &[bench.net][..]));
+    assert_eq!((bench.io.wake(), &bench.watched[..]), (Some(10), &[Watch::Changes(bench.net)][..]));
     bench.poll(10);
     bench.change(15, Drive::High);
     bench.write(20, 0x10, 0);

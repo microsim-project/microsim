@@ -21,7 +21,7 @@ use crate::sleep::{Mode, Slept};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Square};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -95,6 +95,8 @@ pub struct System {
     /// The value last written to JTD, and the last cycle in which writing
     /// it again changes JTD to it.
     jtd_written: Option<(bool, u64)>,
+    /// The clock on XTAL1, if the fuses select it.
+    external: Option<Square>,
     /// The clock switch, on a chip that has one.
     switch: Option<ClockSwitch>,
     /// The PLL, on a chip that has one, which has a clock switch too.
@@ -143,6 +145,7 @@ impl System {
             layout,
             jtd: None,
             jtd_written: None,
+            external: None,
             switch: None,
             pll: None,
             modes: Mode::ALL.to_vec(),
@@ -176,11 +179,13 @@ impl System {
     }
 
     /// Run from a clock source of `source_hz`, now and after each reset: the
-    /// crystal that the chip found as it started.
-    pub(crate) fn run_from(&mut self, source_hz: u64) {
+    /// crystal that the chip found as it started, or the clock on XTAL1, which
+    /// is `external`.
+    pub(crate) fn run_from(&mut self, source_hz: u64, external: Option<Square>) {
         (self.clock.source_hz, self.source_hz) = (source_hz, source_hz);
+        self.external = external;
         if let Some(switch) = &mut self.switch {
-            *switch = ClockSwitch::new(Fused { source_hz, ..switch.fused() });
+            *switch = ClockSwitch::new(Fused { source_hz, external, ..switch.fused() });
         }
     }
 
@@ -254,6 +259,15 @@ impl System {
         }
     }
 
+    /// What watches the clock on XTAL1 hears through what the peripherals share
+    /// whether the chip uses it.
+    fn share_external_clock(&self, cx: &mut BusCx) {
+        let used = self.switch.as_ref().map_or(self.external, ClockSwitch::external);
+        if cx.shared::<Shared>().external_clock != used {
+            cx.shared_mut::<Shared>().external_clock = used;
+        }
+    }
+
     /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
     /// write to MCUCR.
     fn write_jtd(&mut self, jtd: bool, cx: &mut BusCx) {
@@ -294,16 +308,21 @@ impl System {
     /// Ask the chip to run at the source's frequency divided as CLKPS
     /// says, from the edge after the access.
     fn retime(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // The cycle that starts at the edge of the write is the last one
+        // at the old frequency.
+        cx.set_frequency(cx.cycle + 1, self.divided()?);
+        Ok(())
+    }
+
+    /// The source's frequency divided as CLKPS says.
+    fn divided(&self) -> Result<u64, PeripheralFault> {
         let division = 1 << self.clkps;
         if !self.source_hz.is_multiple_of(division) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a prescaled clock that is not a whole number of hertz",
             });
         }
-        // The cycle that starts at the edge of the write is the last one
-        // at the old frequency.
-        cx.set_frequency(cx.cycle + 1, self.source_hz / division);
-        Ok(())
+        Ok(self.source_hz / division)
     }
 
     /// Write a register of the clock switch, and change to the source it
@@ -322,6 +341,7 @@ impl System {
             self.switch.as_mut().expect("only a chip with a clock switch has its registers");
         let pll = self.pll.as_ref().filter(|pll| pll.enabled());
         let input_hz = pll.map(|pll| pll.input_hz(switch));
+        let was_rc = switch.selects_rc();
         switch.write(addr, value, cx.time(), cx.nets)?;
         switch.take_findings().into_iter().for_each(|finding| cx.report(finding));
         // Section 6.10.1 disables the PLL before switching from the clock
@@ -332,10 +352,16 @@ impl System {
             });
         }
         let source_hz = switch.source_hz();
-        if source_hz != self.source_hz {
+        let external = switch.external().filter(|_| was_rc && !switch.selects_rc());
+        if let Some(external) = external {
+            // It has edges of its own, which the CPU's are to fall on.
+            self.source_hz = source_hz;
+            cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
+        } else if source_hz != self.source_hz {
             self.source_hz = source_hz;
             self.retime(cx)?;
         }
+        self.share_external_clock(cx);
         Ok(())
     }
 
@@ -435,7 +461,10 @@ impl MemoryMapped for System {
 /// Nothing here changes over time except CLKPCE, which is worked out from
 /// the cycle when it is read.
 impl Peripheral for System {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        // As the chip starts, with the clock that it found.
+        self.share_external_clock(cx);
+    }
 
     /// Every sleep mode but idle, which the core does not tell of, stops
     /// clkI/O. See `sleep.rs`.
@@ -496,6 +525,8 @@ impl Peripheral for System {
             }
         };
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
+        let external = self.external;
+        let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
         {
@@ -508,6 +539,11 @@ impl Peripheral for System {
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;
+        self.external = external;
+        if let Some(external) = external.filter(|_| was_rc) {
+            cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
+        }
+        self.share_external_clock(cx);
         self.share_wdrf(cx);
         Ok(())
     }

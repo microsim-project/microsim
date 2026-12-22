@@ -117,7 +117,8 @@ impl<C: Core> Standalone<C> {
     ///
     /// Running the chip starts it too. Only a chip whose clock comes from the
     /// board has to be started first, to ask for its clock before it runs. It
-    /// faults if the board has no clock for it.
+    /// faults if the board has no clock for it yet, also if the chip waits for
+    /// one: [`Standalone::run_until`] and [`Standalone::run_to`] let it wait.
     pub fn start(&mut self) -> Result<(), Fault> {
         let time = self.local_time();
         self.sim.settle(time)?;

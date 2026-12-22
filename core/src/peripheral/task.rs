@@ -342,6 +342,13 @@ impl<R> Cx<R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
     }
 
+    /// Wait for what the net carries to change, or what an input on it reads,
+    /// counting from this call: as [`Cx::changed`], but a clock changes only
+    /// when it starts, stops or becomes another.
+    pub fn wave_changed(&self, net: NetId) -> Wait<'_, R> {
+        self.wait(On::Wave(net, self.nets(|nets, _| nets.wave_changes(net))))
+    }
+
     /// Wait for what a comparator reads to change, counting from this call,
     /// and return what it reads then: for its net to cross the voltage that
     /// [`Nets::add_crossing`] registered it with, either way.
@@ -447,6 +454,8 @@ enum On {
     Cycle(u64),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
+    /// A net, and the change count of what it carries when the wait began.
+    Wave(NetId, u64),
     /// The number of register writes when the wait began.
     Written(u64),
     /// The clock's change count when the wait began.
@@ -461,6 +470,7 @@ impl On {
         match self {
             On::Cycle(cycle) => Some(WaitFor::Cycle(cycle)),
             On::Net(net, _) => Some(WaitFor::Net(net)),
+            On::Wave(net, _) => Some(WaitFor::Wave(net)),
             On::Clock(_) => Some(WaitFor::Clock),
             On::Running => Some(WaitFor::Running),
             On::Written(_) => None,
@@ -522,6 +532,7 @@ impl<R> Future for Wait<'_, R> {
         let done = match this.on {
             On::Cycle(cycle) => this.cx.with_bus(|bus| bus.cycle >= cycle),
             On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
+            On::Wave(net, seen) => this.cx.with_bus(|bus| bus.nets.wave_changes(net) != seen),
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
             On::Clock(seen) => this.cx.with_bus(|bus| bus.clock.changes() != seen),
             On::Running => this.cx.with_bus(|bus| bus.running_since().is_some()),

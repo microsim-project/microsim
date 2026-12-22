@@ -126,6 +126,14 @@ ATmega16U2 and ATmega32U4, firmware may start the oscillator later through
 CLKSEL0, and the chip looks then. The start-up time counts the crystal's cycles
 from power-on: one that the crystal gives is not added.
 
+Where the CKSEL fuses or CLKSEL0 select an external clock, the AVR runs from the
+[clock on the net](time.md#clocks-on-nets) of XTAL1, at its frequency and its
+edges. `clock::oscillator` of `microsim-parts` is a part that drives one. A
+clock too fast for the chip is a fault, and one whose levels are not sure to
+reach XTAL1's thresholds a finding. While the chip uses it, the clock may not
+stop or change: by more than 2 % the datasheets leave that undefined, and less,
+or a change during a reset, is not modelled. Each is a fault.
+
 A W65C51N runs its baud rate generator from the one on XTLI and XTLO, while the
 CPU beside it runs from PHI2. It looks for the crystal as the simulation starts
 too. The single-board computer of `wdc/boards/sbc` has the crystal on it.

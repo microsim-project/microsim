@@ -5,7 +5,8 @@ use crate::atmega32u4;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal_board};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Crystal, Level};
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Level};
 use microsim_core::units::Frequency;
 
 const CRYSTAL_HZ: u64 = 16_000_000;
@@ -25,7 +26,21 @@ fn write(switch: &mut ClockSwitch, addr: u16, value: u8, now: Time) -> Result<()
 fn fused(cksel: u8, sut: u8) -> Fused {
     let source_hz = if cksel == 0b0010 { RC_HZ } else { CRYSTAL_HZ };
     let (_, xtal) = crystal_board(CRYSTAL_HZ);
-    Fused { cksel, sut, source_hz, clocks: atmega32u4::device().clocks, external: None, xtal }
+    let clocks = atmega32u4::device().clocks;
+    Fused { cksel, sut, source_hz, clocks, external: None, xtal1: None, xtal }
+}
+
+/// A board without a chip, with a clock of `hz` on XTAL1, and what reads it.
+fn clock_board(hz: u64) -> (Sim, InputId) {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let net = sim.add_net("XTAL1");
+    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    sim.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    let thresholds = atmega32u4::device().xtal1_thresholds.clone();
+    let input = sim.nets_mut().add_input(net, rails, thresholds, Time::ZERO);
+    sim.settle(Time::ZERO).unwrap();
+    (sim, input)
 }
 
 /// The clock switch running from the crystal, as after a reset.
@@ -137,11 +152,11 @@ fn the_crystal_oscillator_runs_as_excksel0_and_exsut_select() {
 #[test]
 fn an_external_clock_runs_6_ck_after_exte_is_set() {
     let start = |exsut: u8| {
-        let mut fused = fused(0b0010, 0b10);
-        fused.external = Some(8_000_000);
-        let mut switch = ClockSwitch::new(fused);
-        write(&mut switch, CLKSEL1, 0b0010_0000, Time::ZERO).unwrap();
-        write(&mut switch, CLKSEL0, exsut << 4 | CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)?;
+        let (sim, input) = clock_board(8_000_000);
+        let mut switch = ClockSwitch::new(Fused { xtal1: Some(input), ..fused(0b0010, 0b10) });
+        let mut write = |addr, value| switch.write(addr, value, Time::ZERO, sim.nets());
+        write(CLKSEL1, 0b0010_0000).unwrap();
+        write(CLKSEL0, exsut << 4 | CLKSEL0_RCE | CLKSEL0_EXTE)?;
         Ok(switch)
     };
     let switch = start(0b00).unwrap();
@@ -156,10 +171,16 @@ fn an_external_clock_runs_6_ck_after_exte_is_set() {
 /// would never be set, or the clock would run outside its specification.
 #[test]
 fn starting_a_clock_that_the_board_does_not_give_is_a_fault() {
+    let (mut sim, xtal) = crystal_board(CRYSTAL_HZ);
+    let rails = sim.add_supply("AVCC", "AGND", 5.0);
+    let thresholds = atmega32u4::device().xtal1_thresholds.clone();
+    let input = sim.nets_mut().add_input(xtal.input, rails, thresholds, Time::ZERO);
     let start = |excksel: u8| {
-        let mut switch = on_the_rc_oscillator();
-        write(&mut switch, CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
-        write(&mut switch, CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
+        let mut switch =
+            ClockSwitch::new(Fused { xtal1: Some(input), xtal, ..fused(0b0010, 0b10) });
+        let mut write = |addr, value| switch.write(addr, value, Time::ZERO, sim.nets());
+        write(CLKSEL1, 0b0010_0000 | excksel).unwrap();
+        write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE)
     };
     let fault = PeripheralFault::Undefined {
         what: "starting a clock that the board does not have (CLKSEL0 EXTE)",

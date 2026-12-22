@@ -1,7 +1,8 @@
 //! Crystal circuits as boards have them, and boards that get them wrong.
 
+use crate::finding::FindingKind;
 use crate::sim::Sim;
-use crate::sim::net::{Drive, Electrical, Rails};
+use crate::sim::net::{Drive, Electrical, Rails, Threshold, Thresholds};
 use crate::units::Frequency;
 
 use super::*;
@@ -256,4 +257,34 @@ fn a_crystal_added_with_its_capacitors_is_a_whole_circuit() {
     assert_eq!(circuit.crystal, CRYSTAL);
     assert_eq!(circuit.input_capacitance, Some(PF_15));
     assert_eq!(circuit.output_capacitance, Some(PF_15));
+}
+
+/// A pin that reads low below 1 V and high from 2.3 V, with a clock on it that
+/// swings to the supply of X1.
+#[test]
+fn a_clock_is_found_by_the_pin_that_reads_it() {
+    let square = Square::new(Frequency::from_mhz(8), Time::ZERO);
+    for (volts, clear) in [(3.3, true), (1.8, false)] {
+        let mut bench = Bench::new();
+        let net = bench.pins.input;
+        let thresholds = Thresholds { low: Threshold::volts(1.0), high: Threshold::volts(2.3) }
+            .always()
+            .to_vec();
+        let input = bench.sim.nets_mut().add_input(net, bench.rails, thresholds, Time::ZERO);
+        assert_eq!(external_clock(bench.sim.nets(), input), None);
+
+        let vcc = bench.sim.add_net("VX");
+        let rails = Rails { vcc, gnd: bench.rails.gnd };
+        bench.sim.add_source(vcc, rails.gnd, volts);
+        let mut x1 = bench.sim.build_component("X1", None).on(rails);
+        let driver = x1.add_driver(net, Electrical::PLACEHOLDER);
+        bench.sim.drive(driver, Drive::High);
+        assert_eq!(external_clock(bench.sim.nets(), input), None, "a level is no clock");
+
+        bench.sim.drive(driver, Drive::Clock(square));
+        let found = external_clock(bench.sim.nets(), input).unwrap();
+        assert_eq!(found.clock, square);
+        let finding = found.check_levels(net, Time::ZERO, "XTAL1").map(|finding| finding.kind);
+        assert_eq!(finding, (!clear).then_some(FindingKind::UnknownInput), "{volts} V");
+    }
 }

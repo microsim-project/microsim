@@ -110,6 +110,13 @@ Whoever looks at such a net has the choice:
   That costs an event for each, as the next edge is put on the timeline for as
   long as someone waits for it.
 
+A chip that runs from a clock on one of its pins has its edges at the clock's
+rising edges. It asks for the clock as it starts, with
+`chip::oscillator::external_clock`. Without one it waits, as on hardware, and
+its edge 0 and start-up time count from when the clock comes. A clock that does
+not come in the instant of the chip's power is a `NoClock` finding, which a test
+of such a board allows. An AVR does this for XTAL1.
+
 Everything that runs at the instant of an edge sees the level after it.
 
 What two different clocks do to one net is not modelled, and neither is a clock

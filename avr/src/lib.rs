@@ -59,6 +59,7 @@ pub mod usart;
 pub mod usb;
 pub mod wdt;
 pub mod xmem;
+mod xtal1;
 
 #[cfg(test)]
 mod asm;
@@ -86,6 +87,7 @@ pub use cpu::{Cpu, Cycles};
 pub use microsim_core::ComponentFault;
 use microsim_core::FindingKind;
 use microsim_core::chip::DomainId;
+use microsim_core::sim::net::Square;
 
 /// What an AVR chip's peripherals share, through
 /// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
@@ -97,6 +99,8 @@ pub struct Shared {
     pub timer_clock: pll::TimerClock,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.
     pub wdrf: bool,
+    /// The clock on XTAL1, while the chip uses one.
+    pub external_clock: Option<Square>,
 }
 
 /// What the CPU core needs from the rest of the chip.

@@ -333,8 +333,9 @@ low = { of_vcc = 0.2, volts = -0.1 }
 high = { of_vcc = 0.2, volts = 0.9 }
 checked = true
 
-# The input thresholds of one of the chip's signals, given as the ports' are,
-# where they differ from those.
+# The input thresholds of one of the chip's signals, or of an input of one of
+# its peripherals such as "CPU.XTAL1", given as the ports' are, where they
+# differ from those.
 [[signal_thresholds.RESET]]
 vcc = 2.7
 low = { of_vcc = 0.1 }

@@ -42,8 +42,9 @@ pub struct Chip {
     /// digital pads on a chip without such ports, by supply, in the order of
     /// their supplies.
     pub thresholds: Vec<Thresholds>,
-    /// The input thresholds of the chip's own signals, such as RESET, by
-    /// signal and supply, where they differ from those of the ports.
+    /// The input thresholds of signals that have their own, by signal and
+    /// supply: of the chip's, such as `"RESET"`, and of its peripherals', such
+    /// as `"CPU.XTAL1"`.
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
     /// The parameters of its datasheet, in the order of their symbols.
     pub parameters: Vec<Parameter>,
@@ -1259,7 +1260,7 @@ impl Loader<'_> {
         let parts = self.parts(chip, &memories, &fuses, &locks, &supplies)?;
         let mut signal_thresholds = BTreeMap::new();
         for (signal, given) in &chip.signal_thresholds {
-            if !chip.signals.contains(signal) {
+            if !self.reads(chip, signal) {
                 return invalid(CHIP, format!("thresholds of {signal}, which is not a signal"));
             }
             let given = thresholds(&format!("thresholds of {signal}"), given)?;
@@ -1769,6 +1770,19 @@ impl Loader<'_> {
             pads.push(Pad { name, port, functions, open_drain, thresholds, checked });
         }
         Ok(pads)
+    }
+
+    /// Whether the chip reads a pin as `signal`: one of its own, or an input of
+    /// a peripheral, with the peripheral's name before it.
+    fn reads(&self, chip: &file::Chip, signal: &str) -> bool {
+        let Some((peripheral, input)) = signal.split_once('.') else {
+            return chip.signals.iter().any(|own| own == signal);
+        };
+        let Some(entry) = chip.peripheral.get(peripheral) else { return false };
+        let mut signals = self.kinds[&entry.kind[..]].file.signals.iter();
+        signals.any(|(pattern, direction)| {
+            matches(pattern, input) && !matches!(direction, file::Direction::Out)
+        })
     }
 
     fn function(

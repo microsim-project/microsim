@@ -1621,6 +1621,29 @@ fn a_signal_of_the_chip_has_input_thresholds_of_its_own() {
 }
 
 #[test]
+fn an_input_of_a_peripheral_has_input_thresholds_of_its_own() {
+    let of = |signal: &str| {
+        with(
+            AVR_CHIP,
+            "[[signal_thresholds.RESET]]",
+            &format!("[[signal_thresholds.\"{signal}\"]]"),
+        )
+    };
+    let chip = load(AVR_FAMILY, &avr_kinds(), &of("USART0.RXD")).unwrap();
+    let rxd = &chip.signal_thresholds["USART0.RXD"];
+    assert_eq!((rxd[0].low.at(5.0), rxd[0].high.at(5.0)), (0.5, 4.5));
+    for (signal, what) in [
+        ("USART0.TXD", "an output"),
+        ("USART0.TOSC1", "a signal of another kind"),
+        ("USART9.RXD", "no peripheral"),
+    ] {
+        let error = load(AVR_FAMILY, &avr_kinds(), &of(signal)).unwrap_err().to_string();
+        let expected = format!("thresholds of {signal}, which is not a signal");
+        assert!(error.ends_with(&expected), "{what}: {error}");
+    }
+}
+
+#[test]
 fn a_pad_has_input_thresholds_of_its_own() {
     let own =
         "PD0 = { thresholds = [{ vcc = 1.8, low = { of_vcc = 0.1 }, high = { of_vcc = 0.8 } }],";

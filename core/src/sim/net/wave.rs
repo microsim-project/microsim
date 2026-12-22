@@ -65,6 +65,12 @@ impl Square {
         self.divider
     }
 
+    /// Its frequency over its divider in hertz, if that is a whole number.
+    pub fn hz(self) -> Option<u64> {
+        let (hz, divider) = (self.frequency.as_hz(), u64::from(self.divider));
+        hz.is_multiple_of(divider).then(|| hz / divider)
+    }
+
     /// A time at which it rises, from which the others follow.
     pub fn from(self) -> Time {
         self.from
@@ -208,6 +214,14 @@ mod tests {
         assert_eq!(third.edges_between(Time::ZERO, day), 2 * 16_000_000 * 86_400 / 3);
         assert_eq!(third.edge_at_or_before(day), day);
         assert_eq!((third.frequency().as_hz(), third.divider()), (16_000_000, 3));
+    }
+
+    #[test]
+    fn a_square_has_a_frequency_in_hertz_only_if_it_is_a_whole_number() {
+        let square = square(16_000_000, Time::ZERO);
+        assert_eq!(square.hz(), Some(16_000_000));
+        assert_eq!(square.divided_by(4).hz(), Some(4_000_000));
+        assert_eq!(square.divided_by(3).hz(), None);
     }
 
     #[test]
