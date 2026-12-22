@@ -334,13 +334,14 @@ fn a_ds_that_is_not_used_is_forced_to_8_bits() {
     }
 }
 
-/// Bit 15 of SPIx_CR2 is reserved. SSOE, LDMA_TX and LDMA_RX may change only
-/// while SPE is clear, and DS only while no frame is under way. The other bits
-/// may change at any time.
+/// Bit 15 of SPIx_CR2 is reserved. SSOE, NSSP, LDMA_TX and LDMA_RX may change
+/// only while SPE is clear, and DS only while no frame is under way. The other
+/// bits may change at any time.
 ///
 /// RM0490 rev 6 section 27.9.2: "Bit 15 Reserved, must be kept at reset
 /// value." Section 27.5.7 sets DS and SSOE up before SPE is set, in step 3. Of
-/// LDMA_TX and LDMA_RX section 27.9.2 says "It has to be written when the SPI
+/// NSSP section 27.9.2 says "This bit must be written only when the SPI is
+/// disabled", and of LDMA_TX and LDMA_RX "It has to be written when the SPI
 /// is disabled".
 #[test]
 fn spix_cr2_changes_follow_section_27_5_7() {
@@ -348,6 +349,7 @@ fn spix_cr2_changes_follow_section_27_5_7() {
     assert_eq!(b.write(reg::CR2, BYTES | 1 << 15), refused("a reserved bit of SPIx_CR2"));
     b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
     assert_eq!(b.write(reg::CR2, BYTES | SSOE), refused("changing SSOE while SPE is set"));
+    assert_eq!(b.write(reg::CR2, BYTES | NSSP), refused("changing NSSP while SPE is set"));
     for bit in [LDMA_TX, LDMA_RX] {
         let what = "changing LDMA_TX or LDMA_RX while SPE is set";
         assert_eq!(b.write(reg::CR2, BYTES | bit), refused(what));
@@ -533,6 +535,78 @@ fn ssoe_drives_nss_low_while_spe_is_set() {
     assert_eq!(b.at(later).level(nss), Level::High);
 }
 
+/// With NSSP, NSS falls a period of SCK before the edge that samples the first
+/// bit of a frame, rises a period after the one that samples the last, and
+/// stays high for a period between frames.
+///
+/// RM0490 rev 6 section 27.5.12: "an NSS pulse is generated between two
+/// consecutive data frame transfers when NSS stays at high level for the
+/// duration of one clock period at least", and figure 293 has the times.
+/// Section 27.9.2, NSSP: "In the case of a single data transfer, it forces the
+/// NSS pin high level after the transfer."
+#[test]
+fn nssp_pulses_nss_between_frames() {
+    for cpol in [0, CPOL] {
+        let mut b = bench();
+        b.set(reg::CR2, BYTES | SSOE | NSSP).set(reg::CR1, MSTR | 2 << 3 | cpol | SPE);
+        let settled = b.now() + 2;
+        b.at(settled);
+        assert_eq!(b.level(b.nss), Level::High);
+        let written = b.now();
+        b.send(0xA5).send(0x3C);
+        let period = 2 * HALF;
+        let first = written + 1 + period;
+        let next = first + 10 * period;
+        let idle = b.until(BSY, false);
+        assert_eq!(idle, next + 9 * period, "once NSS has been high for a period");
+        let nss = [
+            (first - period, Level::Low),
+            (first + 8 * period, Level::High),
+            (next - period, Level::Low),
+            (next + 8 * period, Level::High),
+        ];
+        assert_eq!(b.edges(b.nss, written), nss);
+        let level = if cpol == 0 { Level::Low } else { Level::High };
+        let frames = [first, next].map(|sample| clock(sample - HALF, HALF, 8, level));
+        assert_eq!(b.edges(b.sck, written), frames.concat());
+        assert_eq!((b.receive(), b.receive()), (0xA5, 0x3C));
+        assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+    }
+}
+
+/// With CPHA, NSSP does nothing.
+///
+/// RM0490 rev 6 section 27.9.2, NSSP: "It has no meaning if CPHA = ’1’".
+#[test]
+fn nssp_does_nothing_with_cpha() {
+    let mut b = bench();
+    b.set(reg::CR2, BYTES | SSOE | NSSP).set(reg::CR1, MSTR | 2 << 3 | CPHA | SPE);
+    let written = b.now() + 2;
+    b.at(written).send(1).send(2).until(BSY, false);
+    assert_eq!(b.edges(b.nss, written), []);
+    assert_eq!(b.edges(b.sck, written), clock(written + 1, HALF, 16, Level::Low));
+}
+
+/// Clearing SPE before the next frame of a receive-only mode with NSS pulses is
+/// the same finding as without: SCK has not sampled a bit since RXNE rose.
+///
+/// ES0568 rev 4 section 2.10.1, as in
+/// [`clearing_spe_right_after_rxne_rises_is_a_finding`].
+#[test]
+fn clearing_spe_in_an_nss_pulse_after_rxne_rises_is_a_finding() {
+    let mut b = board(on_c031(), SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES | SSOE | NSSP);
+    let start = b.now() + 1 + HALF;
+    b.answer(b.miso, start, &[0; 2]);
+    b.set(reg::CR1, MSTR | 2 << 3 | RXONLY | SPE);
+    let received = b.until(RXNE, true);
+    assert_eq!(received, start + 16 * HALF);
+    b.at(received + 2 * HALF);
+    let text = b.write(reg::CR1, MSTR | 2 << 3 | RXONLY).unwrap_err().to_string();
+    assert!(text.contains("ES0568 rev 4 section 2.10.1"), "{text}");
+}
+
 /// Clearing SPE releases the pins to the GPIO's setting: SCK and MOSI
 /// float in alternate-function mode.
 ///
@@ -594,7 +668,6 @@ fn unmodelled_settings_are_faults() {
         refused("RXONLY together with BIDIMODE")
     );
     assert_eq!(b.write(reg::CR2, BYTES | FRF), refused("SPI TI mode (FRF)"));
-    assert_eq!(b.write(reg::CR2, BYTES | NSSP), refused("SPI NSS pulse mode (NSSP)"));
     assert_eq!(b.write(reg::I2SCFGR, 1 << 11), refused("I2S mode (I2SMOD)"));
     assert_eq!(
         b.mcu.read(SPI1 + reg::CR1, Size::Byte),

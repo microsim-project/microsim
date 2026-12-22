@@ -66,6 +66,16 @@
 //! the controller drives NSS low while SPE is set. Without either, NSS is an
 //! input, and low is a mode fault as with SSI. An NSS that floats is a finding.
 //!
+//! NSS pulses (section 27.5.12): with NSSP and without CPHA, an NSS that the
+//! controller drives is high outside frames. It falls a period of SCK before
+//! the edge that samples the first bit, rises a period after the one that
+//! samples the last, and stays high for a period before the next frame, as
+//! figure 293 has it. BSY stays set until then.
+// TODO: check on hardware when BSY clears with NSS pulses, and what NSSP does
+// with SSM set, where NSS has no pulses. Section 27.5.12 asks only for a
+// controller with CPHA clear, so the model leaves the time for them between
+// frames.
+//!
 //! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR or MODF with ERRIE,
 //! from the edge after the flag rises (table 136).
 //!
@@ -86,7 +96,7 @@
 //! document says what it gives. Allowed, the missing bytes read as 0.
 // TODO: check on hardware what a read of an empty RXFIFO gives.
 //!
-//! Not modelled, and a fault: I2S, CRC, TI mode, NSS pulse mode, changes that
+//! Not modelled, and a fault: I2S, CRC, TI mode, changes that
 //! sections 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
 //! a change of the direction then, except to end RXONLY, clearing SPE before a
 //! frame that a controller sends or a target only receives ends, or with more
@@ -184,8 +194,7 @@ const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT
 
 /// The bits of SPIx_CR2 whose features the model refuses, with what they
 /// are.
-const CR2_REFUSED: &[(u32, &str)] =
-    &[(FRF, "SPI TI mode (FRF)"), (NSSP, "SPI NSS pulse mode (NSSP)")];
+const CR2_REFUSED: &[(u32, &str)] = &[(FRF, "SPI TI mode (FRF)")];
 
 /// The registers of SPI1, with the reset values of section 27.9.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -274,6 +283,10 @@ struct Shifter<'a> {
     bits: u32,
     /// The NSS signal, if a low level on it is a mode fault.
     nss: Option<NetId>,
+    /// Whether NSS has a pulse between frames, and the time for one.
+    pulses: bool,
+    /// Whether the controller drives NSS.
+    drives_nss: bool,
 }
 
 impl<'a> Shifter<'a> {
@@ -281,11 +294,14 @@ impl<'a> Shifter<'a> {
         let (cr1, bits, half, enabled) =
             cx.regs(|regs| (regs.cr1, regs.bits(), regs.half(), regs.enabled));
         let (pins, nss) = cx.regs(|regs| (regs.pins, regs.watched_nss()));
+        let (pulses, drives_nss) = cx.regs(|regs| (regs.pulses(), regs.drives_nss()));
         Shifter {
             cx,
             enabled,
             pins,
             nss,
+            pulses,
+            drives_nss,
             half,
             idle: cr1 & CPOL != 0,
             cpha: cr1 & CPHA != 0,
@@ -347,15 +363,29 @@ impl<'a> Shifter<'a> {
             }) else {
                 break;
             };
+            if self.pulses {
+                self.pulse(false);
+                start += self.half;
+            }
             self.cx.access(|regs, _| regs.frame_start = start);
+            self.until(start).await?;
             let received = self.frame(start, frame).await?;
-            if frame.input.is_some() {
-                self.cx.access(|regs, bus| {
+            let end = start + 2 * u64::from(self.bits) * self.half;
+            // NSS rises half a period after the frame, and falls a period
+            // later.
+            start = if self.pulses { end + 3 * self.half } else { end };
+            self.cx.access(|regs, bus| {
+                regs.sampled = if self.cpha { end } else { end - self.half };
+                regs.frame_start = if self.pulses { start + self.half } else { start };
+                if frame.input.is_some() {
                     regs.noting(bus, |regs, _| regs.receive(received));
                     regs.drive_requests(bus);
-                });
+                }
+            });
+            if self.pulses {
+                self.until(end + self.half).await?;
+                self.pulse(true);
             }
-            start += 2 * u64::from(self.bits) * self.half;
         }
         if self.cx.regs(|regs| regs.stopping) {
             // The pins are released after the last edge of SCK, not with it.
@@ -368,6 +398,13 @@ impl<'a> Shifter<'a> {
             }
         });
         Ok(())
+    }
+
+    /// Drive NSS, if the controller does.
+    fn pulse(&self, high: bool) {
+        if self.drives_nss {
+            self.drive(self.pins.nss, high);
+        }
     }
 
     /// Shift one frame, starting at `start`, which is now, and return what
@@ -463,8 +500,12 @@ pub struct Regs {
     rx: VecDeque<u8>,
     /// A frame is under way, or the next one is about to start.
     shifting: bool,
-    /// The cycle at which the controller's frame started.
+    /// The cycle at which the controller's frame started, or between two when
+    /// the next starts.
     frame_start: u64,
+    /// The cycle at which SCK sampled the last bit of the controller's last
+    /// frame.
+    sampled: u64,
     /// SPE was cleared in a receive-only mode, or as a target, whose last
     /// frame is still under way.
     stopping: bool,
@@ -473,7 +514,7 @@ pub struct Regs {
     /// SPI's clock.
     slept_at: Option<u64>,
     /// The cycle at which RXNE last rose.
-    rxne_rose: u64,
+    rxne_rose: Option<u64>,
     /// The DMA channel that reads SPIx_DR has one item left.
     last_received: bool,
     ovr: bool,
@@ -521,10 +562,11 @@ impl Regs {
             rx: VecDeque::new(),
             shifting: false,
             frame_start: 0,
+            sampled: 0,
             stopping: false,
             target: Target::IDLE,
             slept_at: None,
-            rxne_rose: 0,
+            rxne_rose: None,
             last_received: false,
             ovr: false,
             ovr_read: false,
@@ -667,7 +709,7 @@ impl Regs {
             self.changed_at = cx.cycle;
         }
         if self.rxne() && !rxne {
-            self.rxne_rose = cx.cycle;
+            self.rxne_rose = Some(cx.cycle);
         }
         result
     }
@@ -718,15 +760,25 @@ impl Regs {
 
     // ---- pins ----
 
+    /// Whether a controller drives NSS (section 27.5.5).
+    fn drives_nss(&self) -> bool {
+        self.cr2 & SSOE != 0 && self.cr1 & SSM == 0
+    }
+
+    /// Whether a controller has NSS pulses: NSSP "has no meaning if CPHA = ’1’"
+    /// (section 27.9.2).
+    fn pulses(&self) -> bool {
+        self.cr2 & NSSP != 0 && self.cr1 & CPHA == 0
+    }
+
     /// Drive a controller's pins as NSS's settings ask, outside a frame: SCK
-    /// idle, MOSI unknown if it sends, and NSS low with SSOE and without
-    /// SSM, while SPE is set. Otherwise the pins are released (section 27.5.9,
-    /// "Communication diagrams", note 1).
+    /// idle, MOSI unknown if it sends, and NSS low, or high with NSS pulses, if
+    /// it drives that, while SPE is set. Otherwise the pins are released
+    /// (section 27.5.9, "Communication diagrams", note 1).
     fn enable_pins(&mut self, on: bool, cx: &mut BusCx) {
         let (sck, mosi, nss) = if on {
             let level = |high: bool| if high { Drive::High } else { Drive::Low };
-            let managed = self.cr2 & SSOE != 0 && self.cr1 & SSM == 0;
-            let nss = if managed { Drive::Low } else { Drive::HighZ };
+            let nss = if self.drives_nss() { level(self.pulses()) } else { Drive::HighZ };
             (level(self.cr1 & CPOL != 0), self.idle_mosi(), nss)
         } else {
             (Drive::HighZ, Drive::HighZ, Drive::HighZ)
@@ -960,7 +1012,9 @@ impl Regs {
             });
         }
         let first = self.frame_start + if self.cr1 & CPHA != 0 { bit } else { bit / 2 };
-        if cleared & SPE != 0 && cx.cycle < first && self.rxne_rose >= self.frame_start {
+        // With no edge that samples since.
+        let rose = self.rxne_rose.is_some_and(|cycle| cycle >= self.sampled);
+        if cleared & SPE != 0 && cx.cycle < first && rose {
             cx.report(Finding::erratum(
                 cx.time(),
                 "BSY may stay set as SPE is cleared after RXNE rises and before SCK samples the \
@@ -1004,6 +1058,7 @@ impl Regs {
         let value = if value & DS < 3 << 8 { value & !DS | 7 << 8 } else { value };
         let changed = self.cr2 ^ value;
         self.while_disabled(changed & SSOE, "changing SSOE while SPE is set")?;
+        self.while_disabled(changed & NSSP, "changing NSSP while SPE is set")?;
         let odd = changed & (LDMA_TX | LDMA_RX);
         self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
