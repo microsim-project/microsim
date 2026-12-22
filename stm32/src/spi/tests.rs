@@ -19,6 +19,7 @@ use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 mod target;
+mod ti;
 
 const SPI1: u32 = 0x4001_3000;
 const GPIOA: u32 = 0x5000_0000;
@@ -334,14 +335,14 @@ fn a_ds_that_is_not_used_is_forced_to_8_bits() {
     }
 }
 
-/// Bit 15 of SPIx_CR2 is reserved. SSOE, NSSP, LDMA_TX and LDMA_RX may change
-/// only while SPE is clear, and DS only while no frame is under way. The other
-/// bits may change at any time.
+/// Bit 15 of SPIx_CR2 is reserved. SSOE, NSSP, FRF, LDMA_TX and LDMA_RX may
+/// change only while SPE is clear, and DS only while no frame is under way. The
+/// other bits may change at any time.
 ///
 /// RM0490 rev 6 section 27.9.2: "Bit 15 Reserved, must be kept at reset
 /// value." Section 27.5.7 sets DS and SSOE up before SPE is set, in step 3. Of
-/// NSSP section 27.9.2 says "This bit must be written only when the SPI is
-/// disabled", and of LDMA_TX and LDMA_RX "It has to be written when the SPI
+/// NSSP and FRF section 27.9.2 says "This bit must be written only when the SPI
+/// is disabled", and of LDMA_TX and LDMA_RX "It has to be written when the SPI
 /// is disabled".
 #[test]
 fn spix_cr2_changes_follow_section_27_5_7() {
@@ -350,6 +351,7 @@ fn spix_cr2_changes_follow_section_27_5_7() {
     b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
     assert_eq!(b.write(reg::CR2, BYTES | SSOE), refused("changing SSOE while SPE is set"));
     assert_eq!(b.write(reg::CR2, BYTES | NSSP), refused("changing NSSP while SPE is set"));
+    assert_eq!(b.write(reg::CR2, BYTES | FRF), refused("changing FRF while SPE is set"));
     for bit in [LDMA_TX, LDMA_RX] {
         let what = "changing LDMA_TX or LDMA_RX while SPE is set";
         assert_eq!(b.write(reg::CR2, BYTES | bit), refused(what));
@@ -667,7 +669,10 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, CONTROLLER | RXONLY | BIDIMODE),
         refused("RXONLY together with BIDIMODE")
     );
-    assert_eq!(b.write(reg::CR2, BYTES | FRF), refused("SPI TI mode (FRF)"));
+    assert_eq!(
+        b.write(reg::CR2, FRF | 4 << 8),
+        refused("TI mode (FRF) with frames of 4 or 5 bits")
+    );
     assert_eq!(b.write(reg::I2SCFGR, 1 << 11), refused("I2S mode (I2SMOD)"));
     assert_eq!(
         b.mcu.read(SPI1 + reg::CR1, Size::Byte),

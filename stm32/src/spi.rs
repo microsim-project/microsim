@@ -1,14 +1,14 @@
 //! SPI, the serial peripheral interface of the STM32C0 and G0, as a
 //! controller and as a target: RM0490 rev 6 chapter 27 and RM0444 rev 6 chapter
-//! 35, in Motorola mode. The sections cited are RM0490's.
+//! 35. The sections cited are RM0490's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function shifts frames over the signals
 //! `<name>_SCK`, `<name>_MOSI`, `<name>_MISO` and `<name>_NSS`, which the GPIO
 //! ports route to pins in alternate-function mode. It drives those, and reads
 //! the pins from the same names with `_IN` (see [`input_signal`]). What follows
-//! has it as a controller, and the module `target` as a target, with MSTR
-//! clear.
+//! has it as a controller in Motorola mode, the module `target` as a target,
+//! with MSTR clear, and the module `ti` in TI mode, with FRF.
 //!
 //! Frames (sections 27.5.6 and 27.5.9): a frame has DS + 1 bits, 4 to 16,
 //! shifted MSB first, or LSB first with LSBFIRST. Its bits come from
@@ -96,7 +96,8 @@
 //! document says what it gives. Allowed, the missing bytes read as 0.
 // TODO: check on hardware what a read of an empty RXFIFO gives.
 //!
-//! Not modelled, and a fault: I2S, CRC, TI mode, changes that
+//! Not modelled, and a fault: I2S, CRC, frames of 4 and 5 bits in TI
+//! mode, changes that
 //! sections 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
 //! a change of the direction then, except to end RXONLY, clearing SPE before a
 //! frame that a controller sends or a target only receives ends, or with more
@@ -105,6 +106,7 @@
 //! to SPIx_DR with frames over 8 bits or to another register (section 27.9).
 
 mod target;
+mod ti;
 
 use std::collections::VecDeque;
 
@@ -176,6 +178,7 @@ pub const TXE: u32 = 1 << 1;
 pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const BSY: u32 = 1 << 7;
+pub const FRE: u32 = 1 << 8;
 pub const FRLVL: u32 = 0b11 << 9;
 pub const FTLVL: u32 = 0b11 << 11;
 
@@ -191,10 +194,6 @@ const BY: &str = "an SPI controller";
 /// The bits of SPIx_CR1 whose features the model refuses, with what they
 /// are.
 const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT)")];
-
-/// The bits of SPIx_CR2 whose features the model refuses, with what they
-/// are.
-const CR2_REFUSED: &[(u32, &str)] = &[(FRF, "SPI TI mode (FRF)")];
 
 /// The registers of SPI1, with the reset values of section 27.9.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -276,6 +275,8 @@ struct Shifter<'a> {
     pins: Pins,
     /// Half a period of SCK, in cycles of HCLK.
     half: u64,
+    /// Whether the frames are those of TI mode.
+    ti: bool,
     /// SCK's idle level, CPOL.
     idle: bool,
     cpha: bool,
@@ -291,8 +292,8 @@ struct Shifter<'a> {
 
 impl<'a> Shifter<'a> {
     fn new(cx: &'a Cx<Regs>) -> Self {
-        let (cr1, bits, half, enabled) =
-            cx.regs(|regs| (regs.cr1, regs.bits(), regs.half(), regs.enabled));
+        let (format, bits, half, enabled) =
+            cx.regs(|regs| (regs.format(), regs.bits(), regs.half(), regs.enabled));
         let (pins, nss) = cx.regs(|regs| (regs.pins, regs.watched_nss()));
         let (pulses, drives_nss) = cx.regs(|regs| (regs.pulses(), regs.drives_nss()));
         Shifter {
@@ -303,9 +304,10 @@ impl<'a> Shifter<'a> {
             pulses,
             drives_nss,
             half,
-            idle: cr1 & CPOL != 0,
-            cpha: cr1 & CPHA != 0,
-            lsb_first: cr1 & LSBFIRST != 0,
+            ti: cx.regs(|regs| regs.ti()),
+            idle: format & CPOL != 0,
+            cpha: format & CPHA != 0,
+            lsb_first: format & LSBFIRST != 0,
             bits,
         }
     }
@@ -353,16 +355,49 @@ impl<'a> Shifter<'a> {
     /// Shift frames while there are any, from the cycle after now: while
     /// TXFIFO has them, or until a receive-only mode ends.
     async fn run(&self) -> Result<(), Disabled> {
+        let end = if self.ti { self.run_ti().await? } else { self.run_motorola().await? };
+        if self.cx.regs(|regs| regs.stopping) {
+            // The pins are released after the last edge of SCK, not with it.
+            self.until(end + 1).await?;
+        }
+        self.cx.access(|regs, bus| {
+            regs.noting(bus, |regs, _| regs.shifting = false);
+            if regs.stopping {
+                regs.switch(false, bus);
+            }
+        });
+        Ok(())
+    }
+
+    /// Take the next frame, if there is one.
+    fn take(&self) -> Option<Frame> {
+        self.cx.access(|regs, bus| {
+            let frame = regs.noting(bus, |regs, _| regs.take_frame());
+            regs.drive_requests(bus);
+            frame
+        })
+    }
+
+    /// Put what a frame received, if it did, in RXFIFO. SCK sampled its last
+    /// bit at the cycle `sampled`, and the next frame starts at `next`.
+    fn received(&self, frame: Option<u16>, sampled: u64, next: u64) {
+        self.cx.access(|regs, bus| {
+            regs.sampled = sampled;
+            regs.frame_start = next;
+            if let Some(frame) = frame {
+                regs.noting(bus, |regs, _| regs.receive(frame));
+                regs.drive_requests(bus);
+            }
+        });
+    }
+
+    /// Shift frames in Motorola mode while there are any, and return when the
+    /// last ended, with its NSS pulse.
+    async fn run_motorola(&self) -> Result<u64, Disabled> {
         let mut start = self.cx.now() + 1;
         loop {
             self.until(start).await?;
-            let Some(frame) = self.cx.access(|regs, bus| {
-                let frame = regs.noting(bus, |regs, _| regs.take_frame());
-                regs.drive_requests(bus);
-                frame
-            }) else {
-                break;
-            };
+            let Some(frame) = self.take() else { return Ok(start) };
             if self.pulses {
                 self.pulse(false);
                 start += self.half;
@@ -374,30 +409,14 @@ impl<'a> Shifter<'a> {
             // NSS rises half a period after the frame, and falls a period
             // later.
             start = if self.pulses { end + 3 * self.half } else { end };
-            self.cx.access(|regs, bus| {
-                regs.sampled = if self.cpha { end } else { end - self.half };
-                regs.frame_start = if self.pulses { start + self.half } else { start };
-                if frame.input.is_some() {
-                    regs.noting(bus, |regs, _| regs.receive(received));
-                    regs.drive_requests(bus);
-                }
-            });
+            let sampled = if self.cpha { end } else { end - self.half };
+            let next = if self.pulses { start + self.half } else { start };
+            self.received(frame.input.map(|_| received), sampled, next);
             if self.pulses {
                 self.until(end + self.half).await?;
                 self.pulse(true);
             }
         }
-        if self.cx.regs(|regs| regs.stopping) {
-            // The pins are released after the last edge of SCK, not with it.
-            self.until(start + 1).await?;
-        }
-        self.cx.access(|regs, bus| {
-            regs.noting(bus, |regs, _| regs.shifting = false);
-            if regs.stopping {
-                regs.switch(false, bus);
-            }
-        });
-        Ok(())
     }
 
     /// Drive NSS, if the controller does.
@@ -520,6 +539,8 @@ pub struct Regs {
     ovr: bool,
     /// SPIx_DR was read since OVR was set: a read of SPIx_SR clears it.
     ovr_read: bool,
+    /// A target in TI mode found NSS high within a frame.
+    fre: bool,
     modf: bool,
     /// SPIx_SR was accessed since MODF was set: a write to SPIx_CR1 clears
     /// it.
@@ -570,6 +591,7 @@ impl Regs {
             last_received: false,
             ovr: false,
             ovr_read: false,
+            fre: false,
             modf: false,
             modf_seen: false,
             pclk: 1,
@@ -591,6 +613,17 @@ impl Regs {
 
     fn running(&self) -> bool {
         self.cr1 & (SPE | MSTR) == SPE | MSTR
+    }
+
+    /// Whether the frames are those of TI mode.
+    fn ti(&self) -> bool {
+        self.cr2 & FRF != 0
+    }
+
+    /// CPOL, CPHA and LSBFIRST of SPIx_CR1, all clear in TI mode, which does
+    /// not use them (section 27.9.1).
+    fn format(&self) -> u32 {
+        if self.ti() { 0 } else { self.cr1 & (CPOL | CPHA | LSBFIRST) }
     }
 
     /// Half a period of the controller's SCK, in cycles of HCLK.
@@ -683,6 +716,7 @@ impl Regs {
             | bit(self.txe(), TXE)
             | bit(self.modf, MODF)
             | bit(self.ovr, OVR)
+            | bit(self.fre, FRE)
             | bit(busy, BSY)
             | Regs::level(&self.rx) << 9
             | Regs::level(&self.tx) << 11
@@ -694,7 +728,7 @@ impl Regs {
         let on = |bits: u32| self.cr2 & bits != 0;
         (self.txe() && on(TXEIE))
             || (self.rxne() && on(RXNEIE))
-            || ((self.ovr || self.modf) && on(ERRIE))
+            || ((self.ovr || self.modf || self.fre) && on(ERRIE))
     }
 
     /// Change something at `cx.cycle`, keeping the interrupt request from
@@ -760,15 +794,16 @@ impl Regs {
 
     // ---- pins ----
 
-    /// Whether a controller drives NSS (section 27.5.5).
+    /// Whether a controller drives NSS (section 27.5.5), which it always does
+    /// in TI mode.
     fn drives_nss(&self) -> bool {
-        self.cr2 & SSOE != 0 && self.cr1 & SSM == 0
+        self.ti() || (self.cr2 & SSOE != 0 && self.cr1 & SSM == 0)
     }
 
-    /// Whether a controller has NSS pulses: NSSP "has no meaning if CPHA = ’1’"
-    /// (section 27.9.2).
+    /// Whether a controller has the pulses of NSSP, which "has no meaning if
+    /// CPHA = ’1’, or FRF = ’1’" (section 27.9.2).
     fn pulses(&self) -> bool {
-        self.cr2 & NSSP != 0 && self.cr1 & CPHA == 0
+        self.cr2 & (NSSP | FRF) == NSSP && self.cr1 & CPHA == 0
     }
 
     /// Drive a controller's pins as NSS's settings ask, outside a frame: SCK
@@ -779,7 +814,7 @@ impl Regs {
         let (sck, mosi, nss) = if on {
             let level = |high: bool| if high { Drive::High } else { Drive::Low };
             let nss = if self.drives_nss() { level(self.pulses()) } else { Drive::HighZ };
-            (level(self.cr1 & CPOL != 0), self.idle_mosi(), nss)
+            (level(self.format() & CPOL != 0), self.idle_mosi(), nss)
         } else {
             (Drive::HighZ, Drive::HighZ, Drive::HighZ)
         };
@@ -797,7 +832,7 @@ impl Regs {
     /// The NSS signal, while a low level on it is a mode fault: with SPE and
     /// MSTR, and without SSM and SSOE (section 27.5.5).
     fn watched_nss(&self) -> Option<NetId> {
-        let watched = self.running() && self.cr1 & SSM == 0 && self.cr2 & SSOE == 0;
+        let watched = self.running() && self.cr1 & SSM == 0 && !self.drives_nss();
         watched.then_some(self.pins.nss_in)
     }
 
@@ -836,6 +871,7 @@ impl Regs {
                 }
                 let sr = self.sr();
                 self.modf_seen |= self.modf;
+                self.fre = false;
                 sr
             }
             reg::DR => self.read_dr(size, cx)?,
@@ -970,7 +1006,8 @@ impl Regs {
         }
         let was_on = self.cr1 & SPE != 0;
         self.cr1 = value;
-        if value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && value & SSI == 0 {
+        let software = value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && !self.ti();
+        if software && value & SSI == 0 {
             self.mode_fault();
         }
         let on = self.cr1 & SPE != 0;
@@ -1011,7 +1048,7 @@ impl Regs {
                        has started",
             });
         }
-        let first = self.frame_start + if self.cr1 & CPHA != 0 { bit } else { bit / 2 };
+        let first = self.frame_start + if self.format() & CPHA != 0 { bit } else { bit / 2 };
         // With no edge that samples since.
         let rose = self.rxne_rose.is_some_and(|cycle| cycle >= self.sampled);
         if cleared & SPE != 0 && cx.cycle < first && rose {
@@ -1050,15 +1087,18 @@ impl Regs {
         if value & 1 << 15 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPIx_CR2" });
         }
-        if let Some(&(_, what)) = CR2_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(PeripheralFault::Unmodelled { what });
-        }
         // Section 27.9.2: "If software attempts to write one of the “Not
         // used” values, they are forced to the value “0111” (8-bit)".
         let value = if value & DS < 3 << 8 { value & !DS | 7 << 8 } else { value };
         let changed = self.cr2 ^ value;
         self.while_disabled(changed & SSOE, "changing SSOE while SPE is set")?;
         self.while_disabled(changed & NSSP, "changing NSSP while SPE is set")?;
+        self.while_disabled(changed & FRF, "changing FRF while SPE is set")?;
+        if value & FRF != 0 && value & DS < 5 << 8 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "TI mode (FRF) with frames of 4 or 5 bits",
+            });
+        }
         let odd = changed & (LDMA_TX | LDMA_RX);
         self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;

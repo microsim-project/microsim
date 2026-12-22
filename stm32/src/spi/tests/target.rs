@@ -7,17 +7,17 @@ use super::*;
 use crate::stm32g071;
 
 /// The bench with SPI1 as a target and the controller's pins, NSS high.
-struct Pair {
-    b: Bench,
-    nss: DriverId,
-    sck: DriverId,
-    mosi: DriverId,
+pub(super) struct Pair {
+    pub(super) b: Bench,
+    pub(super) nss: DriverId,
+    pub(super) sck: DriverId,
+    pub(super) mosi: DriverId,
     cr1: u32,
     half: u64,
 }
 
 /// SPI1 with `cr2` and then `cr1` and SPE, and SCK idle as CPOL has it.
-fn pair(cr1: u32, cr2: u32) -> Pair {
+pub(super) fn pair(cr1: u32, cr2: u32) -> Pair {
     let mut b = board(on_c031(), SLEEP);
     b.set_up();
     let (nss, sck, mosi) = (b.nss, b.sck, b.mosi);
@@ -31,7 +31,7 @@ fn pair(cr1: u32, cr2: u32) -> Pair {
 }
 
 impl Pair {
-    fn drive(&mut self, driver: DriverId, high: bool, cycle: u64) {
+    pub(super) fn drive(&mut self, driver: DriverId, high: bool, cycle: u64) {
         let time = self.b.mcu.time_of_cycle(cycle);
         let drive = if high { Drive::High } else { Drive::Low };
         self.b.mcu.schedule_drive(driver, drive, time);
@@ -61,7 +61,7 @@ impl Pair {
     }
 
     /// What the controller finds on MISO at the edges `captures`.
-    fn miso(&self, captures: &[u64]) -> Vec<Level> {
+    pub(super) fn miso(&self, captures: &[u64]) -> Vec<Level> {
         let nets = self.b.mcu.nets();
         let time = |&cycle| self.b.mcu.time_of_cycle(cycle);
         captures.iter().map(|cycle| nets.level_before(self.b.miso, time(cycle))).collect()
@@ -75,12 +75,12 @@ impl Pair {
         self.b.mcu.run_to(time).unwrap_err().to_string()
     }
 
-    fn clean(&self) {
+    pub(super) fn clean(&self) {
         assert!(self.b.mcu.sim.findings().is_empty(), "{:?}", self.b.mcu.sim.findings());
     }
 }
 
-fn levels(bits: &[u8]) -> Vec<Level> {
+pub(super) fn levels(bits: &[u8]) -> Vec<Level> {
     bits.iter().map(|&bit| if bit == 1 { Level::High } else { Level::Low }).collect()
 }
 
@@ -440,15 +440,13 @@ fn a_target_becomes_a_controller_with_mstr() {
     assert_eq!(b.receive(), 0x42);
 }
 
-/// SPI1 as the controller and SPI2 as the target of a G071 exchange bytes over
-/// the board, with NSS driven by SPI1's SSOE.
+/// A G071 with SPI1 and SPI2 on its pins and connected to each other, SPI1 as
+/// the controller, and the address of SPI2. Both have their clocks, and are not
+/// set up.
 ///
-/// RM0444 rev 6 figure 356, "Full-duplex single master/ single slave
-/// application". DS12232 rev 5 table 13: SPI2 is on PA0 with AF0, on PA8 with
-/// AF1, on PA9 with AF4 and on PA10 with AF0.
-#[test]
-fn spi1_and_spi2_talk_to_each_other() {
-    const SPI2: u32 = 0x4000_3800;
+/// DS12232 rev 5 table 13: SPI2 is on PA0 with AF0, on PA8 with AF1, on PA9
+/// with AF4 and on PA10 with AF0.
+pub(super) fn two_spis() -> (Bench, u32) {
     let mut b = board(Config::new(stm32g071::device()).skip_start_up(), SLEEP);
     let pin = |b: &Bench, name| b.mcu.pin(name).unwrap();
     let [sck, nss, miso, mosi] = ["PA0", "PA8", "PA9", "PA10"].map(|name| pin(&b, name));
@@ -470,17 +468,28 @@ fn spi1_and_spi2_talk_to_each_other() {
     b.mcu.write(0x4002_103C, Size::Word, 1 << 14).unwrap(); // RCC_APBENR1
     let settled = b.now() + 4;
     b.at(settled);
-    b.mcu.write(SPI2 + reg::CR2, Size::Half, BYTES).unwrap();
-    b.mcu.write(SPI2 + reg::CR1, Size::Half, SPE).unwrap();
+    (b, 0x4000_3800)
+}
+
+/// SPI1 as the controller and SPI2 as the target exchange bytes, with NSS
+/// driven by SPI1's SSOE.
+///
+/// RM0444 rev 6 figure 356, "Full-duplex single master/ single slave
+/// application".
+#[test]
+fn spi1_and_spi2_talk_to_each_other() {
+    let (mut b, spi2) = two_spis();
+    b.mcu.write(spi2 + reg::CR2, Size::Half, BYTES).unwrap();
+    b.mcu.write(spi2 + reg::CR1, Size::Half, SPE).unwrap();
     for byte in [0x9F, 0x01] {
-        b.mcu.write(SPI2 + reg::DR, Size::Byte, byte).unwrap();
+        b.mcu.write(spi2 + reg::DR, Size::Byte, byte).unwrap();
     }
     b.set(reg::CR2, BYTES | SSOE).set(reg::CR1, MSTR | 2 << 3 | SPE);
     let selected = b.now() + 8;
     b.at(selected).send(0x12).send(0xFE);
     b.until(BSY, false);
     assert_eq!((b.receive(), b.receive()), (0x9F, 0x01));
-    let mut target = || b.mcu.read(SPI2 + reg::DR, Size::Byte).unwrap();
+    let mut target = || b.mcu.read(spi2 + reg::DR, Size::Byte).unwrap();
     assert_eq!((target(), target()), (0x12, 0xFE));
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
 }

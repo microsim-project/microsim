@@ -1,4 +1,5 @@
-//! The SPI as a target: section 27.5 of RM0490 rev 6, table 62 of DS13867 rev 4
+//! The SPI as a target, in Motorola mode but for what the module `ti` has:
+//! section 27.5 of RM0490 rev 6, table 62 of DS13867 rev 4
 //! and table 72 of DS12232 rev 5.
 //!
 //! A target is selected while its internal NSS is low: SSI with SSM, the NSS
@@ -52,7 +53,7 @@ use microsim_core::sim::{Time, first};
 use super::{BIDIMODE, CPHA, CPOL, LSBFIRST, MSTR, Regs, SPE, SSI, SSM};
 
 /// What reads of the inputs are reported as.
-const BY: &str = "an SPI target";
+pub(super) const BY: &str = "an SPI target";
 
 /// What a target keeps besides the registers.
 #[derive(Clone)]
@@ -67,16 +68,20 @@ pub(super) struct Target {
     sck: Level,
     /// The edges of the frame that is under way, and when its first and the
     /// latest came.
-    edges: u32,
+    pub(super) edges: u32,
     first_edge: Time,
     last_edge: Option<Time>,
     /// The frame that goes out, and the bits that have come in.
-    out: Option<u16>,
+    pub(super) out: Option<u16>,
     received: u16,
     /// What MISO has during a frame, and with CPHA after it.
-    miso: Drive,
+    pub(super) miso: Drive,
     /// What the target drives MISO with.
     driven: Drive,
+    /// In TI mode, NSS was high as SCK last sampled, so that a frame follows.
+    pub(super) pulsed: bool,
+    /// In TI mode, the cycle at which MISO is released after the last frame.
+    pub(super) release: Option<u64>,
 }
 
 impl Target {
@@ -93,6 +98,8 @@ impl Target {
         received: 0,
         miso: Drive::Unknown,
         driven: Drive::HighZ,
+        pulsed: false,
+        release: None,
     };
 
     /// Whether an edge of a frame is still to come.
@@ -111,9 +118,10 @@ pub(super) async fn follow(cx: &Cx<Regs>) {
             }
             regs.drive_requests(bus);
         });
-        let pins = cx.regs(|regs| regs.pins);
+        let (pins, release) = cx.regs(|regs| (regs.pins, regs.target.release));
+        let release = release.map(|cycle| cx.until(cycle));
         let [sck, nss] = [pins.sck_in, pins.nss_in].map(|net| cx.changed(net));
-        first([sck, nss, cx.written()]).await;
+        first([sck, nss, cx.written()].into_iter().chain(release)).await;
     }
 }
 
@@ -126,6 +134,9 @@ impl Regs {
     /// Whether the last bit of the target's frame is still to come, which is
     /// what BSY says.
     pub(super) fn target_busy(&self) -> bool {
+        if self.ti() {
+            return self.target.in_frame();
+        }
         // Without CPHA the last edge only ends the last bit.
         let last = 2 * self.bits() - u32::from(self.cr1 & CPHA == 0);
         (1..last).contains(&self.target.edges)
@@ -141,6 +152,10 @@ impl Regs {
     /// Whether the internal NSS is low. A floating NSS pin, or one at a level
     /// nobody knows, is a finding, and selects nothing if it is allowed.
     fn selected(&mut self, cx: &mut BusCx) -> bool {
+        if self.ti() {
+            // NSS says when a frame starts instead.
+            return true;
+        }
         if self.cr1 & SSM != 0 {
             self.target.nss = None;
             return self.cr1 & SSI == 0;
@@ -202,6 +217,9 @@ impl Regs {
         if !selected && self.target.selected {
             self.deselect(now, cx)?;
         }
+        if self.target.release.is_some_and(|cycle| cx.cycle >= cycle) {
+            self.target.release = None;
+        }
         if self.stopping && !self.target.in_frame() {
             self.switch(false, cx);
         } else {
@@ -256,6 +274,8 @@ impl Regs {
         let target = &self.target;
         let drive = if !target.selected || !self.sends() {
             Drive::HighZ
+        } else if self.ti() {
+            self.ti_miso()
         } else if target.edges == 0 && self.cr1 & CPHA == 0 {
             self.first_out()
         } else {
@@ -279,7 +299,7 @@ impl Regs {
     }
 
     /// Bit `index` of the frame `out`, in the order that LSBFIRST gives.
-    fn bit(&self, out: Option<u16>, index: u32) -> Drive {
+    pub(super) fn bit(&self, out: Option<u16>, index: u32) -> Drive {
         let shift = self.shift(index);
         out.map_or(
             Drive::Unknown,
@@ -289,11 +309,15 @@ impl Regs {
 
     /// Where in a frame the bit is that goes over the line as number `index`.
     fn shift(&self, index: u32) -> u32 {
-        if self.cr1 & LSBFIRST != 0 { index } else { self.bits() - 1 - index }
+        if self.format() & LSBFIRST != 0 { index } else { self.bits() - 1 - index }
     }
 
     /// An edge of SCK, to `high`, at `time`.
     fn edge(&mut self, time: Time, high: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.ti() {
+            self.ti_edge(time, high, cx);
+            return Ok(());
+        }
         let leading = high != (self.cr1 & CPOL != 0);
         if self.target.edges == 0 {
             self.start_frame(time, leading, cx)?;
@@ -340,19 +364,25 @@ impl Regs {
             // Tables 62 and 72, tsu(NSS): 4 TPCLK.
             cx.report(Finding::setup_time(self.pins.nss_in, time, BY));
         }
-        let sends = self.sends() && self.tx.len() >= self.frame_bytes();
-        self.target.out = sends.then(|| self.pop_frame());
+        self.start_shifting(time);
         if self.cr1 & CPHA == 0 {
             // It has been there since before the edge.
             self.target.miso = self.bit(self.target.out, 0);
         }
-        self.target.received = 0;
-        self.target.first_edge = time;
         Ok(())
     }
 
+    /// Have a frame from TXFIFO, if it has one, go out from the edge at `time`,
+    /// and another come in.
+    pub(super) fn start_shifting(&mut self, time: Time) {
+        let sends = self.sends() && self.tx.len() >= self.frame_bytes();
+        self.target.out = sends.then(|| self.pop_frame());
+        self.target.received = 0;
+        self.target.first_edge = time;
+    }
+
     /// Take a bit in, and with the last the frame.
-    fn capture(&mut self, index: u32, time: Time, cx: &mut BusCx) {
+    pub(super) fn capture(&mut self, index: u32, time: Time, cx: &mut BusCx) {
         let Some(input) = self.target_input() else { return };
         let level = cx.nets.level_at(input, time);
         if let Some(finding) = Finding::unclear_input(level, input, time, BY) {
@@ -377,7 +407,7 @@ impl Regs {
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`: "Slave mode frequency up to fPCLK/2" (section 27.2), which is as
     /// fast as tables 62 and 72 allow at the fastest PCLK.
-    fn check_speed(&self, time: Time, cx: &mut BusCx) {
+    pub(super) fn check_speed(&self, time: Time, cx: &mut BusCx) {
         let taken = cycles(self.target.first_edge, time, cx);
         if taken < u64::from(self.bits() - 1) * 2 * self.pclk {
             cx.report(Finding::clock_frequency(self.pins.sck_in, time, BY));
