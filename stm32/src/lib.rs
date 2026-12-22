@@ -72,6 +72,7 @@ pub mod pwr;
 pub mod rcc;
 pub mod reset;
 pub mod rtc;
+pub mod signature;
 pub mod spi;
 pub mod stm32c031;
 pub mod stm32f303;
@@ -100,6 +101,7 @@ use clocks::{Clocks, FlashLimits};
 use crystal::CrystalPins;
 use gate::{Gate, Gates};
 use lsi::Lsi;
+use signature::UniqueId;
 
 /// What an STM32's peripherals share, owned by the chip and reached
 /// through [`BusCx::shared`].
@@ -382,6 +384,8 @@ pub struct Description {
     /// Which pins can carry which peripheral signals. Only signals that a
     /// model uses are listed.
     pub routes: Vec<Route>,
+    /// The part's package, such as `"LQFP48"`.
+    pub package: String,
     /// The pads on the pins of the part's package, such as `"PA5"`. Ports
     /// connect only these to the chip's pins.
     pub pins: Vec<String>,
@@ -592,10 +596,12 @@ pub struct Family {
     /// The words that production programs into each chip, by address, as on a
     /// typical chip: see [`factory`].
     pub factory: &'static [(u32, u32)],
-    /// Those of [`Family::factory`] that follow from the chip's own
-    /// parameters, given its voltages by their symbols: see
-    /// [`Context::voltages`].
+    /// The words that follow from the part or from the chip's own parameters,
+    /// given its voltages by their symbols: see [`Context::voltages`]. They go
+    /// before those of [`Family::factory`].
     pub calibration: Calibration,
+    /// The unique ID of each chip, if the family has one: see [`signature`].
+    pub unique_id: Option<UniqueId>,
 }
 
 /// A chip's checked parameters that are voltages, by their symbols.
@@ -622,7 +628,8 @@ impl Family {
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
         factory: &[],
-        calibration: |_, _| Vec::new(),
+        calibration: signature::c0,
+        unique_id: Some(signature::C0),
     };
 
     pub const G0: Family = Family {
@@ -641,7 +648,8 @@ impl Family {
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
         factory: &[],
-        calibration: |_, _| Vec::new(),
+        calibration: signature::g0,
+        unique_id: Some(signature::G0),
     };
 
     pub const F3: Family = Family {
@@ -663,7 +671,8 @@ impl Family {
         remaps: &[],
         stops: None,
         factory: &[],
-        calibration: |_, _| Vec::new(),
+        calibration: signature::f3,
+        unique_id: Some(signature::F3),
     };
 }
 
@@ -885,6 +894,7 @@ impl Description {
             wake_up_pins: wake_up_pins(chip, &pins)?,
             voltage_scaling: checked_time(chip, "tVOST"),
             flash_times: flash_times(chip),
+            package: part.package.clone(),
             pins,
             bonds,
             peripherals,
@@ -1446,6 +1456,25 @@ impl Config {
         Ok(self)
     }
 
+    /// Set the chip's unique ID to `id`, its bytes in the order of their
+    /// addresses: see [`signature`].
+    ///
+    /// Without it the chip has one that is the same in every run, but also in
+    /// every chip of its family. Refused if the family has no unique ID, or one
+    /// of another length.
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Self, String> {
+        let name = &self.device.name;
+        let Some(place) = self.device.family.unique_id else {
+            return Err(format!("the {name} has no unique ID"));
+        };
+        let (length, given) = (place.default.len(), id.len());
+        if given != length {
+            return Err(format!("the unique ID of the {name} has {length} bytes, not {given}"));
+        }
+        self.factory.extend(place.words(id));
+        Ok(self)
+    }
+
     /// The temperature of the chip's die in °C, for the whole run, which its
     /// temperature sensor measures. Without it, converting the sensor is a
     /// fault.
@@ -1697,8 +1726,9 @@ impl Config {
         });
         let voltages = voltages.collect::<Result<_, _>>()?;
         let family = device.family;
-        let factory =
-            factory::words(&[family.factory, &(family.calibration)(device, &voltages), &chosen]);
+        let calibration = (family.calibration)(device, &voltages);
+        let unique_id = family.unique_id.map_or(Vec::new(), |id| id.words(id.default));
+        let factory = factory::words(&[family.factory, &calibration, &unique_id, &chosen]);
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let pulls = pulls(device, &params, sim, component).map_err(refused)?;
         let options = Options {

@@ -9,6 +9,7 @@ use microsim_core::sim::Time;
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::reset::{NrstMode, Traits};
+use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Constructor, Error, Family, Model};
 
 use crate::{
@@ -43,7 +44,21 @@ pub const FAMILY: Family = Family {
     stops: Some(pwr::stops),
     factory: &FACTORY,
     calibration: adc::calibration,
+    unique_id: Some(UNIQUE_ID),
 };
+
+/// Reference manual V1.6 section 4.3: the lot's number in ASCII in bytes 0 to 3
+/// and 5 to 7, the wafer's in byte 4, Y and X on the wafer in bytes 9 to 11,
+/// and 0x78 in byte 12. The others are "internal coding", which is 0 here. The
+/// lot is made up.
+///
+/// The PY32F003's Reference Manual V1.5 and the PY32F002A's V1.4 have the same
+/// in their sections 4.3.
+// TODO: check on hardware what is behind the 16 bytes. Section 4.1 gives the
+// unique ID 128 bytes, up to 0x1FFF_0E7F, and does not say what the others
+// hold. AN1065 has VREFINT at 0x1FFF_0E20.
+const UNIQUE_ID: UniqueId =
+    UniqueId { address: 0x1FFF_0E00, default: b"SIM0\x01000\x00\x01\x01\x00\x78\x00\x00\x00" };
 
 /// The PY32F003's family, which differs in its limits.
 pub const F003_FAMILY: Family = Family {

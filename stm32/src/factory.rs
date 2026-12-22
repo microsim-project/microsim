@@ -8,6 +8,9 @@
 //! test may choose any of them with
 //! [`Config::factory_word`](crate::Config::factory_word).
 //!
+//! The unique ID, the size of the flash and the package are such words too: see
+//! [`signature`](crate::signature).
+//!
 //! Firmware can read them, in any width. The rest of the information memory has
 //! no model. Reading it is a fault, and so is a write.
 

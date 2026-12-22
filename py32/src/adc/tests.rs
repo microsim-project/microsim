@@ -862,7 +862,7 @@ fn the_word_at_1fff_0e20_is_the_chips_vrefint_in_bcd() {
         let config = Config::new(device()).param("VREFINT", volts).unwrap();
         let mut b = Bench::with(config, ADC);
         assert_eq!(b.mcu.read(0x1FFF_0E20, Size::Word), Ok(word), "{volts}");
-        assert!(b.mcu.read(0x1FFF_0E24, Size::Word).is_err(), "the unique ID has no model");
+        assert!(b.mcu.read(0x1FFF_0E24, Size::Word).is_err());
     }
 }
 

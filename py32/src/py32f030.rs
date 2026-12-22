@@ -24,6 +24,7 @@ pub fn device() -> &'static Description {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use microsim_core::peripheral::Size;
     use microsim_core::sim::Time;
     use microsim_core::units::Frequency;
     use microsim_desc::Limits;
@@ -131,5 +132,37 @@ mod tests {
     #[test]
     fn the_core_starts_at_8_mhz() {
         assert_eq!(device().reset_hz, 8_000_000);
+    }
+
+    /// Reference Manual V1.6 section 4.3, and the same section of the
+    /// PY32F003's V1.5 and the PY32F002A's V1.4: 16 bytes, which "can also be
+    /// read in different ways such as single byte/half word/word".
+    #[test]
+    fn the_unique_id_is_as_the_test_chose_it() {
+        let id: Vec<u8> = (1..=16).collect();
+        for device in [device(), crate::py32f003::device(), crate::py32f002a::device()] {
+            let config = Config::new(device).unique_id(&id).unwrap();
+            let mut mcu = Standalone::new(config).unwrap();
+            let words = [0, 4, 8, 12].map(|at| mcu.read(0x1FFF_0E00 + at, Size::Word).unwrap());
+            assert_eq!(words, [0x0403_0201, 0x0807_0605, 0x0C0B_0A09, 0x100F_0E0D]);
+            assert_eq!(mcu.read(0x1FFF_0E06, Size::Half), Ok(0x0807));
+            assert_eq!(mcu.read(0x1FFF_0E0F, Size::Byte), Ok(16));
+            // Section 4.1 gives it 128 bytes, but no document says what the
+            // others hold.
+            assert!(mcu.read(0x1FFF_0E10, Size::Word).is_err());
+        }
+        let why = Config::new(device()).unique_id(&[0; 12]).unwrap_err();
+        assert_eq!(why, "the unique ID of the PY32F030K28T6 has 16 bytes, not 12");
+    }
+
+    /// Reference Manual V1.6 section 4.3: the lot's number in ASCII in bytes 0
+    /// to 3 and 5 to 7, and 0x78 in byte 12.
+    #[test]
+    fn without_a_choice_the_unique_id_has_the_form_that_the_manual_gives() {
+        let mut mcu = Standalone::new(device()).unwrap();
+        let mut byte = |at: u32| mcu.read(0x1FFF_0E00 + at, Size::Byte).unwrap() as u8;
+        let lot = [0, 1, 2, 3, 5, 6, 7].map(&mut byte);
+        assert!(lot.iter().all(u8::is_ascii_alphanumeric), "{lot:?}");
+        assert_eq!(byte(12), 0x78);
     }
 }

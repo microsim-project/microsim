@@ -31,6 +31,7 @@ const OTHER: Family = Family {
     stops: None,
     factory: &[],
     calibration: |_, _| Vec::new(),
+    unique_id: None,
 };
 
 fn model(kind: &str) -> Option<Model> {
