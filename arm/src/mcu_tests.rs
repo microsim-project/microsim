@@ -1442,6 +1442,95 @@ fn another_reset_ends_standby() {
     assert_eq!(*resets.lock().unwrap(), [Reset::Standby, Reset::External]);
 }
 
+/// Stores r1 at r0, and spins.
+const STORE: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        str r1, [r0]
+        b .
+    "
+);
+
+/// Resets the chip in cycle 1, until cycle `N` if that is not 0.
+async fn reset_in_cycle_1<const N: u64>(cx: Cx<ResetLogic>) {
+    if let Some((Reset::External, _)) = cx.last_reset() {
+        if N != 0 {
+            if N > 1 {
+                cx.until(N).await;
+            }
+            cx.access(|_, bus| bus.release_reset());
+        }
+    } else {
+        cx.until(1).await;
+        cx.access(|_, bus| bus.hold_in_reset(Reset::External));
+    }
+    std::future::pending::<()>().await;
+}
+
+/// A chip that runs [`STORE`], which stores in cycle 1.
+fn storing(address: u32, reset: Option<Async<ResetLogic>>) -> Standalone {
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0)
+        .peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
+    builder.shared(0u32);
+    if let Some(reset) = reset {
+        builder.unmapped("RESET", reset);
+    }
+    let mut mcu = Standalone::new(builder).unwrap();
+    mcu.load(&parse_elf(STORE, EM_ARM).unwrap()).unwrap();
+    (mcu.cpu.r[0], mcu.cpu.r[1]) = (address, 2_000_000);
+    mcu
+}
+
+/// A reset in the cycle in which the core accesses a register ends the
+/// instruction. The access does not happen, and one that is a bus error
+/// raises no HardFault.
+#[test]
+fn a_reset_ends_an_instruction_before_its_access() {
+    const NOTHING: u32 = 0x6000_0000;
+    let mut mcu = storing(CLOCK, None);
+    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.clock().hz(), 2_000_000);
+    assert!(storing(NOTHING, None).run_to(us(10)).is_err());
+
+    for address in [CLOCK, NOTHING] {
+        let mut mcu = storing(address, Some(Async::new(ResetLogic, reset_in_cycle_1::<0>)));
+        assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+        assert!(mcu.chip.held_in_reset());
+        assert_eq!(mcu.chip.clock().hz(), 1_000_000);
+    }
+}
+
+/// The core starts again after such a reset, when the chip is let go.
+#[test]
+fn the_core_starts_again_after_a_reset_during_an_access() {
+    let reset = Async::new(ResetLogic, reset_in_cycle_1::<5>);
+    let mut mcu = storing(CLOCK, Some(reset));
+    mcu.run_to(us(4)).unwrap();
+    assert!(mcu.chip.held_in_reset());
+    (mcu.cpu.r[0], mcu.cpu.r[1]) = (CLOCK, 2_000_000);
+    mcu.run_to(us(5)).unwrap();
+    assert_eq!((mcu.cycles(), mcu.cpu.pc), (5, label(STORE, "main")));
+    mcu.run_to(us(20)).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 2_000_000, "it stored this time");
+}
+
+/// A chip that is let go in the cycle of its reset starts again after that
+/// cycle, not at the time at which the instruction began.
+#[test]
+fn the_core_does_not_start_again_before_a_reset_during_an_access() {
+    let reset = Async::new(ResetLogic, reset_in_cycle_1::<1>);
+    let mut mcu = storing(CLOCK, Some(reset));
+    // The reset clears r0, so the core stores at address 0, in flash.
+    assert!(mcu.run_to(us(10)).is_err());
+    assert_eq!(mcu.cycles(), 2);
+}
+
 /// A memory whose supply goes off holds what it held at power-on. Flash
 /// memory does not lose what it holds, so asking for that is a mistake.
 #[test]

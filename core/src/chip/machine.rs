@@ -467,8 +467,14 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
-        // A reset or the loss of the supply has ended the instruction since.
-        let Some((cycle, request)) = self.waiting.take() else { return self.step() };
+        let Some((cycle, request)) = self.waiting.take() else {
+            // A reset or the loss of the supply has ended the instruction
+            // since. The core's clock catches up with the time of its access.
+            if self.chip.stands_still().is_none() {
+                self.cpu.skip_until(self.chip.clock().edge_at_or_after(cx.time));
+            }
+            return self.step();
+        };
         if let Request::Reset(what) = request {
             let mem = &mut self.mem;
             if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {
