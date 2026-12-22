@@ -1,5 +1,6 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
@@ -154,6 +155,40 @@ fn the_chip_starts_up_after_its_temporization() {
 fn the_rcc_resets_with_the_hsi_on_and_the_power_on_flags_set() {
     assert_eq!(word_at(0x4002_1000), Ok(0x83));
     assert_eq!(word_at(0x4002_1024), Ok(0x0C00_0000));
+}
+
+/// RCC_AHBENR, RM0316 rev 10 section 9.4.6, which resets to 0x14, and its
+/// IOPAEN and IOPCEN.
+const AHBENR: u32 = 0x4002_1014;
+const IOPAEN: u32 = 1 << 17;
+const IOPCEN: u32 = 1 << 19;
+
+/// RM0316 rev 10 sections 11.4.1 and 11.4.6: MODER's 01 makes a pin an
+/// output and ODR sets its level. Port A's MODER resets to 0xA800_0000.
+#[test]
+fn a_port_drives_its_pins() {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let pa5 = mcu.pin("PA5").unwrap();
+    mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN).unwrap();
+    mcu.write(0x4800_0014, Size::Word, 1 << 5).unwrap();
+    mcu.write(0x4800_0000, Size::Word, 0xA800_0400).unwrap();
+    assert_eq!(mcu.nets().level(pa5), Level::High);
+}
+
+/// RM0316 rev 10 sections 11.4.1 and 11.4.5: a pin resets as an input, and
+/// IDR reads its level. PC13 is the button of the NUCLEO-F303RE.
+#[test]
+fn a_port_reads_its_pins() {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.write(AHBENR, Size::Word, 0x14 | IOPCEN).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let pc13 = mcu.pin("PC13").unwrap();
+    let button = mcu.nets_mut().add_driver(pc13, bench, Electrical::PLACEHOLDER);
+    for (drive, idr) in [(Drive::High, 1 << 13), (Drive::Low, 0)] {
+        mcu.drive(button, drive);
+        assert_eq!(mcu.read(0x4800_0810, Size::Word), Ok(idr));
+    }
 }
 
 /// Run the chip at 72 MHz from the HSI's PLL, x9 from PREDIV's 8 MHz, with

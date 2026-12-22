@@ -731,6 +731,15 @@ low = { volts = 0.4, current = "8 mA" }
 high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 
+# DocID026415 rev 5 table 66: VIL and VIH of all I/Os but BOOT0, as tested in
+# production, for VDD from 2 V to 3.6 V (table 19). The table also gives
+# thresholds by kind of pad from design simulation, which lie between these.
+[[thresholds]]
+vcc = 2.0
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 # DocID026415 rev 5 table 66: the pull-up of a pad.
 [parameter.RPU]
 type = "resistance"

@@ -1,5 +1,5 @@
-//! General-purpose I/O ports, as on the STM32C0, G0 and others: RM0490 rev 6
-//! section 8.
+//! General-purpose I/O ports, as on the STM32C0, G0, F3 and others: RM0490 rev
+//! 6 section 8.
 //!
 //! Each pin has a net and a driver. Output mode drives it push-pull or
 //! open-drain; input mode leaves only the pull resistor; analog mode
