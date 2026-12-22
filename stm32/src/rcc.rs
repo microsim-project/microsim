@@ -802,7 +802,7 @@ impl Rcc {
         self.update_flags(cx);
         let now = cx.clock.time_of_edge(cx.cycle);
         for bit in 0..6 {
-            if value & !self.cier >> bit & 1 != 0 {
+            if (value & !self.cier) >> bit & 1 != 0 {
                 self.enabled_at[bit] = now;
             }
         }

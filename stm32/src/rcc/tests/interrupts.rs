@@ -61,6 +61,15 @@ fn a_clock_that_was_ready_before_its_enable_sets_no_flag() {
     assert_eq!(b.read(CIFR, Size::Word), Ok(0));
 }
 
+/// As above, for each enable set by itself: the time it was set is its own.
+#[test]
+fn an_enable_set_alone_ignores_a_clock_that_was_ready_before() {
+    let mut b = g0();
+    b.cycle += us(10);
+    b.write(CIER, Size::Word, HSIRDYF).unwrap();
+    assert_eq!(b.read(CIFR, Size::Word), Ok(0));
+}
+
 /// RM0444 rev 6 section 5.4.7: HSIRDYF rises when HSI16 becomes stable "in
 /// a response to setting the HSION". DS12232 rev 5 table 41: tsu(HSI16) is
 /// 0.8 µs typical, 12.8 cycles at 16 MHz.
