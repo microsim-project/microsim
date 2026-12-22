@@ -414,6 +414,15 @@ fn an_msp430_core_has_no_options() {
 }
 
 #[test]
+fn an_msp430x_core_has_no_options() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let text = with(ARM_CHIP, arm_core, "[core.msp430x]\nchecked = true\n\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.core, Core::Msp430x(Msp430Core { checked: true }));
+}
+
+#[test]
 fn an_stm8_core_has_its_stack_pointer_after_reset() {
     let arm_core =
         &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
@@ -1016,6 +1025,19 @@ fn an_msp430_s_interrupts_are_its_vectors_below_reset() {
     assert!(load(ARM_FAMILY, &arm_kinds(), &numbered(30)).is_ok());
     let error = load(ARM_FAMILY, &arm_kinds(), &numbered(31)).unwrap_err();
     assert!(error.message.contains("USART2's global is 31"), "{}", error.message);
+}
+
+/// CPUX on the FR2xx has 64 vectors, from 0FF80h, of which 63 is reset's.
+/// SLAU445I section 1.3.6.
+#[test]
+fn an_msp430x_s_interrupts_are_its_64_vectors_below_reset() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let msp430x = with(ARM_CHIP, arm_core, "[core.msp430x]\n\n");
+    let numbered = |number: u32| msp430x.replace("global = 28", &format!("global = {number}"));
+    assert!(load(ARM_FAMILY, &arm_kinds(), &numbered(62)).is_ok());
+    let error = load(ARM_FAMILY, &arm_kinds(), &numbered(63)).unwrap_err();
+    assert!(error.message.contains("USART2's global is 63"), "{}", error.message);
 }
 
 /// A pin's name is a string, as not every package numbers its pins: a

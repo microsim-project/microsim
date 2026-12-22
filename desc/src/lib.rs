@@ -291,6 +291,7 @@ pub enum Core {
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
     Msp430(Msp430Core),
+    Msp430x(Msp430Core),
 }
 
 /// An ARMv6-M core, such as the Cortex-M0+, and the options the chip's
@@ -406,8 +407,7 @@ pub struct Stm8Core {
     pub checked: bool,
 }
 
-/// A TI MSP430 core, the 16-bit CPU without the CPUX extensions, which has
-/// no options.
+/// A TI MSP430 core, the 16-bit CPU or CPUX, which has no options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Msp430Core {
     pub checked: bool,
@@ -885,7 +885,7 @@ impl Chip {
             Core::Avr(core) => core.checked,
             Core::W65c02s(core) => core.checked,
             Core::Stm8(core) => core.checked,
-            Core::Msp430(core) => core.checked,
+            Core::Msp430(core) | Core::Msp430x(core) => core.checked,
         };
         if !checked {
             unchecked.push("core".to_owned());
@@ -1327,6 +1327,7 @@ impl Loader<'_> {
                 Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
             }
             file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
+            file::Core::Msp430x(core) => Core::Msp430x(Msp430Core { checked: core.checked }),
         };
         let memories = self.memories(chip)?;
         let peripherals = chip.peripheral.iter();
@@ -1662,13 +1663,19 @@ impl Loader<'_> {
                 return invalid(CHIP, format!("{name}'s {interrupt} has number {written}"));
             };
             // An MSP430's vectors are 0FFC0h to 0FFFEh, 32 of them, the
-            // last of which is reset's. SLAU144K section 2.2.4.
-            if let Core::Msp430(_) = core
-                && number >= 31
+            // last of which is reset's, SLAU144K section 2.2.4. CPUX on the
+            // FR2xx has 64 from 0FF80h, SLAU445I section 1.3.6.
+            let vectors = match core {
+                Core::Msp430(_) => Some(("an MSP430's", 31)),
+                Core::Msp430x(_) => Some(("an MSP430X's", 63)),
+                _ => None,
+            };
+            if let Some((whose, reset)) = vectors
+                && number >= reset
             {
                 return invalid(
                     CHIP,
-                    format!("{name}'s {interrupt} is {number}, but an MSP430's are 0 to 30"),
+                    format!("{name}'s {interrupt} is {number}, but {whose} are 0 to {}", reset - 1),
                 );
             }
             let count = match core {

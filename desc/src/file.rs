@@ -219,6 +219,7 @@ pub enum Core {
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
     Msp430(Msp430Core),
+    Msp430x(Msp430Core),
 }
 
 #[derive(Deserialize)]

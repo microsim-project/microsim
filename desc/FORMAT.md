@@ -144,8 +144,8 @@ signals = ["EVENTOUT"]
 A = 0x1000
 Z = 0x1001
 
-# The core: [core.arm], [core.avr], [core.w65c02s], [core.stm8] or
-# [core.msp430].
+# The core: [core.arm], [core.avr], [core.w65c02s], [core.stm8], [core.msp430]
+# or [core.msp430x].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -196,6 +196,9 @@ reset_hz = 12_000_000
 #
 # For a TI MSP430 with the 16-bit CPU, which has no options:
 # [core.msp430]
+#
+# For a TI MSP430 with CPUX, of 20 bits, which has no options either:
+# [core.msp430x]
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.
