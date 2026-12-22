@@ -1855,6 +1855,7 @@ impl Peripheral for Rcc {
     }
 }
 
+pub mod f3;
 pub mod outputs;
 mod pll;
 

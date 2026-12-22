@@ -146,8 +146,27 @@ fn the_chip_starts_up_after_its_temporization() {
     assert!(Standalone::new(Config::new(device())).is_ok());
 }
 
+/// RM0316 rev 10 sections 9.4.1 and 9.4.10: RCC_CR resets with the HSI on
+/// and ready and HSITRIM at 16, and RCC_CSR with PORRSTF and PINRSTF set.
+#[test]
+fn the_rcc_resets_with_the_hsi_on_and_the_power_on_flags_set() {
+    assert_eq!(word_at(0x4002_1000), Ok(0x83));
+    assert_eq!(word_at(0x4002_1024), Ok(0x0C00_0000));
+}
+
+/// The word at `addr`, loaded by a program.
+fn word_at(addr: u32) -> Result<u32, Fault> {
+    let mut mcu = chip_loading_from(addr);
+    mcu.step().map(|()| mcu.cpu.r[1])
+}
+
 /// Run a program that loads a word from `addr`.
 fn load_from(addr: u32) -> Result<(), Fault> {
+    chip_loading_from(addr).step()
+}
+
+/// A chip whose program loads a word from `addr` into r1.
+fn chip_loading_from(addr: u32) -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
@@ -160,7 +179,7 @@ fn load_from(addr: u32) -> Result<(), Fault> {
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = addr;
-    mcu.step()
+    mcu
 }
 
 /// The fault of `peripheral`, which has no model, at `register`.

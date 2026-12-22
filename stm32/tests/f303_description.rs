@@ -220,6 +220,10 @@ const DIFFERENCES: &[&str] = &[
     "OPAMP: interrupts [], SVD [64, 65, 66]",
     // Table 82, as for EXTI.
     "PWR: interrupts [], SVD [1]",
+    // Section 9.4.1: "Reset value: 0x0000 XX83 (where X is undefined)".
+    "RCC.CR: reset 0x00000083/0xFFFF00FF, SVD 0x00000083/0xFFFFFFFF",
+    // Section 9.4.9: "Reset value: 0x0000 0018", LSEDRV at 11.
+    "RCC.BDCR: reset 0x00000018/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Table 82, as for DAC1.
     "RTC: interrupts [2, 3, 41], SVD [3, 41]",
     // RM0316 rev 10 section 27.2: "16 backup registers".

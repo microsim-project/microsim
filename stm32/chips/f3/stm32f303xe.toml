@@ -239,7 +239,8 @@ kind = "flash"
 base = 0x4002_2000
 size = 0x400
 interrupts = { global = 4 }
-gate = { register = "RCC.AHBENR", bit = 4, reset = true }
+# RCC_AHBENR's FLITFEN clocks the flash interface in Sleep mode only (RM0316
+# rev 10 section 9.4.6): it is no gate.
 checked = true
 
 [peripheral.RCC]

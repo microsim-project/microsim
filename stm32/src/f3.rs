@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Error, Model};
+use crate::{Constructor, Error, Model, rcc};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f3/family.toml");
@@ -61,10 +61,13 @@ pub fn stm32f303xe() -> Result<Chip, Error> {
     load(STM32F303XE_FILE)
 }
 
-/// The model for a kind of peripheral of the series, if there is one: none
-/// has one yet.
-pub(crate) fn model(_kind: &str) -> Option<Model> {
-    None
+/// The model for a kind of peripheral of the series, if there is one.
+pub(crate) fn model(kind: &str) -> Option<Model> {
+    let (add, registers): (Constructor, _) = match kind {
+        "rcc" => (rcc::f3::add, rcc::f3::REGISTERS),
+        _ => return None,
+    };
+    Some(Model { add, registers, signals: &[] })
 }
 
 #[cfg(test)]
