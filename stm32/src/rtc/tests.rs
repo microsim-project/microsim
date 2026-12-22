@@ -11,7 +11,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
-use microsim_core::{ComponentFault, Fault};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -21,7 +21,7 @@ use crate::testing::in_u1;
 use crate::testing::place_crystal;
 
 const RTC: u32 = 0x4000_2800;
-const RCC_APBENR1: u32 = 0x4002_103C;
+pub(super) const RCC_APBENR1: u32 = 0x4002_103C;
 const RCC_CSR1: u32 = 0x4002_105C;
 /// RCC_APBENR1's RTCAPBEN. RM0490 rev 6 section 6.4.14.
 const RTCAPBEN: u32 = 1 << 10;
@@ -41,7 +41,7 @@ const PERIOD: u64 = 375;
 
 /// PREDIV_A = 0 and PREDIV_S = 3: a tick of ck_apre at each RTCCLK edge, and
 /// a second every four.
-const FAST: u32 = 0x0000_0003;
+pub(super) const FAST: u32 = 0x0000_0003;
 
 /// The cycle of RTCCLK edge `k`.
 fn edge(k: u64) -> u64 {
@@ -49,12 +49,12 @@ fn edge(k: u64) -> u64 {
 }
 
 /// RTC_TR for a time given in BCD.
-fn tr(hours: u32, minutes: u32, seconds: u32) -> u32 {
+pub(super) fn tr(hours: u32, minutes: u32, seconds: u32) -> u32 {
     hours << 16 | minutes << 8 | seconds
 }
 
 /// RTC_DR for a date given in BCD, and a week day from 1 for Monday.
-fn dr(year: u32, weekday: u32, month: u32, date: u32) -> u32 {
+pub(super) fn dr(year: u32, weekday: u32, month: u32, date: u32) -> u32 {
     year << 16 | weekday << 13 | month << 8 | date
 }
 
@@ -67,7 +67,7 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
 }
 
 /// Sleeps in a WFI loop.
-const SLEEP: &[u8] = thumb_asm!(
+pub(super) const SLEEP: &[u8] = thumb_asm!(
     "
         .word 0x20001000, main
         .thumb_func
@@ -77,8 +77,11 @@ const SLEEP: &[u8] = thumb_asm!(
     "
 );
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub mcu: Standalone,
+    /// The first edge of RTCCLK, and its period, in cycles.
+    pub ready: u64,
+    pub period: u64,
 }
 
 /// A C031 sleeping in a WFI loop, with the RTC's bus clock enabled and, from
@@ -116,69 +119,74 @@ fn lse_bench() -> Bench {
 fn on(config: Config) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let mut b = Bench { mcu };
+    let mut b = Bench { mcu, ready: READY, period: PERIOD };
     b.enable();
     b
 }
 
 impl Bench {
     /// Enable the RTC's bus clock, which a reset disables.
-    fn enable(&mut self) {
+    pub fn enable(&mut self) {
         let apbenr1 = self.mcu.read(RCC_APBENR1, Size::Word).unwrap();
         self.mcu.write(RCC_APBENR1, Size::Word, apbenr1 | RTCAPBEN).unwrap();
     }
 
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn read(&mut self, offset: u32) -> Result<u32, Fault> {
+    pub fn read(&mut self, offset: u32) -> Result<u32, Fault> {
         self.mcu.read(RTC + offset, Size::Word)
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(RTC + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn icsr(&mut self) -> u32 {
+    pub fn icsr(&mut self) -> u32 {
         self.read(reg::ICSR).unwrap()
     }
 
     /// RTC_TR and RTC_DR, read as firmware does: RTC_TR first.
-    fn time(&mut self) -> (u32, u32) {
+    pub fn time(&mut self) -> (u32, u32) {
         (self.read(reg::TR).unwrap(), self.read(reg::DR).unwrap())
     }
 
-    fn unlock(&mut self) -> &mut Self {
+    pub fn unlock(&mut self) -> &mut Self {
         self.set(reg::WPR, KEY1).set(reg::WPR, KEY2)
     }
 
+    /// The cycle of RTCCLK edge `k`.
+    pub fn edge(&self, k: u64) -> u64 {
+        self.ready + self.period * k
+    }
+
     /// The first RTCCLK edge after the cycle the chip is at.
-    fn next_edge(&self) -> u64 {
-        self.mcu.cycles().checked_sub(READY).map_or(0, |cycle| cycle / PERIOD + 1)
+    pub fn next_edge(&self) -> u64 {
+        self.mcu.cycles().checked_sub(self.ready).map_or(0, |cycle| cycle / self.period + 1)
     }
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
     /// edge after the write.
-    fn enter_init(&mut self) -> &mut Self {
+    pub fn enter_init(&mut self) -> &mut Self {
         self.unlock().set(reg::ICSR, INIT);
         let initf = self.next_edge() + 1;
-        self.at(edge(initf))
+        self.at(self.edge(initf))
     }
 
     /// Set the calendar with RTC_PRER `prer` and RTC_CR `cr` in initialisation
     /// mode, and leave it. The edge from which the calendar counts: the
     /// fourth after INIT is cleared.
-    fn start(&mut self, prer: u32, cr: u32, time: u32, date: u32) -> u64 {
+    pub fn start(&mut self, prer: u32, cr: u32, time: u32, date: u32) -> u64 {
         self.enter_init().set(reg::PRER, prer).set(reg::CR, cr);
         self.set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
@@ -187,7 +195,7 @@ impl Bench {
     }
 
     /// Whether the RTC requests its interrupt.
-    fn requested(&self) -> bool {
+    pub fn requested(&self) -> bool {
         self.mcu.chip.io.interrupts(self.mcu.cycles()) & IRQ != 0
     }
 }
@@ -487,7 +495,7 @@ fn rtcclk_may_stop_in_initialisation_mode() {
     b.at(b.mcu.cycles() + 10_000);
     assert_eq!(
         b.write(reg::ICSR, 0),
-        refused("leaving the RTC's initialisation mode without RTCCLK in RCC_CSR1")
+        refused("leaving the RTC's initialisation mode without RTCCLK")
     );
     b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSI | RTCEN).unwrap();
     let start = b.mcu.cycles();
@@ -678,8 +686,8 @@ fn the_alarm_registers_take_writes_only_while_alrawf_is_set() {
     b.set(reg::ALRMAR, MSK4).set(reg::CR, ALRAE);
     assert_eq!(b.icsr() & ALRAWF, 0);
     let refusal = refused(
-        "a write to RTC_ALRMAR or RTC_ALRMASSR while ALRAWF is clear, outside initialisation \
-         mode",
+        "a write to an alarm's registers while its write flag in RTC_ICSR is clear, outside \
+         initialisation mode",
     );
     assert_eq!(b.write(reg::ALRMAR, MSK4 | MSK3), refusal);
     assert_eq!(b.write(reg::ALRMASSR, 0), refusal);
@@ -705,7 +713,7 @@ fn an_alarm_the_model_cannot_follow_is_refused() {
     b.set(reg::ALRMAR, MSK4 | tr(0x24, 0, 0));
     assert_eq!(
         b.write(reg::CR, ALRAE),
-        refused("an alarm in RTC_ALRMAR that is not a time or day in the format FMT gives")
+        refused("an alarm that is not a time or day in the format FMT gives")
     );
     assert_eq!(b.read(reg::CR), Ok(0));
     let mut b = bench();
@@ -713,8 +721,30 @@ fn an_alarm_the_model_cannot_follow_is_refused() {
     b.set(reg::ALRMAR, MSK4 | MSK3 | MSK2);
     assert_eq!(
         b.write(reg::CR, ALRAE),
-        refused("an alarm on the seconds with PREDIV_S below 3, which section 24.3.6 rules out")
+        refused("an alarm on the seconds with PREDIV_S below 3, which the manual rules out")
     );
+}
+
+/// Setting INIT again one to two RTCCLK cycles after clearing it is an erratum:
+/// INITF rises at once. Sooner or later than that, it rises at the second edge.
+///
+/// ES0568 rev 4 section 2.7.1.
+#[test]
+fn init_set_again_too_soon_is_an_erratum() {
+    for (after, strikes) in
+        [(PERIOD - 1, false), (PERIOD, true), (2 * PERIOD, true), (2 * PERIOD + 1, false)]
+    {
+        let mut b = bench();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.start(FAST, 0, 0, DR_RESET);
+        b.at(b.mcu.cycles() + after).set(reg::ICSR, INIT);
+        assert_eq!(b.icsr() & INITF != 0, strikes, "{after} cycles");
+        let found = b.mcu.sim.findings().iter().filter(|f| f.kind == FindingKind::Erratum);
+        assert_eq!(found.count(), usize::from(strikes), "{after} cycles");
+        let initf = b.next_edge() + 1;
+        b.at(edge(initf));
+        assert_eq!(b.icsr() & INITF, INITF, "{after} cycles");
+    }
 }
 
 /// A system reset leaves the calendar counting, and the registers but for
@@ -795,7 +825,9 @@ fn a_power_on_reset_or_rtcrst_resets_the_rtc() {
     b.mcu.write(RCC_CSR1, Size::Word, RTCRST).unwrap();
     assert_eq!(
         b.read(reg::CR),
-        refused("an access to the RTC while RCC_CSR1's RTCRST holds it in reset")
+        refused(
+            "an access to the RTC while RCC_CSR1's RTCRST, or RCC_BDCR's BDRST, holds it in reset"
+        )
     );
     b.mcu.write(RCC_CSR1, Size::Word, 0).unwrap();
     assert_eq!(b.read(reg::PRER), Ok(PRER_RESET));
@@ -833,13 +865,13 @@ fn what_is_not_modelled_is_refused() {
     );
     b.unlock();
     for (cr, what) in [
-        (TSE, "the RTC's timestamp (RTC_CR TSE)"),
+        (TSE, "the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)"),
         (REFCKON, "the RTC's reference clock detection (RTC_CR REFCKON)"),
         (ADD1H, "adding or subtracting an hour (RTC_CR ADD1H, SUB1H)"),
         (SUB1H, "adding or subtracting an hour (RTC_CR ADD1H, SUB1H)"),
-        (OSEL, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
-        (COE, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
-        (OUT2EN, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
+        (OSEL, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
+        (COE, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
+        (OUT2EN, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
         (1 << 7, "a reserved bit of RTC_CR"),
     ] {
         assert_eq!(b.write(reg::CR, cr), refused(what), "{cr:#x}");

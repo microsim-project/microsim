@@ -22,9 +22,9 @@ use crate::testing::in_u1;
 
 pub(super) const PWR: u32 = 0x4000_7000;
 pub(super) const IWDG: u32 = 0x4000_3000;
-const RTC: u32 = 0x4000_2800;
+pub(super) const RTC: u32 = 0x4000_2800;
 pub(super) const RCC_CR: u32 = 0x4002_1000;
-const RCC_APBENR1: u32 = 0x4002_103C;
+pub(super) const RCC_APBENR1: u32 = 0x4002_103C;
 pub(super) const RCC_CSR1: u32 = 0x4002_105C;
 pub(super) const RCC_CSR2: u32 = 0x4002_1060;
 const EXTI_SWIER1: u32 = 0x4002_1808;
@@ -38,7 +38,7 @@ pub(super) const GPIOA: u32 = 0x5000_0000;
 
 /// RCC_APBENR1's bits: the RTC, USART2, I2C1, DBG and PWR. RM0490 rev 6
 /// section 6.4.14.
-const APB1: u32 = 1 << 10 | 1 << 17 | 1 << 21 | 1 << 27 | 1 << 28;
+pub(super) const APB1: u32 = 1 << 10 | 1 << 17 | 1 << 21 | 1 << 27 | 1 << 28;
 
 /// Two words at the ends of the SRAM: the first has the firmware go into
 /// Standby.

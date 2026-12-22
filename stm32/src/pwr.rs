@@ -150,8 +150,8 @@
 //!
 //! In Standby, it keeps the SRAM if PWR_CR3's RRS is set (RM0444 section
 //! 4.3.8), and the RTC domain, with the LSE and RCC_BDCR, in any case (section
-//! 5.1.1), and in Shutdown. Its RTC and TAMP, which could wake it, have no
-//! model.
+//! 5.1.1), and in Shutdown. An interrupt of its RTC, which would wake it, is
+//! refused there, and TAMP has no model.
 //!
 //! It has two Stop modes. LPMS at 0 is Stop 0, and at 1
 //! Stop 1, which turns the main regulator off too and takes longer to wake from

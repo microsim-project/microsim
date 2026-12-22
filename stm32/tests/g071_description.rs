@@ -210,6 +210,11 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 5.4.5: RCC_CRRCR "applies to STM32G0B1xx and
     // STM32G0C1xx only".
     "RCC: SVD has RCC_CRRCR at 0x14",
+    // RM0444 rev 6 section 30.6 has no RTC registers past SCR.
+    "RTC: SVD has HWCFGR at 0x3F0",
+    "RTC: SVD has VERR at 0x3F4",
+    "RTC: SVD has IPIDR at 0x3F8",
+    "RTC: SVD has SIDR at 0x3FC",
     // RM0444 rev 6 sections 35.9.2 and 35.9.9: CR2 resets to 0x0700 and
     // I2SPR to 0x0002. The SVD gives 0.
     "SPI1.CR2: reset 0x00000700/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",

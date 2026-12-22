@@ -68,7 +68,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             (rcc::add_c0, rcc::REGISTERS, &[("MCO", Direction::Out), ("MCO2", Direction::Out)])
         }
         // The timestamp, the reference clock and the outputs are refused.
-        "rtc" => (rtc::add, rtc::REGISTERS, &[]),
+        "rtc" => (RTC, rtc::REGISTERS, &[]),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
         "tim1" => (TIM1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim3" => (TIM3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
@@ -80,6 +80,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
 }
 
 const PWR: Constructor = |description, chip, cx| pwr::add(&pwr::C0, description, chip, cx);
+const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::C0, description, chip, cx);
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::c0::TIM1, description, cx);
 const TIM3: Constructor = |description, _, cx| timer::add(&timer::c0::TIM3, description, cx);
 const TIM14: Constructor = |description, _, cx| timer::add(&timer::c0::TIM14, description, cx);

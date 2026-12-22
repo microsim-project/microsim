@@ -46,7 +46,7 @@ const STOP_1: u32 = 0b001;
 const SHORTEST: Time = Time::from_us(400);
 
 /// `peripheral` refusing something it does not model.
-fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
+pub(super) fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
     Err(Fault::Component {
         component: Component { reference: "U1".into(), value: Some(PART.into()) },
         fault: ComponentFault::Peripheral {
