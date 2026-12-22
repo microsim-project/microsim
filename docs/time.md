@@ -84,8 +84,39 @@ frequency or to the chip's own clock, as a clock generator selects its source.
 The count carries on across the switch. The RP2040's `clk_peri` is one, with
 its UARTs and SPIs.
 
-A clock that several chips share would be a device of its own that drives a
-net.
+## Clocks on nets
+
+A clock on a wire, such as that of an oscillator that several chips share, is
+one drive, `Drive::Clock`. It has a frequency, which may be divided, and the
+time of a rising edge, and is high for half of each period. Its edges are at
+the times that a chip's clock of that frequency has them. They are worked out
+where somebody looks, so a clock that nobody looks at costs nothing, however
+fast it is and however long it runs. The net's past has one entry for it.
+
+A net that a clock drives has a level and a voltage in each half of the period.
+Both are worked out when the clock starts, or when something else on the net
+changes, and so is what each input reads. Resistors, thresholds, short circuits
+and overcurrents work as with any other drive, and a short circuit in one half
+is one from when the clock started.
+
+Whoever looks at such a net has the choice:
+
+- `Nets::wave` and `Nets::reading_wave` give the clock itself, and
+  `TaskCx::wave_changed` waits until it starts, stops or becomes another. This
+  is for what counts cycles.
+- `Nets::level`, `Nets::changes_in` and the like give levels and edges, as for
+  any net.
+- `TaskCx::changed`, and a device that watches the net, are told of each edge.
+  That costs an event for each, as the next edge is put on the timeline for as
+  long as someone waits for it.
+
+Everything that runs at the instant of an edge sees the level after it.
+
+What two different clocks do to one net is not modelled, and neither is a clock
+that drives a supply. The net is at an unknown level, and a model that reads it
+stops the run with a fault that names the parts that drive the clocks. Two
+clocks that force one net are a short circuit. Every clock is high for exactly
+half of its period.
 
 ## CPUs run ahead
 

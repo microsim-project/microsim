@@ -6,10 +6,14 @@
 //! there a voltage between two nets. A net that nothing connects is a
 //! domain of its own.
 
+use std::collections::BTreeMap;
 use std::ops::RangeBounds;
 
+use super::track::Track;
+use super::wave::Half;
 use super::{
-    Change, Changes, Cursor, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Time, reads,
+    Change, Changes, Cursor, Drive, Electrical, Level, Net, NetId, Nets, Rails, Reread, Square,
+    Time, Wave, When,
 };
 
 /// Voltages that differ by less than this agree.
@@ -20,7 +24,7 @@ const AGREE: f64 = 1e-9;
 
 /// What the voltage of a net is kept against that is connected to others in a
 /// way that leaves it unknown.
-const UNKNOWN: u32 = u32::MAX;
+pub(super) const UNKNOWN: u32 = u32::MAX;
 
 /// A voltage that an input compares its pin against, above its GND net:
 /// `of_supply` times its supply, the voltage of its VCC net above its GND
@@ -77,10 +81,9 @@ pub struct InputId(u32);
 /// A registered input: what it reads, and what it has read since it was
 /// registered.
 pub(super) struct Input {
-    net: NetId,
+    pub(super) net: NetId,
     compare: Compare,
-    /// Every reading, with the time it began, oldest first.
-    history: Vec<(Time, Level)>,
+    pub(super) track: Track,
 }
 
 /// What a registered input compares its net with.
@@ -124,7 +127,20 @@ impl Nets {
     /// voltage depends on elements that are not solved: see
     /// [`Nets::add_element`].
     pub fn read(&self, net: NetId, rails: Rails, thresholds: &[(f64, Thresholds)]) -> Level {
-        let level = self.level(net);
+        self.read_when(net, rails, thresholds, When::At(self.now))
+    }
+
+    fn read_when(
+        &self,
+        net: NetId,
+        rails: Rails,
+        thresholds: &[(f64, Thresholds)],
+        when: When,
+    ) -> Level {
+        let level = match when {
+            When::At(time) => self.nets[net.index()].track.level(time),
+            When::In(half) => self.nets[net.index()].track.level_in(half),
+        };
         let state = &self.nets[net.0 as usize];
         if level == Level::Conflict || state.counts.has(Drive::Unknown) || state.is_unsolved() {
             return level;
@@ -141,11 +157,12 @@ impl Nets {
             return level;
         }
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
-        if potentials.apart(net, rails.gnd) && potentials.apart(net, rails.vcc) {
+        let between = |net, against| potentials.between(net, against, when);
+        if potentials.apart(net, rails.gnd, when) && potentials.apart(net, rails.vcc, when) {
             return Level::Floating;
         }
-        let above = potentials.between(net, rails.gnd);
-        match (potentials.between(rails.vcc, rails.gnd), above) {
+        let above = between(net, rails.gnd);
+        match (between(rails.vcc, rails.gnd), above) {
             (Some(supply), Some(above)) => {
                 let applies = thresholds.iter().rev().find(|&&(from, _)| from <= supply + AGREE);
                 match applies {
@@ -159,7 +176,7 @@ impl Nets {
                 }
             }
             (None, Some(0.0)) => Level::Low,
-            (None, _) if potentials.between(rails.vcc, net) == Some(0.0) => Level::High,
+            (None, _) if between(rails.vcc, net) == Some(0.0) => Level::High,
             _ => Level::Unknown,
         }
     }
@@ -192,15 +209,19 @@ impl Nets {
     /// them is not known, as with a driver driving [`Drive::Unknown`],
     /// sources that disagree or elements that are not solved.
     pub fn crossing(&self, net: NetId, against: NetId, volts: f64) -> Level {
+        self.crossing_when(net, against, volts, When::At(self.now))
+    }
+
+    fn crossing_when(&self, net: NetId, against: NetId, volts: f64, when: When) -> Level {
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
-        match potentials.between(net, against) {
+        match potentials.between(net, against, when) {
             Some(above) if above >= volts - AGREE => Level::High,
             Some(_) => Level::Low,
             None if self.nets[net.0 as usize].counts.has(Drive::Unknown) => Level::Unknown,
             None if [net, against].iter().any(|net| self.nets[net.0 as usize].is_unsolved()) => {
                 Level::Unknown
             }
-            None if potentials.apart(net, against) => Level::Floating,
+            None if potentials.apart(net, against, when) => Level::Floating,
             None => Level::Unknown,
         }
     }
@@ -256,6 +277,7 @@ impl Nets {
         volts: f64,
         time: Time,
     ) {
+        self.advance(time);
         let input = &mut self.inputs[crossing.0 as usize];
         let Compare::Movable { against: before, .. } = input.compare else {
             panic!("only a comparator that was registered as movable can be aimed");
@@ -263,7 +285,16 @@ impl Nets {
         for net in [input.net, before] {
             self.nets[net.0 as usize].inputs.retain(|&index| index != crossing.0);
         }
-        input.net = net;
+        // What it read last goes on until it reads again below, on its new net.
+        let last = input.track.last();
+        let from = std::mem::replace(&mut input.net, net);
+        if last.1.clock().is_some() {
+            let none = Wave::Steady(Level::Floating);
+            self.count_change(from, last, none);
+            self.report(from);
+            self.starts_to_read_a_clock(net);
+        }
+        let input = &mut self.inputs[crossing.0 as usize];
         input.compare = Compare::Movable { against, volts };
         self.nets[net.0 as usize].inputs.push(crossing.0);
         if against != net {
@@ -285,6 +316,7 @@ impl Nets {
         if let Some(&index) = same {
             return InputId(index);
         }
+        self.advance(time);
         let reading = self.compare(net, &compare);
         let index = self.inputs.len() as u32;
         if let Compare::Crossing { against, .. } | Compare::Movable { against, .. } = compare
@@ -292,24 +324,63 @@ impl Nets {
         {
             self.nets[against.0 as usize].inputs.push(index);
         }
-        self.inputs.push(Input { net, compare, history: vec![(time, reading)] });
+        self.inputs.push(Input { net, compare, track: Track::new(time, reading) });
         self.nets[net.0 as usize].inputs.push(index);
+        if reading.clock().is_some() {
+            self.starts_to_read_a_clock(net);
+        }
         InputId(index)
     }
 
-    /// What an input on `net` that compares as `compare` says reads.
-    fn compare(&self, net: NetId, compare: &Compare) -> Level {
+    /// Count that an input on `net` reads a clock that ran before it did. Who
+    /// waits for the net has edges to be told from now on.
+    fn starts_to_read_a_clock(&mut self, net: NetId) {
+        let state = &mut self.nets[net.index()];
+        state.clocking.get_or_insert_default().ticking += 1;
+        state.waves += 1;
+        state.changes += 1;
+        self.report(net);
+    }
+
+    /// What an input on `net` that compares as `compare` says reads, in both
+    /// halves of the clock's period if one decides it. One that two clocks
+    /// decide reads as unknown.
+    fn compare(&self, net: NetId, compare: &Compare) -> Wave {
+        let clock_of = |net: NetId| self.nets[net.index()].clock();
+        let clocks = match *compare {
+            Compare::Thresholds { rails, .. } => [net, rails.vcc, rails.gnd].map(clock_of),
+            Compare::Crossing { against, .. } | Compare::Movable { against, .. } => {
+                [clock_of(net), clock_of(against), None]
+            }
+        };
+        let clock: Option<Square> = clocks.into_iter().flatten().next();
+        if clocks.into_iter().flatten().any(|other| Some(other) != clock) {
+            return Wave::Steady(Level::Unknown);
+        }
+        Wave::of(clock, |half| self.compare_in(net, compare, half))
+    }
+
+    /// What it reads in `half` of the period of the clock that decides it.
+    fn compare_in(&self, net: NetId, compare: &Compare, half: Half) -> Level {
         match *compare {
-            Compare::Thresholds { rails, ref thresholds } => self.read(net, rails, thresholds),
+            Compare::Thresholds { rails, ref thresholds } => {
+                self.read_when(net, rails, thresholds, When::In(half))
+            }
             Compare::Crossing { against, volts } | Compare::Movable { against, volts } => {
-                self.crossing(net, against, volts)
+                self.crossing_when(net, against, volts, When::In(half))
             }
         }
     }
 
     /// What `input` reads now.
+    #[inline]
     pub fn reading(&self, input: InputId) -> Level {
-        self.inputs[input.0 as usize].history.last().expect("never empty").1
+        self.inputs[input.0 as usize].track.level(self.now)
+    }
+
+    /// What `input` reads now: a level, or a clock.
+    pub fn reading_wave(&self, input: InputId) -> Wave {
+        self.inputs[input.0 as usize].track.last().1
     }
 
     /// Every reading of `input`, with the time it began, oldest first,
@@ -318,8 +389,12 @@ impl Nets {
     /// For tests. Models read with [`Nets::reading_changes_in`],
     /// [`Nets::reading_stretches`], [`Nets::reading_before`] and
     /// [`Nets::reading_at`].
+    ///
+    /// # Panics
+    ///
+    /// If it has read a clock, which has no list of its levels.
     pub fn readings(&self, input: InputId) -> &[(Time, Level)] {
-        &self.inputs[input.0 as usize].history
+        self.inputs[input.0 as usize].track.list()
     }
 
     /// The net `input` reads.
@@ -330,20 +405,20 @@ impl Nets {
     /// What `input` read at `time`. Before it was registered it read
     /// nothing: [`Level::Floating`].
     pub fn reading_at(&self, input: InputId, time: Time) -> Level {
-        reads::level_at(&self.inputs[input.0 as usize].history, time)
+        self.inputs[input.0 as usize].track.level_at(time)
     }
 
     /// What `input` read just before `time`, leaving out a change at `time`
     /// itself, as [`Nets::level_before`] gives a net's level.
     pub fn reading_before(&self, input: InputId, time: Time) -> Level {
-        reads::level_before(&self.inputs[input.0 as usize].history, time)
+        self.inputs[input.0 as usize].track.level_before(time)
     }
 
     /// The stretch of one reading that `input` is in at `time`: when it
     /// began, and the reading. Before the input was registered, it read
     /// [`Level::Floating`] from time zero.
     pub fn reading_stretch_at(&self, input: InputId, time: Time) -> (Time, Level) {
-        reads::stretch_at(&self.inputs[input.0 as usize].history, time)
+        self.inputs[input.0 as usize].track.stretch_at(time)
     }
 
     /// The stretches of one reading each that `input` has been in up to `time`,
@@ -354,16 +429,14 @@ impl Nets {
         input: InputId,
         time: Time,
     ) -> impl Iterator<Item = (Time, Level)> + use<'_> {
-        let history = &self.inputs[input.0 as usize].history;
-        let end = history.partition_point(|&(since, _)| since <= time).max(1);
-        history[..end].iter().rev().copied()
+        self.inputs[input.0 as usize].track.stretches(time)
     }
 
     /// The changes of what `input` reads at times in `range`, oldest first,
     /// as [`Nets::changes_in`] gives a net's. What it read as it was
     /// registered is not a change.
     pub fn reading_changes_in(&self, input: InputId, range: impl RangeBounds<Time>) -> Changes<'_> {
-        Changes::of(&self.inputs[input.0 as usize].history, range)
+        self.inputs[input.0 as usize].track.changes_in(range)
     }
 
     /// A cursor that has read the changes of what `input` reads up to `time`.
@@ -384,7 +457,7 @@ impl Nets {
         cursor: &mut Cursor,
         now: Time,
     ) -> impl DoubleEndedIterator<Item = Change> + use<'_> {
-        reads::changes_since(&self.inputs[input.0 as usize].history, cursor, now)
+        self.inputs[input.0 as usize].track.changes_since(cursor, now)
     }
 
     /// Read the inputs that [`Nets::reread`](Reread) names again, at `time`,
@@ -408,12 +481,17 @@ impl Nets {
 
     /// Read the inputs at the places `which` again, as [`Nets::reread`] does.
     fn reread_these(&mut self, which: &[usize], time: Time) {
+        self.advance(time);
         let mut inputs = std::mem::take(&mut self.inputs);
         for &index in which {
             let input = &mut inputs[index];
-            let reading = self.compare(input.net, &input.compare);
-            let &(since, before) = input.history.last().expect("never empty");
-            if reading == before {
+            let reading = if self.clocks == 0 {
+                Wave::Steady(self.compare_in(input.net, &input.compare, Half::High))
+            } else {
+                self.compare(input.net, &input.compare)
+            };
+            let before @ (since, wave) = input.track.last();
+            if reading == wave {
                 continue;
             }
             // Batches come in time order on each net, and on those that
@@ -426,19 +504,11 @@ impl Nets {
                 time >= since,
                 "an input's reading changed at {time}, before its last change at {since}"
             );
-            if since == time {
-                input.history.pop();
-            }
-            // Back within the instant, the history has no change, but someone
+            // Back within the instant, the track has no change, but someone
             // may have seen the reading in between.
-            if input.history.last().is_none_or(|&(_, earlier)| earlier != reading) {
-                input.history.push((time, reading));
-            }
-            let net = &mut self.nets[input.net.0 as usize];
-            net.changes += 1;
-            if net.watched {
-                self.changed.push_back(input.net);
-            }
+            input.track.note(reading, time);
+            self.count_change(input.net, before, reading);
+            self.report(input.net);
         }
         self.inputs = inputs;
     }
@@ -465,8 +535,7 @@ impl Net {
     /// resistances were none. The currents through resistances between
     /// nets that are not leaves are not worked out.
     fn ties(&self, mut tie: impl FnMut(NetId)) {
-        let has = |drive| self.counts.has(drive);
-        if has(Drive::Unknown) {
+        if self.counts.has(Drive::Unknown) || self.is_mixed() {
             return;
         }
         let tied = &self.tied;
@@ -494,7 +563,7 @@ impl Net {
 /// Each list is in the order of the nets, then of the resistances and then
 /// of the currents, by their bits, so that the voltages, which are summed in
 /// that order, do not depend on the order of changes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Ties {
     forced: Vec<Tie>,
     pulled: Vec<Tie>,
@@ -542,12 +611,12 @@ impl Ties {
         self.pulled.iter().map(|tie| (tie.to, tie.siemens()))
     }
 
-    /// Whether any drivers carry more than their maximum current, with the
-    /// net at `potentials`, with id `net`: only then are its drivers looked
-    /// at one by one.
-    pub(super) fn any_over(&self, net: NetId, potentials: &Potentials) -> bool {
+    /// Whether any drivers carry more than their maximum current in `half` of a
+    /// clock's period, with the net at `potentials`, with id `net`: only then
+    /// are its drivers looked at one by one.
+    pub(super) fn any_over(&self, net: NetId, half: Half, potentials: &Potentials) -> bool {
         self.forced.iter().chain(&self.pulled).any(|tie| {
-            let volts = potentials.between(tie.to, net);
+            let volts = potentials.between(tie.to, net, When::In(half));
             volts.is_some_and(|volts| {
                 volts.abs() / f64::from_bits(tie.ohms) > f64::from_bits(tie.max_current)
             })
@@ -576,6 +645,7 @@ impl Ties {
             Drive::PullDown => (&mut self.pulled, rails.gnd),
             Drive::PullUp => (&mut self.pulled, rails.vcc),
             Drive::HighZ | Drive::Unknown => return,
+            Drive::Clock(_) => unreachable!("a clock is high or low in each half"),
         };
         let max_current = electrical.max_current.to_bits();
         let tie = Tie { to, ohms: ohms.to_bits(), max_current, count: 1 };
@@ -592,12 +662,27 @@ impl Ties {
     }
 }
 
+/// Where a net is: the net its domain's voltages are kept against, and its
+/// voltage above that.
+pub(super) type Place = (u32, f64);
+
+/// The place of a net that nothing connects: a domain of its own.
+pub(super) fn alone(net: NetId) -> Place {
+    (net.0, 0.0)
+}
+
 /// The voltage of every net against one net of its domain.
 pub(super) struct Potentials {
     /// For each net, by index: the net its domain's voltages are kept
     /// against, which is the domain's first, and its voltage above that
     /// net.
-    above: Vec<(u32, f64)>,
+    ///
+    /// For a leaf that a clock decides, that is in the high half of its period.
+    above: Vec<Place>,
+    /// For each such leaf, by index: the clock, and where the leaf is in the
+    /// low half. Nothing is kept against a leaf, so all else is where it is in
+    /// both.
+    low: BTreeMap<u32, (Square, Place)>,
     /// For each net that a domain is kept against, by index: whether its
     /// sources and ties disagree around a loop, so that it has no
     /// voltages.
@@ -608,7 +693,7 @@ impl Potentials {
     /// The voltages that the sources and drivers of `nets` give now.
     pub(super) fn of(nets: &Nets) -> Potentials {
         let count = nets.nets.len() as u32;
-        let mut above: Vec<(u32, f64)> = (0..count).map(|net| (net, 0.0)).collect();
+        let mut above: Vec<Place> = (0..count).map(|net| (net, 0.0)).collect();
         let mut disagree = Vec::new();
         for source in &nets.sources {
             join(&mut above, &mut disagree, source.positive, source.negative, source.volts);
@@ -641,7 +726,7 @@ impl Potentials {
             if state.counts.has(Drive::Unknown)
                 || state.is_unsolved()
                 || state.group.is_some()
-                || !state.tied.forces_several()
+                || !state.joins()
             {
                 continue;
             }
@@ -673,7 +758,7 @@ impl Potentials {
         for net in disagree {
             shorted[above[net as usize].0 as usize] = true;
         }
-        let mut potentials = Potentials { above, shorted };
+        let mut potentials = Potentials { above, low: BTreeMap::new(), shorted };
         for net in leaves {
             let state = &nets.nets[net.0 as usize];
             if state.group.is_none() {
@@ -694,26 +779,24 @@ impl Potentials {
         self.shorted.push(false);
     }
 
-    /// The domain of `net`, which is not a leaf, by the net it is kept against,
-    /// and its voltage above that.
-    pub(super) fn at(&self, net: NetId) -> (u32, f64) {
+    /// Where `net` is, which is not a leaf.
+    pub(super) fn at(&self, net: NetId) -> Place {
         self.above[net.0 as usize]
     }
 
-    /// Put the leaf `net` at `volts` in `domain`.
-    pub(super) fn put(&mut self, net: NetId, domain: u32, volts: f64) {
-        self.above[net.0 as usize] = (domain, volts);
+    /// Put the leaf `net` at `place`, and in the low half of a clock's period
+    /// at that of `low`.
+    pub(super) fn put(&mut self, net: NetId, place: Place, low: Option<(Square, Place)>) {
+        self.above[net.0 as usize] = place;
         self.shorted[net.0 as usize] = false;
+        self.put_low(net, low);
     }
 
-    /// Put the leaf `net` in a domain of its own: nothing connects it.
-    pub(super) fn put_alone(&mut self, net: NetId) {
-        self.put(net, net.0, 0.0);
-    }
-
-    /// Put the leaf `net` at a voltage nobody knows, against any other.
-    pub(super) fn put_unknown(&mut self, net: NetId) {
-        self.put(net, UNKNOWN, 0.0);
+    fn put_low(&mut self, net: NetId, low: Option<(Square, Place)>) {
+        match low {
+            Some(low) => self.low.insert(net.0, low),
+            None => self.low.remove(&net.0),
+        };
     }
 
     /// Put the leaf `net`, whose state is `state`, where its drivers put
@@ -729,30 +812,42 @@ impl Potentials {
     ///   is still at its GND.
     /// - Drivers that force it to several nets are taken without the pulls, as
     ///   [`Potentials::of`] joined the domains they force it into by them.
+    ///   Those with a clock among them join none, so it is at an unknown
+    ///   voltage where the domains differ.
     /// - Otherwise, and with a driver driving [`Drive::Unknown`] or an element
     ///   that is not solved, it is in a domain of its own.
     pub(super) fn place(&mut self, net: NetId, state: &Net) {
-        let tied = &state.tied;
-        let at = if state.counts.has(Drive::Unknown) || state.is_unsolved() {
-            None
-        } else if tied.forces_several() {
-            // As the domains were joined, without the pulls.
-            self.divider(tied.forced.iter())
-        } else {
-            self.divider(tied.forced.iter().chain(&tied.pulled))
-                .or_else(|| self.divider(tied.forced.iter()))
-        };
-        match at {
-            Some((domain, volts)) => self.put(net, domain, volts),
-            None => self.put_alone(net),
+        // Most leaves of a board are inputs and outputs that nothing drives
+        // now.
+        let nothing = state.tied.forced.is_empty() && state.tied.pulled.is_empty();
+        let place = if nothing { alone(net) } else { self.place_in(net, state, Half::High) };
+        self.above[net.0 as usize] = place;
+        self.shorted[net.0 as usize] = false;
+        if state.clock().is_some() || !self.low.is_empty() {
+            let low = state.clock().map(|clock| (clock, self.place_in(net, state, Half::Low)));
+            self.put_low(net, low);
         }
+    }
+
+    fn place_in(&self, net: NetId, state: &Net, half: Half) -> Place {
+        let (_, tied) = state.drives(half);
+        if state.counts.has(Drive::Unknown) || state.is_unsolved() {
+            return alone(net);
+        }
+        if tied.forces_several() {
+            // As the domains were joined, without the pulls.
+            return self.divider(tied.forced.iter()).unwrap_or((UNKNOWN, 0.0));
+        }
+        self.divider(tied.forced.iter().chain(&tied.pulled))
+            .or_else(|| self.divider(tied.forced.iter()))
+            .unwrap_or_else(|| alone(net))
     }
 
     /// Where the divider of `ties` puts a net: the domain they are all in
     /// and the voltage above what it is kept against, the average of theirs
     /// weighted by their conductances. `None` without ties, or with ties to
     /// several domains.
-    fn divider<'a>(&self, ties: impl Iterator<Item = &'a Tie>) -> Option<(u32, f64)> {
+    fn divider<'a>(&self, ties: impl Iterator<Item = &'a Tie>) -> Option<Place> {
         let (mut domain, mut divider) = (None, Divider::default());
         for &Tie { to, ohms, count, .. } in ties {
             let (base, volts) = self.above[to.0 as usize];
@@ -764,19 +859,33 @@ impl Potentials {
         Some((domain?, divider.volts()))
     }
 
-    /// The voltage of `net` above `against`, if they are in one domain
-    /// whose sources and ties agree.
-    pub(super) fn between(&self, net: NetId, against: NetId) -> Option<f64> {
-        let (base, volts) = self.above[net.0 as usize];
-        let (against_base, against_volts) = self.above[against.0 as usize];
+    /// Where `net` is at `when`.
+    #[inline]
+    fn place_at(&self, net: NetId, when: When) -> Place {
+        let high = self.above[net.0 as usize];
+        if self.low.is_empty() {
+            return high;
+        }
+        match (self.low.get(&net.0), when) {
+            (Some(&(_, low)), When::In(Half::Low)) => low,
+            (Some(&(clock, low)), When::At(time)) if clock.half_at(time) == Half::Low => low,
+            _ => high,
+        }
+    }
+
+    /// The voltage of `net` above `against` at `when`, if they are in one
+    /// domain whose sources and ties agree.
+    pub(super) fn between(&self, net: NetId, against: NetId, when: When) -> Option<f64> {
+        let (base, volts) = self.place_at(net, when);
+        let (against_base, against_volts) = self.place_at(against, when);
         let known = base == against_base && base != UNKNOWN && !self.shorted[base as usize];
         known.then_some(volts - against_volts)
     }
 
-    /// Whether `net` and `other` are in two domains: nothing connects
+    /// Whether `net` and `other` are in two domains at `when`: nothing connects
     /// them.
-    fn apart(&self, net: NetId, other: NetId) -> bool {
-        let domains = [net, other].map(|net| self.above[net.0 as usize].0);
+    fn apart(&self, net: NetId, other: NetId, when: When) -> bool {
+        let domains = [net, other].map(|net| self.place_at(net, when).0);
         domains[0] != domains[1] && !domains.contains(&UNKNOWN)
     }
 }
@@ -852,7 +961,7 @@ fn base(above: &mut [(u32, f64)], net: u32) -> (u32, f64) {
 mod tests {
     use super::super::{
         Change, Cursor, Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Overcurrent,
-        Rails, SourceId, Threshold, Thresholds, Unpowered,
+        Rails, SourceId, Threshold, Thresholds, Unpowered, When,
     };
     use super::Potentials;
     use crate::finding::ComponentId;
@@ -1148,7 +1257,11 @@ mod tests {
             for &net in &all {
                 for &against in &all {
                     let cached = nets.voltage(net, against);
-                    assert_eq!(cached, fresh.between(net, against), "step {step}");
+                    assert_eq!(
+                        cached,
+                        fresh.between(net, against, When::At(nets.now)),
+                        "step {step}"
+                    );
                 }
             }
         }

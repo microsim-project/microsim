@@ -42,7 +42,7 @@
 //! time, so no other CPU sees it early.
 
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -97,6 +97,8 @@ enum Event {
     Poll(DeviceId),
     /// A wait for this time, and the waker it left.
     Wake(WaitId, Waker),
+    /// The next edge of a clock on a net that something is told the changes of.
+    Edge(NetId),
     /// A stimulus scheduled from outside the simulation.
     Drive {
         driver: DriverId,
@@ -128,6 +130,10 @@ pub struct Sim {
     watchers: Vec<Vec<DeviceId>>,
     /// For each net, by index, the waits for its next change.
     net_waits: Vec<Vec<(WaitId, Waker)>>,
+    /// The waits for each net's next change that is not an edge of a clock.
+    wave_waits: HashMap<NetId, Vec<(WaitId, Waker)>>,
+    /// The events for the next edges.
+    edges: HashMap<NetId, EventId>,
     /// Which devices watch which nets. A device asks again each time it is
     /// polled, and a net may have thousands of watchers to look through.
     device_watches: HashSet<(NetId, DeviceId)>,
@@ -198,6 +204,8 @@ impl Sim {
             scope: Scope::new(),
             watchers: Vec::new(),
             net_waits: Vec::new(),
+            wave_waits: HashMap::new(),
+            edges: HashMap::new(),
             device_watches: HashSet::new(),
             ready: Vec::new(),
             woken: Arc::default(),
@@ -494,6 +502,47 @@ impl Sim {
         if self.device_watches.insert((net, device)) {
             self.watchers[net.index()].push(device);
         }
+        self.await_edge(net);
+    }
+
+    /// Schedule the next edge of a clock on `net`, if it carries one and
+    /// something is told its changes.
+    fn await_edge(&mut self, net: NetId) {
+        let Some(edge) = self.nets.next_edge(net) else { return };
+        let index = net.index();
+        let told = self.watchers.get(index).is_some_and(|devices| !devices.is_empty())
+            || self.net_waits.get(index).is_some_and(|waits| !waits.is_empty());
+        if told && !self.edges.contains_key(&net) {
+            self.edges.insert(net, self.queue.schedule(edge, Event::Edge(net)));
+        }
+    }
+
+    /// Wake what is told the changes of `net`, which had one at the instant
+    /// being processed: its next wave, or with `edge`, an edge of a clock. The
+    /// devices are added to `batch`.
+    fn tell(&mut self, net: NetId, edge: bool, batch: &mut Batch) {
+        // Most boards have no clocks on nets, so these are empty. Looking
+        // anyway would hash the net on each of its changes.
+        if !self.edges.is_empty()
+            && let Some(event) = self.edges.remove(&net)
+            && !edge
+        {
+            self.queue.cancel(event);
+        }
+        if !edge && !self.wave_waits.is_empty() {
+            for (_, waker) in self.wave_waits.remove(&net).into_iter().flatten() {
+                waker.wake();
+            }
+        }
+        for &device in self.watchers.get(net.index()).into_iter().flatten() {
+            batch.add_device(device);
+        }
+        if let Some(waits) = self.net_waits.get_mut(net.index()) {
+            for (_, waker) in waits.drain(..) {
+                waker.wake();
+            }
+        }
+        self.await_edge(net);
     }
 
     /// Arrange what a wait asked for.
@@ -508,6 +557,11 @@ impl Sim {
                     self.net_waits.resize_with(net.index() + 1, Vec::new);
                 }
                 self.net_waits[net.index()].push((id, waker));
+                self.await_edge(net);
+            }
+            Request::Wave(id, net, waker) => {
+                self.nets.watch(net);
+                self.wave_waits.entry(net).or_default().push((id, waker));
             }
             Request::CancelTime(id, time) => {
                 let is_it = |event: &Event| matches!(event, Event::Wake(wait, _) if *wait == id);
@@ -515,6 +569,11 @@ impl Sim {
             }
             Request::CancelNet(id, net) => {
                 self.net_waits[net.index()].retain(|&(wait, _)| wait != id);
+            }
+            Request::CancelWave(id, net) => {
+                if let Some(waits) = self.wave_waits.get_mut(&net) {
+                    waits.retain(|&(wait, _)| wait != id);
+                }
             }
         }
     }

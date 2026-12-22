@@ -150,10 +150,13 @@ pub(super) enum Request {
     Time(WaitId, Time, Waker),
     /// Wake at the next change of a net.
     Net(WaitId, NetId, Waker),
+    /// Wake at the next change of a net that is not an edge of a clock.
+    Wave(WaitId, NetId, Waker),
     /// The wait for a time is gone before its time came.
     CancelTime(WaitId, Time),
     /// The wait for a net is gone before the net changed.
     CancelNet(WaitId, NetId),
+    CancelWave(WaitId, NetId),
 }
 
 struct SignalSlot {
@@ -277,6 +280,7 @@ impl Scope {
         match on {
             On::Time(time) => self.time.get() >= time,
             On::Net(net, seen) => with_nets(|nets| nets.changes(net) != seen),
+            On::Wave(net, seen) => with_nets(|nets| nets.wave_changes(net) != seen),
             On::Signal(index, seen) => self.signals.borrow()[index as usize].count != seen,
         }
     }
@@ -288,6 +292,7 @@ impl Scope {
         match on {
             On::Time(time) => self.requests.borrow_mut().push(Request::Time(id, time, waker)),
             On::Net(net, _) => self.requests.borrow_mut().push(Request::Net(id, net, waker)),
+            On::Wave(net, _) => self.requests.borrow_mut().push(Request::Wave(id, net, waker)),
             On::Signal(index, _) => {
                 self.signals.borrow_mut()[index as usize].waiters.push((id, waker));
             }
@@ -301,6 +306,7 @@ impl Scope {
         match on {
             On::Time(time) => self.requests.borrow_mut().push(Request::CancelTime(id, time)),
             On::Net(net, _) => self.requests.borrow_mut().push(Request::CancelNet(id, net)),
+            On::Wave(net, _) => self.requests.borrow_mut().push(Request::CancelWave(id, net)),
             On::Signal(index, _) => {
                 // The waker is dropped after the borrow ends: dropping it
                 // may run code of its own.
@@ -447,9 +453,21 @@ impl TaskCx {
     }
 
     /// Wait for the net's level to change, counting from this call.
+    ///
+    /// Each edge of a clock on the net is a change, which costs an event: see
+    /// [`TaskCx::wave_changed`].
     pub fn changed(&self, net: NetId) -> Wait {
         let seen = self.nets(|nets| nets.changes(net));
         self.wait(On::Net(net, seen))
+    }
+
+    /// Wait for what the net carries to change, or what an input on it reads,
+    /// counting from this call: as [`TaskCx::changed`], but a clock changes
+    /// only when it starts, stops or becomes another. In between, its edges
+    /// follow from [`Nets::wave`] or [`Nets::reading_wave`].
+    pub fn wave_changed(&self, net: NetId) -> Wait {
+        let seen = self.nets(|nets| nets.wave_changes(net));
+        self.wait(On::Wave(net, seen))
     }
 
     /// Wait for what a comparator reads to change, counting from this call,
@@ -478,6 +496,8 @@ enum On {
     Time(Time),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
+    /// As of [`Nets::wave_changes`].
+    Wave(NetId, u64),
     /// A signal, and its count when the wait began.
     Signal(u32, u64),
 }

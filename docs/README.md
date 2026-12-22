@@ -103,9 +103,9 @@ written as `async` processes on nets, and the [I²C][i2c], [SPI][spi] and
 The `microsim-parts` crate has models of real parts, built on these primitives
 and held to their datasheets. This includes [74-series][7400] and
 [4000-series][4000] logic chips, memories, I/O expanders, a [PWM
-controller][pwm], a [real-time clock][rtc] and a temperature sensor, each group
-behind a feature. If the parts are driven in a way that violates the
-specification, they generate findings.
+controller][pwm], a [real-time clock][rtc], a clock oscillator and a temperature
+sensor, each group behind a feature. If the parts are driven in a way that
+violates the specification, they generate findings.
 
 The `microsim-netlist` crate reads the netlists that boards are built from:
 which components a board has and which of their pins each net connects. It

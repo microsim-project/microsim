@@ -1,9 +1,12 @@
 //! Waveform output in VCD format, readable by GTKWave and Surfer.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt::{self, Write};
+use std::ops::Bound;
 
 use crate::sim::Time;
-use crate::sim::net::{NetId, Nets};
+use crate::sim::net::{NetId, Nets, Wave};
 
 /// VCD identifier code for the n-th signal: printable ASCII, base 94.
 fn identifier(mut index: usize) -> String {
@@ -22,6 +25,9 @@ fn identifier(mut index: usize) -> String {
 /// `end` is the time the simulation was run to. It becomes the last
 /// timestamp, so the waveform extends to the end of the run even when
 /// nothing changed late on.
+///
+/// The edges of a clock are written up to `end`, which takes several bytes for
+/// each: a second of 16 MHz has 32 million.
 pub fn write(out: &mut impl Write, nets: &Nets, selected: &[NetId], end: Time) -> fmt::Result {
     writeln!(out, "$timescale 1ps $end")?;
     writeln!(out, "$scope module board $end")?;
@@ -33,16 +39,21 @@ pub fn write(out: &mut impl Write, nets: &Nets, selected: &[NetId], end: Time) -
     writeln!(out, "$upscope $end")?;
     writeln!(out, "$enddefinitions $end")?;
 
-    // Merge the per-net histories into one list ordered by time. The sort
-    // is stable, so nets keep their order within a timestamp.
-    let mut changes: Vec<(Time, usize, char)> = Vec::new();
-    for (index, &net) in selected.iter().enumerate() {
-        changes.extend(nets.history(net).iter().map(|&(time, level)| (time, index, level.vcd())));
-    }
-    changes.sort_by_key(|&(time, _, _)| time);
+    // Merge the changes of the nets by time, and by the order of the nets
+    // within a timestamp. They are taken one at a time, as a clock has many.
+    let mut changes: Vec<_> = selected.iter().map(|&net| changes(nets, net, end)).collect();
+    let mut next: BinaryHeap<_> = changes
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, changes)| changes.next().map(|(time, value)| (time, index, value)))
+        .map(Reverse)
+        .collect();
 
     let mut current = None;
-    for (time, index, value) in changes {
+    while let Some(Reverse((time, index, value))) = next.pop() {
+        if let Some((time, value)) = changes[index].next() {
+            next.push(Reverse((time, index, value)));
+        }
         if current != Some(time) {
             writeln!(out, "#{}", time.as_ps())?;
             current = Some(time);
@@ -55,6 +66,18 @@ pub fn write(out: &mut impl Write, nets: &Nets, selected: &[NetId], end: Time) -
     Ok(())
 }
 
+/// The value that `net` starts with at time zero, and each that it changes to,
+/// with its time. The edges of a clock that runs end at `end`.
+fn changes(nets: &Nets, net: NetId, end: Time) -> impl Iterator<Item = (Time, char)> {
+    let to = match nets.wave(net) {
+        Wave::Steady(_) => Bound::Unbounded,
+        Wave::Clock { .. } => Bound::Included(end),
+    };
+    let start = (Time::ZERO, nets.level_at(net, Time::ZERO).vcd());
+    let changes = nets.changes_in(net, (Bound::Unbounded, to));
+    std::iter::once(start).chain(changes.map(|change| (change.time, change.to.vcd())))
+}
+
 /// Write the history of every net.
 pub fn write_all(out: &mut impl Write, nets: &Nets, end: Time) -> fmt::Result {
     let all: Vec<NetId> = nets.ids().collect();
@@ -64,7 +87,8 @@ pub fn write_all(out: &mut impl Write, nets: &Nets, end: Time) -> fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::net::{Drive, Electrical};
+    use crate::sim::net::{Drive, Electrical, Rails, Square};
+    use crate::units::Frequency;
 
     /// The component that the drivers of these tests belong to.
     const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
@@ -118,5 +142,23 @@ mod tests {
         let codes: std::collections::BTreeSet<String> = (0..10_000).map(identifier).collect();
         assert_eq!(codes.len(), 10_000);
         assert!(codes.iter().all(|code| code.bytes().all(|b| (b'!'..=b'~').contains(&b))));
+    }
+
+    #[test]
+    fn a_clock_is_written_edge_by_edge_up_to_the_end() {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        let clk = nets.add("CLK");
+        let d = nets.add("D");
+        let clock = nets.add_driver_on(clk, BENCH, rails, Electrical::PLACEHOLDER);
+        let data = nets.add_driver_on(d, BENCH, rails, Electrical::PLACEHOLDER);
+        let square = Square::new(Frequency::from_mhz(100), Time::ZERO);
+        nets.drive(clock, Drive::Clock(square), Time::ZERO);
+        nets.drive(data, Drive::High, Time::from_ns(10));
+
+        let mut text = String::new();
+        write(&mut text, &nets, &[clk, d], Time::from_ns(16)).unwrap();
+        let (_, changes) = text.split_once("$enddefinitions $end\n").unwrap();
+        assert_eq!(changes, "#0\n1!\nz\"\n#5000\n0!\n#10000\n1!\n1\"\n#15000\n0!\n#16000\n");
     }
 }

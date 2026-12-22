@@ -215,9 +215,9 @@ impl Nets {
         self.elements[element.0 as usize].component
     }
 
-    /// The components whose elements decide the voltage of `net` in a way
-    /// that is not modelled, each once, in the order they were added. None if
-    /// the net's voltage does not depend on any.
+    /// The components whose elements or clocks decide the voltage of `net` in a
+    /// way that is not modelled, each once, in the order they were added. None
+    /// if the net's voltage does not depend on any.
     pub fn unsolved(&self, net: NetId) -> Vec<ComponentId> {
         let state = &self.nets[net.index()];
         if !state.is_unsolved() {
@@ -232,6 +232,17 @@ impl Nets {
             let placed = &self.elements[element.0 as usize];
             if placed.part == Part::Unsolved && !components.contains(&placed.component) {
                 components.push(placed.component);
+            }
+        }
+        if state.is_mixed() {
+            for &net in group.unwrap_or(std::slice::from_ref(&net)) {
+                for component in
+                    self.components_driving(net, |drive| matches!(drive, Drive::Clock(_)))
+                {
+                    if !components.contains(&component) {
+                        components.push(component);
+                    }
+                }
             }
         }
         components

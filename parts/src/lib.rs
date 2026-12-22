@@ -14,6 +14,7 @@
 //!
 //! | Group       | Parts                                                                   |
 //! |-------------|-------------------------------------------------------------------------|
+//! | [`clock`]   | [`clock::oscillator`]: a clock from outside                             |
 //! | [`logic`]   | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
 //! | [`memory`]  | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
 //! |             | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
@@ -36,6 +37,8 @@
 //! for 1-Wire and [`spi`](microsim_logic::spi) for SPI.
 
 pub mod blueprint;
+#[cfg(feature = "clock")]
+pub mod clock;
 pub mod description;
 #[cfg(feature = "io")]
 pub mod io;

@@ -8,8 +8,9 @@
 use std::collections::BTreeSet;
 
 use super::element::Element;
-use super::voltage::Potentials;
-use super::{Drive, Level, Net, NetId, Nets, Reread, Side, Time, resolve};
+use super::voltage::{Place, Potentials, UNKNOWN as UNKNOWN_DOMAIN, alone};
+use super::wave::Half;
+use super::{Drive, Level, Net, NetId, Nets, Reread, Side, Time, Wave};
 
 /// Leaves that resistors connect, directly or through each other.
 #[derive(Default)]
@@ -88,23 +89,24 @@ impl Nets {
             }
         }
 
-        let mut levels = Vec::new();
+        let mut waves = Vec::new();
         for &net in &affected {
-            let state = &self.nets[net.index()];
-            match state.group {
-                None => levels.push((net, state.resolve())),
+            match self.nets[net.index()].group {
+                None => {
+                    self.reclock(net);
+                    waves.push((net, self.nets[net.index()].wave()));
+                }
                 Some(group) if self.groups[group as usize].nets[0] == net => {
-                    levels.extend(self.group_levels(group));
+                    self.reclock(net);
+                    waves.extend(self.group_waves(group));
                 }
                 Some(_) => {}
             }
         }
-        for (net, level) in levels {
+        for (net, wave) in waves {
             match time {
-                Some(time) => self.change_level(net, level, time),
-                None => {
-                    self.nets[net.index()].history.last_mut().expect("never empty").1 = level;
-                }
+                Some(time) => self.change_wave(net, wave, time),
+                None => self.nets[net.index()].put_right(wave, self.now),
             }
         }
         self.potentials.take();
@@ -172,22 +174,38 @@ impl Nets {
         Group { nets, links, ties, unsolved }
     }
 
-    /// The level of each net of `group`.
+    /// What each net of `group` carries.
+    fn group_waves(&self, group: u32) -> Vec<(NetId, Wave)> {
+        let nets = &self.groups[group as usize].nets;
+        let clock = self.nets[nets[0].index()].clock();
+        let high = self.group_levels(group, Half::High);
+        let low = clock.map(|_| self.group_levels(group, Half::Low));
+        let wave = |index: usize| {
+            Wave::of(clock, |half| match (&low, half) {
+                (Some(low), Half::Low) => low[index],
+                _ => high[index],
+            })
+        };
+        nets.iter().enumerate().map(|(index, &net)| (net, wave(index))).collect()
+    }
+
+    /// The level of each net of `group` in `half` of the period of its clock,
+    /// if it has one.
     ///
     /// A net that a driver forces is at the level its drivers give it, as
     /// without the resistors. Any other is pulled through them, by what forces
     /// the nets it reaches and by what pulls those on the way. If they pull it
     /// both ways, it is at an unknown level, as with pulls that oppose each
     /// other: its voltage says how it reads.
-    fn group_levels(&self, group: u32) -> Vec<(NetId, Level)> {
+    fn group_levels(&self, group: u32, half: Half) -> Vec<Level> {
         let Group { nets, links, ties, unsolved } = &self.groups[group as usize];
         let states = || nets.iter().map(|net| &self.nets[net.index()]);
-        let levels: Vec<Level> = states().map(|net| resolve(&net.counts)).collect();
+        let levels: Vec<Level> = states().map(|net| net.driven(half)).collect();
         let fixed: Vec<bool> =
             states().map(|net| net.forced() || net.counts.has(Drive::Unknown)).collect();
-        if *unsolved {
+        if *unsolved || states().any(Net::is_mixed) {
             let level = |&level| if level == Level::Conflict { level } else { Level::Unknown };
-            return nets.iter().copied().zip(levels.iter().map(level)).collect();
+            return levels.iter().map(level).collect();
         }
         let mut reach: Vec<Pulls> = levels
             .iter()
@@ -222,16 +240,16 @@ impl Nets {
             HIGH => Level::High,
             _ => Level::Unknown,
         };
-        nets.iter().copied().enumerate().map(|(index, net)| (net, level(index))).collect()
+        (0..nets.len()).map(level).collect()
     }
 
     /// Bring the levels of the groups that depend on `net` up to date, after a
     /// driver on it changed at `time`, in the batch being applied.
     pub(super) fn spread(&mut self, net: NetId, time: Time) {
         for group in self.groups_at(net) {
-            for (net, level) in self.group_levels(group) {
+            for (net, wave) in self.group_waves(group) {
                 self.touch(net, time);
-                self.nets[net.index()].note(level, time);
+                self.nets[net.index()].track.note(wave, time);
             }
         }
     }
@@ -242,7 +260,8 @@ impl Net {
     /// that no driver gives a level is high if it is only ever a VCC or the
     /// positive end of a source, and low if only a GND or a negative one.
     fn held_level(&self) -> Level {
-        match (self.resolve(), self.side) {
+        // A clock on it is not modelled, so both halves are alike.
+        match (self.resolve(Half::High), self.side) {
             (Level::Floating, Side::Vcc) => Level::High,
             (Level::Floating, Side::Gnd) => Level::Low,
             (Level::Floating, _) => Level::Unknown,
@@ -275,10 +294,23 @@ impl Potentials {
     ///   drives a net to a level that nobody knows, or an element on one is not
     ///   solved: it decides the voltage of the others too.
     pub(super) fn place_group(&mut self, group: &Group, nets: &Nets) {
+        // One that is no longer needed is empty.
+        let Some(first) = group.nets.first() else { return };
+        let clock = nets.nets[first.index()].clock();
+        let high = self.group_places(group, nets, Half::High);
+        let low = clock.map(|clock| (clock, self.group_places(group, nets, Half::Low)));
+        for (index, &net) in group.nets.iter().enumerate() {
+            let low = low.as_ref().map(|(clock, low)| (*clock, low[index]));
+            self.put(net, high[index], low);
+        }
+    }
+
+    /// Where the nets of `group` are in `half` of the period of its clock.
+    fn group_places(&self, group: &Group, nets: &Nets, half: Half) -> Vec<Place> {
         let states = || group.nets.iter().map(|net| &nets.nets[net.index()]);
-        if group.unsolved || states().any(|net| net.counts.has(Drive::Unknown)) {
-            group.nets.iter().for_each(|&net| self.put_unknown(net));
-            return;
+        let unknown = || vec![(UNKNOWN_DOMAIN, 0.0); group.nets.len()];
+        if group.unsolved || states().any(|net| net.is_mixed() || net.counts.has(Drive::Unknown)) {
+            return unknown();
         }
         let hold = |place, to: NetId, siemens| {
             let (domain, volts) = self.at(to);
@@ -286,11 +318,13 @@ impl Potentials {
         };
         let mut holds = Vec::new();
         for (place, net) in states().enumerate() {
-            holds.extend(net.tied.forced().map(|(to, siemens)| hold(place, to, siemens)));
+            let forced = net.drives(half).1.forced();
+            holds.extend(forced.map(|(to, siemens)| hold(place, to, siemens)));
         }
         let forced = holds.len();
         for (place, net) in states().enumerate() {
-            holds.extend(net.tied.pulled().map(|(to, siemens)| hold(place, to, siemens)));
+            let pulled = net.drives(half).1.pulled();
+            holds.extend(pulled.map(|(to, siemens)| hold(place, to, siemens)));
         }
         holds.extend(group.ties.iter().map(|tie| hold(tie.from, tie.to, tie.siemens)));
 
@@ -300,20 +334,19 @@ impl Potentials {
             holds.truncate(forced);
         }
         let Some(&Hold { domain, volts: first, .. }) = holds.first() else {
-            for &net in &group.nets {
-                if floats { self.put_alone(net) } else { self.put_unknown(net) }
-            }
-            return;
+            return if floats {
+                group.nets.iter().copied().map(alone).collect()
+            } else {
+                unknown()
+            };
         };
         if !in_one(&holds) {
-            group.nets.iter().for_each(|&net| self.put_unknown(net));
+            unknown()
         } else if holds.iter().all(|hold| hold.volts == first) {
             // No current flows, so they are all there exactly.
-            group.nets.iter().for_each(|&net| self.put(net, domain, first));
+            vec![(domain, first); group.nets.len()]
         } else {
-            for (&net, volts) in group.nets.iter().zip(solve(group, &holds)) {
-                self.put(net, domain, volts);
-            }
+            solve(group, &holds).into_iter().map(|volts| (domain, volts)).collect()
         }
     }
 }

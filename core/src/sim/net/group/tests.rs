@@ -1,7 +1,7 @@
 //! Kirchhoff's and Ohm's laws say what a network of resistors does, which no
 //! datasheet gives.
 
-use super::super::{DriverId, Electrical, InputId, Rails, Threshold, Thresholds};
+use super::super::{DriverId, Electrical, InputId, Rails, Threshold, Thresholds, When};
 use super::*;
 use crate::finding::ComponentId;
 use crate::units::{Capacitance, Resistance};
@@ -370,7 +370,7 @@ fn the_currents_into_every_net_add_up_to_zero() {
             let fresh = Potentials::of(&b.nets);
             for (&net, &driver) in leaves.iter().zip(&drivers) {
                 let volts = b.volts(net);
-                assert_eq!(volts, fresh.between(net, b.rails.gnd));
+                assert_eq!(volts, fresh.between(net, b.rails.gnd, When::At(Time::ZERO)));
                 let Some(volts) = volts else {
                     assert_eq!(b.nets.level(net), Level::Floating);
                     continue;

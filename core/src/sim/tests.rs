@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use super::*;
-use crate::sim::net::{Electrical, Level, Threshold, Thresholds};
-use crate::units::Voltage;
+use crate::sim::net::{Electrical, Element, Level, Square, Threshold, Thresholds, Wave};
+use crate::units::{Frequency, Resistance, Voltage};
 
 /// The bench, as faults name it.
 fn the_bench() -> Component {
@@ -1851,4 +1851,139 @@ fn the_simulation_and_its_handles_are_send() {
     send::<Signal>();
     send::<State<std::rc::Rc<()>>>();
     send::<Task<std::rc::Rc<()>>>();
+}
+
+/// A bench on 5 V with a driver of a net, and a clock of 100 MHz from 3 ns on:
+/// an edge every 5 ns, with a rising one at 3 ns.
+fn clocked_bench() -> (Sim, NetId, DriverId) {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let mut bench = sim.build_component("bench", None).on(rails);
+    let net = bench.add_net("CLK");
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+    let clock = Square::new(Frequency::from_mhz(100), Time::from_ns(3));
+    sim.schedule_drive(driver, Drive::Clock(clock), Time::from_ns(3));
+    (sim, net, driver)
+}
+
+#[test]
+fn a_task_that_waits_for_a_change_wakes_at_every_edge_of_a_clock() {
+    let (mut sim, net, driver) = clocked_bench();
+    let seen = Log::default();
+    let log = seen.clone();
+    sim.build(ComponentId(0)).spawn(move |cx| async move {
+        loop {
+            cx.changed(net).await;
+            log.lock().unwrap().push((cx.now().as_ps() / 1_000, cx.level(net)));
+        }
+    });
+    sim.schedule_drive(driver, Drive::Low, Time::from_ns(26));
+    sim.run_to(Time::from_us(1)).unwrap();
+    let edges = [(3, Level::High), (8, Level::Low), (13, Level::High), (18, Level::Low)];
+    let stop = [(23, Level::High), (26, Level::Low)];
+    assert_eq!(*seen.lock().unwrap(), [&edges[..], &stop].concat());
+}
+
+#[test]
+fn a_device_that_watches_a_net_is_polled_at_every_edge_of_a_clock() {
+    let (mut sim, net, driver) = clocked_bench();
+    let polls = Log::default();
+    let log = polls.clone();
+    sim.build(ComponentId(0)).add(Probe(move |cx: &mut DeviceCx| {
+        cx.watch(net);
+        log.lock().unwrap().push((cx.time.as_ps() / 1_000, cx.nets.level(net)));
+    }));
+    sim.schedule_drive(driver, Drive::HighZ, Time::from_ns(14));
+    sim.run_to(Time::from_us(1)).unwrap();
+    let edges = [(3, Level::High), (8, Level::Low), (13, Level::High)];
+    let ends = [(0, Level::Floating), (14, Level::Floating)];
+    assert_eq!(*polls.lock().unwrap(), [&ends[..1], &edges, &ends[1..]].concat());
+}
+
+/// A second of a clock of 100 MHz has 200 million edges.
+#[test]
+fn a_task_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
+    let (mut sim, net, driver) = clocked_bench();
+    let seen = Log::default();
+    let log = seen.clone();
+    sim.build(ComponentId(0)).spawn(move |cx| async move {
+        loop {
+            cx.wave_changed(net).await;
+            let steady = matches!(cx.nets(|nets| nets.wave(net)), Wave::Steady(_));
+            log.lock().unwrap().push((cx.now(), steady));
+        }
+    });
+    let second = Time::from_secs(1);
+    sim.schedule_drive(driver, Drive::Low, second);
+    sim.run_to(second).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(Time::from_ns(3), false), (second, true)]);
+}
+
+/// The wait is left behind in each round, and must not be woken by an edge
+/// later on.
+#[test]
+fn a_wait_for_an_edge_that_is_given_up_leaves_nothing_behind() {
+    let (mut sim, net, _) = clocked_bench();
+    let task = sim.build(ComponentId(0)).spawn(move |cx| async move {
+        cx.changed(net).await;
+        let edge = cx.within(Time::from_ns(2), cx.changed(net)).await;
+        (edge, cx.now())
+    });
+    sim.run_to(Time::from_secs(1)).unwrap();
+    assert_eq!(sim.take_result(&task), Some((None, Time::from_ns(5))));
+    assert_eq!(sim.edges.len(), 0, "no edge is awaited");
+}
+
+#[test]
+fn a_task_waits_for_a_clock_to_cross_a_voltage() {
+    let (mut sim, net, _) = clocked_bench();
+    let gnd = sim.nets().find("GND").unwrap();
+    let crossing = sim.add_crossing(net, gnd, 2.5);
+    let task = sim.build(ComponentId(0)).spawn(move |cx| async move {
+        [cx.crossed(crossing).await, cx.crossed(crossing).await, cx.crossed(crossing).await]
+    });
+    sim.run_to(Time::from_ns(14)).unwrap();
+    assert_eq!(sim.take_result(&task), Some([Level::High, Level::Low, Level::High]));
+}
+
+#[test]
+fn a_clock_against_another_output_stops_the_run() {
+    let (mut sim, net, _) = clocked_bench();
+    let rails = sim.rails(ComponentId(0)).unwrap();
+    let mut other = sim.build_component("U2", None).on(rails);
+    let driver = other.add_driver(net, Electrical::PLACEHOLDER);
+    sim.drive(driver, Drive::High);
+    let fault = sim.run_to(Time::from_us(1)).unwrap_err();
+    let u2 = Component { reference: "U2".into(), value: None };
+    let components = vec![the_bench(), u2];
+    assert_eq!(
+        fault,
+        Fault::ShortCircuit { net: "CLK".into(), time: Time::from_ns(3), components }
+    );
+}
+
+/// Reading what two clocks decide stops the run even where unknown inputs are
+/// allowed, as that is not modelled.
+#[test]
+fn a_run_stops_over_a_net_that_two_clocks_decide_and_names_them() {
+    let (mut sim, net, _) = clocked_bench();
+    sim.allow(FindingKind::UnknownInput);
+    let rails = sim.rails(ComponentId(0)).unwrap();
+    let mut x2 = sim.build_component("X2", None).on(rails);
+    let other = x2.add_net("CLK2");
+    let driver = x2.add_driver(other, Electrical::PLACEHOLDER);
+    x2.drive(driver, Drive::Clock(Square::new(Frequency::from_mhz(10), Time::ZERO)));
+    let resistance = Resistance::from_ohms(100);
+    sim.build_component("R1", None)
+        .add_element(Element::Resistor { ends: [net, other], resistance });
+    sim.build(ComponentId(0)).spawn(move |cx| async move {
+        cx.delay(Time::from_ns(5)).await;
+        cx.report(Finding::unknown_input(net, cx.now(), "a pin"));
+    });
+    let fault = sim.run_to(Time::from_us(1)).unwrap_err();
+    let Fault::Component { fault: ComponentFault::Unsolved { parts, .. }, .. } = fault else {
+        panic!("{fault}");
+    };
+    let names: Vec<_> = parts.iter().map(|part| part.reference.as_str()).collect();
+    assert_eq!(names, ["bench", "X2"]);
 }

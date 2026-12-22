@@ -27,6 +27,13 @@
 //! they decide in a way that is not modelled is at an unknown level: see
 //! [`Nets::add_element`].
 //!
+//! A clock on a net is a [`Drive`] too, rather than one for each edge:
+//! [`Drive::Clock`]. A net that depends on one has a level and a voltage in
+//! each half of its period, worked out once when the clock starts. Its edges
+//! are worked out where somebody looks, and cost nothing where nobody does.
+//! What two unrelated clocks do together is not modelled: a net that depends on
+//! both is at an unknown level, and so is a supply that a clock drives.
+//!
 //! Two levels stand for what is not a plain 0 or 1, and they are not the
 //! same. A floating net is one that nothing drives: on hardware it picks up
 //! noise, and that is usually a mistake on the board. An unknown net is
@@ -35,7 +42,7 @@
 //! and X.
 
 use std::collections::VecDeque;
-use std::ops::{Bound, RangeBounds};
+use std::ops::RangeBounds;
 use std::sync::OnceLock;
 
 use super::Time;
@@ -43,13 +50,19 @@ use crate::finding::ComponentId;
 
 mod element;
 mod group;
+mod track;
 mod voltage;
+mod wave;
 
 use element::Placed;
 pub use element::{Crystal, Element, ElementId};
 use group::Group;
+use track::Track;
+pub use track::{Change, Changes, Cursor};
 use voltage::{Input, Potentials, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
+use wave::Half;
+pub use wave::{Square, Wave};
 
 /// The two nets that a driver connects its net to: VCC when it drives
 /// high or pulls up, GND when it drives low or pulls down.
@@ -102,14 +115,15 @@ impl Electrical {
     };
 
     /// The resistance through which a driver drives `drive`, if it connects
-    /// its net to anything then.
+    /// its net to anything then. For a clock it depends on the half of the
+    /// period.
     pub fn resistance(self, drive: Drive) -> Option<f64> {
         match drive {
             Drive::Low => Some(self.low),
             Drive::High => Some(self.high),
             Drive::PullDown => Some(self.pull_down),
             Drive::PullUp => Some(self.pull_up),
-            Drive::HighZ | Drive::Unknown => None,
+            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => None,
         }
     }
 }
@@ -184,6 +198,25 @@ pub enum Drive {
     /// Strongly driven to a level nobody knows: 0 or 1, but which is not
     /// known.
     Unknown,
+    /// Strongly driven high and low in turn, by a clock. It is driven once, and
+    /// lasts until the driver drives something else.
+    Clock(Square),
+}
+
+impl Drive {
+    /// Whether it drives strongly, rather than pulls.
+    fn forces(self) -> bool {
+        matches!(self, Drive::Low | Drive::High | Drive::Unknown | Drive::Clock(_))
+    }
+
+    /// What it is in `half` of the clock's period, if it is one.
+    fn in_half(self, half: Half) -> Drive {
+        match (self, half) {
+            (Drive::Clock(_), Half::High) => Drive::High,
+            (Drive::Clock(_), Half::Low) => Drive::Low,
+            (drive, _) => drive,
+        }
+    }
 }
 
 /// The resolved state of a net.
@@ -227,141 +260,6 @@ impl Level {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NetId(u32);
-
-/// A change of a net's level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub time: Time,
-    /// The level before.
-    pub from: Level,
-    /// The level from `time` on.
-    pub to: Level,
-}
-
-/// The changes of a net's level in a stretch of time, oldest first: see
-/// [`Nets::changes_in`].
-#[derive(Clone, Debug)]
-pub struct Changes<'a> {
-    history: &'a [(Time, Level)],
-    /// The indices into `history` of the changes not yet taken, from the
-    /// front and from the back. `first` is at least 1.
-    first: usize,
-    end: usize,
-}
-
-impl<'a> Changes<'a> {
-    /// The changes in `history`, a level from each time on, at times in
-    /// `range`. Its first level is not a change.
-    fn of(history: &'a [(Time, Level)], range: impl RangeBounds<Time>) -> Changes<'a> {
-        let first = match range.start_bound() {
-            Bound::Included(&from) => history.partition_point(|&(time, _)| time < from),
-            Bound::Excluded(&from) => history.partition_point(|&(time, _)| time <= from),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&to) => history.partition_point(|&(time, _)| time <= to),
-            Bound::Excluded(&to) => history.partition_point(|&(time, _)| time < to),
-            Bound::Unbounded => history.len(),
-        };
-        let first = first.max(1);
-        Changes { history, first, end: end.max(first) }
-    }
-}
-
-impl Changes<'_> {
-    fn at(&self, index: usize) -> Change {
-        let (time, to) = self.history[index];
-        Change { time, from: self.history[index - 1].1, to }
-    }
-}
-
-impl Iterator for Changes<'_> {
-    type Item = Change;
-
-    fn next(&mut self) -> Option<Change> {
-        (self.first < self.end).then(|| {
-            self.first += 1;
-            self.at(self.first - 1)
-        })
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.end - self.first;
-        (len, Some(len))
-    }
-}
-
-impl DoubleEndedIterator for Changes<'_> {
-    fn next_back(&mut self) -> Option<Change> {
-        (self.first < self.end).then(|| {
-            self.end -= 1;
-            self.at(self.end)
-        })
-    }
-}
-
-/// How far a reader has read a net's changes, or an input's: up to a time,
-/// and the level it read there. See [`Nets::changes_since`] and
-/// [`Nets::reading_changes_since`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cursor {
-    time: Time,
-    level: Level,
-}
-
-impl Cursor {
-    /// A cursor that has read nothing: only that a net floats before
-    /// anything drives it. A net driven at time zero has a change for it
-    /// there.
-    pub const START: Cursor = Cursor { time: Time::ZERO, level: Level::Floating };
-}
-
-/// The reads of a history, a level from each time on, that nets and inputs
-/// share. Before its first entry, as before an input was registered, it is
-/// floating, as it was from time zero.
-mod reads {
-    use std::ops::Bound;
-
-    use super::{Change, Changes, Cursor, Level, Time};
-
-    pub(super) fn level_at(history: &[(Time, Level)], time: Time) -> Level {
-        // Lookups are almost always near the end.
-        let found = history.iter().rev().find(|&&(since, _)| since <= time);
-        found.map_or(Level::Floating, |&(_, level)| level)
-    }
-
-    pub(super) fn level_before(history: &[(Time, Level)], time: Time) -> Level {
-        match history.partition_point(|&(since, _)| since < time) {
-            // Nothing before time zero: what it starts with there.
-            0 if history[0].0 == Time::ZERO => history[0].1,
-            0 => Level::Floating,
-            index => history[index - 1].1,
-        }
-    }
-
-    pub(super) fn stretch_at(history: &[(Time, Level)], time: Time) -> (Time, Level) {
-        match history.partition_point(|&(since, _)| since <= time) {
-            0 => (Time::ZERO, Level::Floating),
-            index => history[index - 1],
-        }
-    }
-
-    pub(super) fn changes_since<'a>(
-        history: &'a [(Time, Level)],
-        cursor: &mut Cursor,
-        now: Time,
-    ) -> impl DoubleEndedIterator<Item = Change> + use<'a> {
-        // A cursor from before the first entry reads that entry as a change.
-        let Cursor { time, level } = *cursor;
-        let time = time.max(history[0].0);
-        let late = level_at(history, time);
-        let late = (late != level).then_some(Change { time, from: level, to: late });
-        let until = now.max(time);
-        *cursor = Cursor { time: until, level: level_at(history, until) };
-        let after = (Bound::Excluded(time), Bound::Included(now));
-        late.into_iter().chain(Changes::of(history, after))
-    }
-}
 
 impl NetId {
     /// Nets are numbered from zero in the order they were added.
@@ -438,9 +336,9 @@ struct Net {
     /// Since when a push-pull driver forces the net while another driver
     /// forces it too, as of the last batch.
     contended: Option<Time>,
-    /// The level, and whether it was contended, when an instant last ended:
-    /// see [`Nets::settle`].
-    settled: (Level, bool),
+    /// Whether it was shorted, and whether contended, when an instant last
+    /// ended: see [`Nets::settle`].
+    settled: (bool, bool),
     /// Driven since an instant last ended: it is in [`Nets::unsettled`].
     unsettled: bool,
     /// When the last batch that drove it was, or the last change of a
@@ -449,26 +347,32 @@ struct Net {
     /// How many of its drivers carried more than their maximum current when
     /// an instant last ended.
     overs: u32,
-    /// How many drivers drive each [`Drive`], by its index: a net may have
-    /// thousands of drivers, and is resolved on every change of one.
+    /// How many drivers drive each [`Drive`]: a net may have thousands of
+    /// drivers, and is resolved on every change of one. A clock counts as high
+    /// here, and as low in `clocking`.
     counts: Counts,
+    /// What there is to it with clocks, once it had to do with any. Most nets
+    /// never do.
+    clocking: Option<Box<Clocking>>,
     /// The drivers whose own rail it is.
     own_rail: OwnRail,
     /// Driven in the batch being applied: it is in [`Nets::touched`].
     touched: bool,
     /// Someone wants to be told when this net changes.
     watched: bool,
-    /// Every level the net has had, with the time it started. Never empty.
-    history: Vec<(Time, Level)>,
-    /// How often the level has changed from one batch of drives to the
-    /// next. A batch is what one round of the simulation asks for: changes
-    /// that cancel out within it, such as one driver letting go while
-    /// another takes over, are not counted. Changes that cancel out over
-    /// several rounds of one instant are, although they leave no trace in
-    /// the history.
+    /// What the net has carried, from time zero on.
+    track: Track,
+    /// How often the wave has changed from one batch of drives to the next. A
+    /// batch is what one round of the simulation asks for: changes that cancel
+    /// out within it, such as one driver letting go while another takes over,
+    /// are not counted. Changes that cancel out over several rounds of one
+    /// instant are, although they leave no trace in the history.
     ///
-    /// A change of what an input on the net reads counts too, as it may
-    /// come without one of the level, when a supply changes.
+    /// A change of what an input on the net reads counts too, as it may come
+    /// without one of the level, when a supply changes.
+    waves: u64,
+    /// The same, with the edges of its clocks that are over: see
+    /// [`Nets::changes`].
     changes: u64,
     /// How many drivers have the net as a rail, and how many sources are
     /// on it. While none are, the net is a leaf: see [`Nets::set`].
@@ -478,7 +382,7 @@ struct Net {
     /// The inputs that read the net, or compare another net against it, by
     /// index.
     inputs: Vec<u32>,
-    /// The nets its drivers connect it to.
+    /// The nets its drivers connect it to, with a clock counted as high.
     tied: Ties,
     /// The elements on it, each once.
     elements: Vec<ElementId>,
@@ -491,6 +395,26 @@ struct Net {
     group: Option<u32>,
     /// Whether the voltage of that group is not solved.
     unsolved_group: bool,
+}
+
+/// What clocks do to a net.
+#[derive(Default)]
+struct Clocking {
+    /// The clock of each of its drivers that drives one.
+    drivers: Vec<Square>,
+    /// What drives it in the low half of a clock's period, while a driver of
+    /// its own drives one. The net itself keeps what does in the high half.
+    counts: Counts,
+    tied: Ties,
+    /// The clock that decides its voltage, which may be on another net of its
+    /// group, if just one does and the net is not held.
+    clock: Option<Square>,
+    /// Whether clocks decide it in a way that is not modelled: several, or one
+    /// on a net that is held.
+    mixed: bool,
+    /// How many of its track and those of the inputs that read it run with a
+    /// clock now.
+    ticking: u32,
 }
 
 impl Driver {
@@ -509,34 +433,117 @@ impl Driver {
     fn shorts(&self, drive: Drive) -> bool {
         matches!(
             (self.on_rail, drive),
-            (Some(Rail::Vcc), Drive::Low) | (Some(Rail::Gnd), Drive::High)
+            (Some(Rail::Vcc), Drive::Low)
+                | (Some(Rail::Gnd), Drive::High)
+                | (Some(_), Drive::Clock(_))
         )
     }
 
-    /// The current in amperes it carries, as `potentials` place its net
-    /// `net`, if it connects the net to a rail that has a voltage against it.
-    fn current(&self, net: NetId, potentials: &Potentials) -> Option<f64> {
+    /// The current in amperes it carries in `half` of a clock's period, as
+    /// `potentials` place its net `net`, if it connects the net to a rail that
+    /// has a voltage against it.
+    fn current(&self, net: NetId, half: Half, potentials: &Potentials) -> Option<f64> {
         let rails = self.rails?;
-        let rail = match self.drive {
+        let drive = self.drive.in_half(half);
+        let rail = match drive {
             Drive::Low | Drive::PullDown => rails.gnd,
             Drive::High | Drive::PullUp => rails.vcc,
-            Drive::HighZ | Drive::Unknown => return None,
+            Drive::HighZ | Drive::Unknown | Drive::Clock(_) => return None,
         };
-        let ohms = self.electrical.resistance(self.drive)?;
-        Some(potentials.between(rail, net)?.abs() / ohms)
+        let ohms = self.electrical.resistance(drive)?;
+        Some(potentials.between(rail, net, When::In(half))?.abs() / ohms)
     }
 }
 
 impl Net {
-    /// The level that its drivers give it, without what resistors connect it
-    /// to: see [`Group`]. Where they give none, it is at the
-    /// rail that it is to those of its drivers whose own rail it is, if they
-    /// agree.
-    fn resolve(&self) -> Level {
+    /// How many of its drivers drive each way in `half` of a clock's period,
+    /// and what they connect it to.
+    fn drives(&self, half: Half) -> (&Counts, &Ties) {
+        match (&self.clocking, half) {
+            (Some(low), Half::Low) if !low.drivers.is_empty() => (&low.counts, &low.tied),
+            _ => (&self.counts, &self.tied),
+        }
+    }
+
+    /// See [`Clocking::clock`].
+    fn clock(&self) -> Option<Square> {
+        self.clocking.as_ref()?.clock
+    }
+
+    /// See [`Clocking::mixed`].
+    fn is_mixed(&self) -> bool {
+        self.clocking.as_ref().is_some_and(|clocking| clocking.mixed)
+    }
+
+    /// The clocks that its own drivers drive.
+    fn clocks(&self) -> &[Square] {
+        self.clocking.as_ref().map_or(&[], |clocking| &clocking.drivers)
+    }
+
+    /// The halves of a clock's period to look at it in: one, unless a clock
+    /// decides its voltage.
+    fn halves(&self) -> &'static [Half] {
+        if self.clock().is_some() { &[Half::High, Half::Low] } else { &[Half::High] }
+    }
+
+    /// Count its driver on `rails` with `electrical`, which had the effect
+    /// `was`, as having the effect `is`.
+    fn recount(&mut self, was: Drive, is: Drive, rails: Option<Rails>, electrical: Electrical) {
+        if let Drive::Clock(clock) = is {
+            let low = self.clocking.get_or_insert_default();
+            if low.drivers.is_empty() {
+                (low.counts, low.tied) = (self.counts, self.tied.clone());
+            }
+            low.drivers.push(clock);
+        }
+        let count = |counts: &mut Counts, tied: &mut Ties, half| {
+            let (was, is) = (was.in_half(half), is.in_half(half));
+            counts.remove(was);
+            counts.add(is);
+            tied.count(was, rails, electrical, true);
+            tied.count(is, rails, electrical, false);
+        };
+        count(&mut self.counts, &mut self.tied, Half::High);
+        if let Some(low) = self.clocking.as_mut().filter(|low| !low.drivers.is_empty()) {
+            count(&mut low.counts, &mut low.tied, Half::Low);
+            if let Drive::Clock(clock) = was {
+                let index = low.drivers.iter().position(|&other| other == clock);
+                low.drivers.swap_remove(index.expect("a clock is counted before it stops"));
+            }
+        }
+    }
+
+    /// The level that its drivers give it in `half` of a clock's period, by
+    /// themselves. Different clocks that force it oppose each other sooner or
+    /// later.
+    fn driven(&self, half: Half) -> Level {
+        let clocks = self.clocks();
+        if clocks.iter().any(|&clock| clock != clocks[0]) {
+            return Level::Conflict;
+        }
+        resolve(self.drives(half).0)
+    }
+
+    /// What it carries, without what resistors connect it to.
+    fn wave(&self) -> Wave {
+        Wave::of(self.clock(), |half| self.resolve(half))
+    }
+
+    /// Whether its drivers force it to several nets, and so may join domains.
+    /// A clock joins none, as what it forces the net to changes all the time.
+    fn joins(&self) -> bool {
+        self.clocks().is_empty() && self.tied.forces_several()
+    }
+
+    /// The level that its drivers give it in `half` of a clock's period,
+    /// without what resistors connect it to: see [`Group`]. Where they give
+    /// none, it is at the rail that it is to those of its drivers whose own
+    /// rail it is, if they agree.
+    fn resolve(&self, half: Half) -> Level {
         if self.own_rail.shorted > 0 {
             return Level::Conflict;
         }
-        match (resolve(&self.counts), self.own_rail) {
+        match (self.driven(half), self.own_rail) {
             (Level::Conflict, _) => Level::Conflict,
             _ if self.is_unsolved() => Level::Unknown,
             (Level::Floating, OwnRail { vcc: 1.., gnd: 0, .. }) => Level::High,
@@ -545,33 +552,39 @@ impl Net {
         }
     }
 
-    /// Whether its voltage depends on elements that are not solved.
+    /// Whether its voltage depends on elements that are not solved, or on
+    /// clocks in a way that is not modelled.
     ///
-    /// Only a leaf's does. Any other net is taken to be held by its sources
-    /// and drivers whatever is on it, as a supply is.
+    /// Only a leaf's depends on elements. Any other net is taken to be held by
+    /// its sources and drivers whatever is on it, as a supply is.
     fn is_unsolved(&self) -> bool {
-        (self.unsolved > 0 || self.unsolved_group) && self.joined == 0
+        self.is_mixed() || (self.unsolved > 0 || self.unsolved_group) && self.joined == 0
     }
 
     /// Whether currents flow through its drivers that are worked out.
     fn is_loaded(&self) -> bool {
-        self.joined == 0 && (self.group.is_some() || self.tied.loads())
+        let loads = || self.halves().iter().any(|&half| self.drives(half).1.loads());
+        self.joined == 0 && (self.group.is_some() || loads())
     }
 
-    /// Note in the history that the level is `level` from `time` on.
-    fn note(&mut self, level: Level, time: Time) {
-        let &(last_time, last_level) = self.history.last().unwrap();
-        if level == last_level {
-            return;
+    /// Count that a wave on it, its own or an input's, was `before` and is
+    /// `after` now.
+    fn count_ticking(&mut self, before: Wave, after: Wave) {
+        let [ran, runs] = [before, after].map(|wave| wave.clock().is_some());
+        if ran || runs {
+            let clocking = self.clocking.get_or_insert_default();
+            clocking.ticking += u32::from(runs);
+            clocking.ticking -= u32::from(ran);
         }
-        if time == last_time {
-            // Several changes at the same instant leave one entry.
-            self.history.pop();
-            if self.history.last().is_some_and(|&(_, before)| before == level) {
-                return;
-            }
-        }
-        self.history.push((time, level));
+    }
+
+    /// Have its last wave be `wave`, since when it began, as something was
+    /// added at `now` that was there all along.
+    fn put_right(&mut self, wave: Wave, now: Time) {
+        let (since, before) = self.track.last();
+        self.count_ticking(before, wave);
+        self.track.put_right(wave);
+        self.changes += before.edges_between(since, now);
     }
 
     /// The push-pull driver that forces the net while another driver forces
@@ -579,34 +592,55 @@ impl Net {
     fn contender(&self) -> Option<(&'static str, ComponentId)> {
         let forcing: u32 = [Drive::Low, Drive::High, Drive::Unknown]
             .into_iter()
-            .map(|drive| self.counts.0[drive as usize])
+            .map(|drive| self.counts.0[Counts::index(drive)])
             .sum();
         if forcing < 2 || !self.has_push_pull {
             return None;
         }
-        let forces = |drive: &Drive| matches!(drive, Drive::Low | Drive::High | Drive::Unknown);
         self.drivers.iter().find_map(|driver| {
-            driver.push_pull.filter(|_| forces(&driver.drive)).map(|by| (by, driver.component))
+            driver.push_pull.filter(|_| driver.drive.forces()).map(|by| (by, driver.component))
         })
     }
 }
 
-/// How many drivers drive each [`Drive`], by its index.
+/// How many drivers drive each [`Drive`] in one half of a clock's period, by
+/// its index.
 #[derive(Clone, Copy, Default)]
 struct Counts([u32; 6]);
 
 impl Counts {
+    fn index(drive: Drive) -> usize {
+        match drive {
+            Drive::HighZ => 0,
+            Drive::PullDown => 1,
+            Drive::PullUp => 2,
+            Drive::Low => 3,
+            Drive::High => 4,
+            Drive::Unknown => 5,
+            Drive::Clock(_) => unreachable!("a clock is high or low in each half"),
+        }
+    }
+
     fn add(&mut self, drive: Drive) {
-        self.0[drive as usize] += 1;
+        self.0[Counts::index(drive)] += 1;
     }
 
     fn remove(&mut self, drive: Drive) {
-        self.0[drive as usize] -= 1;
+        self.0[Counts::index(drive)] -= 1;
     }
 
     fn has(&self, drive: Drive) -> bool {
-        self.0[drive as usize] > 0
+        self.0[Counts::index(drive)] > 0
     }
+}
+
+/// When a level or a voltage is asked for.
+#[derive(Clone, Copy)]
+enum When {
+    /// At a time that no wave has changed since.
+    At(Time),
+    /// In one half of the period of the clock that decides it, if one does.
+    In(Half),
 }
 
 fn resolve(counts: &Counts) -> Level {
@@ -630,6 +664,11 @@ fn resolve(counts: &Counts) -> Level {
 /// All nets of one simulation.
 #[derive(Default)]
 pub struct Nets {
+    /// The time that the nets are looked at, which matters to those that carry
+    /// clocks.
+    now: Time,
+    /// How many drivers drive a clock. Most boards have none.
+    clocks: u32,
     nets: Vec<Net>,
     sources: Vec<Source>,
     /// The voltages that the sources and drivers give, worked out when
@@ -639,9 +678,9 @@ pub struct Nets {
     drivers: Vec<(NetId, usize)>,
     /// Watched nets that changed and have not been collected yet.
     changed: VecDeque<NetId>,
-    /// Nets driven since the last commit, with their level before and the
-    /// time of the batch.
-    touched: Vec<(NetId, Level, Time)>,
+    /// Nets driven since the last commit, with their wave before, since when
+    /// they had it, and the time of the batch.
+    touched: Vec<(NetId, (Time, Wave), Time)>,
     /// Nets driven since an instant last ended.
     unsettled: Vec<NetId>,
     /// Nets that an instant ended shorted, and since when, not collected
@@ -725,7 +764,8 @@ impl Nets {
     /// nets whose sources and drivers disagree, such as a net driven high and
     /// low from rails that a source holds apart: a short.
     pub fn voltage(&self, net: NetId, against: NetId) -> Option<f64> {
-        self.potentials.get_or_init(|| Potentials::of(self)).between(net, against)
+        let potentials = self.potentials.get_or_init(|| Potentials::of(self));
+        potentials.between(net, against, When::At(self.now))
     }
 
     /// Add a net. It floats until something drives it.
@@ -736,15 +776,17 @@ impl Nets {
             drivers: Vec::new(),
             has_push_pull: false,
             contended: None,
-            settled: (Level::Floating, false),
+            settled: (false, false),
             unsettled: false,
             since: Time::ZERO,
             overs: 0,
             counts: Counts::default(),
+            clocking: None,
             own_rail: OwnRail::default(),
             touched: false,
             watched: false,
-            history: vec![(Time::ZERO, Level::Floating)],
+            track: Track::new(Time::ZERO, Wave::Steady(Level::Floating)),
+            waves: 0,
             changes: 0,
             joined: 0,
             side: Side::default(),
@@ -859,10 +901,15 @@ impl Nets {
         state.joined += 1;
         state.side = state.side.and(side);
         let regroup = state.resistors > 0 && before != (true, state.side);
-        if was_unsolved {
+        let clocked = !state.clocks().is_empty();
+        if clocked {
+            self.reclock(net);
+        }
+        if was_unsolved || clocked {
             // Its elements never decided its voltage: its last level is put
             // right, rather than changed.
-            state.history.last_mut().expect("never empty").1 = state.resolve();
+            let state = &mut self.nets[net.index()];
+            state.put_right(state.wave(), self.now);
             self.potentials.take();
             self.reread = Reread::All;
         }
@@ -908,6 +955,9 @@ impl Nets {
         };
         state.drivers.push(driver);
         state.counts.add(Drive::HighZ);
+        if let Some(low) = &mut state.clocking {
+            low.counts.add(Drive::HighZ);
+        }
         if let Some(rail) = on_rail {
             match rail {
                 Rail::Vcc => state.own_rail.vcc += 1,
@@ -915,8 +965,7 @@ impl Nets {
             }
             // The net was the rail all along: its last level is put right,
             // rather than changed.
-            let level = state.resolve();
-            state.history.last_mut().expect("never empty").1 = level;
+            state.put_right(state.wave(), self.now);
             self.reread = Reread::All;
         }
         self.drivers.push((net, state.drivers.len() - 1));
@@ -940,6 +989,11 @@ impl Nets {
     /// Change what a driver contributes, at the given time: a batch of one.
     ///
     /// Times must not go backwards on any one net.
+    ///
+    /// # Panics
+    ///
+    /// If it drives a clock whose rising edge that the others are counted from
+    /// is still to come: see [`Square::new`].
     pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
         self.drive_together([(driver, drive, time)]);
     }
@@ -959,6 +1013,7 @@ impl Nets {
                 self.reread(batch_time);
             }
             batch_time = Some(time);
+            self.advance(time);
             self.set(driver, drive, time);
         }
         self.commit();
@@ -967,10 +1022,16 @@ impl Nets {
         }
     }
 
-    /// Count and report the nets whose level differs from before the
-    /// batch.
+    /// Look at the nets as they are at `time` from now on, if it is later than
+    /// what they were looked at before.
+    pub(super) fn advance(&mut self, time: Time) {
+        self.now = self.now.max(time);
+    }
+
+    /// Count and report the nets whose wave differs from before the batch.
     fn commit(&mut self) {
-        for (net_id, before, batch) in self.touched.drain(..) {
+        let mut touched = std::mem::take(&mut self.touched);
+        for (net_id, before, batch) in touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
             net.touched = false;
             net.since = batch;
@@ -978,40 +1039,76 @@ impl Nets {
             if !std::mem::replace(&mut net.unsettled, true) {
                 self.unsettled.push(net_id);
             }
-            let &(_, level) = net.history.last().unwrap();
-            if level != before {
-                net.changes += 1;
-                if net.watched {
-                    self.changed.push_back(net_id);
-                }
+            let (_, wave) = net.track.last();
+            if wave != before.1 {
+                self.count_change(net_id, before, wave);
+                self.report(net_id);
             }
         }
+        self.touched = touched;
     }
 
     /// Count `net` among those that the batch being applied at `time` may
-    /// change, with its level before.
+    /// change, with its wave before.
     fn touch(&mut self, net: NetId, time: Time) {
         let state = &mut self.nets[net.index()];
-        let &(last_time, last_level) = state.history.last().unwrap();
+        let last @ (last_time, _) = state.track.last();
         assert!(
             time >= last_time,
             "net {} driven at {time}, before its last change at {last_time}",
             state.name
         );
         if !std::mem::replace(&mut state.touched, true) {
-            self.touched.push((net, last_level, time));
+            self.touched.push((net, last, time));
         }
     }
 
-    /// Change the level of `net` to `level` at `time`, outside a batch.
-    fn change_level(&mut self, net: NetId, level: Level, time: Time) {
+    /// Have `net` carry `wave` from `time` on, outside a batch.
+    fn change_wave(&mut self, net: NetId, wave: Wave, time: Time) {
+        self.advance(time);
         let state = &mut self.nets[net.index()];
-        let before = state.history.last().expect("never empty").1;
-        state.note(level, time);
-        if level != before {
-            state.changes += 1;
-            if state.watched {
-                self.changed.push_back(net);
+        let before = state.track.last();
+        state.track.note(wave, time);
+        if wave != before.1 {
+            self.count_change(net, before, wave);
+            self.report(net);
+        }
+    }
+
+    /// Count that a wave on `net`, its own or an input's, was `before.1` since
+    /// `before.0` until now, and is `after` from there on.
+    fn count_change(&mut self, net: NetId, before: (Time, Wave), after: Wave) {
+        let state = &mut self.nets[net.index()];
+        state.waves += 1;
+        state.changes += 1 + before.1.edges_between(before.0, self.now);
+        state.count_ticking(before.1, after);
+    }
+
+    /// Have [`Nets::take_change`] report `net`, if anyone wants to be told.
+    fn report(&mut self, net: NetId) {
+        if self.nets[net.index()].watched {
+            self.changed.push_back(net);
+        }
+    }
+
+    /// Work out again which clock decides the voltage of `net` and of those
+    /// that resistors connect to it, after one on them started or stopped, or
+    /// they were connected.
+    fn reclock(&mut self, net: NetId) {
+        let group = self.nets[net.index()].group;
+        let group = group.map(|group| self.groups[group as usize].nets.clone());
+        let nets = group.unwrap_or_else(|| vec![net]);
+        let states = || nets.iter().map(|net| &self.nets[net.index()]);
+        let mut clocks = states().flat_map(Net::clocks);
+        let clock = clocks.next().copied();
+        let mixed = clock.is_some_and(|clock| {
+            clocks.any(|&other| other != clock) || states().any(|net| net.joined > 0)
+        });
+        for net in nets {
+            let state = &mut self.nets[net.index()];
+            if clock.is_some() || state.clocking.is_some() {
+                let clocking = state.clocking.get_or_insert_default();
+                (clocking.clock, clocking.mixed) = (clock.filter(|_| !mixed), mixed);
             }
         }
     }
@@ -1034,7 +1131,11 @@ impl Nets {
         let (net_id, index) = self.drivers[driver.0 as usize];
         self.touch(net_id, time);
         let net = &mut self.nets[net_id.0 as usize];
-        let joins_before = net.tied.forces_several();
+        let joins_before = net.joins();
+        if let Drive::Clock(clock) = drive {
+            let from = clock.from();
+            assert!(from <= time, "a clock with an edge at {from} drives {} at {time}", net.name);
+        }
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
         if before == Drive::HighZ && drive != Drive::HighZ && net.drivers[index].rails.is_none() {
             self.unpowered.push_back(Unpowered {
@@ -1051,18 +1152,21 @@ impl Nets {
                 net.own_rail.shorted -= u32::from(driver.shorts(before));
                 net.own_rail.shorted += u32::from(driver.shorts(drive));
             }
-            net.counts.remove(was);
-            net.counts.add(is);
-            net.tied.count(was, rails, electrical, true);
-            net.tied.count(is, rails, electrical, false);
+            net.recount(was, is, rails, electrical);
         }
         if before == drive {
             return;
         }
+        let [stops, starts] = [before, drive].map(|drive| matches!(drive, Drive::Clock(_)));
+        if stops || starts {
+            self.clocks += u32::from(starts);
+            self.clocks -= u32::from(stops);
+            self.reclock(net_id);
+        }
+        let net = &mut self.nets[net_id.0 as usize];
         let (group, networked) = (net.group, net.resistors > 0);
         if group.is_none() {
-            let level = net.resolve();
-            net.note(level, time);
+            net.track.note(net.wave(), time);
         }
         if networked {
             self.spread(net_id, time);
@@ -1080,7 +1184,7 @@ impl Nets {
                 Reread::On(nets) => nets.extend(&group.nets),
                 Reread::All => {}
             }
-        } else if net.joined == 0 && !joins_before && !net.tied.forces_several() {
+        } else if net.joined == 0 && !joins_before && !net.joins() {
             if let Some(potentials) = self.potentials.get_mut() {
                 potentials.place(net_id, net);
             }
@@ -1111,6 +1215,9 @@ impl Nets {
     /// instant lasts no time at all, so it does not count. One driver taking
     /// over as another lets go is none, whether in one batch or over several
     /// rounds of one instant.
+    ///
+    /// A clock that shorts its net in one half of its period does so from when
+    /// it started.
     pub fn settle(&mut self) {
         let mut loaded = Vec::new();
         for net_id in self.unsettled.drain(..) {
@@ -1119,10 +1226,11 @@ impl Nets {
                 loaded.push(net_id);
             }
             net.unsettled = false;
-            let &(since, level) = net.history.last().unwrap();
-            let settled = (level, net.contended.is_some());
-            let (was, was_contended) = std::mem::replace(&mut net.settled, settled);
-            if level == Level::Conflict && was != Level::Conflict {
+            let (since, wave) = net.track.last();
+            let shorted = wave.has(Level::Conflict);
+            let settled = (shorted, net.contended.is_some());
+            let (was_shorted, was_contended) = std::mem::replace(&mut net.settled, settled);
+            if shorted && !was_shorted {
                 self.shorts.push_back((net_id, since));
             }
             if let (Some(time), Some((by, component)), false) =
@@ -1160,11 +1268,15 @@ impl Nets {
             // every net that carries current made the game of life's board
             // of 4096 cells, whose BUSY each cell drives, step 40% slower
             // (`cargo bench -p microsim-life --bench board`).
-            if net.overs == 0 && (net.joined > 0 || !net.tied.any_over(net_id, potentials)) {
+            let any_over = |&half: &Half| net.drives(half).1.any_over(net_id, half, potentials);
+            if net.overs == 0 && (net.joined > 0 || !net.halves().iter().any(any_over)) {
                 continue;
             }
             for (index, driver) in net.drivers.iter().enumerate() {
-                let amps = (net.joined == 0).then(|| driver.current(net_id, potentials)).flatten();
+                let halves = if net.joined == 0 { net.halves() } else { &[] };
+                let amps =
+                    halves.iter().filter_map(|&half| driver.current(net_id, half, potentials));
+                let amps = amps.reduce(f64::max);
                 let over = amps.is_some_and(|amps| amps > driver.electrical.max_current);
                 if over != driver.over {
                     changes.push((net_id, index, amps.unwrap_or(0.0)));
@@ -1236,15 +1348,63 @@ impl Nets {
     /// How often the net's level, or what an input on it reads, has
     /// changed. Comparing two values tells whether anything happened on the
     /// net in between.
+    ///
+    /// Each edge of a clock is a change, and so is a clock that starts or
+    /// stops, whatever level it does that at.
+    #[inline]
     pub fn changes(&self, net: NetId) -> u64 {
-        self.nets[net.0 as usize].changes
+        // A chip asks for each pin that it watches whenever it is polled.
+        let over = self.nets[net.index()].changes;
+        if self.clocks == 0 { over } else { over + self.running_edges(net) }
+    }
+
+    /// How many edges the clocks on `net` have had that are not over.
+    #[cold]
+    fn running_edges(&self, net: NetId) -> u64 {
+        let edges = self.ticking(net).map(|track| {
+            let (since, wave) = track.last();
+            wave.edges_between(since, self.now)
+        });
+        edges.sum()
+    }
+
+    /// How often what the net carries, or what an input on it reads, has
+    /// changed, other than by the edges of a clock: see [`Nets::wave`].
+    pub fn wave_changes(&self, net: NetId) -> u64 {
+        self.nets[net.index()].waves
+    }
+
+    /// The tracks of `net` and of the inputs that read it that run with a clock
+    /// now.
+    fn ticking(&self, net: NetId) -> impl Iterator<Item = &Track> {
+        let state = &self.nets[net.index()];
+        let inputs = state.inputs.iter().map(|&input| &self.inputs[input as usize]);
+        let inputs = inputs.filter(move |input| input.net == net).map(|input| &input.track);
+        // A supply may have thousands of inputs, and no clock on any.
+        let ticks = state.clocking.as_ref().is_some_and(|clocking| clocking.ticking > 0);
+        let tracks = ticks.then(|| std::iter::once(&state.track).chain(inputs));
+        tracks.into_iter().flatten().filter(|track| track.last().1.clock().is_some())
+    }
+
+    /// The next edge after now of a clock on `net`, or of what an input on it
+    /// reads.
+    pub(super) fn next_edge(&self, net: NetId) -> Option<Time> {
+        let clocks = self.ticking(net).filter_map(|track| track.last().1.clock());
+        clocks.filter_map(|clock| clock.edge_after(self.now)).min()
+    }
+
+    /// What `net` carries now: a level, or a clock.
+    pub fn wave(&self, net: NetId) -> Wave {
+        self.nets[net.index()].track.last().1
     }
 
     /// The components of the drivers that drive `net` low or high, each
     /// once, in the order their drivers were added: those of a short
-    /// circuit, while there is one.
+    /// circuit, while there is one. A clock drives both.
     pub fn forcing(&self, net: NetId) -> Vec<ComponentId> {
-        self.components_driving(net, |drive| matches!(drive, Drive::Low | Drive::High))
+        self.components_driving(net, |drive| {
+            matches!(drive, Drive::Low | Drive::High | Drive::Clock(_))
+        })
     }
 
     /// The components of the drivers that drive or pull `net` in any way,
@@ -1312,33 +1472,34 @@ impl Nets {
     }
 
     /// The current level.
+    #[inline]
     pub fn level(&self, net: NetId) -> Level {
-        self.nets[net.0 as usize].history.last().unwrap().1
+        self.nets[net.0 as usize].track.level(self.now)
     }
 
     /// The level at a past time.
     pub fn level_at(&self, net: NetId, time: Time) -> Level {
-        reads::level_at(&self.nets[net.0 as usize].history, time)
+        self.nets[net.0 as usize].track.level_at(time)
     }
 
     /// The level just before `time`, leaving out a change at `time` itself,
     /// so that a sample does not depend on what else happens at the same
     /// instant.
     pub fn level_before(&self, net: NetId, time: Time) -> Level {
-        reads::level_before(&self.nets[net.0 as usize].history, time)
+        self.nets[net.0 as usize].track.level_before(time)
     }
 
     /// The stretch of one level that `net` is in at `time`: when it began,
     /// time zero if the net had not changed by then, and the level.
     pub fn stretch_at(&self, net: NetId, time: Time) -> (Time, Level) {
-        reads::stretch_at(&self.nets[net.0 as usize].history, time)
+        self.nets[net.0 as usize].track.stretch_at(time)
     }
 
     /// The changes of `net`'s level at times in `range`, oldest first.
     ///
     /// The level a net starts with at time zero is not a change.
     pub fn changes_in(&self, net: NetId, range: impl RangeBounds<Time>) -> Changes<'_> {
-        Changes::of(&self.nets[net.0 as usize].history, range)
+        self.nets[net.0 as usize].track.changes_in(range)
     }
 
     /// A cursor that has read the changes of `net` up to `time`.
@@ -1358,20 +1519,29 @@ impl Nets {
         cursor: &mut Cursor,
         now: Time,
     ) -> impl DoubleEndedIterator<Item = Change> + use<'_> {
-        reads::changes_since(&self.nets[net.0 as usize].history, cursor, now)
+        self.nets[net.0 as usize].track.changes_since(cursor, now)
     }
 
     /// Every level the net has had, oldest first, starting at time zero.
     ///
-    /// For tests and waveforms. Models read with [`Nets::changes_in`],
+    /// For tests. Models read with [`Nets::changes_in`],
     /// [`Nets::changes_since`], [`Nets::stretch_at`] and [`Nets::level_at`].
+    ///
+    /// # Panics
+    ///
+    /// If the net has carried a clock, which has no list of its levels.
     pub fn history(&self, net: NetId) -> &[(Time, Level)] {
-        &self.nets[net.0 as usize].history
+        self.nets[net.0 as usize].track.list()
     }
 }
 
 #[cfg(test)]
+mod clock_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::ops::Bound;
+
     use super::*;
 
     /// The component every driver of these tests belongs to.

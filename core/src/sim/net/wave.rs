@@ -1,0 +1,228 @@
+//! Waves: what a net carries over a stretch of time, a level or a clock.
+
+use super::{Level, Time};
+use crate::units::Frequency;
+
+const PS_PER_SECOND: u128 = 1_000_000_000_000;
+
+/// A clock on a net: a square wave, high for the first half of each period
+/// and low for the second.
+///
+/// It has no edges of its own to process. They are at times that follow from
+/// its frequency, and are worked out where somebody looks. A
+/// driver puts one on a net with [`Drive::Clock`](super::Drive::Clock).
+///
+/// Its rising edges are where those of a [`Clock`](crate::sim::Clock) of the
+/// same frequency are, to the picosecond, if the two begin together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Square {
+    frequency: Frequency,
+    divider: u32,
+    /// The time of the rising edge that the others are counted from.
+    from: Time,
+}
+
+/// One half of a clock's period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Half {
+    High,
+    Low,
+}
+
+impl Square {
+    /// A clock of `frequency` with a rising edge at `from`, which may be long
+    /// past when it is put on a net, but not later.
+    ///
+    /// # Panics
+    ///
+    /// If the frequency is zero or more than 500 GHz, whose half period is a
+    /// picosecond.
+    pub fn new(frequency: Frequency, from: Time) -> Square {
+        let hz = u128::from(frequency.as_hz());
+        assert!(hz > 0 && 2 * hz <= PS_PER_SECOND, "a clock of {frequency}");
+        Square { frequency, divider: 1, from }
+    }
+
+    /// The clock whose every period is `divider` periods of this one, from the
+    /// same rising edge on.
+    ///
+    /// # Panics
+    ///
+    /// If `divider` is zero, or the two dividers together leave 32 bits.
+    #[must_use]
+    pub fn divided_by(self, divider: u32) -> Square {
+        let divider = self.divider.checked_mul(divider).filter(|&divider| divider > 0);
+        Square { divider: divider.expect("a clock's divider is out of range"), ..self }
+    }
+
+    /// The frequency, which is this over [`Square::divider`].
+    pub fn frequency(self) -> Frequency {
+        self.frequency
+    }
+
+    /// What the frequency is divided by.
+    pub fn divider(self) -> u32 {
+        self.divider
+    }
+
+    /// A time at which it rises, from which the others follow.
+    pub fn from(self) -> Time {
+        self.from
+    }
+
+    /// Two edges' time as a fraction: the picoseconds of `.0` edges are `.1`.
+    fn edge(self) -> (u128, u128) {
+        (2 * u128::from(self.frequency.as_hz()), u128::from(self.divider) * PS_PER_SECOND)
+    }
+
+    /// The last edge at or before `time`, counting from the rising edge at
+    /// [`Square::from`]: even ones rise. `time` is not before that.
+    fn last_edge(self, time: Time) -> u64 {
+        let since = time.as_ps().checked_sub(self.from.as_ps());
+        let since = since.expect("a clock is not looked at before the edge it is given from");
+        let (edges, ps) = self.edge();
+        // Edge n is at n * ps / edges, rounded down.
+        (((u128::from(since) + 1) * edges - 1) / ps) as u64
+    }
+
+    /// When edge `edge` is, unless it is after all time.
+    fn time_of(self, edge: u64) -> Option<Time> {
+        let (edges, ps) = self.edge();
+        let since = u64::try_from(u128::from(edge) * ps / edges).ok()?;
+        self.from.as_ps().checked_add(since).map(Time::from_ps)
+    }
+
+    /// The half of its period it is in at `time`.
+    pub(super) fn half_at(self, time: Time) -> Half {
+        if self.last_edge(time).is_multiple_of(2) { Half::High } else { Half::Low }
+    }
+
+    /// The first edge after `time`, unless it is after all time.
+    pub(super) fn edge_after(self, time: Time) -> Option<Time> {
+        self.time_of(self.last_edge(time) + 1)
+    }
+
+    /// The last edge at or before `time`.
+    pub(super) fn edge_at_or_before(self, time: Time) -> Time {
+        self.time_of(self.last_edge(time)).expect("an edge before a time has one")
+    }
+
+    /// How many edges there are after `from` and up to `to`.
+    pub(super) fn edges_between(self, from: Time, to: Time) -> u64 {
+        self.last_edge(to.max(from)) - self.last_edge(from)
+    }
+}
+
+/// What a net carries, or an input reads, from a time on: one level, or two
+/// that alternate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wave {
+    /// One level.
+    Steady(Level),
+    /// The levels in the two halves of a clock's period, which differ. A net
+    /// that a clock drives through a divider may be at an unknown level in one,
+    /// and what a comparator reads may be the inverse of the clock.
+    Clock { clock: Square, high: Level, low: Level },
+}
+
+impl Wave {
+    /// The wave of a net that is at `level` of each half of `clock`, or just at
+    /// `level` without one.
+    pub(super) fn of(clock: Option<Square>, mut level: impl FnMut(Half) -> Level) -> Wave {
+        let high = level(Half::High);
+        match clock {
+            None => Wave::Steady(high),
+            Some(clock) => match level(Half::Low) {
+                low if low == high => Wave::Steady(high),
+                low => Wave::Clock { clock, high, low },
+            },
+        }
+    }
+
+    /// The clock, if it is one.
+    pub fn clock(self) -> Option<Square> {
+        match self {
+            Wave::Steady(_) => None,
+            Wave::Clock { clock, .. } => Some(clock),
+        }
+    }
+
+    /// The level at `time`.
+    pub(super) fn at(self, time: Time) -> Level {
+        match self {
+            Wave::Steady(level) => level,
+            Wave::Clock { clock, .. } => self.in_half(clock.half_at(time)),
+        }
+    }
+
+    pub(super) fn in_half(self, half: Half) -> Level {
+        match (self, half) {
+            (Wave::Steady(level), _)
+            | (Wave::Clock { high: level, .. }, Half::High)
+            | (Wave::Clock { low: level, .. }, Half::Low) => level,
+        }
+    }
+
+    /// Whether it is ever at `level`.
+    pub(super) fn has(self, level: Level) -> bool {
+        [Half::High, Half::Low].into_iter().any(|half| self.in_half(half) == level)
+    }
+
+    /// How many edges it has after `from` and up to `to`.
+    pub(super) fn edges_between(self, from: Time, to: Time) -> u64 {
+        self.clock().map_or(0, |clock| clock.edges_between(from, to))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Clock;
+
+    fn square(hz: u64, from: Time) -> Square {
+        Square::new(Frequency::from_hz(hz), from)
+    }
+
+    #[test]
+    fn a_square_rises_with_a_chip_s_clock_of_its_frequency() {
+        for hz in [1, 32_768, 3_333_333, 16_000_000, 133_000_000] {
+            let from = Time::from_ps(12_345);
+            let (square, clock) = (square(hz, from), Clock::starting(hz, from));
+            for edge in (0..50).chain(1_000_000..1_000_050) {
+                let time = clock.time_of_edge(edge);
+                assert_eq!(square.time_of(2 * edge), Some(time), "edge {edge} at {hz} Hz");
+                assert_eq!(square.edge_at_or_before(time), time);
+                assert_eq!(square.half_at(time), Half::High);
+                let falls = square.edge_after(time).unwrap();
+                assert_eq!(square.half_at(falls), Half::Low);
+                assert_eq!(square.half_at(falls - Time::from_ps(1)), Half::High);
+                assert_eq!(square.edge_after(falls), Some(clock.time_of_edge(edge + 1)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_divided_square_is_exact_over_a_day() {
+        let day = Time::from_secs(86_400);
+        let third = square(16_000_000, Time::ZERO).divided_by(3);
+        assert_eq!(third.edges_between(Time::ZERO, day), 2 * 16_000_000 * 86_400 / 3);
+        assert_eq!(third.edge_at_or_before(day), day);
+        assert_eq!((third.frequency().as_hz(), third.divider()), (16_000_000, 3));
+    }
+
+    #[test]
+    fn edges_are_counted_after_one_time_and_up_to_another() {
+        let square = square(1_000_000, Time::ZERO);
+        let ns = Time::from_ns;
+        assert_eq!(square.edges_between(ns(0), ns(499)), 0);
+        assert_eq!(square.edges_between(ns(0), ns(500)), 1);
+        assert_eq!(square.edges_between(ns(500), ns(1_000)), 1);
+        assert_eq!(square.edges_between(ns(500), ns(400)), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a clock of 0 Hz")]
+    fn a_square_without_a_frequency_is_refused() {
+        square(0, Time::ZERO);
+    }
+}

@@ -81,9 +81,9 @@ nothing there.
 
 A crystal is passive: it drives nothing, and oscillates only with an
 amplifier. That is in the chip, so the chip's oscillator looks for the crystal
-and works out the clock from what it says of itself. A clock that toggled a net
-would cost an event for each edge, and there is no logic level on a crystal's
-pins to begin with.
+and works out the clock from what it says of itself. There is no logic level on
+a crystal's pins that a [clock on a net](time.md#clocks-on-nets) could stand
+for.
 
 `chip::oscillator::crystal_circuit` in `microsim-core` finds the crystal. It
 knows the usual circuit:

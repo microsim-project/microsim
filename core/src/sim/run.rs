@@ -27,7 +27,7 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    fn add_device(&mut self, device: DeviceId) {
+    pub(super) fn add_device(&mut self, device: DeviceId) {
         if !mark(&mut self.has_device, device.0 as usize) {
             self.devices.push(device);
         }
@@ -110,14 +110,7 @@ impl Sim {
             if self.has_work_now() {
                 round_at = self.now;
                 while let Some(net) = self.nets.take_change() {
-                    for &device in self.watchers.get(net.index()).into_iter().flatten() {
-                        batch.add_device(device);
-                    }
-                    if let Some(waits) = self.net_waits.get_mut(net.index()) {
-                        for (_, waker) in waits.drain(..) {
-                            waker.wake();
-                        }
-                    }
+                    self.tell(net, false, &mut batch);
                 }
                 for device in self.ready.drain(..) {
                     batch.add_device(device);
@@ -125,6 +118,7 @@ impl Sim {
             } else if let Some(at) = self.queue.next_time().filter(|&at| at <= time) {
                 round_at = at;
                 self.now = self.now.max(at);
+                self.nets.advance(self.now);
                 // Everything else on the queue is later, so this takes
                 // exactly the events of this instant.
                 let mut stimuli = Vec::new();
@@ -138,6 +132,7 @@ impl Sim {
                             batch.add_device(device);
                         }
                         Event::Wake(_, waker) => waker.wake(),
+                        Event::Edge(net) => self.tell(net, true, &mut batch),
                     }
                 }
                 self.nets.drive_together(stimuli);
@@ -163,6 +158,7 @@ impl Sim {
         }
         self.batch = batch;
         self.now = self.now.max(time);
+        self.nets.advance(self.now);
         Ok(())
     }
 
@@ -450,6 +446,7 @@ impl Sim {
         time: Time,
         act: impl FnOnce(&mut Held, &mut DeviceCx) -> R,
     ) -> R {
+        self.nets.advance(time);
         let mut effects = std::mem::take(&mut self.scratch);
         let mut found = std::mem::take(&mut self.found);
         let mut watch = std::mem::take(&mut self.new_watches);
