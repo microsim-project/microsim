@@ -19,6 +19,15 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use super::sys::{Depth, Shared, depth};
 use super::{read_lane, write_lane};
 
+/// SFRIFG1's index among the SFRs.
+pub const IFG1: usize = 1;
+
+/// The bits of SFRIFG1. SLAU445I section 1.14.2.
+pub mod ifg1 {
+    pub const WDTIFG: u16 = 0x0001;
+    pub const OFIFG: u16 = 0x0002;
+}
+
 /// The bits of SFRIE1, SFRIFG1 and SFRRPCR, by register, that the chip
 /// has. SLAU445I figures 1-18 to 1-20.
 const BITS: [u16; 3] = [0x00DB, 0x00DB, 0x001F];

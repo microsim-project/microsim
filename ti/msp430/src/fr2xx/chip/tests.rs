@@ -16,25 +16,25 @@ use crate::msp430fr2433::device;
 
 /// The most cycles a test program runs: less than the watchdog takes to
 /// time out.
-const MAX_CYCLES: u64 = 10_000;
+pub(crate) const MAX_CYCLES: u64 = 10_000;
 
 /// The part that the tests build, in the LaunchPad's package.
-const PART: &str = "MSP430FR2433IRGE";
+pub(crate) const PART: &str = "MSP430FR2433IRGE";
 
 /// The FR2433, running its first instruction at power-on.
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config::new(device()).part(PART).params(Param::Typical).skip_start_up()
 }
 
 /// The FR2433 built from `config`, with `elf` loaded.
-fn load(config: Config, elf: &[u8]) -> Standalone {
+pub(crate) fn load(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
 /// The fault of U1, the chip under test.
-fn of_u1(fault: Fault) -> ComponentFault {
+pub(crate) fn of_u1(fault: Fault) -> ComponentFault {
     let Fault::Component { component, fault } = fault else { panic!("not U1's: {fault}") };
     assert_eq!(component.reference, "U1");
     fault
@@ -46,7 +46,7 @@ fn fault(elf: &[u8]) -> ComponentFault {
 }
 
 /// `fault` in `peripheral`, as the chip names it.
-fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+pub(crate) fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
     ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
@@ -62,7 +62,7 @@ fn run(elf: &[u8]) -> Standalone {
 }
 
 /// Register `n` of the core.
-fn r(mcu: &Standalone, n: usize) -> u32 {
+pub(crate) fn r(mcu: &Standalone, n: usize) -> u32 {
     mcu.cpu.cpu.registers().r[n]
 }
 

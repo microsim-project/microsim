@@ -25,16 +25,13 @@
 //! faults when firmware touches it, naming the register. The chip is built
 //! without its pins as yet: a board that wires one is refused.
 //!
-//! The clock system has no model yet. MCLK runs at 1048576 Hz, the frequency
-//! that the FLL locks DCOCLKDIV to after a reset: FLLN is 31, SLAU445I section
-//! 3.3.3, so that fDCOCLKDIV = (FLLN + 1) × fFLLREFCLK, section 3.2.5, with the
-//! reference at 32768 Hz. The FLL's lock time, tFLL,lock, typically 280 ms in
-//! SLASE59F table 5-5, is not modelled. Neither is the watchdog, which runs
-//! after a PUC in watchdog mode, SLAU445I section 1.2.1, with WDTCTL's reset
-//! value 6904h timing out after 2^15 cycles of SMCLK, which is MCLK: the chip
-//! faults when it would have timed out, counting from the reset. A low-power
-//! mode with SCG1 set stops SMCLK and the watchdog with it, SLAU445I table 1-2:
-//! then the chip faults as the core wakes, if it would have by then.
+//! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`].
+//! The watchdog has no model yet. It runs after a PUC in watchdog mode,
+//! SLAU445I section 1.2.1, with WDTCTL's reset value 6904h timing out after
+//! 2^15 cycles of SMCLK, which is MCLK then: the chip faults when it would have
+//! timed out, counting MCLK's cycles from the reset. A low-power mode with SCG1
+//! set stops SMCLK and the watchdog with it, SLAU445I table 1-2: then the chip
+//! faults as the core wakes, if it would have by then.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -51,6 +48,7 @@ use microsim_desc::{Chip as Description, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
+use super::cs::Cs;
 use super::pmm::Pmm;
 use super::sfr::Sfr;
 use super::sys::{Shared, Sys};
@@ -66,9 +64,6 @@ pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
-
-/// MCLK's frequency, while the clock system has no model.
-const MCLK_HZ: u64 = 1_048_576;
 
 /// The cycles of MCLK after a reset in which the watchdog, which has no
 /// model, times out: WDTIS = 4 selects 2^15 cycles of SMCLK, SLAU445I
@@ -581,6 +576,24 @@ fn check_wiring(
     Ok(())
 }
 
+/// The clock system of `device`, with its oscillators' frequencies and the
+/// FLL's lock time as `params` choose them.
+fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<Cs, String> {
+    let Some(description) = device.peripherals.iter().find(|p| p.kind == "cs") else {
+        return Err("it has no clock system".to_owned());
+    };
+    let component = sim.component();
+    let parameter = |symbol: &str| {
+        let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+        parameter.ok_or(format!("its description needs a checked parameter {symbol}"))
+    };
+    let hz =
+        |symbol| Ok::<_, String>(parameter(symbol)?.frequency_in(params, sim, component)?.as_hz());
+    let oscillators = (hz("fREFO")?, hz("fVLO")?, hz("fMODOSC")?);
+    let lock = parameter("tFLL,lock")?.time_in(params, sim, component)?;
+    Cs::new(description, oscillators, lock)
+}
+
 /// The vectors of `device`'s NMIs, which GIE does not mask: SYS's, which
 /// collects their sources. SLAU445I section 1.3.1.
 fn nonmaskable(device: &Description) -> u64 {
@@ -610,8 +623,11 @@ impl Core for Processor {
         let Config { device, part, params, skip_start_up } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         check_wiring(device, part.as_deref(), &wiring)?;
-        let shared = Shared::new(device).map_err(refuse)?;
         let delay = fr2xx::reset::delay(device, &params, sim, sim.component()).map_err(refuse)?;
+        let cs = clock_system(device, &params, sim).map_err(refuse)?;
+        let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
+        let mclk = cs.reset_hz();
+        let mut cs = Some(cs);
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
@@ -620,6 +636,10 @@ impl Core for Processor {
                 "sfr" => peripherals.push(name, Sfr::new(base, &shared)),
                 "sys" => peripherals.push(name, Sys::new(peripheral).map_err(refuse)?),
                 "pmm" => peripherals.push(name, Pmm::new(base)),
+                "cs" => match cs.take() {
+                    Some(cs) => peripherals.push(name, cs),
+                    None => return Err(refuse("it has more than one clock system".to_owned())),
+                },
                 "bakmem" => peripherals.push(name, Bakmem::new(peripheral).map_err(refuse)?),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
@@ -629,7 +649,7 @@ impl Core for Processor {
         }
         peripherals.push("RESET", fr2xx::reset::new(delay, !skip_start_up));
         let shared = SharedState::new(shared);
-        let chip = Chip::new(Io::new(peripherals, map), MCLK_HZ).with_shared(shared);
+        let chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
         let memory = Memory::new(device).map_err(refuse)?;
         let processor = Processor::new(nonmaskable(device));
         Ok(Machine::new(device.name.clone(), processor, memory, chip, BTreeMap::new()))
@@ -701,4 +721,4 @@ impl Core for Processor {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

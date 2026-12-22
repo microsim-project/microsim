@@ -275,6 +275,44 @@ typical = "1 ms"
 conditions = "VCC = 3 V"
 checked = true
 
+# SLASE59F table 5-7: the REFO's calibrated frequency, typically 32768 Hz,
+# within its "absolute calibrated tolerance" of ±3.5 %: 31621.1 to 33914.9 Hz,
+# rounded inwards.
+[parameter.fREFO]
+type = "frequency"
+minimum = "31622 Hz"
+typical = "32768 Hz"
+maximum = "33914 Hz"
+conditions = "VCC = 1.8 V to 3.6 V, TA = -40 to 85 C"
+checked = true
+
+# SLASE59F table 5-8 gives the VLO only as typically 10 kHz. Table 6-7 gives
+# VLOCLK as "10 kHz ±50%": 5 to 15 kHz.
+[parameter.fVLO]
+type = "frequency"
+minimum = "5 kHz"
+typical = "10 kHz"
+maximum = "15 kHz"
+conditions = "VCC = 3 V"
+checked = true
+
+# SLASE59F table 5-9.
+[parameter.fMODOSC]
+type = "frequency"
+minimum = "3.8 MHz"
+typical = "4.8 MHz"
+maximum = "5.8 MHz"
+conditions = "VCC = 3 V"
+checked = true
+
+# SLASE59F table 5-5: tFLL,lock, the FLL's lock time. The table gives no
+# conditions for it beyond VCC.
+[parameter."tFLL,lock"]
+type = "time"
+typical = "280 ms"
+conditions = "VCC = 3 V"
+checked = true
+
 # The pins. SLASE59F table 4-1. The RGE package's thermal pad has no number,
 # and "Connection to VSS is recommended", table 4-2: it is left out.
 [package.RGE]

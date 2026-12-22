@@ -31,6 +31,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_desc::{Chip, Peripheral as Description};
 
+use super::cs::Clocks;
 use super::{read_lane, write_lane};
 
 /// The values of SYSRSTIV, each a cause of a reset. SLASE59F table 6-9.
@@ -103,12 +104,14 @@ pub struct Shared {
     /// SYSCFG0's DFWP and PFWP, which protect the information memory and the
     /// main memory from writes.
     pub write_protect: u16,
+    /// The clocks that the clock system gives the peripherals.
+    pub clocks: Clocks,
 }
 
 impl Shared {
     /// What the peripherals of `device` share after power-on, as the
-    /// description's reset values of the SFRs give it.
-    pub fn new(device: &Chip) -> Result<Shared, String> {
+    /// description's reset values of the SFRs give it, with `clocks`.
+    pub fn new(device: &Chip, clocks: Clocks) -> Result<Shared, String> {
         let sfr = device.peripherals.iter().find(|p| p.kind == "sfr");
         let Some(sfr) = sfr else { return Err("it has no SFRs".to_owned()) };
         let mut values = [0; 3];
@@ -122,6 +125,7 @@ impl Shared {
             resets: flag(source::BOR),
             locklpm5: true,
             write_protect: syscfg0::DFWP | syscfg0::PFWP,
+            clocks,
         })
     }
 }

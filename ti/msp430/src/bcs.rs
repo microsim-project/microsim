@@ -388,7 +388,7 @@ impl Tick {
     }
 
     /// The clock divided by `divider`, from the same phase.
-    fn divided(self, divider: u64) -> Tick {
+    pub(crate) fn divided(self, divider: u64) -> Tick {
         Tick { hz: self.hz / divider, phase: self.phase }
     }
 
