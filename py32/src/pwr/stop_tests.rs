@@ -370,7 +370,7 @@ fn the_lptim_wakes_the_chip_from_stop() {
     for source in [LPTIM_ON_LSI, LPTIM_ON_LSE] {
         let mut b = with_lse();
         let ends = HSE_PADS.map(|pad| b.mcu.pin(pad).unwrap());
-        add_crystal(&mut b.mcu.sim, ends, 24_000_000, Some(Time::from_us(100)));
+        add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24_000_000, Some(Time::from_us(100)));
         // AN1065 V1.6 section 16: the HSE has to be on before the LSE.
         b.set(RCC_ECSCR, 0x0001_000C).modify(RCC_CR, 0, 1 << 16).lptim(source);
         let started = b.mcu.sim.now();
