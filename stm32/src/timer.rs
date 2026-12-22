@@ -329,8 +329,9 @@
 //! 19.4 and 20.6 rule out.
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
-//! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
-//! `Regs::tick`).
+//! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe, and on those
+//! chips a write that makes CNT equal CCRx has the compare event, as the
+//! G071 does (see `Regs::tick` and `Regs::rematch`).
 
 use std::iter;
 
@@ -799,8 +800,10 @@ pub struct Capabilities {
     pub shows_edges: bool,
     /// TIMx_TISEL, if it has one.
     pub tisel: Tisel,
-    /// Whether the second of two matches at consecutive ticks can be missed,
-    /// as the errata of the C0 and the G0 have it (see `Regs::tick`).
+    /// Whether the comparator signals the moment CNT comes to equal CCRx, so
+    /// that a write can make a compare event and the second of two matches at
+    /// consecutive ticks can be missed, as the errata of the C0 and the G0
+    /// have it (see `Regs::tick` and `Regs::rematch`).
     pub misses_matches: bool,
     /// Whether a bidirectional break input does not signal a break shorter than
     /// two timer clock cycles, nor one by software, an erratum of the G0.
@@ -1950,8 +1953,8 @@ struct Channel {
     /// The last result of the comparison: CNT < CCRx counting up, CNT <=
     /// CCRx counting down.
     compare: bool,
-    /// Whether the last tick of the counter made CNT equal CCRx, for the
-    /// erratum of the consecutive compare event (see [`Regs::tick`]).
+    /// Whether CNT equalled CCRx when last compared, for the erratum of the
+    /// consecutive compare event (see [`Regs::tick`]).
     matched: bool,
     /// What the pin and the complementary output's pin are driven with.
     driven: Drive,
@@ -1980,7 +1983,8 @@ impl Channel {
             ccr_now: 0,
             ocref: false,
             compare: false,
-            matched: false,
+            // CNT and CCRx reset to 0.
+            matched: true,
             driven: Drive::HighZ,
             driven_n: Drive::HighZ,
             ref_seen: false,
@@ -2450,13 +2454,13 @@ impl Regs {
 
     /// Ticks that only count, `ticks` of them.
     fn count(&mut self, ticks: u32) {
-        if ticks > 0 {
-            self.forget_matches();
-        }
         if self.down {
             self.cnt -= ticks;
         } else {
             self.cnt += ticks;
+        }
+        if ticks > 0 {
+            self.track_matches();
         }
     }
 
@@ -2486,11 +2490,11 @@ impl Regs {
         compare.fold(wrap, u64::min)
     }
 
-    /// Forget which channels matched at the last tick, as the next tick
-    /// does not follow it.
-    fn forget_matches(&mut self) {
+    /// Note whether CNT equals each CCRx, after ticks that raise no compare
+    /// event or a change that cannot.
+    fn track_matches(&mut self) {
         for channel in &mut self.channels {
-            channel.matched = false;
+            channel.matched = self.cnt == channel.ccr_now;
         }
     }
 
@@ -2500,15 +2504,18 @@ impl Regs {
     /// matches at consecutive ticks, the second, the compare event that sets
     /// CCxIF and acts on OCxREF in the output compare modes, is missed when
     /// CCRx changes from ARR to 0 in edge-aligned mode, from ARR - 1 to ARR
-    /// at the crest, or from 1 to 0 at the valley, in centre-aligned mode
-    /// "when TIMx_RCR = 0". Each second match is one at an overflow or an
-    /// underflow, as the counter cannot match CCRx twice otherwise.
-    // TODO: measure on hardware: whether the second match sets CCxIF in
-    // edge-aligned mode, which the errata leave out of their consequences,
-    // naming the flag only for centre-aligned mode (the model: it does not, as
-    // the compare event is missed); and whether centre-aligned counting with
-    // TIMx_RCR other than 0 misses it too, with CCRx written without preload
-    // (the model: it does not, as the errata name RCR = 0).
+    /// at the crest, or from 1 to 0 at the valley, in centre-aligned mode.
+    ///
+    /// On the G071's revision B, the compare event is the moment CNT comes to
+    /// equal CCRx, whatever changed (see [`Regs::rematch`]). An update event
+    /// that moves CCRx with the counter, from its preload, leaves them equal
+    /// across the tick, and the second match is missed, flag and output alike.
+    /// So it is in every case where that happens: counting down in
+    /// edge-aligned mode, from 0 to ARR, which the errata do not name, and
+    /// with TIMx_RCR other than 0, at the turns that make an update. CCRx
+    /// written by software between the two ticks stops matching for a while,
+    /// and the second match is not missed. The C0's erratum names the same
+    /// cases, and the model takes its comparator to work alike.
     fn tick(&mut self, cycle: u64) {
         let centre = self.centre();
         let counting_down = self.down;
@@ -2548,48 +2555,78 @@ impl Regs {
         // Section 18.4.1: CMS chooses the direction in which a match sets
         // the flag. Where the counter turns, figure 148 shows the flag for
         // every CMS.
-        let flags = !centre
-            || wrapped
-            || match self.cr1 & CMS {
-                cms::CENTRE_1 => counting_down,
-                cms::CENTRE_2 => !counting_down,
-                _ => true,
-            };
+        let flags = wrapped || self.flags_counting(counting_down);
         // Section 18.4.5: with CCRx above ARR the flag goes high "on the
         // counter overflow (in up-counting and up/down-counting modes) or
         // underflow (in down-counting mode)".
         let past_arr = wrapped && !(centre && counting_down);
-        // The erratum: edge-aligned counting up, or centre-aligned with
-        // TIMx_RCR = 0. Edge-aligned counting down, a second match at the
-        // underflow is one from 0 to ARR, which the errata do not name.
-        let missing = wrapped && if centre { self.rcr == 0 } else { !counting_down };
-        for index in self.outputs() {
+        for index in 0..self.channels.len() {
             let ccr = self.channels[index].ccr_now;
             let matched = self.cnt == ccr;
-            let missed =
-                self.caps.misses_matches && matched && missing && self.channels[index].matched;
+            let missed = self.caps.misses_matches && matched && self.channels[index].matched;
             self.channels[index].matched = matched;
-            if missed {
+            if missed || self.is_input(index) {
                 continue;
             }
             if flags && (matched || (past_arr && ccr > self.arr_now)) {
                 self.raise(ccif(index + 1), cycle);
             }
             if matched {
-                let mode = self.mode(index);
-                let channel = &mut self.channels[index];
-                match mode {
-                    mode::ACTIVE_ON_MATCH => channel.ocref = true,
-                    mode::INACTIVE_ON_MATCH => channel.ocref = false,
-                    mode::TOGGLE => channel.ocref = !channel.ocref,
-                    _ => {}
-                }
+                self.act_on_match(index);
             }
         }
         if past_arr {
             self.enable_full_outputs();
         }
         self.compare();
+    }
+
+    /// Whether a match counting down, or else up, sets CCxIF: always in
+    /// edge-aligned mode, and in the direction that CMS chooses in
+    /// centre-aligned mode (section 18.4.1).
+    fn flags_counting(&self, down: bool) -> bool {
+        match self.cr1 & CMS {
+            cms::CENTRE_1 => down,
+            cms::CENTRE_2 => !down,
+            _ => true,
+        }
+    }
+
+    /// What a compare event on output channel `index` does to OCxREF in the
+    /// output compare modes (section 18.4.7).
+    fn act_on_match(&mut self, index: usize) {
+        let mode = self.mode(index);
+        let channel = &mut self.channels[index];
+        match mode {
+            mode::ACTIVE_ON_MATCH => channel.ocref = true,
+            mode::INACTIVE_ON_MATCH => channel.ocref = false,
+            mode::TOGGLE => channel.ocref = !channel.ocref,
+            _ => {}
+        }
+    }
+
+    /// Compare CNT with each CCRx after a change other than a tick, at
+    /// `cycle`. On a timer whose comparator signals the moment they come to
+    /// be equal, an output channel whose CCRx CNT now equals, and did not,
+    /// has its compare event.
+    ///
+    /// Measured on the G071's revision B: writing CCRx or CNT equal to the
+    /// other, or UG bringing CNT to CCRx, sets CCxIF and toggles OCxREF in
+    /// toggle mode, with the counter running or not. Writing the value that
+    /// already matches does nothing.
+    fn rematch(&mut self, cycle: u64) {
+        for index in 0..self.channels.len() {
+            let matched = self.cnt == self.channels[index].ccr_now;
+            let rose = matched && !self.channels[index].matched;
+            self.channels[index].matched = matched;
+            if !self.caps.misses_matches || !rose || self.is_input(index) {
+                continue;
+            }
+            if self.flags_counting(self.down) {
+                self.raise(ccif(index + 1), cycle);
+            }
+            self.act_on_match(index);
+        }
     }
 
     /// Whether an overflow is the one the repetition counter waits for,
@@ -3293,7 +3330,7 @@ impl Regs {
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value, cx)?,
             reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value, cx)?,
             reg::CCER if !self.channels.is_empty() => self.write_ccer(value, cx)?,
-            reg::CNT => self.write_cnt(value)?,
+            reg::CNT => self.write_cnt(value, cx.cycle)?,
             reg::PSC => {
                 reserved(value, 0xFFFF, "a reserved bit of TIMx_PSC")?;
                 self.psc = value;
@@ -3315,7 +3352,7 @@ impl Regs {
                 self.arr = value;
             }
             offset if self.channel_of(offset).is_some() => {
-                self.write_ccr(self.channel_of(offset).unwrap(), value)?;
+                self.write_ccr(self.channel_of(offset).unwrap(), value, cx.cycle)?;
             }
             reg::RCR if caps.rcr != 0 => {
                 reserved(value, caps.rcr, "a reserved bit of TIMx_RCR")?;
@@ -3520,7 +3557,7 @@ impl Regs {
     }
 
     /// Take a write of channel `index`'s TIMx_CCRx.
-    fn write_ccr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
+    fn write_ccr(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         let grouped = if index == 4 { value & GC5C } else { 0 };
         let value = value & !grouped;
         reserved(value, self.caps.counter, "a reserved bit of TIMx_CCRx")?;
@@ -3544,6 +3581,7 @@ impl Regs {
         self.channels[index].ccr = value;
         if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
             self.channels[index].ccr_now = value;
+            self.rematch(cycle);
             self.compare();
         }
         Ok(())
@@ -3823,7 +3861,7 @@ impl Regs {
         }
     }
 
-    fn write_cnt(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn write_cnt(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         // UIFCPY is read-only, and only reads see it. A write of a 32-bit
         // counter takes bit 31 as `CNT[31]`, with UIFREMAP set or not, as a
         // revision B STM32G071 does. A 16-bit counter has nothing at bit 31,
@@ -3852,7 +3890,7 @@ impl Regs {
             }
         }
         self.cnt = value;
-        self.forget_matches();
+        self.rematch(cycle);
         self.compare();
         Ok(())
     }
@@ -3876,7 +3914,7 @@ impl Regs {
             self.down = false;
         }
         self.cnt = if self.down { self.arr_now } else { 0 };
-        self.forget_matches();
+        self.rematch(cycle);
         self.prescaled = 0;
         if self.next_tick.is_some() {
             self.next_tick = self.running().then(|| cycle + self.period());
@@ -3992,6 +4030,9 @@ impl Regs {
     /// Have the bits of the TIMx_CCMRx act as `ccmr`, which is checked.
     fn set_ccmr(&mut self, ccmr: [u32; 3], cx: &mut BusCx) {
         let old: Vec<u32> = (0..self.channels.len()).map(|index| self.mode(index)).collect();
+        // A capture moves CCRx without a compare: a channel that becomes an
+        // output starts from what its CCRx and CNT are.
+        self.track_matches();
         self.ccmr = ccmr;
         self.follow_triggers(cx);
         for (index, old) in old.into_iter().enumerate() {
@@ -4017,6 +4058,7 @@ impl Regs {
             }
         }
         self.group_at_once();
+        self.rematch(cx.cycle);
         self.compare();
     }
 

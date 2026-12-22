@@ -10,7 +10,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
-use super::{CC1E, TI1S, ccif, reg};
+use super::{CC1E, CEN, DIR, MOE, OC1PE, TI1S, UG, ccif, cms, mode, ocm, reg};
 use crate::stm32g071::{Config, device};
 
 const TIM1: u32 = 0x4001_2C00;
@@ -679,4 +679,148 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
         }
     }
     assert_eq!(edges, 1 << 3 | 1 << 5, "rising at 3 and 5 µs, falling at 4 µs");
+}
+
+// ---- the comparator ----
+
+/// A G071 with TIM3's channel 1 on PA6 (DS12232 rev 5 table 13: AF1) in
+/// toggle mode, with `ccmr1` added to TIM3_CCMR1, set to count to ARR = 9
+/// every 100 cycles (PSC = 99), stopped.
+fn toggling(ccmr1: u32) -> (Standalone, NetId) {
+    let mut mcu = chip();
+    let pa6 = mcu.pin("PA6").unwrap();
+    write(&mut mcu, IOPENR, 1).unwrap();
+    write(&mut mcu, 0x5000_0020, 1 << 24).unwrap(); // GPIOA_AFRL
+    write(&mut mcu, 0x5000_0000, 0xEBFF_EFFF).unwrap(); // GPIOA_MODER
+    write(&mut mcu, TIM3 + reg::PSC, 99).unwrap();
+    write(&mut mcu, TIM3 + reg::ARR, 9).unwrap();
+    write(&mut mcu, TIM3 + reg::CCMR1, ocm(1, mode::TOGGLE) | ccmr1).unwrap();
+    write(&mut mcu, TIM3 + reg::CCER, CC1E).unwrap();
+    // PSC takes effect at an update.
+    write(&mut mcu, TIM3 + reg::EGR, UG).unwrap();
+    write(&mut mcu, TIM3 + reg::SR, 0).unwrap();
+    (mcu, pa6)
+}
+
+/// Run until `timer`'s CNT reads `cnt`, counting down if `down`.
+fn wait_for(mcu: &mut Standalone, timer: u32, cnt: u32, down: bool) {
+    for _ in 0..1000 {
+        let at = mcu.read(timer + reg::CNT, Size::Word).unwrap();
+        let cr1 = mcu.read(timer + reg::CR1, Size::Word).unwrap();
+        if at == cnt && (cr1 & DIR != 0) == down {
+            return;
+        }
+        let now = mcu.now();
+        mcu.run_to(now + Time::from_ns(500)).unwrap();
+    }
+    panic!("CNT never read {cnt}");
+}
+
+/// CC1IF of `timer`, and whether `pin` is high.
+fn matched(mcu: &mut Standalone, timer: u32, pin: NetId) -> (bool, bool) {
+    let sr = mcu.read(timer + reg::SR, Size::Word).unwrap();
+    (sr & ccif(1) != 0, mcu.nets().level(pin) == Level::High)
+}
+
+/// RM0444 rev 6 section 22.3.10: in output compare mode, "When a match is
+/// found between the capture/compare register and the counter", CC1IF is
+/// set and toggle mode toggles OC1REF. A revision B STM32G071 on a
+/// NUCLEO-G071RB finds the match when CCR1 is written equal to CNT, with the
+/// counter stopped, and not when the value written already matched.
+#[test]
+fn writing_ccr1_equal_to_cnt_makes_a_compare_event() {
+    let (mut mcu, pa6) = toggling(0);
+    write(&mut mcu, TIM3 + reg::CNT, 5).unwrap();
+    write(&mut mcu, TIM3 + reg::CCR1, 9).unwrap();
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (false, false));
+    write(&mut mcu, TIM3 + reg::CCR1, 5).unwrap();
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, true));
+    write(&mut mcu, TIM3 + reg::SR, 0).unwrap();
+    write(&mut mcu, TIM3 + reg::CCR1, 5).unwrap();
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (false, true));
+}
+
+/// RM0444 rev 6 section 22.3.10. A revision B STM32G071 on a NUCLEO-G071RB
+/// finds the match when CNT is written equal to CCR1, and when UG brings CNT
+/// to it.
+#[test]
+fn writing_cnt_or_ug_to_ccr1_makes_a_compare_event() {
+    let (mut mcu, pa6) = toggling(0);
+    write(&mut mcu, TIM3 + reg::CCR1, 9).unwrap();
+    write(&mut mcu, TIM3 + reg::CNT, 9).unwrap();
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, true));
+    write(&mut mcu, TIM3 + reg::CNT, 5).unwrap();
+    write(&mut mcu, TIM3 + reg::CCR1, 0).unwrap();
+    write(&mut mcu, TIM3 + reg::SR, 0).unwrap();
+    write(&mut mcu, TIM3 + reg::EGR, UG).unwrap();
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, false));
+}
+
+/// ES0418 rev 6 section 2.8.2 names two matches at consecutive ticks "as
+/// consequence of the CCR value change between the two cycles". A revision B
+/// STM32G071 on a NUCLEO-G071RB misses none when software changes CCR1
+/// between them, from ARR to 0, as CNT and CCR1 stop matching meanwhile.
+#[test]
+fn ccr1_written_between_two_matches_misses_neither() {
+    let (mut mcu, pa6) = toggling(0);
+    write(&mut mcu, TIM3 + reg::CCR1, 9).unwrap();
+    write(&mut mcu, TIM3 + reg::CR1, CEN).unwrap();
+    wait_for(&mut mcu, TIM3, 9, false);
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, true));
+    write(&mut mcu, TIM3 + reg::SR, 0).unwrap();
+    write(&mut mcu, TIM3 + reg::CCR1, 0).unwrap();
+    wait_for(&mut mcu, TIM3, 1, false);
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, false));
+}
+
+/// ES0418 rev 6 section 2.8.2 names edge-aligned counting up, from ARR to 0.
+/// A revision B STM32G071 on a NUCLEO-G071RB misses the match counting down
+/// too, with CCR1 moved from 0 to ARR by the update at the underflow: CC1IF
+/// stays clear and the output does not toggle.
+#[test]
+fn a_match_at_arr_right_after_one_at_0_counting_down_is_missed() {
+    let (mut mcu, pa6) = toggling(OC1PE);
+    write(&mut mcu, TIM3 + reg::CR1, DIR).unwrap();
+    write(&mut mcu, TIM3 + reg::EGR, UG).unwrap();
+    write(&mut mcu, TIM3 + reg::CR1, DIR | CEN).unwrap();
+    wait_for(&mut mcu, TIM3, 0, true);
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (true, true));
+    write(&mut mcu, TIM3 + reg::SR, 0).unwrap();
+    write(&mut mcu, TIM3 + reg::CCR1, 9).unwrap();
+    wait_for(&mut mcu, TIM3, 8, true);
+    assert_eq!(matched(&mut mcu, TIM3, pa6), (false, true));
+}
+
+/// ES0418 rev 6 section 2.8.2 names the valley "when TIMx_RCR = 0". A
+/// revision B STM32G071 on a NUCLEO-G071RB misses the match there with
+/// TIM1_RCR = 1 too, at each valley that makes an update. RM0444 rev 6
+/// section 21.3.3: the repetition counter counts both turns. DS12232 rev 5
+/// table 13: PA8's AF2 is TIM1_CH1.
+#[test]
+fn a_match_at_the_valley_is_missed_with_rcr_1_too() {
+    let mut mcu = chip();
+    let pa8 = mcu.pin("PA8").unwrap();
+    write(&mut mcu, IOPENR, 1).unwrap();
+    write(&mut mcu, 0x5000_0024, 2).unwrap(); // GPIOA_AFRH
+    write(&mut mcu, 0x5000_0000, 0xEBFE_FFFF).unwrap(); // GPIOA_MODER
+    write(&mut mcu, TIM1 + reg::PSC, 99).unwrap();
+    write(&mut mcu, TIM1 + reg::ARR, 9).unwrap();
+    write(&mut mcu, TIM1 + reg::RCR, 1).unwrap();
+    write(&mut mcu, TIM1 + reg::CCR1, 1).unwrap();
+    write(&mut mcu, TIM1 + reg::CCMR1, ocm(1, mode::TOGGLE) | OC1PE).unwrap();
+    write(&mut mcu, TIM1 + reg::CCER, CC1E).unwrap();
+    write(&mut mcu, TIM1 + reg::BDTR, MOE).unwrap();
+    write(&mut mcu, TIM1 + reg::CR1, cms::CENTRE_3).unwrap();
+    write(&mut mcu, TIM1 + reg::EGR, UG).unwrap();
+    write(&mut mcu, TIM1 + reg::CR1, cms::CENTRE_3 | CEN).unwrap();
+    // A match at 1 up and one at 1 down toggle twice.
+    wait_for(&mut mcu, TIM1, 2, true);
+    wait_for(&mut mcu, TIM1, 1, true);
+    assert_eq!(matched(&mut mcu, TIM1, pa8), (true, false));
+    write(&mut mcu, TIM1 + reg::SR, 0).unwrap();
+    write(&mut mcu, TIM1 + reg::CCR1, 0).unwrap();
+    wait_for(&mut mcu, TIM1, 2, false);
+    let sr = mcu.read(TIM1 + reg::SR, Size::Word).unwrap();
+    assert_eq!(sr & 1, 1, "an update at the valley");
+    assert_eq!(matched(&mut mcu, TIM1, pa8), (false, false));
 }
