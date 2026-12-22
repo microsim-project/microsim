@@ -152,8 +152,8 @@ fn seen(nets: &Nets, input: InputId, clock: &Clock, powered: Option<u64>, now: u
 
 async fn behaviour(cx: Cx<Logic>) {
     let ((net, input, driver), delay) = cx.regs(|logic| (logic.nrst, logic.delay));
-    let powered = delay
-        .map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(clock.time_of_edge(0) + delay)));
+    let supplied = cx.powered_at();
+    let powered = delay.map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(supplied + delay)));
     if let Some(powered) = powered
         && cx.now() < powered
     {

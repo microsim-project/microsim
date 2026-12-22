@@ -696,3 +696,32 @@ fn firmware_reads_the_cause_of_each_reset_in_rcc_csr2() {
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(flags_on_pa(&mcu), PINRSTF, "after a reset on NRST");
 }
+
+/// The chip waits for the temporization again, DS13867 rev 4 table 26, and
+/// drives nothing but NRST until then. SRAM does not hold what it did.
+#[test]
+fn a_chip_whose_supply_returns_starts_as_at_power_on() {
+    const STARTS: u32 = 0x2000_0800;
+    let mut mcu = with(Config::new(device()).param("tRSTTEMPO", Param::Typical).unwrap(), PA5_ON);
+    let pa5 = mcu.pin("PA5").unwrap();
+    mcu.sim.allow(FindingKind::Unpowered);
+    assert_eq!(mcu.run_to(us(1_000)), Ok(Stop::Deadline));
+    mcu.write(STARTS, Size::Word, 5).unwrap();
+    assert_eq!(mcu.nets().level(pa5), Level::High);
+    mcu.set_volts(0.0);
+    assert_eq!(mcu.run_to(us(2_000)), Ok(Stop::Deadline));
+    let nrst = mcu.pin("PF2").unwrap();
+    assert_eq!([pa5, nrst].map(|net| mcu.nets().level(net)), [Level::Floating; 2]);
+    mcu.set_volts(3.3);
+    let release = loaded(&mcu, us(2_000) + TYPICAL);
+    assert_eq!(mcu.run_to(release - Time::from_ns(10)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.nets().level(nrst), Level::Low);
+    assert_eq!(mcu.run_to(release), Ok(Stop::Deadline));
+    assert!(!mcu.chip.held_in_reset());
+    assert_eq!(mcu.nets().level(nrst), Level::High);
+    assert_eq!(mcu.run_to(us(3_000)), Ok(Stop::Deadline));
+    let start = cycle(&mcu, release);
+    assert_eq!(pa5_since(&mcu, us(2_000)), pa5_from(&mcu, start));
+    assert_ne!(mcu.mem.peek(STARTS, Size::Word), Some(5));
+}

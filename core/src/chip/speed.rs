@@ -99,11 +99,6 @@ impl SpeedCheck {
         Some(SpeedCheck { speed, supply, gnd, clock, enough, seen: None, reported: false })
     }
 
-    /// The net of the supply. The chip is to be polled when it changes.
-    pub(super) fn net(&self) -> NetId {
-        self.supply.net
-    }
-
     /// The chip's clock has the frequency `clock` from now on.
     pub(super) fn set_clock(&mut self, clock: Frequency, cx: &mut DeviceCx) {
         if clock == self.clock {

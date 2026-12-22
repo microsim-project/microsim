@@ -745,6 +745,15 @@ impl chip::Memory for Memory {
         Some(Ok(()))
     }
 
+    /// SRAM is as nothing has written it. Flash, the EEPROM and the lock bits
+    /// keep what they hold.
+    fn power_off(&mut self) {
+        self.data.fill(0);
+        if let Some(plain) = &mut self.plain_io {
+            plain.fill(0);
+        }
+    }
+
     /// What self-programming asks of the flash: to close and open the
     /// Read-While-Write section, which the address 0 names, and to erase and
     /// write a page. Flash erases to all ones. A page write to flash that is
@@ -2052,6 +2061,10 @@ impl Core for Cpu {
 
     fn reset(&mut self, _: &mut Memory) {
         Cpu::reset(self);
+    }
+
+    fn power_on(&mut self, _: &mut Memory) {
+        Cpu::power_on(self);
     }
 
     /// A word address, as the boot loader reset is.

@@ -46,6 +46,7 @@ use std::ops::RangeBounds;
 use std::sync::OnceLock;
 
 use super::Time;
+use crate::Voltage;
 use crate::finding::ComponentId;
 
 mod element;
@@ -820,15 +821,31 @@ impl Nets {
         self.rails[index] = Some(rails);
     }
 
-    /// Have `component` be powered unless each of `on`, a comparator on each
-    /// of its supplies, reads low. One without a comparator always is, and so
-    /// is one with a supply whose voltage nobody knows.
-    pub(super) fn set_power(&mut self, component: ComponentId, on: Vec<InputId>) {
+    /// Have `component` be powered from `time` on unless each of `supplies` is
+    /// known to have no voltage above `gnd`. A component that this is not
+    /// called for always is.
+    pub(crate) fn power_from(
+        &mut self,
+        component: ComponentId,
+        supplies: &[NetId],
+        gnd: NetId,
+        time: Time,
+    ) {
+        let on = supplies.iter().map(|&supply| self.add_supply_crossing(supply, gnd, time));
+        let on = on.collect();
         let index = component.0 as usize;
         if self.power.len() <= index {
             self.power.resize(index + 1, Vec::new());
         }
         self.power[index] = on;
+    }
+
+    /// Register a comparator that reads low while `supply` has no voltage above
+    /// `gnd`.
+    pub(crate) fn add_supply_crossing(&mut self, supply: NetId, gnd: NetId, time: Time) -> InputId {
+        // The smallest voltage that is one.
+        let on = Voltage::from_uv(1);
+        self.add_crossing(supply, gnd, on.as_volts(), time)
     }
 
     /// The nets that `component` has its power from, which are none if nothing
@@ -848,14 +865,33 @@ impl Nets {
         inputs.is_empty() || inputs.iter().any(|&on| self.reading(on) != Level::Low)
     }
 
-    /// The drivers of `component` that drive their nets now.
-    pub(super) fn drivers_of(&self, component: ComponentId) -> impl Iterator<Item = DriverId> {
-        let is_its = move |&(net, index): &(NetId, usize)| {
+    /// Since when `component` has had power, or been without, if anything
+    /// checks it. With several supplies, since the last change of any.
+    pub(crate) fn power_since(&self, component: ComponentId) -> Option<Time> {
+        let inputs = self.power_inputs(component).iter();
+        inputs.map(|&on| self.reading_stretch_at(on, self.now).0).max()
+    }
+
+    /// The drivers of `component` that drive their nets now, and what they
+    /// drive.
+    pub(crate) fn drives_of(
+        &self,
+        component: ComponentId,
+    ) -> impl Iterator<Item = (DriverId, Drive)> {
+        let drives = self.drivers.iter().enumerate().map(|(id, &(net, index))| {
             let driver = &self.nets[net.0 as usize].drivers[index];
-            driver.component == component && driver.drive != Drive::HighZ
-        };
-        let drivers = self.drivers.iter().enumerate();
-        drivers.filter(move |(_, at)| is_its(at)).map(|(id, _)| DriverId(id as u32))
+            (DriverId(id as u32), driver)
+        });
+        drives
+            .filter(move |(_, driver)| driver.component == component)
+            .map(|(id, driver)| (id, driver.drive))
+            .filter(|&(_, drive)| drive != Drive::HighZ)
+    }
+
+    /// When what the net of `driver` carries last changed.
+    pub(crate) fn last_change_of(&self, driver: DriverId) -> Time {
+        let (net, _) = self.drivers[driver.0 as usize];
+        self.nets[net.index()].track.last().0
     }
 
     /// Attach a new driver to a net, for `component`, on the component's

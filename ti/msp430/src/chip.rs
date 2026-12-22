@@ -914,6 +914,16 @@ impl CoreMemory for Memory {
         Ok(())
     }
 
+    /// Nothing has written the RAM.
+    fn power_off(&mut self) {
+        for region in &mut self.regions {
+            if region.kind == Kind::Ram {
+                region.bytes.fill(0);
+                region.known.fill(false);
+            }
+        }
+    }
+
     /// The MSP430 is little-endian: the byte at `addr` is the least
     /// significant. SLAU144K section 1.4.5. Memory that holds no known
     /// value is left to [`CoreMemory::unclaimed`].

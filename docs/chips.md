@@ -140,8 +140,17 @@ at the start or whenever it happens. A clock that is faster than the datasheet
 allows at the supply's voltage, as 16 MHz is for an ATmega328P at 3.3 V, is a
 finding of the kind `SpeedGrade`, but not while the chip is held in reset or
 sleeps in a mode that stops the clock. `Sim::allow` lets any of them pass, and
-`Sim::allow_on` those on one net, as for a supply that a test switches off. The
-chip runs on as if it had power.
+`Sim::allow_on` those on one net, as for a supply that a test switches off.
+
+A chip whose pads have no supply runs no code and drives no pin, whether or not
+the finding is allowed. When the supply returns, the chip starts as at power-on:
+RAM and registers are as nothing has written them, the start-up time and the
+board's clock count from then, and only flash, EEPROM and fuses are kept. The
+chip's cycles go on counting. A supply of its own, such as a battery on an
+STM32's VBAT, that stays on meanwhile is a fault, as nothing models what it
+keeps running. A chip that lacks only a supply that no modelled pad is on, as an
+RP2040 its DVDD, runs on after the finding. So does one whose supply is below
+its range but not at 0 V.
 
 A parameter of the datasheet is set by its symbol, as the datasheet writes
 it, such as `.param("tRSTTEMPO", "312 us")?` for a value measured on

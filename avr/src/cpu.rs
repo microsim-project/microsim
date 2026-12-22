@@ -158,6 +158,12 @@ impl Cpu {
         *self = Cpu { cycles: self.cycles, r: self.r, ..Cpu::new(self.config) };
     }
 
+    /// Start as at power-on, with r0 to r31 as a new core has them. The cycles
+    /// go on counting.
+    pub fn power_on(&mut self) {
+        *self = Cpu { cycles: self.cycles, ..Cpu::new(self.config) };
+    }
+
     /// Start from the word address `address`, not the reset vector, as the
     /// chip comes out of reset.
     pub fn start_from(&mut self, address: u32) {

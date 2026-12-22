@@ -204,8 +204,8 @@ fn last_pulse(history: &[(Time, Level)], since: Time) -> Option<(Time, Time)> {
 
 async fn behaviour(cx: Cx<Logic>) {
     let Logic { delay, pin, shortest, .. } = cx.regs(|logic| logic.clone());
-    let powered = delay
-        .map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(clock.time_of_edge(0) + delay)));
+    let supplied = cx.powered_at();
+    let powered = delay.map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(supplied + delay)));
     let start = cx.now();
     let held = match powered {
         Some(powered) if start < powered => {

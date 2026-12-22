@@ -228,9 +228,13 @@ impl Domains {
     }
 
     /// Give an oscillator that runs from the start the frequency `hz`, its edge
-    /// 0 staying where it is. Only before anything has counted its edges.
+    /// 0 staying where it is. Only before anything has counted its edges,
+    /// unless it has that frequency.
     pub(super) fn set_oscillator(&mut self, id: DomainId, hz: u64) {
         let domain = &mut self.domains[id.0];
+        if domain.clock.changes() > 0 && domain.oscillator == Some(PowerOn::Own(hz)) {
+            return;
+        }
         assert!(
             matches!(domain.oscillator, Some(PowerOn::Own(_))),
             "only an oscillator has a frequency of its own"
@@ -829,7 +833,7 @@ mod tests {
         {
             let (mut shared, mut effects) = ((), Vec::new());
             let mut cx = BusCx::new(cycle, &nets, domains.chip(), &mut effects);
-            cx.set_chip(&domains, &mut shared, None, None, false);
+            cx.set_chip(&domains, &mut shared, None, None, 0, false);
             if let Some(at) = moment {
                 cx.set_moment(at);
             }

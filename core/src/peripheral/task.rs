@@ -268,6 +268,11 @@ impl<R> Cx<R> {
         self.with_bus(|bus| bus.running_since())
     }
 
+    /// When the chip got its supply. See [`BusCx::powered_at`].
+    pub fn powered_at(&self) -> Time {
+        self.with_bus(|bus| bus.powered_at())
+    }
+
     /// Look at the nets, with its clock to tell when its cycles were.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets, &Clock) -> T) -> T {
         let (pointer, restore) = self.take(&BUS);
@@ -671,14 +676,12 @@ impl<R: Registers + Clone> Async<R> {
 }
 
 impl<R: Registers + Clone> Async<R> {
-    /// Build the peripheral with other registers than it was given, before its
-    /// function has run: a chip knows its clock only as it starts.
+    /// Build the peripheral with other registers than it was given: a chip
+    /// knows its clock only as it starts.
     ///
-    /// # Panics
-    ///
-    /// If the function has run.
+    /// Only before its function has run, or before the reset with which the
+    /// chip starts again once its supply returns.
     pub fn rebuild(&mut self, change: impl FnOnce(&mut R)) {
-        assert!(!self.started, "a peripheral is built before it runs");
         change(&mut self.initial);
         self.shared.regs = self.initial.clone();
     }

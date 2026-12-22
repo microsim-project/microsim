@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
+use crate::mega::Mega;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{Board, crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
@@ -582,6 +583,69 @@ fn a_chip_that_skips_the_start_up_time_runs_at_once() {
     assert!(!mcu.chip.held_in_reset());
     assert_eq!(mcu.step(), Ok(()));
     assert_eq!(mcu.cpu.pc, 1);
+}
+
+/// Counts its runs in r17 and in SRAM at 0x0100, and turns PB5 on.
+const COUNTS: &[u8] = avr_asm!(
+    "
+        lds r16, 0x0100
+        inc r16
+        sts 0x0100, r16
+        inc r17
+        sbi DDRB, 5
+        sbi PORTB, 5
+    spin:
+        rjmp spin
+    "
+);
+
+/// `mcu` on 5 V, which it loses at 10 ms and has again at 50 ms.
+fn power_cycle(mcu: &mut Standalone) {
+    mcu.set_volts(5.0);
+    mcu.sim.allow(FindingKind::Unpowered);
+    assert_eq!(mcu.run_to(Time::from_ms(10)), Ok(Stop::Deadline));
+    mcu.set_volts(0.0);
+    assert_eq!(mcu.run_to(Time::from_ms(50)), Ok(Stop::Deadline));
+    mcu.set_volts(5.0);
+}
+
+/// DS40002061B section 11.3: "The RESET signal is activated again, without any
+/// delay, when VCC decreases below the detection level", and "Reaching the
+/// Power-on Reset threshold voltage invokes the delay counter". Table 9-12: 14
+/// CK and 512 cycles of the watchdog oscillator.
+#[test]
+fn a_chip_whose_supply_returns_starts_after_the_start_up_time_again() {
+    let mut mcu = load_elf_for(undivided().fuse("SUT", 0b01), PB5_ON);
+    let pb5 = mcu.pin("PB5").unwrap();
+    let first = start_up(undivided().fuse("SUT", 0b01));
+    power_cycle(&mut mcu);
+    assert_eq!(mcu.nets().level(pb5), Level::Floating);
+    assert_eq!(mcu.run_to(Time::from_ms(53)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.run_to(Time::from_ms(60)), Ok(Stop::Deadline));
+    let changes = since(&mcu, pb5, Time::from_ms(10));
+    let at_once = pb5_starts(undivided().skip_start_up()).unwrap();
+    assert_eq!(changes[0], (Time::from_ms(50) + first + at_once, Level::Low));
+    assert_eq!(changes[1].1, Level::High);
+}
+
+/// SRAM and the registers hold nothing without power. Flash and the EEPROM
+/// keep what they hold. DS40002061B section 11.9.1: a power-on reset sets PORF
+/// and resets the other flags.
+#[test]
+fn a_chip_that_loses_its_supply_keeps_only_flash_and_eeprom() {
+    let mut mcu = load_elf_for(undivided().crystal(16_000_000).skip_start_up(), COUNTS);
+    mcu.eeprom_mut().contents_mut()[7] = 0x42;
+    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!((mcu.mem.peek(0x0100), mcu.cpu.r[17]), (Some(2), 2), "a reset keeps both");
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
+    power_cycle(&mut mcu);
+    assert_eq!(mcu.run_to(Time::from_ms(51)), Ok(Stop::Deadline));
+    assert_eq!((mcu.mem.peek(0x0100), mcu.cpu.r[17]), (Some(1), 1));
+    assert_eq!(mcu.eeprom_mut().contents_mut()[7], 0x42);
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
 }
 
 /// RESET falls anywhere in a loop with an `sts`, which reaches its register in

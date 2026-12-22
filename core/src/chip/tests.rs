@@ -273,6 +273,10 @@ impl Memory for Ram {
         Ok(())
     }
 
+    fn power_off(&mut self) {
+        self.bytes.fill(0);
+    }
+
     fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
         let bytes = &self.bytes[Self::span(addr, size)?];
         Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
@@ -312,6 +316,10 @@ struct Unsaid(Ram);
 impl Memory for Unsaid {
     fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError> {
         self.0.load(segments, io)
+    }
+
+    fn power_off(&mut self) {
+        self.0.power_off();
     }
 
     fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {

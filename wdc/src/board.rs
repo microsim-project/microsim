@@ -189,6 +189,15 @@ impl CoreMemory for Memory {
         Ok(())
     }
 
+    /// Nothing has written the RAM.
+    fn power_off(&mut self) {
+        for (index, decode) in self.decode.iter().enumerate() {
+            if *decode == Decode::Ram {
+                (self.bytes[index], self.written[index]) = (0, false);
+            }
+        }
+    }
+
     fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
         let span = self.span(addr, size)?;
         Some(self.bytes[span].iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
@@ -480,6 +489,11 @@ impl Core for Processor {
     fn reset(&mut self, _: &mut Memory) {
         self.waiting = None;
         self.cpu.reset();
+    }
+
+    fn power_on(&mut self, _: &mut Memory) {
+        self.waiting = None;
+        self.cpu.power_on();
     }
 
     fn advance(

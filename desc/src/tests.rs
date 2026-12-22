@@ -1091,7 +1091,8 @@ fn a_chip_needs_its_supplies_and_grounds_but_no_reference_or_capacitor() {
         crate::Supply { name: "VDD".into(), role, apart, from, range, speed, checked: true }.kind()
     };
     assert!(needed[..3].iter().all(|&role| kind(role, false) == Supply::Positive));
-    assert!(needed[..3].iter().all(|&role| kind(role, true) == Supply::Separate));
+    assert!(needed[..2].iter().all(|&role| kind(role, true) == Supply::Separate));
+    assert_eq!(kind(Role::Backup, true), Supply::Backup);
     assert_eq!(kind(Role::Ground, false), Supply::Ground);
     assert_eq!(kind(Role::Capacitor, false), Supply::Optional);
 }

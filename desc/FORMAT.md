@@ -268,7 +268,8 @@ PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 # left open, and so may a capacitor, a pin for a regulator's capacitor, as
 # VCAP, which nothing models. The supplies must all be on one net, but for one
 # that is apart, which may be on a net of its own. Only a supply that no
-# modelled pad is on may be, as RP2040's DVDD, which is for its core.
+# modelled pad is on may be, as RP2040's DVDD, which is for its core. The chip
+# stops while its one net is off, and a backup that is apart may not stay on.
 #
 # from names the pin that the chip drives with a supply it makes itself, as the
 # RP2040's regulator drives VREG_VOUT. The supply is wired to that pin unless

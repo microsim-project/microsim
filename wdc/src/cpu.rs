@@ -314,6 +314,12 @@ impl Cpu {
         self.st.mode = Mode::Reset;
     }
 
+    /// Start as at power-on, with every register undefined. The cycles go on
+    /// counting.
+    pub fn power_on(&mut self) {
+        *self = Cpu { now: self.now, ..Cpu::new() };
+    }
+
     /// Let time pass to `cycle` while the core is idle.
     pub fn skip_until(&mut self, cycle: u64) {
         self.now = self.now.max(cycle);

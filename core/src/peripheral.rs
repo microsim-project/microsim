@@ -92,6 +92,8 @@ pub struct BusCx<'a> {
     last_reset: Option<(Reset, u64)>,
     /// See [`BusCx::running_since`].
     running_since: Option<u64>,
+    /// The chip's edge at which it got its supply.
+    powered: u64,
     /// The answers to the bus accesses of the peripheral being polled,
     /// by the number of the wait that asked. See [`BusCx::bus_answer`].
     bus_answers: Vec<(u64, Result<u32, BusError>)>,
@@ -217,6 +219,7 @@ impl<'a> BusCx<'a> {
             fault: None,
             last_reset: None,
             running_since: Some(0),
+            powered: 0,
             bus_answers: Vec::new(),
             sources: None,
         }
@@ -246,7 +249,8 @@ impl<'a> BusCx<'a> {
 
     /// For the chip: with its clock domains, of which `clock` is the chip's
     /// own, what its peripherals share, its last reset, the cycle from which
-    /// it runs and whether the access is from outside.
+    /// it runs, that at which it got its supply and whether the access is from
+    /// outside.
     ///
     /// It sets them in place: a chain of `with_` calls moves the context at
     /// each step, which cost the STM32C031's toggle benchmark 1% more
@@ -257,6 +261,7 @@ impl<'a> BusCx<'a> {
         shared: &'a mut (dyn Any + Send),
         last_reset: Option<(Reset, u64)>,
         running_since: Option<u64>,
+        powered: u64,
         outside: bool,
     ) {
         assert!(std::ptr::eq(domains.chip(), self.clock), "the clock is the chip's");
@@ -264,6 +269,7 @@ impl<'a> BusCx<'a> {
         self.shared = Some(shared);
         self.last_reset = last_reset;
         self.running_since = running_since;
+        self.powered = powered;
         self.outside = outside;
     }
 
@@ -519,6 +525,12 @@ impl<'a> BusCx<'a> {
             Some(domains) if self.domain != DomainId::CHIP => domains.running_since(self.domain),
             _ => self.running_since,
         }
+    }
+
+    /// When the chip got its supply: its clock's edge 0, or the first edge once
+    /// the supply returned after it was off.
+    pub fn powered_at(&self) -> Time {
+        self.chip_clock.time_of_edge(self.powered)
     }
 
     /// What the chip's peripherals share, such as a clock tree that one

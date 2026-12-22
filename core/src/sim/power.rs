@@ -6,10 +6,6 @@ use std::task::Poll;
 
 use super::net::{Drive, NetId};
 use super::{Builder, TaskCx, first};
-use crate::units::Voltage;
-
-/// The smallest voltage that is one.
-const ON: Voltage = Voltage::from_uv(1);
 
 impl Builder<'_> {
     /// Have the component run only while `vcc` is above `gnd`.
@@ -29,14 +25,12 @@ impl Builder<'_> {
     /// as one with a battery next to its supply. See [`Builder::power_from`].
     pub fn power_from_any(&mut self, supplies: &[NetId], gnd: NetId) {
         let (component, now) = (self.component(), self.now());
-        let nets = self.nets_mut();
-        let on = |&supply| nets.add_crossing(supply, gnd, ON.as_volts(), now);
-        let on = supplies.iter().map(on).collect();
-        self.nets_mut().set_power(component, on);
+        self.nets_mut().power_from(component, supplies, gnd, now);
         self.spawn(|cx| async move {
             loop {
                 cx.power_lost().await;
-                for driver in cx.nets(|nets| nets.drivers_of(cx.component).collect::<Vec<_>>()) {
+                let drives: Vec<_> = cx.nets(|nets| nets.drives_of(cx.component).collect());
+                for (driver, _) in drives {
                     cx.drive(driver, Drive::HighZ);
                 }
                 cx.power_on().await;

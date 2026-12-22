@@ -295,10 +295,9 @@ async fn behaviour(cx: Cx<Logic>) {
         }
         traits.shows_power_on || mode.resets()
     });
+    let powered = cx.powered_at();
     let loaded = temporization.map(|temporization| {
-        cx.nets(|_, clock| {
-            clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + traits.load_cycles
-        })
+        cx.nets(|_, clock| clock.edge_at_or_after(powered + temporization) + traits.load_cycles)
     });
     if let Some(loaded) = loaded
         && cx.now() < loaded

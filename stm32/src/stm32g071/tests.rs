@@ -3,7 +3,7 @@ use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Frequency, Voltage};
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -254,6 +254,32 @@ fn the_chip_runs_with_vbat_on_a_battery() {
     sim.add_source(battery, rails.gnd, 3.0);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     assert!(sim.run_until(Time::from_us(100)).is_ok());
+}
+
+/// RM0444 rev 6 section 4.1.2: VBAT allows "the RTC and TAMP to operate even
+/// when the main power supply is turned off", which is not modelled. With VBAT
+/// on VDD, both go off.
+#[test]
+fn a_battery_on_vbat_while_vdd_is_off_is_not_modelled() {
+    let run = |own_net| {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VDD", "GND", 3.3);
+        let battery = sim.add_net("BAT");
+        sim.add_source(battery, rails.gnd, 3.0);
+        let mut chip = Mcu::builder("U1", Config::new(device())).rails(rails);
+        if own_net {
+            chip = chip.supply("6", battery);
+        }
+        chip.build(&mut sim).expect("the chip builds");
+        sim.allow(FindingKind::Unpowered);
+        sim.run_to(Time::from_us(100)).unwrap();
+        let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+        sim.set_source(source, 0.0);
+        sim.run_to(Time::from_us(200)).map(drop).map_err(|fault| fault.to_string())
+    };
+    assert_eq!(run(false), Ok(()));
+    let fault = run(true).unwrap_err();
+    assert!(fault.contains("a backup supply that is on while the chip's supply is off"), "{fault}");
 }
 
 /// DS12232 rev 5 table 12: the LQFP64 has every pad, PC14-OSC32_IN on pin

@@ -147,7 +147,7 @@ impl Regs {
     /// The oscillator's last edge at the cycle being processed. It has edge 0
     /// at power-on.
     fn edge(&self, cx: &BusCx) -> u64 {
-        let since_power_on = cx.clock.time_of_edge(cx.cycle) - cx.clock.time_of_edge(0);
+        let since_power_on = cx.clock.time_of_edge(cx.cycle) - cx.powered_at();
         self.oscillator.edge_at_or_after(since_power_on + Time::from_ps(1)) - 1
     }
 
@@ -177,7 +177,7 @@ impl Regs {
     /// The cycle of the next time-out.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         let over = self.oscillator.time_of_edge(self.from? + self.cycles());
-        Some(cx.clock.edge_at_or_after(cx.clock.time_of_edge(0) + over))
+        Some(cx.clock.edge_at_or_after(cx.powered_at() + over))
     }
 
     /// Run while WDE or WDIE is set, from zero if it did not.

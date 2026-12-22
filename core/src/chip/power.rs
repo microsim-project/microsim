@@ -6,7 +6,7 @@ use super::{BuildError, SpeedGrade, Wiring};
 use crate::finding::{Finding, FindingKind, interned};
 use crate::param::Limits;
 use crate::sim::net::{InputId, Level, NetId, Nets, Rails};
-use crate::sim::{Builder, first};
+use crate::sim::{Builder, Time, first};
 use crate::units::Voltage;
 
 /// A pin of a chip's package that it is supplied through.
@@ -37,6 +37,10 @@ pub enum Supply {
     /// A supply that the chip needs and no modelled pad is on, such as one
     /// for the core alone. It may be on a net of its own.
     Separate,
+    /// A supply that keeps a part of the chip running while the others are off,
+    /// such as a battery's. The chip needs it, and it may be on a net of its
+    /// own.
+    Backup,
     /// A ground, which the chip needs: on the ground rail.
     Ground,
     /// A pin the chip runs without, such as one for a reference.
@@ -62,6 +66,11 @@ pub struct Supplied {
     pub net: NetId,
     pub range: Option<Limits<Voltage>>,
     pub speed: Option<SpeedGrade>,
+    /// Whether the chip drives the supply itself, so that it is off with the
+    /// chip.
+    pub own: bool,
+    /// Whether it is a [`Supply::Backup`].
+    pub backup: bool,
 }
 
 /// The comparators that watch one supply.
@@ -154,6 +163,13 @@ fn watch(sim: &mut Builder, supplies: Vec<Supplied>, backup: Option<Supplied>, g
         let mut before = vec![None; watched.len()];
         loop {
             let changes: Vec<_> = nets.iter().map(|&net| cx.changed(net)).collect();
+            // A supply that the component makes itself is off with it, and
+            // comes in the instant in which the component's own returns.
+            let powered = cx.nets(|nets| nets.is_powered(cx.component));
+            let since = cx.nets(|nets| nets.power_since(cx.component));
+            let returns = powered && since.is_some_and(|at| at > Time::ZERO && at == cx.now());
+            let own_off = !powered || returns;
+            let look_again = returns.then(|| cx.delay(Time::from_ps(1)));
             // Whether each may be off now.
             let may_be_off = |index| {
                 backup_on.is_some_and(|(backup, on)| {
@@ -162,8 +178,9 @@ fn watch(sim: &mut Builder, supplies: Vec<Supplied>, backup: Option<Supplied>, g
             };
             for (index, (watched, before)) in watched.iter().zip(&mut before).enumerate() {
                 let wrong = cx.nets(|nets| watched.wrong(nets));
-                let wrong =
-                    wrong.filter(|&kind| kind != FindingKind::Unpowered || !may_be_off(index));
+                let wrong = wrong
+                    .filter(|&kind| kind != FindingKind::Unpowered || !may_be_off(index))
+                    .filter(|_| !(watched.supply.own && own_off));
                 if let Some(kind) = wrong
                     && wrong != *before
                 {
@@ -172,7 +189,7 @@ fn watch(sim: &mut Builder, supplies: Vec<Supplied>, backup: Option<Supplied>, g
                 }
                 *before = wrong;
             }
-            first(changes).await;
+            first(changes.into_iter().chain(look_again)).await;
         }
     });
 }
@@ -230,8 +247,8 @@ pub fn wire_own_supplies(
 /// A chip without power does nothing, so a supply or a ground that is on no
 /// net is refused. So are supplies on different nets, and grounds: a chip's
 /// drivers are between one pair of rails, and nothing models another. A
-/// [`Supply::Separate`] may be on another net than the rest, but its own pins
-/// may not be apart.
+/// [`Supply::Separate`] or [`Supply::Backup`] may be on another net than the
+/// rest, but its own pins may not be apart.
 ///
 /// A chip whose supply pins are not described is powered by the rails as a
 /// whole.
@@ -251,14 +268,16 @@ pub fn power(
     let mut separate: BTreeMap<&str, (&SupplyPin, NetId)> = BTreeMap::new();
     for supply in supplies {
         let rail = match supply.kind {
-            Supply::Positive | Supply::Separate => wiring.rails.map(|rails| rails.vcc),
+            Supply::Positive | Supply::Separate | Supply::Backup => {
+                wiring.rails.map(|rails| rails.vcc)
+            }
             Supply::Ground => wiring.rails.map(|rails| rails.gnd),
             Supply::Optional => None,
         };
         let net = wiring.supplies.get(&supply.pin).copied().or(rail);
         let other = match supply.kind {
             Supply::Positive => positive,
-            Supply::Separate => separate.get(&supply.name[..]).copied(),
+            Supply::Separate | Supply::Backup => separate.get(&supply.name[..]).copied(),
             Supply::Ground => ground,
             Supply::Optional => {
                 pins.extend(net.map(|net| (supply.pin.clone(), net)));
@@ -279,7 +298,7 @@ pub fn power(
             )));
         }
         match supply.kind {
-            Supply::Separate => _ = separate.insert(name, (supply, net)),
+            Supply::Separate | Supply::Backup => _ = separate.insert(name, (supply, net)),
             Supply::Ground => ground = Some((supply, net)),
             _ => positive = Some((supply, net)),
         }
@@ -290,15 +309,27 @@ pub fn power(
         // Not described, or not both sides: the rails power the chip.
         _ => wiring.rails.ok_or(BuildError::NoRails { reference: reference.to_owned() })?,
     };
-    let needed =
-        supplies.iter().filter(|supply| matches!(supply.kind, Supply::Positive | Supply::Separate));
-    let mut supplies: Vec<Supplied> = Vec::new();
-    for SupplyPin { pin, name, range, speed, .. } in needed {
-        let supplied =
-            Supplied { name: name.clone(), net: pins[pin], range: *range, speed: speed.clone() };
-        if !supplies.contains(&supplied) {
-            supplies.push(supplied);
+    let needed = supplies.iter().filter(|supply| {
+        matches!(supply.kind, Supply::Positive | Supply::Separate | Supply::Backup)
+    });
+    let driven = |from: &str| {
+        let mut from = supplies.iter().filter(|supply| supply.name == from);
+        from.find_map(|supply| pins.get(&supply.pin).copied())
+    };
+    let mut needs: Vec<Supplied> = Vec::new();
+    for SupplyPin { pin, name, kind, range, speed, from } in needed {
+        let net = pins[pin];
+        let supplied = Supplied {
+            name: name.clone(),
+            net,
+            range: *range,
+            speed: speed.clone(),
+            own: from.as_deref().is_some_and(|from| driven(from) == Some(net)),
+            backup: *kind == Supply::Backup,
+        };
+        if !needs.contains(&supplied) {
+            needs.push(supplied);
         }
     }
-    Ok(Power { rails, pins, supplies })
+    Ok(Power { rails, pins, supplies: needs })
 }

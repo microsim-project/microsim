@@ -255,7 +255,14 @@ impl Description {
         let mut part = sim.build(component).on(Rails { vcc: io, gnd });
         if let Some(Second { name, range }) = self.supply.backup {
             let net = supply(name).unwrap_or(gnd);
-            let backup = Supplied { name: name.to_owned(), net, range: Some(range), speed: None };
+            let backup = Supplied {
+                name: name.to_owned(),
+                net,
+                range: Some(range),
+                speed: None,
+                own: false,
+                backup: true,
+            };
             part.power_from_any(&[vcc, net], gnd);
             watch_backed_up(&mut part, power.supplies, backup, gnd);
         } else {

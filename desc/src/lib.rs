@@ -578,9 +578,14 @@ pub struct Supply {
 
 impl Supply {
     /// What a pin with this supply is to a chip that is built: as its role
-    /// says, or separate from the other supplies if it may be apart.
+    /// says, or separate from the other supplies if it may be apart, as a
+    /// backup supply or not.
     pub fn kind(&self) -> microsim_core::chip::Supply {
-        if self.apart { microsim_core::chip::Supply::Separate } else { self.role.kind() }
+        match (self.apart, self.role) {
+            (true, Role::Backup) => microsim_core::chip::Supply::Backup,
+            (true, _) => microsim_core::chip::Supply::Separate,
+            (false, role) => role.kind(),
+        }
     }
 }
 

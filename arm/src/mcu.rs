@@ -176,6 +176,12 @@ impl chip::Memory for Memory {
         self.store(addr, size, value)
     }
 
+    /// Memory that the core writes as it likes is RAM, and loses what it holds.
+    fn power_off(&mut self) {
+        let ram = self.regions.iter_mut().filter(|region| region.writes == Writes::Stored);
+        ram.for_each(|region| region.data.fill(region.fill));
+    }
+
     /// A bus master reads as the core does.
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
         self.fetch(addr, size).map(Ok)

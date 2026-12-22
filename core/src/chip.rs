@@ -16,6 +16,8 @@
 //!   blocked: time can skip ahead to whatever wakes it.
 //! - A reset of the chip resets the core and every peripheral, at the cycle the
 //!   core has reached. Memory keeps what it holds.
+//! - A chip whose supply is off does nothing and drives nothing. When the
+//!   supply returns, the chip starts as at power-on. Its cycles go on counting.
 //! - A peripheral can be a bus master, such as a DMA: it reaches memory and the
 //!   other peripherals through
 //!   [`WaitRequest::Access`](crate::peripheral::WaitRequest::Access). The core
@@ -43,6 +45,7 @@ pub mod domain;
 mod io;
 mod machine;
 pub mod oscillator;
+mod outage;
 mod power;
 mod speed;
 mod standalone;
@@ -52,6 +55,7 @@ pub use domain::{DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
+use outage::{Drives, PowerSwitch, Supplying, keep_drives};
 pub use power::{
     Power, Supplied, Supply, SupplyPin, power, watch_backed_up, watch_supplies, wire_own_supplies,
 };
@@ -184,8 +188,19 @@ pub struct Chip {
     /// The clock's frequency at power-on, which a reset returns to.
     hz: u64,
     /// What finds the frequencies that come from the board, each with its
-    /// domain, until they all have: the chip has not started.
+    /// domain, whenever the chip starts.
     find_clocks: Vec<(DomainId, FindClock)>,
+    /// `find_clocks` have found their clocks since the chip got its supply.
+    clocks_found: bool,
+    /// The chip has started before, so its clock has counted cycles.
+    has_run: bool,
+    /// What follows the chip's supply, once the chip is built.
+    power: Option<PowerSwitch>,
+    /// The supply has returned, and the chip has yet to start: what it drove as
+    /// it lost the supply.
+    returned: Option<Drives>,
+    /// The edge at which the chip got its supply.
+    powered: u64,
     /// While the chip has not started because it waits for its clock.
     awaited: Option<Awaited>,
     /// What the peripherals share.
@@ -215,6 +230,11 @@ pub struct Chip {
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
+    /// The chip has started with its supply back since the machine last looked,
+    /// so its core has to be as at power-on.
+    core_powered: bool,
+    /// When the chip was last polled.
+    looked: Option<Time>,
     /// The time of a poll between the chip's edges, for an oscillator, until
     /// the poll takes it.
     moment: Option<Time>,
@@ -239,6 +259,11 @@ impl Chip {
             domains: Domains::new(Clock::new(hz)),
             hz,
             find_clocks: Vec::new(),
+            clocks_found: true,
+            has_run: false,
+            power: None,
+            returned: None,
+            powered: 0,
             awaited: None,
             shared,
             speeds: Vec::new(),
@@ -252,6 +277,8 @@ impl Chip {
             last_reset: None,
             running_since: Some(0),
             core_reset: false,
+            core_powered: false,
+            looked: None,
             moment: None,
             start_from: None,
             fault: None,
@@ -274,18 +301,27 @@ impl Chip {
         // counts another edge before the frequency is found.
         let unknown = 1;
         let find: FindClock = Box::new(find);
-        Chip { find_clocks: vec![(DomainId::CHIP, find)], ..Chip::new(io, unknown) }
+        Chip {
+            find_clocks: vec![(DomainId::CHIP, find)],
+            clocks_found: false,
+            ..Chip::new(io, unknown)
+        }
     }
 
-    /// Whether the chip has started: it has its clocks.
+    /// Whether the chip has started: it has its supply and its clocks.
     pub fn started(&self) -> bool {
-        self.find_clocks.is_empty()
+        self.clocks_found && !self.is_off()
+    }
+
+    /// Whether the chip's supply is off, so that it does nothing.
+    pub fn is_off(&self) -> bool {
+        self.power.as_ref().is_some_and(PowerSwitch::is_off)
     }
 
     /// Find the clocks that come from the board, unless the chip has started.
     /// If one is not there, the machine stops with the reason.
     fn start(&mut self, cx: &mut DeviceCx) {
-        if self.started() {
+        if self.clocks_found {
             return;
         }
         let time = cx.time;
@@ -305,19 +341,23 @@ impl Chip {
                 for finding in findings {
                     cx.report(finding);
                 }
-                // A chip that waited has its edge 0 where its clock comes.
-                if self.awaited.take().is_some() {
+                // A chip that waited has its edge 0 where its clock comes. One
+                // that has run goes on counting.
+                let waited = self.awaited.take().is_some();
+                if waited && !self.has_run {
                     self.domains.start_at(time);
                 }
+                let from_edge =
+                    if self.has_run { self.domains.chip().edge_at_or_after(time) } else { 0 };
                 for (domain, BoardClock { hz, phase }) in found {
                     if domain == DomainId::CHIP {
                         self.hz = hz;
-                        self.domains.change_chip(ClockChange { from_edge: 0, hz, phase });
+                        self.domains.change_chip(ClockChange { from_edge, hz, phase });
                     } else {
                         self.domains.set_oscillator(domain, hz);
                     }
                 }
-                self.find_clocks.clear();
+                self.clocks_found = true;
                 self.fault = None;
             }
             Err(fault) => {
@@ -345,15 +385,32 @@ impl Chip {
         }
     }
 
-    /// Whether the chip has not started because it waits for its clock, and if
-    /// so, when to poll it at the latest.
-    fn awaits_clock(&self) -> Option<Option<Time>> {
-        self.awaited.as_ref().map(Awaited::deadline)
+    /// Whether the chip stands still because its supply is off or it waits for
+    /// its clock, and if so, when to poll it at the latest.
+    fn stands_still(&self) -> Option<Option<Time>> {
+        match &self.power {
+            Some(power) if power.is_off() => Some(power.deadline(self.looked)),
+            _ => self.awaited.as_ref().map(Awaited::deadline),
+        }
+    }
+
+    /// Let time pass to `time` while the chip stands still. The edge that the
+    /// chip has reached, if it has run before.
+    fn stand_until(&mut self, time: Time) -> Option<u64> {
+        if self.has_run {
+            return Some(self.domains.chip().edge_at_or_after(time));
+        }
+        self.domains.start_at(time);
+        None
     }
 
     /// The fault that keeps the chip from starting, if one does. Only once
     /// the chip has been polled.
     fn check_started(&self) -> Result<(), ComponentFault> {
+        if self.is_off() {
+            let what = "a chip whose supply is off, which does nothing";
+            return Err(ComponentFault::Undefined { what });
+        }
         if self.started() {
             return Ok(());
         }
@@ -383,7 +440,9 @@ impl Chip {
     #[track_caller]
     pub fn clock(&self) -> &Clock {
         assert!(
-            self.find_clocks.iter().all(|&(domain, _)| domain != DomainId::CHIP),
+            self.clocks_found
+                || self.has_run
+                || self.find_clocks.iter().all(|&(domain, _)| domain != DomainId::CHIP),
             "the chip finds its clock on the board as it starts, and has not started yet"
         );
         self.domains.chip()
@@ -399,7 +458,7 @@ impl Chip {
     #[track_caller]
     pub fn domains(&self) -> &Domains {
         assert!(
-            self.started(),
+            self.clocks_found || self.has_run,
             "the chip finds a clock on the board as it starts, and has not started yet"
         );
         &self.domains
@@ -455,6 +514,7 @@ impl Chip {
         let domain = self.add_oscillator(unknown, true);
         let find = move |cx: &mut StartCx| Ok(BoardClock { hz: find(cx)?, phase: None });
         self.find_clocks.push((domain, Box::new(find)));
+        self.clocks_found = false;
         domain
     }
 
@@ -559,6 +619,7 @@ impl Chip {
             &mut *self.shared.value,
             self.last_reset,
             self.running_since,
+            self.powered,
             self.outside,
         );
         if let Some(at) = moment {
@@ -742,15 +803,82 @@ impl Chip {
         self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))
     }
 
+    /// Follow the chip's supply. Returns whether the chip has it.
+    fn follow_supply(&mut self, cx: &mut DeviceCx) -> bool {
+        self.looked = Some(cx.time);
+        let Some(power) = &mut self.power else { return true };
+        match power.follow(cx) {
+            Supplying::On => return true,
+            Supplying::Lost => {
+                // What the chip was about to do does not happen. The core
+                // abandons its instruction.
+                (self.awaited, self.fault) = (None, None);
+                // It may not have started since the supply went off before.
+                if let Some(drove) = self.returned.take() {
+                    power.set_drove(drove);
+                }
+                (self.halt, self.deferred, self.answer) = (0, false, None);
+                self.core_reset = true;
+                for speed in &mut self.speeds {
+                    speed.set_clock(Frequency::from_hz(0), cx);
+                }
+            }
+            Supplying::Off => {}
+            Supplying::Returned(drove) => {
+                if !self.has_run {
+                    self.domains.start_at(cx.time);
+                }
+                self.returned = Some(drove);
+                self.clocks_found = self.find_clocks.is_empty();
+                return true;
+            }
+        }
+        if let Err(fault) = power.check_backups(cx.nets, cx.time) {
+            self.fault = Some(fault);
+        }
+        if let Some(time) = power.deadline(self.looked) {
+            cx.wake_at(time);
+        }
+        false
+    }
+
+    /// Start the chip as at power-on, now that its supply is back. `drove` is
+    /// what it drove as it lost it.
+    fn power_on(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory, drove: Drives) {
+        self.has_run = true;
+        let cycle = self.domains.chip().edge_at_or_after(cx.time);
+        self.powered = cycle;
+        self.held = false;
+        self.core_powered = true;
+        mem.power_off();
+        let from = cx.effects.len();
+        if let Err(fault) = self.reset(cx, mem, cycle, Reset::PowerOn) {
+            self.fault.get_or_insert(fault);
+        }
+        let mut effects = cx.effects.split_off(from);
+        let built = self.power.as_ref().expect("the chip's supply returned").built();
+        keep_drives(drove, &mut effects, built, self.clock().time_of_edge(cycle));
+        cx.effects.append(&mut effects);
+    }
+
     /// Poll the peripherals that are due at `cx.time`: those on the chip's
     /// clock at its edge at or after it, and those in an oscillator at it.
     ///
-    /// The first poll starts the chip. One that cannot start is not polled.
+    /// The first poll starts the chip, and so does the one at which its supply
+    /// returns. One that cannot start is not polled.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
+        if !self.follow_supply(cx) {
+            return;
+        }
         self.start(cx);
         if !self.started() {
             return;
         }
+        if let Some(drove) = self.returned.take() {
+            self.power_on(cx, mem, drove);
+            return;
+        }
+        self.has_run = true;
         // The nets are as the last round left them, for the clock as it was.
         for speed in &mut self.speeds {
             speed.check(cx);
@@ -843,6 +971,13 @@ pub trait Core: Sized + Send + 'static {
     /// Reset the core, with `mem` as it is. Each core says what it keeps.
     fn reset(&mut self, mem: &mut Self::Memory);
 
+    /// Put the core as it is built, with `mem` as it is, but for the cycles
+    /// that it has counted: its supply was off. As [`Core::reset`], for a core
+    /// that keeps nothing through that.
+    fn power_on(&mut self, mem: &mut Self::Memory) {
+        self.reset(mem);
+    }
+
     /// Start from `address`, not the reset vector, as the chip comes out of
     /// reset: a peripheral asked for it with
     /// [`BusCx::release_reset_from`]. Only a core whose chips have such a
@@ -922,6 +1057,10 @@ pub trait Memory: Send + 'static {
     ) -> Option<Result<(), ComponentFault>> {
         self.debug_read(addr, size).map(|_| Err(ComponentFault::Unmodelled { what: MASTER }))
     }
+
+    /// The chip's supply was off: volatile memory holds what it did as the chip
+    /// was built. Flash, EEPROM and the like keep what they hold.
+    fn power_off(&mut self);
 
     /// Do what a peripheral that programs this memory asks: see
     /// [`BusCx::memory`].

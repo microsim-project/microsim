@@ -252,3 +252,31 @@ fn an_unknown_level_on_nrst_is_a_finding() {
     };
     assert_eq!((kind, by), (FindingKind::UnknownInput, "the NRST pin"));
 }
+
+/// The chip waits for tTEMP again, with NRST low. RAM holds nothing then, and
+/// the data EEPROM what it held.
+#[test]
+fn a_chip_whose_supply_returns_starts_as_at_power_on() {
+    const EEPROM: u32 = 0x4000;
+    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    let before = mcu.mem.peek(EEPROM);
+    mcu.set_volts(5.0);
+    mcu.sim.allow(FindingKind::Unpowered);
+    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(count(&mcu), Some(1));
+    mcu.set_volts(0.0);
+    let back = Time::from_ms(5);
+    assert_eq!(mcu.run_to(back), Ok(Stop::Deadline));
+    assert_eq!(level(&mcu), Level::Floating);
+    mcu.set_volts(5.0);
+    assert_eq!(mcu.run_to(back + MAXIMUM - Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
+    assert_eq!(mcu.mem.peek(EEPROM), before);
+    mcu.sim.allow(FindingKind::UnwrittenMemory);
+    assert_eq!(mcu.run_to(back + MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
+    let last = mcu.sim.findings().last().unwrap();
+    assert_eq!(last.kind, FindingKind::UnwrittenMemory, "the firmware reads its count");
+    let changes = nrst_changes(&mcu, back + Time::from_us(1));
+    assert_eq!(changes, [(back + MAXIMUM, Level::High)]);
+    assert_eq!(count(&mcu), Some(1));
+}

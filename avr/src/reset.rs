@@ -131,27 +131,26 @@ enum State {
 }
 
 /// What is to be done at cycle `now` of `clock`, with `start_up` after each
-/// reset, after power-on if `power_on`, `watchdog` when the watchdog's reset
-/// pulse ended if the last reset was its, and `pin` what the RESET pin has
-/// read, newest first, if the chip has one. Also a level of RESET that nobody
-/// knows, with its time.
+/// reset, after power-on at `power_on` if that is given, `watchdog` when the
+/// watchdog's reset pulse ended if the last reset was its, and `pin` what the
+/// RESET pin has read, newest first, if the chip has one. Also a level of RESET
+/// that nobody knows, with its time.
 fn state(
     pin: Option<impl Iterator<Item = (Time, Level)>>,
     clock: &Clock,
     start_up: Time,
-    power_on: bool,
+    power_on: Option<Time>,
     watchdog: Option<Time>,
     now: u64,
 ) -> (State, Option<(Level, Time)>) {
-    let powered = clock.time_of_edge(0);
     // RESET low since power-on extends the power-on reset (figure 11-3).
     let cause = |fell: Time| {
-        if power_on && fell <= powered { Reset::PowerOn } else { Reset::External }
+        if power_on.is_some_and(|at| fell <= at) { Reset::PowerOn } else { Reset::External }
     };
     // When the last reset source went inactive.
     let mut since = match watchdog {
         Some(ended) => Some((ended, Reset::Watchdog, None, None)),
-        None => power_on.then_some((powered, Reset::PowerOn, None, None)),
+        None => power_on.map(|at| (at, Reset::PowerOn, None, None)),
     };
     let mut unclear = None;
     if let Some(mut stretches) = pin {
@@ -242,6 +241,7 @@ async fn behaviour(cx: Cx<Logic>) {
     let (pin, delay, power_on, hwb) =
         cx.regs(|logic| (logic.pin, logic.delay, logic.power_on, logic.hwb));
     let start_up = delay.time();
+    let power_on = power_on.then(|| cx.powered_at());
     let watchdog = match cx.last_reset() {
         Some((Reset::Watchdog, at)) => {
             Some(cx.nets(|_, clock| clock.time_of_edge(at)) + delay.clock_period())

@@ -132,6 +132,8 @@ impl Memory for NoMemory {
         Ok(())
     }
 
+    fn power_off(&mut self) {}
+
     fn debug_read(&self, _: u32, _: Size) -> Option<u32> {
         None
     }

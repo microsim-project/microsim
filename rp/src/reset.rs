@@ -7,7 +7,7 @@
 //!
 //! "RUN can be used to extend the initial power-on reset": a RUN that is low
 //! since power-on does that, and the chip's last reset is then the power-on
-//! reset. A chip powers on when it is built, at edge 0 of its clock.
+//! reset.
 //!
 //! The model lets the chip go at the first edge of its clock after RUN rises,
 //! and a cycle after the reset began at the earliest. The power-on reset and
@@ -89,8 +89,12 @@ enum State {
 
 /// What is to be done at cycle `now` of `clock`, with `stretches` what RUN has
 /// read as, newest first.
-fn state(mut stretches: impl Iterator<Item = (Time, Level)>, clock: &Clock, now: u64) -> State {
-    let powered = clock.time_of_edge(0);
+fn state(
+    mut stretches: impl Iterator<Item = (Time, Level)>,
+    clock: &Clock,
+    powered: Time,
+    now: u64,
+) -> State {
     let cause = |fell: Time| if fell <= powered { Reset::PowerOn } else { Reset::External };
     let (at, level) = stretches.next().expect("an input is always in a stretch");
     match level {
@@ -111,11 +115,12 @@ fn state(mut stretches: impl Iterator<Item = (Time, Level)>, clock: &Clock, now:
 
 async fn behaviour(cx: Cx<Logic>) {
     let Logic { run, reads } = cx.regs(|logic| logic.clone());
+    let powered = cx.powered_at();
     loop {
         let changed = cx.changed(run);
         let now = cx.now();
         match cx.nets(|nets, clock| {
-            state(nets.reading_stretches(reads, clock.time_of_edge(now)), clock, now)
+            state(nets.reading_stretches(reads, clock.time_of_edge(now)), clock, powered, now)
         }) {
             State::Low(cause) => {
                 cx.access(|_, bus| bus.hold_in_reset(cause));
@@ -202,6 +207,39 @@ mod tests {
         assert_eq!(chip.run_until(Time::from_us(100)), Ok(Stop::Halted));
         assert_eq!(chip.sim.nets().level(run), Level::High);
         assert_eq!(gpio25(&chip), Level::High);
+    }
+
+    /// The chip starts again when its supply returns, with HAD_POR set. DVDD,
+    /// which the chip's own regulator makes, goes and comes with the others,
+    /// and is no finding.
+    ///
+    /// Section 2.12.7: HAD_POR, bit 8 of CHIP_RESET, indicates a power-on
+    /// reset.
+    #[test]
+    fn a_chip_whose_supply_returns_starts_as_at_power_on() {
+        const SRAM: u32 = 0x2000_0100;
+        let (mut chip, run, _) = board(Drive::HighZ);
+        chip.sim.allow(FindingKind::Unpowered);
+        chip.run_to(Time::from_us(100)).unwrap();
+        chip.write(SRAM, Size::Word, 5).unwrap();
+        assert_eq!(gpio25(&chip), Level::High);
+        chip.set_volts(0.0);
+        chip.run_to(Time::from_us(200)).unwrap();
+        assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::Floating; 2]);
+        assert!(!chip.sim.findings().is_empty());
+        for finding in chip.sim.findings() {
+            assert_eq!(finding.kind, FindingKind::Unpowered);
+            assert_eq!(chip.sim.nets().name(finding.net.unwrap()), "VCC", "{finding:?}");
+        }
+        let before = chip.sim.findings().len();
+        chip.set_volts(3.3);
+        chip.run_to(Time::from_us(201)).unwrap();
+        assert_eq!(gpio25(&chip), Level::Low, "it has a pull-down in reset");
+        chip.run_to(Time::from_us(300)).unwrap();
+        assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::High; 2]);
+        assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
+        assert_ne!(chip.mem.peek(SRAM, Size::Word), Some(5));
+        assert_eq!(chip.sim.findings().len(), before);
     }
 
     /// RUN low resets the chip and holds it there, with its pins as in

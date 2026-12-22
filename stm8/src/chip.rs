@@ -367,6 +367,16 @@ impl CoreMemory for Memory {
         Ok(())
     }
 
+    /// Nothing has written the RAM.
+    fn power_off(&mut self) {
+        for region in &mut self.regions {
+            if region.kind == MemoryKind::Ram {
+                region.bytes.fill(0);
+                region.written.fill(false);
+            }
+        }
+    }
+
     /// The STM8 is big-endian: the byte at `addr` is the most significant.
     /// PM0044 rev 3, section 4.2.
     fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {

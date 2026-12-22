@@ -350,7 +350,7 @@ impl Scope {
 pub struct TaskCx {
     pub(super) sim: SimId,
     /// The component it was made in, which its findings name.
-    pub(super) component: ComponentId,
+    pub(crate) component: ComponentId,
 }
 
 impl TaskCx {

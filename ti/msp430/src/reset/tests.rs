@@ -321,3 +321,25 @@ fn clearing_wdtnmi_while_rst_is_low_resets_the_chip() {
     run_to(&mut mcu, 1_000);
     assert!(mcu.chip.held_in_reset());
 }
+
+/// The chip waits for td(BOR) again, and PORIFG is set. RAM holds nothing.
+/// SLAS735J, "POR, BOR", and table 7.
+#[test]
+fn a_chip_whose_supply_returns_starts_as_at_power_on() {
+    const RAM: u32 = 0x0200;
+    let (mut mcu, _) = board(powering_up(), RUNS, Drive::High);
+    mcu.sim.allow(FindingKind::Unpowered);
+    run_to(&mut mcu, 2_100);
+    mcu.write(RAM, Size::Word, 0x1234).unwrap();
+    assert_eq!(p10(&mcu), Level::High);
+    mcu.set_volts(0.0);
+    run_to(&mut mcu, 5_000);
+    assert_eq!(p10(&mcu), Level::Floating);
+    mcu.set_volts(3.0);
+    run_to(&mut mcu, 6_900);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.mem.peek(RAM), None);
+    run_to(&mut mcu, 7_100);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
+}
