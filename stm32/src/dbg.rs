@@ -9,12 +9,13 @@
 //! [`Config::revision`](crate::Config::revision) chooses.
 //!
 //! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
-//! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set and
-//! Standby with DBG_STANDBY set, and Shutdown always. The freeze bits in
+//! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set, and
+//! the other two with DBG_STANDBY set. The freeze bits in
 //! DBG_APB_FZ1 and DBG_APB_FZ2 stop counters while a debugger halts the core,
 //! which nothing in the model does. So they are kept, and change nothing else.
 //! The three are reset at power-on, "not affected by the system reset"
-//! (sections 30.10.2 to 30.10.4), and lost in Standby (section 6.1.1).
+//! (sections 30.10.2 to 30.10.4), and lost in Standby and Shutdown (section
+//! 6.1.1).
 //!
 //! Not modelled, and a fault: accesses narrower than a word, which sections
 //! 30.10.1 to 30.10.4 rule out ("Only 32-bit access supported"), accesses
@@ -229,12 +230,13 @@ impl Peripheral for Dbg {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode,
-    /// and DBG_STANDBY keeps the supply on in Standby.
+    /// and DBG_STANDBY keeps the supply on in Standby and Shutdown.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if mode.is_some() && cx.shared::<Shared>().standby {
+        if mode.is_some() && cx.shared::<Shared>().standby.is_some() {
             if self.cr & DBG_STANDBY != 0 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Standby mode with DBG_CR's DBG_STANDBY set, which keeps HCLK running",
+                    what: "Standby or Shutdown mode with DBG_CR's DBG_STANDBY set, which keeps \
+                           HCLK running",
                 });
             }
             return Ok(());
@@ -249,10 +251,10 @@ impl Peripheral for Dbg {
 
     /// Of the resets, only a power-on reset clears the registers: sections
     /// 30.10.2 to 30.10.4, "asynchronously reset by the POR, but not affected
-    /// by the system reset". Standby takes the supply from them (section
-    /// 6.1.1).
+    /// by the system reset". Standby and Shutdown take the supply from them
+    /// (section 6.1.1).
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        if matches!(cause, Reset::PowerOn | Reset::Standby) {
+        if matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown) {
             self.cr = 0;
             self.fz = [0; 2];
         }

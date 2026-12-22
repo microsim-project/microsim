@@ -1375,6 +1375,7 @@ const HOLD: u32 = 1;
 const RAM_OFF: u32 = 2;
 const FLASH_OFF: u32 = 3;
 const REFUSED: u32 = 4;
+const SHUTDOWN: u32 = 5;
 
 impl MemoryMapped for Regulator {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -1390,6 +1391,7 @@ impl MemoryMapped for Regulator {
     ) -> Result<(), PeripheralFault> {
         match value {
             STANDBY => cx.hold_in_reset(Reset::Standby),
+            SHUTDOWN => cx.hold_in_reset(Reset::Shutdown),
             HOLD => cx.hold_in_reset(Reset::External),
             REFUSED => {
                 cx.hold_in_reset(Reset::Standby);
@@ -1434,17 +1436,19 @@ fn chip_with_regulator() -> (Standalone, Arc<Mutex<Vec<Reset>>>) {
     (mcu, resets)
 }
 
-/// A chip in Standby is reset again by another cause, and stays held. A chip
-/// that is held in any reset is not reset again by Standby, nor twice by the
-/// same cause.
+/// A chip in Standby or Shutdown is reset again by another cause, and stays
+/// held. A chip that is held in any reset is not reset again by either, nor
+/// twice by the same cause.
 #[test]
-fn another_reset_ends_standby() {
-    let (mut mcu, resets) = chip_with_regulator();
-    for value in [STANDBY, STANDBY, HOLD, HOLD, STANDBY] {
-        mcu.write(CLOCK, Size::Word, value).unwrap();
-        assert!(mcu.chip.held_in_reset());
+fn another_reset_ends_standby_and_shutdown() {
+    for (mode, cause) in [(STANDBY, Reset::Standby), (SHUTDOWN, Reset::Shutdown)] {
+        let (mut mcu, resets) = chip_with_regulator();
+        for value in [mode, STANDBY, SHUTDOWN, HOLD, HOLD, mode] {
+            mcu.write(CLOCK, Size::Word, value).unwrap();
+            assert!(mcu.chip.held_in_reset());
+        }
+        assert_eq!(*resets.lock().unwrap(), [cause, Reset::External]);
     }
-    assert_eq!(*resets.lock().unwrap(), [Reset::Standby, Reset::External]);
 }
 
 /// Stores r1 at r0, and spins.

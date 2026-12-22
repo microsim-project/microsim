@@ -350,7 +350,7 @@ fn the_pull_down_wins_over_the_pull_up() {
 ///
 /// RM0490 rev 6 section 8.5.4: "On the same pin, this pull up/down must not be
 /// activated when a pull down/up is set through the PWR_PDCRx/PWR_PUCRx
-/// registers." PA13 has the port's pull-up after a reset (section 8.3.2).
+/// registers." PA13 has the port's pull-up after a reset (section 8.3.1).
 #[test]
 fn opposite_pulls_of_pwr_and_the_port_cancel_out() {
     let mut mcu = bench();

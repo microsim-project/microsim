@@ -40,8 +40,8 @@
 //!
 //! PWR can pull the pads too, with drivers of its own (see [`crate::pwr`]).
 //!
-//! In Standby, the pins are in analog mode (table 39), and the port drives
-//! nothing until the chip leaves it.
+//! In Standby and Shutdown, the pins are in analog mode (table 39), and the
+//! port drives nothing until the chip leaves it.
 //!
 //! Not modelled: output speed, and as faults, a clock on an open-drain pin and
 //! locking the configuration (LCKR).
@@ -324,9 +324,9 @@ fn reset(description: &PeripheralDescription, name: &str) -> u32 {
 /// changed: after a write, and when a net changes that a pin follows or
 /// passes on.
 ///
-/// In Standby, the pins are in analog mode: RM0490 rev 6 table 39.
+/// In Standby and Shutdown, the pins are in analog mode: RM0490 rev 6 table 39.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
-    if let Some((Reset::Standby, _)) = cx.last_reset()
+    if let Some((Reset::Standby | Reset::Shutdown, _)) = cx.last_reset()
         && cx.running_since().is_none()
     {
         pins.let_go(&cx);

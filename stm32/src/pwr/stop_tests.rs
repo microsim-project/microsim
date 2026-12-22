@@ -423,19 +423,6 @@ fn a_transmitter_holds_its_frame_in_stop() {
     assert!((937_000..=938_000).contains(&bits), "{bits} ns");
 }
 
-/// Shutdown mode is refused.
-///
-/// RM0490 rev 6 section 5.4.1, LPMS.
-#[test]
-fn shutdown_is_refused() {
-    let shutdown = "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)";
-    for (lpms, what) in [(LPMS_SHUTDOWN, shutdown), (0b111, shutdown)] {
-        let mut b = bench();
-        b.set(PWR_CR1, CR1_RESET | lpms);
-        assert_eq!(b.sleep(), refused("PWR", what), "{lpms:#05b}");
-    }
-}
-
 /// A pending EXTI line or alarm whose interrupt the NVIC does not have
 /// enabled aborts the entry into Stop mode, which the model refuses.
 ///
@@ -445,14 +432,14 @@ fn shutdown_is_refused() {
 fn stop_with_a_wake_up_flag_set_is_refused() {
     let mut b = bench();
     b.set(ISER, 0).set(EXTI_SWIER1, 1).after(Time::from_us(1));
-    let what =
-        "Stop or Standby mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which aborts the entry";
+    let what = "Stop, Standby or Shutdown mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which \
+                aborts the entry";
     assert_eq!(b.sleep(), refused("EXTI", what));
 
     let mut b = bench();
     b.set(ISER, 0).rtc(FROM_LSI).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
     b.after(Time::from_ms(1));
-    let what = "Stop or Standby mode with ALRAF and ALRAIE set, which aborts the entry";
+    let what = "Stop, Standby or Shutdown mode with ALRAF and ALRAIE set, which aborts the entry";
     assert_eq!(b.sleep(), refused("RTC", what));
 }
 

@@ -41,9 +41,9 @@
 //!
 //! The options IWDG_STOP and IWDG_STDBY have to be as shipped, with which the
 //! watchdog runs on in Stop and Standby mode, and resets the chip there too
-//! (sections 4.7.6 and 5.3). Going into either while an update is under way is
-//! a fault: section 22.4.4 has firmware wait for it "in case of low-power mode
-//! entry".
+//! (sections 4.7.6 and 5.3). It stops in Shutdown, whose end resets it. Going
+//! into either while an update is under way is a fault: section 22.4.4 has
+//! firmware wait for it "in case of low-power mode entry".
 //!
 //! The manual contradicts itself on what Standby does to the registers.
 //! Section 6.1.1 says that those of the IWDG "are not impacted", and sections
@@ -115,7 +115,13 @@ pub fn add_with(description: &PeripheralDescription, cx: &mut Context, window: b
 /// Catch up, and reset the chip when the counter runs out. Wake for that,
 /// for an update to complete, after a write, and when the chip's clock
 /// changes, which moves the cycle at which an LSI edge falls.
+///
+/// Shutdown stops the LSI, so a hardware watchdog starts once the chip has left
+/// it: RM0490 rev 6 table 27.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Some((Reset::Shutdown, _)) = cx.last_reset() {
+        cx.running().await;
+    }
     cx.access(Regs::start_hardware);
     loop {
         let wake = cx.access(|regs, bus| {
@@ -513,7 +519,7 @@ impl Registers for Regs {
         self.sync(cx);
         if mode.is_some() && !self.updates.is_empty() {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop or Standby mode while IWDG_SR shows an update under way",
+                what: "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
             });
         }
         Ok(false)
@@ -537,7 +543,8 @@ impl Registers for Regs {
             }
             return;
         }
-        let lsi_since = self.lsi_since.filter(|_| cause != Reset::PowerOn);
+        let lsi_since =
+            self.lsi_since.filter(|_| !matches!(cause, Reset::PowerOn | Reset::Shutdown));
         *self = Regs { lsi_since, ..initial.clone() };
     }
 }

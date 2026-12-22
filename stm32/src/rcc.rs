@@ -288,7 +288,8 @@ struct Layout {
     lsedrv: u32,
     /// RCC_CSR1 takes writes only while [`Shared::dbp`] is set.
     dbp: bool,
-    /// The RTC domain, with RCC_CSR1 and the LSE, keeps its supply in Standby.
+    /// The RTC domain, with RCC_CSR1 and the LSE, keeps its supply in Standby
+    /// and Shutdown.
     rtc_in_standby: bool,
     /// The family has the PLL.
     pll: bool,
@@ -661,11 +662,13 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
 /// the Option byte loading occurs".
 ///
 /// Leaving Standby is a power reset, but neither a BOR nor a POR nor one of the
-/// system resets (sections 6.1.1 and 6.1.2), so it sets none.
+/// system resets (sections 6.1.1 and 6.1.2), so it sets none. Leaving Shutdown
+/// generates "the brown-out reset" (section 6.1.1), and on the G0 a "power-on
+/// reset" (RM0444 rev 6 section 4.3.9).
 // TODO: measure on hardware which flags are set after Standby.
 fn flags(cause: Reset) -> u32 {
     match cause {
-        Reset::PowerOn => PWRRSTF | PINRSTF,
+        Reset::PowerOn | Reset::Shutdown => PWRRSTF | PINRSTF,
         Reset::External => PINRSTF,
         Reset::Software => SFTRSTF | PINRSTF,
         Reset::Watchdog => IWDGRSTF | PINRSTF,
@@ -1713,8 +1716,19 @@ impl Peripheral for Rcc {
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
-            // Standby switches RCC off, and resets it.
-            Some(_) if cx.shared::<Shared>().standby => {}
+            // The RTC domain of the C0 has no supply then, and that of the G0
+            // keeps its own, but the LSI stops (RM0444 rev 6 table 27).
+            Some(_)
+                if cx.shared::<Shared>().standby == Some(Reset::Shutdown)
+                    && self.layout.rtc_in_standby
+                    && self.lsi_since.is_some() =>
+            {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Shutdown mode with the RTC on the LSI, which stops",
+                });
+            }
+            // Standby and Shutdown switch RCC off, and reset it.
+            Some(_) if cx.shared::<Shared>().standby.is_some() => {}
             Some(_) => self.stop(cx)?,
             None => self.wake(cx),
         }
@@ -1745,12 +1759,12 @@ impl Peripheral for Rcc {
     /// power-on reset resets (section 6.1.3). Other resets keep it, and the
     /// LSI while the RTC asks for it.
     ///
-    /// Standby takes the supply from all of it (section 6.1.1), the C0's
-    /// RCC_CSR1 and LSE included, which do not run there (table 27). The G0's
-    /// RTC domain keeps its own (RM0444 rev 6 section 5.1.1).
+    /// Standby and Shutdown take the supply from all of it (section 6.1.1), the
+    /// C0's RCC_CSR1 and LSE included, which do not run there (table 27). The
+    /// G0's RTC domain keeps its own (RM0444 rev 6 section 5.1.1).
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let unpowered = matches!(cause, Reset::PowerOn | Reset::Standby);
-        if unpowered && !(cause == Reset::Standby && self.layout.rtc_in_standby) {
+        let unpowered = matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown);
+        if unpowered && (cause == Reset::PowerOn || !self.layout.rtc_in_standby) {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;

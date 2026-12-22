@@ -668,8 +668,8 @@ impl<'a> BusCx<'a> {
     /// Reset the chip at this cycle after `cause`, and hold it in reset
     /// until [`BusCx::release_reset`]: its core does not run. The chip
     /// resets every peripheral, the one that asks included, unless it is
-    /// held in reset already. One held for [`Reset::Standby`] is reset again
-    /// by any other cause.
+    /// held in reset already. One held for [`Reset::Standby`] or
+    /// [`Reset::Shutdown`] is reset again by any other cause.
     pub fn hold_in_reset(&mut self, cause: Reset) {
         self.reset = Some(ResetRequest::Hold(cause));
     }
@@ -1053,6 +1053,10 @@ pub enum Reset {
     /// The chip is held in reset for as long as the mode lasts. Unlike in a
     /// reset, another cause resets it again then.
     Standby,
+    /// As [`Reset::Standby`], for a mode that the chip leaves as it leaves a
+    /// power-on reset, but for what has a supply of its own, such as an STM32's
+    /// Shutdown.
+    Shutdown,
 }
 
 /// Something the core tells one peripheral other than by an access to its

@@ -518,9 +518,9 @@ impl Peripheral for System {
                     what: "a reset to load option bytes, which an AVR cannot have",
                 });
             }
-            Reset::Standby => {
+            Reset::Standby | Reset::Shutdown => {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a Standby mode, which an AVR does not have",
+                    what: "a Standby or Shutdown mode, which an AVR does not have",
                 });
             }
         };

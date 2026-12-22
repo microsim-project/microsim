@@ -117,9 +117,9 @@ impl Peripheral for Rst {
                     what: "a reset to load the option bytes, which an STM8 does not have",
                 });
             }
-            Reset::Standby => {
+            Reset::Standby | Reset::Shutdown => {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a Standby mode, which an STM8 does not have",
+                    what: "a Standby or Shutdown mode, which an STM8 does not have",
                 });
             }
         }

@@ -1004,7 +1004,7 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && !cx.shared::<Shared>().standby && self.receiver_on() {
+        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.receiver_on() {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the receiver on, whose clock it stops",
             });

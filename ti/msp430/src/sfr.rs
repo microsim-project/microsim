@@ -621,9 +621,9 @@ impl Peripheral for Sfr {
                     what: "a reset to load option bytes, which the chip does not have",
                 });
             }
-            Reset::Standby => {
+            Reset::Standby | Reset::Shutdown => {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a Standby mode, which the chip does not have",
+                    what: "a Standby or Shutdown mode, which the chip does not have",
                 });
             }
         };

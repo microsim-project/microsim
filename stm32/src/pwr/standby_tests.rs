@@ -25,7 +25,7 @@ pub(super) const IWDG: u32 = 0x4000_3000;
 const RTC: u32 = 0x4000_2800;
 pub(super) const RCC_CR: u32 = 0x4002_1000;
 const RCC_APBENR1: u32 = 0x4002_103C;
-const RCC_CSR1: u32 = 0x4002_105C;
+pub(super) const RCC_CSR1: u32 = 0x4002_105C;
 pub(super) const RCC_CSR2: u32 = 0x4002_1060;
 const EXTI_SWIER1: u32 = 0x4002_1808;
 const EXTI_RTSR1: u32 = 0x4002_1800;
@@ -75,7 +75,7 @@ const FIRMWARE: &[u8] = thumb_asm!(
 );
 
 /// `peripheral` refusing something it does not model.
-fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
+pub(super) fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
         peripheral: peripheral.into(),
         fault: PeripheralFault::Unmodelled { what },
@@ -565,7 +565,7 @@ fn deep_sleep_during_an_update_of_the_watchdog_is_refused() {
         let mut b = bench();
         b.set(PWR + reg::CR1, cr1);
         b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + 0x08, 0x7FF);
-        let what = "Stop or Standby mode while IWDG_SR shows an update under way";
+        let what = "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way";
         assert_eq!(b.sleep(), refused("IWDG", what));
     }
 }
@@ -591,19 +591,20 @@ fn what_aborts_the_entry_is_refused() {
     let mut b = bench();
     b.press();
     b.after(Time::from_us(1));
-    let what = "Standby mode with a wake-up flag set in PWR_SR1, which aborts the entry";
+    let what =
+        "Standby or Shutdown mode with a wake-up flag set in PWR_SR1, which aborts the entry";
     assert_eq!(b.sleep(), refused("PWR", what));
 
     let mut b = bench();
     let imr1 = b.read(EXTI_IMR1);
     b.set(EXTI_IMR1, imr1 | 1).set(EXTI_RTSR1, 1).set(EXTI_SWIER1, 1).after(Time::from_us(1));
-    let what =
-        "Stop or Standby mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which aborts the entry";
+    let what = "Stop, Standby or Shutdown mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which \
+                aborts the entry";
     assert_eq!(b.sleep(), refused("EXTI", what));
 
     let mut b = bench();
     b.set(DBG_CR, 1 << 2);
-    let what = "Standby mode with DBG_CR's DBG_STANDBY set, which keeps HCLK running";
+    let what = "Standby or Shutdown mode with DBG_CR's DBG_STANDBY set, which keeps HCLK running";
     assert_eq!(b.sleep(), refused("DBG", what));
 }
 

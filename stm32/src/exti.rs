@@ -694,8 +694,8 @@ impl Registers for Regs {
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.rpr | self.fpr != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop or Standby mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which \
-                       aborts the entry",
+                what: "Stop, Standby or Shutdown mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, \
+                       which aborts the entry",
             });
         }
         Ok(false)

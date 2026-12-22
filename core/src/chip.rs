@@ -690,10 +690,11 @@ impl Chip {
         }
     }
 
-    /// Whether a reset after `cause` ends a [`Reset::Standby`] that holds the
-    /// chip.
+    /// Whether a reset after `cause` ends a [`Reset::Standby`] or
+    /// [`Reset::Shutdown`] that holds the chip.
     fn leaves_standby(&self, cause: Reset) -> bool {
-        cause != Reset::Standby && matches!(self.last_reset, Some((Reset::Standby, _)))
+        let off = |cause| matches!(cause, Reset::Standby | Reset::Shutdown);
+        !off(cause) && self.last_reset.is_some_and(|(last, _)| off(last))
     }
 
     /// The next time at which a peripheral has something to do, an

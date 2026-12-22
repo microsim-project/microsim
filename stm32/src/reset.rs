@@ -29,9 +29,10 @@
 //! not show the reset. The window watchdog's and the low-power resets are
 //! not modelled.
 //!
-//! In Standby (see [`crate::pwr`]), the chip is held in reset too, until NRST
-//! resets it, the watchdog does, or PWR says that a wake-up pin has woken it.
-//! NRST is as it was, and the chip drives it low as it wakes, in every mode.
+//! In Standby and Shutdown (see [`crate::pwr`]), the chip is held in reset too,
+//! until NRST resets it, the watchdog does, or PWR says that a wake-up pin has
+//! woken it. NRST is as it was, and the chip drives it low as it wakes, in
+//! every mode.
 //!
 //! Another vendor's family may differ in what [`Traits`] has. Its flash may
 //! load another NRST_MODE at a reset, which holds from then on (see
@@ -138,7 +139,7 @@ impl NrstMode {
 }
 
 /// The signal that changes its level when something wakes the chip from
-/// Standby, with [`Shared::woken_until`] set.
+/// Standby or Shutdown, with [`Shared::woken_until`] set.
 pub const WOKEN: &str = "PWR_WOKEN";
 
 /// What the reset logic hears of a reset from.
@@ -319,7 +320,7 @@ async fn behaviour(cx: Cx<Logic>) {
     {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         match cause {
-            Reset::Standby => standby(&cx, nrst, mode.resets(), woken, at).await,
+            Reset::Standby | Reset::Shutdown => standby(&cx, nrst, mode.resets(), woken, at).await,
             _ => internal(&cx, cause, shown, irhen, at).await,
         }
     }
@@ -368,9 +369,9 @@ async fn behaviour(cx: Cx<Logic>) {
     }
 }
 
-/// See through Standby, which the chip went into at cycle `at`, with the pin
-/// that carries NRST and the chip's driver on it if a pin does, and `resets`
-/// whether a low level on it resets the chip.
+/// See through Standby or Shutdown, which the chip went into at cycle `at`,
+/// with the pin that carries NRST and the chip's driver on it if a pin does,
+/// and `resets` whether a low level on it resets the chip.
 ///
 /// Once woken, the chip has NRST as "Reset input/output and driven low by the
 /// system until it is reconfigured to the expected mode when the option bytes

@@ -3545,7 +3545,7 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_none() || cx.shared::<Shared>().standby {
+        if mode.is_none() || cx.shared::<Shared>().standby.is_some() {
             return Ok(false);
         }
         if self.capturing().next().is_some() {

@@ -161,12 +161,14 @@ pub struct Shared {
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
-    /// PWR_CR1's LPMS selects Standby for deep sleep, which resets the chip: a
-    /// peripheral that Stop mode would leave in a state without a model does
-    /// not mind.
-    pub standby: bool,
-    /// When the chip is let go, once something has woken it from Standby: PWR
-    /// tells the reset logic.
+    /// The mode that PWR_CR1's LPMS selects for deep sleep if it is Standby or
+    /// Shutdown.
+    ///
+    /// Either resets the chip with this cause, so a peripheral that Stop mode
+    /// would leave in a state without a model does not mind.
+    pub standby: Option<Reset>,
+    /// When the chip is let go, once something has woken it from Standby or
+    /// Shutdown: PWR tells the reset logic.
     pub woken_until: Option<Time>,
     /// EXTI_IMR1: the lines that wake the chip from Stop mode.
     pub exti_lines: u32,
@@ -219,7 +221,7 @@ impl Shared {
             detector_filters: false,
             detector_locked: false,
             stopped: None,
-            standby: false,
+            standby: None,
             woken_until: None,
             exti_lines: 0,
             hsi: None,
