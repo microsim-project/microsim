@@ -700,9 +700,9 @@ pub struct Nets {
     recheck: Option<Time>,
     /// The rails of each component that was given any, by its id.
     rails: Vec<Option<Rails>>,
-    /// The comparator that says whether each component has power, if it was
-    /// given one, by its id.
-    power: Vec<Option<InputId>>,
+    /// The comparators that say whether each component has power, if it was
+    /// given any, by its id.
+    power: Vec<Vec<InputId>>,
     /// The inputs that [`Nets::add_input`] and [`Nets::add_crossing`]
     /// registered, by id.
     inputs: Vec<Input>,
@@ -820,31 +820,32 @@ impl Nets {
         self.rails[index] = Some(rails);
     }
 
-    /// Have `component` be powered unless `on`, a comparator on its supply,
-    /// reads low. One without a comparator always is, and so is one whose
-    /// supply's voltage nobody knows.
-    pub(super) fn set_power(&mut self, component: ComponentId, on: InputId) {
+    /// Have `component` be powered unless each of `on`, a comparator on each
+    /// of its supplies, reads low. One without a comparator always is, and so
+    /// is one with a supply whose voltage nobody knows.
+    pub(super) fn set_power(&mut self, component: ComponentId, on: Vec<InputId>) {
         let index = component.0 as usize;
         if self.power.len() <= index {
-            self.power.resize(index + 1, None);
+            self.power.resize(index + 1, Vec::new());
         }
-        self.power[index] = Some(on);
+        self.power[index] = on;
     }
 
-    /// The net that `component` has its power from, if anything checks that
-    /// it has any.
-    pub(super) fn power_net(&self, component: ComponentId) -> Option<NetId> {
-        self.power_input(component).map(|on| self.input_net(on))
+    /// The nets that `component` has its power from, which are none if nothing
+    /// checks that it has any.
+    pub(super) fn power_nets(&self, component: ComponentId) -> impl Iterator<Item = NetId> {
+        self.power_inputs(component).iter().map(|&on| self.input_net(on))
     }
 
-    fn power_input(&self, component: ComponentId) -> Option<InputId> {
-        self.power.get(component.0 as usize).copied().flatten()
+    fn power_inputs(&self, component: ComponentId) -> &[InputId] {
+        self.power.get(component.0 as usize).map_or(&[], |on| on)
     }
 
     /// Whether `component` has power now, as far as anything checks it: see
     /// [`Builder::power_from`](super::Builder::power_from).
     pub fn is_powered(&self, component: ComponentId) -> bool {
-        self.power_input(component).is_none_or(|on| self.reading(on) != Level::Low)
+        let inputs = self.power_inputs(component);
+        inputs.is_empty() || inputs.iter().any(|&on| self.reading(on) != Level::Low)
     }
 
     /// The drivers of `component` that drive their nets now.

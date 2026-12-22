@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::task::Poll;
 
 use super::net::{Drive, NetId};
-use super::{Builder, TaskCx};
+use super::{Builder, TaskCx, first};
 use crate::units::Voltage;
 
 /// The smallest voltage that is one.
@@ -22,8 +22,16 @@ impl Builder<'_> {
     /// Call it before the component's model is built. Everything the model
     /// does has to be spawned that way, or it goes on without power.
     pub fn power_from(&mut self, vcc: NetId, gnd: NetId) {
+        self.power_from_any(&[vcc], gnd);
+    }
+
+    /// Have the component run only while one of `supplies` is above `gnd`, such
+    /// as one with a battery next to its supply. See [`Builder::power_from`].
+    pub fn power_from_any(&mut self, supplies: &[NetId], gnd: NetId) {
         let (component, now) = (self.component(), self.now());
-        let on = self.nets_mut().add_crossing(vcc, gnd, ON.as_volts(), now);
+        let nets = self.nets_mut();
+        let on = |&supply| nets.add_crossing(supply, gnd, ON.as_volts(), now);
+        let on = supplies.iter().map(on).collect();
         self.nets_mut().set_power(component, on);
         self.spawn(|cx| async move {
             loop {
@@ -62,12 +70,17 @@ impl TaskCx {
         self.nets(|nets| nets.is_powered(self.component))
     }
 
+    /// The nets that the component has its power from, if anything checks it.
+    fn power_nets(&self) -> Vec<NetId> {
+        self.nets(|nets| nets.power_nets(self.component).collect())
+    }
+
     /// Wait until the task's component has power, or has not.
     async fn power_is(&self, on: bool) {
         while self.is_powered() != on {
-            match self.nets(|nets| nets.power_net(self.component)) {
-                Some(net) => self.changed(net).await,
-                None => pending().await,
+            match self.power_nets() {
+                nets if nets.is_empty() => pending().await,
+                nets => _ = first(nets.into_iter().map(|net| self.changed(net))).await,
             }
         }
     }
@@ -84,7 +97,7 @@ impl TaskCx {
     /// Run `future`, but drop it when the task's component loses its power.
     /// Returns `None` if that came first. See [`Builder::power_from`].
     pub async fn while_powered<F: Future>(&self, future: F) -> Option<F::Output> {
-        if self.nets(|nets| nets.power_net(self.component)).is_none() {
+        if self.power_nets().is_empty() {
             return Some(future.await);
         }
         let mut lost = pin!(self.power_lost());
@@ -170,6 +183,38 @@ mod tests {
         sim.set_source(source, 5.0);
         sim.run_until(NS(45)).unwrap();
         assert_eq!(history(&sim, out), [(0, Level::Floating), (40, Level::High)]);
+    }
+
+    #[test]
+    fn a_component_with_two_supplies_runs_while_either_is_on() {
+        let mut sim = Sim::new();
+        let Rails { vcc, gnd } = sim.add_rails("VCC", "GND");
+        let battery = sim.add_net("BAT");
+        let [main, backup] = [vcc, battery].map(|supply| sim.add_source(supply, gnd, 5.0));
+        let mut u1 = sim.build_component("U1", None).on(Rails { vcc, gnd });
+        u1.power_from_any(&[vcc, battery], gnd);
+        let runs = u1.state(false);
+        let (on, mut off) = (runs.clone(), runs.clone());
+        u1.spawn_powered(move |_| {
+            on.clone().with(|runs| *runs = true);
+            pending()
+        });
+        u1.spawn(move |cx| async move {
+            loop {
+                cx.power_lost().await;
+                off.with(|runs| *runs = false);
+                cx.power_on().await;
+            }
+        });
+        let mut volts = |of_main, of_backup| {
+            sim.set_source(main, of_main);
+            sim.set_source(backup, of_backup);
+            sim.run_until(sim.now() + NS(10)).unwrap();
+            sim.with_state(&runs, |runs| *runs)
+        };
+        let ran = [(5.0, 0.0), (0.0, 5.0), (0.0, 0.0), (0.0, 5.0), (5.0, 5.0)]
+            .map(|(main, backup)| volts(main, backup));
+        assert_eq!(ran, [true, true, false, true, true]);
     }
 
     #[test]

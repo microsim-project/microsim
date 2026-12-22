@@ -79,6 +79,12 @@ pub struct Row {
 }
 
 impl Row {
+    /// A time of which the datasheet has only the typical value.
+    pub const fn typical(symbol: &'static str, typical: Time) -> Row {
+        let limits = Limits { minimum: None, typical: Some(typical), maximum: None };
+        Row { symbol, values: Values::Time(limits) }
+    }
+
     /// A time with a typical value and a maximum, as most delays have.
     pub const fn delay(symbol: &'static str, typical: Time, maximum: Time) -> Row {
         let limits = Limits { minimum: None, typical: Some(typical), maximum: Some(maximum) };

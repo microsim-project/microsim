@@ -127,18 +127,43 @@ impl Watched {
 /// off, that has no known voltage above `gnd`, or that is outside its range,
 /// whenever that begins.
 pub fn watch_supplies(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
+    watch(sim, supplies, None, gnd);
+}
+
+/// Watch `supplies` as [`watch_supplies`] does, and `backup`, such as a
+/// battery, which takes over when they are off.
+///
+/// While the backup is on, it is no finding that a supply is off. That the
+/// backup is off never is.
+pub fn watch_backed_up(sim: &mut Builder, supplies: Vec<Supplied>, backup: Supplied, gnd: NetId) {
+    watch(sim, supplies, Some(backup), gnd);
+}
+
+fn watch(sim: &mut Builder, supplies: Vec<Supplied>, backup: Option<Supplied>, gnd: NetId) {
     if supplies.is_empty() {
         return;
     }
-    let nets: BTreeSet<NetId> = supplies.iter().map(|supply| supply.net).collect();
-    let watched: Vec<_> =
+    let nets: BTreeSet<NetId> = supplies.iter().chain(&backup).map(|supply| supply.net).collect();
+    let mut watched: Vec<_> =
         supplies.into_iter().map(|supply| Watched::new(sim, supply, gnd)).collect();
+    let backup_on = backup.map(|backup| {
+        watched.push(Watched::new(sim, backup, gnd));
+        (watched.len() - 1, watched[watched.len() - 1].on)
+    });
     sim.spawn(|cx| async move {
         let mut before = vec![None; watched.len()];
         loop {
             let changes: Vec<_> = nets.iter().map(|&net| cx.changed(net)).collect();
-            for (watched, before) in watched.iter().zip(&mut before) {
+            // Whether each may be off now.
+            let may_be_off = |index| {
+                backup_on.is_some_and(|(backup, on)| {
+                    index == backup || cx.nets(|nets| nets.reading(on)) == Level::High
+                })
+            };
+            for (index, (watched, before)) in watched.iter().zip(&mut before).enumerate() {
                 let wrong = cx.nets(|nets| watched.wrong(nets));
+                let wrong =
+                    wrong.filter(|&kind| kind != FindingKind::Unpowered || !may_be_off(index));
                 if let Some(kind) = wrong
                     && wrong != *before
                 {
