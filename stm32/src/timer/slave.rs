@@ -17,7 +17,8 @@
 //! acts after the counter's tick at the same cycle, and after the capture that
 //! it causes, so that a capture takes the count before the reset.
 //!
-//! ETR is the signal `<TIMx>_ETR`, inverted by ETP. ETPS lets every rising edge
+//! ETR is the signal `<TIMx>_ETR`, or the source that the chip selects (see
+//! [`external_trigger_of`]), inverted by ETP. ETPS lets every rising edge
 //! through, or every second, fourth or eighth, as ETRF, whose edges are TRGI's
 //! or, with ECE set, CK_PSC: external clock mode 2, which works beside the
 //! reset, gated, trigger and combined modes. Edges of the prescaled signal that

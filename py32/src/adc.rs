@@ -89,15 +89,21 @@
 //! done its last transfer, and ADSTART stays set until ADSTP.
 //!
 //! The analog watchdog sets AWD for a result below LT or above HT, of all
-//! channels or of AWDCH, comparing 12 bits (section 14.7).
+//! channels or of AWDCH, comparing 12 bits (section 14.7). Its output is the
+//! signal `<name>_AWD_OUT`, which SYSCFG can make TIM1's ETR: high from a
+//! result outside the window until one inside it, whatever AWD is. As ADC_CR's
+//! ADSTP "may clear" the output (section 14.7.1), and the end of a single
+//! conversion clears ADEN, which would reset it, a high output is at an unknown
+//! level from either on.
+// TODO: measure on hardware what the output does then, and whether it falls as
+// AWDEN is cleared (the model: yes).
 //!
 //! The interrupt is any flag of ADC_ISR whose bit in ADC_IER is set, from the
 //! edge after the flag rises.
 //!
 //! Not modelled, and a fault: channel 4 of TIM1 as the hardware trigger
 //! (TIM1_CC4), the temperature sensor without a temperature for it to measure,
-//! and one that changes during the run. The watchdog's output goes to TIM1's
-//! ETR, which the timer faults on.
+//! and one that changes during the run.
 // TODO: measure on hardware what TIM1_CC4 is: a pulse as channel 4 matches or
 // captures, as the "event" of Puya's LL driver suggests, or OC4REF, which rises
 // at another time in PWM mode.
@@ -357,6 +363,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == "tS_temp");
     let ts_temp = ts_temp.and_then(|parameter| parameter.time()?.minimum);
     let request = cx.signal(&signal);
+    let watchdog = cx.signal(&format!("{name}_AWD_OUT"));
     let trigger = |timer| {
         let there = chip.peripherals.iter().any(|peripheral| peripheral.name == timer);
         there.then(|| cx.signal(&trigger_output_of(timer)))
@@ -364,6 +371,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let triggers = ["TIM1", "TIM3"].map(trigger);
     let wiring = Wiring {
         request: cx.sim.add_driver(request, INTERNAL),
+        watchdog: cx.sim.add_driver(watchdog, INTERNAL),
         ready: cx.signal(&ready_of(&signal)),
         triggers,
         rails: cx.sim.rails(cx.sim.component()),
@@ -382,6 +390,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 struct Wiring {
     /// The DMA request.
     request: DriverId,
+    /// The analog watchdog's output.
+    watchdog: DriverId,
     /// High while an enabled DMA channel with items left serves the request.
     ready: NetId,
     /// TRGO of TIM1 and of TIM3, on a chip with them.
@@ -538,7 +548,7 @@ impl<'a> Run<'a> {
             }
             let cycle = bus.cycle;
             let result = regs.noting(cycle, |regs| act(regs, bus));
-            regs.drive_request(bus);
+            regs.drive_outputs(bus);
             result
         });
         result.map_err(|fault| self.cx.fault(fault)).ok()
@@ -605,6 +615,9 @@ pub struct Regs {
     served: bool,
     /// The level of the DMA request.
     requested: Option<bool>,
+    /// The analog watchdog's output, and what it was last driven to.
+    watchdog: Drive,
+    watchdog_driven: Option<Drive>,
     /// The interrupt request before its last change, and the cycle of that
     /// change.
     interrupted_before: bool,
@@ -653,6 +666,8 @@ impl Regs {
             next: None,
             served: false,
             requested: None,
+            watchdog: Drive::Low,
+            watchdog_driven: None,
             interrupted_before: false,
             changed_at: 0,
         }
@@ -846,8 +861,15 @@ impl Regs {
             self.isr |= OVR;
         }
         self.isr |= EOC;
-        if raw.is_some_and(|raw| self.watched(channel) && self.outside(raw)) {
-            self.isr |= AWD;
+        if self.watched(channel) {
+            self.watchdog = match raw {
+                Some(raw) if self.outside(raw) => Drive::High,
+                Some(_) => Drive::Low,
+                None => Drive::Unknown,
+            };
+            if self.watchdog == Drive::High {
+                self.isr |= AWD;
+            }
         }
         self.next = self.following(Some(channel));
         let last = self.next.is_none();
@@ -901,6 +923,9 @@ impl Regs {
     fn stop(&mut self, cx: &mut BusCx) {
         self.adstart = false;
         self.aden = false;
+        if self.watchdog == Drive::High {
+            self.watchdog = Drive::Unknown;
+        }
         self.hold(false, cx);
     }
 
@@ -925,8 +950,12 @@ impl Regs {
         result
     }
 
-    /// Drive the DMA request, if it changed.
-    fn drive_request(&mut self, cx: &mut BusCx) {
+    /// Drive the DMA request and the watchdog's output, if they changed.
+    fn drive_outputs(&mut self, cx: &mut BusCx) {
+        if self.watchdog_driven != Some(self.watchdog) {
+            self.watchdog_driven = Some(self.watchdog);
+            cx.drive(self.wiring.watchdog, self.watchdog);
+        }
         let level = self.cfgr1 & DMAEN != 0 && self.isr & (EOC | OVR) == EOC;
         if self.requested != Some(level) {
             self.requested = Some(level);
@@ -1077,6 +1106,9 @@ impl Regs {
         if changed & SCANDIR != 0 {
             self.next = None;
         }
+        if value & AWDEN == 0 {
+            self.watchdog = Drive::Low;
+        }
         self.cfgr1 = value;
         Ok(())
     }
@@ -1173,7 +1205,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.check_access(addr, size, cx)?;
         let result = self.noting(cx.cycle, |regs| regs.read_register(offset, cx));
-        self.drive_request(cx);
+        self.drive_outputs(cx);
         result
     }
 
@@ -1186,7 +1218,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let offset = self.check_access(addr, size, cx)?;
         let result = self.noting(cx.cycle, |regs| regs.write_register(offset, value, cx));
-        self.drive_request(cx);
+        self.drive_outputs(cx);
         result
     }
 }

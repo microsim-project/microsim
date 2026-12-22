@@ -490,3 +490,24 @@ fn etr_clears_tim1s_outputs() {
     let text = bench(TIM3_BASE).set(reg::SMCR, OCCS).refused(reg::CCMR1, clear);
     assert!(text.contains("ETR, which the timer does not have"), "{text}");
 }
+
+/// RM section 10.1.2: ETR_SRC_TIM1 makes COMP1 or COMP2 the source of TIM1's
+/// ETR, instead of the pin. Section 17.3.13: "the ETR signal can be connected
+/// to the output of a comparator to be used for current handling".
+#[test]
+fn a_comparator_limits_the_current_cycle_by_cycle() {
+    for (source, selected, cleared) in [(1, 1, true), (2, 2, true), (1, 2, false), (1, 0, false)] {
+        let mut b = with_break_sources(TIM1_BASE, BKP);
+        b.alternate(8, 2).alternate(12, 2).drive("PA12", Drive::Low, 110);
+        b.mcu.write(0x4001_0018, Size::Word, selected << 9).unwrap();
+        b.at(120).set(reg::SMCR, OCCS).set(reg::ARR, 99).set(reg::CCR1, 50);
+        b.set(reg::CCMR1, oc1m(mode::PWM1) | timer::OC1CE).set(reg::BDTR, MOE);
+        b.set(reg::CCER, CC1E).at(200).set(reg::CR1, CEN).at(220);
+        raise(&mut b, source);
+        b.at(245);
+        let changes = b.history("PA8").into_iter().filter(|&(cycle, _)| cycle >= 220);
+        let changes: Vec<_> = changes.collect();
+        assert_eq!(!changes.is_empty(), cleared, "COMP{source}, ETR_SRC_TIM1 {selected}");
+        assert!(changes.iter().all(|&(_, level)| level == Level::Low));
+    }
+}

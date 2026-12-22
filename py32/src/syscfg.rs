@@ -15,7 +15,9 @@
 //! the output of either comparator, and with PVD_LOCK that of the voltage
 //! detector for all three. SYSCFG drives each timer's `<TIMx>_BRK_ACTH` high
 //! while a source of its own is. PVD_LOCK also has PWR keep PVDE as it is,
-//! until a system reset (section 10.1.2).
+//! until a system reset (section 10.1.2). It also selects the source of TIM1's
+//! ETR: the pin, a comparator's output or that of the ADC's analog watchdog,
+//! which SYSCFG passes on as `TIM1_ETR_SRC`.
 //!
 //! A byte or half-word access is the word that the AHB-to-APB bridge makes of
 //! it (section 11.3.4, see [`microsim_stm32::apb`]).
@@ -26,10 +28,9 @@
 //! is or by how much, so the model keeps them and they change nothing.
 // TODO: measure on hardware what DMAx_ACKLVL changes.
 //!
-//! Not modelled, and a fault: the system memory or the SRAM at address 0, a
-//! source of TIM1's ETR but the pin, reserved bits and requests, and a reset by
-//! RCC_APBRSTR2 with PVD_LOCK set, of which no section says whether it ends the
-//! lock.
+//! Not modelled, and a fault: the system memory or the SRAM at address 0,
+//! reserved bits and requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set,
+//! of which no section says whether it ends the lock.
 
 use std::iter;
 
@@ -40,7 +41,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
-use microsim_stm32::timer::internal_break_of;
+use microsim_stm32::timer::{external_trigger_of, internal_break_of};
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -63,6 +64,7 @@ const LOCKUP_LOCK: u32 = 1 << 0;
 const PVD_LOCK: u32 = 1 << 2;
 /// COMP1_BRK_TIM1, COMP2_BRK_TIM1, and the same for TIM16 and TIM17.
 const COMP_BRK: u32 = 0x3F << 3;
+const ETR_SRC_TIM1: u32 = 0b11 << 9;
 
 /// The timers with a break, and the bits that connect the voltage detector,
 /// COMP1 and COMP2 to it.
@@ -94,6 +96,11 @@ pub struct Syscfg {
     sources: [NetId; 3],
     /// The internal breaks of [`BREAKS`], and what each was last driven to.
     breaks: [(DriverId, Option<bool>); 3],
+    /// The sources of TIM1's ETR by ETR_SRC_TIM1: the pin, COMP1, COMP2 and the
+    /// ADC's watchdog.
+    triggers: [NetId; 4],
+    /// TIM1's ETR, and what it was last driven to.
+    trigger: (DriverId, Option<Drive>),
     cfgr1: u32,
     cfgr2: u32,
     cfgr3: u32,
@@ -101,6 +108,7 @@ pub struct Syscfg {
 
 /// Add SYSCFG.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let trigger = cx.signal(&external_trigger_of("TIM1"));
     let syscfg = Syscfg {
         base: description.base,
         names: Names::new(description),
@@ -111,6 +119,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             let net = cx.signal(&internal_break_of(timer));
             (cx.sim.add_driver(net, Electrical::PLACEHOLDER), None)
         }),
+        triggers: ["TIM1_ETR", "COMP1_OUT", "COMP2_OUT", "ADC_AWD_OUT"]
+            .map(|signal| cx.signal(signal)),
+        trigger: (cx.sim.add_driver(trigger, Electrical::PLACEHOLDER), None),
         cfgr1: 0,
         cfgr2: 0,
         cfgr3: 0,
@@ -119,14 +130,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
 }
 
-/// Drive the timers' breaks, again when a register or a source changes.
+/// Drive the timers' breaks and TIM1's ETR, again when a register or a source
+/// changes.
 async fn behaviour(cx: Cx<Syscfg>) {
     loop {
-        let sources = cx.access(|syscfg, bus| {
+        let (breaks, trigger) = cx.access(|syscfg, bus| {
             syscfg.drive_breaks(bus);
-            syscfg.sources
+            syscfg.drive_trigger(bus);
+            (syscfg.sources, syscfg.selected_trigger())
         });
-        let changes = sources.into_iter().map(|net| cx.changed(net));
+        let changes = breaks.into_iter().chain([trigger]).map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(changes)).await;
     }
 }
@@ -148,6 +161,25 @@ impl Syscfg {
                 *driven = Some(breaks);
                 cx.drive(*driver, if breaks { Drive::High } else { Drive::Low });
             }
+        }
+    }
+
+    /// The source of TIM1's ETR.
+    fn selected_trigger(&self) -> NetId {
+        self.triggers[((self.cfgr2 & ETR_SRC_TIM1) >> 9) as usize]
+    }
+
+    fn drive_trigger(&mut self, cx: &mut BusCx) {
+        let drive = match cx.nets.level(self.selected_trigger()) {
+            Level::Low => Drive::Low,
+            Level::High => Drive::High,
+            Level::Floating => Drive::HighZ,
+            Level::Unknown | Level::Conflict => Drive::Unknown,
+        };
+        let (driver, driven) = &mut self.trigger;
+        if *driven != Some(drive) {
+            *driven = Some(drive);
+            cx.drive(*driver, drive);
         }
     }
 
@@ -187,10 +219,9 @@ impl Syscfg {
             }
             reg::CFGR2 => {
                 refuse(value & (1 << 1 | !0x7FF) != 0, "a reserved bit of SYSCFG_CFGR2")?;
-                refuse(value & 0b11 << 9 != 0, "a source of TIM1's ETR (ETR_SRC_TIM1)")?;
                 // "Set by software and cleared by system reset."
                 let locks = (self.cfgr2 | value) & (LOCKUP_LOCK | PVD_LOCK);
-                self.cfgr2 = value & COMP_BRK | locks;
+                self.cfgr2 = value & (COMP_BRK | ETR_SRC_TIM1) | locks;
                 if locks & PVD_LOCK != 0 {
                     cx.shared_mut::<Shared>().detector_locked = true;
                 }
@@ -279,11 +310,11 @@ mod tests {
         }
     }
 
-    /// Section 10.1.2: COMPx_BRK_TIMx are plain bits.
+    /// Section 10.1.2: COMPx_BRK_TIMx and ETR_SRC_TIM1 are plain bits.
     #[test]
-    fn software_sets_and_clears_the_comparators_breaks() {
+    fn software_sets_and_clears_the_comparators_breaks_and_the_etr_source() {
         let mut mcu = chip();
-        for value in [COMP_BRK, 0] {
+        for value in [COMP_BRK | ETR_SRC_TIM1, 0] {
             mcu.write(SYSCFG + reg::CFGR2, Size::Word, value).unwrap();
             assert_eq!(mcu.read(SYSCFG + reg::CFGR2, Size::Word), Ok(value));
         }
@@ -344,7 +375,6 @@ mod tests {
             (reg::CFGR1, 0b11, "MEM_MODE"),
             (reg::CFGR1, 1 << 17, "reserved bit of SYSCFG_CFGR1"),
             (reg::CFGR2, 1 << 1, "reserved bit of SYSCFG_CFGR2"),
-            (reg::CFGR2, 1 << 9, "ETR_SRC_TIM1"),
             (reg::CFGR3, 0b10111, "reserved DMA request"),
             (reg::CFGR3, 0b11100 << 16, "reserved DMA request"),
             (reg::CFGR3, 1 << 6, "reserved bit of SYSCFG_CFGR3"),

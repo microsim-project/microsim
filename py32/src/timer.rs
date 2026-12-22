@@ -20,7 +20,8 @@
 //!
 //! TIM1, TIM16 and TIM17 have internal break sources besides BKIN, which
 //! SYSCFG_CFGR2 selects (see [`crate::syscfg`]). BKE enables them too, and BKP
-//! does not invert them, as figures 17-1 and 20-1 OR them in after it.
+//! does not invert them, as figures 17-1 and 20-1 OR them in after it. SYSCFG
+//! also selects the source of TIM1's ETR.
 // TODO: measure on hardware: whether these timers miss the second of two
 // matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
 // (the model: no, as no document of Puya's says so), what byte accesses do, and
@@ -90,6 +91,8 @@ pub const TIM1: Capabilities = Capabilities {
     break_inputs: 1,
     // Figure 17-1.
     internal_break: true,
+    // Section 10.1.2: ETR_SRC_TIM1 in SYSCFG_CFGR2.
+    external_trigger: true,
     af1: None,
     af2: 0,
     etr_sources: &[],

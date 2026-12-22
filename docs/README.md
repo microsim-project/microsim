@@ -147,8 +147,8 @@ The chips that are currently implemented are:
   watchdog, analog comparator, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Puya [PY32F030][py32f0], [PY32F003][py32f0] and [PY32F002A][py32f0], in
-  the `microsim-py32` crate, without TIM1's ETR or its channel 4 as the ADC's
-  hardware trigger.
+  the `microsim-py32` crate, without TIM1's channel 4 as the ADC's hardware
+  trigger.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.

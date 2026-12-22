@@ -616,6 +616,10 @@ pub struct Capabilities {
     /// The signals of the internal triggers ITR0 to ITR3, on a timer with the
     /// slave mode controller: `None` for one that is reserved.
     pub triggers: [Option<&'static str>; 4],
+    /// Whether ETR is the signal `<TIMx>_ETR_SRC`, on which the chip's own
+    /// model puts the source that it selects, rather than the pin's
+    /// `<TIMx>_ETR` (see [`external_trigger_of`]).
+    pub external_trigger: bool,
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
     /// Why OCREF clear cannot use the input that it has with OCCS clear, or
@@ -701,6 +705,7 @@ pub mod c0 {
         null_smcr: false,
         // Table 81. TIM15 and TIM2 are on larger chips than the STM32C031.
         triggers: [None, None, Some("TIM3_TRGO"), Some("TIM17_CH1")],
+        external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
         clear_input: None,
@@ -797,6 +802,7 @@ pub mod c0 {
         null_smcr: false,
         // Table 85. TIM2 and TIM15 are on larger chips than the STM32C031.
         triggers: [Some("TIM1_TRGO"), None, None, Some("TIM14_CH1")],
+        external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
         clear_input: None,
@@ -854,6 +860,7 @@ pub mod c0 {
         smcr: 0,
         null_smcr: false,
         triggers: [None; 4],
+        external_trigger: false,
         ocref_clear: false,
         clear_input: None,
         retriggerable: false,
@@ -898,6 +905,7 @@ pub mod c0 {
         smcr: 0,
         null_smcr: false,
         triggers: [None; 4],
+        external_trigger: false,
         ocref_clear: false,
         clear_input: None,
         retriggerable: false,
@@ -1018,6 +1026,7 @@ pub mod g0 {
         smcr: 0,
         null_smcr: false,
         triggers: [None; 4],
+        external_trigger: false,
         ocref_clear: false,
         clear_input: None,
         retriggerable: false,
@@ -1070,6 +1079,7 @@ pub mod g0 {
         // Table 130.
         triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
+        external_trigger: false,
         ocref_clear: false,
         clear_input: None,
         retriggerable: true,
@@ -1507,9 +1517,17 @@ fn slave_inputs(
         channels.map(|(index, &net)| slave::Input::new(slave::Source::Channel(index), net));
     let mut found: Vec<_> = internal.chain(channels).collect();
     if caps.smcr & ECE != 0 {
-        found.push(slave::Input::new(slave::Source::External, cx.signal(&format!("{name}_ETR"))));
+        let signal =
+            if caps.external_trigger { external_trigger_of(name) } else { format!("{name}_ETR") };
+        found.push(slave::Input::new(slave::Source::External, cx.signal(&signal)));
     }
     found
+}
+
+/// The signal of the selected source of ETR of the timer `name`: see
+/// [`Capabilities::external_trigger`].
+pub fn external_trigger_of(name: &str) -> String {
+    format!("{name}_ETR_SRC")
 }
 
 /// The signal of the internal break sources of the timer `name`: see

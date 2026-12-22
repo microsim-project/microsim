@@ -545,6 +545,61 @@ fn a_watchdog_that_cannot_work_is_a_fault() {
     assert!(b.refused(reg::CR, ADSTART).contains("watchdog on channel 0 alone"));
 }
 
+/// The levels of the watchdog's output from its first conversion on.
+fn watchdog_output(b: &Bench) -> Vec<Level> {
+    let net = b.mcu.nets().find("ADC_AWD_OUT").unwrap();
+    let levels = b.mcu.nets().history(net).iter().map(|&(_, level)| level);
+    levels.skip_while(|&level| level != Level::High).collect()
+}
+
+/// RM section 14.7.1: ADC_AWD_OUT is set by a conversion that "exceeds the
+/// programmed threshold", "reset within the programmed threshold" and "will
+/// remain at 1 if the next protected transition still exceeds" it. "Channels
+/// not selected as analog watchdog do not affect" it, and "the AWD flag has no
+/// effect" on it.
+#[test]
+fn the_watchdogs_output_follows_the_watched_results() {
+    // Channel 1 is inside the window and channel 2 outside.
+    let mut b = with_inputs(&[("PA1", 1.0), ("PA2", 3.0)]);
+    b.set(reg::CFGR1, CONT | OVRMOD | AWDEN).set(reg::TR, code(2.0) << 16);
+    b.start();
+    b.wait(4 * CONVERSION + 8);
+    assert_eq!(watchdog_output(&b), [Level::High, Level::Low, Level::High]);
+    assert_eq!(b.read(reg::ISR) & AWD, AWD, "never cleared");
+
+    let mut b = with_inputs(&[("PA1", 1.0), ("PA2", 3.0)]);
+    b.set(reg::CFGR1, CONT | OVRMOD | AWDEN | AWDSGL | 2 << 26).set(reg::TR, code(2.0) << 16);
+    b.start();
+    b.wait(4 * CONVERSION + 8);
+    assert_eq!(watchdog_output(&b), [Level::High], "channel 1 does not reset it");
+}
+
+/// RM section 14.7.1: "stopping conversion (ADSTP set to 1) may clear the
+/// ADC_AWDx_OUT state."
+#[test]
+fn the_watchdogs_output_is_unknown_once_its_conversions_stop() {
+    let mut b = with_inputs(&[("PA1", 3.0)]);
+    b.set(reg::CFGR1, CONT | OVRMOD | AWDEN).set(reg::TR, code(2.0) << 16);
+    b.start();
+    b.wait(CONVERSION + 8).set(reg::CR, ADSTP).wait(4 * CONVERSION);
+    assert_eq!(watchdog_output(&b), [Level::High, Level::Unknown]);
+}
+
+/// RM sections 14.7.1 and 10.1.2: with ETR_SRC_TIM1 = 11, the watchdog's output
+/// is TIM1's ETR, here its external clock.
+#[test]
+fn the_watchdog_clocks_tim1() {
+    let mut b = with_inputs(&[("PA1", 1.0), ("PA2", 3.0)]);
+    b = b.enable(RCC_APBENR2, 1 << 11 | 1);
+    b.mcu.write(0x4001_0018, Size::Word, 0b11 << 9).unwrap(); // SYSCFG_CFGR2
+    b.mcu.write(TIM1 + 0x08, Size::Word, 1 << 14).unwrap(); // TIM1_SMCR: ECE
+    b.mcu.write(TIM1, Size::Word, 1).unwrap(); // TIM1_CR1: CEN
+    b.set(reg::CFGR1, CONT | OVRMOD | AWDEN).set(reg::TR, code(2.0) << 16);
+    b.start();
+    b.wait(6 * CONVERSION + 8);
+    assert_eq!(b.mcu.read(TIM1 + 0x24, Size::Word), Ok(3), "every second conversion");
+}
+
 // ---- hardware triggers ----
 
 const TIM1: u32 = 0x4001_2C00;
