@@ -448,13 +448,13 @@ fn switching_between_gnd_and_vcc_captures() {
     assert_eq!(r(&mcu, 7) & 0x0009, 0x0009);
 }
 
-/// A capture input that no pin carries, such as Timer0_A3's CCI1B, CAOUT,
-/// is not modelled. SLAS735J table 12.
+/// A capture input that no pin carries and no model drives, such as
+/// Timer0_A3's CCI0B, ACLK, is not modelled. SLAS735J table 12.
 #[test]
 fn capturing_an_internal_signal_faults() {
     assert!(unmodelled(msp430_asm!(
         "mov #0x5a80, &0x0120
-         mov #0x5100, &0x0164
+         mov #0x5100, &0x0162
          mov #0x0220, &0x0160
          jmp ."
     )));

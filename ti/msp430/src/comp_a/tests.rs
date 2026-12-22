@@ -497,3 +497,31 @@ fn the_registers_keep_their_values_through_a_puc() {
     assert_eq!(b.get(P1DIR), 0);
     assert_eq!((b.get(CAPD), b.get(CACTL1)), (0x81, ctl1::CAIE));
 }
+
+// ---- Timer_A ----
+
+/// CAOUT is Timer0_A3's CCI1B, SLAS735J table 12, so the timer captures the
+/// moment that CA0 crosses VCAREF, as for a slope conversion: TACCR1
+/// captures TAR, counting SMCLK at 1 MHz, as CAOUT rises 120 ns after the
+/// step at 300 µs, before the next count. SLAU144K sections 12.2.4 and
+/// 21.2.8.
+#[test]
+fn timer0_a3_captures_caout_as_cci1b() {
+    let mut b = bench();
+    b.volts("P1.0", 0.5).put(CACTL2, ctl2::P2CA0);
+    b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON);
+    let stop = b.mcu.run_to(Time::from_us(100));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    // TACCTL1: CM = rising, CCIS = CCI1B, CAP. TACTL: SMCLK, continuous,
+    // TACLR.
+    b.mcu.write(0x0164, Size::Half, 0x5100).unwrap();
+    b.mcu.write(0x0160, Size::Half, 0x0224).unwrap();
+    let stop = b.mcu.run_to(Time::from_us(300));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    let tar = b.mcu.read(0x0170, Size::Half).unwrap();
+    assert!(tar > 150, "the timer counts: {tar}");
+    b.volts("P1.0", 1.0).run_us(50);
+    let cctl1 = b.mcu.read(0x0164, Size::Half).unwrap();
+    assert_eq!(cctl1 & 0x0001, 0x0001, "CCIFG");
+    assert_eq!(b.mcu.read(0x0174, Size::Half).unwrap(), tar);
+}

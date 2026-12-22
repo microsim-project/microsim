@@ -37,8 +37,9 @@
 //! before TACCRx is read sets COV (section 12.2.4). CCIxA and CCIxB are the
 //! pins that carry them, while their port gives the pins to the timer, and
 //! GND and VCC let software capture by switching between them (section
-//! 12.2.4.1). An edge at the same time as a count captures the count after
-//! it.
+//! 12.2.4.1). Timer0_A3's CCI1B is Comparator_A+'s CAOUT instead (SLAS735J
+//! table 12, see [`crate::comp_a`]). An edge at the same time as a count
+//! captures the count after it.
 //!
 //! # Interrupts
 //!
@@ -54,7 +55,7 @@
 //! leaves a byte write unsettled: it faults. They reset with a power-on
 //! reset only, table 12-3, and keep their values through a PUC.
 //!
-//! Not modelled, and a fault: the clocks TACLK and INCLK, an internal
+//! Not modelled, and a fault: the clocks TACLK and INCLK, another internal
 //! signal as a capture input, such as Timer0_A3's CCI0B, ACLK, a capture
 //! input whose pin its port does not give to the timer, captures that SCS
 //! synchronises to the clock, TACCR0 capturing while it sets the period, a
@@ -93,6 +94,7 @@
 // what OUTx is with CCRx equal to TACCR0 in modes 2, 3, 6 and 7, and what
 // TAR reads after a write of 0 to TACCR0 has stopped it.
 
+use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -225,13 +227,24 @@ impl Channel {
     }
 }
 
-/// A capture input that a pin may carry.
+/// A capture input that a pin may carry, or another peripheral's output.
 #[derive(Clone, Debug)]
 struct Input {
     /// Its name, like `TA0.CCI1A`.
     name: String,
-    /// The pin that carries it, if the package bonds one.
+    /// The pin that carries it, if the package bonds one, or the net of the
+    /// output.
     pin: Option<Pin>,
+    /// It is another peripheral's output, which no port gives to the timer.
+    internal: bool,
+}
+
+impl Input {
+    /// Whether the timer has it: a pin's while its port gives it to the
+    /// timer.
+    fn given(&self, cx: &BusCx) -> bool {
+        self.internal || cx.shared::<Shared>().inputs.contains(&self.name)
+    }
 }
 
 /// The timer's registers.
@@ -290,13 +303,15 @@ pub fn blocks(description: &Description) -> usize {
     description.registers.iter().filter(cctl).count()
 }
 
-/// The timer `description` of `device`, which reads its capture inputs
-/// from the pins in `pins` and drives OUTx with `drivers`, one for each
-/// block.
+/// The timer `description` of `device`, with `drivers` for OUTx, one for
+/// each block.
+///
+/// It reads its capture inputs from the pins in `pins`, or from the
+/// outputs in `internal`, by the input's signal, such as `CCI1B`.
 pub fn new(
     device: &Chip,
     description: &Description,
-    pins: &Pins,
+    (pins, internal): (&Pins, &BTreeMap<String, Pin>),
     drivers: Vec<DriverId>,
 ) -> Result<Timer, String> {
     let name = &description.name;
@@ -317,11 +332,14 @@ pub fn new(
     };
     let vectors = [vector("ccr0")?, vector("taiv")?];
     let input = |signal: String| {
+        if let Some(&pin) = internal.get(&signal) {
+            return Input { name: format!("{name}.{signal}"), pin: Some(pin), internal: true };
+        }
         let carries = |pad: &&Pad| {
             pad.functions.iter().any(|f| f.peripheral.as_ref() == Some(name) && f.signal == signal)
         };
         let pin = device.pads.iter().find(carries).and_then(|pad| pins.get(&pad.name)).copied();
-        Input { name: format!("{name}.{signal}"), pin }
+        Input { name: format!("{name}.{signal}"), pin, internal: false }
     };
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
     let regs = Regs {
@@ -621,7 +639,7 @@ impl Regs {
             1 => &self.inputs[x][1],
             ccis => return Some(ccis == 3),
         };
-        let pin = input.pin.filter(|_| cx.shared::<Shared>().inputs.contains(&input.name))?;
+        let pin = input.pin.filter(|_| input.given(cx))?;
         let (Pin { net, input }, time) = (pin, cx.time());
         match cx.nets.reading_at(input, time) {
             Level::High => Some(true),
@@ -687,7 +705,7 @@ impl Regs {
                 if !edge || !self.channels[x].captures(level) {
                     continue;
                 }
-                if !cx.shared::<Shared>().inputs.contains(&input.name) {
+                if !input.given(cx) {
                     return Err(PeripheralFault::Unmodelled {
                         what: "an edge at a Timer_A capture input whose pin its port has not \
                                given to the timer",

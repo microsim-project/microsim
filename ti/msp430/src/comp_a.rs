@@ -53,7 +53,8 @@
 //! a net of its own for each, named like `COMP_A.CA3.AE`, which the pin's
 //! port reads (see [`crate::port`]). CAOUT is a net of its own too,
 //! `COMP_A.CAOUT`, which the ports drive P1.3, P1.7 and P3.7 from where
-//! PxSEL gives them to it (SLAS735J tables 17, 19 and 23).
+//! PxSEL gives them to it (SLAS735J tables 17, 19 and 23), and which is
+//! Timer0_A3's capture input CCI1B (table 12, see [`crate::timer_a`]).
 //!
 //! # Interrupts and resets
 //!

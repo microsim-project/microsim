@@ -579,7 +579,10 @@ fn push_wired(
 ) -> Result<PeripheralId, String> {
     let name = &peripheral.name;
     Ok(match &peripheral.kind[..] {
-        "timer_a3" => peripherals.push(name, new_timer(device, peripheral, pins, functions, sim)?),
+        "timer_a3" => {
+            let new = new_timer(device, peripheral, (pins, functions), rails, sim)?;
+            peripherals.push(name, new)
+        }
         "comparator_a_plus" => {
             let new = new_comp_a(device, peripheral, (pins, functions), (rails, params), sim)?;
             peripherals.push(name, new)
@@ -855,18 +858,30 @@ fn write_segment_a(
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
-/// `functions` and reads the pins in `pins`.
+/// `functions` and reads the pins in `pins`. Timer0_A3's CCI1B is
+/// Comparator_A+'s CAOUT, read against `rails` by the ports' thresholds.
+/// SLAS735J table 12.
 fn new_timer(
     device: &Description,
     peripheral: &PeripheralDescription,
-    pins: &Pins,
-    functions: &Functions,
+    (pins, functions): (&Pins, &Functions),
+    rails: Rails,
     sim: &mut Builder,
 ) -> Result<timer_a::Timer, String> {
     let name = &peripheral.name;
-    let outputs = (0..timer_a::blocks(peripheral))
-        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL));
-    timer_a::new(device, peripheral, pins, outputs.collect())
+    let outputs: Vec<_> = (0..timer_a::blocks(peripheral))
+        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
+        .collect();
+    let mut internal = BTreeMap::new();
+    let comparator = device.peripherals.iter().find(|p| p.kind == "comparator_a_plus");
+    let caout = comparator.and_then(|c| functions.outputs.get(&format!("{}.CAOUT", c.name)));
+    if let (Some(&net), Some("0")) = (caout, peripheral.n.as_deref()) {
+        let thresholds = device.thresholds.iter().map(Thresholds::by_supply).collect();
+        let now = sim.now();
+        let input = sim.nets_mut().add_input(net, rails, thresholds, now);
+        internal.insert("CCI1B".to_owned(), Pin { net, input });
+    }
+    timer_a::new(device, peripheral, (pins, &internal), outputs)
 }
 
 /// What a memory is.
