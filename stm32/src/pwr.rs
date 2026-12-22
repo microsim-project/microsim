@@ -147,8 +147,8 @@
 //! while VOSF is set is a fault, as the manual does not say what becomes of the
 //! regulator's change.
 //!
-//! ES0418 rev 6 section 2.2.12, on revision Y: leaving Stop 1 less than 400 µs
-//! after going into it "may leave the internal voltage reference in an
+//! ES0418 rev 6 section 2.2.12, on revisions B and Y: leaving Stop 1 less than
+//! 400 µs after going into it "may leave the internal voltage reference in an
 //! erroneous state", under "rare internal timing conditions". That is a
 //! finding, [`FindingKind::Erratum`](microsim_core::FindingKind::Erratum). Section
 //! 2.2.6 is RCC's: see [`crate::rcc`]. Section 2.2.13, a few microamperes more
@@ -303,9 +303,9 @@ pub const G0_STOP_1: StopMode = StopMode {
     shortest: None,
 };
 
-/// Stop 1 mode of the G071's revision Y: [`G0_STOP_1`] with an erratum, ES0418
-/// rev 6 section 2.2.12, which revision X does not have (table 3).
-const G0_STOP_1_Y: StopMode = StopMode {
+/// Stop 1 mode of the G071's revisions B and Y: [`G0_STOP_1`] with an erratum,
+/// ES0418 rev 6 section 2.2.12, which revision X does not have (table 3).
+const G0_STOP_1_B_Y: StopMode = StopMode {
     shortest: Some((
         Time::from_us(400),
         "Stop 1 mode for less than 400 µs (ES0418 rev 6 section 2.2.12)",
@@ -455,8 +455,8 @@ pub const C0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "BKP3R", offset: reg::BKP3R, reset: Some(0) },
 ];
 
-/// [`G0`] on the G071's revision Y.
-pub const G0_Y: Layout = Layout { stop_modes: &[G0_STOP_0, G0_STOP_1_Y], ..G0 };
+/// [`G0`] on the G071's revisions B and Y.
+pub const G0_B_Y: Layout = Layout { stop_modes: &[G0_STOP_0, G0_STOP_1_B_Y], ..G0 };
 
 /// The registers of the G0's PWR.
 pub const G0_REGISTERS: &[ModelledRegister] = &[

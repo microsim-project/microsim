@@ -159,7 +159,7 @@ seed and the part's reference, whatever is chosen for the other parameters.
 
 A chip's errata differ between its silicon revisions. A part is of the revision
 that its description is of, usually the latest, unless `.revision("Y")?` chooses
-another that the description lists. The STM32G071's lists Y and X. The model
+another that the description lists. The STM32G071's lists B, Y and X. The model
 then has the errata of that revision, and DBG_IDCODE reads as it.
 
 A family takes part through a `Blueprint`: its configuration, with what the

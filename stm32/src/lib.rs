@@ -111,6 +111,9 @@ use lsi::Lsi;
 pub struct Shared {
     pub clocks: Clocks,
     pub gates: Gates,
+    /// The gates of the timers that SYSCLK clocks, by an erratum: see
+    /// [`timer`].
+    pub on_sysclk: Vec<Gate>,
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: oscillator::Oscillator,
@@ -188,6 +191,7 @@ impl Shared {
         Shared {
             clocks: Clocks::new(hclk, family.flash_limits),
             gates: Gates::default(),
+            on_sysclk: Vec::new(),
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
             lse: None,

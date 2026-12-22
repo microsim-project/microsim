@@ -45,7 +45,9 @@
 // the HSE as SYSCLK (the model: no, as it names the HSE clock only).
 //!
 //! The peripheral clock enable registers switch the clock gates of the
-//! peripherals, from [`Description::gates`].
+//! peripherals, from [`Description::gates`]. On the G071's revision B, TIM16's
+//! and TIM17's refuse to open with an AHB prescaler above 1: see
+//! [`crate::timer`].
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
 //! reset, and which only a power reset clears (section 6.4.23). The resets
@@ -415,6 +417,13 @@ fn ppre(cfgr: u32) -> u64 {
         n => 1 << (n - 3),
     }
 }
+
+/// An AHB prescaler above 1 with a timer clocked that is on SYSCLK: the model
+/// counts HCLK cycles.
+const TIMER_ON_SYSCLK: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "an AHB prescaler (RCC_CFGR HPRE) above 1 while TIM16 or TIM17 is clocked, which are on \
+           SYSCLK on revision B (ES0418 rev 6 section 2.8.6)",
+};
 
 /// HCLK's frequency, from SYSCLK at `numerator / denominator` hertz.
 fn hclk((numerator, denominator): (u64, u64), cfgr: u32) -> Result<u64, PeripheralFault> {
@@ -1155,6 +1164,10 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let hz = self.hclk(cr, source, cfgr)?;
+        let shared = cx.shared::<Shared>();
+        if hpre(cfgr) > 1 && shared.on_sysclk.iter().any(|&gate| shared.gates.is_on(gate)) {
+            return Err(TIMER_ON_SYSCLK);
+        }
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
@@ -1444,8 +1457,11 @@ impl Rcc {
         }
         // TODO: check on hardware how many cycles pass before a newly
         // clocked peripheral can be accessed. The model allows it at once.
-        for (bit, peripheral, _) in &enable.gates {
+        for (bit, peripheral, gate) in &enable.gates {
             let on = new >> bit & 1 != 0;
+            if on && hpre(self.cfgr) > 1 && cx.shared::<Shared>().on_sysclk.contains(gate) {
+                return Err(TIMER_ON_SYSCLK);
+            }
             if *peripheral == "FLASH" && !on {
                 // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared
                 // when the flash memory is in power down mode".

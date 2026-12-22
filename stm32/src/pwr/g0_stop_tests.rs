@@ -234,15 +234,15 @@ fn stop_from_the_hse_with_hsidiv_is_refused() {
     assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
 }
 
-/// Leaving Stop 1 less than 400 µs after going into it is a finding on revision
-/// Y, which a test can allow. Stop 0 may be as short as it likes, and so may
-/// Stop 1 on revision X.
+/// Leaving Stop 1 less than 400 µs after going into it is a finding on
+/// revisions B and Y, which a test can allow. Stop 0 may be as short as it
+/// likes, and so may Stop 1 on revision X.
 ///
 /// ES0418 rev 6 section 2.2.12: "Ensure that at least 400 µs elapses between
 /// entering Low-power run, Stop 1, or Standby mode and returning to Run
 /// mode." Table 3: a limitation of revisions B and Y, and not of X.
 #[test]
-fn a_short_stop_1_is_a_finding_on_revision_y() {
+fn a_short_stop_1_is_a_finding_on_revisions_b_and_y() {
     let in_stop = |revision: &str, lpms: u32, time: Time| {
         let mut b = bench_as(Config::new(device()).revision(revision).unwrap());
         b.modify(PWR_CR1, LPMS, lpms).stop();
@@ -265,6 +265,9 @@ fn a_short_stop_1_is_a_finding_on_revision_y() {
     b.mcu.sim.allow(FindingKind::Erratum);
     b.wake();
     in_stop("Y", STOP_1, SHORTEST + Time::from_us(1)).wake();
+    let mut b = in_stop("B", STOP_1, SHORTEST - Time::from_us(1));
+    b.press();
+    assert!(b.run(Time::from_us(15)).is_err());
     in_stop("Y", STOP_0, Time::from_us(30)).wake();
     in_stop("X", STOP_1, Time::from_us(30)).wake();
 }

@@ -6,7 +6,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use crate::stm32g071::{Config, device};
@@ -30,7 +30,12 @@ const APBENR2: u32 = 0x4002_1040;
 /// clocked, APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11 and 16 to 18,
 /// sleeping in a WFI loop.
 fn chip() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    chip_as(Config::new(device()))
+}
+
+/// [`chip`] with the chip that `config` describes.
+fn chip_as(config: Config) -> Standalone {
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
         .word 0x20001000, main
@@ -506,4 +511,84 @@ fn tim15_names_its_other_inputs() {
     assert_eq!(write(&mut mcu, TIM15 + 0x68, 0b0011), reserved);
     let comparators = refused("TIM15", "COMP1 or COMP2 as a timer break input (BKCMPxE, BK2CMPxE)");
     assert_eq!(write(&mut mcu, TIM15 + 0x60, 1 | 1 << 1), comparators);
+}
+
+/// RCC_CFGR, RM0444 rev 6 section 5.4.3: HPRE is bits 11:8 and PPRE bits 14:12.
+const CFGR: u32 = 0x4002_1008;
+const HPRE_2: u32 = 0b1000 << 8;
+const PPRE_4: u32 = 0b101 << 12;
+const PPRE_8: u32 = 0b110 << 12;
+
+/// A G071 of `revision`.
+fn revision(revision: &str) -> Standalone {
+    chip_as(Config::new(device()).revision(revision).unwrap())
+}
+
+/// What the counter of `timer` counts in 10 µs, with the APB prescaler at 4.
+fn counted(mcu: &mut Standalone, timer: u32) -> u32 {
+    write(mcu, CFGR, PPRE_4).unwrap();
+    write(mcu, timer, 1).unwrap();
+    let start = mcu.now();
+    assert_eq!(mcu.run_to(start + Time::from_us(10)), Ok(Stop::Deadline));
+    mcu.read(timer + 0x24, Size::Word).unwrap()
+}
+
+/// On revision B, TIM16 and TIM17 count SYSCLK whatever the APB prescaler. The
+/// other timers and revisions count TIMPCLK, twice PCLK.
+///
+/// ES0418 rev 6 section 2.8.6 and table 3. RM0444 rev 6 section 5.2.
+#[test]
+fn tim16_and_tim17_count_sysclk_on_revision_b_only() {
+    // 10 µs of SYSCLK at 16 MHz, and of TIMPCLK at 8 MHz, but for a few cycles
+    // of the accesses.
+    let (sysclk, timpclk) = (155..=165, 75..=85);
+    for (name, timer, expected) in [
+        ("B", TIM16, &sysclk),
+        ("B", TIM17, &sysclk),
+        ("B", TIM15, &timpclk),
+        ("Y", TIM16, &timpclk),
+        ("X", TIM16, &timpclk),
+        ("X", TIM17, &timpclk),
+    ] {
+        let count = counted(&mut revision(name), timer);
+        assert!(expected.contains(&count), "revision {name}, {timer:#x}: {count}");
+    }
+}
+
+/// ES0418 rev 6 section 2.8.6: "fully functional as long as the
+/// SYSCLK-to-PCLK frequency ratio remains smaller than or equal to four".
+#[test]
+fn a_ratio_of_sysclk_to_pclk_above_4_is_a_finding_for_tim16_on_revision_b() {
+    let start = |name: &str| {
+        let mut mcu = revision(name);
+        write(&mut mcu, CFGR, PPRE_8).unwrap();
+        write(&mut mcu, TIM16, 1)?;
+        let end = mcu.now() + Time::from_us(1);
+        mcu.run_to(end)
+    };
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = start("B")
+    else {
+        panic!("no finding")
+    };
+    assert_eq!(kind, FindingKind::Erratum);
+    assert!(by.contains("ES0418 rev 6 section 2.8.6"), "{by}");
+    assert_eq!(start("Y"), Ok(Stop::Deadline));
+}
+
+/// On revision B the model refuses an AHB prescaler with TIM16 or TIM17
+/// clocked, as it counts HCLK cycles, not SYSCLK's: ES0418 rev 6 section 2.8.6.
+#[test]
+fn an_ahb_prescaler_is_refused_with_tim16_or_tim17_clocked_on_revision_b() {
+    let what = "an AHB prescaler (RCC_CFGR HPRE) above 1 while TIM16 or TIM17 is clocked, which \
+                are on SYSCLK on revision B (ES0418 rev 6 section 2.8.6)";
+    let mut mcu = revision("B");
+    assert_eq!(write(&mut mcu, CFGR, HPRE_2), refused("RCC", what));
+
+    let mut mcu = revision("B");
+    write(&mut mcu, APBENR2, 0).unwrap();
+    write(&mut mcu, CFGR, HPRE_2).unwrap();
+    write(&mut mcu, APBENR2, 1 << 16).unwrap();
+    assert_eq!(write(&mut mcu, APBENR2, 1 << 18), refused("RCC", what));
+
+    assert_eq!(write(&mut revision("Y"), CFGR, HPRE_2), Ok(()));
 }

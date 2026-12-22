@@ -30,9 +30,14 @@ signals = [
 ]
 
 # ES0418 rev 6 table 2, the REV_ID of DBG_IDCODE. Y is marked 1 or 2 too, and
-# X 3. Revision B, 0x2000, has errata of its own that are not modelled. RM0444
-# table 265 also lists A and Z, 0x1000, which ES0418 does not know.
+# X 3. RM0444 table 265 also lists A and Z, 0x1000, which ES0418 does not know.
+#
+# Table 3: 2.8.6 is on B only, and 2.2.12 and 2.2.13 on B and Y. The others on B
+# only need what the model refuses: booting by the BOOT0 pin (2.2.3), the
+# DMAMUX's synchronisation and request generator (2.2.4), PCROP areas (2.2.7),
+# programming the option bytes (2.2.9) and the ADC (2.6.7).
 [revisions]
+B = 0x2000
 Y = 0x2001
 X = 0x2003
 

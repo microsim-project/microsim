@@ -39,6 +39,12 @@
 //! the prescaler's HCLK cycles above that. The APB prescaler cannot change
 //! while the counter runs.
 //!
+//! On the G071's revision B, "TIM16 and TIM17 are unduly clocked by SYSCLK"
+//! whatever the prescalers (ES0418 rev 6 section 2.8.6). RCC refuses to have
+//! either clocked with an AHB prescaler above 1, as the model counts HCLK
+//! cycles. Counting with an APB prescaler above 4, where the timers are no
+//! longer "fully functional", is a finding.
+//!
 //! The counter starts one CK_PSC cycle after CEN is set (section 18.3.1,
 //! figures 168 and 169) and steps once every PSC + 1 CK_PSC cycles, the
 //! prescaler counting from where it stopped. Counting up, it counts from 0 to
@@ -645,6 +651,9 @@ pub struct Capabilities {
     /// Whether the second of two matches at consecutive ticks can be missed,
     /// as the errata of the C0 and the G0 have it (see `Regs::tick`).
     pub misses_matches: bool,
+    /// Whether SYSCLK clocks it in place of TIMPCLK, an erratum of the G071's
+    /// revision B.
+    pub on_sysclk: bool,
     /// How many interrupt lines it has.
     pub interrupts: usize,
     /// Whether its registers take byte accesses.
@@ -744,6 +753,7 @@ pub mod c0 {
         // Section 17.4.28.
         tisel: Tisel::Reserved,
         misses_matches: true,
+        on_sysclk: false,
         interrupts: 2,
         bytes: false,
     };
@@ -800,6 +810,7 @@ pub mod c0 {
         // Section 18.4.25.
         tisel: Tisel::Reserved,
         misses_matches: true,
+        on_sysclk: false,
         interrupts: 1,
         bytes: false,
     };
@@ -840,6 +851,7 @@ pub mod c0 {
         // Section 19.4.12: values above 0100 are reserved.
         tisel: Tisel::UpTo(0b0100),
         misses_matches: true,
+        on_sysclk: false,
         interrupts: 1,
         bytes: true,
     };
@@ -886,6 +898,7 @@ pub mod c0 {
         // differ between TIM16 and TIM17.
         tisel: Tisel::Sources,
         misses_matches: true,
+        on_sysclk: false,
         interrupts: 1,
         bytes: false,
     };
@@ -991,6 +1004,7 @@ pub mod g0 {
         ti1_rmp: false,
         tisel: Tisel::Absent,
         misses_matches: true,
+        on_sysclk: false,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
@@ -1040,6 +1054,7 @@ pub mod g0 {
         or1: false,
         ti1_rmp: false,
         misses_matches: true,
+        on_sysclk: false,
         // Section 25.5.20.
         tisel: Tisel::Named(&[
             &[
@@ -1080,6 +1095,13 @@ pub mod g0 {
         ]]),
         ..TIM16
     };
+
+    /// TIM16 on the G071's revision B, which "unduly" runs on SYSCLK: ES0418
+    /// rev 6 section 2.8.6.
+    pub const TIM16_B: Capabilities = Capabilities { on_sysclk: true, ..TIM16 };
+
+    /// TIM17 on the G071's revision B, as [`TIM16_B`].
+    pub const TIM17_B: Capabilities = Capabilities { on_sysclk: true, ..TIM17 };
 }
 
 impl Capabilities {
@@ -1363,6 +1385,9 @@ pub const TIM16_SIGNALS: &[(&str, Direction)] =
 /// family's table, such as [`c0::TIM1`].
 pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx: &mut Context) {
     let name = &description.name;
+    if caps.on_sysclk {
+        cx.shared.on_sysclk.push(cx.gate(name));
+    }
     let outputs = (1..=caps.pins)
         .map(|n| {
             let signal = cx.signal(&format!("{name}_CH{n}"));
@@ -1638,11 +1663,9 @@ pub struct Regs {
     pulse: u64,
 }
 
-/// HCLK cycles per cycle of the timer clock. RM0490 rev 6 section 6.2.11:
-/// TIMPCLK is PCLK with the APB prescaler at 1, else twice PCLK.
-fn timer_clock(cx: &BusCx) -> u64 {
-    (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1)
-}
+/// What a timer on SYSCLK runs into with a slow PCLK.
+const TOO_SLOW_A_PCLK: &str = "a TIM16 or TIM17 that SYSCLK clocks, with PCLK below a quarter of \
+                               SYSCLK (ES0418 rev 6 section 2.8.6)";
 
 /// Refuse a `value` that sets a bit outside `bits`, as `what`.
 fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralFault> {
@@ -1853,6 +1876,18 @@ impl Regs {
         (self.cr2 & MMS) >> MMS.trailing_zeros()
     }
 
+    /// HCLK cycles per cycle of the timer clock. RM0490 rev 6 section 6.2.11:
+    /// TIMPCLK is PCLK with the APB prescaler at 1, else twice PCLK.
+    ///
+    /// SYSCLK is HCLK, as RCC refuses an AHB prescaler above 1 for a timer on
+    /// SYSCLK.
+    fn timer_clock(&self, cx: &BusCx) -> u64 {
+        if self.caps.on_sysclk {
+            return 1;
+        }
+        (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1)
+    }
+
     /// The event of `mode` at `cycle`: a pulse on TRGO if MMS selects it.
     fn pulse_trigger(&mut self, mode: u32, cycle: u64) {
         if self.master_mode() == mode {
@@ -1868,7 +1903,7 @@ impl Regs {
     /// Drive TRGO, if its level changed.
     fn drive_trigger(&mut self, cx: &mut BusCx) {
         let Some(driver) = self.trigger else { return };
-        self.pulse = timer_clock(cx);
+        self.pulse = self.timer_clock(cx);
         let level = match self.master_mode() {
             mms::ENABLE => self.running(),
             mode @ mms::OC1REF.. => self.channels[(mode - mms::OC1REF) as usize].ocref,
@@ -2397,7 +2432,7 @@ impl Regs {
     /// has it.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
-        self.dead_time = self.dead_time_of(timer_clock(cx));
+        self.dead_time = self.dead_time_of(self.timer_clock(cx));
         for channel in &mut self.channels[..self.caps.pins] {
             if channel.ocref != channel.ref_seen {
                 (channel.ref_seen, channel.ref_at) = (channel.ocref, now);
@@ -2943,9 +2978,13 @@ impl Regs {
                 let shared = cx.shared_mut::<Shared>();
                 shared.clocks.hold_pclk(true);
                 shared.gates.hold(self.gate, true);
-                // RM0490 rev 6 section 6.2.11: TIMPCLK is PCLK with the APB
-                // prescaler at 1, else twice PCLK.
-                self.ck_psc = (shared.clocks.apb_divider() / 2).max(1);
+                // ES0418 rev 6 section 2.8.6: the timer is "fully functional as
+                // long as the SYSCLK-to-PCLK frequency ratio remains smaller
+                // than or equal to four". SYSCLK is HCLK here.
+                if self.caps.on_sysclk && shared.clocks.apb_divider() > 4 {
+                    cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), TOO_SLOW_A_PCLK));
+                }
+                self.ck_psc = self.timer_clock(cx);
                 // Section 18.3.1: "the actual counter enable signal CNT_EN is
                 // set 1 clock cycle after CEN".
                 let left = u64::from(self.psc_now) + 1 - self.prescaled;

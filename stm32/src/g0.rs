@@ -85,7 +85,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
 }
 
 const PWR: Constructor = |description, chip, cx| {
-    let layout = if cx.is_revision(&["Y"]) { &pwr::G0_Y } else { &pwr::G0 };
+    let layout = if cx.is_revision(&["B", "Y"]) { &pwr::G0_B_Y } else { &pwr::G0 };
     pwr::add(layout, description, chip, cx);
 };
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::g0::TIM1, description, cx);
@@ -99,11 +99,14 @@ const TIM15: Constructor = |description, _, cx| timer::add(&timer::g0::TIM15, de
 ///
 /// The two share their kind of peripheral, but TI1SEL selects different
 /// sources (RM0444 rev 6 sections 25.6.18 and 25.6.20), so the
-/// peripheral's name chooses between them.
+/// peripheral's name chooses between them. So does the chip's revision, as B
+/// has an erratum in both.
 const TIM16: Constructor = |description, _, cx| {
-    let caps = match description.name.as_str() {
-        "TIM17" => &timer::g0::TIM17,
-        _ => &timer::g0::TIM16,
+    let caps = match (description.name.as_str(), cx.is_revision(&["B"])) {
+        ("TIM17", false) => &timer::g0::TIM17,
+        ("TIM17", true) => &timer::g0::TIM17_B,
+        (_, false) => &timer::g0::TIM16,
+        (_, true) => &timer::g0::TIM16_B,
     };
     timer::add(caps, description, cx);
 };
