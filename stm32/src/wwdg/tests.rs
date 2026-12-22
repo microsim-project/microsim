@@ -335,7 +335,8 @@ fn ewif_is_set_when_the_counter_reaches_0x40() {
     assert_eq!(b.at(START + 2 * STEP).read(reg::SR), EWIF);
     b.set(reg::SR, EWIF);
     assert_eq!(b.read(reg::SR), EWIF);
-    b.set(reg::SR, 0);
+    // As the HAL clears it.
+    b.set(reg::SR, !EWIF);
     assert_eq!(b.read(reg::SR), 0);
     // The counter stays at 0x40 until the reset, and EWIF stays clear.
     assert_eq!(b.at(START + 3 * STEP - 1).read(reg::SR), 0);
@@ -552,7 +553,6 @@ fn reserved_bits_are_refused() {
     for bit in [7, 8, 10, 14] {
         assert_eq!(b.write(reg::CFR, 1 << bit), refused("a reserved bit of WWDG_CFR"));
     }
-    assert_eq!(b.write(reg::SR, 1 << 1), refused("a reserved bit of WWDG_SR"));
 }
 
 /// A hardware window watchdog is refused.

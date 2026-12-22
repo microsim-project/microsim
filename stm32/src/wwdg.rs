@@ -306,9 +306,9 @@ impl Regs {
                 self.write_cfr(value, cx.cycle);
             }
             reg::SR => {
-                reserved(EWIF, "a reserved bit of WWDG_SR")?;
                 // Section 23.5.3: "cleared by software by writing 0. Writing
-                // 1 has no effect."
+                // 1 has no effect." The vendors' HALs clear it by writing the
+                // complement, with all reserved bits set.
                 self.ewif &= value & EWIF != 0;
             }
             offset => return Err(self.names.no_model(offset)),
